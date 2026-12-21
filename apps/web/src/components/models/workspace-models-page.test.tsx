@@ -2,6 +2,8 @@ import "@/app-host";
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type {
+  AntigravityAccount,
+  AntigravityAccountsResponse,
   CodexAccount,
   CodexAccountsResponse,
   CodexOverviewResponse,
@@ -45,6 +47,39 @@ function codexAccount(overrides: Partial<CodexAccount> = {}): CodexAccount {
     appsDesignated: false,
     canEnableApps: false,
     ...overrides,
+  };
+}
+
+function antigravityAccount(overrides: Partial<AntigravityAccount> = {}): AntigravityAccount {
+  return {
+    id: "google-1",
+    scope: "user",
+    subject: "user:member",
+    email: "personal@example.test",
+    label: null,
+    plan: "g1-pro-tier",
+    status: "active",
+    active: false,
+    expiresAt: null,
+    lastRefreshAt: null,
+    signedInAt: null,
+    lastError: null,
+    allocatorEnabled: true,
+    allocatorVersion: 1,
+    allocatorUpdatedAt: null,
+    usage: null,
+    models: [],
+    ...overrides,
+  };
+}
+
+function antigravityAccounts(list: AntigravityAccount[]): AntigravityAccountsResponse {
+  return {
+    accounts: list,
+    activeAccountId: null,
+    source: "user",
+    organizationId: "00000000-0000-4000-8000-000000000001",
+    settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
   };
 }
 
@@ -117,6 +152,21 @@ let accounts: CodexAccountsResponse = {
 };
 
 const client = {
+  listAntigravityAccounts: mock(async (_workspaceId: string): Promise<unknown> =>
+    antigravityAccounts([]),
+  ),
+  antigravityConnectStart: mock(async (_workspaceId: string, _accountId?: string) => ({
+    authorizationUrl: "https://accounts.example.test/consent",
+    connectToken: "connect-token",
+  })),
+  antigravityConnectComplete: mock(
+    async (_workspaceId: string, _input: { connectToken: string; code: string }) => ({
+      outcome: "connected" as const,
+    }),
+  ),
+  disconnectAntigravityAccount: mock(async (_workspaceId: string, _accountId: string) => ({
+    ok: true,
+  })),
   listCodexAccounts: mock(async (_workspaceId: string) => accounts),
   codexOverview: mock(async (_workspaceId: string, _options?: { source?: "stored" | "live" }) =>
     overviewFor("acct-1", 75),
@@ -124,9 +174,9 @@ const client = {
   codexConnectStart: mock(async (_workspaceId: string): Promise<unknown> => {
     throw new Error("Device authorization unavailable in fixture");
   }),
-  codexConnectPoll: mock(
-    async (_workspaceId: string, _state: string): Promise<unknown> => ({ status: "pending" }),
-  ),
+  codexConnectPoll: mock(async (_workspaceId: string, _state: string): Promise<unknown> => ({
+    status: "pending",
+  })),
   setCodexAccountAllocator: mock(async () => ({})),
   setCodexRotationSettings: mock(async () => ({})),
   disconnectCodexAccount: mock(async () => ({})),
@@ -137,13 +187,11 @@ const client = {
     throw new Error("must not read access for this account");
   }),
   removeModelConnectionFromWorkspace: mock(async (_target: unknown): Promise<void> => undefined),
-  listSuperGrokAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
+  listSuperGrokAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
   listConnections: mock(async (): Promise<ConnectionMetadata[]> => []),
   createConnection: mock(
     async (_workspaceId: string, request: Record<string, unknown>): Promise<unknown> => ({
@@ -158,22 +206,18 @@ const client = {
   ),
   deleteConnection: mock(async (_workspaceId: string, _id: string): Promise<void> => undefined),
   listOrganizationCompatibleEndpoints: mock(async (): Promise<unknown> => ({ endpoints: [] })),
-  listClaudeSubscriptionAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      source: "workspace",
-      settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
-  listOrganizationClaudeSubscriptionAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      source: "organization",
-      settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
+  listClaudeSubscriptionAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    source: "workspace",
+    settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
+  listOrganizationClaudeSubscriptionAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    source: "organization",
+    settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
   getClaudeSubscriptionAccountUsage: mock(async () => ({
     connected: true,
     credentialVersion: 1,
@@ -252,9 +296,11 @@ const client = {
     nextCursor: null,
   })),
   getOrganizationModelProviderConnection: mock(async (): Promise<unknown> => null),
-  upsertOrganizationModelProviderConnection: mock(
-    async (): Promise<unknown> => ({ id: "org-key", status: "active", version: 1 }),
-  ),
+  upsertOrganizationModelProviderConnection: mock(async (): Promise<unknown> => ({
+    id: "org-key",
+    status: "active",
+    version: 1,
+  })),
   getOrganizationAdministrationOverview: mock(async () => ({
     organization: { id: "organization-a", name: "Acme" },
     roles: [],
@@ -301,31 +347,25 @@ const client = {
     },
   })),
   listOrganizationProviderCustomModels: mock(async (): Promise<unknown> => ({ models: [] })),
-  createOrganizationProviderCustomModel: mock(
-    async (...args: unknown[]): Promise<unknown> => ({
-      id: "org-model",
-      upstreamModelId: (args[2] as { upstreamModelId: string }).upstreamModelId,
-      label: null,
-      version: 1,
-      createdAt: "2026-10-17T12:00:00.000Z",
-      updatedAt: "2026-10-17T12:00:00.000Z",
-    }),
-  ),
+  createOrganizationProviderCustomModel: mock(async (...args: unknown[]): Promise<unknown> => ({
+    id: "org-model",
+    upstreamModelId: (args[2] as { upstreamModelId: string }).upstreamModelId,
+    label: null,
+    version: 1,
+    createdAt: "2026-10-17T12:00:00.000Z",
+    updatedAt: "2026-10-17T12:00:00.000Z",
+  })),
   getWorkspaceSubscriptionUsagePools: mock(async (_workspaceId: string) => ({ pools: [] })),
   getOrganizationSubscriptionUsagePools: mock(async (_organizationId: string) => ({ pools: [] })),
-  listOrganizationSuperGrokAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
-  getBilling: mock(
-    async (_request: { accountId: string }): Promise<unknown> => ({
-      mode: "stripe",
-      balance: { balanceMicros: 12_500_000, currency: "usd" },
-    }),
-  ),
+  listOrganizationSuperGrokAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
+  getBilling: mock(async (_request: { accountId: string }): Promise<unknown> => ({
+    mode: "stripe",
+    balance: { balanceMicros: 12_500_000, currency: "usd" },
+  })),
 };
 
 const CREDITS_MODEL = { id: "gpt-credits", label: "GPT credits", cost: "credits" };
@@ -335,6 +375,7 @@ const context: {
     billingMode: "disabled" | "stripe";
     models: unknown[];
     claudeSubscriptionEnabled?: boolean;
+    antigravitySubscriptionEnabled?: boolean;
     claudeCodeApiKeyEnabled?: boolean;
   };
   accessContext: { accountGrants: { accountId: string; permissions: string[] }[] } | null;
@@ -741,6 +782,21 @@ async function pickScope(container: HTMLElement, label?: string): Promise<HTMLEl
   return options;
 }
 
+/** Types into a controlled input the way React reads it. */
+async function typeIntoField(input: HTMLInputElement, value: string): Promise<void> {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    const reactPropsKey = Object.keys(input).find((key) => key.startsWith("__reactProps$"));
+    const props = (
+      input as unknown as Record<
+        string,
+        { onChange?: (event: { target: HTMLInputElement }) => void }
+      >
+    )[reactPropsKey ?? ""];
+    props?.onChange?.({ target: input });
+  });
+}
+
 function button(container: HTMLElement, text: string | RegExp): HTMLButtonElement | undefined {
   return [...container.querySelectorAll<HTMLButtonElement>("button")].find((candidate) =>
     typeof text === "string"
@@ -754,6 +810,224 @@ function rowsNamed(container: HTMLElement, name: string): HTMLElement[] {
     row.textContent?.includes(name),
   );
 }
+
+describe("Personal Google Antigravity", () => {
+  const person = {
+    mode: "managed",
+    subjectId: "user:member",
+    accountGrants: [],
+    workspaceGrants: [
+      {
+        workspaceId: "workspace-a",
+        subjectId: "user:member",
+        principalKind: "human_session",
+        permissions: ["connections:write"],
+      },
+    ],
+  };
+
+  test.each([false, true])(
+    "no discovery or sign-in without both a flag and a person (enabled: %s)",
+    async (enabled) => {
+      context.accessContext = enabled ? null : person;
+      context.clientConfig.antigravitySubscriptionEnabled = enabled;
+      const view = await render();
+      try {
+        await act(async () => navigateTo({ view: "connect" }));
+        expect(view.container.textContent).not.toContain("Google Antigravity");
+        await act(async () => navigateTo({ view: "connect:antigravity" }));
+        expect(button(view.container, "Sign in with Google")).toBeUndefined();
+        expect(client.listAntigravityAccounts).not.toHaveBeenCalled();
+      } finally {
+        context.accessContext = null;
+        delete context.clientConfig.antigravitySubscriptionEnabled;
+        await cleanup(view);
+      }
+    },
+  );
+
+  test("an expired personal session gives recovery advice rather than an empty list", async () => {
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    client.listAntigravityAccounts.mockRejectedValueOnce(
+      Object.assign(new Error("Request failed"), { status: 401 }),
+    );
+    const view = await render();
+    try {
+      expect(view.container.textContent).toContain("Your session ended. Sign in again");
+      await act(async () => button(view.container, "Try again")!.click());
+      await flush();
+      expect(view.container.textContent).not.toContain("Your session ended.");
+      expect(client.listAntigravityAccounts).toHaveBeenCalledTimes(2);
+    } finally {
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
+  test("an admin connects only for themselves, retries a failed start and pastes Google's code", async () => {
+    const originalOpen = window.open;
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    asOrganizationAdmin();
+    organizationList = true;
+    const view = await render();
+    try {
+      await act(async () => navigateTo({ view: "connect" }));
+      const row = connectChoiceRows(view.container).find((item) =>
+        item.textContent?.includes("Google Antigravity"),
+      )!;
+      expect(row.textContent).toContain("Only you");
+      await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
+      expect(lastNavigation?.search.view).toBe("connect:antigravity");
+      expect(view.container.textContent).toContain("Only you");
+      // Only the sign-in code field, and it waits until Google's page has been opened.
+      const fields = view.container.querySelectorAll<HTMLInputElement>(
+        "input,select,[role=combobox]",
+      );
+      expect(fields).toHaveLength(1);
+      expect(fields[0]!.disabled).toBe(true);
+      client.antigravityConnectStart.mockRejectedValueOnce(new Error("Sign-in unavailable"));
+      const opened: string[] = [];
+      window.open = ((url: string) => {
+        opened.push(url);
+        return {
+          opener: {},
+          closed: false,
+          location: { replace: (next: string) => opened.push(next) },
+          close() {},
+        };
+      }) as unknown as typeof window.open;
+      await act(async () => button(view.container, "Sign in with Google")!.click());
+      await flush();
+      expect(view.container.textContent).toContain("Couldn't start Google sign-in");
+      await act(async () => button(view.container, "Sign in with Google")!.click());
+      await flush();
+      expect(client.antigravityConnectStart).toHaveBeenCalledWith("workspace-a", undefined);
+      // Google's page opens in its own window and shows a code to paste back.
+      expect(opened).toContain("https://accounts.example.test/consent");
+      const code = view.container.querySelector<HTMLInputElement>(
+        "input[aria-label='Google sign-in code']",
+      )!;
+      expect(code.disabled).toBe(false);
+      expect(button(view.container, "Complete sign-in")!.disabled).toBe(true);
+      await typeIntoField(code, "fixture-code");
+      await act(async () => button(view.container, "Complete sign-in")!.click());
+      await flush();
+      expect(client.antigravityConnectComplete).toHaveBeenCalledWith("workspace-a", {
+        connectToken: "connect-token",
+        code: "fixture-code",
+      });
+    } finally {
+      window.open = originalOpen;
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
+  test("reconnect binds the account; disconnect requires confirmation", async () => {
+    const originalOpen = window.open;
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    client.listAntigravityAccounts.mockResolvedValueOnce(
+      antigravityAccounts([
+        antigravityAccount({
+          id: "google-1",
+          email: "personal@example.test",
+          status: "needs_relogin",
+        }),
+      ]),
+    );
+    const view = await render();
+    try {
+      expect(view.container.textContent).not.toContain("shared@example.test");
+      const row = rowsNamed(view.container, "personal@example.test")[0]!;
+      await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
+      expect(view.container.textContent).toContain("Only you");
+      expect(view.container.textContent).toContain("Google AI Pro");
+      expect(view.container.textContent).toContain("Your Gemini limits show here");
+      await act(async () => button(view.container, "Sign in again")!.click());
+      expect(view.container.textContent).toContain("same Google account");
+      window.open = (() => ({
+        opener: {},
+        closed: false,
+        location: { replace() {} },
+        close() {},
+      })) as unknown as typeof window.open;
+      await act(async () => button(view.container, "Sign in with Google")!.click());
+      await flush();
+      expect(client.antigravityConnectStart).toHaveBeenCalledWith("workspace-a", "google-1");
+      await act(async () => button(view.container, "Cancel")!.click());
+      await act(async () => button(view.container, /Disconnect/)!.click());
+      expect(client.disconnectAntigravityAccount).not.toHaveBeenCalled();
+      await act(async () =>
+        view.container.querySelector<HTMLButtonElement>("[data-confirm]")!.click(),
+      );
+      await flush();
+      expect(client.disconnectAntigravityAccount).toHaveBeenCalledWith("workspace-a", "google-1");
+      expect(client.listAntigravityAccounts.mock.calls.length).toBeGreaterThan(1);
+      expect(view.container.textContent).not.toContain("personal@example.test");
+    } finally {
+      window.open = originalOpen;
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
+  test("the account page shows Google's spent week, and a hold with no reset as one limit line", async () => {
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    const weekReset = new Date(Date.now() + 12 * 3_600_000).toISOString();
+    const hold = new Date(Date.now() + 40 * 60_000).toISOString();
+    const usage = (
+      windows: NonNullable<AntigravityAccount["usage"]>["windows"],
+      exhaustedUntil: string,
+    ): AntigravityAccount["usage"] => ({
+      observedAt: new Date(Date.now() - 17 * 3_600_000).toISOString(),
+      source: "refusal",
+      windows,
+      exhaustedUntil,
+      exhaustedKind: "quota",
+    });
+    client.listAntigravityAccounts.mockResolvedValueOnce(
+      antigravityAccounts([
+        antigravityAccount({
+          id: "google-1",
+          email: "week@example.test",
+          usage: usage(
+            [{ id: "seven_day", usedPercent: 100, resetsAt: weekReset, status: "exhausted" }],
+            weekReset,
+          ),
+        }),
+        antigravityAccount({
+          id: "google-2",
+          email: "held@example.test",
+          usage: usage([], hold),
+        }),
+      ]),
+    );
+    const view = await render();
+    try {
+      const held = rowsNamed(view.container, "held@example.test")[0]!;
+      expect(held.textContent).toContain("Limit reached until");
+      const week = rowsNamed(view.container, "week@example.test")[0]!;
+      await act(async () => week.querySelector<HTMLElement>("[data-row-action]")!.click());
+      const page = view.container.textContent!;
+      expect(page).toContain("Week");
+      expect(page).toContain("Limit reached");
+      expect(page).not.toContain("Limit reached until");
+      expect(page).not.toContain("Exhausted without reset");
+      expect(page).not.toContain("Reset passed");
+    } finally {
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+});
 
 test("a workspace lists its accounts in use first and folds the ones turned off away", async () => {
   accounts = {
@@ -1334,6 +1608,41 @@ describe("Models list", () => {
       const text = view.container.textContent ?? "";
       expect(text).toContain("Base URL");
       expect(text).toContain("Model ID");
+    } finally {
+      await cleanup(view);
+    }
+  });
+
+  test("an invalid API version hidden by a Vertex AI base URL does not block Connect", async () => {
+    asOrganizationAdmin();
+    const view = await render();
+    try {
+      await act(async () => button(view.container, /Connect provider/)!.click());
+      await flush();
+      const row = [...view.container.querySelectorAll<HTMLElement>("[data-slot=list-row]")].find(
+        (candidate) => candidate.textContent?.startsWith("Custom endpoint"),
+      )!;
+      await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
+      await flush();
+      const baseUrl = view.container.querySelector<HTMLInputElement>(
+        'input[placeholder="https://api.example.com/v1"]',
+      )!;
+      await typeIntoField(baseUrl, "https://models.example.com/v1");
+      await typeIntoField(
+        view.container.querySelector<HTMLInputElement>('input[placeholder="provider/model-name"]')!,
+        "acme/coder-1",
+      );
+      await typeIntoField(
+        view.container.querySelector<HTMLInputElement>('input[aria-label="API version"]')!,
+        "2024 05",
+      );
+      expect(button(view.container, "Connect endpoint")!.disabled).toBe(true);
+      await typeIntoField(
+        baseUrl,
+        "https://aiplatform.googleapis.com/v1/projects/acme-models/locations/global/endpoints/openapi",
+      );
+      expect(view.container.querySelector('input[aria-label="API version"]')).toBeNull();
+      expect(button(view.container, "Connect endpoint")!.disabled).toBe(false);
     } finally {
       await cleanup(view);
     }

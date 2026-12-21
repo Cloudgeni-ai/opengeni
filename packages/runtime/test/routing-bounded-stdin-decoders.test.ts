@@ -181,6 +181,11 @@ describe("bounded stdin read in a real shell", () => {
       "printf READ_OK",
     ].join("; ");
 
+  // An occupied path is rejected before reading stdin. Supply the full payload
+  // at spawn so a fast shell cannot close the pipe before the parent writes.
+  const occupiedInput = join(root, "occupied-input");
+  writeFileSync(occupiedInput, "abcdefghijkl");
+
   for (const shell of shells) {
     test(`${shell}: reads exactly the payload`, async () => {
       const directory = join(root, `${shell}-full-${randomUUID()}`);
@@ -259,11 +264,9 @@ describe("bounded stdin read in a real shell", () => {
         occupy(directory);
         const before = lstatSync(directory);
         const child = Bun.spawn([shell, "-c", script(directory, 12, 30)], {
-          stdin: "pipe",
+          stdin: Bun.file(occupiedInput),
           stdout: "pipe",
         });
-        child.stdin.write("abcdefghijkl");
-        await child.stdin.flush();
         expect(await exitWithin(child, 10_000)).toBe(70);
         expect(await new Response(child.stdout).text()).toBe("");
         const after = lstatSync(directory);
@@ -273,8 +276,6 @@ describe("bounded stdin read in a real shell", () => {
           expect(readFileSync(directory, "utf8")).toBe("someone else's file");
         }
         if (after.isDirectory()) expect(readdirSync(directory)).toEqual([]);
-        child.stdin.end();
-        child.kill();
       });
     }
   }

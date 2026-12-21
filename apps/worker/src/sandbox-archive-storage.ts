@@ -1,6 +1,6 @@
 import {
-  downloadWorkspaceArchiveSpool,
   uploadWorkspaceArchiveSpool,
+  verifyStoredWorkspaceArchiveObject,
   type ObjectStorage,
 } from "@opengeni/storage";
 import {
@@ -14,9 +14,10 @@ import { SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS } from "@opengeni/config";
 import { randomUUID } from "node:crypto";
 import {
   workspaceTarStreamSession,
-  workspaceArchiveDownloadTemporaryDirectory,
+  type StoredWorkspaceArchive,
   type VerifiedHostWorkspaceArchive,
 } from "@opengeni/runtime/sandbox";
+import type { RuntimeMetricsHooks, WorkspaceArchiveTransferPurpose } from "@opengeni/runtime";
 import {
   parseWorkspaceArchiveObjectRef,
   parseWorkspaceArchiveDescriptor,
@@ -25,6 +26,79 @@ import {
   type WorkspaceArchiveDescriptor,
   type WorkspaceArchiveObjectRef,
 } from "@opengeni/contracts";
+
+type ArchiveTransferMetrics = Pick<RuntimeMetricsHooks, "onWorkspaceArchiveTransfer">;
+
+/** Bytes one capture moved, reported once as `onWorkspaceCaptureTransfer`. */
+export type WorkspaceArchiveTransferTally = {
+  sourceReadBytes: number;
+  storageWriteBytes: number;
+  storageReadBytes: number;
+};
+
+export function createWorkspaceArchiveTransferTally(): WorkspaceArchiveTransferTally {
+  return { sourceReadBytes: 0, storageWriteBytes: 0, storageReadBytes: 0 };
+}
+
+/**
+ * Counts one storage operation's bytes per purpose into a capture's tally as
+ * they move, and reports each purpose's total to metrics once when the
+ * operation ends (also when it fails part-way). Never throws.
+ */
+export function workspaceArchiveTransferAccount(input: {
+  storageBackend: string;
+  metrics?: ArchiveTransferMetrics | undefined;
+  tally?: WorkspaceArchiveTransferTally | undefined;
+}) {
+  const totals = new Map<WorkspaceArchiveTransferPurpose, number>();
+  return {
+    add(purpose: WorkspaceArchiveTransferPurpose, bytes: number) {
+      totals.set(purpose, (totals.get(purpose) ?? 0) + bytes);
+      if (input.tally) {
+        if (purpose === "upload") input.tally.storageWriteBytes += bytes;
+        else input.tally.storageReadBytes += bytes;
+      }
+    },
+    flush() {
+      for (const [purpose, bytes] of totals) {
+        try {
+          input.metrics?.onWorkspaceArchiveTransfer?.({
+            backend: input.storageBackend,
+            purpose,
+            bytes,
+          });
+        } catch {
+          /* metrics must not affect storage */
+        }
+      }
+      totals.clear();
+    },
+  };
+}
+
+/** Report one capture's bytes. Never throws. */
+export function reportWorkspaceCaptureTransfer(
+  metrics: Pick<RuntimeMetricsHooks, "onWorkspaceCaptureTransfer"> | null | undefined,
+  input: { backend: string; operation: "drain" | "checkpoint" },
+  tally: WorkspaceArchiveTransferTally,
+): void {
+  try {
+    metrics?.onWorkspaceCaptureTransfer?.({ ...input, ...tally });
+  } catch {
+    /* metrics must not affect capture */
+  }
+}
+
+/** Bytes a capture read out of the box into a local copy (zero when the
+ * published object was proved instead, or for a provider-native receipt). */
+export function workspaceArchiveSourceReadBytes(
+  archive: string | VerifiedHostWorkspaceArchive | StoredWorkspaceArchive | null | undefined,
+  descriptor: WorkspaceArchiveDescriptor | undefined,
+): number {
+  if (!archive || descriptor?.version !== 1) return 0;
+  if (typeof archive === "string") return descriptor.archiveBytes;
+  return archive.kind === "host_spool" ? archive.spool.byteSize : 0;
+}
 
 /** A physical tar read may outlive its activity's wait or be superseded by a
  * command. Keep it visible to other workers through upload and publication.
@@ -37,6 +111,7 @@ export async function startModalTarReader(
   captureId: string,
   session: unknown,
   storage?: ObjectStorage | null,
+  transfer?: { metrics?: ArchiveTransferMetrics; tally?: WorkspaceArchiveTransferTally },
 ) {
   if (
     !storage ||
@@ -85,15 +160,34 @@ export async function startModalTarReader(
   return {
     options: {
       ...(previous && ref?.backend === storage.backend ? { previous } : {}),
-      async reopen(): Promise<VerifiedHostWorkspaceArchive | null> {
+      // The box hashed its tar in place and it equals `previous`. Prove the
+      // stored object without downloading it: one HEAD when the ref records
+      // the version a full readback proved; otherwise one streamed
+      // verification (no local copy) whose version the ref then records.
+      async reopen(): Promise<StoredWorkspaceArchive | null> {
         if (!previous || !ref || ref.backend !== storage.backend) return null;
+        const account = workspaceArchiveTransferAccount({
+          storageBackend: storage.backend,
+          metrics: transfer?.metrics,
+          tally: transfer?.tally,
+        });
         try {
-          const spool = await downloadWorkspaceArchiveSpool(storage, ref.key, ref, {
-            temporaryDirectory: workspaceArchiveDownloadTemporaryDirectory,
+          const verified = await verifyStoredWorkspaceArchiveObject(storage, ref.key, ref, {
+            ...(ref.versionTokenSha256 ? { versionTokenSha256: ref.versionTokenSha256 } : {}),
+            onTransfer: ({ bytes }) => account.add("reuse_verify", bytes),
           });
-          return { kind: "host_spool", spool, descriptor: previous, revalidated: { ref, at } };
+          return {
+            kind: "stored_object",
+            descriptor: previous,
+            revalidated: {
+              ref: { ...ref, versionTokenSha256: verified.versionTokenSha256 },
+              at,
+            },
+          };
         } catch {
           return null;
+        } finally {
+          account.flush();
         }
       },
     },
@@ -155,6 +249,8 @@ export async function putTarWorkspaceArchiveObject(input: {
   archive:
     | { bytes: Uint8Array; descriptor: WorkspaceArchiveDescriptor }
     | VerifiedHostWorkspaceArchive;
+  metrics?: ArchiveTransferMetrics | undefined;
+  tally?: WorkspaceArchiveTransferTally | undefined;
 }): Promise<WorkspaceArchiveObjectRef> {
   // Snapshot caller-owned metadata before any provider callback can mutate it.
   const descriptor = structuredClone(input.archive.descriptor);
@@ -190,19 +286,35 @@ export async function putTarWorkspaceArchiveObject(input: {
           },
           async dispose() {},
         };
+  const account = workspaceArchiveTransferAccount({
+    storageBackend: input.objectStorage.backend,
+    metrics: input.metrics,
+    tally: input.tally,
+  });
+  let verified: { versionTokenSha256: string };
   try {
-    await uploadWorkspaceArchiveSpool(input.objectStorage, key, {
-      ...source,
-      byteSize: descriptor.archiveBytes,
-      sha256: descriptor.archiveSha256,
-      open: source.open.bind(source),
-    });
+    verified = await uploadWorkspaceArchiveSpool(
+      input.objectStorage,
+      key,
+      {
+        ...source,
+        byteSize: descriptor.archiveBytes,
+        sha256: descriptor.archiveSha256,
+        open: source.open.bind(source),
+      },
+      {
+        onTransfer: ({ kind, bytes }) =>
+          account.add(kind === "write" ? "upload" : "upload_readback", bytes),
+      },
+    );
   } catch (error) {
     // This fresh locator has never been offered to database publication. An
     // ambiguous provider upload can leave an orphan, never overwrite a retained
     // archive or justify deleting another attempt's object.
     await input.objectStorage.deleteObject(key).catch(() => undefined);
     throw error;
+  } finally {
+    account.flush();
   }
   return {
     schema: "sandbox_archive_object_v1",
@@ -210,6 +322,7 @@ export async function putTarWorkspaceArchiveObject(input: {
     sha256: descriptor.archiveSha256,
     bytes: descriptor.archiveBytes,
     backend: input.objectStorage.backend,
+    versionTokenSha256: verified.versionTokenSha256,
   };
 }
 
@@ -243,6 +356,7 @@ export async function putVersion1TarArchiveOrInline(input: {
   sandboxGroupId: string;
   archive:
     | VerifiedHostWorkspaceArchive
+    | StoredWorkspaceArchive
     | {
         bytes: Uint8Array;
         descriptor: WorkspaceArchiveDescriptor;
@@ -253,25 +367,26 @@ export async function putVersion1TarArchiveOrInline(input: {
       outcome: "put" | "put_failed" | "deleted_unpublished";
       backend: string;
     }) => void;
-  };
+  } & ArchiveTransferMetrics;
+  /** The capture's byte tally, for its `onWorkspaceCaptureTransfer` report. */
+  tally?: WorkspaceArchiveTransferTally;
 }): Promise<{
   workspaceArchive?: string;
   workspaceArchiveRef?: WorkspaceArchiveObjectRef;
 }> {
+  if ("revalidated" in input.archive) {
+    // Already proved in storage: publication only advances the recovery clock.
+    if (!input.objectStorage) throw new WorkspaceArchiveObjectStorageRequiredError(input.backend);
+    return { workspaceArchiveRef: input.archive.revalidated.ref };
+  }
   if (input.archive.descriptor.version !== 1) {
     if ("spool" in input.archive) throw new Error("Native snapshots cannot use a portable spool");
     return { workspaceArchive: input.archive.base64 };
-  }
-  if (input.backend === "opensandbox" && !input.objectStorage) {
-    throw new WorkspaceArchiveObjectStorageRequiredError("opensandbox");
   }
   if (!input.objectStorage) {
     if ("spool" in input.archive)
       throw new WorkspaceArchiveObjectStorageRequiredError(input.backend);
     return { workspaceArchive: input.archive.base64 };
-  }
-  if ("spool" in input.archive && input.archive.revalidated) {
-    return { workspaceArchiveRef: input.archive.revalidated.ref };
   }
   try {
     const workspaceArchiveRef = await putTarWorkspaceArchiveObject({
@@ -280,6 +395,8 @@ export async function putVersion1TarArchiveOrInline(input: {
       workspaceId: input.workspaceId,
       sandboxGroupId: input.sandboxGroupId,
       archive: input.archive,
+      metrics: input.metrics,
+      tally: input.tally,
     });
     try {
       input.metrics?.onWorkspaceArchiveObject?.({

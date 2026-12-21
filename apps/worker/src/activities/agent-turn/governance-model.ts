@@ -10,10 +10,12 @@ import {
   getOrCreateCompanyProfileSnapshot,
   getOrCreatePreferenceRegistrySnapshot,
   getOrCreateWorkspaceInstructionPolicySnapshot,
+  getOrCreateOrganizationInstructionPolicySnapshot,
   PreferenceRegistryInitiatorError,
   resolveSessionAttemptPersonalResources,
   freezeAgentLearningPolicy,
   pinSessionPromptWorkspacePersona,
+  pinHistoryPasteProjections,
   readPersonalInstructionsForPrompt,
 } from "@opengeni/db";
 import {
@@ -44,6 +46,8 @@ import {
 import { requestStaleRigProviderImageRefresh } from "../rig-provider-image-refresh";
 import type { StartRigProviderImageRefresh } from "../types";
 import { createModelHistoryAttachmentProjector } from "../run-input";
+import { RetainedObjectMissingError } from "../retained-image-unavailable";
+import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import {
   loadTurnSearchRecords,
   projectTurnHistoryForProvider,
@@ -63,13 +67,16 @@ import {
   projectGeneratedImageHistoryForModel,
 } from "../generated-images";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import { modelInputFileMediaTypesForTurn } from "./recording-media-policy";
 import { retryWhileMissing } from "@opengeni/storage";
 import { measureTurnStartupPhase } from "../../observability-metrics";
 import { WorkspaceModelPolicyBlockedError } from "@opengeni/runtime";
 import { assertTurnModelInferenceResidency } from "./inference-residency-gate";
 import {
   evaluateWorkspaceModelPolicy,
+  recordingMediaRetention,
   resolveWorkspaceAgentHumanInputEnabled,
+  type RecordingMediaRetention,
   type MediaGenerationResult,
 } from "@opengeni/contracts";
 import { codeSearchEnabledForTurn } from "@opengeni/contracts/code-search";
@@ -84,6 +91,7 @@ import {
 } from "./tool-policy";
 
 import type { ClaimTurnOk } from "./claim";
+import { prepareTurnModelRouteFallback, type TurnModelRouteFallback } from "./model-route-fallback";
 import type { EventingState, WorkspaceRefState } from "./turn-context";
 
 export type GovernanceModelDeps = {
@@ -150,6 +158,11 @@ export type GovernanceModelOk = {
    * construction both read this one value.
    */
   hostedToolsBillCredits: boolean;
+  /**
+   * What the workspace's recording audio retention allows for call media and
+   * recording excerpts this turn (see `recordingMediaRetention`).
+   */
+  recordingMediaRetention: RecordingMediaRetention;
   workspaceMemory: string | null | undefined;
   buildCompanyBrainContributionReceiptFor: (
     skillCatalogText: string,
@@ -158,6 +171,8 @@ export type GovernanceModelOk = {
   verifiedRigProviderImageId: string | undefined;
   runSettings: Settings;
   resolvedModel: ReturnType<OpenGeniRuntime["resolveTurnModel"]>;
+  /** The turn's route fallback for an exhausted provider account, if any. */
+  modelRouteFallback: TurnModelRouteFallback | null;
   providerApi:
     | NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["provider"]["api"]
     | "responses";
@@ -255,7 +270,13 @@ export async function prepareGovernanceAndModel(
   // snapshots below so its receipt stays exact.
   const [
     rigMaterialization,
-    [workspace, companyProfileSnapshot, instructionPolicySnapshot, preferenceSnapshot],
+    [
+      workspace,
+      companyProfileSnapshot,
+      instructionPolicySnapshot,
+      organizationPolicySnapshot,
+      preferenceSnapshot,
+    ],
     workspaceModelPolicy,
     organizationModelDefaults,
   ] = await Promise.all([
@@ -277,6 +298,9 @@ export async function prepareGovernanceAndModel(
       // turn's context-selection receipt still records its snapshot.
       getOrCreateCompanyProfileSnapshot(db, governanceClaims),
       getOrCreateWorkspaceInstructionPolicySnapshot(db, governanceClaims),
+      // The organization instructions, frozen for the turn like the
+      // workspace policies above: replacement attempts compose the same text.
+      getOrCreateOrganizationInstructionPolicySnapshot(db, governanceClaims),
       preferenceSnapshotForTurn(
         turn,
         async () => await getOrCreatePreferenceRegistrySnapshot(db, governanceClaims),
@@ -345,6 +369,18 @@ export async function prepareGovernanceAndModel(
   const systemUpdatesRead = startedEarly(
     listSessionSystemUpdatesForTurn(db, input.workspaceId, input.sessionId, turn.id),
   );
+  // The person this turn works for (a worker's turn carries the person who
+  // started its chat) brings their own instructions; nobody else's apply. The
+  // agent's instruction tools resolve the same frozen person.
+  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
+  const personalInstructionsRead = startedEarly(
+    personalSubjectId
+      ? readPersonalInstructionsForPrompt(db, {
+          workspaceId: input.workspaceId,
+          subjectId: personalSubjectId,
+        })
+      : Promise.resolve(null),
+  );
   const agentHumanInputEnabled = resolveWorkspaceAgentHumanInputEnabled(workspace.settings);
   // The session's decision was frozen when it was created, so only a
   // deliberate switch-off (deployment or workspace Off), or undoing one,
@@ -389,20 +425,12 @@ export async function prepareGovernanceAndModel(
       // instructions or Skills; a configured agent without those is not told them.
       ...(agentCanLearn(session.agent) ? { learningPolicy: deps.learningPolicy } : {}),
       instructionPolicy: instructionPolicySnapshot,
+      organizationPolicy: organizationPolicySnapshot,
       preferences: preferenceSnapshot,
     },
     { sharedSkillReader: true },
   );
-  // The person this turn works for (a worker's turn carries the person who
-  // started its chat) brings their own instructions; nobody else's apply. The
-  // agent's instruction tools resolve the same frozen person.
-  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
-  const personalInstructions = personalSubjectId
-    ? await readPersonalInstructionsForPrompt(db, {
-        workspaceId: input.workspaceId,
-        subjectId: personalSubjectId,
-      })
-    : null;
+  const personalInstructions = await personalInstructionsRead;
   const workspaceGovernance =
     [renderedGovernance, promptPersonaChangeNote].filter(Boolean).join("\n\n") || null;
   // The pinned prompt keeps its earlier-settings instructions until the chat
@@ -442,6 +470,7 @@ export async function prepareGovernanceAndModel(
       rigProviderImageContentSourceImage(logicalSandboxSettings, turn.sandboxBackend) ===
       rigProviderImageContentSourceImage(capabilitySettings, turn.sandboxBackend),
     workspaceId: input.workspaceId,
+    versionWorkspaceId: rigMaterialization?.homeWorkspaceId ?? null,
     versionId: rigVersion?.id ?? null,
     start: deps.startRigProviderImageRefresh,
     warn: (message, context) => observability.warn(message, context),
@@ -511,6 +540,16 @@ export async function prepareGovernanceAndModel(
   // transport, including typed image projection for vision-capable Chat models.
   const supportsImageInput = modelInputPolicy.supportsImageInput;
   media.modelCanReceiveRetainedSessionImages = supportsImageInput;
+  // Attachments never send file bytes; a recording audio excerpt in a tool
+  // result does, where this turn's model and route take audio. History and
+  // the turn's own requests use the same rule (see agent-build.ts).
+  const modelWireInputPolicy = {
+    ...modelInputPolicy,
+    inputFileMediaTypes: modelInputFileMediaTypesForTurn(
+      modelInputPolicy.inputFileMediaTypes,
+      resolvedModel,
+    ),
+  };
   const attachmentProjector = createModelHistoryAttachmentProjector(
     modelInputPolicy,
     objectStorage
@@ -518,7 +557,8 @@ export async function prepareGovernanceAndModel(
           const object = await retryWhileMissing(async () =>
             objectStorage.getObjectBytes(file.objectKey),
           );
-          if (!object) throw new Error("attachment object is missing");
+          // Still missing after the visibility wait: the object is gone.
+          if (!object) throw new RetainedObjectMissingError();
           return object.bytes;
         }
       : undefined,
@@ -529,6 +569,11 @@ export async function prepareGovernanceAndModel(
         subjectId: fileAuthoritySubjectId,
         fileIds,
       }),
+    async (additions) => {
+      if (!(await pinHistoryPasteProjections(db, governanceClaims, additions))) {
+        throw new TurnAttemptFencedError("Turn lost the attachment projection fence");
+      }
+    },
   );
   const useReasoningUpdates =
     runSettings.reasoningConfigurationUpdatesEnabled &&
@@ -547,7 +592,7 @@ export async function prepareGovernanceAndModel(
         await attachmentProjector(items, projectionOptions),
         useReasoningUpdates,
       ),
-      modelInputPolicy,
+      modelWireInputPolicy,
     );
   const generatedImageHistoryProjector = async (
     items: Array<Record<string, unknown>>,
@@ -605,6 +650,24 @@ export async function prepareGovernanceAndModel(
       }
     }
   }
+  // ROUTE FALLBACK — an organization API-key route may name other routes
+  // that serve the same model when its provider account is exhausted. Each
+  // candidate passes the same residency and workspace model policy gates as
+  // the turn's own route; the session's chosen model and policy never change.
+  const modelRouteFallback = await prepareTurnModelRouteFallback({
+    db,
+    runtime,
+    settings: capabilitySettings,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    policy: turnExecutionPolicy,
+    resolvedModel,
+    workspaceModelPolicy,
+    onStoreError: (error) =>
+      observability.warn("model route exhaustion state unavailable", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+  });
   // A recovered asynchronous video completion is model-visible only after
   // its durable File is present at the exact sandbox path carried by the
   // receipt. Resolve and verify the claimed update before sandbox policy is
@@ -656,12 +719,14 @@ export async function prepareGovernanceAndModel(
         workspaceModelPolicy?.allowCreditModels,
       ),
       hostedToolsBillCredits,
+      recordingMediaRetention: recordingMediaRetention(workspace.settings),
       workspaceMemory,
       buildCompanyBrainContributionReceiptFor,
       logicalSandboxSettings,
       verifiedRigProviderImageId,
       runSettings,
       resolvedModel,
+      modelRouteFallback,
       providerApi,
       nativeImageProviderBinding,
       lazyToolTransport,

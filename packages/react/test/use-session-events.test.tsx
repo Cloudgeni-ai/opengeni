@@ -21,6 +21,7 @@ import { buildTimeline, type TimelineItem } from "../src/timeline";
 import { timelineQuestionPlacement } from "../src/timeline/projection";
 import { TIMELINE_TURN_ANCHOR_EVENT_TYPES } from "../src/hooks/latest-question";
 import {
+  OpenGeniApiError,
   SESSION_EVENT_COMPAT_EXCLUDED_STEP_TYPES,
   SESSION_EVENT_TYPES,
   streamSessionEvents,
@@ -1293,6 +1294,74 @@ describe("useSessionEvents", () => {
     const firstLive = states.indexOf("live");
     expect(states.slice(firstLive)).not.toContain("connecting");
     expect(states.slice(firstLive)).not.toContain("idle");
+    await hook.unmount();
+  });
+
+  test("serviceUpdating follows the maintenance marker on reconnects and clears once live", async () => {
+    const store = [event(1)];
+    const encoder = new TextEncoder();
+    type Step = "maintenance" | "network" | "live";
+    const steps: Array<(step: Step) => void> = [];
+    const nextStep = () => new Promise<Step>((resolve) => steps.push(resolve));
+    let opened = 0;
+    const transport: SessionEventStreamTransport = {
+      openStream: async (_after, signal) => {
+        opened += 1;
+        // The first connection is live and then dropped by the server.
+        if (opened > 1) {
+          const step = await nextStep();
+          if (step === "maintenance") {
+            throw new OpenGeniApiError(503, JSON.stringify({ error: "maintenance" }));
+          }
+          if (step === "network") throw new TypeError("Failed to fetch");
+        }
+        return new ReadableStream<Uint8Array>({
+          start: (controller) => {
+            controller.enqueue(encoder.encode(": open\n\n"));
+            if (opened === 1) controller.close();
+            signal?.addEventListener(
+              "abort",
+              () => controller.error(new DOMException("aborted", "AbortError")),
+              { once: true },
+            );
+          },
+        });
+      },
+      listEvents: async (after, limit) =>
+        store.filter((item) => item.sequence > after).slice(0, limit),
+    };
+    const client = fakeClient({
+      listEvents: async (_workspaceId, _sessionId, options = {}) => listPage(store, options),
+      streamEvents: (_workspaceId, _sessionId, options = {}) =>
+        streamSessionEvents(transport, {
+          ...options,
+          reconnectDelayMs: 1,
+          maxReconnectDelayMs: 2,
+          reconnectJitterRatio: 0,
+        }),
+    });
+    const hook = await renderHook(
+      () => useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    const answer = async (step: Step) => {
+      for (let waited = 0; steps.length === 0 && waited < 100; waited += 1) await flush(5);
+      await actRun(async () => steps.shift()?.(step));
+      await flush(20);
+    };
+    await flush(20);
+    expect(hook.result.current.serviceUpdating).toBe(false);
+    await answer("maintenance");
+    expect(hook.result.current.connectionState).toBe("reconnecting");
+    expect(hook.result.current.serviceUpdating).toBe(true);
+    // A plain network failure is no longer evidence of an update.
+    await answer("network");
+    expect(hook.result.current.serviceUpdating).toBe(false);
+    await answer("maintenance");
+    expect(hook.result.current.serviceUpdating).toBe(true);
+    await answer("live");
+    expect(hook.result.current.connectionState).toBe("live");
+    expect(hook.result.current.serviceUpdating).toBe(false);
     await hook.unmount();
   });
 

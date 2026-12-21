@@ -29,11 +29,7 @@ import { Input } from "../../../ui/input";
 import { Notice } from "../../../ui/notice";
 import { MENU_LABEL_CLASS, MENU_NOTE_CLASS, MENU_SEPARATOR_CLASS } from "../../../ui/menu-styles";
 import { isMachineComputeSelectable } from "../../lib/machine-selectability";
-import {
-  machineNameTwinLabel,
-  machinePlatformLabel,
-  machineScreenLabel,
-} from "../../../sandbox-label-model";
+import { machineNameTwinLabel, machineRunsOnMeta } from "../../../sandbox-label-model";
 import { useDesktopThisComputer } from "../desktop/this-computer";
 import {
   rememberedMachineFolder,
@@ -57,24 +53,6 @@ import { cn } from "../../lib/utils";
  * presents a body as a dialog, there is no menu to rove in, so the rows are
  * plain radio buttons that Tab reaches.
  */
-
-/**
- * What a person needs to pick a machine: whether it's the computer they are
- * on, what kind of computer it is, and whether agents can use its screen.
- * "macos/aarch64" stays in the Machines page's tooltip.
- */
-function machineStateMeta(machine: MachineView, thisComputer: boolean): string {
-  if (machine.state === "offline") return "Offline";
-  if (machine.state === "reconnecting") return "Reconnecting";
-  if (!isMachineComputeSelectable(machine.state)) return "Unavailable";
-  return [
-    thisComputer ? t("sandboxLabelModel.thisComputerName") : null,
-    machine.os ? machinePlatformLabel(t, machine.os) : null,
-    machineScreenLabel(t, machine),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
 
 export type RunsOnChoices = {
   draft: SessionDraft;
@@ -303,7 +281,7 @@ export function RunsOnMenuBody(
   const retry =
     presentation === "menu" ? (
       <DropdownMenuItem
-        className="min-h-0 w-auto shrink-0 cursor-pointer px-1 py-0 text-xs font-medium text-fg underline underline-offset-2 pointer-coarse:min-h-0"
+        className="min-h-0 w-auto shrink-0 cursor-pointer px-1 py-0 text-xs font-medium text-og-fg underline underline-offset-2 pointer-coarse:min-h-0"
         onSelect={(event) => {
           event.preventDefault();
           props.onRetryMachines();
@@ -314,7 +292,7 @@ export function RunsOnMenuBody(
     ) : (
       <button
         type="button"
-        className="text-xs font-medium text-fg underline underline-offset-2"
+        className="text-xs font-medium text-og-fg underline underline-offset-2"
         onClick={props.onRetryMachines}
       >
         Try again
@@ -347,7 +325,8 @@ export function RunsOnMenuBody(
                 label={machine.name}
                 meta={[
                   machineNameTwinLabel(t, machine, props.machines),
-                  machineStateMeta(
+                  machineRunsOnMeta(
+                    t,
                     machine,
                     Boolean(thisComputerEnrollment) &&
                       machine.enrollmentId === thisComputerEnrollment,
@@ -614,13 +593,13 @@ export function UsageLimitMenuBody(props: {
             role={presentation === "menu" ? "menuitem" : undefined}
             className="px-2.5 pt-1 pb-1.5"
           >
-            <label htmlFor={inputId} className="mb-1 block text-xs leading-4.5 text-fg-muted">
+            <label htmlFor={inputId} className="mb-1 block text-xs leading-4.5 text-og-fg-muted">
               Limit in US dollars
             </label>
             <div className="relative">
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-fg-muted"
+                className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-og-fg-muted"
               >
                 $
               </span>
@@ -661,7 +640,7 @@ export function UsageLimitMenuBody(props: {
               />
             </div>
             {error ? (
-              <p id={errorId} className="mt-1.5 text-xs leading-4.5 text-danger">
+              <p id={errorId} className="mt-1.5 text-xs leading-4.5 text-og-danger">
                 {error}
               </p>
             ) : null}

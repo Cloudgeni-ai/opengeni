@@ -153,7 +153,7 @@ export function SiteConversationsPanel({
   const navigate = useNavigate();
   return (
     <section aria-label={`Conversations in ${title}`} className="flex min-w-0 flex-col gap-4">
-      <p className="text-sm leading-5 text-fg-muted">
+      <p className="text-sm leading-5 text-og-fg-muted">
         {adding
           ? `Choose a chat you own. ${title} will be able to read it and send messages as you. Approvals stay in the console.`
           : `Conversations available in ${title}, including ones you explicitly allowed.`}
@@ -196,7 +196,7 @@ export function SiteConversationsPanel({
             aria-label="Refresh conversations"
             disabled={busy}
             onClick={() => void load()}
-            className="rounded-[10px] text-fg-muted pointer-coarse:size-11"
+            className="rounded-[10px] text-og-fg-muted pointer-coarse:size-11"
           >
             <RefreshCwIcon />
           </Button>

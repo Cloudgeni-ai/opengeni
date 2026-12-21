@@ -78,6 +78,7 @@ export function crashedWorkerOrphanAdmissionSql(admission: SQL): SQL {
 export function sessionAttemptPendingWritersSql(
   attempt: SQL,
   mode: "physical" | "inference" | "containment" = "physical",
+  options: { ignoreAdmission?: (admission: SQL) => SQL } = {},
 ): SQL {
   // A lost legacy exec observation without a retained locator cannot be
   // reconciled by polling. Let inference inspect the same machine, while
@@ -106,6 +107,9 @@ export function sessionAttemptPendingWritersSql(
       : mode === "containment"
         ? sql`and not ${crashedWorkerOrphanAdmissionSql(sql`admission`)}`
         : sql``;
+  const ignored = options.ignoreAdmission
+    ? sql`and not ${options.ignoreAdmission(sql`admission`)}`
+    : sql``;
   return sql`(
     exists (
       select 1 from sandbox_workspace_mutation_admissions admission
@@ -114,6 +118,7 @@ export function sessionAttemptPendingWritersSql(
         and admission.session_id = ${attempt}.session_id
         and admission.settled_at is null
         ${unknownLegacyExec}
+        ${ignored}
         and (
           admission.attempt_id = ${attempt}.id
           or (admission.actor_kind = 'process' and exists (

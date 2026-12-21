@@ -50,7 +50,7 @@ const GROUPED = "\uE200cite\uE202turn3search1\uE202turn3view0\uE201";
  * stray closing delimiter comes later, after a complete handle.
  */
 const UNCLOSED = "\uE200cite\uE202\uE202";
-const ANSWER = `The permit is required from 1 July. ${HANDLE}\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en&utm_source=openai). ${GROUPED} That is all. ${UNCLOSED}\n\nAsk again ${HANDLE} any time.\uE201`;
+const ANSWER = `The permit is required from 1 July. ${HANDLE}\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en&utm_source=openai). ${GROUPED} That is all. ${UNCLOSED}\n\nAsk again ${HANDLE} any time.\uE201 citeturn0search1turn0news2`;
 const CLEAN =
   "The permit is required from 1 July.\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en). That is all.\n\nAsk again any time.";
 

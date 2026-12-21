@@ -38,6 +38,16 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
       "configuration read for compact UI clients; the existing getSession agent action already returns the full configuration",
   },
   {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/tool-event-bindings$/,
+    reason: "server-side verification for an embedding product projecting tool events as its user",
+  },
+  {
+    pattern:
+      /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/realtime\/webrtc\/connections$/,
+    reason:
+      "prepares a voice call's WebRTC connection in the caller's browser before they press Start; it only works with that browser's own offer",
+  },
+  {
     pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/model-settings$/,
     reason: "product API for session defaults; agents keep using session_set_model",
   },
@@ -125,6 +135,12 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     reason:
       "meeting recordings reach agents through the meetings_search, meeting_read, meeting_notes_save and meeting_update tools",
   },
+  {
+    pattern:
+      /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/realtime\/:realtimeId\/recording$/,
+    reason:
+      "a voice call's own client recording its caller's media; the chat's agent reads it through recording_audio and recording_frames",
+  },
 ];
 
 export function isActionCatalogExempt(path: string): boolean {
@@ -147,6 +163,11 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
   /** What an agent uses instead, when the person needn't do it in the browser. */
   agentAlternative?: string;
 }> = [
+  {
+    pattern: /^\w+ \/v1\/workspaces\/:workspaceId\/antigravity\//,
+    reason:
+      "managing a personal Google Antigravity connection requires the account owner's signed-in browser",
+  },
   {
     pattern:
       /^(PUT|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/bot$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/(bot|link)\/microsoft-sign-in$|^(POST|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/link$/,
@@ -435,6 +456,10 @@ const ACCESS_GATES: Readonly<Record<string, string | null>> = {
   requireWorkspaceContributorGrant: "sessions:create",
   requireWorkspaceSettingsGrant: "workspace:admin",
   requireWorkspaceSettingsAuthorization: "workspace:admin",
+  // A shared workspace's Members surface: `await requireWorkspaceMemberManagementAuthority(c, deps, workspaceId, "members:manage")`.
+  // Organization admins also get in through their managed session; the
+  // permission is what everyone else needs.
+  requireWorkspaceMemberManagementAuthority: null,
 };
 
 /**
@@ -634,6 +659,7 @@ export function registeredApiRoutes(): RegisteredRoute[] {
       integrationsEnabled: true,
       codexSubscriptionEnabled: true,
       supergrokSubscriptionEnabled: true,
+      antigravitySubscriptionEnabled: true,
       claudeSubscriptionEnabled: true,
       sandboxSelfhostedEnabled: true,
       sandboxDesktopEnabled: true,

@@ -51,7 +51,7 @@ export function AgentRowControls({
             ) : (
               <span className="flex min-w-0 flex-col">
                 Remove
-                <span className="text-xs text-fg-muted">{removeBlocked}</span>
+                <span className="text-xs text-og-fg-muted">{removeBlocked}</span>
               </span>
             )}
           </DropdownMenuItem>

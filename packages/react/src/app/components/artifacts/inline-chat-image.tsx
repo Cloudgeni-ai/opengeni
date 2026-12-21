@@ -1,5 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { RetainedArtifactMetadata, RetainedArtifactReference } from "@opengeni/sdk";
+import {
+  isTransientImageLoadError,
+  useAutomaticImageRetry,
+  useImageLoadRecovery,
+} from "../../../lib/image-load-recovery";
 import { isRetainedImageContentType, useRetainedImageObjectUrl } from "../../../artifacts";
 import { createWorkspaceRetainedArtifactLoader, useLightboxOptional } from "../../../timeline";
 import { useAppContext } from "../../app-context";
@@ -37,7 +42,7 @@ export function InlineChatImage(props: InlineChatImageProps) {
     >
       {/* Metadata must not change the height reserved before viewport entry. */}
       <div
-        className="flex w-full min-w-0 flex-col overflow-hidden rounded-md"
+        className="flex w-full min-w-0 flex-col overflow-hidden rounded-og-md"
         style={{ height: CHAT_IMAGE_HEIGHT }}
       >
         <InlineChatImageBody {...props} />
@@ -70,20 +75,29 @@ function InlineChatImageBody({
       ? { client, workspaceId, accessKeyVersion, artifact }
       : null;
   });
-  const [error, setError] = useState(false);
+  // "transient": the server couldn't be reached; it is asked again by itself.
+  const [error, setError] = useState<false | "transient" | "final">(false);
   const [retry, setRetry] = useState(0);
+  const quietRetry = useRef(false);
+  useAutomaticImageRetry(error === "transient", () => {
+    quietRetry.current = true;
+    setRetry((v) => v + 1);
+  });
   useEffect(() => {
     let active = true;
-    setError(false);
+    const quiet = quietRetry.current;
+    quietRetry.current = false;
+    if (!quiet) setError(false);
     void cachedRetainedMetadata(retainedImageCache(client), scope, () =>
       client.getRetainedArtifact(workspaceId, artifactId),
     )
       .then((artifact) => {
         if (!active) return;
         if (!usableImage(artifact, artifactId)) {
-          setError(true);
+          setError("final");
           return;
         }
+        setError(false);
         setLoaded((current) =>
           current?.artifact === artifact &&
           current.client === client &&
@@ -93,8 +107,8 @@ function InlineChatImageBody({
             : { client, workspaceId, accessKeyVersion, artifact },
         );
       })
-      .catch(() => {
-        if (active) setError(true);
+      .catch((cause: unknown) => {
+        if (active) setError(isTransientImageLoadError(cause) ? "transient" : "final");
       });
     return () => {
       active = false;
@@ -135,7 +149,7 @@ function InlineChatImageBody({
     loaded.artifact.artifactId !== artifactId
   )
     return (
-      <span role="status" className="p-2 text-xs text-fg-subtle">
+      <span role="status" className="p-2 text-xs text-og-fg-subtle">
         Loading image…
       </span>
     );
@@ -162,7 +176,7 @@ function InlineChatImageBody({
           to="/workspaces/$workspaceId/artifacts/files/$artifactId"
           params={{ workspaceId, artifactId }}
           search={fromSession ? { fromSession } : {}}
-          className="mt-1 inline-flex min-h-9 shrink-0 items-center text-xs og-link text-fg-muted hover:text-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+          className="mt-1 inline-flex min-h-9 shrink-0 items-center text-xs og-link text-og-fg-muted hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent"
         >
           Open in Artifacts
         </Link>
@@ -199,10 +213,10 @@ function LoadedImage({
 }) {
   const state = useRetainedImageObjectUrl(artifact, load);
   const lightbox = useLightboxOptional();
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(state.kind === "ready" ? state.url : null);
   if (state.kind === "loading")
     return (
-      <span role="status" className="p-2 text-xs text-fg-subtle">
+      <span role="status" className="p-2 text-xs text-og-fg-subtle">
         Loading image…
       </span>
     );
@@ -228,17 +242,17 @@ function LoadedImage({
         thumbnail
           ? "h-full w-full object-contain"
           : viewer
-            ? "block h-auto max-h-[calc(100dvh-12rem)] w-full min-w-0 rounded-md object-contain"
-            : "h-full w-full min-w-0 rounded-md object-contain"
+            ? "block h-auto max-h-[calc(100dvh-12rem)] w-full min-w-0 rounded-og-md object-contain"
+            : "h-full w-full min-w-0 rounded-og-md object-contain"
       }
-      onError={() => setFailed(true)}
+      onError={onError}
     />
   );
   return lightbox && !thumbnail ? (
     <button
       type="button"
       aria-label={`Expand ${alt || "image"}`}
-      className={`block w-full min-w-0 cursor-zoom-in rounded-md outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-bg ${viewer ? "" : "h-full"}`}
+      className={`block w-full min-w-0 cursor-zoom-in rounded-og-md outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-og-bg ${viewer ? "" : "h-full"}`}
       onClick={(event) => lightbox.open(state.url, alt, event.currentTarget, "Image")}
     >
       {image}

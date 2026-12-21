@@ -1,26 +1,18 @@
 import { proxyActivities } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 import type {
   ArchivedSessionRequest,
   SessionArchiveRestoreRequest,
 } from "../activities/session-archive";
 
-const stopActivity = proxyActivities<Pick<typeof activities, "stopArchivedSessionWork">>({
-  startToCloseTimeout: "2 minutes",
-  retry: { initialInterval: "5 seconds", backoffCoefficient: 2, maximumInterval: "2 minutes" },
-});
+const stopActivity = proxyActivities<Pick<typeof activities, "stopArchivedSessionWork">>(
+  WORKFLOW_ACTIVITY_OPTIONS.stopArchivedSessionWork,
+);
 
-const storeActivity = proxyActivities<Pick<typeof activities, "storeArchivedSession">>({
-  startToCloseTimeout: "30 minutes",
-  // Cancelled work takes a moment to settle; after about two hours the
-  // maintenance pass, which stores archived chats first, takes over.
-  retry: {
-    initialInterval: "15 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "5 minutes",
-    maximumAttempts: 30,
-  },
-});
+const storeActivity = proxyActivities<Pick<typeof activities, "storeArchivedSession">>(
+  WORKFLOW_ACTIVITY_OPTIONS.storeArchivedSession,
+);
 
 /**
  * Started with a delay when a person archives a chat, so it runs when the
@@ -37,17 +29,9 @@ export async function sessionArchiveRequestWorkflow(input: ArchivedSessionReques
   }
 }
 
-const restoreActivity = proxyActivities<Pick<typeof activities, "restoreArchivedSessions">>({
-  startToCloseTimeout: "30 minutes",
-  // A failed restore leaves the chat stored; the maintenance pass also
-  // finishes a restore this workflow gives up on.
-  retry: {
-    initialInterval: "15 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "5 minutes",
-    maximumAttempts: 20,
-  },
-});
+const restoreActivity = proxyActivities<Pick<typeof activities, "restoreArchivedSessions">>(
+  WORKFLOW_ACTIVITY_OPTIONS.restoreArchivedSessions,
+);
 
 /**
  * Started when someone restores an archived chat whose content is in

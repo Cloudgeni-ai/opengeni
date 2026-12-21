@@ -289,6 +289,9 @@ export {
   toolReviewDetails,
 } from "@opengeni/contracts/tool-review-presentation";
 export type {
+  AntigravityAccount,
+  AntigravityAccountModel,
+  AntigravityAccountsResponse,
   SubscriptionAccountSummary,
   SubscriptionPoolSettings,
   ClaudeSubscriptionSetupTokenRequest,
@@ -335,15 +338,25 @@ export { observedSessionSequence, SESSION_SEQUENCE_HEADER } from "./session-sequ
 export type { Chats } from "./chats";
 export type { AsUserOptions, ServiceContext } from "./embedding-client";
 export {
+  NOTIFICATION_PLATFORM_ORIGIN_TYPES,
   OPENGENI_TEST_REQUEST_NIL_ID,
   OPENGENI_WEBHOOK_HEADERS,
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
   OpenGeniSignatureError,
   WORKSPACE_WEBHOOK_EVENT_TYPES,
+  isKnownNotificationPlatformOriginType,
   signOpenGeniPayload,
   verifyCredentialProviderRequest,
   verifyOpenGeniSignature,
   verifyWebhookEvent,
+} from "./workspace-integrations";
+export type {
+  AgentNotificationOrigin,
+  NotificationOrigin,
+  NotificationOriginFactValue,
+  NotificationPlatformOriginFacts,
+  NotificationPlatformOriginType,
+  PlatformNotificationOrigin,
 } from "./workspace-integrations";
 export {
   agentFileToDefinition,
@@ -665,15 +678,23 @@ export {
   OpenGeniSessionListCursorError,
   OpenGeniStreamError,
   formatErrorMessage,
+  describeErrorMessage,
+  englishErrorMessages,
   isMaintenanceError,
   isApprovalRequiresAccountOwnerError,
   APPROVAL_REQUIRES_ACCOUNT_OWNER_CODE,
+  stopNeedsConfirmation,
+  STOP_NEEDS_CONFIRMATION_CODE,
   isRetryableStreamError,
   OPENGENI_MAINTENANCE_ERROR_CODE,
   NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE,
   isNativePushUnavailableError,
 } from "./errors";
-export type { OpenGeniSecureContextRequiredReason } from "./errors";
+export type {
+  ErrorMessageDescription,
+  ErrorMessageId,
+  OpenGeniSecureContextRequiredReason,
+} from "./errors";
 export { isTransientRequestError } from "./read-retry";
 export type { OpenGeniReadRetryOptions } from "./read-retry";
 export {
@@ -812,6 +833,28 @@ export type {
   RealtimeControllerTransportStarter,
 } from "./codex-realtime-controller";
 export { codexRealtimeFailureCode, codexRealtimeRefusal } from "./codex-realtime-controller";
+export {
+  CALL_RECORDER_AUDIO_TIMESLICE_MS,
+  CALL_RECORDER_FRAME_INTERVAL_MS,
+  CALL_RECORDER_FRAME_MAX_LONG_SIDE,
+  CALL_RECORDER_FRAME_MAX_SHORT_SIDE,
+  callRecorderFrameSize,
+  callRecorderClientFromTransport,
+  createCallRecorder,
+  nativeCallCaptureSources,
+  webCallCaptureSources,
+} from "./call-recorder";
+export type {
+  CallAudioCapture,
+  CallCaptureSink,
+  CallCaptureSources,
+  CallFrameCapture,
+  CallRecorder,
+  CallRecorderClient,
+  CallRecorderSnapshot,
+  CreateCallRecorderOptions,
+  NativeCallCapture,
+} from "./call-recorder";
 export {
   createGatewayRealtimeTransportStarter,
   createRealtimeWebsocketTransportStarter,
@@ -1239,6 +1282,8 @@ export type {
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
   CodexRealtimeWebrtcVersion,
+  PrepareSessionRealtimeConnectionRequest,
+  PrepareSessionRealtimeConnectionResponse,
   GatewayRealtimeConnectRequest,
   GatewayRealtimeConnectResponse,
   GatewayRealtimeInitialItem,
@@ -1332,9 +1377,18 @@ export type {
   SetOrganizationCustomModelListPriceRequest,
   SetWorkspaceModelKeyListPriceRequest,
   ModelPriceBasisModelsResponse,
+  OrganizationDeploymentModel,
+  OrganizationDeploymentModelsResponse,
+  SetOrganizationDeploymentModelListPriceRequest,
   WorkspaceModelAccessPolicy,
   OrganizationModelDefaults,
   UpdateOrganizationModelDefaultsRequest,
+  OrganizationInstructionPolicy,
+  OrganizationInstructionPolicyActivationEvent,
+  OrganizationInstructionPolicyRevision,
+  OrganizationInstructionPolicyRevisionSummary,
+  SaveOrganizationInstructionPolicyRequest,
+  RollbackOrganizationInstructionPolicyRequest,
   ModelAccountRotationMode,
   ModelAccountSettingKey,
   ModelAccountSettingSource,

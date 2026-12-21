@@ -16,6 +16,7 @@ import {
 import {
   resolveSessionFirstPartyMcpTools,
   resolveFirstPartyMcpToolPolicy,
+  currentSandboxBackendFor,
   sandboxBackendServed,
   unservedSandboxBackendMessage,
   type FirstPartyMcpToolPolicySettings,
@@ -60,7 +61,10 @@ import {
   type KnowledgeContext,
   dbSql,
   deleteScheduledTask,
+  acknowledgeScheduledTaskScheduleReconciliation,
+  discardScheduledTaskScheduleReconciliation,
   enqueueScheduledTaskScheduleReconciliation,
+  pendingScheduledTaskScheduleReconciliationId,
   wakeScheduledTaskEventSubscriptions,
   getEnrollment,
   getLiveEnrollmentConnection,
@@ -110,6 +114,7 @@ import {
   resolveAgentPersonalGitHubRepositoryResources,
 } from "./agent-personal-github-resources";
 import { knowledgeContextForAccess } from "./knowledge";
+import { noteSecretReferencesSaved } from "./vaults/saved-references";
 import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owner";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -827,6 +832,13 @@ export async function createValidatedScheduledTask(input: {
           "events" in input.payload ? input.payload.events?.triggers : undefined,
         ),
     });
+  // Secret references the task keeps are used by its runs, in other chats.
+  await noteSecretReferencesSaved(input.db, {
+    accountId: input.grant.accountId,
+    workspaceId: input.grant.workspaceId,
+    subjectId: input.grant.subjectId,
+    value: input.payload,
+  });
   // Every run is billed as whoever set the task up: in the app, plan credit
   // first; over the API, credits only.
   const billingOrigin = await resolveTurnBillingOrigin(input.db, {
@@ -865,6 +877,9 @@ export async function createValidatedScheduledTask(input: {
         ...(creatorLocked ? { creatorLocked } : {}),
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
       });
+      // createScheduledTask commits the schedule's registration entry with
+      // the row, so a schedule the request never registers (a stopped
+      // process, a lost answer) is still registered by the pump.
       await recordScheduledTaskAccountChoiceChanges(transaction, {
         grant: input.grant,
         taskId: task.id,
@@ -1160,6 +1175,13 @@ export async function updateScheduledTaskForApi(
 ): Promise<ScheduledTask> {
   const workspaceId = grant.workspaceId;
   const beforeUpdateCommit = update.beforeUpdateCommit;
+  // Secret references the task keeps are used by its runs, in other chats.
+  await noteSecretReferencesSaved(db, {
+    accountId: grant.accountId,
+    workspaceId,
+    subjectId: grant.subjectId,
+    value: update,
+  });
   // An API caller's edit makes every later run API use (credits only).
   // Pausing spends nothing, so it leaves the origin alone.
   const pauseOnly = Object.keys(update).length === 1 && update.status === "paused";
@@ -1760,6 +1782,12 @@ export async function validateScheduledTaskMachineTarget(input: {
   reusableSessionId?: string | null;
   /** The schedule runs as the workspace, so a person's own machine is out. */
   workspaceRun?: boolean;
+  /**
+   * The backend already saved on the schedule. When it is a removed backend
+   * (OpenSandbox) and unchanged, it is judged by the backend it runs on now,
+   * as its generated runs are; a new selection of it is still refused.
+   */
+  savedSandboxBackend?: ScheduledTaskAgentConfig["sandboxBackend"];
 }): Promise<{
   sandboxId: string;
   enrollmentId: string;
@@ -1769,7 +1797,11 @@ export async function validateScheduledTaskMachineTarget(input: {
   // Generated runs create their session with this backend, so refuse at save
   // time what the deployment does not serve (see sandboxBackendServed). A
   // reusable chat that already exists keeps its placement, as at admission.
-  const requestedBackend = input.agentConfig.sandboxBackend;
+  const requestedBackend =
+    input.agentConfig.sandboxBackend !== undefined &&
+    input.agentConfig.sandboxBackend === input.savedSandboxBackend
+      ? currentSandboxBackendFor(input.settings, input.agentConfig.sandboxBackend)
+      : input.agentConfig.sandboxBackend;
   if (requestedBackend !== undefined && !sandboxBackendServed(input.settings, requestedBackend)) {
     throw new HTTPException(422, {
       message: unservedSandboxBackendMessage(input.settings, requestedBackend),
@@ -1809,7 +1841,7 @@ export async function validateScheduledTaskMachineTarget(input: {
   if (!machineTarget) {
     if (
       input.runMode !== "existing_session" &&
-      (input.agentConfig.sandboxBackend ?? input.settings.sandboxBackend) === "selfhosted"
+      (requestedBackend ?? input.settings.sandboxBackend) === "selfhosted"
     ) {
       throw new HTTPException(422, {
         message:
@@ -2140,6 +2172,16 @@ async function withScheduledTaskEventsUpdate(
         ...(input.eventSourceFetch ? { fetch: input.eventSourceFetch } : {}),
       })
     : null;
+  // Secret references the triggers keep (MCP arguments, conditions) are used
+  // by every event that fires them, in other chats.
+  if (events) {
+    await noteSecretReferencesSaved(input.db, {
+      accountId: existing.accountId,
+      workspaceId: existing.workspaceId,
+      subjectId: input.grant.subjectId,
+      value: input.payload.events,
+    });
+  }
   if (!events && update.schedule) {
     await validateScheduleForExistingEvents({
       db: input.db,
@@ -2848,6 +2890,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       grant: input.grant,
       runMode: nextRunMode,
       agentConfig: update.agentConfig ?? input.existing.agentConfig,
+      savedSandboxBackend: input.existing.agentConfig.sandboxBackend,
       // A schedule nobody owns can't move onto someone's own machine; one it
       // already names stays as it is (its runs refuse it at admission).
       workspaceRun:
@@ -2980,7 +3023,7 @@ export async function restoreScheduledTask(
   previous: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
   const { task } = previous;
-  return await updateScheduledTask(db, task.workspaceId, task.id, {
+  const restored = {
     name: task.name,
     status: task.status,
     schedule: task.schedule,
@@ -2994,7 +3037,20 @@ export async function restoreScheduledTask(
     rigId: task.rigId,
     metadata: task.metadata,
     clonePersonalResourceAuthorityFromRevision: task.authorityRevision,
-  });
+  };
+  // The old payload is saved again, with the references it keeps; an item
+  // one of them names may have been created since they were first saved.
+  // Best effort: the payload was noted when it was first saved, and this runs
+  // while undoing a failed edit, which must not fail over bookkeeping (for
+  // example when the owner has left the workspace). The note runs in its own
+  // savepoint, so a failure leaves this transaction usable.
+  await noteSecretReferencesSaved(db, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    subjectId: task.ownerSubjectId ?? task.createdBy.subjectId,
+    value: restored,
+  }).catch(() => undefined);
+  return await updateScheduledTask(db, task.workspaceId, task.id, restored);
 }
 
 /**
@@ -3010,15 +3066,32 @@ export class ScheduledTaskScheduleUnavailableError extends Error {
 }
 
 /**
+ * The scheduler answered and refused the write for now (Temporal's
+ * RESOURCE_EXHAUSTED: a rate, capacity or count limit). Nothing was applied,
+ * so this is a definite rejection, not an unknown outcome: the write is
+ * undone and the caller told, since a limit can refuse every later retry too.
+ * The same write can succeed once the limit allows it.
+ */
+export class ScheduledTaskScheduleRefusedError extends Error {
+  constructor(cause: unknown) {
+    super(errorMessage(cause), { cause });
+    this.name = "ScheduledTaskScheduleRefusedError";
+  }
+}
+
+/**
  * Why a scheduled-task write could not be brought in line with Temporal:
  * - `scheduler_unavailable`: Temporal was unreachable and the retry could not
  *   be queued durably either.
+ * - `scheduler_refused`: Temporal refused the write for now (a rate or
+ *   capacity limit); retrying later can succeed.
  * - `scheduler_error`: Temporal (or the sync itself) answered with an error;
  *   repeating the same write is expected to fail the same way.
  * - `storage_error`: the writer lock or its transaction commit failed.
  */
 export type ScheduledTaskSyncFailureReason =
   | "scheduler_unavailable"
+  | "scheduler_refused"
   | "scheduler_error"
   | "storage_error";
 
@@ -3031,7 +3104,9 @@ export class ScheduledTaskSyncError extends Error {
     persistenceRestored: boolean,
     reason: ScheduledTaskSyncFailureReason = cause instanceof ScheduledTaskScheduleUnavailableError
       ? "scheduler_unavailable"
-      : "scheduler_error",
+      : cause instanceof ScheduledTaskScheduleRefusedError
+        ? "scheduler_refused"
+        : "scheduler_error",
   ) {
     super(errorMessage(cause), { cause });
     this.name = "ScheduledTaskSyncError";
@@ -3053,13 +3128,18 @@ export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" };
  * undoing it would turn a short scheduler outage into a lost request. Runs in
  * the synchronizer's locked transaction; a savepoint keeps a failed enqueue
  * from poisoning the compensation that follows it.
+ *
+ * A write that pauses the task is also kept when the scheduler refused it
+ * for a limit (`keepRefused`): undoing it would set the task active again
+ * and its schedule would keep firing while the scheduler throttles.
  */
 async function deferUnavailableScheduleSync(
   db: Database,
   task: Pick<ScheduledTask, "id" | "workspaceId">,
   error: unknown,
+  keepRefused = false,
 ): Promise<boolean> {
-  if (!(error instanceof ScheduledTaskScheduleUnavailableError)) return false;
+  if (!keptOnScheduleFailure(error, keepRefused)) return false;
   try {
     await db.transaction(async (tx) => {
       await enqueueScheduledTaskScheduleReconciliation(tx, task.workspaceId, task.id);
@@ -3068,6 +3148,13 @@ async function deferUnavailableScheduleSync(
   } catch {
     return false;
   }
+}
+
+function keptOnScheduleFailure(error: unknown, keepRefused: boolean): boolean {
+  return (
+    error instanceof ScheduledTaskScheduleUnavailableError ||
+    (keepRefused && error instanceof ScheduledTaskScheduleRefusedError)
+  );
 }
 
 /**
@@ -3120,6 +3207,13 @@ export async function syncCreatedScheduledTask(input: {
   task: ScheduledTask;
 }): Promise<ScheduledTaskSyncResult> {
   let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
+  // The registration entry committed with the row. Read before the sync, so
+  // an entry queued again later (a new id) is never acknowledged here.
+  const registration = await pendingScheduledTaskScheduleReconciliationId(
+    input.db,
+    input.task.workspaceId,
+    input.task.id,
+  ).catch(() => null);
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
@@ -3135,6 +3229,12 @@ export async function syncCreatedScheduledTask(input: {
           await db.transaction(async (tx) => {
             await requireUnchangedScheduledTaskForCompensation(tx, input.task);
             await deleteScheduledTask(tx, input.task.workspaceId, input.task.id);
+            // The deletion's own cleanup removes any external schedule.
+            await discardScheduledTaskScheduleReconciliation(
+              tx,
+              input.task.workspaceId,
+              input.task.id,
+            );
           });
         } catch {
           persistenceRestored = false;
@@ -3146,8 +3246,16 @@ export async function syncCreatedScheduledTask(input: {
     if (error instanceof ScheduledTaskSyncError) throw error;
     // Lock admission or transaction commit failed. No committed restoration
     // was acknowledged; never compensate outside the synchronizer's lock.
+    // The registration entry stays, so the pump still registers the saved task.
     throw new ScheduledTaskSyncError(error, false, "storage_error");
   }
+  // Registered: settle the entry. If this fails, the pump syncs once more.
+  if (schedule === "synced" && registration !== null)
+    await acknowledgeScheduledTaskScheduleReconciliation(
+      input.db,
+      input.task.workspaceId,
+      registration,
+    ).catch(() => undefined);
   return { schedule };
 }
 
@@ -3176,11 +3284,23 @@ export async function syncUpdatedScheduledTask(input: {
   task: ScheduledTask;
 }): Promise<ScheduledTaskSyncResult> {
   let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
+  // A pause only stops work, and fires check the saved status, so the saved
+  // pause already stops runs. Undoing it would resume a schedule its owner,
+  // an admin or an agent turned off. Anything that starts or widens runs is
+  // still undone on a refusal.
+  const pauses = input.previous.task.status !== "paused" && input.task.status === "paused";
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
-        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+        if (await deferUnavailableScheduleSync(db, input.task, error, pauses)) {
+          schedule = "pending";
+          return null;
+        }
+        // The retry could not be queued, but the saved pause already stops
+        // runs: answer the pause as done, with the scheduler still behind it,
+        // rather than as a failure the caller would show as not paused.
+        if (pauses && keptOnScheduleFailure(error, true)) {
           schedule = "pending";
           return null;
         }

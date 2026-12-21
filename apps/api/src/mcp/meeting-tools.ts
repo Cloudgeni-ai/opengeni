@@ -29,6 +29,7 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
+  correctRecordingTranscriptWords,
   getRecording,
   getRecordingSearchDetails,
   getRecordingTranscriptPage,
@@ -51,12 +52,14 @@ import {
   RecordingConflictError,
   RecordingForbiddenError,
   RecordingNotFoundError,
+  editRecordingNote,
   saveRecordingNote,
   updateRecording,
   updateRecordingSpeakers,
   type OwnRecordingWorkspace,
   type RecordingActor,
   type RecordingImageRecord,
+  type TranscriptWordCorrectionOutcome,
 } from "@opengeni/db";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import sharp from "sharp";
@@ -209,6 +212,32 @@ function decodeSearchCursor(value: string): { startedAt: Date; id: string } | nu
 
 function failure(json: JsonResult, code: string, message: string) {
   return { ...json({ error: { code, message } }), isError: true };
+}
+
+/** Transcript word corrections that could not be placed; nothing was saved. */
+class CorrectionRefused extends Error {
+  constructor(readonly outcome: Extract<TranscriptWordCorrectionOutcome, { ok: false }>) {
+    super(outcome.refusal);
+  }
+}
+
+/** Corrected or refused lines as meeting_read shows them. */
+function correctionLines(
+  outcome: TranscriptWordCorrectionOutcome,
+  lines: TranscriptWordCorrectionOutcome["lines"],
+): string[] {
+  const names = new Map(outcome.speakers.map((speaker) => [speaker.label, speakerName(speaker)]));
+  return lines.flatMap((line) =>
+    joinTurns(
+      line.map((segment) => ({
+        startMilliseconds: segment.startMilliseconds,
+        speaker: segment.speakerLabel
+          ? (names.get(segment.speakerLabel) ?? segment.speakerLabel)
+          : null,
+        text: segment.text,
+      })),
+    ).map(renderLine),
+  );
 }
 
 /** How a meeting is linked for the person in chat Markdown. */
@@ -452,7 +481,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_read",
     {
       description:
-        'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. Its named is true when a person or a calendar event gave it its title, and false while its title is only a stand-in (the default, or one guessed from the app or from what was said). The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on. Images people added at a moment (screenshots and photos) show as lines like "[12:40] Image 2: screenshot of Safari, …"; pass images true to also get those pictures, each with the text of the window it shows. Link a meeting for the person as [its title](meeting:<id>).',
+        'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. Its named is true when a person or a calendar event gave it its title, and false while its title is only a stand-in (the default, or one guessed from the app or from what was said). The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long notes or a long notepad end with a mark saying how much is not shown; pass notesFrom or notepadFrom to read on from that character. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on. Images people added at a moment (screenshots and photos) show as lines like "[12:40] Image 2: screenshot of Safari, …"; pass images true to also get those pictures, each with the text of the window it shows. Link a meeting for the person as [its title](meeting:<id>).',
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         from: z
@@ -482,6 +511,20 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           .describe(
             `Also return the pictures of the images in what this call reads (at most ${MEETING_READ_IMAGE_LIMIT}), each with its window's text. A picture costs about 1,000 to 2,000 tokens.`,
           ),
+        notesFrom: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe(
+            "Read only the notes, from this character on (the number in their cut mark), with their revision.",
+          ),
+        notepadFrom: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Read only the notepad, from this character on (the number in its cut mark)."),
       },
     },
     async (request) => {
@@ -502,6 +545,28 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return notVisible();
         throw error;
+      }
+      if (request.notesFrom !== undefined || request.notepadFrom !== undefined) {
+        const notes = await listRecordingNotes(deps.db, { ...who, recordingId: recording.id });
+        const written = notes.find((note) => note.kind === "notes");
+        const notepad = notes.find((note) => note.kind === "notepad");
+        return json({
+          ...(request.notesFrom !== undefined
+            ? {
+                notes: written
+                  ? {
+                      revision: written.revision,
+                      text: noteText(written, "notesFrom", request.notesFrom),
+                    }
+                  : { revision: 0, text: null },
+              }
+            : {}),
+          ...(request.notepadFrom !== undefined
+            ? {
+                notepad: notepad ? noteText(notepad, "notepadFrom", request.notepadFrom) : null,
+              }
+            : {}),
+        });
       }
       // Details come with the first part only; later parts carry just lines.
       const first = cursor === undefined;
@@ -648,14 +713,39 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_notes_save",
     {
       description:
-        "Save a meeting's notes: its written-up summary, decisions and action items in Markdown, shown on the meeting page to everyone who can see the meeting. This replaces the notes as a whole. Read the meeting with meeting_read first and pass the notes' revision as expectedRevision (0 when it has none), so edits someone made meanwhile are not overwritten. The notepad people wrote during the meeting is never changed. Pass title to name the meeting after what it was about; it is used only while nobody gave the meeting a name and no calendar event named it.",
+        "Save a meeting's notes: its written-up summary, decisions and action items in Markdown, shown on the meeting page to everyone who can see the meeting. Pass notes to replace them as a whole, or edits to change only parts of them and keep the rest as it is, which is how to add to or fix notes someone already wrote. Read the meeting with meeting_read first and pass the notes' revision as expectedRevision (0 when it has none), so edits someone made meanwhile are not overwritten. The notepad people wrote during the meeting is never changed. Pass title to name the meeting after what it was about; it is used only while nobody gave the meeting a name and no calendar event named it.",
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         notes: z
           .string()
           .min(1)
           .max(RECORDING_NOTE_MAX_BYTES)
-          .describe("The complete notes, in Markdown."),
+          .optional()
+          .describe("The complete notes, in Markdown. Give notes or edits, not both."),
+        edits: z
+          .array(
+            z.object({
+              oldText: z
+                .string()
+                .min(1)
+                .max(RECORDING_NOTE_MAX_BYTES)
+                .describe(
+                  "Exact text from the notes as they are now, occurring exactly once; include enough of it to be unique.",
+                ),
+              newText: z
+                .string()
+                .max(RECORDING_NOTE_MAX_BYTES)
+                .describe(
+                  "What replaces it: to add after a line, repeat that line and append; empty removes it.",
+                ),
+            }),
+          )
+          .min(1)
+          .max(50)
+          .optional()
+          .describe(
+            "Changes to make in order, each to the notes as the changes before it left them. If one doesn't fit, nothing is saved.",
+          ),
         expectedRevision: z
           .number()
           .int()
@@ -671,7 +761,13 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       },
     },
     async (request) => {
-      if (new TextEncoder().encode(request.notes).length > RECORDING_NOTE_MAX_BYTES) {
+      if ((request.notes === undefined) === (request.edits === undefined)) {
+        return failure(json, "notes_or_edits", "Pass either notes or edits.");
+      }
+      if (
+        request.notes !== undefined &&
+        new TextEncoder().encode(request.notes).length > RECORDING_NOTE_MAX_BYTES
+      ) {
         return failure(json, "notes_too_long", "Notes can be at most 256 KiB; shorten them.");
       }
       const { who, readOnly } = await actorForMeeting(request.meetingId, "sessions:create");
@@ -698,14 +794,24 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           );
       }
       try {
-        const saved = await saveRecordingNote(deps.db, {
-          ...who,
-          recordingId: request.meetingId,
-          kind: "notes",
-          body: request.notes,
-          expectedRevision: request.expectedRevision,
-          sessionId,
-        });
+        const saved =
+          request.edits !== undefined
+            ? await editRecordingNote(deps.db, {
+                ...who,
+                recordingId: request.meetingId,
+                kind: "notes",
+                edits: request.edits,
+                expectedRevision: request.expectedRevision,
+                sessionId,
+              })
+            : await saveRecordingNote(deps.db, {
+                ...who,
+                recordingId: request.meetingId,
+                kind: "notes",
+                body: request.notes!,
+                expectedRevision: request.expectedRevision,
+                sessionId,
+              });
         // Named from the conversation only over a date or app name; a
         // person's or a calendar event's name stays. The notes are saved
         // whatever happens to the name: a blank one is ignored, a long one
@@ -727,6 +833,19 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
         });
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return notVisible();
+        if (
+          error instanceof RecordingConflictError &&
+          (error.code === "edit_not_found" || error.code === "edit_ambiguous")
+        ) {
+          return failure(
+            json,
+            error.code,
+            `${error.message}. Nothing was saved. Read the notes again with meeting_read and give exact text that occurs once.`,
+          );
+        }
+        if (error instanceof RecordingConflictError && error.code === "notes_too_long") {
+          return failure(json, "notes_too_long", "Notes can be at most 256 KiB; shorten them.");
+        }
         if (error instanceof RecordingConflictError && error.code === "notes_changed") {
           if (who.only)
             return failure(
@@ -752,7 +871,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_update",
     {
       description:
-        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, or name its speakers. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me; meeting_read's recordedByYou says whether they did.",
+        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, name its speakers, or correct misheard words in its transcript. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me; meeting_read's recordedByYou says whether they did. A word correction changes only those words in that one line, never its speaker or the notes, and correcting them back restores what was transcribed.",
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         title: z
@@ -787,6 +906,40 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           .describe(
             "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion. A name that matches exactly one person in the workspace's people directory is linked to that person.",
           ),
+        corrections: z
+          .array(
+            z.object({
+              at: z
+                .string()
+                .max(12)
+                .describe('The stamp of the line as meeting_read shows it, such as "12:31".'),
+              words: z
+                .string()
+                .min(1)
+                .max(1_000)
+                .describe(
+                  "The words to correct, exactly as the line reads now; they must occur in it once.",
+                ),
+              correction: z
+                .string()
+                .max(1_000)
+                .describe("What they should say; empty removes them."),
+            }),
+          )
+          .min(1)
+          .max(20)
+          .optional()
+          .describe(
+            "Misheard words to correct in the current transcript, each in the line at its stamp. All are saved or none: words not found once in the line, or changed by someone since, are refused with the line as it reads now.",
+          ),
+        transcriptVersion: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe(
+            "The transcript's version from meeting_read, required with corrections; they are refused when the meeting's transcript is no longer that version.",
+          ),
       },
     },
     async (request) => {
@@ -794,8 +947,38 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       if (request.title !== undefined && !title) {
         return failure(json, "invalid_title", "Give the meeting a name that isn't blank.");
       }
-      if (title === undefined && request.visibility === undefined && !request.speakers) {
-        return failure(json, "nothing_to_change", "Pass a title, a visibility or speakers.");
+      if (
+        title === undefined &&
+        request.visibility === undefined &&
+        !request.speakers &&
+        !request.corrections
+      ) {
+        return failure(
+          json,
+          "nothing_to_change",
+          "Pass a title, a visibility, speakers or corrections.",
+        );
+      }
+      const corrections: Array<{ atMilliseconds: number; words: string; correction: string }> = [];
+      if (request.corrections) {
+        if (request.transcriptVersion === undefined) {
+          return failure(
+            json,
+            "version_required",
+            "Pass transcriptVersion, the transcript's version from meeting_read, with corrections.",
+          );
+        }
+        for (const correction of request.corrections) {
+          const atMilliseconds = parseMeetingTimestamp(correction.at);
+          if (atMilliseconds === null) {
+            return failure(
+              json,
+              "invalid_time",
+              'Give each correction\'s at as the line\'s stamp, "m:ss" or "h:mm:ss".',
+            );
+          }
+          corrections.push({ ...correction, atMilliseconds });
+        }
       }
       const { who, recordedIn, readOnly } = await actorForMeeting(
         request.meetingId,
@@ -947,7 +1130,19 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
               : was.personId === null && was.name === assignment.name)
           );
         });
-        const { updated, named } = await deps.db.transaction(async (tx) => {
+        const { updated, named, corrected } = await deps.db.transaction(async (tx) => {
+          // Corrections first: one that can't be placed leaves everything as it was.
+          let words: Extract<TranscriptWordCorrectionOutcome, { ok: true }> | undefined;
+          if (corrections.length > 0) {
+            const outcome = await correctRecordingTranscriptWords(tx, {
+              ...who,
+              recordingId: recording.id,
+              versionNumber: request.transcriptVersion!,
+              corrections,
+            });
+            if (!outcome.ok) throw new CorrectionRefused(outcome);
+            words = outcome;
+          }
           const saved =
             renaming || resharing
               ? await updateRecording(tx, {
@@ -970,7 +1165,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
             const labels = new Set(assignments.map((assignment) => assignment.label));
             speakers = all.filter((speaker) => labels.has(speaker.label));
           }
-          return { updated: saved, named: speakers };
+          return { updated: saved, named: speakers, corrected: words };
         });
         // Truthful when it was already so: the same name, sharing or speakers.
         const changed =
@@ -980,6 +1175,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           (updated.sharedWorkspaceId ?? null) !== (recording.sharedWorkspaceId ?? null) ||
           JSON.stringify(updated.reachWorkspaceIds ?? null) !==
             JSON.stringify(recording.reachWorkspaceIds ?? null) ||
+          (corrected?.changedSegments ?? 0) > 0 ||
           (named ?? []).some((speaker) => {
             const was = before.get(speaker.label);
             return (
@@ -1004,9 +1200,32 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
                 })),
               }
             : {}),
+          ...(corrected
+            ? {
+                transcriptVersion: corrected.version.versionNumber,
+                corrected: correctionLines(corrected, corrected.lines),
+              }
+            : {}),
           link: meetingLink(recording.id),
         });
       } catch (error) {
+        if (error instanceof CorrectionRefused) {
+          return correctionRefused(
+            error.outcome,
+            request.corrections ?? [],
+            request.transcriptVersion,
+          );
+        }
+        if (
+          (error instanceof RecordingNotFoundError && error.message === "Transcript not found") ||
+          (error instanceof RecordingConflictError && error.code === "transcript_not_ready")
+        ) {
+          return failure(
+            json,
+            "transcript_not_ready",
+            "This meeting has no finished transcript yet; correct its words once it has.",
+          );
+        }
         if (error instanceof RecordingNotFoundError && error.message === "Person not found") {
           return failure(
             json,
@@ -1030,6 +1249,60 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       "not_owner",
       "Only the person who recorded this meeting can share it or make it Only me.",
     );
+  }
+
+  /** Why corrections were refused, with the lines as they read now; nothing was saved. */
+  function correctionRefused(
+    outcome: Extract<TranscriptWordCorrectionOutcome, { ok: false }>,
+    asked: ReadonlyArray<{ at: string; words: string }>,
+    askedVersion: number | undefined,
+  ) {
+    const fix = asked[outcome.correction];
+    const quoted = JSON.stringify(fix?.words ?? "");
+    const at = fix?.at ?? "";
+    const message = (() => {
+      switch (outcome.refusal) {
+        case "version_changed":
+          return `The transcript is now version ${outcome.version.versionNumber}, not ${askedVersion}. Read the lines again with meeting_read and correct them there.`;
+        case "line_not_found":
+          return `No line starts at ${at}. Give the stamp of the line as meeting_read shows it; lines starting near it are below.`;
+        case "words_not_found":
+          return `${quoted} is not in the line at ${at}. It reads as below now (someone may have corrected it since); pass the words exactly as it reads.`;
+        case "words_ambiguous":
+          return `${quoted} is in the line at ${at} more than once. Include enough of the words around it that it occurs once.`;
+        case "words_span_segments":
+          return `${quoted} runs across two parts of the line at ${at}, which are corrected separately. Correct the words in each part (below) as two corrections.`;
+        case "segment_emptied":
+          return `Correcting ${quoted} would leave a part of the line at ${at} with no words. Correct it to something instead.`;
+      }
+    })();
+    const which =
+      asked.length > 1 ? `Correction ${outcome.correction + 1} of ${asked.length}: ` : "";
+    return {
+      ...json({
+        error: {
+          code: outcome.refusal,
+          message: `${which}${message} Nothing was saved.`,
+        },
+        ...(outcome.lines.length > 0
+          ? {
+              lines: correctionLines(outcome, outcome.lines),
+              ...(outcome.refusal === "words_span_segments"
+                ? {
+                    parts: [
+                      ...new Map(
+                        outcome.lines
+                          .flat()
+                          .map((segment) => [segment.index, segment.text.trim()] as const),
+                      ).values(),
+                    ],
+                  }
+                : {}),
+            }
+          : {}),
+      }),
+      isError: true,
+    };
   }
 
   /** The one person in the meeting's people directory with this name, if exactly one. */
@@ -1107,10 +1380,19 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
   }
 }
 
-/** A note's text, cut at MEETING_READ_NOTE_CHARS with a mark saying so. */
-function noteText(note: RecordingNote): string {
-  if (note.body.length <= MEETING_READ_NOTE_CHARS) return note.body;
-  return `${note.body.slice(0, MEETING_READ_NOTE_CHARS)}\n\n[… ${note.body.length - MEETING_READ_NOTE_CHARS} more characters not shown]`;
+/**
+ * A note's text from `start`, cut at MEETING_READ_NOTE_CHARS with a mark
+ * saying how much is left and how to read on from where it was cut.
+ */
+function noteText(
+  note: RecordingNote,
+  readOn: "notesFrom" | "notepadFrom" = note.kind === "notes" ? "notesFrom" : "notepadFrom",
+  start = 0,
+): string {
+  const end = start + MEETING_READ_NOTE_CHARS;
+  const text = note.body.slice(start, end);
+  if (end >= note.body.length) return text;
+  return `${text}\n\n[… ${note.body.length - end} more characters not shown; pass ${readOn} ${end} to read on]`;
 }
 
 function transcriptNote(recording: Recording): string {

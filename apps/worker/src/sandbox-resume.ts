@@ -116,9 +116,13 @@ import { safeSnapshotError } from "./sandbox-snapshot-diagnostics";
 export { safeSnapshotError } from "./sandbox-snapshot-diagnostics";
 import { parseWorkspaceArchiveObjectRef } from "@opengeni/contracts";
 import {
+  createWorkspaceArchiveTransferTally,
   persistWorkspaceArchiveCandidate,
+  reportWorkspaceCaptureTransfer,
   startModalTarReader,
   putVersion1TarArchiveOrInline,
+  workspaceArchiveSourceReadBytes,
+  workspaceArchiveTransferAccount,
 } from "./sandbox-archive-storage";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -1064,6 +1068,7 @@ async function persistWarmWorkspaceSnapshot(
     ): Promise<{ id: string } | null> => {
       if (
         archive.kind === "host_spool" ||
+        archive.kind === "stored_object" ||
         archive.descriptor.version !== 2 ||
         (archive.descriptor.provider !== "modal_snapshot_filesystem" &&
           archive.descriptor.provider !== "modal_snapshot_directory")
@@ -1117,6 +1122,7 @@ async function persistWarmWorkspaceSnapshot(
       let candidate: { id: string } | null = null;
       let publicationAttempted = false;
       let reader: Awaited<ReturnType<typeof startModalTarReader>> = null;
+      const transfer = createWorkspaceArchiveTransferTally();
       try {
         if (modalTarCapture && !force && captureLiveness === "warm") {
           reader = await startModalTarReader(
@@ -1127,6 +1133,10 @@ async function persistWarmWorkspaceSnapshot(
             captureId,
             session,
             services.objectStorage,
+            {
+              ...(services.sandboxMetrics ? { metrics: services.sandboxMetrics } : {}),
+              tally: transfer,
+            },
           );
         }
         archive = await captureWorkspaceArchiveForStorage(
@@ -1144,7 +1154,11 @@ async function persistWarmWorkspaceSnapshot(
         if (reader && !(await reader.current())) return false;
         candidate = await registerCandidate(archive);
         const archiveDescriptor = archive.descriptor;
-        const revalidated = archive.kind === "host_spool" ? archive.revalidated : undefined;
+        const revalidated = archive.kind === "stored_object" ? archive.revalidated : undefined;
+        transfer.sourceReadBytes += workspaceArchiveSourceReadBytes(
+          "base64" in archive ? archive.base64 : archive,
+          archive.descriptor,
+        );
         const published = await putVersion1TarArchiveOrInline({
           backend: lease.backend,
           objectStorage: services.objectStorage,
@@ -1153,6 +1167,7 @@ async function persistWarmWorkspaceSnapshot(
           sandboxGroupId: ids.sandboxGroupId,
           archive,
           ...(services.sandboxMetrics ? { metrics: services.sandboxMetrics } : {}),
+          tally: transfer,
         });
         publicationAttempted = true;
         const { wrote } = await persistWorkspaceArchiveCandidate({
@@ -1218,6 +1233,13 @@ async function persistWarmWorkspaceSnapshot(
           });
         } catch {
           // A completed capture and released gate cannot depend on telemetry.
+        }
+        if (archive) {
+          reportWorkspaceCaptureTransfer(
+            services.sandboxMetrics,
+            { backend: lease.backend, operation: "checkpoint" },
+            transfer,
+          );
         }
       }
     })();
@@ -1875,6 +1897,10 @@ async function resumeBoxForTurnOnce(
         ...(services.objectStorage
           ? {
               loadHostWorkspaceArchive: async (ref) => {
+                const restored = workspaceArchiveTransferAccount({
+                  storageBackend: services.objectStorage!.backend,
+                  metrics: services.sandboxMetrics,
+                });
                 try {
                   if (
                     portable &&
@@ -1892,6 +1918,7 @@ async function resumeBoxForTurnOnce(
                     {
                       temporaryDirectory: workspaceArchiveDownloadTemporaryDirectory,
                       ...(portable ? { versionTokenSha256: portable.versionTokenSha256 } : {}),
+                      onTransfer: ({ bytes }) => restored.add("restore", bytes),
                     },
                   );
                 } catch (error) {
@@ -1902,6 +1929,8 @@ async function resumeBoxForTurnOnce(
                     });
                   }
                   throw error;
+                } finally {
+                  restored.flush();
                 }
               },
             }

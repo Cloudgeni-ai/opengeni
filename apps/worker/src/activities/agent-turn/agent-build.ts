@@ -14,6 +14,7 @@ import {
 } from "@opengeni/db";
 import { subscriptionCoreVideoGenerationCredentialLease } from "../video-generation-subscription-core";
 import { recoveryAwareSessionInstructions } from "./recovery-warning";
+import type { RepositorySkillReaderMode } from "@opengeni/runtime";
 import { openSuffixApprovedCallIds } from "../open-suffix-resume";
 import {
   formatSkillCatalog,
@@ -56,6 +57,7 @@ import { publishStartupProgress } from "./model-usage";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import { modelInputFileMediaTypesForTurn } from "./recording-media-policy";
 import {
   executeGatewayImageGeneration,
   GatewayImageApiError,
@@ -209,6 +211,8 @@ export type BuildTurnAgentDeps = {
   toolRouterExpected: boolean;
   /** The session's frozen first-request tools revision (settleSessionFirstRequestToolsRevision). */
   firstRequestToolsRevision: number;
+  /** How `repository_skill_read` is offered, from the chat's prompt epoch (repository-skill-reader.ts); omitted: listed. */
+  repositorySkillReader?: RepositorySkillReaderMode | undefined;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
@@ -218,6 +222,8 @@ export type BuildTurnAgentDeps = {
   /** When set, the "tools" startup step is still open and settles at the eager list join. */
   toolsStepStartedAt?: number | null;
   codexContext: CodexRequestContext | null;
+  /** Replaces chosen tool results the model reads (same-turn-repository-attach.ts). */
+  toolResultFollowUp?: BuildAgentOptions["toolResultFollowUp"];
 };
 
 export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
@@ -281,12 +287,14 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     toolRouterInHistory,
     toolRouterExpected,
     firstRequestToolsRevision,
+    repositorySkillReader,
     videoGenerationAcceptancesByCallId,
     activeSandboxBackend,
     groupBoxBackend,
     postToolPreparationStartedAt,
     codexContext,
     toolsStepStartedAt,
+    toolResultFollowUp,
   } = deps;
   const preparedTools = eventing.preparedTools!;
   // Durable recovery truth is read for every attempt, including reconstruction
@@ -1048,6 +1056,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(deps.deferRepositorySkillIndex || turn.source === "compaction"
           ? { deferRepositorySkillIndex: true }
           : {}),
+        ...(repositorySkillReader !== undefined && repositorySkillReader !== "listed"
+          ? { repositorySkillReader }
+          : {}),
         ...(turn.source === "compaction"
           ? { publishRepositorySkills: async () => null }
           : {
@@ -1113,6 +1124,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         onToolCancellationFence: (fence) => {
           eventing.toolCancellationFenceRef.current = fence;
         },
+        ...(toolResultFollowUp ? { toolResultFollowUp } : {}),
         // TOKEN-BROKER (B1): forward the per-turn git token OFF-MANIFEST as the clone
         // seed. ONLY when the effective backend is NOT selfhosted (the connected
         // machine uses its own git creds — mirrors the skipGitHubToken gate above)
@@ -1232,6 +1244,15 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
             observability.warn("Tool search meaning ranking is unavailable; using keywords", {
               error: error instanceof Error ? error.message : String(error),
             }),
+          usage: {
+            db,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            onError: (error) =>
+              observability.warn("Tool search embedding usage record failed", {
+                error: error instanceof Error ? error.name : typeof error,
+              }),
+          },
         }),
         ...(eventing.toolPreparationReady
           ? {
@@ -1243,7 +1264,10 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         preparationIndependentToolNames,
         supportsImageInput,
-        inputFileMediaTypes: modelInputPolicy.inputFileMediaTypes,
+        inputFileMediaTypes: modelInputFileMediaTypesForTurn(
+          modelInputPolicy.inputFileMediaTypes,
+          resolvedModel ?? null,
+        ),
         ...(resolvedModel
           ? {
               encryptedReasoning:
@@ -1262,10 +1286,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
             }
           : // LEGACY global-client fallback (resolveTurnModel returned null → the model
             // is not in the registry, served by the built-in OpenAI/Azure Responses
-            // client).
-            {
-              promptCacheKey: input.sessionId,
-            }),
+            // client). Both branches send the key compaction-prep derived for
+            // this turn, so the turn and its compaction always share one key.
+            { ...(promptCacheKey ? { promptCacheKey } : {}) }),
         onRetainableSessionImageOutput: media.retainSessionImageAtToolBoundary,
         skillCatalog: deps.skillCatalog,
         skillCatalogInHistory: true,

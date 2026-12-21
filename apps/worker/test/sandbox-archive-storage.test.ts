@@ -8,7 +8,6 @@ import {
   putTarWorkspaceArchiveObject,
   putVersion1TarArchiveOrInline,
   persistWorkspaceArchiveCandidate,
-  WorkspaceArchiveObjectStorageRequiredError,
 } from "../src/sandbox-archive-storage";
 
 function fakeStorage() {
@@ -155,6 +154,9 @@ describe("workspace archive object storage", () => {
       sha256,
       bytes: bytes.length,
       backend: "s3-compatible",
+      // The fake's version token is the content digest; the ref records the
+      // digest of the version its readback proved.
+      versionTokenSha256: createHash("sha256").update(sha256).digest("hex"),
     });
     expect(objects.get(ref.key)).toEqual(bytes);
     const concurrent = await Promise.all(
@@ -190,7 +192,7 @@ describe("workspace archive object storage", () => {
     expect(objects.has(ref.key)).toBe(false);
   });
 
-  test("OpenSandbox tar persist fails closed without object storage", async () => {
+  test("portable tar persist inlines without object storage", async () => {
     const bytes = new TextEncoder().encode("portable-tar");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const capturedAt = 1_900_000_000_000;
@@ -208,16 +210,6 @@ describe("workspace archive object storage", () => {
         totalFileBytes: bytes.length,
       },
     };
-    await expect(
-      putVersion1TarArchiveOrInline({
-        backend: "opensandbox",
-        objectStorage: null,
-        accountId: "11111111-1111-4111-8111-111111111111",
-        workspaceId: "22222222-2222-4222-8222-222222222222",
-        sandboxGroupId: "33333333-3333-4333-8333-333333333333",
-        archive: { bytes, descriptor, base64: Buffer.from(bytes).toString("base64") },
-      }),
-    ).rejects.toBeInstanceOf(WorkspaceArchiveObjectStorageRequiredError);
     const inlined = await putVersion1TarArchiveOrInline({
       backend: "docker",
       objectStorage: null,
@@ -250,7 +242,7 @@ describe("workspace archive object storage", () => {
       },
     };
     const published = await putVersion1TarArchiveOrInline({
-      backend: "opensandbox",
+      backend: "docker",
       objectStorage: storage,
       accountId: "11111111-1111-4111-8111-111111111111",
       workspaceId: "22222222-2222-4222-8222-222222222222",

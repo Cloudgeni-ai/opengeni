@@ -1034,6 +1034,36 @@ function toolIdentityKey(identity: ToolGatewayIdentity): string {
   return `${identity.serverId}\u0000${identity.toolName}`;
 }
 
+/**
+ * Whether a create with this idempotency key has committed: a retry then
+ * replays it, so a caller can skip work only a fresh create needs (checks
+ * that may fail now although the first attempt passed them).
+ */
+export async function hasWorkspaceArtifactCreateReceipt(
+  db: Database,
+  input: { accountId: string; workspaceId: string; operationKey: string },
+): Promise<boolean> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const [event] = await scopedDb
+        .select({ id: schema.workspaceArtifactEvents.id })
+        .from(schema.workspaceArtifactEvents)
+        .where(
+          and(
+            eq(schema.workspaceArtifactEvents.workspaceId, input.workspaceId),
+            eq(schema.workspaceArtifactEvents.operationKey, input.operationKey),
+            eq(schema.workspaceArtifactEvents.type, "published"),
+            sql`${schema.workspaceArtifactEvents.fromVersionId} is null`,
+          ),
+        )
+        .limit(1);
+      return event !== undefined;
+    },
+  );
+}
+
 async function replayForOperation(scopedDb: any, workspaceId: string, operationKey: string) {
   const [event] = await scopedDb
     .select()

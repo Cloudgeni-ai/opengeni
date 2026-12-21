@@ -271,10 +271,10 @@ export function SessionUsageLimitSection(props: {
         data-usage-limit-state={summary.state}
         className="flex min-w-0 flex-col gap-1.5"
       >
-        <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm leading-5 text-fg">
+        <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm leading-5 text-og-fg">
           <span data-usage-limit-amount>{primaryLine}</span>
           {summary.state === "reached" ? (
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-status-waiting">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-og-status-waiting">
               <StatusDot tone="waiting" size="sm" />
               Reached
             </span>
@@ -283,24 +283,24 @@ export function SessionUsageLimitSection(props: {
         {summary.barFraction !== null ? (
           <div
             aria-hidden="true"
-            className="h-1 w-full max-w-60 overflow-hidden rounded-full bg-surface-2"
+            className="h-1 w-full max-w-60 overflow-hidden rounded-full bg-og-surface-2"
           >
             <div
               className={cn(
                 "h-full rounded-full",
-                summary.state === "reached" ? "bg-status-waiting" : "bg-brand",
+                summary.state === "reached" ? "bg-og-status-waiting" : "bg-og-accent",
               )}
               style={{ width: `${Math.round(summary.barFraction * 100)}%` }}
             />
           </div>
         ) : null}
         {secondaryLine ? (
-          <p className="text-xs leading-4.5 text-fg-muted">{secondaryLine}</p>
+          <p className="text-xs leading-4.5 text-og-fg-muted">{secondaryLine}</p>
         ) : null}
         {summary.notes
           .filter((note) => !(summary.stale && note === LABELS.staleNote))
           .map((note) => (
-            <p key={note} className="text-xs leading-4.5 text-fg-muted">
+            <p key={note} className="text-xs leading-4.5 text-og-fg-muted">
               {note}
             </p>
           ))}
@@ -367,7 +367,7 @@ export function SessionUsageLimitSection(props: {
           className="mt-4 flex min-w-0 flex-col gap-4 pb-1"
         >
           {failure ? (
-            <p role="alert" className="text-xs leading-4.5 text-danger">
+            <p role="alert" className="text-xs leading-4.5 text-og-danger">
               {failure.message}{" "}
               {failure.kind === "not_root" && failure.rootSessionId ? (
                 <HelpLink
@@ -417,7 +417,7 @@ export function SessionUsageLimitSection(props: {
               <div className="relative max-w-60">
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-fg-muted"
+                  className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-og-fg-muted"
                 >
                   $
                 </span>

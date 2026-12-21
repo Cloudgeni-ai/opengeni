@@ -1667,20 +1667,35 @@ async function loadChangeTarget(
 ): Promise<{ rig: Rig; baseVersion: RigVersion; change: RigChange }> {
   const change = await getRigChange(db, workspaceId, changeId);
   if (!change) {
-    throw new Error(`Sandbox Environment change not found: ${changeId}`);
+    throw new RigVerificationTargetNotFoundError(
+      `Sandbox Environment change not found: ${changeId}`,
+    );
   }
   const rig = await getRig(db, workspaceId, change.rigId);
   if (!rig) {
-    throw new Error(`Sandbox Environment not found for change: ${change.rigId}`);
+    throw new RigVerificationTargetNotFoundError(
+      `Sandbox Environment not found for change: ${change.rigId}`,
+    );
   }
   if (!change.baseVersionId) {
     throw new Error(`Sandbox Environment change ${change.id} has no base version`);
   }
   const baseVersion = await getRigVersionById(db, workspaceId, change.baseVersionId);
   if (!baseVersion || baseVersion.rigId !== rig.id) {
-    throw new Error(`Base sandbox environment version not found: ${change.baseVersionId}`);
+    throw new RigVerificationTargetNotFoundError(
+      `Base sandbox environment version not found: ${change.baseVersionId}`,
+    );
   }
   return { rig, baseVersion, change };
+}
+
+/**
+ * A verification's change or version, or its rig, is not in the workspace the
+ * verification was started for, so nothing there can be verified or recorded.
+ * The message is code-authored with only ids, so the logs keep its wording.
+ */
+export class RigVerificationTargetNotFoundError extends Error {
+  readonly name = "RigVerificationTargetNotFoundError";
 }
 
 async function loadVersionTarget(
@@ -1690,11 +1705,15 @@ async function loadVersionTarget(
 ): Promise<{ rig: Rig; version: RigVersion }> {
   const version = await getRigVersionById(db, workspaceId, versionId);
   if (!version) {
-    throw new Error(`Sandbox Environment version not found: ${versionId}`);
+    throw new RigVerificationTargetNotFoundError(
+      `Sandbox Environment version not found: ${versionId}`,
+    );
   }
   const rig = await getRig(db, workspaceId, version.rigId);
   if (!rig) {
-    throw new Error(`Sandbox Environment not found for version: ${version.rigId}`);
+    throw new RigVerificationTargetNotFoundError(
+      `Sandbox Environment not found for version: ${version.rigId}`,
+    );
   }
   return { rig, version };
 }

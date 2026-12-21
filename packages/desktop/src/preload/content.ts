@@ -21,6 +21,7 @@ import {
 } from "../contract";
 import { dictationBridge } from "./dictation";
 import { meetingDetectionBridge } from "./meeting-detection";
+import { screenPickerBridge } from "./screen-picker";
 import { systemAudioBridge } from "./system-audio";
 
 function argument(name: string): string | null {
@@ -99,6 +100,7 @@ if (origin && window.location.origin === origin) {
       ...(systemAudio ? (["meetingDetection"] as const) : []),
       "computerCapabilities",
       "captureWindow",
+      "screenPicker",
       "dictation",
     ],
     productName: argument("opengeni-product") ?? "Opengeni",
@@ -176,6 +178,7 @@ if (origin && window.location.origin === origin) {
         }),
       onChange: (listener) => subscribe(DESKTOP_IPC.appShotsChanged, () => listener()),
     },
+    screenPicker: screenPickerBridge(ipcRenderer),
     updates: {
       state: () => ipcRenderer.invoke(DESKTOP_IPC.updatesState) as Promise<DesktopUpdateState>,
       install: () => ipcRenderer.invoke(DESKTOP_IPC.updatesInstall),

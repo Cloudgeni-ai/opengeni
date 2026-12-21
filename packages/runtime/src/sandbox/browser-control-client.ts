@@ -31,6 +31,7 @@ import {
   INTERACTION_REQUEST_TIMEOUT_MS,
   browserActionDeadlineMs,
   computerActionDeadlineMs,
+  type BrowserActionDeadlineOptions,
   BrowserActionCommand,
   BrowserActionReceipt,
   BrowserClipboard,
@@ -57,6 +58,8 @@ import {
   BrowserTargetListResponse,
   BrowserTargetState,
   BrowserWorkspaceFileStageRequest,
+  BrowserWorkspaceFileStagingRequest,
+  BrowserWorkspaceFileStagingStatus,
   BrowserWorkspaceFileStageResponse,
   BrowserPasskeySyncRequest,
   BrowserPasskeySyncResponse,
@@ -95,6 +98,7 @@ import {
   type BrowserTarget as BrowserTargetValue,
   type BrowserTargetState as BrowserTargetStateValue,
   type BrowserWorkspaceFileStageRequest as BrowserWorkspaceFileStageRequestValue,
+  type BrowserWorkspaceFileStagingStatus as BrowserWorkspaceFileStagingStatusValue,
   type BrowserWorkspaceFileStageResponse as BrowserWorkspaceFileStageResponseValue,
   type BrowserPasskeySyncRequest as BrowserPasskeySyncRequestValue,
   type BrowserPasskeySyncResponse as BrowserPasskeySyncResponseValue,
@@ -127,7 +131,6 @@ import {
   buildStreamUrl,
   exposedPortAllowsHostFetch,
   joinExposedPortPath,
-  parseOpenSandboxSignedUriPath,
   StreamPortUnavailableError,
   type ExposedPortEndpoint,
 } from "./stream-port";
@@ -197,6 +200,11 @@ const MAX_REQUEST_TIMEOUT_MS = INTERACTION_ACTION_DEADLINE_MAX_MS;
 const BROWSER_STATE_TRANSFER_TIMEOUT_MS = 20 * 60_000;
 /** Stopping writes the recording's bundle (up to 200 MB) to local disk. */
 const BROWSER_RECORDING_STOP_TIMEOUT_MS = 2 * 60_000;
+/** How long one staging request waits for workspace files to finish copying
+ * to the browser before it reports progress and asks again. */
+const BROWSER_STAGING_WAIT_MS = 45_000;
+/** Staging that reports no new byte for this long has stopped. */
+const BROWSER_STAGING_STALL_MS = 5 * 60_000;
 /** Slack for the controller to answer after its bounded upload wait. */
 const BROWSER_UPLOAD_RESPONSE_MARGIN_MS = 15_000;
 const PRIVATE_READ_CHUNK_BYTES = 512 * 1024;
@@ -262,14 +270,6 @@ export type BrowserControlPlacementSession = {
     maxOutputTokens?: number;
   }) => Promise<string>;
   resolveExposedPort?: (port: number) => Promise<ExposedPortEndpoint>;
-  /** Signed OpenSandbox Channel B must host-fetch. Never fall through to in-box curl. */
-  requireHostFetchController?: boolean;
-  runtimeMetrics?: {
-    onOpenSandboxSignedEndpoint?: (input: {
-      outcome: "minted" | "mint_failed" | "host_fetch_unauthorized";
-      port: number;
-    }) => void;
-  };
   ensureBrowserControl?: (
     request: BrowserControlEnsureRequest,
   ) => Promise<BrowserControlEnsureResponse>;
@@ -708,6 +708,13 @@ async function withActionDeadline<T>(
 
 export class BrowserControlProtocolError extends Error {
   readonly name = "BrowserControlProtocolError";
+  readonly retryable = false;
+}
+
+/** The caller's time ran out while waiting on the controller; the controller's
+ * own operation may still be running and a later request can join it. */
+export class BrowserControlDeadlineError extends Error {
+  readonly name = "BrowserControlDeadlineError";
   readonly retryable = false;
 }
 
@@ -1646,40 +1653,30 @@ export class BrowserControlClient {
     // that actual data plane for control too: one authenticated HTTP request,
     // instead of materializing files and starting curl through the sandbox exec
     // API for every click or key. Connected machines keep their agent transport.
-    const requireHostFetch = this.session.requireHostFetchController === true;
     if (!input.noWake && this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
       try {
         const endpoint = await this.session.resolveExposedPort(this.port);
-        // Lifecycle proxies rewrite Authorization, so a host-side Bearer cannot
-        // be both the proxy key and the browserd admin token. Native `/` tunnels
-        // and OSEP-0011 signed URIs host-fetch. Unsigned OpenSandbox still uses
-        // in-box loopback curl on the lifecycle prefix. Signed Channel B never
-        // takes that path. A cached controller-only session has no exec, so
-        // host-fetching a lifecycle prefix would 401; throw a retryable
-        // transport error so the caller invalidates and provisions.
+        // A prefixed proxy may rewrite Authorization, so a host-side Bearer
+        // cannot be both the proxy key and the browserd admin token. Native `/`
+        // tunnels host-fetch; a prefixed proxy uses in-box loopback curl. A
+        // cached controller-only session has no exec, so host-fetching a
+        // prefixed proxy would 401; throw a retryable transport error so the
+        // caller invalidates and provisions.
         const hostFetchAllowed = exposedPortAllowsHostFetch(endpoint);
         const canExec = Boolean(this.session.exec || this.session.execCommand);
-        if (!hostFetchAllowed && (requireHostFetch || !canExec)) {
+        if (!hostFetchAllowed && !canExec) {
           throw new BrowserControlTransportError(
-            requireHostFetch
-              ? "signed Channel B cannot use the lifecycle proxy"
-              : "cached browser controller endpoint cannot host-fetch a prefixed proxy",
+            "cached browser controller endpoint cannot host-fetch a prefixed proxy",
           );
         }
         if (hostFetchAllowed) {
           try {
             // The endpoint lookup may resolve after the request stopped.
             checkControllerDispatch();
-            return await requestExposedController(
-              endpoint,
-              input,
-              this.timeoutMs,
-              this.session.runtimeMetrics,
-            );
+            return await requestExposedController(endpoint, input, this.timeoutMs);
           } catch (error) {
             if (
               retryNativeEndpoint &&
-              !requireHostFetch &&
               input.method === "GET" &&
               error instanceof BrowserControlTransportError
             ) {
@@ -1699,22 +1696,15 @@ export class BrowserControlClient {
         ) {
           throw error;
         }
-        if (requireHostFetch || (!this.session.exec && !this.session.execCommand)) {
+        if (!this.session.exec && !this.session.execCommand) {
           throw new BrowserControlTransportError(
-            requireHostFetch
-              ? "signed Channel B host-fetch failed"
-              : "cached browser controller endpoint is temporarily unavailable",
+            "cached browser controller endpoint is temporarily unavailable",
             { cause: error },
           );
         }
-        // Unsigned lifecycle placements may fall back to in-box curl when port
-        // discovery fails. Signed Channel B must not; that would restore the
-        // Authorization-rewriting proxy path the signed edge exists to avoid.
+        // A placement with exec falls back to in-box curl when port discovery
+        // fails.
       }
-    } else if (requireHostFetch) {
-      throw new BrowserControlTransportError(
-        "signed Channel B requires a host-fetch controller endpoint",
-      );
     }
 
     const native = await this.requestNative(input, BROWSER_CONTROL_MAX_JSON_BYTES);
@@ -1885,17 +1875,14 @@ export class BrowserControlClient {
     retryNativeEndpoint: boolean,
   ): Promise<ComputerControlFrame | BrowserControlFrame> {
     checkControllerDispatch();
-    const requireHostFetch = this.session.requireHostFetchController === true;
     if (this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
       try {
         const endpoint = await this.session.resolveExposedPort(this.port);
         const hostFetchAllowed = exposedPortAllowsHostFetch(endpoint);
         const canExec = Boolean(this.session.exec || this.session.execCommand);
-        if (!hostFetchAllowed && (requireHostFetch || !canExec)) {
+        if (!hostFetchAllowed && !canExec) {
           throw new BrowserControlTransportError(
-            requireHostFetch
-              ? "signed Channel B cannot use the lifecycle proxy"
-              : "cached browser controller endpoint cannot host-fetch a prefixed proxy",
+            "cached browser controller endpoint cannot host-fetch a prefixed proxy",
           );
         }
         if (hostFetchAllowed) {
@@ -1903,11 +1890,7 @@ export class BrowserControlClient {
             checkControllerDispatch();
             return await requestExposedControllerBytes(endpoint, input, this.timeoutMs);
           } catch (error) {
-            if (
-              retryNativeEndpoint &&
-              !requireHostFetch &&
-              error instanceof BrowserControlTransportError
-            ) {
+            if (retryNativeEndpoint && error instanceof BrowserControlTransportError) {
               return await this.requestBytes(input, false);
             }
             throw error;
@@ -1923,19 +1906,13 @@ export class BrowserControlClient {
         ) {
           throw error;
         }
-        if (requireHostFetch || (!this.session.exec && !this.session.execCommand)) {
+        if (!this.session.exec && !this.session.execCommand) {
           throw new BrowserControlTransportError(
-            requireHostFetch
-              ? "signed Channel B host-fetch failed"
-              : "cached browser controller endpoint is temporarily unavailable",
+            "cached browser controller endpoint is temporarily unavailable",
             { cause: error },
           );
         }
       }
-    } else if (requireHostFetch) {
-      throw new BrowserControlTransportError(
-        "signed Channel B requires a host-fetch controller endpoint",
-      );
     }
 
     const nativeFrame = await this.requestNative(
@@ -2288,15 +2265,89 @@ export class BrowserControlSessionClient {
     return download;
   }
 
+  /** A download and whether this controller uploads it in signed parts.
+   * A controller that predates part uploads ignores the question and answers
+   * with the download alone; it takes one signed PUT. */
+  async downloadForUpload(
+    downloadId: string,
+  ): Promise<{ download: BrowserDownloadValue; uploadParts: boolean }> {
+    const id = requireUuid(downloadId, "download id");
+    const data = await this.parent.requestForSession({
+      method: "GET",
+      path: this.path(`downloads/${id}?uploadParts=1`),
+      token: this.viewToken,
+    });
+    let uploadParts = false;
+    let value = data;
+    if (data && typeof data === "object" && "uploadParts" in data) {
+      const { uploadParts: flag, ...rest } = data as Record<string, unknown>;
+      if (flag !== true) {
+        throw new BrowserControlProtocolError("browser controller returned an invalid download");
+      }
+      uploadParts = true;
+      value = rest;
+    }
+    const download = BrowserDownload.parse(value);
+    if (
+      download.id !== id ||
+      download.browserSessionId !== this.reference.browserSessionId ||
+      download.controllerGeneration !== this.reference.controllerGeneration
+    ) {
+      throw new BrowserControlProtocolError("browser controller returned another download binding");
+    }
+    return { download, uploadParts };
+  }
+
   async exportDownload(
     downloadId: string,
     requestInput: BrowserDownloadExportRequestValue,
+    options: {
+      /** Give up (the upload keeps its operation, so a retry joins it) once
+       * this time (epoch milliseconds) passes. */
+      deadlineAt?: number;
+      /** How long the reported bytes may stay unchanged; tests shorten it. */
+      stallMs?: number;
+    } = {},
   ): Promise<BrowserDownloadExportReceiptValue> {
     const id = requireUuid(downloadId, "download id");
     const request = BrowserDownloadExportRequest.parse(requestInput);
     if (request.downloadId !== id) {
       throw new BrowserControlProtocolError("download export targets another resource");
     }
+    // A large download uploads for as long as it keeps moving: join it in
+    // bounded waits, and stop when the bytes it reports stop growing. The
+    // controller also fails an upload that stops moving, which ends this loop
+    // with its error.
+    let lastBytes = -1;
+    let lastMovedAt = Date.now();
+    for (;;) {
+      const remainingMs =
+        options.deadlineAt === undefined
+          ? Number.POSITIVE_INFINITY
+          : options.deadlineAt - Date.now();
+      if (remainingMs <= 0) {
+        throw new BrowserControlDeadlineError(
+          "the time left ran out before the download finished uploading",
+        );
+      }
+      const status = await this.uploadDownload(
+        {
+          ...request,
+          waitMs: Math.max(1_000, Math.min(BROWSER_STAGING_WAIT_MS, Math.floor(remainingMs))),
+        },
+        { progress: true },
+      );
+      if (!status) break;
+      if (status.receipt) return status.receipt;
+      if (status.uploadedBytes === undefined) continue;
+      if (status.uploadedBytes !== lastBytes) {
+        lastBytes = status.uploadedBytes;
+        lastMovedAt = Date.now();
+      } else if (Date.now() - lastMovedAt > (options.stallMs ?? BROWSER_STAGING_STALL_MS)) {
+        throw new BrowserControlProtocolError("the download stopped uploading from the browser");
+      }
+    }
+    // A controller that predates joinable uploads exports in one request.
     const receipt = BrowserDownloadExportReceipt.parse(
       await this.parent.requestForSession({
         method: "POST",
@@ -2315,13 +2366,17 @@ export class BrowserControlSessionClient {
    * controller predates this route, not that an upload is still running. */
   async uploadDownload(
     requestInput: BrowserDownloadUploadRequestValue,
+    options: { progress?: boolean } = {},
   ): Promise<BrowserDownloadUploadStatusValue | null> {
     const request = BrowserDownloadUploadRequest.parse(requestInput);
     let data: unknown;
     try {
       data = await this.parent.requestForSession({
         method: "POST",
-        path: this.path(`downloads/${request.downloadId}/uploads`),
+        // A controller that predates progress ignores the question.
+        path: this.path(
+          `downloads/${request.downloadId}/uploads${options.progress ? "?progress=1" : ""}`,
+        ),
         token: this.controlToken,
         body: request,
         timeoutMs: request.waitMs + BROWSER_UPLOAD_RESPONSE_MARGIN_MS,
@@ -2670,9 +2725,12 @@ export class BrowserControlSessionClient {
     );
   }
 
+  /** `deadline.uploadBytes`, when the caller knows the uploaded files' sizes,
+   * lets the request's deadline follow them (browserActionDeadlineMs). */
   async action(
     command: BrowserActionCommandValue,
     options: BrowserObservationNoticeRequest = {},
+    deadline: BrowserActionDeadlineOptions = {},
   ): Promise<BrowserControlActionReceipt> {
     const parsed = BrowserActionCommand.parse(command);
     if (
@@ -2685,7 +2743,7 @@ export class BrowserControlSessionClient {
     try {
       data = await withActionDeadline(
         "browser",
-        browserActionDeadlineMs(parsed.action),
+        browserActionDeadlineMs(parsed.action, deadline),
         async (timeoutMs) =>
           await this.parent.requestForSession({
             method: "POST",
@@ -2738,8 +2796,60 @@ export class BrowserControlSessionClient {
    * browserd and never become part of the public action or durable receipt. */
   async stageWorkspaceFiles(
     request: BrowserWorkspaceFileStageRequestValue,
+    options: {
+      onProgress?: (status: BrowserWorkspaceFileStagingStatusValue) => void;
+      /** How long no bytes may move before this gives up (tests shorten it). */
+      stallMs?: number;
+    } = {},
   ): Promise<BrowserWorkspaceFileStageResponseValue> {
     const parsed = BrowserWorkspaceFileStageRequest.parse(request);
+    // Large files copy for as long as they keep moving: ask in bounded waits
+    // and give up only when nothing moved for a while (the controller fails
+    // a stalled download itself well before that).
+    let lastBytes = -1;
+    let lastMovedAt = Date.now();
+    for (;;) {
+      let data: unknown;
+      try {
+        data = await this.parent.requestForSession({
+          method: "POST",
+          path: this.path(`operations/${parsed.operationId}/workspace-files/stagings`),
+          token: this.controlToken,
+          body: BrowserWorkspaceFileStagingRequest.parse({
+            stage: parsed,
+            waitMs: BROWSER_STAGING_WAIT_MS,
+          }),
+          timeoutMs: BROWSER_STAGING_WAIT_MS + BROWSER_UPLOAD_RESPONSE_MARGIN_MS,
+        });
+      } catch (error) {
+        if (isLegacyRouteMiss(error)) break;
+        throw error;
+      }
+      const status = BrowserWorkspaceFileStagingStatus.parse(data);
+      if (status.operationId !== parsed.operationId) {
+        throw new BrowserControlProtocolError(
+          "browser controller returned another staging operation",
+        );
+      }
+      if (status.state === "staged" && status.response) {
+        if (status.response.operationId !== parsed.operationId) {
+          throw new BrowserControlProtocolError(
+            "browser controller returned another staging operation",
+          );
+        }
+        return status.response;
+      }
+      options.onProgress?.(status);
+      if (status.receivedBytes !== lastBytes) {
+        lastBytes = status.receivedBytes;
+        lastMovedAt = Date.now();
+      } else if (Date.now() - lastMovedAt > (options.stallMs ?? BROWSER_STAGING_STALL_MS)) {
+        throw new BrowserControlProtocolError(
+          "workspace files stopped copying to the browser placement",
+        );
+      }
+    }
+    // A controller that predates joinable staging stages in one request.
     return BrowserWorkspaceFileStageResponse.parse(
       await this.parent.requestForSession({
         method: "POST",
@@ -3080,12 +3190,6 @@ async function requestExposedController(
     timeoutMs?: number;
   },
   defaultTimeoutMs: number,
-  metrics?: {
-    onOpenSandboxSignedEndpoint?: (input: {
-      outcome: "minted" | "mint_failed" | "host_fetch_unauthorized";
-      port: number;
-    }) => void;
-  },
 ): Promise<unknown> {
   const token = requireToken(input.token, "browser controller token");
   const timeoutMs = boundedTimeout(input.timeoutMs ?? defaultTimeoutMs);
@@ -3122,17 +3226,6 @@ async function requestExposedController(
     (response.status === 401 || response.status === 403) &&
     !looksLikeBrowserControlEnvelope(responseText)
   ) {
-    const signed = parseOpenSandboxSignedUriPath(endpoint.path ?? "");
-    if (signed) {
-      try {
-        metrics?.onOpenSandboxSignedEndpoint?.({
-          outcome: "host_fetch_unauthorized",
-          port: signed.port,
-        });
-      } catch {
-        /* metrics must not affect Channel B */
-      }
-    }
     throw new BrowserControlTransportError(`browser controller returned HTTP ${response.status}`);
   }
   return parseEnvelope(responseText, response.status);

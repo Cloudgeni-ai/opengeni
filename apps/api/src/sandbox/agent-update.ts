@@ -69,7 +69,7 @@ export async function requestAgentUpdate(
   if (!live.connectionInstanceId || !live.agentVersion) {
     return refused(409, "machine has no authoritative live agent build");
   }
-  const blockedReason = machineUpdateBlockedReason(live.os, live.agentVersion);
+  const blockedReason = machineUpdateBlockedReason(live);
   if (blockedReason) return refused(422, blockedReason);
   const channel = live.agentUpdateChannel ?? "stable";
   // Only a release whose manifest exists: the agent downloads it next.
@@ -443,7 +443,10 @@ export const AUTOMATIC_AGENT_UPDATE_RETRY_MS = {
    * download of the release is quieter. One not heard from for this long was
    * lost (its progress went out on a connection that has since closed, or the
    * runner gave up without being heard) and is asked for again, for the
-   * current release. A runner still carrying it refuses as busy updating. */
+   * current release. The runner replaces the operation it still carries with
+   * the new one. An older runner refuses as busy updating instead; the next
+   * progress of the operation it carries makes that one the machine's update
+   * again (see `adoptEnrollmentAgentUpdate`). */
   lost: 30 * 60_000,
   /** Other retryable failures (download, verification, a replaced process)
    * back off: `retryableFirst` after the first, doubling after each further
@@ -500,7 +503,7 @@ export function automaticAgentUpdateDue(
   now: number,
 ): boolean {
   if (!enrollment.connectionInstanceId || !enrollment.agentVersion) return false;
-  if (machineUpdateBlockedReason(enrollment.os, enrollment.agentVersion)) return false;
+  if (machineUpdateBlockedReason(enrollment)) return false;
   const order = compareAgentVersions(enrollment.agentVersion, targetVersion);
   if (order === null || order >= 0) return false;
   const update = enrollment.agentUpdate;

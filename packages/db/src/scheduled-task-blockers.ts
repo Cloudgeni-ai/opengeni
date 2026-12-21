@@ -9,6 +9,19 @@ import { rawRows, withWorkspaceRls, type Database } from "./database";
 
 export type ScheduledTaskBlockerState = "clear" | "notified" | "paused";
 
+/** A failed turn's own failure, as its run recorded it (migration 2074). */
+export type ScheduledTaskBlockerTurnFailure = {
+  code: string;
+  /** The failure's `recoveryHint`: `user` when a person must act. */
+  recoveryHint: "user" | "reset" | "automatic" | "wait" | null;
+  /** A capacity wait's reason, when the turn gave up waiting. */
+  waitReason: string | null;
+  /** A subscription refusal's class (`turn.failed` code `subscription_account_refused`). */
+  refusal: string | null;
+  /** The model a subscription refusal names, when every available plan excludes it. */
+  model: string | null;
+};
+
 export type ScheduledTaskBlockerRun = {
   id: string;
   status: string;
@@ -16,6 +29,8 @@ export type ScheduledTaskBlockerRun = {
   admissionRefusal: { reason: string; retryable: boolean } | null;
   /** Present when a pinned connector account could not be selected. */
   admissionDiagnostic: unknown;
+  /** Set when the run's turn failed (runs settled before 2074 have none). */
+  turnFailure?: ScheduledTaskBlockerTurnFailure | null;
   sessionId: string | null;
   createdAt: Date;
 };
@@ -117,6 +132,28 @@ function refusal(value: unknown): ScheduledTaskBlockerRun["admissionRefusal"] {
     : null;
 }
 
+function turnFailure(value: unknown): ScheduledTaskBlockerTurnFailure | null {
+  const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+  if (!parsed || typeof parsed !== "object") return null;
+  const failure = parsed as {
+    code?: unknown;
+    recoveryHint?: unknown;
+    waitReason?: unknown;
+    refusal?: unknown;
+    model?: unknown;
+  };
+  if (typeof failure.code !== "string" || failure.code === "") return null;
+  const hint = failure.recoveryHint;
+  return {
+    code: failure.code,
+    recoveryHint:
+      hint === "user" || hint === "reset" || hint === "automatic" || hint === "wait" ? hint : null,
+    waitReason: typeof failure.waitReason === "string" ? failure.waitReason : null,
+    refusal: typeof failure.refusal === "string" ? failure.refusal : null,
+    model: typeof failure.model === "string" ? failure.model : null,
+  };
+}
+
 /**
  * Review one schedule under its task lock (the lock run admission also takes),
  * so a decision never races a freshly accepted run or a concurrent edit.
@@ -182,11 +219,13 @@ export async function reviewScheduledTaskBlockers(
         error: string | null;
         admission_refusal: unknown;
         admission_diagnostic: unknown;
+        turn_failure: unknown;
         session_id: string | null;
         created_at: Date | string;
       }>(
         exec,
-        sql`select id, status, error, admission_refusal, admission_diagnostic, session_id, created_at
+        sql`select id, status, error, admission_refusal, admission_diagnostic, turn_failure,
+              session_id, created_at
             from scheduled_task_runs
             where workspace_id = ${workspaceId} and task_id = ${taskId}
               and account_id = ${task.account_id}
@@ -239,6 +278,7 @@ export async function reviewScheduledTaskBlockers(
           error: run.error,
           admissionRefusal: refusal(run.admission_refusal),
           admissionDiagnostic: run.admission_diagnostic ?? null,
+          turnFailure: turnFailure(run.turn_failure),
           sessionId: run.session_id,
           createdAt: new Date(run.created_at),
         })),
@@ -331,6 +371,12 @@ export type PendingScheduledTaskBlockerNotice = {
   key: string;
   pending: "post" | "withdraw";
   payload: Record<string, unknown> | null;
+  /** What the review recorded, for the notice's origin; null once it cleared. */
+  blocker?: {
+    state: "notified" | "paused";
+    reason: string | null;
+    taskName: string | null;
+  } | null;
 };
 
 export async function getPendingScheduledTaskBlockerNotice(
@@ -344,12 +390,18 @@ export async function getPendingScheduledTaskBlockerNotice(
       notice_key: string;
       notice_pending: "post" | "withdraw";
       notice_payload: unknown;
+      state: ScheduledTaskBlockerState;
+      reason: string | null;
+      task_name: string | null;
     }>(
       scopedDb,
-      sql`select notice_session_id, notice_key, notice_pending, notice_payload
-          from scheduled_task_blocker_reviews
-          where workspace_id = ${workspaceId} and task_id = ${taskId}
-            and notice_pending is not null`,
+      sql`select review.notice_session_id, review.notice_key, review.notice_pending,
+            review.notice_payload, review.state, review.reason, task.name as task_name
+          from scheduled_task_blocker_reviews review
+          left join scheduled_tasks task
+            on task.workspace_id = review.workspace_id and task.id = review.task_id
+          where review.workspace_id = ${workspaceId} and review.task_id = ${taskId}
+            and review.notice_pending is not null`,
     );
     if (!row) return null;
     const payload =
@@ -361,6 +413,10 @@ export async function getPendingScheduledTaskBlockerNotice(
       key: row.notice_key,
       pending: row.notice_pending,
       payload,
+      blocker:
+        row.state === "clear"
+          ? null
+          : { state: row.state, reason: row.reason, taskName: row.task_name },
     };
   });
 }

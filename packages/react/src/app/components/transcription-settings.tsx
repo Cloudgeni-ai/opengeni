@@ -214,7 +214,7 @@ export function PreferenceToggleRow(props: {
         <div className="truncate text-sm font-medium">{props.label}</div>
         <p
           className={cn(
-            "text-2xs text-fg-subtle",
+            "text-og-2xs text-og-fg-subtle",
             props.wrapDescription ? "leading-4" : "truncate",
           )}
           title={props.description}
@@ -224,7 +224,7 @@ export function PreferenceToggleRow(props: {
       </div>
       {props.control}
       {props.saving ? (
-        <Loader2Icon className="size-3.5 shrink-0 animate-spin text-fg-subtle" />
+        <Loader2Icon className="size-3.5 shrink-0 animate-og-tw-spin text-og-fg-subtle" />
       ) : null}
       <button
         type="button"
@@ -235,15 +235,15 @@ export function PreferenceToggleRow(props: {
         onClick={props.onToggle}
         className={cn(
           "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-          props.checked ? "border-primary-border bg-primary" : "border-transparent bg-switch-track",
+          props.checked
+            ? "border-og-primary-border bg-og-primary"
+            : "border-transparent bg-og-switch-track",
         )}
       >
         <span
           className={cn(
-            "inline-block size-3.5 rounded-full shadow-sm transition-transform",
-            props.checked
-              ? "translate-x-4 bg-primary-foreground"
-              : "translate-x-0.5 bg-switch-thumb",
+            "inline-block size-3.5 rounded-full shadow-og-tw-sm transition-transform",
+            props.checked ? "translate-x-4 bg-og-primary-fg" : "translate-x-0.5 bg-og-switch-thumb",
           )}
         />
       </button>

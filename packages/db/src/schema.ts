@@ -98,6 +98,9 @@ export * from "./credential-profiles-schema";
 export * from "./slack-api-rate-limit-schema";
 export * from "./mcp-connection-rate-limit-schema";
 export * from "./scheduled-task-start-pacing-schema";
+export * from "./model-route-exhaustions-schema";
+export * from "./organization-deployment-model-list-prices-schema";
+export * from "./capacity-release-line-schema";
 export * from "./organization-recovery-schema";
 
 const vector = customType<{ data: number[]; driverData: string }>({
@@ -1963,6 +1966,28 @@ export const vaultPasskeyLeases = pgTable(
   },
   (table) => ({
     holder: index("vault_passkey_leases_holder_idx").on(table.holder),
+  }),
+);
+
+// Migration 2060: the chat that created an item through a secret question or
+// secret_save, while nothing else has moved, edited or used it. Only the vault
+// routines read or write it; any outside write or use deletes the row.
+export const vaultItemChatOrigins = pgTable(
+  "vault_item_chat_origins",
+  {
+    itemId: uuid("item_id")
+      .primaryKey()
+      .references(() => vaultItems.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id").notNull(),
+    vaultId: uuid("vault_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    createdVia: text("created_via").notNull(),
+    itemGeneration: bigint("item_generation", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    // Migration 2061.
+    account: index("vault_item_chat_origins_account_idx").on(table.accountId),
   }),
 );
 
@@ -5336,6 +5361,11 @@ export const organizationPrivacyPreferences = pgTable("organization_privacy_pref
   personalWorkspaceMonthlyCredits: bigint("personal_workspace_monthly_credits", {
     mode: "number",
   }),
+  // How usage that spends no credits counts there (2027): "list_price" counts
+  // it at list price, null or "ignore" counts only credits.
+  personalWorkspaceUnbilledUsage: text("personal_workspace_unbilled_usage").$type<
+    "ignore" | "list_price"
+  >(),
   updatedBySubjectId: text("updated_by_subject_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -5803,7 +5833,6 @@ export const sessions = pgTable(
     directControlChangedAt: timestamp("direct_control_changed_at", {
       withTimezone: true,
     }),
-    lastSequence: integer("last_sequence").notNull().default(0),
     // Frozen at create: remote_v2 (Codex remote compaction + Codex-only models)
     // or portable (plaintext compaction + free provider switching). Existing
     // rows backfill to portable. CHECK lives in the migration.
@@ -6012,6 +6041,11 @@ export const sessions = pgTable(
     scheduledTaskCreated: index("sessions_scheduled_task_created_idx")
       .on(table.workspaceId, table.scheduledTaskId, table.createdAt.desc(), table.id.desc())
       .where(sql`${table.scheduledTaskId} is not null`),
+    // Migration 2012 (concurrent): automation runs filed in a project, so a
+    // folded project page finds its runs without reading the project's chats.
+    channelScheduledTask: index("sessions_channel_scheduled_task_idx")
+      .on(table.workspaceId, table.channelId, table.scheduledTaskId)
+      .where(sql`${table.channelId} is not null and ${table.scheduledTaskId} is not null`),
     // Migration 1244 (NOT VALID; enforced for new and changed rows).
     agentPromptRevisionValid: check(
       "sessions_agent_prompt_revision_check",
@@ -6327,6 +6361,9 @@ export const organizationUserResourceGrants = pgTable(
   }),
 );
 
+/** One stretch of live video, in server time; `to` is null while it lasts. */
+export type SessionRealtimeVideoInterval = { from: string; to: string | null };
+
 // One temporary realtime owner for an ordinary session. Terminal rows remain
 // as lifecycle evidence; the partial unique index admits only one active owner.
 export const sessionRealtimeModes = pgTable(
@@ -6371,6 +6408,9 @@ export const sessionRealtimeModes = pgTable(
     contextProjectedAt: timestamp("context_projected_at", {
       withTimezone: true,
     }),
+    // Server times the owner's heartbeats first reported live video on and
+    // off (migration 2053). Billing prices overlapping minutes at the video rate.
+    videoIntervals: jsonb("video_intervals").$type<SessionRealtimeVideoInterval[] | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -6413,6 +6453,10 @@ export const sessionRealtimeModes = pgTable(
       sql`${table.model} in (
         'opengeni-azure/gpt-live-1',
         'gpt-live-1-boulder-alpha',
+        'opengeni-openai/gpt-live-1.2',
+        'opengeni-openai/gpt-live-1.1',
+        'workspace-openai/gpt-live-1.2',
+        'workspace-openai/gpt-live-1.1',
         'supergrok/grok-voice-think-fast-2.0',
         'opengeni-gateway/openai/gpt-realtime-2.1',
         'opengeni-gateway/openai/gpt-realtime-mini',
@@ -6971,6 +7015,16 @@ export const files = pgTable(
     appShot: jsonb("app_shot"),
     /** Migration 1940. A pasted text's line count; written with the upload, never changed. */
     pastedTextLines: integer("pasted_text_lines"),
+    /**
+     * Migration 2057. Set on a file whose only read authority is this chat:
+     * a recording excerpt (audio or frames the chat's agent fetched from a
+     * call or dictation). Written when the file is created, never changed,
+     * and kept after the chat is deleted. No read by file id, listing,
+     * attachment, Knowledge source, publication or share serves such a file
+     * (`fileReadableById` in TS, `read_through_session_id IS NULL` in SQL);
+     * only the chat's retained-artifact routes read it.
+     */
+    readThroughSessionId: uuid("read_through_session_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -7169,11 +7223,27 @@ export const fileUploads = pgTable(
     completedAt: timestamp("completed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // Migration 2075: single or parts; null (before 2075) is a single PUT.
+    objectUploadKind: text("object_upload_kind"),
+    // Migration 2075: the backend's part upload id (an S3 UploadId).
+    objectPartUploadId: text("object_part_upload_id"),
+    // Migration 2075: when a verified upload of this plan's bytes finished
+    // (only completing it remains); cleared when the upload is planned again.
+    objectUploadedAt: timestamp("object_uploaded_at", { withTimezone: true }),
   },
   (table) => ({
     workspace: index("file_uploads_workspace_idx").on(table.workspaceId),
     fileId: index("file_uploads_file_id_idx").on(table.fileId),
     status: index("file_uploads_status_idx").on(table.status),
+    // Migration 2075 (NOT VALID; enforced for new and changed rows).
+    objectUploadKindValid: check(
+      "file_uploads_object_upload_kind_check",
+      sql`${table.objectUploadKind} is null or ${table.objectUploadKind} in ('single', 'parts')`,
+    ),
+    objectPartUploadIdValid: check(
+      "file_uploads_object_part_upload_id_check",
+      sql`${table.objectPartUploadId} is null or ${table.objectUploadKind} = 'parts'`,
+    ),
   }),
 );
 
@@ -7858,11 +7928,16 @@ export const retainedScreenshotArtifacts = pgTable(
     mediaType: text("media_type").notNull(),
     sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
     sha256: text("sha256").notNull(),
-    width: integer("width").notNull(),
-    height: integer("height").notNull(),
+    // Migration 2057: null for audio (recording excerpts).
+    width: integer("width"),
+    height: integer("height"),
+    // Migration 2057: a recording excerpt's is the workspace's audio
+    // retention from when it was cut, or null to keep it with its chat until
+    // the chat is deleted; the reaper may only expire it earlier. Screenshots
+    // keep a fixed expiry.
     retentionExpiresAt: timestamp("retention_expires_at", {
       withTimezone: true,
-    }).notNull(),
+    }),
     readyAt: timestamp("ready_at", { withTimezone: true }),
     cleanupReason: text("cleanup_reason"),
     lastError: text("last_error"),
@@ -7927,11 +8002,11 @@ export const retainedScreenshotArtifacts = pgTable(
     ),
     dimensionsValid: check(
       "retained_screenshot_artifacts_dimensions_chk",
-      sql`${table.width} between 1 and 16384 and ${table.height} between 1 and 16384 and (${table.width}::bigint * ${table.height}::bigint) <= 67108864`,
+      sql`(${table.mediaType} like 'image/%' and ${table.width} between 1 and 16384 and ${table.height} between 1 and 16384 and (${table.width}::bigint * ${table.height}::bigint) <= 67108864) or (${table.mediaType} like 'audio/%' and ${table.width} is null and ${table.height} is null)`,
     ),
     mediaTypeValid: check(
-      "retained_screenshot_artifacts_media_type_v2_chk",
-      sql`${table.mediaType} in ('image/png', 'image/jpeg', 'image/webp')`,
+      "retained_screenshot_artifacts_media_type_v3_chk",
+      sql`${table.mediaType} in ('image/png', 'image/jpeg', 'image/webp', 'audio/mpeg', 'audio/wav')`,
     ),
   }),
 );
@@ -9136,6 +9211,12 @@ export const sessionAttemptToolCatalogs = pgTable(
     catalog: jsonb("catalog").$type<AttemptToolCatalog>().notNull(),
     /** Session content-blob digests for `catalog.entries`; NULL means inline legacy form. */
     contentRefs: jsonb("content_refs").$type<{ v: 1; entries: string[] }>(),
+    /**
+     * SHA-256 of `content_refs.entries` (migration 2065), derived by a trigger
+     * and never written by the application: the session content collector
+     * expands one catalog per distinct entry list.
+     */
+    entrySetDigest: bytea("entry_set_digest"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => ({
@@ -10209,6 +10290,18 @@ export const sessionSystemUpdateOutbox = pgTable(
       table.dedupeKey,
     ),
     pending: index("session_system_update_outbox_pending_idx").on(table.status, table.createdAt),
+    // Transaction start order is not settlement order. Seek by the numeric
+    // idle boundary, excluding failed-turn and pre-claim notices.
+    idleEpisode: index("session_system_update_outbox_idle_episode_idx")
+      .on(
+        table.workspaceId,
+        table.sourceSessionId,
+        table.targetSessionId,
+        sql`(substring(${table.dedupeKey} from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint`,
+      )
+      .where(
+        sql`${table.kind} = 'child_terminal_result' AND ${table.dedupeKey} ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'`,
+      ),
     // The newest terminal notice a child wrote for its parent, which decides
     // whether that child's failure is already the parent agent's (migration 1360).
     childTerminalSource: index("session_system_update_outbox_child_terminal_source_idx")
@@ -11091,6 +11184,8 @@ export const sessionHistoryItems = pgTable(
     position: numeric("position", { mode: "number" }).notNull(),
     item: losslessOrderedJson("item_ordered").$type<Record<string, unknown>>().notNull(),
     itemCodecVersion: losslessCodecVersion("item_codec_version"),
+    pastedTextProjection:
+      jsonb("pasted_text_projection").$type<Record<string, "inline" | "receipt" | "file">>(),
     // Live-row flag for client-side context compaction. The read path selects
     // only active rows; a compaction supersedes the summarized prefix (sets this
     // false — never deletes, so the full transcript stays as an audit trail) and
@@ -12146,8 +12241,25 @@ export const sandboxRetainedProcesses = pgTable(
     // worker built before that supervisor would look for them in its own
     // memory and settle a live command as lost, so its claim skips them.
     reconcilerVersion: smallint("reconciler_version").notNull().default(1),
+    // Migration 2075: why an internal process the platform owns runs (a
+    // workspace file transfer job, which the reconciler settles by sweeping
+    // the box). Null for every other retained process.
+    purpose: text("purpose", { enum: ["workspace_transfer"] }),
+    // Migration 2075: a workspace import job's partial file (an absolute
+    // path in the box), which the reconciler removes if the job is lost with
+    // its private directory. Null for every other retained process.
+    transferPartialPath: text("transfer_partial_path"),
   },
   (table) => ({
+    // Migration 2075 (NOT VALID; enforced for new and changed rows).
+    purposeValid: check(
+      "sandbox_retained_processes_purpose_check",
+      sql`${table.purpose} IS NULL OR ${table.purpose} = 'workspace_transfer'`,
+    ),
+    transferPartialPathValid: check(
+      "sandbox_retained_processes_transfer_partial_path_check",
+      sql`${table.transferPartialPath} IS NULL OR (${table.purpose} = 'workspace_transfer' AND char_length(${table.transferPartialPath}) <= 8192)`,
+    ),
     workspaceAccount: foreignKey({
       name: "sandbox_retained_processes_workspace_account_fk",
       columns: [table.workspaceId, table.accountId],
@@ -12417,6 +12529,14 @@ export const sessionBackgroundCommands = pgTable(
     runnerFailure:
       jsonb("runner_failure").$type<import("@opengeni/contracts").SessionCommandFailure>(),
     backgroundChildrenStopped: boolean("background_children_stopped").notNull().default(false),
+    // Migration 2075: why an internal operation the platform owns runs (a
+    // workspace file transfer job). Null for every session background
+    // command a model or person started; only those are visible.
+    purpose: text("purpose", { enum: ["workspace_transfer"] }),
+    // Migration 2075: the last 4096 characters of an internal operation's
+    // output (it has no visible output), where an import job prints its
+    // receipt. Null for every visible command.
+    internalOutputTail: text("internal_output_tail"),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
     completionObservedAt: timestamp("completion_observed_at", { withTimezone: true }),
@@ -12492,6 +12612,15 @@ export const sessionBackgroundCommands = pgTable(
       table.id,
     ).where(sql`${table.provider} = 'connected_machine' and ${table.state} = 'exited'
         and ${table.outputReleaseObservedAt} is null and ${table.outputUnavailableAt} is null`),
+    // Migration 2075 (NOT VALID; enforced for new and changed rows).
+    purposeValid: check(
+      "session_background_commands_purpose_check",
+      sql`${table.purpose} IS NULL OR (${table.purpose} = 'workspace_transfer' AND ${table.provider} = 'connected_machine')`,
+    ),
+    internalOutputTailValid: check(
+      "session_background_commands_internal_output_tail_check",
+      sql`${table.internalOutputTail} IS NULL OR (${table.purpose} IS NOT NULL AND char_length(${table.internalOutputTail}) <= 4096)`,
+    ),
     outputCustodyValid: check(
       "session_background_commands_output_custody_check",
       sql`(
@@ -12715,8 +12844,8 @@ export const workspaceCaptures = pgTable(
 
     // Single JSON manifest blob (tree index + repos + file refs) — the cold-paint payload.
     manifestKey: text("manifest_key"),
-    // The fs tree index blob, kept separate from the manifest so the API can inline
-    // or sign it independently of the (usually small) manifest metadata.
+    // Legacy: older releases also wrote the fs tree index as its own object. The
+    // manifest embeds the same tree; current releases leave this null.
     treeIndexKey: text("tree_index_key"),
     // Content-addressed after-image blob keys this revision references (GC input).
     blobKeys: jsonb("blob_keys").$type<string[]>().notNull().default([]),
@@ -13507,6 +13636,10 @@ export const scheduledTasks = pgTable(
       .on(table.workspaceId, table.reusableSessionId)
       .where(sql`${table.deletedAt} is null`),
     status: index("scheduled_tasks_workspace_status_idx").on(table.workspaceId, table.status),
+    // Migration 2062: what a workspace saved since a time (secret_delete's erase).
+    updated: index("scheduled_tasks_workspace_updated_idx")
+      .on(table.workspaceId, table.updatedAt)
+      .where(sql`${table.deletedAt} is null`),
   }),
 );
 
@@ -13706,6 +13839,11 @@ export const scheduledTaskRuns = pgTable(
     admissionDiagnostic: jsonb("admission_diagnostic").$type<unknown>(),
     admissionRefusal: jsonb("admission_refusal").$type<unknown>(),
     error: text("error"),
+    // The failed turn's own failure (its code, and the refusal class and model
+    // a subscription refusal names), copied from its turn.failed event when
+    // the turn settles the run (2074). Null for other runs and for runs
+    // settled before 2074; `error` stays the generic `scheduled_turn_failed`.
+    turnFailure: jsonb("turn_failure").$type<unknown>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -14126,6 +14264,13 @@ export const modelCallFacts = pgTable(
     // Processing residency claim of the route that served the call (see
     // ModelCallProcessingResidencyV1), never evidence; null before 1030.
     processingResidency: jsonb("processing_residency").$type<ModelCallProcessingResidencyV1>(),
+    // How a provider response ended that did not complete ('failed',
+    // 'incomplete' or 'interrupted'); its usage is recorded. Null for
+    // completed calls and calls before 2051.
+    responseStatus: text("response_status"),
+    // True when the provider reported no usage for a billed call and the
+    // tokens are a local estimate; null for reported usage and before 2051.
+    usageEstimated: boolean("usage_estimated"),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
     recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -16249,6 +16394,12 @@ export const organizationModelProviderConnections = pgTable(
     compatibleApi: text("compatible_api").$type<"chat" | "responses">(),
     /** OpenAI-compatible endpoints only: an optional display name. */
     label: text("label"),
+    /** OpenAI-compatible endpoints only: how requests carry the key; null means a bearer. */
+    compatibleAuthHeader: text("compatible_auth_header").$type<
+      "authorization_bearer" | "api_key_header"
+    >(),
+    /** OpenAI-compatible endpoints only: the `api-version` query parameter; null for none. */
+    compatibleApiVersion: text("compatible_api_version"),
     /**
      * Anthropic API connections only: the organization's further API keys.
      * The connection's own key is the first member.
@@ -16569,6 +16720,7 @@ export type ConnectedModelListPricing = {
 export type ConnectedModelAzureDeployment = "global" | "data_zone_us" | "data_zone_eu" | "regional";
 
 export * from "./workspace-instruction-policies-schema";
+export * from "./organization-instruction-policies-schema";
 export * from "./company-profile-schema";
 export * from "./workspace-learning-policy-schema";
 export * from "./slack-task-policy-schema";

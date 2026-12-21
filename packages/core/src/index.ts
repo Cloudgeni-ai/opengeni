@@ -61,6 +61,7 @@ export * from "./domain/vaults/external-provider-connections";
 export * from "./domain/vaults/remote-provider-runtime";
 export * from "./domain/vaults/provider-sync";
 export * from "./workflow-wake-contract";
+export * from "./orchestrator-workflows";
 export * from "./user-presence";
 export * from "./product-usage-metrics";
 
@@ -96,6 +97,7 @@ export * from "./recording-transcription";
 export * from "./recording-transcription-request";
 export * from "./xai-operation-availability";
 export * from "./recording-transcription-azure";
+export * from "./recording-transcription-aws";
 export * from "./provider-request";
 export * from "./model-catalog";
 export * from "./model-provider-credentials";
@@ -132,6 +134,7 @@ export * from "./billing/limits";
 export * from "./domain/browser-retained-downloads";
 export * from "./billing/agent-run-admission";
 export * from "./billing/model-usage-settlement";
+export * from "./billing/internal-embedding-usage";
 export * from "./billing/byok-platform-fee";
 export * from "./billing/model-call-admission";
 export * from "./model-call";
@@ -199,6 +202,7 @@ export * from "./domain/site-audience";
 export * from "./domain/project-audience";
 export * from "./domain/file-audience";
 export * from "./domain/sessions";
+export * from "./domain/message-named-repositories";
 export * from "./domain/session-links";
 export { UNATTENDED_REQUEST_GOAL } from "./domain/unattended-request-goal";
 export * from "./domain/session-resource-removal";
@@ -272,6 +276,18 @@ export {
 
 export { prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
+export {
+  KNOWLEDGE_FIND_MAX_CHARS,
+  knowledgeEntryNotFound,
+  KNOWLEDGE_READ_DEFAULT_CHARS,
+  KNOWLEDGE_READ_MAX_CHARS,
+  findKnowledgePassages,
+  readKnowledgeContent,
+  type KnowledgeContentRead,
+  type KnowledgeContentReadInput,
+  type KnowledgeFindResult,
+  type KnowledgePassageMatch,
+} from "./domain/knowledge-passages";
 
 export { retainKnowledgeMessage } from "./domain/knowledge-messages";
 

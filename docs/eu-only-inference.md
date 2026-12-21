@@ -229,11 +229,27 @@ integration, never a region, and is never read for EU status.
   voice), the Codex and SuperGrok subscriptions, ElevenLabs, OpenAI
   transcription and OpenAI Realtime live transcripts, and the Jev decision
   model. None is EU.
+- **Host-and-model rules** cover providers whose residency host lists the
+  models it serves there: GPT-Live on the OpenAI API
+  (`realtime_voice.openai_live`, the deployment's key or a workspace's own)
+  is EU only on `eu.api.openai.com` and only for models OpenAI lists for
+  `/v1/live/sessions` there (`residencyRegions` in
+  `packages/config/src/realtime-model-capabilities.ts`; as of 2026-12-19
+  `gpt-live-1` and `gpt-live-1.1`, not `gpt-live-1.2`). `api.openai.com` is
+  US. When OpenAI lists another model there, the deployment sets
+  `OPENGENI_GPT_LIVE_RESIDENCY_JSON` (model id to its listed regions, for
+  example `{"gpt-live-1.2":["eu","us"]}`); a named model's list replaces the
+  built-in one, so no release is needed. Boot rejects unknown models and
+  regions. Operators cannot declare another host. See
+  `docs/design/realtime-model-capabilities.md`.
 - **Operator declarations** cover routes a deployment can place in the EU:
   Firecrawl, Jina and SearXNG search (self-hosted), Azure Live voice, Azure
   OpenAI and Azure Speech transcription, Azure OpenAI Realtime live
   transcripts (`transcription.azure-openai-realtime`, declared separately
-  from batch transcription), the Knowledge embedding endpoint, and
+  from batch transcription), Amazon Transcribe and its streaming live
+  transcripts (`transcription.aws-transcribe` and
+  `transcription.aws-transcribe-streaming`, see `docs/amazon-transcribe.md`),
+  the Knowledge embedding endpoint, and
   a decision model on the OpenAI or OpenRouter decisions API at the
   operator's own endpoint (an Azure OpenAI or Azure AI Foundry resource:
   `decision_model.openai` or `decision_model.openrouter`). Each declaration describes one
@@ -312,8 +328,8 @@ added later, is refused unless its route's record is EU. Non-empty
 | Video generation | Off. Funding options report "Not supported in EU"; the video Skill is hidden. |
 | Web search | Hosted search is off. Provider search keeps only declared-EU providers, and failover skips the rest. Self-hosted SearXNG with a declaration stays on. |
 | Live voice | Only a declared-EU Azure Live deployment. Admission refuses others with `422 region_restricted`; nothing substitutes another model. |
-| Voice input and transcription | Only declared-EU Azure OpenAI or Azure Speech. Dictation fallback stays on EU providers; recordings and uploads are refused otherwise. The local diarizer stays on. |
-| Live transcripts | The client connects to the provider with a secret the server mints, past the transport guard, so the mint itself is refused (`422 region_restricted`) unless the provider's live route is declared EU. Only Azure OpenAI Realtime can be; OpenAI Realtime and ElevenLabs are refused. |
+| Voice input and transcription | Only declared-EU Azure OpenAI, Azure Speech or Amazon Transcribe. Dictation fallback stays on EU providers; recordings and uploads are refused otherwise. The local diarizer stays on. |
+| Live transcripts | The client connects to the provider with a secret the server mints, past the transport guard, so the mint itself is refused (`422 region_restricted`) unless the provider's live route is declared EU. Only Azure OpenAI Realtime and Amazon Transcribe streaming can be; OpenAI Realtime and ElevenLabs are refused. |
 | Knowledge embeddings | Only a declared-EU embedding endpoint. Otherwise search falls back to keyword (`fallbackReason: "region_restricted"`) and indexing waits. The local deterministic embedder stays on. |
 | Code search and tool routing | Only a declared-EU decision model endpoint. Otherwise code search is off and tool routing uses local ranking. |
 | Site viewer conversations | Only EU models, for the model and its fallback. |

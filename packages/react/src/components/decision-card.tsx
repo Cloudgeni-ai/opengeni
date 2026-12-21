@@ -175,7 +175,7 @@ export const DecisionButton = forwardRef<HTMLButtonElement, DecisionButtonProps>
         {...rest}
       >
         {busy ? (
-          <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+          <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-og-tw-spin" />
         ) : null}
         {children}
       </button>

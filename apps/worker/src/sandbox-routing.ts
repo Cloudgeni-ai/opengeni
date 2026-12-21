@@ -24,6 +24,7 @@ import {
   agentBackgroundCommandDeps,
   backgroundCommandWakeSender,
   captureConnectedCommandOutput,
+  directRequestInternalJobCustody,
 } from "@opengeni/core";
 export { agentBackgroundCommandDeps, captureConnectedCommandOutput } from "@opengeni/core";
 import {
@@ -66,7 +67,7 @@ import {
 import { observeSessionBackgroundCommandCompletion } from "@opengeni/db/session-background-commands";
 import { appendSessionCommandOutput } from "@opengeni/db/session-command-output";
 import type { EventBus } from "@opengeni/events";
-import type { Observability } from "@opengeni/observability";
+import { sandboxRoutedOperationMetricObserver, type Observability } from "@opengeni/observability";
 import { publishDurableSessionEvents } from "./session-event-fanout";
 import {
   buildSelfhostedBackendSession,
@@ -96,6 +97,7 @@ import {
   type RoutingMutationSettlementResult,
   type RoutingSandboxFirstOperationObserver,
   type RoutingSandboxOperationObserver,
+  type RoutingSandboxSessionDeps,
   type RoutingSandboxCaptureWaitObserver,
   type RoutingSandboxWaitObservation,
   type RoutingRetainedProcess,
@@ -168,9 +170,26 @@ export type RoutingWiringServices = {
    * Absent: the periodic wake dispatcher delivers the committed wake. */
   wakeSessionWorkflow?: WakeSessionWorkflowSignal | null | undefined;
   /** Logs a refused Connected Machine authority check with the database's own
-   * reason. Absent: the refusal is still thrown unchanged, just not logged. */
-  observability?: Pick<Observability, "warn">;
+   * reason. Absent: the refusal is still thrown unchanged, just not logged.
+   * When it can observe histograms, every routed operation's phases are also
+   * recorded (`opengeni_sandbox_routed_operation_phase_seconds`); without it
+   * the routing session records none. */
+  observability?: Pick<Observability, "warn"> & Partial<Pick<Observability, "observeHistogram">>;
 };
+
+/** Phase metrics for every routed operation, where the turn has a metrics sink. */
+function routedOperationPhaseObserver(
+  services: Pick<RoutingWiringServices, "observability">,
+): Pick<RoutingSandboxSessionDeps, "onRoutedOperation"> {
+  const observability = services.observability;
+  return observability?.observeHistogram
+    ? {
+        onRoutedOperation: sandboxRoutedOperationMetricObserver({
+          observeHistogram: observability.observeHistogram.bind(observability),
+        }),
+      }
+    : {};
+}
 
 /** Worker-turn routing may final-ack streamed command output, so it must always
  * carry the turn's durable frontier journal. Non-turn helpers may still omit it
@@ -1095,6 +1114,17 @@ export function wrapTurnBoxWithRouting(
     // deadlines the machine-primary establish path uses (short control, long exec).
     ...selfhostedResolverTimeouts(settings),
     ...(onOp !== undefined ? { selfhostedOnOp: onOp } : {}),
+    // A workspace file transfer job on a swap or pin target: internal
+    // custody, never a visible command, and no turn fence.
+    ...(backgroundCommandAccountId
+      ? {
+          selfhostedRetainInternalJob: directRequestInternalJobCustody(db, {
+            accountId: backgroundCommandAccountId,
+            workspaceId: ids.workspaceId,
+            sessionId: ids.sessionId,
+          }),
+        }
+      : {}),
     ...(backgroundCommandAccountId && backgroundCommandAttempt
       ? {
           selfhostedAdoptBackgroundCommand: async (command) => {
@@ -1234,6 +1264,7 @@ export function wrapTurnBoxWithRouting(
     resolveActiveBackend: resolver,
     ...(services.onSandboxOperation ? { onOperation: services.onSandboxOperation } : {}),
     ...(services.onSandboxCaptureWait ? { onCaptureWait: services.onSandboxCaptureWait } : {}),
+    ...routedOperationPhaseObserver(services),
     providerCommandHandle: admittedCommandHandle,
     providerSupervisionReady: async () =>
       settings.modalCommandSupervisionEnabled && (await supervisedCommandProtocolReady(db)),
@@ -1431,6 +1462,17 @@ export function wrapLazyTurnBoxWithRouting(
     relay: relayConfigFromSettings(settings),
     ...selfhostedResolverTimeouts(settings),
     ...(onOp !== undefined ? { selfhostedOnOp: onOp } : {}),
+    // A workspace file transfer job on a swap or pin target: internal
+    // custody, never a visible command, and no turn fence.
+    ...(backgroundCommandAccountId
+      ? {
+          selfhostedRetainInternalJob: directRequestInternalJobCustody(db, {
+            accountId: backgroundCommandAccountId,
+            workspaceId: ids.workspaceId,
+            sessionId: ids.sessionId,
+          }),
+        }
+      : {}),
     ...(backgroundCommandAccountId && backgroundCommandAttempt
       ? {
           selfhostedAdoptBackgroundCommand: async (command) => {
@@ -1536,6 +1578,7 @@ export function wrapLazyTurnBoxWithRouting(
     },
     ...(services.onSandboxOperation ? { onOperation: services.onSandboxOperation } : {}),
     ...(services.onSandboxCaptureWait ? { onCaptureWait: services.onSandboxCaptureWait } : {}),
+    ...routedOperationPhaseObserver(services),
     ...(args.onFirstOperation ? { onFirstOperation: args.onFirstOperation } : {}),
     providerCommandHandle: admittedCommandHandle,
     providerSupervisionReady: async () =>

@@ -11,7 +11,7 @@ import {
 import { loadAgentDirectory, loadAgentFile } from "../src/agent-files";
 import { decodeError } from "../src/api";
 import { CLI_EXIT, runCli } from "../src/index";
-import { FAKE_API_ROUTES, fakeApi, ORG_AGENTS_BASE } from "./fake-api";
+import { apiError, FAKE_API_ROUTES, fakeApi, ORG_AGENTS_BASE } from "./fake-api";
 
 const fixtures = join(import.meta.dir, "fixtures");
 const ORG = "1f0e2d3c-4b5a-4968-8776-655443322110";
@@ -235,6 +235,110 @@ describe("opengeni agents deploy", () => {
     expect(result.exitCode).toBe(CLI_EXIT.failed);
     expect(result.stdout).toContain("cannot reach https://opengeni.test/");
   });
+
+  test("a dry run with a key lacking agents:read names agents:read for the diff", async () => {
+    const api = fakeApi({ permissions: ["workspace:read", "agents:manage"] });
+    const result = await cli(["agents", "deploy", "agents", "--dry-run"], api);
+    // The dry run itself works; only the comparison with the published version is missing.
+    expect(result.exitCode).toBe(CLI_EXIT.ok);
+    expect(result.stdout).toContain("support\twould create v1\tnot published\t");
+    expect(result.stdout).toContain(
+      "  (couldn't read the published version: the API key lacks the agents:read permission it needs for this diff (403 missing_permission))\n",
+    );
+    expect(result.stdout).not.toContain("agents:manage");
+
+    const withRead = fakeApi({ permissions: ["workspace:read", "agents:manage", "agents:read"] });
+    const full = await cli(["agents", "deploy", "agents", "--dry-run"], withRead);
+    expect(full.exitCode).toBe(CLI_EXIT.ok);
+    expect(full.stdout).toContain("--- support (new agent)\n");
+    expect(full.stdout).not.toContain("couldn't read");
+  });
+
+  test("a deploy with a key lacking agents:manage names agents:manage", async () => {
+    const api = fakeApi({ permissions: ["agents:read"] });
+    const result = await cli(["agents", "deploy", "agents", "--json"], api);
+    expect(result.exitCode).toBe(CLI_EXIT.failed);
+    const parsed = JSON.parse(result.stdout) as {
+      agents: { key: string; error?: string; code?: string; status?: number }[];
+    };
+    expect(parsed.agents[0]).toMatchObject({
+      key: "support",
+      error:
+        "the API key lacks the agents:manage permission it needs to deploy (403 missing_permission)",
+      code: "missing_permission",
+      status: 403,
+    });
+    const dryRun = await cli(["agents", "deploy", "agents", "--dry-run"], api);
+    expect(dryRun.stdout).toContain(
+      "support\tfailed\tthe API key lacks the agents:manage permission it needs for a dry run (403 missing_permission)\n",
+    );
+  });
+
+  test("a 403 that names no permission shows the server's message, not a guess", async () => {
+    const api = {
+      ...fakeApi(),
+      fetch: async () =>
+        apiError(
+          403,
+          "organization_key_workspace_limited",
+          "Moving running chats reaches every workspace of the organization. Use an organization key for all workspaces.",
+        ),
+    };
+    const result = await cli(
+      ["agents", "deploy", "agents", "--publish", "--move-running-chats"],
+      api,
+    );
+    expect(result.exitCode).toBe(CLI_EXIT.failed);
+    expect(result.stdout).toContain(
+      "support\tfailed\tMoving running chats reaches every workspace of the organization. Use an organization key for all workspaces. (403 organization_key_workspace_limited)\n",
+    );
+    expect(result.stdout).not.toContain("agents:manage");
+  });
+
+  test("a key that isn't this organization's is told to use an organization key", async () => {
+    // A workspace key has no Console role, so the API answers with the role refusal.
+    const api = {
+      ...fakeApi(),
+      fetch: async () =>
+        apiError(
+          403,
+          "console_role_required",
+          "Opengeni Console is for organization owners, admins and members with a Console role",
+        ),
+    };
+    const result = await cli(["agents", "deploy", "agents"], api);
+    expect(result.stdout).toContain(
+      "support\tfailed\tOpengeni Console is for organization owners, admins and members with a Console role; use an organization API key for this organization (403 console_role_required)\n",
+    );
+  });
+
+  test("server text is kept to one safe line", async () => {
+    const page =
+      "<html>\n<body>\u001b]8;;https://evil.test\u0007Forbidden\u001b]8;;\u0007\n::error::x</body></html>";
+    const api = { ...fakeApi(), fetch: async () => new Response(page, { status: 403 }) };
+    const result = await cli(["agents", "deploy", "agents"], api);
+    const line = result.stdout.split("\n").find((entry) => entry.startsWith("support\t"))!;
+    expect(line).toBe(
+      "support\tfailed\t<html> <body> ]8;;https://evil.test Forbidden ]8;; ::error::x</body></html> (403)",
+    );
+    expect(result.stdout).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f]/u);
+    expect(result.stdout).not.toContain("\n::error::");
+
+    const empty = { ...fakeApi(), fetch: async () => new Response("", { status: 403 }) };
+    expect((await cli(["agents", "deploy", "agents"], empty)).stdout).toContain(
+      "support\tfailed\tthe request was refused (403)\n",
+    );
+    const emptyMessage = {
+      ...fakeApi(),
+      fetch: async () =>
+        Response.json({ error: { code: "forbidden", message: "" } }, { status: 403 }),
+    };
+    expect((await cli(["agents", "deploy", "agents"], emptyMessage)).stdout).toContain(
+      "support\tfailed\tthe request was refused (403 forbidden)\n",
+    );
+    const long = decodeError(403, `${"a".repeat(299)}\u{1F600}tail`);
+    expect(long.message).toBe(`${"a".repeat(299)}\u{1F600}`);
+  });
 });
 
 describe("opengeni agents export", () => {
@@ -268,6 +372,17 @@ describe("opengeni agents export", () => {
 
     const redeploy = await cli(["agents", "deploy", outDirectory], api);
     expect(redeploy.stdout).toContain("support\tunchanged\tv1");
+  });
+
+  test("export with a key lacking agents:read names agents:read", async () => {
+    const missingRead = await cli(
+      ["agents", "export", "support"],
+      fakeApi({ permissions: ["agents:manage"] }),
+    );
+    expect(missingRead.exitCode).toBe(CLI_EXIT.failed);
+    expect(missingRead.stderr).toBe(
+      "error: the API key lacks the agents:read permission it needs to export (403 missing_permission)\n",
+    );
   });
 
   test("prints YAML to stdout without --out, and reports an unknown agent", async () => {
@@ -317,8 +432,41 @@ describe("the fake API matches the real one", () => {
     );
     expect(source).toContain(`const base = "${ORG_AGENTS_BASE}";`);
     for (const route of FAKE_API_ROUTES) {
-      expect(source).toContain(`app.${route.method.toLowerCase()}(\`\${base}${route.suffix}\``);
+      // Registered, and an organization key needs exactly this permission.
+      const start = source.indexOf(
+        `app.${route.method.toLowerCase()}(\`\${base}${route.suffix}\`, async (c) => {`,
+      );
+      expect(start).toBeGreaterThanOrEqual(0);
+      const handler = source.slice(start, source.indexOf("\n  });", start));
+      expect(handler).toMatch(
+        new RegExp(`orgCaller\\(\\s*c,\\s*deps,\\s*\\[\\s*"${route.permission}"\\s*\\]`, "u"),
+      );
     }
+  });
+
+  test("a missing permission is read from details.permission", () => {
+    const refusal = (details: Record<string, unknown>) =>
+      decodeError(
+        403,
+        JSON.stringify({
+          error: {
+            status: 403,
+            code: "forbidden",
+            message: "You don't have permission to view Console agents.",
+            retryable: false,
+            details,
+          },
+        }),
+      );
+    const real = refusal({ code: "missing_permission", permission: "agents:read" });
+    expect([real.code, real.permission]).toEqual(["missing_permission", "agents:read"]);
+    // Only a missing permission's own field, and only a permission name, is trusted.
+    expect(refusal({ code: "other", permission: "agents:read" }).permission).toBeUndefined();
+    expect(
+      refusal({ code: "missing_permission", permission: "agents:read\u001b[2J" }).permission,
+    ).toBeUndefined();
+    expect(refusal({ code: "missing_permission" }).permission).toBeUndefined();
+    expect(decodeError(403, "Forbidden").permission).toBeUndefined();
   });
 
   test("errors are read from the real envelope, preferring details.code", () => {

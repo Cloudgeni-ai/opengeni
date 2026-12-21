@@ -18,7 +18,6 @@ const packageRoot = join(import.meta.dir, "..");
 const bridgeHost = `@import "tailwindcss";
 @import "./index.css";
 @import "./responsive.css";
-@import "./app.css";
 @import "./connect.css";
 @import "./this-computer.css";
 @import "../src/app/components/capabilities/session-capability-card.css";

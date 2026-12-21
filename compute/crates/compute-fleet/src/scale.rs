@@ -130,6 +130,33 @@ pub enum ScaleDecision {
 }
 
 impl ScalePolicy {
+    /// Concurrent placement misses are packed into an absolute target.
+    /// Booting capacity satisfies this floor. A zero floor
+    /// with nothing awake has no spare target; the normal timed drain
+    /// still checks ownership, holds and archives before removal.
+    #[must_use]
+    pub fn with_demand(&self, view: &GroupView, requested: u32, awake: bool) -> ScaleDecision {
+        let floor = self.min_hosts.max(requested).min(self.max_hosts);
+        // A paused guest can keep RAM even when none of it is currently
+        // reclaimable. Only drain can archive it and release that memory.
+        if floor == 0 && !awake {
+            return if view.hosts > 0 && view.booting == 0 && view.stalled == 0 {
+                ScaleDecision::Shrink
+            } else {
+                ScaleDecision::Hold
+            };
+        }
+        let mut policy = Self {
+            min_hosts: floor,
+            ..*self
+        };
+        if self.min_hosts == 0 {
+            policy.spare_largest = 0;
+            policy.spare_per_mille = 0;
+        }
+        policy.decide(view)
+    }
+
     /// The spare memory in MiB `view` should keep: its share of the
     /// group's, and at least what the rooms for the largest sandboxes
     /// take.
@@ -358,6 +385,61 @@ mod tests {
         max_hosts: 50,
         shrink_to_target: false,
     };
+
+    #[test]
+    fn zero_suppresses_spare_until_demand_and_counts_boots_once() {
+        use ScaleDecision::{Grow, Hold, Shrink};
+        let policy = ScalePolicy {
+            min_hosts: 0,
+            max_hosts: 2,
+            ..POLICY
+        };
+        let idle = |group, need| policy.with_demand(&group, need, false);
+        assert_eq!(idle(view(0, 0), 0), Hold);
+        assert_eq!(idle(view(1, 100), 0), Shrink);
+        assert_eq!(policy.with_demand(&view(1, 99), 0, true), Hold);
+        assert_eq!(idle(view(1, 99), 0), Shrink);
+        assert_eq!(idle(view(0, 0), 1), Grow { to: 1 });
+        let booting = GroupView {
+            booting: 1,
+            ..view(0, 0)
+        };
+        assert_eq!(idle(booting, 1), Hold);
+        assert_eq!(idle(view(1, 100), u32::MAX), Grow { to: 2 });
+    }
+
+    #[test]
+    fn zero_floor_can_fill_a_burst_in_one_boot_wave_when_the_cap_allows_it() {
+        let mut policy = ScalePolicy {
+            min_hosts: 0,
+            max_hosts: 12,
+            host_memory_mib: 6 * 4096,
+            ..POLICY
+        };
+        let requested = 256_u32.div_ceil(6);
+        let mut group = view(0, 0);
+        assert_eq!(
+            policy.with_demand(&group, requested, false),
+            ScaleDecision::Grow { to: 12 }
+        );
+        group.booting = 12;
+        assert_eq!(
+            policy.with_demand(&group, requested, false),
+            ScaleDecision::Hold
+        );
+        policy.max_hosts = 64;
+        assert_eq!(
+            policy.with_demand(&group, requested, false),
+            ScaleDecision::Grow { to: 43 }
+        );
+        group.booting = 43;
+        for _ in (10..158).step_by(10) {
+            assert_eq!(
+                policy.with_demand(&group, requested, false),
+                ScaleDecision::Hold
+            );
+        }
+    }
 
     /// Hosts of 30 guaranteed processors each, all of them free, so memory
     /// decides.

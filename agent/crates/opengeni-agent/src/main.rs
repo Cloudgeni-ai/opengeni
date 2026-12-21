@@ -83,7 +83,7 @@ mod windows_task;
 use std::{path::Path, sync::Arc};
 
 use clap::{CommandFactory as _, Parser as _};
-use opengeni_agent_platform::{NativePlatform, Platform};
+use opengeni_agent_platform::{NativePlatform, Platform, PlatformError};
 use opengeni_agent_stream::{RelayCredential, RelayHub, RelayHubConfig};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -629,6 +629,10 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     );
     platform = next_platform;
     prune_interaction_runtime(instance_lock_guard.is_some(), config_dir.clone());
+    if instance_lock_guard.is_some() {
+        // Copies of the app that earlier updates left beside it (macOS).
+        update::clean_app_update_leftovers_in_background();
+    }
     // Clone connection platforms only after browser control is attached. Existing
     // links and links added by the watcher must expose the identical controller.
     // A successor image keeps its predecessor's connection instance, so the
@@ -1363,7 +1367,15 @@ fn attach_browser_controller(
         }
         Err(error) => {
             warn!(%error, "browser controller sidecar unavailable; browser-native control is disabled");
-            (platform, None)
+            match error {
+                // A system the controller cannot run on (for example a Linux
+                // without its loader) is what a browser request reports instead
+                // of a generic failure.
+                PlatformError::UnsupportedPlatform(reason) => {
+                    (platform.with_browser_control_unavailable(reason), None)
+                }
+                _ => (platform, None),
+            }
         }
     }
 }

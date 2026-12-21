@@ -1,5 +1,6 @@
 import {
   discardHeldSoftSetupFailureNotices,
+  recordDeliveredDirectories,
   runOwnedSandboxSetup,
   withRunCredentialsSession,
   type CodemodeTokenWriterSession,
@@ -7,6 +8,7 @@ import {
   type PreparedAgentInput,
   type RunCredentialCommandSession,
 } from "@opengeni/runtime";
+import { normalizeResourceMountPath } from "@opengeni/contracts";
 import {
   recordSandboxSharedPreparation,
   recordTurnStartupPhase,
@@ -57,6 +59,53 @@ export type EagerOwnedSandboxSetupOptions = {
   /** Receives the runtime's file-failure note when the runtime delivers files. */
   preparedInput?: PreparedAgentInput;
 };
+
+/** File-download directories the worker created in one box this attempt. */
+export type DeliveredSandboxDirectories = {
+  /** The box they were delivered into (`leaseEpoch:instanceId`). */
+  box: string;
+  /** Normalized manifest paths. */
+  paths: ReadonlySet<string>;
+};
+
+/** The identity file delivery records alongside the directories it created. */
+export function eagerSandboxIdentity(
+  sandboxState: EagerOwnedSandboxSetupDeps["sandboxState"],
+): string | null {
+  return sandboxIdentity(sandboxState);
+}
+
+/**
+ * The directories one file delivery created in `box`: each successfully
+ * delivered download's mount path, as a normalized manifest path. The delivery
+ * command creates every segment of it as a real directory. A path a failed
+ * download shares stays with the SDK.
+ */
+export function deliveredSandboxDirectories(
+  box: string | null,
+  downloads: readonly { fileId: string; mountPath: string }[],
+  failedFileIds: ReadonlySet<string>,
+): DeliveredSandboxDirectories | undefined {
+  if (!box) return undefined;
+  try {
+    const failedPaths = new Set(
+      downloads
+        .filter((download) => failedFileIds.has(download.fileId))
+        .map((download) => normalizeResourceMountPath(download.mountPath)),
+    );
+    const paths = new Set(
+      downloads
+        .filter((download) => !failedFileIds.has(download.fileId))
+        .map((download) => normalizeResourceMountPath(download.mountPath))
+        .filter((path) => !failedPaths.has(path)),
+    );
+    return paths.size > 0 ? { box, paths } : undefined;
+  } catch {
+    // Delivery normalizes the same paths first; this only ever skips the
+    // shortcut, never changes how the turn goes.
+    return undefined;
+  }
+}
 
 /**
  * Whether this turn's platform setup runs eagerly against an owned box the
@@ -204,6 +253,7 @@ export async function runEagerOwnedSandboxSetup(
       }),
       restartsThisTurn: async () => {
         const turnId = deps.attempt.turnId;
+        // eslint-disable-next-line preserve-caught-error -- runs later as a callback, not a rethrow of the enclosing catch
         if (!turnId) throw new Error("the attempt has no turn");
         return await countSessionTurnSandboxProcessStartRestarts(deps.db, input.workspaceId, {
           sessionId: input.sessionId,
@@ -237,8 +287,15 @@ export async function runEagerOwnedSandboxSetup(
  * idempotent setup again, as before.
  */
 export type EagerOwnedSandboxSetup = {
-  /** Run, or join the already started, setup for the next model stream. */
-  beforeModelStream(options: EagerOwnedSandboxSetupOptions): Promise<void>;
+  /**
+   * Run, or join the already started, setup for the next model stream. The
+   * directories the worker delivered into the same box are then recorded in
+   * its manifest, so the SDK does not create them again before the request.
+   */
+  beforeModelStream(
+    options: EagerOwnedSandboxSetupOptions,
+    delivered?: DeliveredSandboxDirectories,
+  ): Promise<void>;
   /** Resolves once a started setup has finished, whatever its outcome. */
   settled(): Promise<void>;
 };
@@ -257,8 +314,20 @@ export function createEagerOwnedSandboxSetup(
   // Observing the outcome here keeps an early failure from being unhandled;
   // the first model stream still awaits the original promise and rethrows it.
   const settled = started ? started.then(noop, noop) : Promise.resolve();
+  const recordDelivered = (delivered: DeliveredSandboxDirectories | undefined) => {
+    if (!delivered || !hasEagerOwnedSandboxSetup(deps.sandboxState)) return;
+    if (sandboxIdentity(deps.sandboxState) !== delivered.box) return;
+    // Setup pins the agent's manifest environment to the box's own, so read
+    // the manifest after it.
+    const manifest = (
+      deps.agent as { defaultManifest?: Parameters<typeof recordDeliveredDirectories>[1] }
+    ).defaultManifest;
+    const owned = ownedTurnSandboxForAgent(deps.sandboxState);
+    if (!manifest || !owned) return;
+    recordDeliveredDirectories(owned.session as never, manifest, delivered.paths);
+  };
   return {
-    beforeModelStream: async (options) => {
+    beforeModelStream: async (options, delivered) => {
       if (started) {
         const prestarted = started;
         started = null;
@@ -266,12 +335,16 @@ export function createEagerOwnedSandboxSetup(
         // A box rebound while the setup ran (rotation, recovery) gets its
         // own setup; the prestarted one only covered the earlier box.
         // Its held notices join this stream's input when the run starts.
-        if (sandboxIdentity(deps.sandboxState) === startedFor) return;
+        if (sandboxIdentity(deps.sandboxState) === startedFor) {
+          recordDelivered(delivered);
+          return;
+        }
         // Its setup failure notices describe the earlier box; the new box's
         // setup reports its own.
         discardHeldSoftSetupFailureNotices(deps.agent);
       }
       await runSetup(deps, options);
+      recordDelivered(delivered);
     },
     settled: () => settled,
   };

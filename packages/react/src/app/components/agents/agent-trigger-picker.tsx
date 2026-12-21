@@ -79,8 +79,8 @@ export function AgentTriggerPicker({
               className={selectableSurface(
                 selected,
                 cn(
-                  "flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left",
-                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
+                  "flex min-w-0 items-center gap-2 rounded-og-lg px-2.5 py-2 text-left",
+                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent",
                   unavailable && "cursor-not-allowed opacity-60",
                 ),
               )}
@@ -91,11 +91,11 @@ export function AgentTriggerPicker({
                 <LogoTile size="sm" name={option.label} icon={<CalendarClockIcon />} />
               )}
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-sm text-fg" title={option.label}>
+                <span className="truncate text-sm text-og-fg" title={option.label}>
                   {option.label}
                 </span>
                 {unavailable ? (
-                  <span className="truncate text-xs text-fg-muted">{unavailable}</span>
+                  <span className="truncate text-xs text-og-fg-muted">{unavailable}</span>
                 ) : null}
               </span>
             </button>
@@ -103,7 +103,7 @@ export function AgentTriggerPicker({
         })}
       </div>
       {error ? (
-        <p role="alert" className="m-0 text-xs text-danger">
+        <p role="alert" className="m-0 text-xs text-og-danger">
           {error}
         </p>
       ) : null}

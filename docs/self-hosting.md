@@ -631,7 +631,9 @@ Start from the chart's example for your cloud
 `values.azure-managed.example.yaml`), or `values.small.yaml` for one replica
 of each process. The reference Terraform in `deploy/terraform` creates the
 cloud resources; `bun run deployment:stack -- --profile aws-managed` prints
-the full plan. Details: [deployment guide](deployment.md).
+the full plan. Details: [deployment guide](deployment.md). On AKS,
+[Running on AKS](aks.md) covers where sandboxes run, autoscaling and a
+pilot-sized values file (`values.aks-pilot.example.yaml`).
 
 ## Advanced
 

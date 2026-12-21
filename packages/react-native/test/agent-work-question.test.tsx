@@ -743,6 +743,66 @@ test("opting out of own-send follow keeps the native reading position and manual
 
 const INSTRUCTIONS = "Continue this conversation when a ticket is assigned to the signed-in user.";
 
+test("a settled last row the reader touched keeps its place as it changes height", async () => {
+  sequence = 0;
+  scrollOffsets.length = 0;
+  promptLayout = undefined;
+  const settled = [
+    event("user.message", { text: "Show my open orders." }),
+    event("turn.started", {}),
+    event("agent.message.completed", { messageId: "m1", phase: "final", text: "Here they are." }),
+    event("turn.completed", {}),
+  ];
+  const view = await renderComponent(<MessageTimeline events={settled} />);
+  const touchable = scrollProps as ScrollProps & { onTouchStart(): void };
+  try {
+    // The answer ends above the composer: the reader is at the end, below the
+    // prompt's reading position.
+    await act(async () => {
+      scrollProps.onLayout({ nativeEvent: { layout: { y: 0, height: 500 } } });
+      promptLayout!({ nativeEvent: { layout: { y: 400, height: 50 } } });
+      scrollProps.onContentSizeChange(390, 700);
+    });
+    expect(scrollOffsets.at(-1)).toBe(200);
+    // Late layout nobody touched (an image decoding) still follows the end.
+    await act(async () => scrollProps.onContentSizeChange(390, 720));
+    expect(scrollOffsets.at(-1)).toBe(220);
+
+    // The reader taps a row inside a host-rendered card at the end: it shows a
+    // slightly taller placeholder, then its rows. Nothing scrolls.
+    const count = scrollOffsets.length;
+    await act(async () => {
+      touchable.onTouchStart();
+      scrollProps.onContentSizeChange(390, 725);
+    });
+    await act(async () => scrollProps.onContentSizeChange(390, 799));
+    expect(scrollOffsets).toHaveLength(count);
+
+    // A session event that shows nothing new (status telemetry while the
+    // host card loads more rows) is not something arriving: the card's
+    // growth still keeps the reader's place.
+    const withStatus = [...settled, event("session.status.changed", { status: "idle" }, null)];
+    await view.rerender(<MessageTimeline events={withStatus} />);
+    await act(async () => scrollProps.onContentSizeChange(390, 979));
+    expect(scrollOffsets).toHaveLength(count);
+
+    // Something new arriving is followed again.
+    await view.rerender(
+      <MessageTimeline
+        events={[
+          ...withStatus,
+          event("agent.message.completed", { messageId: "m2", phase: "final", text: "One more." }),
+        ]}
+      />,
+    );
+    await act(async () => scrollProps.onContentSizeChange(390, 1040));
+    // Back to the prompt's reading position, now that the end is below it.
+    expect(scrollOffsets.at(-1)).toBe(388);
+  } finally {
+    await view.unmount();
+  }
+});
+
 // An empty chat at the largest text size (1 Dec 2026): a host's tall empty
 // state opened scrolled to its end, with Jump to latest showing.
 test("an empty timeline opens at its top, with no jump to latest", async () => {

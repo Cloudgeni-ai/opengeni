@@ -403,7 +403,7 @@ export function matchQuality(sdkPath: string, routePath: string): 0 | 1 | 2 {
       const pattern = new RegExp(
         `^${s
           .split(":p")
-          .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+          .map((part) => RegExp.escape(part))
           .join("[^/]+")}$`,
       );
       if (!pattern.test(r)) return 0;
@@ -1108,10 +1108,29 @@ function signatureCompatible(previous: string, candidate: string): boolean {
     );
   };
   // A parameter's inline object type may gain optional members: every object
-  // a caller passed before still fits. Kept members must be unchanged.
+  // a caller passed before still fits. A kept member may only widen its type
+  // (for example a union gaining a value); its name and modifiers stay.
   type Literal = {
     type?: string;
-    members?: Array<{ key?: { name?: string }; optional?: boolean }>;
+    members?: Array<{
+      key?: { name?: string };
+      optional?: boolean;
+      typeAnnotation?: unknown;
+    }>;
+  };
+  const keptMember = (
+    widened: NonNullable<Literal["members"]>[number],
+    original: NonNullable<Literal["members"]>[number],
+  ): boolean => {
+    if (same(widened, original)) return true;
+    const { typeAnnotation: widenedType, ...widenedRest } = widened;
+    const { typeAnnotation: originalType, ...originalRest } = original;
+    return (
+      same(widenedRest, originalRest) &&
+      widenedType !== undefined &&
+      originalType !== undefined &&
+      contains(widenedType, originalType)
+    );
   };
   const accepts = (widenedType: unknown, originalType: unknown): boolean => {
     if (contains(widenedType, originalType)) return true;
@@ -1120,10 +1139,14 @@ function signatureCompatible(previous: string, candidate: string): boolean {
     if (widened?.type !== "TSTypeLiteral" || original?.type !== "TSTypeLiteral") return false;
     const kept = original.members ?? [];
     const extra = (widened.members ?? []).filter(
-      (member) => !kept.some((other) => same(other, member)),
+      (member) => !kept.some((other) => other.key?.name === member.key?.name),
     );
     return (
-      kept.every((member) => (widened.members ?? []).some((other) => same(other, member))) &&
+      kept.every((member) =>
+        (widened.members ?? []).some(
+          (other) => other.key?.name === member.key?.name && keptMember(other, member),
+        ),
+      ) &&
       extra.every(
         (member) =>
           member.optional === true &&

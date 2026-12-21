@@ -1818,18 +1818,123 @@ export const BrowserDownloadSaveResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type BrowserDownloadSaveResponse = z.infer<typeof BrowserDownloadSaveResponse>;
 
-/** Returned only to save callers opting in with respondAsync=true. */
+/** Returned only to save callers opting in with respondAsync=true:
+ * `uploading` while the download moves from the browser to storage, then
+ * `importing` while the sandbox downloads it into the workspace, with the
+ * bytes moved so far. Saving again with the same operation follows it. */
 export const BrowserDownloadSaveProgress = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
-      state: z.literal("uploading"),
+      state: z.enum(["uploading", "importing"]),
       operationId: primitives.uuid,
       downloadId: primitives.uuid,
       retryAfterMs: primitives.nonnegativeInteger.max(60_000),
+      transferredBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER).optional(),
+      sizeBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER).optional(),
     })
     .strict(),
 );
 export type BrowserDownloadSaveProgress = z.infer<typeof BrowserDownloadSaveProgress>;
+
+/** What browser_download_save tells the model about a save still moving
+ * the download. Every clause holds in every case: calling again with the
+ * same arguments while the save runs joins it; a save that ended without a
+ * result starts again. */
+export function browserDownloadSaveProgressMessage(
+  progress: Partial<Pick<BrowserDownloadSaveProgress, "state">> &
+    Pick<BrowserDownloadSaveProgress, "transferredBytes" | "sizeBytes">,
+): string {
+  // The size is named only while it is known (a size of 0 is not yet known).
+  const done =
+    progress.transferredBytes === undefined
+      ? ""
+      : progress.sizeBytes
+        ? ` (${progress.transferredBytes} of ${progress.sizeBytes} bytes so far)`
+        : ` (${progress.transferredBytes} bytes so far)`;
+  const where =
+    progress.state === "uploading"
+      ? `The download is still uploading from the browser to storage${done}.`
+      : progress.state === "importing"
+        ? `The download is still being written into the workspace${done}.`
+        : // No step has answered yet, so which leg it is on is not known.
+          `The download is still being saved into the workspace${done}.`;
+  return `${where} Call browser_download_save again with the same arguments: while the save runs, that call joins it instead of starting another.`;
+}
+
+/** browser_download_save's result while the save still runs: its progress
+ * and what to do next. The finished result is a {@link BrowserDownloadSaveResponse}. */
+export const BrowserDownloadSaveToolProgress = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Absent when the tool's time ran out before any step answered. */
+      state: z.enum(["uploading", "importing"]).optional(),
+      operationId: primitives.uuid,
+      downloadId: primitives.uuid,
+      transferredBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER).optional(),
+      sizeBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER).optional(),
+      message: z.string().min(1).max(1_024),
+    })
+    .strict(),
+);
+export type BrowserDownloadSaveToolProgress = z.infer<typeof BrowserDownloadSaveToolProgress>;
+
+export const BrowserDownloadSaveToolResult = /* @__PURE__ */ defineSchema(() =>
+  z.union([BrowserDownloadSaveResponse, BrowserDownloadSaveToolProgress]),
+);
+export type BrowserDownloadSaveToolResult = z.infer<typeof BrowserDownloadSaveToolResult>;
+
+/** One signed PUT of an object uploaded in parts: the bytes from `offset`
+ * for `sizeBytes`. The server joins the parts once all are uploaded. */
+export const SignedUploadPart = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      partNumber: z.number().int().min(1).max(50_000),
+      offset: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
+      sizeBytes: primitives.positiveInteger.max(Number.MAX_SAFE_INTEGER),
+      url: boundedHttpUrl,
+      requiredHeaders: z.record(z.string().min(1).max(256), z.string().max(8_192)),
+    })
+    .strict(),
+);
+export type SignedUploadPart = z.infer<typeof SignedUploadPart>;
+
+/** Where a controller uploads one object: one signed PUT, or signed part PUTs
+ * that together cover the object exactly, in order. */
+export const SignedObjectUploadTarget = /* @__PURE__ */ defineSchema(() =>
+  z.union([
+    z
+      .object({
+        url: boundedHttpUrl,
+        requiredHeaders: z.record(z.string().min(1).max(256), z.string().max(8_192)),
+        expiresAt: primitives.string.datetime({ offset: true }),
+      })
+      .strict(),
+    z
+      .object({
+        parts: z
+          .array(SignedUploadPart)
+          .min(1)
+          .max(50_000)
+          .superRefine((parts, context) => {
+            let offset = 0;
+            for (const [index, part] of parts.entries()) {
+              if (part.partNumber !== index + 1 || part.offset !== offset) {
+                context.addIssue({
+                  code: "custom",
+                  path: [index],
+                  message: "upload parts must be numbered from 1 and cover the object in order",
+                });
+                return;
+              }
+              offset += part.sizeBytes;
+            }
+          }),
+        expiresAt: primitives.string.datetime({ offset: true }),
+      })
+      .strict(),
+  ]),
+);
+export type SignedObjectUploadTarget = z.infer<typeof SignedObjectUploadTarget>;
 
 /** Controller-private, narrow object authority for publishing one exact
  * completed download. Signed URLs and headers never appear in public SDK or
@@ -1839,13 +1944,7 @@ export const BrowserDownloadExportRequest = /* @__PURE__ */ defineSchema(() =>
     .object({
       operationId: primitives.uuid,
       downloadId: primitives.uuid,
-      upload: z
-        .object({
-          url: boundedHttpUrl,
-          requiredHeaders: z.record(z.string().min(1).max(256), z.string().max(8_192)),
-          expiresAt: primitives.string.datetime({ offset: true }),
-        })
-        .strict(),
+      upload: SignedObjectUploadTarget,
     })
     .strict(),
 );
@@ -1876,6 +1975,9 @@ export const BrowserDownloadUploadStatus = /* @__PURE__ */ defineSchema(() =>
       operationId: primitives.uuid,
       downloadId: primitives.uuid,
       receipt: BrowserDownloadExportReceipt.nullable(),
+      /** Bytes the upload has sent so far (a resent part counts again), when
+       * the caller asked for progress and the upload is still running. */
+      uploadedBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER).optional(),
     })
     .strict(),
 );
@@ -2016,7 +2118,9 @@ export type BrowserRecordingSaveResponse = z.infer<typeof BrowserRecordingSaveRe
 export const BrowserRecordingSaveProgress = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
-      state: z.enum(["uploading", "encoding"]),
+      // `saving`: the sandbox is still downloading the outputs into the
+      // workspace or uploading the video as an artifact.
+      state: z.enum(["uploading", "encoding", "saving"]),
       recording: BrowserRecordingSummary,
       retryAfterMs: z.number().int().positive().max(60_000),
     })
@@ -2183,7 +2287,7 @@ export const BrowserObservation = /* @__PURE__ */ defineSchema(() =>
 export type BrowserObservation = z.infer<typeof BrowserObservation>;
 
 export const BrowserDiagnosticKind = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["console", "page_error", "failed_request", "download"]),
+  z.enum(["console", "page_error", "failed_request", "download", "request"]),
 );
 export type BrowserDiagnosticKind = z.infer<typeof BrowserDiagnosticKind>;
 
@@ -2870,7 +2974,7 @@ export const BrowserWorkspaceFileAuthority = /* @__PURE__ */ defineSchema(() =>
       safeFilename: z.string().min(1).max(240).refine(isPortableUploadFilename, {
         message: "safe filename must be one portable path segment",
       }),
-      sizeBytes: z.number().int().nonnegative().max(5_000_000_000),
+      sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
       sha256: sha256Hex.nullable(),
       download: z
         .object({
@@ -2930,6 +3034,34 @@ export const BrowserWorkspaceFileStageResponse = /* @__PURE__ */ defineSchema(()
     .strict(),
 );
 export type BrowserWorkspaceFileStageResponse = z.infer<typeof BrowserWorkspaceFileStageResponse>;
+
+/** Starts staging workspace files beside a BrowserSession, or joins the
+ * staging already running for the same operation, and waits at most `waitMs`
+ * for it to finish. A large file keeps copying in the background while the
+ * caller asks again. */
+export const BrowserWorkspaceFileStagingRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      stage: BrowserWorkspaceFileStageRequest,
+      waitMs: primitives.nonnegativeInteger.max(60_000),
+    })
+    .strict(),
+);
+export type BrowserWorkspaceFileStagingRequest = z.infer<typeof BrowserWorkspaceFileStagingRequest>;
+
+export const BrowserWorkspaceFileStagingStatus = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      operationId: primitives.uuid,
+      state: z.enum(["staging", "staged"]),
+      receivedBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
+      totalBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
+      /** Present once staged. */
+      response: BrowserWorkspaceFileStageResponse.nullable(),
+    })
+    .strict(),
+);
+export type BrowserWorkspaceFileStagingStatus = z.infer<typeof BrowserWorkspaceFileStagingStatus>;
 
 export const InteractionOperationState = /* @__PURE__ */ defineSchema(() =>
   z.enum(["prepared", "dispatched", "completed", "failed", "outcome_unknown"]),
@@ -3338,9 +3470,9 @@ const DirectInteractionFrameStreamAttachment = /* @__PURE__ */ defineSchema(() =
     .strict(),
 );
 
-/** Native tunnels offer `binary` + RFB + bearer (3). Docker and OpenSandbox
- * hide those on the API interaction frame-proxy, so the viewer sees `binary` +
- * the proxy grant (2). */
+/** Native tunnels offer `binary` + RFB + bearer (3). Docker hides those on the
+ * API interaction frame-proxy, so the viewer sees `binary` + the proxy grant
+ * (2). */
 const DirectComputerRfbAttachment = /* @__PURE__ */ defineSchema(() =>
   z
     .object({

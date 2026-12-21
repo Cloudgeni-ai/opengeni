@@ -110,9 +110,9 @@ Review tagged source before approving its signing job.
 
 | Environment | Secret names | Consumers |
 | --- | --- | --- |
-| `package-release` | `NPM_TOKEN` | Canary, stable, explicit package publication and deprecation |
-| `production-release` | `NPM_TOKEN` | Verified official release |
-| `embedded-release` | `NPM_TOKEN` | Embedded release |
+| `package-release` | none (npm trusted publishing) | Canary, stable, CLI and explicit package publication |
+| `production-release` | none (npm trusted publishing) | Verified official release |
+| `embedded-release` | none (npm trusted publishing) | Embedded release |
 | `agent-release` | `OPENGENI_AGENT_MINISIGN_KEY`, `APPLE_ASC_KEY`, `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD`, `APPLE_DEVELOPER_ID` | Agent build and publication |
 | `desktop-release` | `APPLE_ASC_KEY`, `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD` | Desktop signing and notarization |
 | `public-release` | `OPENGENI_AGENT_MINISIGN_KEY` | Release candidate and exact-main CI agent bake |
@@ -132,6 +132,63 @@ transfer that seals each value to the destination environment's public key on th
 runner. Only sealed ciphertext may leave that runner. Verify destination secret
 metadata before deleting source entries, and remove one-time transfer workflows
 and artifacts afterward. Never print values or commit them to Git.
+
+### npm trusted publishing
+
+Every npm write uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers):
+the job's GitHub OIDC identity is exchanged for a short-lived token that can
+write one package. No environment or repository holds an npm token, so nothing
+credential expires or leaks between releases. The npm environments still require
+approval: npm trusts a write only from the named workflow file **and**
+environment.
+
+[`scripts/npm-trusted-publishing.ts`](scripts/npm-trusted-publishing.ts) lists
+the trusted publishers (`NPM_TRUSTED_PUBLISHERS`); its test keeps the list equal
+to the workflows that write to npm. Print the configuration every publishable
+package needs with:
+
+```sh
+bun scripts/npm-trusted-publishing.ts matrix
+```
+
+Each row is a package, this repository, a workflow file, its environment and
+the permissions. On npmjs.com, add one GitHub Actions trusted publisher per row
+under the package's **Settings**, allowing publishing; allow **npm dist-tag**
+only on `publish-stable.yml`, which moves `latest` back onto an
+already-published version. Then set **Publishing access** to the option that
+requires two-factor authentication and disallows tokens; trusted publishing
+still works with it.
+
+Before its first write, every publishing job exchanges an OIDC token for each
+package it may publish (the canary publisher does the same in-process). A
+package that does not trust the job fails the run before anything reaches npm,
+naming the package. The best-effort unscoped `opengeni` CLI only warns, except
+in `publish-cli.yml`. The npm CLI must be 11.5.1 or later (11.21.0 or later for
+`npm dist-tag`), so these jobs pin Node 24.24.0, which bundles npm 11.21.3.
+
+**New packages.** npm configures trusted publishers only on packages that
+exist. Before a release first includes a new publishable package, an npm org
+owner with two-factor authentication publishes a `0.0.0` placeholder by hand
+(a `package.json` with only `name`, `version`, a `description` and a README),
+deprecates it (`npm deprecate <name>@0.0.0 "Name reservation; install a
+release"`) and adds the package's rows from the matrix. Until then the
+preflight stops every publication that includes the package.
+
+**First publish within two days.** npm keeps a newly added trusted publisher
+*pending validation* until a publish through it succeeds, and
+[expires it](https://docs.npmjs.com/trusted-publishers#trusted-publisher-configuration-expiry)
+if that does not happen within two days. A validated publisher stays valid.
+Canary publication runs often enough to validate the `publish-canary.yml` rows,
+but rows for workflows that run rarely (stable, package, CLI, release and
+embedded publication) can expire before their first run. An expired row acts
+like a missing one: the preflight stops the run before any write. To recover,
+delete the expired publisher under the package's **Settings**, add it again
+from the matrix, and run that workflow within two days.
+
+There is deliberately no fallback npm token: npm is retiring tokens that
+bypass two-factor authentication for direct publishing, a token reintroduces
+the expiry this setup removes, and the preflight already fails loudly before any
+write when trust is missing.
 
 `main` is the daily integration branch. GitHub's default branch stays `main`. `production` is the official source pointer, not a live-cluster deploy. Staging pins already-baked `canary-sha-<commit>` images from a `main` SHA; it does not auto-deploy on merge.
 

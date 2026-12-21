@@ -87,6 +87,7 @@ import {
   canonicalSessionCommandHash,
   evaluateSessionControl,
   lockSessionEventWriteRows,
+  type SequencedSessionRow,
   lockSessionPromptCommandOperation,
   lockWorkspaceInferenceControl,
   lockWorkspaceInferenceControlForAdmission,
@@ -126,6 +127,11 @@ import {
 import { insertSessionTurn } from "./session-turn-creation";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "./user-resource-authority";
+import {
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_TARGET_METADATA_KEY,
+  turnAdditionTargetInTransaction,
+} from "./turn-additions";
 
 type SessionEventInsertWithPayload = typeof schema.sessionEvents.$inferInsert & {
   payload: unknown;
@@ -223,17 +229,20 @@ export type SteerQueueCommandResult = QueueCommandResult & {
  * How a person's prompt asks to be delivered. `steer_or_send` is resolved to
  * `steer` or `send` inside the prompt transaction (see
  * `submitHumanPromptInTransaction`); only the resolved one is recorded.
+ * `add_or_send` is always a Send, marked for the running turn when that turn
+ * may read it (`turn-additions.ts`).
  */
-export type HumanPromptDelivery = "send" | "steer" | "steer_or_send";
+export type HumanPromptDelivery = "send" | "steer" | "steer_or_send" | "add_or_send";
 
 /**
  * The receipt action of a prompt. `steer_or_send` may steer, so it shares the
  * Steer action; its request hash keeps it distinct from a plain Steer.
+ * `add_or_send` never steers: it is a Send.
  */
 export function humanPromptCommandAction(
   delivery: HumanPromptDelivery,
 ): "prompt.send" | "prompt.steer" {
-  return delivery === "send" ? "prompt.send" : "prompt.steer";
+  return delivery === "send" || delivery === "add_or_send" ? "prompt.send" : "prompt.steer";
 }
 
 export type SubmitHumanPromptResult = {
@@ -392,7 +401,7 @@ async function loadSubmittedHumanPromptReplay(
       input.receipt.result.routing === "queued_for_execution" ||
       input.receipt.result.routing === "accepted_for_steering"
         ? input.receipt.result.routing
-        : input.delivery !== "send"
+        : input.delivery === "steer" || input.delivery === "steer_or_send"
           ? "accepted_for_steering"
           : // Pre-routing receipts cannot reconstruct admission-time activity
             // or Pause truth. Queue is the only conservative placement; a
@@ -595,7 +604,7 @@ async function lockSession(
   db: Database,
   workspaceId: string,
   sessionId: string,
-): Promise<typeof schema.sessions.$inferSelect> {
+): Promise<SequencedSessionRow> {
   const locks = await lockSessionEventWriteRows(db, {
     workspaceId,
     controlLock: "already_locked",
@@ -1112,7 +1121,6 @@ export async function resolveWaitingSteerInTransaction(
       activeTurnId: null,
       status: "queued",
       queueVersion,
-      lastSequence: sequence,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -1672,7 +1680,6 @@ export async function moveQueuedTurnInTransaction(
       .update(schema.sessions)
       .set({
         queueVersion,
-        lastSequence: session.lastSequence + 1,
         updatedAt: new Date(),
       })
       .where(eq(schema.sessions.id, input.sessionId));
@@ -1814,7 +1821,6 @@ export async function deleteSessionQueueItemInTransaction(
     .update(schema.sessions)
     .set({
       queueVersion,
-      lastSequence: session.lastSequence + 1,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -2022,7 +2028,6 @@ export async function editQueuedTurnInTransaction(
     .update(schema.sessions)
     .set({
       queueVersion,
-      lastSequence: session.lastSequence + 1,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -2267,9 +2272,12 @@ export async function steerQueuedTurnInTransaction(
   for (const row of steered) {
     // A repeated Steer (for example "Send now" on a deferred one) replaces the
     // earlier deferral facts instead of accumulating them.
+    // A message marked to be added to a running turn becomes a real Steer:
+    // it no longer belongs to that turn.
     const {
       deferredUntilCompaction: _previousCompactionDeferral,
       deferredUntilModelStep: _previousModelStepDeferral,
+      [TURN_ADDITION_TARGET_METADATA_KEY]: _previousAdditionTarget,
       ...rowMetadata
     } = row.metadata;
     await db
@@ -2356,7 +2364,6 @@ export async function steerQueuedTurnInTransaction(
       queueVersion,
       queueHeadPosition: 0,
       queueTailPosition: ordered.length,
-      lastSequence: sequence,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -2875,21 +2882,25 @@ export async function submitHumanPromptInTransaction(
       sessionId: input.sessionId,
       sources: ["user", "api"],
     }));
-  const effectiveDelivery: "send" | "steer" = waitsForMachineOwner
-    ? "send"
-    : input.delivery === "steer_or_send"
-      ? steerOrSendCanSteer && (session.activeTurnId !== null || steersStartingTurn)
-        ? "steer"
-        : "send"
-      : input.delivery === "send" &&
-          (input.actor.type === "human" || input.actor.type === "operator") &&
-          !isQueueEditSubmission &&
-          before.state === "active" &&
-          sendTakesOverActiveWait(session.status) &&
-          !session.admissionBlock &&
-          session.activeTurnId !== null
-        ? "steer"
-        : input.delivery;
+  // `add_or_send` is a Send that never takes over a wait: the running turn
+  // keeps its approvals and questions, and reads the message at its next
+  // model step when it may (marked below), or the message runs after it.
+  const effectiveDelivery: "send" | "steer" =
+    waitsForMachineOwner || input.delivery === "add_or_send"
+      ? "send"
+      : input.delivery === "steer_or_send"
+        ? steerOrSendCanSteer && (session.activeTurnId !== null || steersStartingTurn)
+          ? "steer"
+          : "send"
+        : input.delivery === "send" &&
+            (input.actor.type === "human" || input.actor.type === "operator") &&
+            !isQueueEditSubmission &&
+            before.state === "active" &&
+            sendTakesOverActiveWait(session.status) &&
+            !session.admissionBlock &&
+            session.activeTurnId !== null
+          ? "steer"
+          : input.delivery;
   const resumed =
     effectiveDelivery === "send"
       ? {
@@ -3357,6 +3368,54 @@ export async function submitHumanPromptInTransaction(
       occurredAt: now,
     });
   }
+  // `add_or_send`: mark the carrier for the running turn when that turn may
+  // read it as its own sender's input. Decided under the session lock, after
+  // the carrier's own authority was captured, so it is compared with exactly
+  // what the running turn runs with. Unmarked, it is a plain queued Send.
+  const addToTurnId =
+    input.delivery === "add_or_send" &&
+    effectiveDelivery === "send" &&
+    routing === "queued_for_execution" &&
+    !waitsForMachineOwner &&
+    !isQueueEditSubmission &&
+    before.state === "active" &&
+    !session.admissionBlock &&
+    session.activeTurnId !== null
+      ? await turnAdditionTargetInTransaction(db as unknown as Database, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          activeTurnId: session.activeTurnId,
+          carrierId: turnId,
+          carriesCredentialUpdates:
+            (input.mcpCredentialUpdates?.length ?? 0) > 0 ||
+            input.personalResourceAttachment !== undefined,
+        })
+      : null;
+  if (addToTurnId) {
+    const [markedTurn] = await db
+      .update(schema.sessionTurns)
+      .set({
+        metadata: {
+          ...committedTurn.metadata,
+          delivery: TURN_ADDITION_DELIVERY,
+          [TURN_ADDITION_TARGET_METADATA_KEY]: addToTurnId,
+        },
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, input.workspaceId),
+          eq(schema.sessionTurns.sessionId, input.sessionId),
+          eq(schema.sessionTurns.id, turnId),
+        ),
+      )
+      .returning();
+    if (!markedTurn) {
+      throw new SessionControlInvariantError("Added prompt turn metadata was not updated");
+    }
+    committedTurn = markedTurn;
+  }
   eventValues.push({
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -3627,7 +3686,6 @@ export async function submitHumanPromptInTransaction(
       queueVersion,
       queueHeadPosition: 0,
       queueTailPosition: ordered.length,
-      lastSequence: sequence,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -4071,7 +4129,6 @@ export async function sendAgentMessageInTransaction(
   await db
     .update(schema.sessions)
     .set({
-      lastSequence: session.lastSequence + eventValues.length,
       ...(runnable ? { status: "queued" as const } : {}),
       updatedAt: now,
     })
@@ -4477,7 +4534,6 @@ export async function steerAgentSessionInTransaction(
         ? (session.admissionBlock?.previousStatus ?? session.status)
         : "queued",
       admissionBlock: null,
-      lastSequence: sequence,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.targetSessionId));

@@ -246,7 +246,7 @@ export function FeedbackDialog(props: {
                 {images.map((image, index) => (
                   <li
                     key={image.id}
-                    className="relative overflow-hidden rounded-md border border-border bg-surface-2"
+                    className="relative overflow-hidden rounded-og-md border border-og-border bg-og-surface-2"
                   >
                     <img
                       src={image.previewUrl}
@@ -257,7 +257,7 @@ export function FeedbackDialog(props: {
                       type="button"
                       variant="secondary"
                       size="icon-xs"
-                      className="absolute top-1 right-1 rounded-full shadow-sm pointer-coarse:size-8"
+                      className="absolute top-1 right-1 rounded-full shadow-og-tw-sm pointer-coarse:size-8"
                       aria-label={`Remove ${image.name.toLowerCase()} ${index + 1}`}
                       title="Remove"
                       disabled={busy}
@@ -308,25 +308,25 @@ export function FeedbackDialog(props: {
                   void addFiles(files);
                 }}
               />
-              <span className="text-xs text-fg-muted">
+              <span className="text-xs text-og-fg-muted">
                 {full ? "Up to three images." : "You can also paste an image."}
               </span>
             </div>
             {imageNote ? (
-              <p role="status" className="text-xs text-fg-muted">
+              <p role="status" className="text-xs text-og-fg-muted">
                 {imageNote}
               </p>
             ) : null}
           </div>
         ) : null}
         {props.reportContext ? (
-          <p className="text-xs text-fg-muted" data-feedback-included="">
+          <p className="text-xs text-og-fg-muted" data-feedback-included="">
             To help fix what went wrong, your report also includes the page and chat you're on, the
             app version, and the app's recent errors, requests and steps.
           </p>
         ) : null}
         {submissionError ? (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-og-danger">
             {submissionError}
           </p>
         ) : null}
@@ -389,7 +389,7 @@ export function SessionFeedback(props: {
       className={
         props.compact
           ? "inline-flex items-center gap-1.5"
-          : "flex items-center gap-1 text-xs text-fg-muted"
+          : "flex items-center gap-1 text-xs text-og-fg-muted"
       }
       role="group"
       aria-label={props.turnId ? "Reply feedback" : "Session feedback"}
@@ -399,8 +399,8 @@ export function SessionFeedback(props: {
         size="icon"
         className={
           props.compact
-            ? "size-7 rounded-sm text-fg-subtle opacity-0 group-hover/copy:opacity-100 group-focus-within/copy:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-70 aria-pressed:opacity-100 aria-pressed:bg-accent aria-pressed:text-foreground"
-            : "pointer-coarse:min-h-11 pointer-coarse:min-w-11 aria-pressed:bg-accent aria-pressed:text-foreground"
+            ? "size-7 rounded-og-sm text-og-fg-subtle opacity-0 group-hover/copy:opacity-100 group-focus-within/copy:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-70 aria-pressed:opacity-100 aria-pressed:bg-og-surface-2 aria-pressed:text-og-fg"
+            : "pointer-coarse:min-h-11 pointer-coarse:min-w-11 aria-pressed:bg-og-surface-2 aria-pressed:text-og-fg"
         }
         title="Thumbs up"
         aria-label="Thumbs up"
@@ -417,8 +417,8 @@ export function SessionFeedback(props: {
         size="icon"
         className={
           props.compact
-            ? "size-7 rounded-sm text-fg-subtle opacity-0 group-hover/copy:opacity-100 group-focus-within/copy:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-70 aria-pressed:opacity-100 aria-pressed:bg-accent aria-pressed:text-foreground"
-            : "pointer-coarse:min-h-11 pointer-coarse:min-w-11 aria-pressed:bg-accent aria-pressed:text-foreground"
+            ? "size-7 rounded-og-sm text-og-fg-subtle opacity-0 group-hover/copy:opacity-100 group-focus-within/copy:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-70 aria-pressed:opacity-100 aria-pressed:bg-og-surface-2 aria-pressed:text-og-fg"
+            : "pointer-coarse:min-h-11 pointer-coarse:min-w-11 aria-pressed:bg-og-surface-2 aria-pressed:text-og-fg"
         }
         title="Thumbs down"
         aria-label="Thumbs down"

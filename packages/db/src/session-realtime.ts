@@ -22,6 +22,8 @@ import { flushSessionRealtimeTranscriptTailInTransaction } from "./session-realt
 import {
   evaluateSessionControl,
   lockSessionEventWriteRows,
+  type SequencedSessionRow,
+  selectSequencedSessionRows,
   registerSessionWorkflowWakeInTransaction,
 } from "./session-control";
 import {
@@ -70,7 +72,7 @@ export class SessionRealtimeConflictError extends Error {
 }
 
 type RealtimeRow = typeof schema.sessionRealtimeModes.$inferSelect;
-type SessionRow = typeof schema.sessions.$inferSelect;
+type SessionRow = SequencedSessionRow;
 
 export type BeginSessionRealtimeInput = {
   accountId: string;
@@ -106,7 +108,51 @@ export type RenewSessionRealtimeInput = {
    * inside the remaining lease, and an ignoring client lapses on its own.
    */
   extendLease?: boolean;
+  /**
+   * Whether the owner reports sharing live video now. The server stamps each
+   * change with its own time; omitted keeps the record unchanged.
+   */
+  videoActive?: boolean | undefined;
 };
+
+/** Most video intervals one realtime mode records; older ones merge, never drop. */
+export const SESSION_REALTIME_MAX_VIDEO_INTERVALS = 64;
+
+/**
+ * The video record after one owner report, in server time. Turning video on
+ * opens an interval unless one is open; turning it off closes the open one.
+ * Past the limit the two oldest intervals merge, so video time is never lost
+ * from the bill (it can only grow).
+ */
+export function nextSessionRealtimeVideoIntervals(
+  current: readonly schema.SessionRealtimeVideoInterval[] | null,
+  videoActive: boolean | undefined,
+  now: Date,
+): schema.SessionRealtimeVideoInterval[] | null {
+  if (videoActive === undefined) return current ? [...current] : null;
+  const intervals = [...(current ?? [])];
+  const last = intervals.at(-1);
+  const open = last !== undefined && last.to === null;
+  if (videoActive) {
+    if (open) return intervals;
+    intervals.push({ from: now.toISOString(), to: null });
+    while (intervals.length > SESSION_REALTIME_MAX_VIDEO_INTERVALS) {
+      const [first, second, ...rest] = intervals;
+      intervals.splice(0, intervals.length, { from: first!.from, to: second!.to }, ...rest);
+    }
+    return intervals;
+  }
+  if (!open) return current ? intervals : null;
+  intervals[intervals.length - 1] = { from: last.from, to: now.toISOString() };
+  return intervals;
+}
+
+function videoIntervalsChanged(
+  before: readonly schema.SessionRealtimeVideoInterval[] | null,
+  after: readonly schema.SessionRealtimeVideoInterval[] | null,
+): boolean {
+  return JSON.stringify(before ?? null) !== JSON.stringify(after ?? null);
+}
 
 export type EndSessionRealtimeInput = Omit<RenewSessionRealtimeInput, "leaseMs" | "extendLease"> & {
   reason: Extract<SessionRealtimeEndReason, "user_stop" | "browser_unload">;
@@ -221,12 +267,6 @@ async function appendRealtimeLifecycleEvent(
     })
     .returning();
   if (!event) throw new Error(`Failed to append ${type}`);
-  await db
-    .update(schema.sessions)
-    .set({ lastSequence: sequence, updatedAt: now })
-    .where(
-      and(eq(schema.sessions.workspaceId, session.workspaceId), eq(schema.sessions.id, session.id)),
-    );
   return event;
 }
 
@@ -335,13 +375,9 @@ async function endWithEvent(
     now,
   });
   const workflowWakeRevision = await registerNormalModeWake(db, session, `realtime_${reason}`);
-  const [refreshedSession] = await db
-    .select()
-    .from(schema.sessions)
-    .where(
-      and(eq(schema.sessions.workspaceId, session.workspaceId), eq(schema.sessions.id, session.id)),
-    )
-    .limit(1);
+  const [refreshedSession] = await selectSequencedSessionRows(db, session.workspaceId, [
+    session.id,
+  ]);
   if (!refreshedSession) throw new Error("Realtime session disappeared while ending mode");
   return {
     mode: mapRealtimeMode(ended),
@@ -846,6 +882,19 @@ export async function renewSessionRealtimeInTransaction(
     };
   }
   if (input.extendLease === false) {
+    // Out of credits, the call still runs until it drains: keep the video
+    // record current so those minutes are billed at the right rate.
+    const videoIntervals = nextSessionRealtimeVideoIntervals(
+      row.videoIntervals,
+      input.videoActive,
+      now,
+    );
+    if (videoIntervalsChanged(row.videoIntervals, videoIntervals)) {
+      await db
+        .update(schema.sessionRealtimeModes)
+        .set({ videoIntervals })
+        .where(eq(schema.sessionRealtimeModes.id, row.id));
+    }
     return {
       mode: mapRealtimeMode(row),
       replay: false,
@@ -861,6 +910,15 @@ export async function renewSessionRealtimeInTransaction(
       leaseExpiresAt: leaseExpiry(now, input.leaseMs),
       lastHeartbeatAt: now,
       updatedAt: now,
+      ...(input.videoActive === undefined
+        ? {}
+        : {
+            videoIntervals: nextSessionRealtimeVideoIntervals(
+              row.videoIntervals,
+              input.videoActive,
+              now,
+            ),
+          }),
     })
     .where(
       and(

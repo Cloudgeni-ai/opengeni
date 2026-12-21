@@ -3,6 +3,7 @@ import {
   FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE,
   effectiveProviderRecoveryStartedAt,
   recoverProviderClockAfterDependencyWait,
+  SANDBOX_CAPACITY_UNAVAILABLE_CODE,
 } from "../src/provider-recovery-clock";
 
 test("an internal API outage suspends an existing provider deadline without replenishing attempts", () => {
@@ -69,4 +70,20 @@ test("an internal wait without a provider failure does not invent a provider clo
   expect(
     recoverProviderClockAfterDependencyWait(waiting, "provider_unavailable", new Date(5000)),
   ).toEqual({});
+});
+
+test("a full sandbox fleet suspends the provider window like an internal outage", () => {
+  const started = Date.parse("2026-12-19T22:00:00Z");
+  const waiting = recoverProviderClockAfterDependencyWait(
+    {
+      providerRecoveryCount: 2,
+      providerRecoveryReason: "provider_unreachable",
+      providerRecoveryStartedAt: new Date(started).toISOString(),
+    },
+    SANDBOX_CAPACITY_UNAVAILABLE_CODE,
+    new Date(started + 60_000),
+  );
+  const afterWait = started + 3 * 60 * 60_000;
+  expect(waiting.providerRecoveryCount).toBe(2);
+  expect(effectiveProviderRecoveryStartedAt(waiting, afterWait)).toBe(afterWait - 60_000);
 });

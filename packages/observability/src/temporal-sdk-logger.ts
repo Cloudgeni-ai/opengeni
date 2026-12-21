@@ -94,6 +94,7 @@ const REVIEWED_FAILURE_NAMES: ReadonlySet<string> = new Set([
   "DatabaseTransactionError",
   "SessionEventPersistenceError",
   "SessionControlInvariantError",
+  "RigVerificationTargetNotFoundError",
 ]);
 const FAILURE_SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 /** A constant reason our own PL/pgSQL raises (`SESSION_ARCHIVED_READ_ONLY`);
@@ -128,6 +129,7 @@ const CODE_AUTHORED_MESSAGE_FAILURE_NAMES: ReadonlySet<string> = new Set([
   "SessionControlInvariantError",
   "SessionEventPersistenceError",
   "DatabaseTransactionError",
+  "RigVerificationTargetNotFoundError",
 ]);
 const FAILURE_MESSAGE_MAX_LENGTH = 200;
 const FAILURE_MESSAGE_TEMPLATE_PATTERN = /^[A-Za-z][A-Za-z0-9 <>.,:;()'_-]{0,199}$/;

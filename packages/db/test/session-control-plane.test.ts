@@ -84,6 +84,7 @@ import {
   setSessionLastInputTokensForTurnAttempt,
   settleSessionIdleWithParentOutbox,
   settleSessionAttemptInterruptions,
+  appliedSessionAttemptInterruptionDecision,
   submitHumanPromptInTransaction,
   updateSessionTitle,
   upsertConnectorActionPolicy,
@@ -1841,6 +1842,57 @@ describe("clean session control plane", () => {
     expect(claimed?.id).toBe(replacement.turn.id);
   });
 
+  test("the decision a settlement applied stays readable for the exact attempt", async () => {
+    // A Postgres session loop that re-attaches to a turn after the loop that
+    // settled its interruption stopped before cancelling it gets `stale` from
+    // its own settlement and must still cancel the turn.
+    const { grant, session } = await fixture();
+    await send(grant, session.id, "run the predecessor");
+    const attemptId = crypto.randomUUID();
+    const workflowId = `session-${session.id}`;
+    const predecessor = await claimTestSessionWork(
+      client.db,
+      grant.workspaceId!,
+      session.id,
+      workflowId,
+      { attemptId },
+    );
+    expect(predecessor).not.toBeNull();
+    await send(grant, session.id, "use this direction", "steer_now");
+    // Live: the settlement applies it, not the read.
+    expect(
+      await appliedSessionAttemptInterruptionDecision(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+        attemptId,
+      ),
+    ).toBeNull();
+    expect(
+      await settleSessionAttemptInterruptions(client.db, grant.workspaceId!, session.id, attemptId),
+    ).toMatchObject({ action: "continue", outcome: "superseded" });
+
+    expect(
+      await settleSessionAttemptInterruptions(client.db, grant.workspaceId!, session.id, attemptId),
+    ).toMatchObject({ action: "stale", events: [] });
+    expect(
+      await appliedSessionAttemptInterruptionDecision(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+        attemptId,
+      ),
+    ).toBe("continue");
+    expect(
+      await appliedSessionAttemptInterruptionDecision(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+        crypto.randomUUID(),
+      ),
+    ).toBeNull();
+  });
+
   test("Steer supersedes an ownerless recovery turn but waits for its physical receipt", async () => {
     const { grant, session } = await fixture();
     await send(grant, session.id, "run the predecessor");
@@ -2684,11 +2736,16 @@ describe("clean session control plane", () => {
       generic.session.id,
       rawDeltas(),
     );
+    // Like the attempt path below, a generic raw append leaves the session
+    // row alone: the cursor alone carries the sequence.
     expect(await activity(generic.grant.workspaceId!, generic.session.id)).toEqual({
-      lastSequence: genericBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
+      lastSequence: genericBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: genericBefore.activityRevision,
     });
+    expect(
+      (await getSession(client.db, generic.grant.workspaceId!, generic.session.id))?.lastSequence,
+    ).toBe(genericBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length);
     await appendSessionEvents(client.db, generic.grant.workspaceId!, generic.session.id, [
       { type: "agent.message.completed", payload: { text: "semantic" } },
     ]);
@@ -2838,7 +2895,7 @@ describe("clean session control plane", () => {
       }
     }
     expect(await activity(rollback.grant.workspaceId!, rollback.session.id)).toEqual({
-      lastSequence: rollbackBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
+      lastSequence: rollbackBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: rollbackBefore.activityRevision,
     });
@@ -2861,7 +2918,7 @@ describe("clean session control plane", () => {
       rawDeltas()[0]!,
     );
     expect(await activity(grouped.grant.workspaceId!, grouped.session.id)).toEqual({
-      lastSequence: groupedBefore.lastSequence + 1,
+      lastSequence: groupedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: groupedBefore.activityRevision,
     });
@@ -2894,7 +2951,7 @@ describe("clean session control plane", () => {
       {},
     );
     expect(await activity(updated.grant.workspaceId!, updated.session.id)).toEqual({
-      lastSequence: updatedBefore.lastSequence + 1,
+      lastSequence: updatedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: updatedBefore.activityRevision,
     });
@@ -2922,7 +2979,7 @@ describe("clean session control plane", () => {
       { activity: "raw-only" },
     );
     expect(await activity(locked.grant.workspaceId!, locked.session.id)).toEqual({
-      lastSequence: lockedBefore.lastSequence + 1,
+      lastSequence: lockedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: lockedBefore.activityRevision,
     });

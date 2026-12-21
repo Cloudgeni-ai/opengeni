@@ -24,7 +24,7 @@ export function PersonalResourceAttachmentSurface(props: {
   return (
     <FailureRecoveryBoundary
       fallback={
-        <p role="alert" className="mt-2 text-xs text-danger">
+        <p role="alert" className="mt-2 text-xs text-og-danger">
           Personal resource options are unavailable. Reload the page to review authorization.
           {blocked}
         </p>
@@ -32,7 +32,7 @@ export function PersonalResourceAttachmentSurface(props: {
     >
       <Suspense
         fallback={
-          <p role="status" className="mt-2 text-xs text-fg-subtle">
+          <p role="status" className="mt-2 text-xs text-og-fg-subtle">
             Loading personal resource options…{blocked}
           </p>
         }

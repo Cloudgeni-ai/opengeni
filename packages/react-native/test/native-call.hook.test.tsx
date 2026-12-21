@@ -3,6 +3,8 @@ import { act } from "react";
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 import { registerDom, renderHook } from "../../react/test/render-hook";
 import {
+  nativeCallRecordingMark,
+  nativeCallPhaseLive,
   nativeRealtimeModelSupported,
   useNativeRealtimeCall,
   type NativeCallAdapter,
@@ -87,6 +89,17 @@ async function setup() {
 }
 
 describe("native realtime call", () => {
+  test("the call view shows the recording mark from the moment the recording starts", () => {
+    // The caller's voice is already being kept while the server creates it.
+    expect(nativeCallRecordingMark("starting")).toBe("recording");
+    expect(nativeCallRecordingMark("recording")).toBe("recording");
+    expect(nativeCallRecordingMark("interrupted")).toBe("interrupted");
+    expect(nativeCallRecordingMark("stopped")).toBeNull();
+    expect(nativeCallRecordingMark("failed")).toBeNull();
+    expect(nativeCallRecordingMark(null)).toBeNull();
+    expect(nativeCallRecordingMark(undefined)).toBeNull();
+  });
+
   test.each([null, "explicit-session"])(
     "preserves the requested Phone-recents handle (%s)",
     async (target) => {
@@ -204,6 +217,26 @@ describe("native realtime call", () => {
     // A controller that reports no codes words its own error.
     expect(hook.result.current.error).toBe("Voice failed");
     expect(hook.result.current.microphoneFailure).toBeNull();
+  });
+
+  test("a call counts as on (Stop hidden) only while live or reconnecting", async () => {
+    const { hook, status } = await setup();
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    await act(async () => await hook.result.current.start());
+    await status("starting");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    await status("active");
+    expect(hook.result.current.phase).toBe("active");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(true);
+    await status("recovering");
+    expect(hook.result.current.phase).toBe("reconnecting");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(true);
+    // It fails: Stop comes back.
+    await status("error");
+    expect(hook.result.current.phase).toBe("failed");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    expect(nativeCallPhaseLive("ending")).toBe(false);
+    expect(nativeCallPhaseLive("idle")).toBe(false);
   });
 
   test("a coded failure reads in the host's words", async () => {
@@ -557,5 +590,86 @@ describe("native call events and models", () => {
     expect(nativeRealtimeModelSupported("gpt-live-1-boulder-alpha")).toBe(true);
     expect(nativeRealtimeModelSupported("opengeni-azure/gpt-live-1")).toBe(true);
     expect(nativeRealtimeModelSupported("supergrok/grok-voice-think-fast-2.0")).toBe(false);
+  });
+
+  test("the camera starts on the back one, flips to the front, and a refused camera says so and leaves voice on", async () => {
+    const voice = fakeRealtime();
+    const system = fakeCall();
+    const opened: string[] = [];
+    const stopped: string[] = [];
+    let refuse = false;
+    let busy = false;
+    const track = (name: string) =>
+      ({
+        id: name,
+        kind: "video",
+        stop: () => void stopped.push(name),
+      }) as unknown as MediaStreamTrack;
+    const shared: Array<string | null> = [];
+    let current: NativeCallRealtime = {
+      ...voice.realtime,
+      snapshot: snapshot("active"),
+      video: { available: true, source: null, track: null },
+    };
+    const hook = await renderHook(
+      (realtime: NativeCallRealtime) =>
+        useNativeRealtimeCall({
+          realtime,
+          call: system.call,
+          title: "Camera",
+          camera: async (facing = "back") => {
+            if (refuse)
+              throw Object.assign(new Error("Permission denied"), { name: "NotAllowedError" });
+            if (busy && facing === "front" && !stopped.includes("back")) throw new Error("busy");
+            opened.push(facing);
+            return track(facing);
+          },
+        }),
+      current,
+    );
+    current = {
+      ...current,
+      setVideoSource: async (source) => {
+        shared.push(source ? source.track.id : null);
+        current = {
+          ...current,
+          video: {
+            available: true,
+            source: source?.kind ?? null,
+            track: source?.track ?? null,
+          },
+        };
+      },
+    };
+    await hook.rerender(current);
+    expect(hook.result.current.camera).toMatchObject({ on: false, facing: "back", denied: false });
+
+    await act(async () => await hook.result.current.setCamera!(true));
+    await hook.rerender(current);
+    expect(opened).toEqual(["back"]);
+    expect(hook.result.current.camera).toMatchObject({ on: true, facing: "back" });
+    expect(hook.result.current.camera?.track).toMatchObject({ id: "back" });
+
+    // A phone that can't open both cameras at once lets go of the back one first.
+    busy = true;
+    await act(async () => await hook.result.current.flipCamera!());
+    await hook.rerender(current);
+    expect(stopped).toEqual(["back"]);
+    expect(opened).toEqual(["back", "front"]);
+    expect(shared).toEqual(["back", "front"]);
+    expect(hook.result.current.camera).toMatchObject({ on: true, facing: "front" });
+
+    await act(async () => await hook.result.current.setCamera!(false));
+    await hook.rerender(current);
+    expect(shared.at(-1)).toBeNull();
+
+    refuse = true;
+    await act(async () => {
+      await hook.result.current.setCamera!(true).catch(() => undefined);
+    });
+    await hook.rerender(current);
+    expect(hook.result.current.camera).toMatchObject({ on: false, denied: true });
+    expect(hook.result.current.phase).not.toBe("failed");
+    await hook.unmount();
   });
 });

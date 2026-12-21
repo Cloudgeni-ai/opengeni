@@ -33,9 +33,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const fixturesDir = join(here, "..", "..", "..", "agent", "tests", "fixtures");
 
 function toHex(bytes: Uint8Array): string {
-  let out = "";
-  for (const b of bytes) out += b.toString(16).padStart(2, "0");
-  return out;
+  return bytes.toHex();
 }
 
 function fromHex(hex: string): Uint8Array {

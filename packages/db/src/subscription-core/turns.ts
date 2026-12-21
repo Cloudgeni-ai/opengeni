@@ -30,6 +30,7 @@ import {
   connectionUsesExtraCredits,
   automaticallyUsable,
   decidePlacement,
+  modelListRecheckAt,
   quotaCapacity,
   storedQuotaDocument,
   type Ineligibility,
@@ -557,7 +558,10 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
           reuse !== null &&
           !deletedExplicit &&
           (explicitConnectionId === null || explicitConnectionId === reuse) &&
-          !connectionUsesExtraCredits(input, input.connections.find((row) => row.id === reuse)!);
+          !connectionUsesExtraCredits(
+            input,
+            input.connections.find((row) => row.id === reuse)!,
+          );
         const decision = deletedExplicit
           ? DELETED_EXPLICIT_WAIT
           : reused
@@ -580,7 +584,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
           return {
             kind: "wait",
             ...projectSubscriptionCoreWait(input, decision, provider),
-            healthRetryAt: await earliestHealthRetryAt(tx, identity),
+            healthRetryAt: await earliestHealthRetryAt(tx, identity, input),
             explicitConnectionId,
           };
         }
@@ -739,11 +743,14 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         catalogDecides && requiredCatalogEntries !== null && connection.observedModelSlugs != null
           ? {
               ...connection,
-              entitledModelIds: requiredCatalogEntries.every((entry) =>
-                connection.observedModelSlugs!.includes(entry),
-              )
-                ? [productModelId]
-                : [],
+              entitledModelIds:
+                (connection.entitledModelIds === null ||
+                  connection.entitledModelIds.includes(productModelId)) &&
+                requiredCatalogEntries.every((entry) =>
+                  connection.observedModelSlugs!.includes(entry),
+                )
+                  ? [productModelId]
+                  : [],
             }
           : connection,
       ),
@@ -752,31 +759,28 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   }
 
   /**
-   * Earliest retry when a quarantine or fresh catalog observation of this
-   * provider's connections of its registered kind expires.
+   * Earliest retry when a quarantine of this provider's connections of its
+   * registered kind ends, or when a fresh model list that alone keeps an
+   * account from this turn expires (`modelListRecheckAt`). Other lists'
+   * expiry is not a retry: it cannot change the decision.
    */
   async function earliestHealthRetryAt(
     tx: Database,
     identity: SubscriptionCoreAcceptedTurnIdentity,
+    input: PlacementInput,
   ): Promise<Date | null> {
     const kind = subscriptionCoreConnectionKind(provider);
     const [row] = await rawRows<{ retry_at: Date | string | null }>(
       tx,
-      sql`select min(retry_at) as retry_at from (
-      select health_retry_at as retry_at from subscription_connections
+      sql`select min(health_retry_at) as retry_at from subscription_connections
         where account_id = ${identity.accountId}::uuid and provider = ${providerId}
-          and kind = ${kind} and status = 'error' and health_retry_at > clock_timestamp()
-      union all
-      select quota.model_catalog_expires_at from subscription_connection_quota quota
-        join subscription_connections connection on connection.id = quota.connection_id
-          and connection.account_id = quota.account_id
-        where connection.account_id = ${identity.accountId}::uuid and connection.provider = ${providerId}
-          and connection.kind = ${kind} and connection.status = 'active' and connection.allocator_enabled
-          and quota.model_catalog_refresh_generation = connection.refresh_generation
-          and quota.model_catalog_expires_at > clock_timestamp()
-      ) deadlines`,
+          and kind = ${kind} and status = 'error' and health_retry_at > clock_timestamp()`,
     );
-    return row?.retry_at ? new Date(row.retry_at) : null;
+    const deadlines = [
+      ...(row?.retry_at ? [new Date(row.retry_at).getTime()] : []),
+      ...[modelListRecheckAt(input)].filter((at): at is number => at !== null),
+    ];
+    return deadlines.length ? new Date(Math.min(...deadlines)) : null;
   }
 
   /**
@@ -932,7 +936,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         return {
           kind: "wait",
           ...projectSubscriptionCoreWait(input, decision, provider),
-          healthRetryAt: await earliestHealthRetryAt(tx, identity),
+          healthRetryAt: await earliestHealthRetryAt(tx, identity, input),
           explicitConnectionId: binding?.choice === "explicit" ? binding.connectionId : null,
         };
       },

@@ -30,7 +30,9 @@ export function ModelTile({
       size={size}
       name={modelDisplayName(model)}
       icon={
-        modelHasMark(model) ? <ModelMark model={model} className="size-full text-fg" /> : undefined
+        modelHasMark(model) ? (
+          <ModelMark model={model} className="size-full text-og-fg" />
+        ) : undefined
       }
     />
   );

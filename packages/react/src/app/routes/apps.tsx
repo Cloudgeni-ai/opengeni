@@ -4,8 +4,8 @@
  * Installing, updating and going back follow docs/app-packages.md.
  */
 import type { AppPackageStatus, ArtifactCatalogItem } from "@opengeni/sdk";
-import { AppWindowIcon, ArchiveIcon, ArrowUpCircleIcon, PlusIcon, UndoIcon } from "lucide-react";
-import { useState } from "react";
+import { ArchiveIcon, ArrowUpCircleIcon, LayoutGridIcon, PlusIcon, UndoIcon } from "lucide-react";
+import { Suspense, useState, type ComponentType } from "react";
 
 import {
   InstallAppMenu,
@@ -36,15 +36,24 @@ import { EmptyStateLink } from "../../ui/empty-state";
 import { PageHeader } from "../../ui/page-header";
 import { StatusBadge } from "../../ui/status-badge";
 
+/** A host's own apps on the Apps page (`AppsRoute`'s `builtInApps`). */
+export type BuiltInAppsComponent = ComponentType<{ workspaceId: string; query: string }>;
+
 export function AppsRoute({
   workspaceId,
   fromSession,
   onChooseReadyMade,
+  builtInApps,
 }: {
   workspaceId: string;
   fromSession?: string | undefined;
   /** Opens a ready-made app's Enable page; without it, Ready-made opens the install dialog. */
   onChooseReadyMade?: ((templateKey: string) => void) | undefined;
+  /**
+   * The host's own apps (the web app's Meetings), first on the page, given
+   * the list's search text. It draws nothing when none match.
+   */
+  builtInApps?: BuiltInAppsComponent | undefined;
 }) {
   return (
     <ArtifactSessionPage workspaceId={workspaceId} fromSession={fromSession}>
@@ -53,6 +62,7 @@ export function AppsRoute({
         workspaceId={workspaceId}
         fromSession={fromSession}
         onChooseReadyMade={onChooseReadyMade}
+        builtInApps={builtInApps}
       />
     </ArtifactSessionPage>
   );
@@ -75,7 +85,7 @@ export function appPackageExtras(
   const badges = (
     <>
       {status.packageVersion ? (
-        <span className="text-xs text-fg-subtle tabular-nums" data-app-version="">
+        <span className="text-xs text-og-fg-subtle tabular-nums" data-app-version="">
           v{status.packageVersion}
         </span>
       ) : null}
@@ -121,10 +131,12 @@ function AppsPage({
   workspaceId,
   fromSession,
   onChooseReadyMade,
+  builtInApps,
 }: {
   workspaceId: string;
   fromSession?: string | undefined;
   onChooseReadyMade?: ((templateKey: string) => void) | undefined;
+  builtInApps?: BuiltInAppsComponent | undefined;
 }) {
   const context = useAppContext();
   const navigate = useNavigate();
@@ -219,10 +231,12 @@ function AppsPage({
   // Ready-made apps sit under the search bar (which filters them too), not
   // while showing archived ones.
   const showReadyMade = canPublish && filters.status === "active";
+  // Built-in apps come first, while listing active apps.
+  const BuiltIn = filters.status === "active" ? builtInApps : undefined;
   return (
     <ContentPage width="standard" className="pt-6">
       <PageHeader
-        icon={<AppWindowIcon />}
+        icon={<LayoutGridIcon />}
         title="Apps"
         description="Your team's apps, and ready-made ones to add"
         actions={loadedOnce && !noApps ? createActions : null}
@@ -243,13 +257,23 @@ function AppsPage({
           onLoadMore={catalog.loadMore}
           // Ready-made first: a short list that stays in view however many apps are here.
           lead={
-            showReadyMade ? (
-              <AvailableApps
-                workspaceId={workspaceId}
-                installed={status.loaded ? [...status.apps.values()] : null}
-                onChoose={onChooseReadyMade}
-                query={filters.q}
-              />
+            BuiltIn || showReadyMade ? (
+              <>
+                {BuiltIn ? (
+                  // A host may load its apps on demand: nothing shows until they do.
+                  <Suspense fallback={null}>
+                    <BuiltIn workspaceId={workspaceId} query={filters.q} />
+                  </Suspense>
+                ) : null}
+                {showReadyMade ? (
+                  <AvailableApps
+                    workspaceId={workspaceId}
+                    installed={status.loaded ? [...status.apps.values()] : null}
+                    onChoose={onChooseReadyMade}
+                    query={filters.q}
+                  />
+                ) : null}
+              </>
             ) : undefined
           }
           listTitle="Your apps"

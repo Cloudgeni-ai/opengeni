@@ -399,6 +399,91 @@ export function classifyProviderQuotaError(
 /** Bound on a provider error message taken from an array-wrapped error body. */
 export const WRAPPED_PROVIDER_ERROR_MESSAGE_MAX_CHARS = 2_000;
 
+/** Errors that are a provider's own terminal failure of a response that produced no output. */
+const failedBeforeOutput = new WeakSet<object>();
+
+/**
+ * Record that `error` is the provider's own terminal failure of a response
+ * that had produced no output: its stream sent only lifecycle events (see
+ * `isLifecycleStreamEvent`) before a terminal failure event or in-stream
+ * error, or a non-streamed response failed with no output items. Only the
+ * reader that saw the whole response marks it. Returns `error`.
+ */
+export function markProviderFailureBeforeOutput<T extends object>(error: T): T {
+  failedBeforeOutput.add(error);
+  return error;
+}
+
+function providerFailedBeforeOutput(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {
+    if (failedBeforeOutput.has(current)) return true;
+    current = (current as Record<string, unknown>).cause;
+  }
+  return false;
+}
+
+/** Provider `code` and `type` strings on an error and its wrappers (see errorTexts). */
+function errorCodes(value: unknown, out: string[], seen: WeakSet<object>): void {
+  if (out.length >= MAX_FIELDS || !value || typeof value !== "object" || seen.has(value)) return;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  for (const key of ["code", "type"]) {
+    const field = record[key];
+    if (typeof field === "string" && field.length > 0) {
+      out.push(field.slice(0, MAX_FIELD_CHARS).trim().toLowerCase());
+    }
+  }
+  for (const key of ["error", "cause", "response", "data"]) errorCodes(record[key], out, seen);
+}
+
+/**
+ * Whether the provider named the account's exhaustion with a structured code
+ * (credits, quota or a spend limit), not only in wording or a retry hint.
+ */
+function hasDefinitiveExhaustionCode(error: unknown): boolean {
+  const codes: string[] = [];
+  errorCodes(error, codes, new WeakSet());
+  return codes.some(
+    (code) => CREDIT_CODES.has(code) || QUOTA_CODES.has(code) || MONTHLY_CODES.has(code),
+  );
+}
+
+/**
+ * A provider's definitive refusal of a request because the account is
+ * exhausted (any scope), which {@link classifyProviderQuotaError} classifies
+ * as exhausted, carried by either
+ *
+ * - an HTTP response (429, 402, or Claude's 400 spend cap): the provider
+ *   answered with an error status before running the request; or
+ * - the provider's own terminal failure of a response that produced no output
+ *   (see {@link markProviderFailureBeforeOutput}), naming the exhaustion with
+ *   a structured code (`insufficient_quota`, `credit_balance_exhausted`, a
+ *   spend limit). Some providers open a stream with HTTP 200 and lifecycle
+ *   events before their billing check, then fail it this way.
+ *
+ * Either way nothing ran, so the same request can be sent to another route
+ * without running it twice. Any other statusless error never counts, even
+ * when it reads as exhausted: a stream that failed after output, a transport
+ * failure or a timeout may have run, and quota wording or a retry hint alone
+ * is not a definitive refusal.
+ */
+export function classifyProviderQuotaRefusal(
+  error: unknown,
+  nowMs = Date.now(),
+): ProviderQuotaExhaustion | null {
+  const exhausted = classifyProviderQuotaError(error, nowMs);
+  if (!exhausted) return null;
+  try {
+    if (errorHttpStatus(error) !== null) return exhausted;
+    return providerFailedBeforeOutput(error) && hasDefinitiveExhaustionCode(error)
+      ? exhausted
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Google's OpenAI-compatible endpoints (AI Studio and Vertex) answer errors
  * with a JSON array, `[{"error": {"code": 400, "message": "...", "status":

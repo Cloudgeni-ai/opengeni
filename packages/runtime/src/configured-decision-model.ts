@@ -1,4 +1,5 @@
 import {
+  decisionModelAzureService,
   decisionModelConfiguration,
   decisionModelTarget,
   sideFeatureTargetRoute,
@@ -7,6 +8,7 @@ import {
 } from "@opengeni/config";
 import { createHttpDecisionModel, type DecisionModel } from "@opengeni/decisions";
 import { createJevDecisionModel, JevClient } from "@opengeni/jev";
+import { withModelProviderConnections } from "@opengeni/network";
 import { sharedAzureEntraAccessTokenSource } from "@opengeni/network/azure-entra";
 import { sideFeatureRouteFetch, sideFeatureRouteRunnable } from "./inference-residency";
 
@@ -25,7 +27,20 @@ export function configuredDecisionModel(
     allowLegacyCodeSearch?: boolean;
     fetch?: typeof fetch;
   } = {},
-): { id: string; model: DecisionModel } | undefined {
+):
+  | {
+      /** The API's provider and the configured model (`openai/<model>`). */
+      id: string;
+      /**
+       * Where the model runs, for recorded usage: the Azure service hosting
+       * it, else null (the API's provider is where it runs).
+       */
+      servedBy: "azure-openai" | "azure-ai-foundry" | null;
+      /** `id` named by where the model runs (`azure-openai/<model>` on Azure). */
+      servedId: string;
+      model: DecisionModel;
+    }
+  | undefined {
   const config = decisionModelConfiguration(settings, options.allowLegacyCodeSearch);
   if (!config) return undefined;
   const route = decisionModelTarget(config);
@@ -33,7 +48,7 @@ export function configuredDecisionModel(
   const routeFetch = sideFeatureRouteFetch(
     settings,
     sideFeatureTargetRoute(route),
-    options.fetch ?? globalThis.fetch,
+    options.fetch ?? withModelProviderConnections(globalThis.fetch),
   );
   const model =
     config.provider === "jev"
@@ -63,5 +78,19 @@ export function configuredDecisionModel(
               : {}),
           fetch: routeFetch,
         });
-  return { id: `${config.provider}/${config.model}`, model };
+  const servedBy = decisionModelAzureService(config);
+  return {
+    id: `${config.provider}/${config.model}`,
+    servedBy,
+    servedId: `${servedBy ?? config.provider}/${config.model}`,
+    model,
+  };
+}
+
+/** The model id recorded for a decision's usage: where it ran and which model answered. */
+export function servedDecisionModelId(
+  configured: { servedBy: string | null },
+  usage: { provider: string; model: string },
+): string {
+  return `${configured.servedBy ?? usage.provider}/${usage.model}`;
 }

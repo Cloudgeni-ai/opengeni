@@ -8,11 +8,14 @@ import { TextInput } from "@opengeni/react/ui/field";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section } from "@opengeni/react/ui/section";
 import { SettingRow, SettingRowGroup, SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
+import { Switch } from "@opengeni/react/ui/switch";
 import { dollarsInputValue, formatBudget, parseDollars } from "@/lib/usage-allowances";
 import { isForbidden } from "./use-workspace-budget";
 
 const DESCRIPTION =
   "What each person can spend from the organization's credits in their own Personal workspace each month. Their own model plans and keys don't count.";
+const DESCRIPTION_WITH_UNBILLED =
+  "What each person can spend in their own Personal workspace each month, including usage not paid with credits.";
 
 /**
  * One sentence for a failed load or save, never the raw "API 409: ..." text.
@@ -40,6 +43,7 @@ export function PersonalWorkspaceLimitSection({ organizationId }: { organization
   const [hidden, setHidden] = useState(false);
   const [amount, setAmount] = useState("");
   const [saving, setSaving] = useState(false);
+  const [pendingUnbilled, setPendingUnbilled] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -90,6 +94,26 @@ export function PersonalWorkspaceLimitSection({ organizationId }: { organization
     [client, organizationId],
   );
 
+  // Applies at once, like other switches; the limit itself saves with its button.
+  const saveUnbilled = useCallback(
+    async (next: boolean) => {
+      setPendingUnbilled(next);
+      setError(null);
+      try {
+        setSettings(
+          await client.updateOrganizationPrivacySettings(organizationId, {
+            personalWorkspaceUnbilledUsage: next ? "list_price" : "ignore",
+          }),
+        );
+      } catch (saveError) {
+        setError(personalLimitErrorText(saveError));
+      } finally {
+        setPendingUnbilled(null);
+      }
+    },
+    [client, organizationId],
+  );
+
   if (hidden || (settings && !settings.personalWorkspaces)) return null;
   if (!settings) {
     return (
@@ -110,8 +134,14 @@ export function PersonalWorkspaceLimitSection({ organizationId }: { organization
   const invalid = !empty && micros === null;
   const next = empty ? null : micros;
   const changed = !invalid && next !== current;
+  // Older servers don't report the setting and count only credits: no switch.
+  const unbilledSupported = settings.personalWorkspaceUnbilledUsage !== undefined;
+  const countsUnbilled = settings.personalWorkspaceUnbilledUsage === "list_price";
   return (
-    <Section title="Personal workspaces" description={DESCRIPTION}>
+    <Section
+      title="Personal workspaces"
+      description={countsUnbilled ? DESCRIPTION_WITH_UNBILLED : DESCRIPTION}
+    >
       <SettingRowGroup>
         <SettingRow
           label="Monthly limit per person"
@@ -147,6 +177,20 @@ export function PersonalWorkspaceLimitSection({ organizationId }: { organization
             </div>
           }
         />
+        {unbilledSupported ? (
+          <SettingRow
+            label="Count usage not paid with credits"
+            description="Their own model plans and keys, and other models paid outside Opengeni, at list price."
+            control={
+              <Switch
+                checked={pendingUnbilled ?? countsUnbilled}
+                pending={pendingUnbilled !== null}
+                disabled={saving}
+                onCheckedChange={(value) => void saveUnbilled(value)}
+              />
+            }
+          />
+        ) : null}
       </SettingRowGroup>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
         {error ? (

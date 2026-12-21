@@ -15,7 +15,7 @@ import type { SessionClientLike } from "./client";
 import { usePageLiveActivity } from "./hooks/internal";
 import { useRetainedReads } from "./hooks/shared-query";
 import { OpenGeniContext } from "./session-context";
-import { ErrorMessageContext, type ErrorMessageFormatter } from "./lib/error-message";
+import type { ErrorMessageFormatter } from "./lib/error-message-context";
 import { joinClientConfigRead } from "./lib/client-config-read";
 import { MOUNT_READ_REUSE_MS } from "./lib/mount-read-reuse";
 import { createLiveReconnectTracker, LIVE_RECONNECT_REREAD_JITTER_MS } from "./live-reconnect";
@@ -25,7 +25,7 @@ import {
   type OpenGeniMessages,
 } from "./messages/runtime";
 
-export type { ErrorMessageFormatter } from "./lib/error-message";
+export type { ErrorMessageFormatter } from "./lib/error-message-context";
 
 export { useOpenGeni, useOpenGeniClient } from "./session-context";
 export type { ClientOverride, OpenGeniContextValue } from "./session-context";
@@ -56,7 +56,11 @@ export type OpenGeniProviderProps<Client extends ChatClient = OpenGeniClient> = 
    * when `client` changes or this provider unmounts.
    */
   retainReadsAcrossMounts?: boolean | undefined;
-  /** Host-owned error copy. Receives the original diagnostic error and neutral default copy. */
+  /**
+   * Host-owned error copy. Receives the original diagnostic error and neutral default copy
+   * (in this provider's `messages`). Without it, an outer `OpenGeniMessagesProvider`'s
+   * `formatError` applies.
+   */
   formatError?: ErrorMessageFormatter | undefined;
   /**
    * BCP 47 locale of the host UI. Selects plural forms, and the language of dates,
@@ -474,17 +478,20 @@ export function OpenGeniProvider({
     ],
   );
   return (
-    <OpenGeniMessagesProvider locale={locale} messages={messages} productName={productName}>
-      <ErrorMessageContext.Provider value={formatError}>
-        <OpenGeniContext.Provider value={value}>
-          <ToolDetailsProvider value={toolDetails}>
-            <ToolRowsProvider value={toolRows}>
-              {children}
-              {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
-            </ToolRowsProvider>
-          </ToolDetailsProvider>
-        </OpenGeniContext.Provider>
-      </ErrorMessageContext.Provider>
+    <OpenGeniMessagesProvider
+      locale={locale}
+      messages={messages}
+      productName={productName}
+      formatError={formatError}
+    >
+      <OpenGeniContext.Provider value={value}>
+        <ToolDetailsProvider value={toolDetails}>
+          <ToolRowsProvider value={toolRows}>
+            {children}
+            {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
+          </ToolRowsProvider>
+        </ToolDetailsProvider>
+      </OpenGeniContext.Provider>
     </OpenGeniMessagesProvider>
   );
 }
@@ -513,12 +520,12 @@ function ApiContractMismatchScreen({ mismatch }: { mismatch: OpenGeniApiContract
       aria-live="assertive"
       data-opengeni-api-contract-mismatch
     >
-      <div className="w-full max-w-md rounded-xl border border-og-border bg-og-surface-1 p-6 shadow-2xl">
+      <div className="w-full max-w-md rounded-og-xl border border-og-border bg-og-surface-1 p-6 shadow-og-tw-2xl">
         <p className="text-og-menu font-semibold text-og-fg">{t("provider.opengeniUpdated")}</p>
         <p className="mt-2 text-og-menu leading-6 text-og-fg-muted">
           {t("provider.thisTabCannotSafelyContinue")}
         </p>
-        <p className="mt-3 font-mono text-og-control text-og-fg-subtle">
+        <p className="mt-3 font-og-mono text-og-control text-og-fg-subtle">
           {t("provider.clientExpectedApiActual", {
             expected: mismatch.expected,
             actual: mismatch.actual,
@@ -526,7 +533,7 @@ function ApiContractMismatchScreen({ mismatch }: { mismatch: OpenGeniApiContract
         </p>
         <button
           type="button"
-          className="mt-5 inline-flex h-9 items-center rounded-md border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover px-3 text-og-menu font-medium"
+          className="mt-5 inline-flex h-9 items-center rounded-og-md border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover px-3 text-og-menu font-medium"
           onClick={() => window.location.reload()}
         >
           {t("provider.reloadNow")}

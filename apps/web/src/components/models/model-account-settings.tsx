@@ -29,7 +29,12 @@ import {
   SettingRowLink,
 } from "@opengeni/react/ui/setting-row";
 import { Switch } from "@opengeni/react/ui/switch";
-import { FallbackOrderControl } from "./model-account-policy-controls";
+import { SelectMenu } from "@opengeni/react/ui/select-menu";
+import {
+  FallbackOrderControl,
+  isRouteFallbackKey,
+  modelFallbackOrder,
+} from "./model-account-policy-controls";
 import { ModelsFormPage } from "@opengeni/react/app/components/models/models-ui";
 
 /* ----------------------------------------------------------------------------
@@ -89,6 +94,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   codex: "Codex",
   claude: "Claude",
   xai: "SuperGrok",
+  antigravity: "Google Antigravity (Gemini)",
 };
 const PROVIDER_ORDER = ["codex", "claude", "xai"];
 
@@ -142,7 +148,7 @@ function fallbackLines(
   order: Record<string, string[]>,
   modelLabel: (id: string) => string,
 ): string[] {
-  return Object.entries(order).map(([model, fallbacks]) =>
+  return Object.entries(modelFallbackOrder(order)).map(([model, fallbacks]) =>
     [model, ...fallbacks].map(modelLabel).join(" → "),
   );
 }
@@ -484,6 +490,110 @@ export function OrganizationAccountRulesSection({
           />
         </SettingRowGroup>
       )}
+    </Section>
+  );
+}
+
+/* ----------------------------------------------------------------------------
+   When an API key runs out: for each organization key, the key whose route
+   serves the same models when the provider says the first key's account has
+   no credits or quota left. Stored in the fallback order as a route entry
+   (`organization-openai/*` → [`organization-azure-openai/*`]). Chats keep the
+   model people chose and go back to the first key by itself once it works.
+   -------------------------------------------------------------------------- */
+
+/** An organization key's model route, such as `organization-openai`, and its name. */
+export type OrganizationKeyRoute = { routeId: string; label: string };
+
+const NO_SWITCH = "none";
+
+/** The route a key switches to, or null; a route entry names its fallbacks as `<route>/*`. */
+export function routeFallbackOf(order: Record<string, string[]>, routeId: string): string | null {
+  const [first] = order[`${routeId}/*`] ?? [];
+  return first && isRouteFallbackKey(first) ? first.slice(0, -2) : null;
+}
+
+/** The fallback order with one key's switch set (or removed when `fallback` is null). */
+export function withRouteFallback(
+  order: Record<string, string[]>,
+  routeId: string,
+  fallback: string | null,
+): Record<string, string[]> {
+  const { [`${routeId}/*`]: _previous, ...rest } = order;
+  return fallback === null ? rest : { ...rest, [`${routeId}/*`]: [`${fallback}/*`] };
+}
+
+/** One row per organization key: which key chats continue on when it runs out. */
+export function OrganizationKeyFallbackSection({
+  state,
+  routes,
+}: {
+  state: ModelAccountSettingsOverviewState;
+  /** The organization's connected API keys. The section shows once there are two. */
+  routes: readonly OrganizationKeyRoute[];
+}) {
+  const organization = state.overview?.organization;
+  if (!organization || routes.length < 2) return null;
+  const order = organization.values.fallbackOrder;
+  const labels = new Map(routes.map((route) => [route.routeId, route.label]));
+  const locked = organization.locked.includes("fallbackOrder");
+  return (
+    <Section
+      title="When an API key runs out"
+      description="When a provider says a key has no credits or quota left, chats continue on another key that serves the same model, and go back to the first key by themselves once it works again. Chats keep the model people chose."
+    >
+      <SettingRowGroup>
+        {routes.map((route) => {
+          const fallback = routeFallbackOf(order, route.routeId);
+          const key = `routeFallback:${route.routeId}`;
+          return (
+            <SettingRow
+              key={route.routeId}
+              label={route.label}
+              description={
+                fallback
+                  ? `Continues on ${labels.get(fallback) ?? fallback} when this key runs out.`
+                  : "Chats stop when this key runs out."
+              }
+              hint={
+                locked ? (
+                  <QuietHint>
+                    <LockIcon aria-hidden="true" className="size-3" />
+                    Used by every workspace. Workspaces can’t change it.
+                  </QuietHint>
+                ) : null
+              }
+              control={
+                <SelectMenu
+                  aria-label={`When ${route.label} runs out`}
+                  size="sm"
+                  className="w-56 max-w-full"
+                  disabled={state.saving !== null}
+                  options={[
+                    { value: NO_SWITCH, label: "Doesn’t switch" },
+                    ...routes
+                      .filter((other) => other.routeId !== route.routeId)
+                      .map((other) => ({
+                        value: other.routeId,
+                        label: `Switch to ${other.label}`,
+                      })),
+                  ]}
+                  value={fallback ?? NO_SWITCH}
+                  onValueChange={(value) =>
+                    void state.update(key, {
+                      fallbackOrder: withRouteFallback(
+                        order,
+                        route.routeId,
+                        value === NO_SWITCH ? null : value,
+                      ),
+                    })
+                  }
+                />
+              }
+            />
+          );
+        })}
+      </SettingRowGroup>
     </Section>
   );
 }

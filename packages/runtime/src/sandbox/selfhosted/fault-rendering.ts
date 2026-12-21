@@ -305,6 +305,15 @@ function renderConnectedMachineFault(
     if (context.connectedMachine && !error.neverSent) {
       return renderConnectedMachineOfflineDuringCommand(error);
     }
+    if (context.connectedMachine && error.connectionReplaced) {
+      return assemble(error, {
+        headline: "the machine's Opengeni agent reconnected before this command reached it",
+        happened: error.message.replace(/\.$/, ""),
+        layer: "the Opengeni agent on the machine, or its connection",
+        preserved: "nothing ran; the command never reached the machine.",
+        tryNext: "the agent is connected again; retry the command.",
+      });
+    }
     const preserved = error.neverSent
       ? "nothing ran; the command never reached the machine."
       : "unknown — the link dropped and the command may or may not have run.";

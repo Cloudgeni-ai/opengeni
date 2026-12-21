@@ -20,7 +20,7 @@ export const CapabilityDialogContent: ForwardRefExoticComponent<
       <DialogContent
         ref={ref}
         className={cn(
-          "flex flex-col gap-0 overflow-hidden border-border bg-bg p-0 pb-0 sm:max-w-[42rem] sm:rounded-2xl sm:p-0 sm:pb-0",
+          "flex flex-col gap-0 overflow-hidden border-og-border bg-og-bg p-0 pb-0 sm:max-w-[42rem] sm:rounded-og-tw-2xl sm:p-0 sm:pb-0",
           "motion-reduce:animate-none motion-reduce:duration-0",
           className,
         )}

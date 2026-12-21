@@ -247,21 +247,6 @@ run "disabled_by_default_adds_nothing_and_leaves_every_argument_unset" {
   }
 }
 
-run "disabled_mode_does_not_place_the_sandbox_pool_in_a_subnet" {
-  command = plan
-
-  variables {
-    sandbox_node_pool = {
-      enabled = true
-    }
-  }
-
-  assert {
-    condition     = azurerm_kubernetes_cluster_node_pool.sandbox[0].vnet_subnet_id == null
-    error_message = "With private networking off the sandbox pool must keep an unset subnet; changing it cycles the pool."
-  }
-}
-
 # --- Mode on, network created by the module ---------------------------------
 
 run "created_network_adds_endpoints_and_keeps_public_access_until_asked" {
@@ -271,9 +256,6 @@ run "created_network_adds_endpoints_and_keeps_public_access_until_asked" {
     private_networking = {
       enabled = true
       aks     = { nodes_in_virtual_network = true }
-    }
-    sandbox_node_pool = {
-      enabled = true
     }
   }
 
@@ -295,7 +277,6 @@ run "created_network_adds_endpoints_and_keeps_public_access_until_asked" {
   assert {
     condition = (
       azurerm_kubernetes_cluster.this.default_node_pool[0].vnet_subnet_id == azurerm_subnet.aks_nodes[0].id &&
-      azurerm_kubernetes_cluster_node_pool.sandbox[0].vnet_subnet_id == azurerm_subnet.aks_nodes[0].id &&
       azurerm_kubernetes_cluster.this.private_cluster_enabled == null &&
       azurerm_role_assignment.aks_network_nodes_subnet[0].scope == azurerm_subnet.aks_nodes[0].id &&
       azurerm_role_assignment.aks_network_nodes_subnet[0].role_definition_name == "Network Contributor"

@@ -284,7 +284,7 @@ function NotesProgressState({
   const msg = useOpenGeniText();
   if (progress.kind === "after_transcript") {
     return (
-      <p className="text-sm leading-5 text-fg-muted">{msg("meetings.notes.afterTranscript")}</p>
+      <p className="text-sm leading-5 text-og-fg-muted">{msg("meetings.notes.afterTranscript")}</p>
     );
   }
   const sessionId = progress.sessionId;
@@ -292,10 +292,10 @@ function NotesProgressState({
     return (
       <div className="grid gap-4">
         {/* Where "Written by an agent · Open the chat" shows once they are saved. */}
-        <div className="flex min-h-8 items-start gap-2 py-1.5 text-sm leading-5 text-fg-muted">
+        <div className="flex min-h-8 items-start gap-2 py-1.5 text-sm leading-5 text-og-fg-muted">
           <LoaderCircleIcon
             aria-hidden="true"
-            className="mt-0.5 size-4 shrink-0 animate-spin motion-reduce:animate-none"
+            className="mt-0.5 size-4 shrink-0 animate-og-tw-spin motion-reduce:animate-none"
           />
           {/* A wrapped "Open the chat" lines up under the text, not under the spinner. */}
           <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -306,7 +306,7 @@ function NotesProgressState({
               <button
                 type="button"
                 onClick={() => onOpenChat(sessionId)}
-                className="font-medium text-fg-label underline-offset-2 hover:underline pointer-coarse:-my-3 pointer-coarse:py-3"
+                className="font-medium text-og-fg-label underline-offset-2 hover:underline pointer-coarse:-my-3 pointer-coarse:py-3"
               >
                 {msg("meetings.notes.openChat")}
               </button>
@@ -336,12 +336,12 @@ function NotesProgressState({
   return (
     <div className="grid justify-items-start gap-3">
       <div className="grid gap-1">
-        <p className="text-sm leading-5 font-medium text-fg">
+        <p className="text-sm leading-5 font-medium text-og-fg">
           {progress.kind === "failed"
             ? msg("meetings.notes.couldNotWrite")
             : msg("meetings.notes.nothingWritten")}
         </p>
-        <p className="text-sm leading-5 text-fg-muted">
+        <p className="text-sm leading-5 text-og-fg-muted">
           {progress.kind === "failed"
             ? msg("meetings.notes.couldNotWriteDetail")
             : msg("meetings.notes.nothingWrittenDetail")}
@@ -483,9 +483,9 @@ export function MeetingNotepad({
   if (readOnly) {
     const body = notes.notepad?.body.trim() ?? "";
     return body ? (
-      <p className="text-sm leading-6 whitespace-pre-wrap text-fg">{body}</p>
+      <p className="text-sm leading-6 whitespace-pre-wrap text-og-fg">{body}</p>
     ) : (
-      <p className="text-sm leading-5 text-fg-muted">{msg("meetings.notes.notepadEmpty")}</p>
+      <p className="text-sm leading-5 text-og-fg-muted">{msg("meetings.notes.notepadEmpty")}</p>
     );
   }
   return (
@@ -548,7 +548,7 @@ function NotesAttribution({
   const msg = useOpenGeniText();
   const sessionId = note.updatedBy.sessionId;
   return (
-    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-4 text-fg-muted">
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-4 text-og-fg-muted">
       {sessionId ? (
         <>
           <BotIcon aria-hidden="true" className="size-3.5" />
@@ -561,7 +561,7 @@ function NotesAttribution({
             <button
               type="button"
               onClick={() => onOpenChat(sessionId)}
-              className="font-medium text-fg-label underline-offset-2 hover:underline pointer-coarse:min-h-11"
+              className="font-medium text-og-fg-label underline-offset-2 hover:underline pointer-coarse:min-h-11"
             >
               {msg("meetings.notes.openChat")}
             </button>
@@ -666,7 +666,7 @@ function WrittenNotes({
             onClick={() => void submit()}
             className="pointer-coarse:h-11"
           >
-            {saving ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : null}
+            {saving ? <LoaderCircleIcon aria-hidden="true" className="animate-og-tw-spin" /> : null}
             {changedMeanwhile ? msg("meetings.notes.saveAnyway") : msg("meetings.notes.save")}
           </Button>
           <Button
@@ -679,7 +679,7 @@ function WrittenNotes({
           >
             {msg("meetings.notes.cancel")}
           </Button>
-          <span className="text-xs leading-4 text-fg-muted">
+          <span className="text-xs leading-4 text-og-fg-muted">
             {msg("meetings.notes.markdownHint")}
           </span>
         </div>
@@ -690,7 +690,7 @@ function WrittenNotes({
   if (!note || !note.body.trim()) {
     return (
       <div className="grid justify-items-start gap-3">
-        <p className="text-sm leading-5 text-fg-muted">{msg("meetings.notes.empty")}</p>
+        <p className="text-sm leading-5 text-og-fg-muted">{msg("meetings.notes.empty")}</p>
         {onEdit ? (
           <Button
             type="button"
@@ -781,7 +781,7 @@ function Notepad({
   );
 
   const statusText = (
-    <span role="status" aria-live="polite" className="text-xs leading-4 text-fg-muted">
+    <span role="status" aria-live="polite" className="text-xs leading-4 text-og-fg-muted">
       {status === "saving"
         ? msg("meetings.notes.notepadSaving")
         : status === "saved"
@@ -800,7 +800,7 @@ function Notepad({
         </label>
       ) : (
         <div className="flex items-baseline justify-between gap-3">
-          <label htmlFor={id} className="text-sm leading-5 font-medium text-fg">
+          <label htmlFor={id} className="text-sm leading-5 font-medium text-og-fg">
             {msg("meetings.notes.notepad")}
           </label>
           {statusText}
@@ -826,7 +826,7 @@ function Notepad({
         <button
           type="button"
           onClick={() => flush(draft)}
-          className="w-fit text-xs leading-4 font-medium text-fg-label underline-offset-2 hover:underline pointer-coarse:min-h-11"
+          className="w-fit text-xs leading-4 font-medium text-og-fg-label underline-offset-2 hover:underline pointer-coarse:min-h-11"
         >
           {msg("meetings.notes.notepadRetry")}
         </button>

@@ -681,11 +681,27 @@ test("queued runs from the worker execute; syncs export and install paused", asy
     deps: f.deps,
     grant: f.owner.grant,
     appId: f.siteId,
-    syncs: [...exported, { name: "Broken" }],
+    syncs: [
+      ...exported,
+      { name: "Broken" },
+      {
+        ...exported[0]!,
+        name: "Monthly orders",
+        schedule: { type: "calendar", timeZone: "UTC", hour: 6, minute: 0, daysOfMonth: [1] },
+      },
+    ],
     installKey: crypto.randomUUID(),
   });
   expect(replayed.created).toEqual(["Orders"]);
-  expect(replayed.notCreated).toEqual([expect.objectContaining({ name: "Broken" })]);
+  expect(replayed.notCreated).toEqual([
+    { name: "Broken", reason: "This sync isn't in a format this deployment knows" },
+    // A rule of ours it breaks is named, so the installer knows what to fix.
+    {
+      name: "Monthly orders",
+      reason:
+        "schedule.daysOfMonth: Schedules can't run on days of the month yet, so daysOfMonth can't be saved. Use daysOfWeek for a weekly schedule, or an interval.",
+    },
+  ]);
   const after = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
   expect(after.json.syncs).toHaveLength(1);
 });

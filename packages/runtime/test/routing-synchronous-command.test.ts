@@ -13,6 +13,7 @@ import {
   executeSynchronousCommand,
   SynchronousCommandOutcomeUnknownError,
 } from "../src/sandbox/synchronous-command";
+import { WorkspaceTransferJobs, workspaceTransferStep } from "./support/workspace-transfer-fake";
 
 function deferred() {
   let resolve!: () => void;
@@ -80,11 +81,12 @@ function nativeModalControl(
 }
 
 function fixture(exitCode = 0, sharedTerminal = false) {
+  const jobs = new WorkspaceTransferJobs();
   const session: ChannelASession = {
     // Unadmitted read/private work stays on this exact SDK setup observer.
     exec: async (args) => {
       const marker = args.cmd.match(/__OPENGENI_FS_CONFINED_OK__/u)?.[0] ?? "";
-      return { stdout: marker, stderr: "", exitCode: 0 };
+      return { stdout: jobs.answer(args.cmd) ?? marker, stderr: "", exitCode: 0 };
     },
     writePlacementPrivate: async () => {},
     deletePlacementPrivate: async () => {},
@@ -101,6 +103,7 @@ function fixture(exitCode = 0, sharedTerminal = false) {
     op: string;
     processId: string;
     purpose: string | undefined;
+    transferPartialPath?: string | undefined;
   }> = [];
   const adoptedBackground: Array<{ processId: string; command: string | undefined }> = [];
   const readWaits: number[] = [];
@@ -145,11 +148,11 @@ function fixture(exitCode = 0, sharedTerminal = false) {
           await terminalAvailable.promise;
         }
         const invocation = starts.find((item) => item.id === value.execId)!;
-        const importMarker = invocation.cmd.match(
-          /__OPENGENI_WORKSPACE_IMPORT_[0-9a-f]+_OK__/u,
-        )?.[0];
-        const output = importMarker
-          ? `${importMarker}\tcreated`
+        const transfer = workspaceTransferStep(invocation.cmd) !== null;
+        const output = transfer
+          ? index === 0
+            ? (jobs.answer(invocation.cmd) ?? "")
+            : ""
           : "__OGF_W__0____OPENGENI_FS_BATCH_OK__ €";
         const stdout = sharedTerminal
           ? index === 0
@@ -162,7 +165,7 @@ function fixture(exitCode = 0, sharedTerminal = false) {
           ? index === 0
             ? ""
             : "y".repeat(2_000)
-          : index === 0 && !importMarker
+          : index === 0 && !transfer
             ? "diagnostic"
             : "";
         const command = structuredClone(value);
@@ -219,7 +222,7 @@ function fixture(exitCode = 0, sharedTerminal = false) {
       return { handle: ++generation };
     },
     providerCommandHandle: (admission) => (admission as { handle: number }).handle,
-    afterMutation: async ({ op, retainedProcess, retainedProcessPurpose }) => {
+    afterMutation: async ({ op, retainedProcess, retainedProcessPurpose, transferPartialPath }) => {
       if (!retainedProcess) {
         enclosingSettled.push(op);
         enclosingPurposes.push(retainedProcessPurpose);
@@ -228,6 +231,7 @@ function fixture(exitCode = 0, sharedTerminal = false) {
           op,
           processId: retainedProcess.id,
           purpose: retainedProcessPurpose,
+          ...(transferPartialPath ? { transferPartialPath } : {}),
         });
       }
       if (retainedProcess?.providerCommand?.kind === "modal-router-v1") {
@@ -463,14 +467,30 @@ test("multi-file composite imports keep outer confinement with fresh exact retai
   expect(receipts.map((receipt) => receipt.destinationPath)).toEqual(
     requests.map((request) => request.destinationPath),
   );
-  expect(f.admissions).toEqual(["importWorkspaceFiles", "exec", "exec"]);
-  expect(f.starts).toHaveLength(2);
-  expect(f.starts[0]!.id).not.toBe(f.starts[1]!.id);
-  expect(f.settled).toEqual([2, 3]);
+  // Each file's transfer job is launched (it puts its file in place itself)
+  // and, once its result is read, removed: four fresh exact subcommands
+  // under the one outer admission. Only the jobs stay retained, as internal
+  // transfer processes for the reconciler; each removal ends in its call.
+  expect(f.admissions).toEqual(["importWorkspaceFiles", "exec", "exec", "exec", "exec"]);
+  expect(f.starts).toHaveLength(4);
+  expect(new Set(f.starts.map((start) => start.id)).size).toBe(4);
+  expect(f.starts[1]!.cmd).toContain('rm -rf -- "$dir"');
+  expect(f.starts[3]!.cmd).toContain('rm -rf -- "$dir"');
+  expect(f.settled).toEqual([]);
   expect(f.retainedPromotions.map((promotion) => promotion.purpose)).toEqual([
-    "synchronous_filesystem",
-    "synchronous_filesystem",
+    "workspace_transfer",
+    "workspace_transfer",
   ]);
+  // Each import job's custody names the partial file it writes beside its
+  // destination, so a settle after the box lost the job can remove it.
+  expect(f.retainedPromotions.map((promotion) => promotion.transferPartialPath)).toEqual(
+    requests.map(
+      (request) => `/workspace/attachments/.opengeni-download-${request.operationId}.tmp`,
+    ),
+  );
+  expect(f.enclosingSettled).toEqual(["exec", "exec", "importWorkspaceFiles"]);
+  expect(f.route.hasRetainedProcess(2)).toBe(true);
+  expect(f.route.hasRetainedProcess(4)).toBe(true);
   expect(f.adoptedBackground).toEqual([]);
 });
 
@@ -532,13 +552,18 @@ test("composite observation loss closes only its enclosing callback and leaves t
     ])
     .catch((caught) => caught);
   expect(error).toBeInstanceOf(RoutingMutationOutcomeUnknownError);
-  expect(error.retainedProcess.providerSessionId).toBe(2);
+  // The job (2) yielded at once; observing the commit (3) failed.
+  expect(error.retainedProcess.providerSessionId).toBe(3);
   expect(f.enclosingSettled).toEqual(["importWorkspaceFiles"]);
   expect(f.enclosingPurposes).toEqual(["synchronous_filesystem"]);
-  expect(f.retainedPromotions[0]!.purpose).toBe("synchronous_filesystem");
-  expect(f.starts).toHaveLength(1);
+  expect(f.retainedPromotions.map((promotion) => promotion.purpose)).toEqual([
+    "workspace_transfer",
+    "synchronous_filesystem",
+  ]);
+  expect(f.starts).toHaveLength(2);
   expect(f.settled).toEqual([]);
   expect(f.route.hasRetainedProcess(2)).toBe(true);
+  expect(f.route.hasRetainedProcess(3)).toBe(true);
 });
 
 test("transport choice, pending-start cancellation, and launch stay on the original backend after a pointer move", async () => {

@@ -25,7 +25,12 @@ import {
 } from "../../apps/worker/src/worker-shutdown";
 import { createProductionAgentRuntime } from "@opengeni/runtime";
 import { createTurnToolCancellationController } from "../../packages/runtime/src/sandbox/turn-tool-cancellation";
-import { functionCall, ScriptedModel } from "@opengeni/testing/scripted-model";
+import {
+  assistantMessage,
+  functionCall,
+  ScriptedModel,
+  type ScriptedModelStep,
+} from "@opengeni/testing/scripted-model";
 import { latestStatus } from "@opengeni/testing/assertions";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
@@ -41,6 +46,19 @@ import {
 } from "../../apps/worker/src/concurrency";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 import { submitTestHumanPrompt } from "./helpers/session-control";
+import { createOrchestratorSessionSignals } from "@opengeni/orchestrator";
+import {
+  orchestratorTestBackend,
+  orchestratorTestDatabaseAt,
+  postgresSessionClient,
+  postgresTestWorker,
+  type OrchestratorTestDatabase,
+} from "./helpers/orchestrator";
+
+// OPENGENI_ORCHESTRATOR=postgres runs these restarts against the Postgres
+// orchestrator (docs/postgres-orchestrator.md) instead of Temporal.
+const backend = orchestratorTestBackend();
+let orchestratorDatabase: OrchestratorTestDatabase | undefined;
 
 // Proves the campaign's robustness contract: a worker rollout restart
 // (graceful SIGTERM shutdown) mid-turn must not produce a failed session.
@@ -55,10 +73,14 @@ describe("worker restart resilience", () => {
   let nativeConnection: NativeConnection;
 
   beforeAll(async () => {
-    services = await startTestServices({ temporal: true });
+    services = await startTestServices({ temporal: backend === "temporal" });
     await services.migrate();
     dbClient = createDb(services.databaseUrl);
     bus = await createNatsEventBus(services.natsUrl);
+    if (backend === "postgres") {
+      orchestratorDatabase = orchestratorTestDatabaseAt(services.databaseUrl, dbClient.db);
+      return;
+    }
     connection = await Connection.connect({ address: services.temporalHost });
     nativeConnection = await NativeConnection.connect({
       address: services.temporalHost,
@@ -66,6 +88,7 @@ describe("worker restart resilience", () => {
   }, 300_000);
 
   afterAll(async () => {
+    await orchestratorDatabase?.close();
     await connection?.close();
     await nativeConnection?.close();
     await bus?.close();
@@ -189,7 +212,7 @@ describe("worker restart resilience", () => {
     };
     const firstWorker = await restartTestWorker(nativeConnection, taskQueue, selectedActivities);
     const firstRun = firstWorker.run();
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     const handle = await client.workflow.start("sessionWorkflow", {
       taskQueue,
       workflowId,
@@ -355,7 +378,7 @@ describe("worker restart resilience", () => {
         },
       ],
     });
-    const signaler = await createWorkerWorkflowSignaler(settings, dbClient.db);
+    const signaler = await testWorkflowSignaler(settings, dbClient);
     const activities = createActivityTestHarness({
       settings,
       db: dbClient.db,
@@ -408,7 +431,7 @@ describe("worker restart resilience", () => {
         FOR EACH ROW EXECUTE FUNCTION ${functionName}();`);
       worker = await restartTestWorker(nativeConnection, taskQueue, activities);
       run = worker.run();
-      const handle = await new Client({ connection }).workflow.start("sessionWorkflow", {
+      const handle = await sessionClient(connection, dbClient).workflow.start("sessionWorkflow", {
         taskQueue,
         workflowId: `session-${session.id}`,
         args: [
@@ -473,6 +496,357 @@ describe("worker restart resilience", () => {
     }
   }, 180_000);
 
+  test("database loss after the reply was committed settles the recovered turn without answering again", async () => {
+    const grant = await testGrant();
+    const taskQueue = `committed-reply-${crypto.randomUUID()}`;
+    const model = new ScriptedModel([
+      { id: "committed-reply", outputText: "first answer", chunks: ["first ", "answer"] },
+      // Only a recovered attempt that runs the model again reaches this step.
+      { id: "repeated-reply", outputText: "second answer", chunks: ["second ", "answer"] },
+    ]);
+    const settings = testSettings({
+      databaseUrl: services.databaseUrl,
+      natsUrl: services.natsUrl,
+      temporalHost: services.temporalHost,
+      temporalTaskQueue: taskQueue,
+    });
+    const signaler = await testWorkflowSignaler(settings, dbClient);
+    const activities = createActivityTestHarness({
+      settings,
+      db: dbClient.db,
+      bus,
+      runtime: createProductionAgentRuntime({ model }),
+      wakeSessionWorkflow: signaler.wakeSessionWorkflow,
+      signalSessionAttemptQuiesced: signaler.signalSessionAttemptQuiesced,
+      inspectSessionAttemptActivity: signaler.inspectSessionAttemptActivity,
+    });
+    const session = await createSession(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "answer exactly once",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const accepted = await submitTestHumanPrompt(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      subjectId: grant.subjectId,
+      text: "answer exactly once",
+      resources: [],
+      tools: [],
+      delivery: "send",
+      reasoningEffortFallback: settings.openaiReasoningEffort,
+    });
+    const admin = postgres(services.databaseUrl, { max: 1 });
+    const lockKey = Math.floor(Math.random() * 0x3fffffff);
+    const functionName = `test_reply_loss_${lockKey}`;
+    const triggerName = `test_reply_loss_${lockKey}`;
+    let worker: Awaited<ReturnType<typeof restartTestWorker>> | undefined;
+    let run: Promise<void> | undefined;
+    try {
+      // The reply is committed with its response; the settlement that would
+      // complete the turn then loses its database backend (a restart or a
+      // failover), so the attempt ends before the turn settles.
+      await admin.unsafe(`CREATE FUNCTION ${functionName}() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.session_id = '${session.id}'::uuid AND NEW.type = 'turn.completed' THEN
+          PERFORM pg_advisory_xact_lock(6790, ${lockKey});
+          PERFORM pg_sleep(30);
+        END IF; RETURN NEW; END $$;
+        CREATE TRIGGER ${triggerName} BEFORE INSERT ON session_events
+        FOR EACH ROW EXECUTE FUNCTION ${functionName}();`);
+      worker = await restartTestWorker(nativeConnection, taskQueue, activities);
+      run = worker.run();
+      const handle = await sessionClient(connection, dbClient).workflow.start("sessionWorkflow", {
+        taskQueue,
+        workflowId: `session-${session.id}`,
+        args: [
+          { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId: session.id },
+        ],
+      });
+      let pid: number | undefined;
+      await waitFor(
+        async () => {
+          const [owner] = await admin`
+          select activity.pid from pg_locks lock join pg_stat_activity activity on activity.pid = lock.pid
+          where lock.locktype = 'advisory' and lock.classid = 6790 and lock.objid = ${lockKey}
+            and lock.granted and activity.datname = current_database() and activity.wait_event = 'PgSleep'
+        `;
+          pid = owner?.pid;
+          return pid !== undefined;
+        },
+        { timeoutMs: 15_000, intervalMs: 10 },
+      );
+      expect(model.calls).toBe(1);
+      const committed = await listSessionEvents(dbClient.db, grant.workspaceId, session.id, 0, 500);
+      expect(
+        committed.filter(
+          (event) =>
+            event.type === "agent.message.completed" &&
+            (event.payload as { text?: unknown }).text === "first answer",
+        ),
+      ).toHaveLength(1);
+      expect((await admin`select pg_terminate_backend(${pid!}) as terminated`)[0]?.terminated).toBe(
+        true,
+      );
+      await admin.unsafe(
+        `DROP TRIGGER ${triggerName} ON session_events; DROP FUNCTION ${functionName}();`,
+      );
+      await handle.result();
+      await waitFor(
+        async () => {
+          await activities.dispatchSessionWorkflowWakes();
+          const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+          return turns[0]?.status === "completed" || turns[0]?.status === "failed";
+        },
+        { timeoutMs: 30_000, intervalMs: 50 },
+      );
+      const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({
+        id: accepted.turn.id,
+        status: "completed",
+        executionGeneration: 2,
+      });
+      const events = await listSessionEvents(dbClient.db, grant.workspaceId, session.id, 0, 500);
+      expect(events.filter((event) => event.type === "turn.recovery.requested")).toHaveLength(1);
+      // The recovered attempt finds the committed answer and settles the turn
+      // with it: the model is not asked again and the person sees one reply.
+      expect(model.calls).toBe(1);
+      const replies = events.filter(
+        (event) =>
+          event.type === "agent.message.completed" &&
+          (event.turnAssociation ?? "current") === "current" &&
+          !event.duplicateOfEventId,
+      );
+      expect(replies.map((event) => (event.payload as { text?: unknown }).text)).toEqual([
+        "first answer",
+      ]);
+      const completed = events.filter((event) => event.type === "turn.completed");
+      expect(completed).toHaveLength(1);
+      expect(completed[0]?.payload).toMatchObject({ output: "first answer" });
+      expect(latestStatus(events)).toBe("idle");
+      expect((await getSession(dbClient.db, grant.workspaceId, session.id))?.status).toBe("idle");
+    } finally {
+      await admin.unsafe(
+        `DROP TRIGGER IF EXISTS ${triggerName} ON session_events; DROP FUNCTION IF EXISTS ${functionName}();`,
+      );
+      worker?.shutdown();
+      await run;
+      await admin.end({ timeout: 1 });
+      await signaler.close();
+    }
+  }, 180_000);
+
+  // Every write of the `unsaved` response's reply to conversation history
+  // loses its database backend, so that reply is never in history: it must
+  // never be shown either, and the recovered attempt answers once.
+  const expectUnsavedReplyNeverShown = async (unsaved: ScriptedModelStep) => {
+    const grant = await testGrant();
+    const taskQueue = `reply-history-${crypto.randomUUID()}`;
+    const model = new ScriptedModel([
+      unsaved,
+      // The recovered attempt's reply, when the first one never became durable.
+      { id: "recovered-reply", outputText: "second answer", chunks: ["second ", "answer"] },
+    ]);
+    const settings = testSettings({
+      databaseUrl: services.databaseUrl,
+      natsUrl: services.natsUrl,
+      temporalHost: services.temporalHost,
+      temporalTaskQueue: taskQueue,
+    });
+    const signaler = await testWorkflowSignaler(settings, dbClient);
+    const activities = createActivityTestHarness({
+      settings,
+      db: dbClient.db,
+      bus,
+      runtime: createProductionAgentRuntime({ model }),
+      wakeSessionWorkflow: signaler.wakeSessionWorkflow,
+      signalSessionAttemptQuiesced: signaler.signalSessionAttemptQuiesced,
+      inspectSessionAttemptActivity: signaler.inspectSessionAttemptActivity,
+    });
+    const session = await createSession(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "answer exactly once",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const accepted = await submitTestHumanPrompt(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      subjectId: grant.subjectId,
+      text: "answer exactly once",
+      resources: [],
+      tools: [],
+      delivery: "send",
+      reasoningEffortFallback: settings.openaiReasoningEffort,
+    });
+    const admin = postgres(services.databaseUrl, { max: 1 });
+    const lockKey = Math.floor(Math.random() * 0x3fffffff);
+    const functionName = `test_reply_history_${lockKey}`;
+    const triggerName = `test_reply_history_${lockKey}`;
+    let worker: Awaited<ReturnType<typeof restartTestWorker>> | undefined;
+    let run: Promise<void> | undefined;
+    try {
+      // Every write of the first reply's conversation-history row loses its
+      // database backend (a restart or a failover), so that row never
+      // commits. Whatever committed alongside it is lost with it.
+      await admin.unsafe(`CREATE FUNCTION ${functionName}() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.session_id = '${session.id}'::uuid AND NEW.item::text LIKE '%first answer%' THEN
+          PERFORM pg_advisory_xact_lock(6791, ${lockKey});
+          PERFORM pg_sleep(30);
+        END IF; RETURN NEW; END $$;
+        CREATE TRIGGER ${triggerName} BEFORE INSERT ON session_history_items
+        FOR EACH ROW EXECUTE FUNCTION ${functionName}();`);
+      worker = await restartTestWorker(nativeConnection, taskQueue, activities);
+      run = worker.run();
+      const handle = await sessionClient(connection, dbClient).workflow.start("sessionWorkflow", {
+        taskQueue,
+        workflowId: `session-${session.id}`,
+        args: [
+          { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId: session.id },
+        ],
+      });
+      const shownBeforeHistory: string[] = [];
+      let losses = 0;
+      await waitFor(
+        async () => {
+          const blocked = await admin<Array<{ pid: number }>>`
+          select activity.pid from pg_locks lock join pg_stat_activity activity on activity.pid = lock.pid
+          where lock.locktype = 'advisory' and lock.classid = 6791 and lock.objid = ${lockKey}
+            and lock.granted and activity.datname = current_database() and activity.wait_event = 'PgSleep'
+        `;
+          for (const { pid } of blocked) {
+            // The reply's history row is not durable yet: the reply may not be.
+            const shown = await listSessionEvents(
+              dbClient.db,
+              grant.workspaceId,
+              session.id,
+              0,
+              500,
+            );
+            for (const event of shown) {
+              if (
+                event.type === "agent.message.completed" &&
+                (event.payload as { text?: unknown }).text === "first answer"
+              )
+                shownBeforeHistory.push(event.id);
+            }
+            await admin`select pg_terminate_backend(${pid})`;
+            losses += 1;
+          }
+          const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+          return model.calls === 2 && turns[0]?.executionGeneration === 2;
+        },
+        { timeoutMs: 60_000, intervalMs: 10 },
+      );
+      expect(losses).toBeGreaterThan(0);
+      await admin.unsafe(
+        `DROP TRIGGER ${triggerName} ON session_history_items; DROP FUNCTION ${functionName}();`,
+      );
+      await handle.result();
+      await waitFor(
+        async () => {
+          await activities.dispatchSessionWorkflowWakes();
+          const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+          return turns[0]?.status === "completed" || turns[0]?.status === "failed";
+        },
+        { timeoutMs: 30_000, intervalMs: 50 },
+      );
+      const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ id: accepted.turn.id, status: "completed" });
+      const events = await listSessionEvents(dbClient.db, grant.workspaceId, session.id, 0, 500);
+      // The first reply committed only with its history, so it was lost with
+      // it: the person sees exactly one answer, the recovered attempt's.
+      const replies = events.filter(
+        (event) =>
+          event.type === "agent.message.completed" &&
+          (event.turnAssociation ?? "current") === "current" &&
+          !event.duplicateOfEventId,
+      );
+      expect(replies.map((event) => (event.payload as { text?: unknown }).text)).toEqual([
+        "second answer",
+      ]);
+      expect(shownBeforeHistory).toEqual([]);
+      // Nothing of the lost response is shown, its provider-hosted calls included.
+      expect(events.filter((event) => event.type === "agent.toolCall.created")).toEqual([]);
+      const completed = events.filter((event) => event.type === "turn.completed");
+      expect(completed).toHaveLength(1);
+      expect(completed[0]?.payload).toMatchObject({ output: "second answer" });
+      const history = await getSessionHistoryItems(dbClient.db, grant.workspaceId, session.id);
+      const answers = history.filter(
+        (row) => (row.item as { role?: unknown }).role === "assistant",
+      );
+      expect(answers.map((row) => JSON.stringify(row.item))).toEqual([
+        expect.stringContaining("second answer"),
+      ]);
+      expect(
+        history.filter((row) => (row.item as { type?: unknown }).type === "hosted_tool_call"),
+      ).toEqual([]);
+      expect((await getSession(dbClient.db, grant.workspaceId, session.id))?.status).toBe("idle");
+    } finally {
+      await admin.unsafe(
+        `DROP TRIGGER IF EXISTS ${triggerName} ON session_history_items; DROP FUNCTION IF EXISTS ${functionName}();`,
+      );
+      worker?.shutdown();
+      await run;
+      await admin.end({ timeout: 1 });
+      await signaler.close();
+    }
+  };
+
+  test(
+    "database loss while saving a reply's history never shows that reply without it",
+    () =>
+      expectUnsavedReplyNeverShown({
+        id: "unsaved-reply",
+        outputText: "first answer",
+        chunks: ["first ", "answer"],
+      }),
+    180_000,
+  );
+
+  test(
+    "database loss while saving a reply's history never shows it beside a provider-hosted call",
+    () =>
+      // A web search the provider ran settles in the response itself: the reply
+      // beside it commits with its history exactly like a reply alone.
+      expectUnsavedReplyNeverShown({
+        id: "unsaved-hosted-reply",
+        chunks: ["first ", "answer"],
+        output: [
+          {
+            type: "hosted_tool_call",
+            id: "ws_unsaved",
+            name: "web_search_call",
+            status: "completed",
+            providerData: {
+              type: "web_search_call",
+              id: "ws_unsaved",
+              action: { type: "search", query: "synthetic documentation" },
+            },
+          },
+          assistantMessage("first answer"),
+        ],
+      }),
+    180_000,
+  );
+
   test("a draining worker completes a streamed turn naturally beyond the old five-second grace", async () => {
     const grant = await testGrant();
     const taskQueue = `natural-drain-${crypto.randomUUID()}`;
@@ -521,7 +895,7 @@ describe("worker restart resilience", () => {
     });
     const worker = await restartTestWorker(nativeConnection, taskQueue, activities, 90_000);
     const running = worker.run();
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     const handle = await client.workflow.start("sessionWorkflow", {
       taskQueue,
       workflowId: `session-${session.id}`,
@@ -625,7 +999,7 @@ describe("worker restart resilience", () => {
 
     const firstWorker = await restartTestWorker(nativeConnection, taskQueue, gatedActivities);
     const firstRun = firstWorker.run();
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     const handle = await client.workflow.start("sessionWorkflow", {
       taskQueue,
       workflowId,
@@ -801,7 +1175,7 @@ describe("worker restart resilience", () => {
 
     const worker = await restartTestWorker(nativeConnection, taskQueue, activities);
     const workerRun = worker.run();
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     const handle = await client.workflow.start("sessionWorkflow", {
       taskQueue,
       workflowId,
@@ -920,7 +1294,7 @@ describe("worker restart resilience", () => {
       delivery: "send",
       reasoningEffortFallback: settings.openaiReasoningEffort,
     });
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     // Same signalWithStart wiring as the production API client: revival of a
     // failed session must start a fresh workflow run for the completed one.
     const workflowClient: SessionWorkflowClient = {
@@ -1033,6 +1407,135 @@ describe("worker restart resilience", () => {
     ).toBe(true);
   }, 180_000);
 
+  // Staging, 2026-12-19: with the database saturated, healthy workers lost
+  // turns whose claim outlasted the heartbeat timeout, because nothing
+  // heartbeated before the claim finished; one turn failed after four losses.
+  test("a claim slower than the heartbeat timeout keeps its turn on a healthy worker", async () => {
+    const grant = await testGrant();
+    const taskQueue = `worker-restart-slow-claim-${crypto.randomUUID()}`;
+    const model = new ScriptedModel([{ id: "slow-claim-1", outputText: "answered" }]);
+    const settings = testSettings({
+      databaseUrl: services.databaseUrl,
+      natsUrl: services.natsUrl,
+      temporalHost: services.temporalHost,
+      temporalTaskQueue: taskQueue,
+      // A host that owns funding admits each run; its first answer (the
+      // claim's) takes longer than the two-second heartbeat timeout below.
+      billingMode: "stripe",
+      usageLimitsMode: "managed",
+      modelPricingJson: JSON.stringify({
+        "scripted-model": { inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 1 },
+      }),
+    });
+    let admissions = 0;
+    const activities = createActivityTestHarness({
+      settings,
+      db: dbClient.db,
+      bus,
+      runtime: createProductionAgentRuntime({ model }),
+      entitlements: {
+        admitRun: async () => {
+          admissions += 1;
+          if (admissions === 1) await Bun.sleep(5_000);
+          return { allowed: true };
+        },
+      } as never,
+    });
+    const session = await createSession(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "answer after a slow claim",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await submitTestHumanPrompt(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      subjectId: grant.subjectId,
+      text: "answer after a slow claim",
+      resources: [],
+      tools: [],
+      delivery: "send",
+      reasoningEffortFallback: settings.openaiReasoningEffort,
+    });
+    const workflowId = `session-${session.id}`;
+    if (backend === "postgres") {
+      // The production session loop and turn runner, reporting a turn lost
+      // after two seconds without a heartbeat.
+      if (!orchestratorDatabase) throw new Error("the orchestrator test database is not ready");
+      const worker = postgresTestWorker(orchestratorDatabase, taskQueue, activities as never, {
+        heartbeatTimeoutMs: 2_000,
+        renewRetryMs: 200,
+      });
+      const running = worker.run();
+      try {
+        const handle = await sessionClient(connection, dbClient).workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [
+            { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId: session.id },
+          ],
+        });
+        await handle.result();
+      } finally {
+        worker.shutdown();
+        await running;
+      }
+      const admin = postgres(services.databaseUrl, { max: 1 });
+      try {
+        const dispatches = await admin<Array<{ state: string }>>`
+          select state from orchestrator_turn_dispatches where session_id = ${session.id}::uuid`;
+        expect(dispatches.map((row) => row.state)).toEqual(["completed"]);
+      } finally {
+        await admin.end();
+      }
+    } else {
+      // The production turn activity on a real Temporal server, with a
+      // two-second heartbeat timeout.
+      const worker = await Worker.create({
+        connection: nativeConnection,
+        namespace: "default",
+        taskQueue,
+        workflowsPath: new URL(
+          "../../apps/worker/test/fixtures/claim-liveness-workflow.ts",
+          import.meta.url,
+        ).pathname,
+        activities: { runAgentTurn: activities.runAgentTurn },
+      });
+      const result = await worker.runUntil(
+        new Client({ connection }).workflow.execute("claimLivenessWorkflow", {
+          taskQueue,
+          workflowId: `${workflowId}-claim-liveness`,
+          args: [
+            {
+              accountId: grant.accountId,
+              workspaceId: grant.workspaceId,
+              sessionId: session.id,
+              workflowId,
+              workflowRunId: crypto.randomUUID(),
+              attemptId: crypto.randomUUID(),
+              trigger: { kind: "next" },
+            },
+          ],
+        }),
+      );
+      expect(result).toMatchObject({ status: "idle" });
+    }
+    expect(admissions).toBeGreaterThanOrEqual(1);
+    expect(model.calls).toBe(1);
+    const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+    expect(turns.map((turn) => turn.status)).toEqual(["completed"]);
+    const events = await listSessionEvents(dbClient.db, grant.workspaceId, session.id, 0, 500);
+    expect(events.some((event) => event.type === "turn.recovery.requested")).toBe(false);
+    expect(events.some((event) => event.type === "turn.failed")).toBe(false);
+  }, 120_000);
+
   async function testGrant(): Promise<AccessGrant> {
     const id = crypto.randomUUID();
     const context = await bootstrapWorkspace(dbClient.db, {
@@ -1053,12 +1556,39 @@ describe("worker restart resilience", () => {
   }
 });
 
+function sessionClient(connection: Connection, dbClient: ReturnType<typeof createDb>): Client {
+  if (backend === "postgres") return postgresSessionClient(dbClient.db) as unknown as Client;
+  return new Client({ connection });
+}
+
+/** The worker's workflow signaler for the backend under test. */
+async function testWorkflowSignaler(
+  settings: ReturnType<typeof testSettings>,
+  dbClient: ReturnType<typeof createDb>,
+) {
+  if (backend === "temporal") return await createWorkerWorkflowSignaler(settings, dbClient.db);
+  const signals = createOrchestratorSessionSignals({
+    db: dbClient.db,
+    taskQueue: settings.temporalTaskQueue,
+    engines: { primary: "postgres", temporal: false, postgres: true },
+  });
+  return { ...signals, close: async () => undefined };
+}
+
 async function restartTestWorker(
   nativeConnection: NativeConnection,
   taskQueue: string,
   activities: ReturnType<typeof createActivityTestHarness>,
   graceMs = 5_000,
 ): Promise<{ run: () => Promise<void>; shutdown: () => void }> {
+  if (backend === "postgres") {
+    if (!orchestratorDatabase) throw new Error("the orchestrator test database is not ready");
+    // The same short natural-drain grace and checkpoint window as below.
+    return postgresTestWorker(orchestratorDatabase, taskQueue, activities as never, {
+      turnShutdownGraceMs: graceMs,
+      turnShutdownForceMs: graceMs + 15_000,
+    });
+  }
   const { runAgentTurn, ...controlActivities } = activities;
   const [control, turns] = await Promise.all([
     Worker.create({

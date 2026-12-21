@@ -1376,6 +1376,23 @@ async function listOwnApiIntegrationsInRlsContext(
   serverIds?: readonly string[],
 ): Promise<ApiIntegrationRuntime[]> {
   if (serverIds && serverIds.length === 0) return [];
+  // Most workspaces install no capability plugin. The join below spans eleven
+  // row-secured tables and costs tens of milliseconds to plan (the plan cache
+  // keeps re-planning it) to return nothing, on every session create and
+  // response projection. Its rows all need an active plugin installation in
+  // this workspace, so one index probe of the same table and predicates
+  // answers the empty case.
+  const [installed] = await scopedDb
+    .select({ id: schema.capabilityPluginInstallations.id })
+    .from(schema.capabilityPluginInstallations)
+    .where(
+      and(
+        eq(schema.capabilityPluginInstallations.workspaceId, workspaceId),
+        eq(schema.capabilityPluginInstallations.status, "active"),
+      ),
+    )
+    .limit(1);
+  if (!installed) return [];
   const rows = await scopedDb
     .select({
       pluginKey: schema.capabilityPlugins.pluginKey,

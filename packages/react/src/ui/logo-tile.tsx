@@ -1,3 +1,4 @@
+import { useImageLoadRecovery } from "../lib/image-load-recovery";
 import {
   createContext,
   useCallback,
@@ -37,7 +38,7 @@ export type LogoTileTone = "neutral" | "brand" | "danger";
 const BOX: Record<LogoTileSize, string> = {
   lg: "size-10 rounded-[10px] text-sm",
   md: "size-8 rounded-[10px] text-xs",
-  sm: "size-6 rounded-[6px] text-2xs",
+  sm: "size-6 rounded-[6px] text-og-2xs",
 };
 
 const GLYPH: Record<LogoTileSize, string> = {
@@ -53,9 +54,9 @@ const CONTAIN_PADDING: Record<LogoTileSize, string> = {
 };
 
 const TONE: Record<LogoTileTone, string> = {
-  neutral: "text-fg-muted",
-  brand: "text-brand",
-  danger: "text-danger",
+  neutral: "text-og-fg-muted",
+  brand: "text-og-accent",
+  danger: "text-og-danger",
 };
 
 /**
@@ -160,8 +161,8 @@ export function LogoTile({
       className={cn(
         "relative inline-flex shrink-0 items-center justify-center overflow-hidden select-none",
         // The hairline sits on top of the logo, so full-bleed icons keep a crisp edge.
-        "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border after:border-border after:content-['']",
-        hued && !src ? "og-hued-tile" : "bg-surface-2",
+        "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border after:border-og-border after:content-['']",
+        hued && !src ? "og-hued-tile" : "bg-og-surface-2",
         BOX[size],
         className,
       )}
@@ -187,7 +188,9 @@ function LogoImage({
   size: LogoTileSize;
   fallback: ReactNode;
 }) {
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(displayImageSrc(src), {
+    referrerPolicy: "no-referrer",
+  });
   const [measured, setMeasured] = useState<MeasuredLogo | undefined>(() => cachedLogo(src));
   const resolved = fit === "auto" ? measured?.fit : fit;
   // A one-colour mark takes the theme's ink on the tile instead of a light
@@ -208,7 +211,7 @@ function LogoImage({
     [fit, src],
   );
   if (failed) {
-    return <span className="grid size-full place-items-center bg-surface-2">{fallback}</span>;
+    return <span className="grid size-full place-items-center bg-og-surface-2">{fallback}</span>;
   }
   return (
     <span
@@ -228,7 +231,7 @@ function LogoImage({
         draggable={false}
         data-og-logo-ink={ink}
         onLoad={(event) => measureIfLoaded(event.currentTarget)}
-        onError={() => setFailed(true)}
+        onError={onError}
         className={cn(
           "size-full",
           // Hidden only until an "auto" image is measured, so it never jumps.
@@ -241,6 +244,6 @@ function LogoImage({
 }
 
 /** Brand marks are drawn for light backgrounds; give them one in both themes. */
-const LIGHT_PLATE = "bg-surface dark:bg-fg";
+const LIGHT_PLATE = "bg-og-surface-1 og-dark:bg-og-fg";
 /** A one-colour mark turns with the theme, so it sits on the tile itself in dark. */
-const INK_PLATE = "bg-surface dark:bg-transparent";
+const INK_PLATE = "bg-og-surface-1 og-dark:bg-transparent";

@@ -53,7 +53,9 @@ mkdir -p "$work/lists/partial" "$work/cache/archives/partial" "$work/log" "$out"
 # apt fetches as its unprivileged _apt user, as it does in an ordinary RUN.
 chmod 0755 "$work"
 chown _apt:root "$work/lists/partial" "$work/cache/archives/partial"
-apt-get "$@" update -qq --error-on=any || fail "a Debian package index could not be fetched"
+# The step binds debian-archives there: the indexes must be no older than it.
+sh /run/opengeni-debian-archives/apt-update-current.sh "$work/lists" /run/opengeni-debian-archives -- \
+  apt-get "$@" update -qq --error-on=any || fail "a Debian package index could not be fetched, or stayed older than the archive state"
 apt-get "$@" -s upgrade >"$work/plan"
 if ! grep -qE ' 0 to remove and 0 not upgraded\.$' "$work/plan"; then
   grep -vE '^(Inst|Conf) ' "$work/plan" >&2

@@ -1,3 +1,4 @@
+import { useImageLoadRecovery } from "../lib/image-load-recovery";
 import { CameraIcon, CameraOffIcon, CheckIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
 import { useToolDetails, useToolRowsHere } from "./tool-details";
 import { isStaticToolRow } from "./tool-rows";
@@ -320,7 +321,15 @@ export function ActivityDisclosure({
           {title}
         </span>
         {previewVisible && !media ? (
-          <span ref={previewRef} className="min-w-0 flex-1 truncate text-og-sm text-og-fg-subtle">
+          <span
+            ref={previewRef}
+            className={cn(
+              "min-w-0 truncate text-og-sm text-og-fg-subtle",
+              // A plain static row can't open to reveal its status. Give it its
+              // natural width up to 3/5 of the line, then any room the title leaves.
+              staticRow && plain ? "w-3/5 max-w-max grow shrink-0" : "flex-1",
+            )}
+          >
             {preview}
           </span>
         ) : (
@@ -848,7 +857,7 @@ export function Thumbnail({
   const lightboxLabel =
     lightboxLabelProp === undefined ? t("timeline.shared.screenshot") : lightboxLabelProp;
   const lightbox = useLightboxOptional();
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(displayImageSrc(src));
   if (failed) {
     return <MediaEmpty />;
   }
@@ -858,7 +867,7 @@ export function Thumbnail({
     <img
       src={displayImageSrc(src)}
       alt={alt}
-      onError={() => setFailed(true)}
+      onError={onError}
       className="h-full w-full object-cover transition-opacity group-hover/thumb:opacity-80"
     />
   );
@@ -922,7 +931,7 @@ export function ScreenshotFigure({
   const lightboxLabel =
     lightboxLabelProp === undefined ? t("timeline.shared.screenshot") : lightboxLabelProp;
   const lightbox = useLightboxOptional();
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(displayImageSrc(src));
   const surface = "block w-full overflow-hidden rounded-og-md border border-og-border bg-og-bg";
   // A plain <img>, like {@link Thumbnail} — a framework-agnostic SDK has no host
   // Image component to defer to.
@@ -930,7 +939,7 @@ export function ScreenshotFigure({
     <img
       src={displayImageSrc(src)}
       alt={alt}
-      onError={() => setFailed(true)}
+      onError={onError}
       className="max-h-80 w-full object-contain"
     />
   );

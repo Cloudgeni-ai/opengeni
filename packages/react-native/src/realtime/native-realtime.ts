@@ -1,6 +1,10 @@
+import type { ComponentType } from "react";
+import type { StyleProp, ViewStyle } from "react-native";
 import {
   createSessionRealtimeController,
+  nativeCallCaptureSources,
   type CreateSessionRealtimeControllerOptions,
+  type NativeCallCapture,
   type SessionRealtimeController,
   type SessionRealtimeOwnerStorage,
 } from "@opengeni/sdk/realtime";
@@ -15,7 +19,19 @@ import type { SessionRealtimeControllerFactory } from "@opengeni/react/session-r
 export interface NativeWebRtcAdapter {
   createPeerConnection(): RTCPeerConnection;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
+  /**
+   * Draws a local video track, for the call's live self-view while the
+   * camera is shared. Without it the self-view shows a camera symbol.
+   */
+  VideoView?: ComponentType<NativeVideoViewProps> | undefined;
 }
+
+export type NativeVideoViewProps = {
+  track: MediaStreamTrack;
+  /** Mirror it, as the front camera is shown to the person it films. */
+  mirror: boolean;
+  style?: StyleProp<ViewStyle> | undefined;
+};
 
 export type NativeRealtimeControllerFactoryOptions = {
   /**
@@ -24,6 +40,12 @@ export type NativeRealtimeControllerFactoryOptions = {
    * lifecycle rather than a stale local proof.
    */
   storage?: SessionRealtimeOwnerStorage | undefined;
+  /**
+   * The native taps that record the call for the chat's agent (the call's
+   * audio device and the shared video track; see `NativeCallCapture`).
+   * Without one, calls are not recorded on this host.
+   */
+  callCapture?: NativeCallCapture | undefined;
 };
 
 /** Process-lifetime owner storage, the native counterpart of `sessionStorage`. */
@@ -104,12 +126,47 @@ export function createNativeRealtimeControllerFactory(
   options: NativeRealtimeControllerFactoryOptions = {},
 ): SessionRealtimeControllerFactory {
   const storage = options.storage ?? createMemoryRealtimeOwnerStorage();
+  const callCapture = options.callCapture;
   return (controllerOptions: CreateSessionRealtimeControllerOptions): SessionRealtimeController =>
     createSessionRealtimeController({
       ...controllerOptions,
+      // Web capture (MediaRecorder, canvas) does not exist here: use the
+      // native taps for the same recording client, or record nothing.
+      callRecording:
+        controllerOptions.callRecording && callCapture
+          ? {
+              client: controllerOptions.callRecording.client,
+              sources: nativeCallCaptureSources(callCapture),
+            }
+          : undefined,
       storage: controllerOptions.storage ?? storage,
       remoteAudio: controllerOptions.remoteAudio ?? createNativeRemoteAudio(),
       createPeerConnection: () => webrtc.createPeerConnection(),
       getUserMedia: (constraints) => webrtc.getUserMedia(constraints),
     });
+}
+
+/**
+ * The rear camera, for showing the voice model what is in front of the
+ * caller, at a modest resolution: the model samples the view itself.
+ */
+export async function acquireNativeCameraTrack(
+  webrtc: Pick<NativeWebRtcAdapter, "getUserMedia">,
+  facing: "back" | "front" = "back",
+): Promise<MediaStreamTrack> {
+  const media = await webrtc.getUserMedia({
+    audio: false,
+    video: {
+      facingMode: facing === "front" ? "user" : "environment",
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 15, max: 30 },
+    },
+  });
+  const [track] = media.getVideoTracks();
+  if (!track) {
+    media.getTracks().forEach((candidate) => candidate.stop());
+    throw new Error("No camera track is available");
+  }
+  return track;
 }

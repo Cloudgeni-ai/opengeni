@@ -61,6 +61,13 @@ host's session outlives while the sandbox sleeps) leaves the sandbox asleep
 instead of waking it every few minutes for good. The command stays stopping
 meanwhile; it does not run while its sandbox sleeps.
 
+On compute, the turn removes a background command's Azure and GCP identity
+files when it ends. The command keeps running, but it can no longer use those
+files to refresh its cloud access. Eligible managed sandboxes can renew the
+files after the turn ([credentials](credentials.md)); that renewal writes to
+the box on a timer, so compute does not run it. AWS keys already in a running
+process are not renewed, but remain usable until they expire.
+
 A finished command's output, foreground or background, is released where it
 is stored, while the agent is live from the command: one `OpRelease` for the
 stored exit frame, which the agent answers once it has dropped the command
@@ -216,6 +223,11 @@ skips sandbox enrollments, and machine routes list machines only.
   the provider snapshots nothing names any more, and the chats are told as
   above. 1404 withheld the inventory from the runtime for one release, as new
   definers are, and 1502 grants it.
+  The workspace tar archives of a forgotten sandbox stay in object storage;
+  with `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT=enforce` the archive retirement
+  sweep, which runs after the checkpoint GC in the same pass, deletes them
+  once nothing has named them for the quarantine
+  ([workspace archive storage](workspace-archive-storage.md#retiring-unreferenced-archives)).
 - **Checkpoints this deployment cannot delete**: the checkpoint GC deletes a
   Modal snapshot only through a credential whose workspace and environment
   match the binding the checkpoint was made under; otherwise it refuses
@@ -415,6 +427,16 @@ skips sandbox enrollments, and machine routes list machines only.
 Request windows on compute are at least 130 s, because the host holds a
 message up to 120 s while a sandbox wakes from disk.
 
+When no agent is connected, operations share a wake before sending anything.
+An agent cannot connect while the host is still fetching its disk. At the
+agent readiness deadline, or if the wake returns `unavailable` first, the
+runtime asks `GET /v1/sandboxes/{id}/state` once. Only `level: remote` with
+`step: fetch` lets it keep waiting for the same wake. It checks again at each
+readiness deadline, with no extension past nine minutes from the original
+wake (the control service's disk fetch allowance for creates). Neither a
+capacity wait nor a failed status read earns more time. A caller's own
+deadline and cancellation still apply. This does not retry a command.
+
 ## Desktop and terminal
 
 `init.agent.desktop` starts the agent with its own virtual desktop, so the
@@ -491,7 +513,7 @@ limits; `docker login` lifts that.
 | `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB` | The rest of the large shape: unset processors and disk keep their standard values, unset requests scale with the box |
 | `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` | How many new large boxes one organization can start while it runs that many (default 3; 0 for none). Wakes are not capped; the plan's running-box limit bounds them, where a large box counts as its factor (2 for twice the memory) |
 | `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` | The longest a running sandbox's disk grows to on demand (default `32768`; `0` turns growth off). See "Disks grow on demand" below |
-| `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
+| `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent; only an active remote disk fetch can extend a wake as described above |
 
 Defaults are unchanged. Boot fails with a list of the missing settings only
 when compute is the deployment backend, and building a compute client fails
@@ -542,7 +564,7 @@ large one and pay for it.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place
-  (`no_capacity`, after its retries), or one past the cap, is made at the
+  (`no_capacity`, which the client asks once), or one past the cap, is made at the
   standard shape (keeping a longer large disk, so a workspace saved from a
   large box fits), and the chat is told once per sandbox that it has the
   standard size, never while it works on a Connected Machine. Because

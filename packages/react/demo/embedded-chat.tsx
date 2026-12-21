@@ -918,7 +918,10 @@ function PersistentConversationDemo() {
 /** A stand-in for a host's animated mascot at the start of the live turn row. */
 function demoLiveMark(state: TurnSummaryLiveMarkState) {
   return (
-    <span data-demo-mark={state.kind} className="size-4 animate-pulse rounded-full bg-og-accent" />
+    <span
+      data-demo-mark={state.kind}
+      className="size-4 animate-og-tw-pulse rounded-full bg-og-accent"
+    />
   );
 }
 

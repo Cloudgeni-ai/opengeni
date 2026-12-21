@@ -1,5 +1,58 @@
 import { Column, getTableName, is, sql, type SQL, type SQLWrapper } from "drizzle-orm";
-import type { SessionEventType } from "@opengeni/contracts";
+import { SessionEventType } from "@opengeni/contracts";
+
+/** Probe by type, not by walking every background output chunk since completion.
+ * A notice only belongs to this episode if its numeric key reaches the latest
+ * work boundary. A timestamp alone cannot establish that. */
+export function reportedChildIdleEpisodeSql(
+  workspace: SQL,
+  child: SQL,
+  parent = sql`(select parent_session_id from sessions where workspace_id = ${workspace} and id = ${child})`,
+): SQL {
+  const kinds = SessionEventType.options.filter(
+    (kind) =>
+      (kind !== "turn.event.rejected_late" &&
+        /^(turn\.|user\.|goal\.|session\.(wait|control)\.)/.test(kind)) ||
+      [
+        "session.created",
+        "session.requiresAction",
+        "session.context.cleared",
+        "session.humanInput.requested",
+        "system.update.delivered",
+      ].includes(kind),
+  );
+  const types = sql.join(
+    kinds.map((kind) => sql`(${sql.raw(`'${kind}'`)})`),
+    sql`, `,
+  );
+  return sql`
+    with notice as materialized (
+      select dedupe_key, lineage->>'duplicateOfIdleEpisode' as original
+      from session_system_update_outbox
+      where workspace_id = ${workspace} and source_session_id = ${child}
+        and target_session_id = ${parent} and kind = 'child_terminal_result'
+        and dedupe_key ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'
+      order by (substring(dedupe_key from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint desc limit 1
+    ), boundary as (
+      select max(hit.sequence) as first from (values ${types}) as k(kind)
+      cross join lateral (
+        -- Seek forward in (type ASC, sequence DESC), then check equality.
+        -- With a dominant event type, equality inside LIMIT can instead scan
+        -- the sequence index to the beginning for every absent type.
+        select type, sequence from session_events where workspace_id = ${workspace} and session_id = ${child}
+          and type >= k.kind
+        order by type asc, sequence desc limit 1
+      ) hit
+      where hit.type = k.kind
+    ), candidate as (
+      select substring(dedupe_key from ('^child-completion:' || ${child}::text || ':([0-9]+)$'))::int as sequence,
+        original from notice
+    )
+    select candidate.*, boundary.first,
+      (select sequence from session_events where workspace_id = ${workspace} and session_id = ${child}
+        and type <> 'session.status.changed' order by sequence desc limit 1) as latest
+    from candidate cross join boundary where candidate.sequence >= boundary.first`;
+}
 
 function correlatedReference(reference: SQLWrapper): SQLWrapper {
   // Drizzle's single-table SELECT projection removes Column table qualifiers,

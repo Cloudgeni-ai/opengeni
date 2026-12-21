@@ -10,7 +10,7 @@ npx opengeni --version
 ## Deploy agents
 
 ```sh
-export OPENGENI_API_KEY=...          # organization key with agents:manage
+export OPENGENI_API_KEY=...          # organization key with agents:read and agents:manage
 export OPENGENI_ORGANIZATION_ID=...
 npx opengeni agents deploy agents --dry-run
 npx opengeni agents deploy agents --publish
@@ -27,6 +27,11 @@ hash. `--dry-run` writes nothing; each line says `would create vN` or
 `--publish`), `--json`, `--organization <id>`, `--base-url <url>` (default
 `OPENGENI_BASE_URL` or `https://app.opengeni.ai`). The exit code is 0 when
 every agent deployed and 1 otherwise.
+
+Permissions: deploying and `--publish` need `agents:manage`; `--dry-run` also
+needs `agents:read` to read the published version for the diff (without it,
+the diff is skipped); `agents export` needs `agents:read`.
+`--move-running-chats` needs a key for all workspaces.
 
 Agent files can start with
 `# yaml-language-server: $schema=https://cdn.jsdelivr.net/npm/opengeni/schemas/agent.schema.json`

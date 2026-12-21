@@ -31,6 +31,7 @@ import {
   sandboxLifecycleTransitionWaitMs,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
+  withCurrentSandboxBackend,
 } from "@opengeni/config";
 import type { SandboxComputePolicy, SandboxPlanLimit, Settings } from "@opengeni/config";
 import { type AccessGrant, type Session, type StreamUrlRotatedPayload } from "@opengeni/contracts";
@@ -251,6 +252,12 @@ export async function attachViewer(
   },
 ): Promise<ViewerAttachResult> {
   const { db, settings } = services;
+  // A session stored on a removed backend (OpenSandbox) attaches on this
+  // deployment's backend, where its saved /workspace is restored.
+  const currentSession = withCurrentSandboxBackend(settings, input.session);
+  if (currentSession !== input.session) {
+    return await attachViewer(services, { ...input, session: currentSession });
+  }
   const { accountId, workspaceId } = input;
   const groupBackend = managedSessionGroupBackend(
     settings.sandboxBackend,
@@ -972,6 +979,10 @@ export async function mintDesktopStream(
   input: MintDesktopStreamInput,
 ): Promise<DesktopStreamMint | null> {
   const { db, settings, bus } = services;
+  const currentSession = withCurrentSandboxBackend(settings, input.session);
+  if (currentSession !== input.session) {
+    return await mintDesktopStream(services, { ...input, session: currentSession });
+  }
   const { accountId, workspaceId, session } = input;
   const lease = input.lease;
   // The scoped token's viewerId must be a UUID (StreamTokenPayload). The GET caps
@@ -1270,6 +1281,10 @@ export async function mintTerminalStream(
   input: MintTerminalStreamInput,
 ): Promise<TerminalStreamMint | null> {
   const { db, settings } = services;
+  const currentSession = withCurrentSandboxBackend(settings, input.session);
+  if (currentSession !== input.session) {
+    return await mintTerminalStream(services, { ...input, session: currentSession });
+  }
   const { accountId, workspaceId, session } = input;
   const lease = input.lease;
   // Same caps-500 fix as the desktop mint: coerce a non-UUID principal id

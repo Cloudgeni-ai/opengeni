@@ -9,6 +9,17 @@ import {
 const humanTurn = { source: "user", initiatorKind: "subject" };
 
 describe("idleCompactionEligibility", () => {
+  test("a turn whose newest request at the threshold deferred its checkpoint asks for none", () => {
+    expect(
+      idleCompactionEligibility({
+        enabled: true,
+        turn: humanTurn,
+        thresholdTokens: 95_000,
+        automaticCompactionDeferred: true,
+      }),
+    ).toBe("too_little_new_history");
+  });
+
   test("a person's own turn with a threshold is eligible", () => {
     expect(idleCompactionEligibility({ enabled: true, turn: humanTurn, thresholdTokens: 1 })).toBe(
       "eligible",

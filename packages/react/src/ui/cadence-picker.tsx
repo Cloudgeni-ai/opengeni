@@ -320,12 +320,12 @@ export function cadencePhrase(rule: CadenceRule, timeZone: string, now?: Date): 
 // Matches the Select primitive (select-menu.tsx): 36px, radius 10, 14/400 value,
 // hover and open darken the border, disabled fills with surface-2.
 const fieldBase =
-  "inline-flex h-9 min-w-0 items-center gap-2 rounded-[10px] border border-border bg-surface px-3 text-sm text-fg transition-colors duration-[120ms] hover:border-border-strong disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-fg-muted aria-invalid:border-danger aria-invalid:hover:border-danger data-[state=open]:border-border-strong pointer-coarse:h-11";
+  "inline-flex h-9 min-w-0 items-center gap-2 rounded-[10px] border border-og-border bg-og-surface-1 px-3 text-sm text-og-fg transition-colors duration-[120ms] hover:border-og-border-strong disabled:cursor-not-allowed disabled:border-og-border disabled:bg-og-surface-2 disabled:text-og-fg-muted aria-invalid:border-og-danger aria-invalid:hover:border-og-danger data-[state=open]:border-og-border-strong pointer-coarse:h-11";
 
 // Text inputs also take the brand border on focus, like TextInput (field.tsx).
 const inputBase = cn(
   fieldBase,
-  "cursor-text justify-center px-2 text-center tabular-nums focus-visible:border-brand pointer-coarse:text-base",
+  "cursor-text justify-center px-2 text-center tabular-nums focus-visible:border-og-accent pointer-coarse:text-base",
 );
 
 // Popovers are the one menu surface (menu-styles.ts); their bodies set the inset.
@@ -337,9 +337,9 @@ const menuContent = cn(
 );
 
 const menuItem =
-  "relative flex min-h-8 cursor-pointer items-start gap-2.5 rounded-[10px] py-1.5 pr-9 pl-2.5 text-sm text-fg outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:text-fg-muted data-[highlighted]:bg-surface-2 pointer-coarse:min-h-11";
+  "relative flex min-h-8 cursor-pointer items-start gap-2.5 rounded-[10px] py-1.5 pr-9 pl-2.5 text-sm text-og-fg outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:text-og-fg-muted data-[highlighted]:bg-og-surface-2 pointer-coarse:min-h-11";
 
-const connector = "text-sm text-fg-muted";
+const connector = "text-sm text-og-fg-muted";
 
 /* ---------------------------------------------------------------- value select */
 
@@ -392,7 +392,7 @@ function ValueSelect<V extends string>({
         <SelectPrimitive.Icon asChild>
           <ChevronDownIcon
             aria-hidden="true"
-            className="size-4 shrink-0 text-fg-subtle transition-transform duration-[120ms] group-data-[state=open]/value-select:rotate-180"
+            className="size-4 shrink-0 text-og-fg-subtle transition-transform duration-[120ms] group-data-[state=open]/value-select:rotate-180"
           />
         </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
@@ -411,7 +411,7 @@ function ValueSelect<V extends string>({
                     <span>{option.label}</span>
                   </SelectPrimitive.ItemText>
                   {option.description ? (
-                    <span className="mt-0.5 text-xs leading-4.5 text-fg-muted">
+                    <span className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">
                       {option.description}
                     </span>
                   ) : null}
@@ -501,7 +501,7 @@ export function TimeField({
         commit();
       }}
       onKeyDown={onKeyDown}
-      className={cn(inputBase, "w-[4.75rem] placeholder:text-fg-subtle", className)}
+      className={cn(inputBase, "w-[4.75rem] placeholder:text-og-fg-subtle", className)}
     />
   );
 }
@@ -577,8 +577,8 @@ function DayToggleGroup({
       aria-describedby={describedBy}
       className={cn(
         "inline-flex h-9 shrink-0 items-center gap-0.5 rounded-[10px] border p-[3px] transition-colors duration-[120ms] pointer-coarse:h-11",
-        invalid ? "border-danger" : "border-border",
-        disabled ? "bg-surface-2" : "bg-surface",
+        invalid ? "border-og-danger" : "border-og-border",
+        disabled ? "bg-og-surface-2" : "bg-og-surface-1",
       )}
     >
       {WEEKDAYS.map((day) => {
@@ -594,10 +594,10 @@ function DayToggleGroup({
               onChange(on ? days.filter((each) => each !== day) : sortDays([...days, day]))
             }
             className={cn(
-              "inline-flex h-7 w-9 items-center justify-center rounded-sm text-sm font-medium transition-colors duration-[120ms] disabled:cursor-not-allowed pointer-coarse:h-9 pointer-coarse:w-10",
+              "inline-flex h-7 w-9 items-center justify-center rounded-og-sm text-sm font-medium transition-colors duration-[120ms] disabled:cursor-not-allowed pointer-coarse:h-9 pointer-coarse:w-10",
               on
-                ? "bg-brand/10 text-brand disabled:bg-surface-3 disabled:text-fg-muted"
-                : "text-fg-muted hover:bg-surface-2 hover:text-fg disabled:text-fg-subtle disabled:hover:bg-transparent",
+                ? "bg-og-accent/10 text-og-accent disabled:bg-og-surface-3 disabled:text-og-fg-muted"
+                : "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg disabled:text-og-fg-subtle disabled:hover:bg-transparent",
             )}
           >
             {weekdayName(t, day, "short").slice(0, 2)}
@@ -754,8 +754,8 @@ export function TimeZoneSearch({
       emptyMessage={t("cadence.picker.noZonesMatch", { query: query.trim() })}
       className={className}
       header={
-        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3.5">
-          <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-fg-subtle" />
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-og-border px-3.5">
+          <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-og-fg-subtle" />
           <input
             role="combobox"
             aria-expanded={!preview}
@@ -777,7 +777,7 @@ export function TimeZoneSearch({
               setActive(0);
             }}
             onKeyDown={onKeyDown}
-            className="h-full min-w-0 flex-1 bg-transparent text-sm text-fg outline-hidden! placeholder:text-fg-subtle pointer-coarse:text-base"
+            className="h-full min-w-0 flex-1 bg-transparent text-sm text-og-fg outline-hidden! placeholder:text-og-fg-subtle pointer-coarse:text-base"
           />
         </div>
       }
@@ -822,7 +822,7 @@ export function TimeZonePicker({
           fieldBase,
           "group/zone justify-between",
           variant === "ghost" &&
-            "h-7 gap-1.5 border-transparent bg-transparent px-2 text-fg-muted hover:border-transparent hover:bg-surface-2 hover:text-fg disabled:bg-transparent data-[state=open]:border-transparent data-[state=open]:bg-surface-2 data-[state=open]:text-fg pointer-coarse:h-9",
+            "h-7 gap-1.5 border-transparent bg-transparent px-2 text-og-fg-muted hover:border-transparent hover:bg-og-surface-2 hover:text-og-fg disabled:bg-transparent data-[state=open]:border-transparent data-[state=open]:bg-og-surface-2 data-[state=open]:text-og-fg pointer-coarse:h-9",
           className,
         )}
       >
@@ -842,7 +842,7 @@ export function TimeZonePicker({
         )}
         <ChevronDownIcon
           aria-hidden="true"
-          className="size-4 shrink-0 text-fg-subtle transition-transform duration-[120ms] group-data-[state=open]/zone:rotate-180"
+          className="size-4 shrink-0 text-og-fg-subtle transition-transform duration-[120ms] group-data-[state=open]/zone:rotate-180"
         />
       </PopoverPrimitive.Trigger>
       <PopoverContainedPortal>
@@ -944,7 +944,7 @@ function CalendarGrid({
   return (
     <div className="w-[17.5rem] p-3">
       <div className="mb-2 flex items-center justify-between">
-        <p aria-live="polite" className="text-sm font-semibold text-fg">
+        <p aria-live="polite" className="text-sm font-semibold text-og-fg">
           {t("cadence.picker.monthYear", {
             month: monthName(t, view.month, "long"),
             year: view.year,
@@ -956,7 +956,7 @@ function CalendarGrid({
             aria-label={t("cadence.picker.previousMonth")}
             disabled={!canGoBack}
             onClick={() => shiftMonth(-1)}
-            className="grid size-8 place-items-center rounded-[10px] text-fg-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg disabled:cursor-not-allowed disabled:text-fg-subtle disabled:hover:bg-transparent pointer-coarse:size-11"
+            className="grid size-8 place-items-center rounded-[10px] text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-surface-2 hover:text-og-fg disabled:cursor-not-allowed disabled:text-og-fg-subtle disabled:hover:bg-transparent pointer-coarse:size-11"
           >
             <ChevronLeftIcon aria-hidden="true" className="size-4" />
           </button>
@@ -964,7 +964,7 @@ function CalendarGrid({
             type="button"
             aria-label={t("cadence.picker.nextMonth")}
             onClick={() => shiftMonth(1)}
-            className="grid size-8 place-items-center rounded-[10px] text-fg-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg pointer-coarse:size-11"
+            className="grid size-8 place-items-center rounded-[10px] text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-surface-2 hover:text-og-fg pointer-coarse:size-11"
           >
             <ChevronRightIcon aria-hidden="true" className="size-4" />
           </button>
@@ -985,7 +985,7 @@ function CalendarGrid({
               key={day}
               role="columnheader"
               aria-label={weekdayName(t, day, "long")}
-              className="grid h-8 place-items-center text-xs font-medium text-fg-subtle"
+              className="grid h-8 place-items-center text-xs font-medium text-og-fg-subtle"
             >
               {weekdayName(t, day, "short").slice(0, 2)}
             </span>
@@ -1025,17 +1025,17 @@ function CalendarGrid({
                     className={cn(
                       "relative mx-auto grid size-9 place-items-center rounded-[10px] text-sm tabular-nums transition-colors duration-[120ms]",
                       selected
-                        ? "border border-primary-border bg-primary font-medium text-primary-foreground"
+                        ? "border border-og-primary-border bg-og-primary font-medium text-og-primary-fg"
                         : past
-                          ? "cursor-not-allowed text-fg-subtle"
-                          : "text-fg hover:bg-surface-2",
+                          ? "cursor-not-allowed text-og-fg-subtle"
+                          : "text-og-fg hover:bg-og-surface-2",
                     )}
                   >
                     {date.day}
                     {isToday && !selected ? (
                       <span
                         aria-hidden="true"
-                        className="absolute bottom-1 size-1 rounded-full bg-brand"
+                        className="absolute bottom-1 size-1 rounded-full bg-og-accent"
                       />
                     ) : null}
                   </button>
@@ -1083,7 +1083,7 @@ function DateField({
         aria-describedby={describedBy}
         className={cn(fieldBase, "justify-between", className)}
       >
-        <CalendarIcon aria-hidden="true" className="size-4 shrink-0 text-fg-subtle" />
+        <CalendarIcon aria-hidden="true" className="size-4 shrink-0 text-og-fg-subtle" />
         <span className="min-w-0 truncate">{label}</span>
       </PopoverPrimitive.Trigger>
       <PopoverContainedPortal>
@@ -1169,7 +1169,7 @@ export function CadencePreview({
         role="status"
         aria-live="polite"
         className={cn(
-          "flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-danger",
+          "flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-danger",
           className,
         )}
       >
@@ -1185,17 +1185,17 @@ export function CadencePreview({
       role="status"
       aria-live="polite"
       className={cn(
-        "flex min-w-0 items-start gap-2.5 rounded-[10px] bg-surface-2 px-3 py-2.5",
+        "flex min-w-0 items-start gap-2.5 rounded-[10px] bg-og-surface-2 px-3 py-2.5",
         className,
       )}
     >
-      <CalendarClockIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
+      <CalendarClockIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-og-fg-subtle" />
       <div className="min-w-0">
-        <p className="text-sm font-medium text-fg">{description.sentence}.</p>
-        <p className="mt-0.5 text-xs leading-4.5 text-fg-muted">
+        <p className="text-sm font-medium text-og-fg">{description.sentence}.</p>
+        <p className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">
           {runs.length > 0 ? (
             <>
-              <span className="text-fg-subtle">{t("cadence.picker.next")}</span>
+              <span className="text-og-fg-subtle">{t("cadence.picker.next")}</span>
               {describeNextRuns(runs, options)}
             </>
           ) : (
@@ -1203,7 +1203,7 @@ export function CadencePreview({
           )}
         </p>
         {viewerLine ? (
-          <p className="mt-0.5 text-xs leading-4.5 text-fg-subtle">{viewerLine}</p>
+          <p className="mt-0.5 text-xs leading-4.5 text-og-fg-subtle">{viewerLine}</p>
         ) : null}
       </div>
     </div>
@@ -1451,8 +1451,8 @@ function PresetChips({
               "inline-flex h-8 items-center rounded-full border px-3 text-sm font-medium transition-colors duration-[120ms] disabled:cursor-not-allowed pointer-coarse:h-11",
               // Selected matches the outlined segmented control: brand tint, soft brand edge.
               checked
-                ? "border-brand/45 bg-brand/10 text-brand disabled:border-border disabled:bg-surface-3 disabled:text-fg-muted"
-                : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg disabled:bg-surface-2 disabled:text-fg-subtle disabled:hover:border-border",
+                ? "border-og-accent/45 bg-og-accent/10 text-og-accent disabled:border-og-border disabled:bg-og-surface-3 disabled:text-og-fg-muted"
+                : "border-og-border bg-og-surface-1 text-og-fg-muted hover:border-og-border-strong hover:text-og-fg disabled:bg-og-surface-2 disabled:text-og-fg-subtle disabled:hover:border-og-border",
             )}
           >
             {frequencyWords(t, frequency).preset}
@@ -1477,11 +1477,15 @@ function PresetField({
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {htmlFor ? (
-        <label htmlFor={htmlFor} id={labelId} className="text-xs leading-4.5 font-medium text-fg">
+        <label
+          htmlFor={htmlFor}
+          id={labelId}
+          className="text-xs leading-4.5 font-medium text-og-fg"
+        >
           {label}
         </label>
       ) : (
-        <span id={labelId} className="text-xs leading-4.5 font-medium text-fg">
+        <span id={labelId} className="text-xs leading-4.5 font-medium text-og-fg">
           {label}
         </span>
       )}
@@ -1507,7 +1511,7 @@ function PresetsVariant(props: PartProps) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex min-w-0 flex-col gap-2">
-        <span id={repeatsId} className="text-xs leading-4.5 font-medium text-fg">
+        <span id={repeatsId} className="text-xs leading-4.5 font-medium text-og-fg">
           {t("cadence.picker.repeats")}
         </span>
         <PresetChips
@@ -1584,13 +1588,13 @@ function TextVariant({
     <div className="@container/cadence-text flex min-w-0 flex-col gap-2.5">
       <div
         className={cn(
-          "flex h-9 min-w-0 items-center gap-1 rounded-[10px] border border-border pr-1 pl-3 transition-colors duration-[120ms] pointer-coarse:h-11",
+          "flex h-9 min-w-0 items-center gap-1 rounded-[10px] border border-og-border pr-1 pl-3 transition-colors duration-[120ms] pointer-coarse:h-11",
           disabled
-            ? "bg-surface-2 text-fg-muted"
-            : "bg-surface hover:border-border-strong focus-within:border-brand focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-brand/55 focus-within:hover:border-brand",
+            ? "bg-og-surface-2 text-og-fg-muted"
+            : "bg-og-surface-1 hover:border-og-border-strong focus-within:border-og-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-og-accent/55 focus-within:hover:border-og-accent",
         )}
       >
-        <CalendarClockIcon aria-hidden="true" className="size-4 shrink-0 text-fg-subtle" />
+        <CalendarClockIcon aria-hidden="true" className="size-4 shrink-0 text-og-fg-subtle" />
         <input
           id={inputId}
           type="text"
@@ -1602,7 +1606,7 @@ function TextVariant({
           value={text}
           placeholder='For example "every weekday at 8"'
           onChange={(event) => read(event.target.value)}
-          className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-sm text-fg outline-hidden! placeholder:text-fg-subtle disabled:cursor-not-allowed disabled:text-fg-muted pointer-coarse:text-base"
+          className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-sm text-og-fg outline-hidden! placeholder:text-og-fg-subtle disabled:cursor-not-allowed disabled:text-og-fg-muted pointer-coarse:text-base"
         />
         <TimeZonePicker
           value={value.timeZone}
@@ -1615,14 +1619,14 @@ function TextVariant({
         />
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span className="text-xs text-fg-subtle">Try</span>
+        <span className="text-xs text-og-fg-subtle">Try</span>
         {TEXT_EXAMPLES.map((example) => (
           <button
             key={example}
             type="button"
             disabled={disabled}
             onClick={() => read(example)}
-            className="inline-flex h-7 items-center rounded-full border border-border bg-surface px-2.5 text-xs text-fg-muted transition-colors duration-[120ms] hover:border-border-strong hover:text-fg disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-fg-subtle disabled:hover:border-border pointer-coarse:h-9"
+            className="inline-flex h-7 items-center rounded-full border border-og-border bg-og-surface-1 px-2.5 text-xs text-og-fg-muted transition-colors duration-[120ms] hover:border-og-border-strong hover:text-og-fg disabled:cursor-not-allowed disabled:bg-og-surface-2 disabled:text-og-fg-subtle disabled:hover:border-og-border pointer-coarse:h-9"
           >
             {example}
           </button>
@@ -1686,7 +1690,7 @@ export function CadencePicker({
       ) : (
         <SentenceVariant {...parts} />
       )}
-      {hint && !issue ? <p className="-mt-1 text-xs leading-4.5 text-fg-muted">{hint}</p> : null}
+      {hint && !issue ? <p className="-mt-1 text-xs leading-4.5 text-og-fg-muted">{hint}</p> : null}
       <CadencePreview
         id={issueId}
         value={value}

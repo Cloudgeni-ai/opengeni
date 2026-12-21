@@ -46,7 +46,29 @@ export type ModelContextSnapshotContentRefs = {
   skills: string;
   /** Content-defined chunks of `providerRequest.body`; null when inline or absent. */
   body: string[] | null;
+  /**
+   * Fields whose blob is a `ModelContextBodyField`: where the request body
+   * already holds the value, instead of a second copy of it. Requires `body`.
+   * Absent on rows that store every field as its value.
+   */
+  bodyFields?: SnapshotContentField[];
 };
+
+/** A path into the parsed provider request body: object keys and array indexes. */
+export type ModelContextBodyPath = Array<string | number>;
+
+/**
+ * A snapshot field located in its own request body. A native Anthropic
+ * Messages body carries the instructions as `system` text and the tools with
+ * their descriptions and schemas, so the snapshot's copies of them are this
+ * body's values.
+ * - `concat`: the field is the body strings at these paths, joined.
+ * - `splices`: the field is `value` with the body value at each `from` set at
+ *   its `to` (the places `value` holds a null for it).
+ */
+export type ModelContextBodyField =
+  | { concat: ModelContextBodyPath[] }
+  | { value: unknown; splices: Array<[to: ModelContextBodyPath, from: ModelContextBodyPath]> };
 
 export type SessionContentScope = {
   accountId: string;
@@ -89,6 +111,17 @@ export function digestContentValue(value: unknown): string {
 // boundaries depend only on nearby content, so a string that grows or changes
 // near its end keeps the same leading chunks. The table and parameters affect
 // only deduplication efficiency, never correctness: hydration concatenates.
+//
+// A request body is a JSON object whose conversation array grows in the
+// middle: `input` (or `messages`) is followed by `tools` and the request
+// settings, so each request inserts its new items just before the closing
+// bracket of that array. A plain rolling-hash pass would replace the chunk
+// around that point on every request (usually tens of kilobytes of unchanged
+// text) and leave the old one for the collector. So the chunker also cuts at
+// the JSON structure of the body (see `chunkTextFrom`): the text after an
+// array is chunked independently of the array, and the open end of an array
+// is cut at its item separators, so appended items add chunks without
+// replacing the ones that already hold the earlier items.
 const CHUNK_MIN_UNITS = 2_048;
 const CHUNK_MAX_UNITS = 65_536;
 const CHUNK_BOUNDARY_MASK = 0x1fff; // ~8 Ki code units on average past the minimum.
@@ -108,21 +141,139 @@ function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;
 }
 
+/**
+ * Where the items of the body's top-level arrays end: the offset of each `,`
+ * between two items, and of the `]` that closes the array, for every array
+ * that is the value of a member of the outermost JSON object. Positions only
+ * steer chunk boundaries, so a text that is not a JSON object (or not valid
+ * JSON) simply yields fewer or no positions; it is never rejected.
+ */
+type BodyStructure = {
+  /** Offsets of `,` between items of a top-level array, ascending. */
+  readonly separators: readonly number[];
+  /** Offsets of the `]` closing a top-level array, ascending. */
+  readonly closes: readonly number[];
+};
+
+const NO_STRUCTURE: BodyStructure = { separators: [], closes: [] };
+
+function bodyStructure(text: string): BodyStructure {
+  let index = 0;
+  while (index < text.length && isJsonWhitespace(text.charCodeAt(index))) index += 1;
+  if (text.charCodeAt(index) !== 0x7b) return NO_STRUCTURE;
+  const separators: number[] = [];
+  const closes: number[] = [];
+  let depth = 0;
+  // Whether the container at depth 2 is an array (a top-level member's value).
+  let memberArray = false;
+  for (; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 0x22) {
+      // Skip the string: most of a body is string content, and `indexOf`
+      // scans it far faster than a per-character loop.
+      index = stringEnd(text, index + 1);
+      if (index < 0) break;
+    } else if (code === 0x7b || code === 0x5b) {
+      depth += 1;
+      if (depth === 2) memberArray = code === 0x5b;
+    } else if (code === 0x7d || code === 0x5d) {
+      if (depth === 2 && memberArray && code === 0x5d) closes.push(index);
+      depth -= 1;
+      if (depth <= 0) break;
+    } else if (code === 0x2c && depth === 2 && memberArray) separators.push(index);
+  }
+  return { separators, closes };
+}
+
+function isJsonWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09;
+}
+
+/** Offset of the `"` closing a string whose content starts at `from`, or -1. */
+function stringEnd(text: string, from: number): number {
+  let quote = text.indexOf('"', from);
+  while (quote >= 0) {
+    let backslashes = 0;
+    while (text.charCodeAt(quote - 1 - backslashes) === 0x5c) backslashes += 1;
+    if (backslashes % 2 === 0) return quote;
+    quote = text.indexOf('"', quote + 1);
+  }
+  return -1;
+}
+
+/** First index in an ascending list whose value is at least `value`. */
+function firstAtLeast(values: readonly number[], value: number): number {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (values[middle]! < value) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /** Split text into content-defined chunks; never splits a surrogate pair. */
 export function chunkTextByContent(text: string): string[] {
   if (text.length <= CHUNK_MIN_UNITS) return [text];
-  return chunkTextFrom(text, 0, []);
+  const chunks: string[] = [];
+  chunkTextFrom(text, 0, bodyStructure(text), chunks, []);
+  return chunks;
 }
 
 /**
- * Continue chunking at `start`, which must be 0 or a chunk boundary. The
- * rolling hash restarts at every boundary, so chunks after a boundary depend
- * only on the text from it: this is exactly what a whole-text pass appends.
+ * Chunk `text` from `from`, which must be 0 or the end of a sealed chunk, and
+ * append the chunks and whether each is sealed.
+ *
+ * A chunk is sealed when the rolling hash (or the maximum length) ends it.
+ * The hash restarts after it, so every chunk after a sealed one depends only
+ * on the text from there: resuming at a sealed end appends exactly what a
+ * whole-text pass does, and a longer text with the same prefix keeps every
+ * sealed chunk of that prefix.
+ *
+ * The structure adds boundaries that are not sealed:
+ * - The `]` closing a top-level array starts a new chunk and restarts the
+ *   hash, so what follows the array (tools, request settings) is chunked the
+ *   same however long the array is.
+ * - The text from the last sealed boundary to that `]` is the array's open
+ *   end, which the next request extends. It is cut at the item separators
+ *   into pieces of at least the minimum length (the last one may be
+ *   shorter). An item appended after them leaves every piece but the
+ *   shortest last one unchanged, until the hash seals a chunk in the new
+ *   text; that chunk then replaces the pieces it covers, once.
+ * Every cut is at an ASCII `,` or `]`, never inside a surrogate pair.
  */
-function chunkTextFrom(text: string, from: number, chunks: string[]): string[] {
+function chunkTextFrom(
+  text: string,
+  from: number,
+  structure: BodyStructure,
+  chunks: string[],
+  sealed: boolean[],
+): void {
+  const { separators, closes } = structure;
   let start = from;
   let hash = 0;
+  let nextClose = firstAtLeast(closes, from);
+  const push = (end: number, isSealed: boolean) => {
+    chunks.push(text.slice(start, end));
+    sealed.push(isSealed);
+    start = end;
+  };
   for (let index = from; index < text.length; index += 1) {
+    if (nextClose < closes.length && closes[nextClose] === index) {
+      nextClose += 1;
+      if (index > start) {
+        for (
+          let separator = firstAtLeast(separators, start + CHUNK_MIN_UNITS);
+          separator < separators.length && separators[separator]! < index;
+          separator = firstAtLeast(separators, start + CHUNK_MIN_UNITS)
+        ) {
+          push(separators[separator]!, false);
+        }
+        push(index, false);
+        hash = 0;
+      }
+    }
     const code = text.charCodeAt(index);
     hash = ((hash << 1) + GEAR[(code ^ (code >>> 8)) & 0xff]!) >>> 0;
     const length = index + 1 - start;
@@ -131,13 +282,11 @@ function chunkTextFrom(text: string, from: number, chunks: string[]): string[] {
         length >= CHUNK_MAX_UNITS) &&
       !isHighSurrogate(code)
     ) {
-      chunks.push(text.slice(start, index + 1));
-      start = index + 1;
+      push(index + 1, true);
       hash = 0;
     }
   }
-  if (start < text.length) chunks.push(text.slice(start));
-  return chunks;
+  if (start < text.length) push(text.length, false);
 }
 
 type EncodedValue<Stored, Refs> = {
@@ -214,6 +363,8 @@ type SnapshotContentField = "instructions" | "layers" | "tools" | "skills";
 type BodyChunks = {
   readonly text: string;
   readonly chunks: readonly string[];
+  /** Whether each chunk is sealed (see `chunkTextFrom`). */
+  readonly sealed: readonly boolean[];
   readonly digests: readonly string[];
   /** `Buffer.byteLength(JSON.stringify(chunk))` per chunk. */
   readonly jsonBytes: readonly number[];
@@ -225,7 +376,11 @@ type FieldMemo = {
   /** Measured from the copy on first reuse; equal plain data prints alike. */
   jsonBytes?: number;
 };
-/** Recent values per field; a run alternates SDK-prefix and wire-body captures. */
+/**
+ * Recent values per field. A wire-body capture supersedes its request's
+ * SDK-prefix capture, but a run still alternates values (a compaction
+ * request between ordinary requests, or a client without wire capture).
+ */
 const FIELD_MEMO_DEPTH = 2;
 
 /**
@@ -270,33 +425,40 @@ export class ModelContextSnapshotContentCache {
   bodyChunks(text: string): BodyChunks {
     if (this.body?.text === text) return this.body;
     const chunks: string[] = [];
+    const sealed: boolean[] = [];
     const digests: string[] = [];
     const jsonBytes: number[] = [];
     const previous = this.body;
     let offset = 0;
     if (previous && text.length > CHUNK_MIN_UNITS) {
-      // A previous chunk ended at a boundary only if another chunk followed it.
-      for (let index = 0; index < previous.chunks.length - 1; index += 1) {
+      // Only a sealed chunk is a chunk of every text that starts with it.
+      for (let index = 0; index < previous.chunks.length; index += 1) {
+        if (!previous.sealed[index]) break;
         const chunk = previous.chunks[index]!;
         if (!text.startsWith(chunk, offset)) break;
         // Slice the reused chunk out of the new text: the old chunk is a
         // substring of the previous body and would keep that whole body alive,
         // so a long run would retain every earlier request body.
         chunks.push(text.slice(offset, offset + chunk.length));
+        sealed.push(true);
         digests.push(previous.digests[index]!);
         jsonBytes.push(previous.jsonBytes[index]!);
         offset += chunk.length;
       }
     }
     const reused = chunks.length;
-    if (text.length <= CHUNK_MIN_UNITS) chunks.push(text);
-    else chunkTextFrom(text, offset, chunks);
+    if (text.length <= CHUNK_MIN_UNITS) {
+      chunks.push(text);
+      sealed.push(false);
+    } else {
+      chunkTextFrom(text, offset, bodyStructure(text), chunks, sealed);
+    }
     for (let index = reused; index < chunks.length; index += 1) {
       const encoded = canonicalJsonForContentDigest(chunks[index]!);
       digests.push(createHash("sha256").update(encoded, "utf8").digest("hex"));
       jsonBytes.push(Buffer.byteLength(encoded, "utf8"));
     }
-    this.body = { text, chunks, digests, jsonBytes };
+    this.body = { text, chunks, sealed, digests, jsonBytes };
     return this.body;
   }
 
@@ -414,15 +576,27 @@ export async function lockSessionContentShared(
 /**
  * Insert the values this session does not already hold. Idempotent and
  * race-safe; must run in the transaction that writes the row referring to them.
+ *
+ * With `shared`, a value the session does not hold yet is stored once per
+ * workspace in `workspace_content_blobs` (inserted only when the workspace
+ * does not hold it either) and the session's row is a reference to it (a NULL
+ * value, migration 1991). Tool catalog entries are written this way: every
+ * session of a workspace carries nearly the same catalog, so a new session
+ * stores only its references, not every entry again. The workspace's content
+ * lock is held shared from finding or storing a shared value until the
+ * reference commits, so the workspace content collector never removes it in
+ * between.
  */
 export async function writeSessionContentBlobs(
   tx: BlobWriter,
   scope: SessionContentScope,
   blobs: ReadonlyMap<string, unknown>,
+  options: { shared?: boolean } = {},
 ): Promise<number> {
   const digests = [...blobs.keys()];
   if (digests.length === 0) return 0;
   await lockSessionContentShared(tx, scope.sessionId);
+  if (options.shared) await lockWorkspaceContentShared(tx, scope.workspaceId);
   let inserted = 0;
   for (let offset = 0; offset < digests.length; offset += BLOB_STATEMENT_BATCH) {
     const batch = digests.slice(offset, offset + BLOB_STATEMENT_BATCH);
@@ -439,6 +613,37 @@ export async function writeSessionContentBlobs(
     const known = new Set(present.map((row) => row.digest));
     const missing = batch.filter((digest) => !known.has(digest));
     if (missing.length === 0) continue;
+    if (options.shared) {
+      // Read first, so a value the workspace holds is neither sent again nor
+      // rewritten; a concurrent writer storing the same value is the conflict.
+      const held = new Set(
+        (
+          await tx
+            .select({ digest: schema.workspaceContentBlobs.digest })
+            .from(schema.workspaceContentBlobs)
+            .where(
+              and(
+                eq(schema.workspaceContentBlobs.workspaceId, scope.workspaceId),
+                anyOf(schema.workspaceContentBlobs.digest, missing),
+              ),
+            )
+        ).map((row) => row.digest),
+      );
+      const absent = missing.filter((digest) => !held.has(digest));
+      if (absent.length > 0) {
+        await tx
+          .insert(schema.workspaceContentBlobs)
+          .values(
+            absent.map((digest) => ({
+              accountId: scope.accountId,
+              workspaceId: scope.workspaceId,
+              digest,
+              value: blobs.get(digest),
+            })),
+          )
+          .onConflictDoNothing();
+      }
+    }
     await tx
       .insert(schema.sessionContentBlobs)
       .values(
@@ -447,13 +652,29 @@ export async function writeSessionContentBlobs(
           workspaceId: scope.workspaceId,
           sessionId: scope.sessionId,
           digest,
-          value: blobs.get(digest),
+          value: options.shared ? null : blobs.get(digest),
         })),
       )
       .onConflictDoNothing();
     inserted += missing.length;
   }
   return inserted;
+}
+
+/**
+ * Hold the workspace's content lock shared until the transaction ends. The
+ * workspace content collector takes it exclusively (and only when free)
+ * before deleting shared values, so a transaction holding it can rely on a
+ * shared value it found or stored staying until the reference it writes
+ * commits.
+ */
+export async function lockWorkspaceContentShared(
+  tx: Pick<Database, "execute">,
+  workspaceId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock_shared(hashtextextended(${`workspace-content-blobs:${workspaceId}`}, 0))`,
+  );
 }
 
 /**
@@ -526,8 +747,96 @@ function isSnapshotRefs(value: unknown): value is ModelContextSnapshotContentRef
     typeof refs.layers === "string" &&
     typeof refs.tools === "string" &&
     typeof refs.skills === "string" &&
-    (refs.body === null || Array.isArray(refs.body))
+    (refs.body === null || Array.isArray(refs.body)) &&
+    (refs.bodyFields === undefined ||
+      (Array.isArray(refs.bodyFields) &&
+        refs.body !== null &&
+        new Set(refs.bodyFields).size === refs.bodyFields.length &&
+        refs.bodyFields.every((field) => SNAPSHOT_CONTENT_FIELDS.has(field))))
   );
+}
+
+const SNAPSHOT_CONTENT_FIELDS: ReadonlySet<unknown> = new Set<SnapshotContentField>([
+  "instructions",
+  "layers",
+  "tools",
+  "skills",
+]);
+
+function invalidBodyField(): never {
+  throw new TypeError("Invalid model context body field");
+}
+
+function isBodyPath(value: unknown): value is ModelContextBodyPath {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (step) =>
+        typeof step === "string" || (typeof step === "number" && Number.isSafeInteger(step)),
+    )
+  );
+}
+
+/** The value at `path`, which must exist. */
+function valueAtBodyPath(root: unknown, path: ModelContextBodyPath): unknown {
+  let current = root;
+  for (const step of path) {
+    if (typeof step === "number") {
+      if (!Array.isArray(current) || step < 0 || step >= current.length) invalidBodyField();
+      current = current[step];
+    } else {
+      if (
+        !current ||
+        typeof current !== "object" ||
+        Array.isArray(current) ||
+        !Object.hasOwn(current, step)
+      ) {
+        invalidBodyField();
+      }
+      current = (current as Record<string, unknown>)[step];
+    }
+  }
+  return current;
+}
+
+/** Rebuild a field stored as a `ModelContextBodyField` from its parsed body. */
+export function resolveModelContextBodyField(field: unknown, body: unknown): unknown {
+  if (!field || typeof field !== "object") invalidBodyField();
+  if ("concat" in field) {
+    const { concat } = field as { concat: unknown };
+    if (!Array.isArray(concat)) invalidBodyField();
+    return concat
+      .map((path: unknown) => {
+        if (!isBodyPath(path)) invalidBodyField();
+        const text = valueAtBodyPath(body, path);
+        if (typeof text !== "string") invalidBodyField();
+        return text;
+      })
+      .join("");
+  }
+  const { value, splices } = field as { value?: unknown; splices?: unknown };
+  if (!("value" in field) || !Array.isArray(splices)) invalidBodyField();
+  // The blob value is shared by every reader of this hydration; splice into a copy.
+  const result: unknown = structuredClone(value);
+  for (const splice of splices) {
+    if (!Array.isArray(splice) || splice.length !== 2) invalidBodyField();
+    const [to, from] = splice as [unknown, unknown];
+    if (!isBodyPath(to) || to.length === 0 || !isBodyPath(from)) invalidBodyField();
+    const parent = valueAtBodyPath(result, to.slice(0, -1));
+    const key = to[to.length - 1]!;
+    if (typeof key === "number") {
+      if (!Array.isArray(parent) || key < 0 || key >= parent.length) invalidBodyField();
+    } else if (
+      !parent ||
+      typeof parent !== "object" ||
+      Array.isArray(parent) ||
+      !Object.hasOwn(parent, key)
+    ) {
+      invalidBodyField();
+    }
+    (parent as Record<string | number, unknown>)[key] = valueAtBodyPath(body, from);
+  }
+  return result;
 }
 
 /** Return the exact catalog that was written, from either stored form. Unverified. */
@@ -597,19 +906,28 @@ export function hydrateModelContextSnapshotFromValues(
   if (!isSnapshotRefs(contentRefs)) throw new TypeError("Invalid snapshot content refs");
   const refs = contentRefs;
   const stored = snapshot as ModelContextSnapshot;
+  const body = refs.body?.map((digest) => values.get(digest) as string).join("") ?? null;
+  const bodyFields = new Set(refs.bodyFields ?? []);
+  let parsedBody: unknown;
+  if (bodyFields.size > 0) {
+    try {
+      parsedBody = JSON.parse(body!);
+    } catch {
+      invalidBodyField();
+    }
+  }
+  const field = (name: SnapshotContentField) =>
+    bodyFields.has(name)
+      ? resolveModelContextBodyField(values.get(refs[name]), parsedBody)
+      : values.get(refs[name]);
   return {
     ...stored,
-    instructions: values.get(refs.instructions),
-    layers: values.get(refs.layers),
-    tools: values.get(refs.tools),
-    skills: values.get(refs.skills),
-    ...(stored.providerRequest && refs.body !== null
-      ? {
-          providerRequest: {
-            ...stored.providerRequest,
-            body: refs.body.map((digest) => values.get(digest) as string).join(""),
-          },
-        }
+    instructions: field("instructions"),
+    layers: field("layers"),
+    tools: field("tools"),
+    skills: field("skills"),
+    ...(stored.providerRequest && body !== null
+      ? { providerRequest: { ...stored.providerRequest, body } }
       : {}),
   };
 }

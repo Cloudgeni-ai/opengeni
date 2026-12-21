@@ -664,7 +664,7 @@ function MemberLimitEditor({
                 <Slider.Thumb
                   aria-label={labels.shareSlider}
                   aria-valuetext={`${sharePercent}%`}
-                  className="block size-4 rounded-full border-2 border-og-accent bg-og-bg shadow-sm transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent pointer-coarse:size-6"
+                  className="block size-4 rounded-full border-2 border-og-accent bg-og-bg shadow-og-tw-sm transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent pointer-coarse:size-6"
                 />
               </Slider.Root>
               <label className="flex shrink-0 items-center gap-1 text-og-sm text-og-fg">

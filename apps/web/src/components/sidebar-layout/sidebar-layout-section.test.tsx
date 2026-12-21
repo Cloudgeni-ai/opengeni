@@ -48,8 +48,15 @@ mock.module("sonner", () => ({
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { CustomizeRow, addBack, appsArchivedFromSidebar, restorable, useSidebarAppArchive } =
-  await import("./sidebar-layout-section");
+const {
+  CustomizeRow,
+  addBack,
+  appsArchivedFromSidebar,
+  restorable,
+  restoreNavOrder,
+  undoOfRemoval,
+  useSidebarAppArchive,
+} = await import("./sidebar-layout-section");
 const { useLinkIcon } = await import("./sidebar-icons");
 
 afterAll(() => GlobalRegistrator.unregister());
@@ -241,4 +248,32 @@ test("Undo puts an item back next to a neighbour that is still there", () => {
   expect(addBack(c, [a, b, c])!([a])).toMatchObject({ afterId: "my-a" });
   expect(undoA([])).not.toHaveProperty("beforeId");
   expect(undoA([])).not.toHaveProperty("afterId");
+});
+
+test("Undo puts a link back among the entries in the order saved by then", () => {
+  // The link sat above Apps; Meetings was pinned while its Undo waited.
+  const before = ["new_session", "inbox", "agents", "item:crm", "apps"];
+  const saved = ["new_session", "inbox", "agents", "apps", "meetings"];
+  expect(restoreNavOrder(saved, before, "crm")).toEqual([
+    {
+      op: "options",
+      navOrder: ["new_session", "inbox", "agents", "item:crm", "apps", "meetings"],
+    },
+  ]);
+});
+
+test("Undo puts an item back where it was when it went, after a move saved before it", () => {
+  const link = (id: string) =>
+    ({ id, origin: "personal", type: "link", url: "https://x.example.com", label: id }) as const;
+  // C was last when Remove was clicked, but a move of it above A saved first.
+  const whenRemoved = [link("c"), link("a"), link("b")];
+  const undo = undoOfRemoval(link("c"), ["inbox", "item:c", "agents"], whenRemoved);
+  expect(undo?.({ navOrder: ["inbox", "agents"] }, [link("a"), link("b")])).toEqual([
+    {
+      op: "add",
+      item: { id: "c", type: "link", url: "https://x.example.com", label: "c" },
+      beforeId: "a",
+    },
+    { op: "options", navOrder: ["inbox", "item:c", "agents"] },
+  ]);
 });

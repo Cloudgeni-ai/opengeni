@@ -11,6 +11,8 @@
 //! host; [`PostgresStore`] is the store a fleet runs on. Both decide with
 //! the same rules ([`admits`] and [`rule`]).
 
+mod capacity;
+use capacity::combined_floor;
 mod lost;
 mod memory;
 mod pointers;
@@ -49,6 +51,52 @@ pub enum StoreError {
 
 /// A result of the store.
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// A pending placement in units of the group's usable host resources.
+/// `base` is the live capacity already tried. Zero memory signals a
+/// floor only, for an image build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CapacityNeed {
+    pub base: u32,
+    /// Full-size members of `base` still preparing this placement.
+    pub pending: u32,
+    pub host: compute_fleet::Resources,
+    pub guest: compute_fleet::Resources,
+}
+
+/// Placement signals and guarded E2B admission across replicas.
+pub trait PlacementStore: Send + Sync {
+    fn request_capacity(
+        &self,
+        key: &str,
+        need: Option<CapacityNeed>,
+    ) -> impl Future<Output = Result<()>> + Send;
+    fn capacity_floor(&self) -> impl Future<Output = Result<u32>> + Send;
+    /// Insert only while the matching E2B lifecycle is still Creating.
+    fn insert_creating(
+        &self,
+        row: &SandboxRow,
+    ) -> impl Future<Output = Result<Option<Write>>> + Send;
+}
+
+/// A pending VM deletion, including requests whose outcome is unknown.
+#[derive(Debug)]
+pub struct Deletion {
+    pub host: String,
+    pub accepted: bool,
+    pub operation: Option<String>,
+}
+
+/// A durable interlock between replicas for cloud APIs addressed by a
+/// reusable slot. No timeout: an ambiguous write must not admit a race.
+#[async_trait::async_trait]
+pub trait SlotClaims: Send + Sync {
+    async fn claim_slot(&self, slot: &str, host: &str, action: &str) -> Result<bool>;
+    async fn accept_delete(&self, slot: &str, host: &str, operation: Option<&str>) -> Result<()>;
+    async fn deletions(&self) -> Result<Vec<Deletion>>;
+    async fn failed_delete(&self, host: &str, operation: &str) -> Result<()>;
+    async fn release_slot(&self, slot: &str, host: &str) -> Result<()>;
+}
 
 /// A host's renewal count, which the leader watches, read with the boot of
 /// its machine its registration named: both from the same row at once, so
@@ -403,7 +451,7 @@ pub(crate) fn rule(
 ///
 /// Implementations are cheap to share: the service holds one for all its
 /// tasks.
-pub trait Store: Send + Sync + 'static {
+pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
     /// Held while this replica leads.
     type Lead: Send;
 
@@ -693,14 +741,19 @@ pub trait Store: Send + Sync + 'static {
     /// stays until it has been unused for a while.
     fn delete_template(&self, team: &str, id: &str) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Notes at `now_ms` which captured and built images are unused (no
-    /// template or sandbox names them, and no name uses them as its
-    /// latest build) and which are used again, and answers those to
-    /// collect: being collected, or unused since before `before_ms`.
+    /// Gives a record to every image a host stored that has none: each a
+    /// pointer names (`rootfs-` and the image's id) that is not emptied
+    /// and last pointed at a new copy before `stored_before_ms`, or at a
+    /// time not known. Then notes at `now_ms` which captured and built
+    /// images are unused (no template or sandbox names them, and no name
+    /// uses them as its latest build) and which are used again, and
+    /// answers those to collect: being collected, or unused since before
+    /// `before_ms`.
     fn unused_images(
         &self,
         now_ms: u64,
         before_ms: u64,
+        stored_before_ms: u64,
     ) -> impl Future<Output = Result<Vec<ImageId>>> + Send;
 
     /// Claims captured or built image `image` for `collector` to forget,

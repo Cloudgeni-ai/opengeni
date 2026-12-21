@@ -18,8 +18,8 @@ import {
 import {
   mcpServerDisplayName,
   ownerConnectionBindings,
+  ownerMcpServers,
   withMcpEventSourceClient,
-  workspaceMcpServers,
   type EventSourceOwner,
   type McpEventSourceClientDeps,
 } from "./mcp-event-source-client";
@@ -116,11 +116,12 @@ export async function listReadyEventSources(
     workspaceId: input.workspaceId,
     ownerSubjectId: subjectId,
   };
-  const [own, servers] = await Promise.all([
+  const [own, { servers, listensOverMcp }] = await Promise.all([
     listEventSources(deps.db, input.workspaceId, subjectId).then((sources) =>
       ownSources(sources, subjectId),
     ),
-    workspaceMcpServers(deps, input.workspaceId),
+    // The servers the person's chats resolve, so a Nango-backed Gmail is theirs here too.
+    ownerMcpServers(deps, owner),
   ]);
   const gmailServers = servers.filter((server) =>
     isOfficialGmailMcpConfig(server.url, server.connectionRef),
@@ -128,6 +129,7 @@ export async function listReadyEventSources(
   const eventServers = servers.filter(
     (server) =>
       !gmailServers.includes(server) &&
+      listensOverMcp(server) &&
       server.connectionRef?.authoritySource !== "host" &&
       !own.some((source) => source.kind === "mcp" && source.mcpServerId === server.id),
   );

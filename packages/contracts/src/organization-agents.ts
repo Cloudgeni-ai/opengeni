@@ -58,6 +58,20 @@ export const ORG_AGENT_PUBLISH_MOVE_BATCH_SIZE = 500;
 export const ORG_AGENT_ERROR_CODES = [
   /** No such agent here: unknown, archived, not available in this workspace, or Console agents are off. */
   "agent_not_found",
+  /**
+   * The agent exists but isn't available in this workspace: add the workspace
+   * to the agent's Available in (`workspaceIds`), or use a workspace the
+   * product manages. Only callers who may read the organization's agents get
+   * it; everyone else gets `agent_not_found`.
+   */
+  "agent_not_available_in_workspace",
+  /**
+   * The version named (by `version`, or by an inline `config` without
+   * `agents:manage`) isn't the published one; outside the Console test
+   * workspace only the published version runs. Only callers who may read the
+   * organization's agents get it; everyone else gets `agent_not_found`.
+   */
+  "agent_version_not_published",
   /** The agent has no published version yet. */
   "agent_not_published",
   /** The agent is edited in Console; code deploys and inline config are refused. */

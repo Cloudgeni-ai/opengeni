@@ -7,7 +7,6 @@ This Terraform root module is the Azure reference substrate for Opengeni. It is 
 - Resource group, when `create_resource_group = true`.
 - Azure Container Registry.
 - AKS cluster with OIDC issuer and workload identity enabled.
-- Optional dedicated autoscaling AKS user pool for OpenSandbox workload Pods.
 - Azure Key Vault with RBAC authorization enabled.
 - Azure Database for PostgreSQL Flexible Server when `postgres.mode = "managed"`.
 - `pgcrypto`, `pgvector`, `btree_gin`, and `pg_trgm` enablement for managed Postgres through the `azure.extensions` server configuration. `btree_gin` is required by the upstream Temporal PostgreSQL visibility schema; `btree_gin` and `pg_trgm` also back indexed conversation message search.
@@ -218,41 +217,17 @@ evidence, and a fresh quota/SKU/preflight check. These settings are operational
 guardrails, not a cost-savings claim; actual savings require authoritative
 billing evidence.
 
-### Optional OpenSandbox user pool
+### Retired OpenSandbox user pool
 
-`sandbox_node_pool.enabled` is false by default, so existing Modal deployments
-and system-pool plans remain unchanged. When enabled, Terraform creates a
-separate Linux `User` pool with Cluster Autoscaler, including scale-to-zero when
-`min_count = 0`. The pool has the fixed scheduling contract used by the pinned
-OpenSandbox BatchSandbox template:
-
-- label: `opengeni.ai/sandbox-pool=opensandbox`
-- taint: `opengeni.ai/sandbox=true:NoSchedule`
-
-Opengeni/control components do not tolerate that taint. OpenSandbox workload
-Pods require both the label and toleration, preventing sandbox load from
-competing with the AKS system pool by default. This is capacity/autoscaling
-isolation, not a tenant-security boundary.
-
-```hcl
-sandbox_node_pool = {
-  enabled         = true
-  name            = "sandbox"
-  vm_size         = "Standard_D4ds_v5"
-  min_count       = 0
-  max_count       = 20
-  max_pods        = 110
-  zones           = ["1", "2", "3"]
-  os_disk_size_gb = 128
-  os_disk_type    = "Ephemeral"
-}
-```
-
-Treat 5, 50, and 500 sandbox tests as separate capacity profiles. Compute
-`max_count` from sandbox CPU/memory requests, daemon overhead, pod/IP density,
-target utilization, disruption margin, regional vCPU quota, and the test's hard
-cost ceiling. A lightweight 500-sandbox result is not evidence for 500
-desktop-class rigs.
+OpenSandbox was removed from Opengeni, so this module no longer creates the
+dedicated `sandbox_node_pool`. The variable is kept so existing tfvars still
+load, and a plan fails while `sandbox_node_pool.enabled = true`, before
+anything changes. After switching Opengeni to another sandbox backend and
+removing the OpenSandbox components (see the release notes), set it to
+`false` or remove it. The next apply only stops managing the pool (a `removed`
+block with `destroy = false`); it never deletes it, because another release on
+the cluster may still run sandboxes there. Delete the pool in Azure once
+nothing uses it.
 
 ## Container Logs (Container Insights)
 
@@ -613,7 +588,7 @@ server name resolves to the private address inside the linked network.
 | Service | Consequence of `public_network_access_enabled = false` |
 | --- | --- |
 | PostgreSQL | Only clients that reach the private endpoint can connect. Firewall rules are removed. |
-| Storage account | Every client of a signed Blob URL needs a private route to the endpoint and DNS that resolves the account to it. That is not only browsers uploading and downloading files: Modal and other remote sandbox backends download file resources and fetch workspace archives through signed URLs, and Connected Machines download files the same way. All of those break when storage is closed. Closing storage is safe only with OpenSandbox in the same cluster, or another sandbox backend inside the network, and no Connected Machines outside it. Terraform itself reads the account's data endpoints unless `storage_data_plane_available = false`. |
+| Storage account | Every client of a signed Blob URL needs a private route to the endpoint and DNS that resolves the account to it. That is not only browsers uploading and downloading files: Modal and other remote sandbox backends download file resources and fetch workspace archives through signed URLs, and Connected Machines download files the same way. All of those break when storage is closed. Closing storage is safe only with a sandbox backend inside the network and no Connected Machines outside it. Terraform itself reads the account's data endpoints unless `storage_data_plane_available = false`. |
 | Key Vault | Secrets can only be written and read from inside the network, including by operators and by an External Secrets Operator in the cluster. |
 | Container registry | Images can only be pushed and pulled over the private endpoint. A build pipeline on public runners can no longer push. |
 
@@ -746,11 +721,11 @@ tfvars.
 - Default region is `westeurope`. If Azure PostgreSQL is offer-restricted there for the active subscription, set `postgres.location` to an allowed region such as `northeurope` while keeping the rest of the stack in the primary region.
 - Default AKS node count is 2.
 - AKS node-pool upgrades default to Azure's standard `10%` max surge and can be overridden through the `aks` object.
-- `aks.scale_down_utilization_threshold` (greater than 0 and at most 1; needs `aks.auto_scaling_enabled`) sets the cluster autoscaler's scale-down threshold. The setting is cluster-wide, so it applies to every autoscaled pool, including the sandbox pool. Azure's default is 0.5: a node whose requested CPU and memory are both below half its allocatable becomes a scale-down candidate. Unset leaves the autoscaler profile unmanaged.
+- `aks.scale_down_utilization_threshold` (greater than 0 and at most 1; needs `aks.auto_scaling_enabled`) sets the cluster autoscaler's scale-down threshold. The setting is cluster-wide, so it applies to every autoscaled pool, Azure's default is 0.5: a node whose requested CPU and memory are both below half its allocatable becomes a scale-down candidate. Unset leaves the autoscaler profile unmanaged.
 - `aks.node_os_maintenance_window` sets a weekly window for node OS image upgrades (`day_of_week`, `start_time` as `HH:MM`, `duration_hours` from 4 to 24, optional whole-number `interval_weeks`, `utc_offset` and `start_date`). Unset means no window is configured, and Terraform removes a window created outside it; to keep one, set it here to the live values.
-- `aks.network_policy` is unset by default, which means **the cluster has no network policy engine and ignores every Kubernetes `NetworkPolicy`**, including the one that keeps OpenSandbox sandbox Pods off the instance metadata endpoint (see "Sandbox egress and the cloud metadata endpoints" in [`docs/deployment.md`](../../../docs/deployment.md)). Set it to `calico` (or `azure` for Azure Network Policy Manager, which Azure retires for Linux nodes on 30 September 2028) to install one. Decide before creating the cluster when you can:
+- `aks.network_policy` is unset by default, which means **the cluster has no network policy engine and ignores every Kubernetes `NetworkPolicy`**. Set it to `calico` (or `azure` for Azure Network Policy Manager, which Azure retires for Linux nodes on 30 September 2028) to install one. Decide before creating the cluster when you can:
   - On a new cluster the engine is installed at creation.
-  - On an existing cluster Terraform updates in place, and AKS installs the engine by reimaging every node pool at the same time (system and sandbox pools together, the way a node image upgrade rolls each pool). Plan it as maintenance. Until the variable is set nothing changes on an existing cluster.
+  - On an existing cluster Terraform updates in place, and AKS installs the engine by reimaging every node pool at the same time (every pool together, the way a node image upgrade rolls each pool). Plan it as maintenance. Until the variable is set nothing changes on an existing cluster.
   - Do not switch an installed engine to the other one: the provider plans that as `must be replaced` for the whole cluster. Unsetting the variable later leaves the installed engine in place.
   - Azure CNI Powered by Cilium needs a different data plane, which this module does not manage.
 - If `aks.microsoft_defender_log_analytics_workspace_id` is set, Terraform enables the AKS Microsoft Defender block. The workspace ID field is ignored after creation because Azure may normalize resource ID casing in plan output.
@@ -770,6 +745,7 @@ tfvars.
   deployment is not ready.
 - Object storage defaults to managed Azure Blob for Azure reference deployments with private container access, nested public blob access disabled, blob versioning enabled, and seven-day blob/container delete retention. The sensitive connection string is exposed only as a sensitive Terraform output and should be written to Key Vault or a Kubernetes Secret, not source control.
 - Temporal can be `external` for Temporal Cloud/customer endpoints or `officialChart` for the stack-wrapper managed upstream Temporal chart. The chart still needs durable Postgres persistence prepared outside the Opengeni app chart.
+- With `orchestrator = { backend = "postgres" }`, Temporal can also be `none`: Terraform emits no Temporal host, namespace or task-queue outputs and no Temporal Helm values, and `helm_set_values` carries `orchestrator.backend`. The defaults keep the Temporal orchestrator and today's plan and outputs. See the Postgres orchestrator section in `docs/deployment.md` for cutover and rollback.
 - For temporary AKS/Flexible Server smoke tests, `postgres.allow_azure_services = true` can unblock Azure-internal access. Prefer [private networking](#private-networking) or tightly scoped `postgres.firewall_rules` for long-lived deployments.
 - If a failed Azure PostgreSQL create reserves a server name without leaving an importable resource, set `postgres.name` to a new cleanup-friendly name and rerun the private-state plan. Terraform ignores later `zone` changes on the managed server (Azure assigns a zone at create time and HA failover can move it), so `postgres.zone` only affects server creation.
 

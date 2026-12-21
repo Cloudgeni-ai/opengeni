@@ -4,7 +4,9 @@
  * These shapes are pinned to openai/codex@fa1d4c40. V3 delegates work with
  * `delegation.created`; it does not expose the ordinary Realtime V2
  * `function_call` protocol. `transcript.segment` is an application adapter
- * extension for providers that emit fragments without semantic turn boundaries.
+ * extension for providers that emit fragments without semantic turn boundaries,
+ * and `input_audio.speech_started` one for providers whose voice activity
+ * detection reports the person starting to speak before any transcript.
  */
 
 export const CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT = 128;
@@ -33,6 +35,9 @@ export type CodexRealtimeV3Event =
       type: "input_transcript.added" | "output_transcript.added";
       itemId: string | null;
       text: string;
+    })
+  | (ProviderEventIdentity & {
+      type: "input_audio.speech_started";
     })
   | (ProviderEventIdentity & {
       type: "output_audio.delta";
@@ -157,6 +162,10 @@ export function parseCodexRealtimeV3Event(payload: string): CodexRealtimeV3Parse
         text,
       },
     };
+  }
+
+  if (type === "input_audio.speech_started") {
+    return { ok: true, event: { type, providerEventId } };
   }
 
   if (type === "output_audio.delta") {

@@ -122,6 +122,23 @@ export function isListPricedModelKind(kind: string): kind is ListPricedModelKind
 }
 
 /**
+ * The settings a connected model's price is judged against: the deployment's
+ * resolved model catalog, as its calls are priced. Whether a price is known
+ * reads the model registry, so it never uses `deps.settings`, the process
+ * environment: with a database catalog the environment's registry only
+ * supplies the catalog's host transports, is never checked as a catalog, and
+ * can't be read as one. (The price-basis model ids come only from the price
+ * tables, which a catalog doesn't change, so they read the same from either.)
+ * Routes read this before they save anything, so a saved change never
+ * answers with an error.
+ */
+export async function listPriceSettings(
+  deps: Pick<ApiRouteDeps, "resolveCatalogSettings">,
+): Promise<Settings> {
+  return (await deps.resolveCatalogSettings()).settings;
+}
+
+/**
  * The price an administrator asked for, checked: a base model must have a
  * known list rate, or the model would silently stay unpriced, and only an
  * Azure OpenAI deployment has a deployment type.
@@ -308,6 +325,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
       ? await organizationAzureEntraSetupToken(
           deps.settings,
           azureEntraCredential(authentication),
+          payload.endpoint!,
           deps.directModelFetch,
         )
       : null;
@@ -401,6 +419,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
       const organizationId = parseOrganizationId(c.req.param("organizationId"));
       const human = await requireOrganizationCodexHuman(c, deps, organizationId);
       const kind = modelProviderKind(c.req.param("providerKind"));
+      const settings = isListPricedModelKind(kind) ? await listPriceSettings(deps) : null;
       const models = await listOrganizationModelProviderCustomModels(deps.db, {
         organizationId,
         actorSubjectId: human.subjectId,
@@ -408,9 +427,11 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
       });
       return c.json(
         OrganizationProviderCustomModelsResponse.parse({
-          models: models.map((model) => modelJson(model, { settings: deps.settings, kind })),
-          ...(kind === "openai" || kind === "azure_openai"
-            ? { priceBasisModelIds: connectedModelPriceBasisModelIds(deps.settings) }
+          models: models.map((model) =>
+            modelJson(model, settings ? { settings, kind } : undefined),
+          ),
+          ...(settings && (kind === "openai" || kind === "azure_openai")
+            ? { priceBasisModelIds: connectedModelPriceBasisModelIds(settings) }
             : {}),
         }),
       );
@@ -435,6 +456,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
         throw new HTTPException(422, {
           message: "Only OpenAI and Azure OpenAI models can be added as embedding models.",
         });
+      let settings: Settings | null = null;
       let listPrice: ReturnType<typeof detectedListPrice>;
       if (
         (kind === "anthropic" || kind === "claude_subscription") &&
@@ -455,6 +477,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
                 ? "Enter the exact OpenAI model ID."
                 : "Enter the exact Azure OpenAI deployment name.",
           });
+        settings = await listPriceSettings(deps);
         const credential = await loadOrganizationModelProviderCredentialForAdministrator(
           deps.db,
           deps.settings,
@@ -477,13 +500,14 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
             ? await organizationAzureEntraSetupToken(
                 deps.settings,
                 credential.azureEntra,
+                credential.endpoint!,
                 deps.directModelFetch,
               )
             : credential.apiKey,
           deps.directModelFetch,
           modelKind,
         );
-        listPrice = detectedListPrice(deps.settings, reportedModel);
+        listPrice = detectedListPrice(settings, reportedModel);
       }
       try {
         const model = await createOrganizationModelProviderCustomModel(deps.db, {
@@ -496,7 +520,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
           ...(modelKind === "embedding" ? { kind: modelKind } : {}),
           ...(listPrice ? { listPrice } : {}),
         });
-        return c.json(modelJson(model, { settings: deps.settings, kind }), 201);
+        return c.json(modelJson(model, settings ? { settings, kind } : undefined), 201);
       } catch (error) {
         conflict(error);
       }
@@ -519,8 +543,9 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
       if (!customModelId.success) {
         throw new HTTPException(422, { message: "invalid organization custom model id" });
       }
+      const kind = modelProviderKind(c.req.param("providerKind"));
+      const settings = isListPricedModelKind(kind) ? await listPriceSettings(deps) : null;
       try {
-        const kind = modelProviderKind(c.req.param("providerKind"));
         const model = await retireOrganizationModelProviderCustomModel(deps.db, {
           organizationId,
           actorSubjectId: human.subjectId,
@@ -528,7 +553,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
           customModelId: customModelId.data,
           ...payload,
         });
-        return c.json(modelJson(model, { settings: deps.settings, kind }));
+        return c.json(modelJson(model, settings ? { settings, kind } : undefined));
       } catch (error) {
         conflict(error);
       }
@@ -558,7 +583,8 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
       if (!customModelId.success) {
         throw new HTTPException(422, { message: "invalid organization custom model id" });
       }
-      const price = acceptedListPrice(deps.settings, payload.listPrice, {
+      const settings = await listPriceSettings(deps);
+      const price = acceptedListPrice(settings, payload.listPrice, {
         azure: kind === "azure_openai",
       });
       try {
@@ -570,7 +596,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
           expectedVersion: payload.expectedVersion,
           price,
         });
-        return c.json(modelJson(model, { settings: deps.settings, kind }));
+        return c.json(modelJson(model, { settings, kind }));
       } catch (error) {
         conflict(error);
       }

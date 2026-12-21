@@ -1,5 +1,7 @@
-import { formatErrorMessage, OpenGeniApiError } from "@opengeni/sdk";
+import { OpenGeniApiError } from "@opengeni/sdk";
+import { errorMessageText } from "./error-message-text";
 import { parseProviderRecovery, providerRecoveryExhaustedText } from "./provider-recovery";
+import { SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES } from "@opengeni/contracts/subscription-capacity-wait";
 import { subscriptionFailureText } from "./subscription-failure-text";
 import { type OpenGeniText } from "../messages/runtime";
 import { formatDate, relativeTimeSpan } from "../ui/time-format";
@@ -337,6 +339,9 @@ export const MODEL_POLICY_DETAIL_CODE = "model_policy";
 /** `details.code` the API sets on a 422 for GitHub repositories the workspace can no longer use. */
 export const GITHUB_REPOSITORY_UNAVAILABLE_DETAIL_CODE = "github_repository_unavailable";
 
+/** `details.code` the API sets on a 422 for a new chat whose Connected Machine is offline. */
+export const MACHINE_OFFLINE_DETAIL_CODE = "machine_offline";
+
 /**
  * A Send refused because repositories it would use lost their GitHub access
  * (the App was uninstalled, or the repository was taken out of it). Names
@@ -415,6 +420,12 @@ export function sessionCreateRefusalMessage(t: OpenGeniText, error: Error): stri
     return error.details?.reason === "credits"
       ? t("lib.format.modelPolicyCredits")
       : t("lib.format.modelPolicyRefused");
+  }
+  if (detailCode === MACHINE_OFFLINE_DETAIL_CODE) {
+    const name = error.details?.machineName;
+    return typeof name === "string" && name.trim()
+      ? t("lib.format.newChatMachineOffline", { machine: name.trim().slice(0, 200) })
+      : t("lib.format.newChatSomeMachineOffline");
   }
   return serverRefusalReason(error);
 }
@@ -506,7 +517,7 @@ export function composerSubmissionErrorMessage(
     return t("lib.format.thisClientCannotResumeThe");
   }
   if (error instanceof ComposerStateError) return error.message;
-  if (error instanceof OpenGeniApiError && error.outcomeUnknown) return formatErrorMessage(error);
+  if (error instanceof OpenGeniApiError && error.outcomeUnknown) return errorMessageText(t, error);
   if (isModelUnavailableSubmissionError(error)) {
     // A refused new chat has no chat yet whose model is "no longer available".
     return sessionCreateRefusalMessage(t, error) ?? t("lib.format.modelUnavailable");
@@ -535,9 +546,9 @@ export function composerSubmissionErrorMessage(
   if (!isComposerCreditRefusal(error)) {
     // A refusal the server explains says why, never a generic "check your input".
     if (error instanceof OpenGeniApiError && (error.status === 400 || error.status === 422)) {
-      return serverRefusalReason(error) ?? formatErrorMessage(error);
+      return serverRefusalReason(error) ?? errorMessageText(t, error);
     }
-    return formatErrorMessage(error);
+    return errorMessageText(t, error);
   }
   // Own-key and API refusals name their one fix; no model choice helps.
   return composerErrorReference(
@@ -589,7 +600,8 @@ export function newConversationErrorMessage(
     return message;
   // Only the SDK's bare copy for this status is generic; typed copy (setup,
   // seats, Site refusals, worded create refusals) already says what to do.
-  const generic = formatErrorMessage(
+  const generic = errorMessageText(
+    t,
     new OpenGeniApiError(error.status, "", { outcomeUnknown: false }),
   );
   return message === generic ? (serverRefusalReason(error) ?? message) : message;
@@ -846,9 +858,13 @@ const AUTHORED_ONLY_FAILURE_CODES: ReadonlySet<string> = new Set([
 const CODED_FAILURE_TEXT: Readonly<
   Record<string, ((t: OpenGeniText, payload: Record<string, unknown>) => string | null) | undefined>
 > = {
-  codex_capacity_recovery_exhausted: capacityRecoveryExhausted,
-  xai_capacity_recovery_exhausted: capacityRecoveryExhausted,
-  claude_capacity_recovery_exhausted: capacityRecoveryExhausted,
+  // Every provider's former wait-breaker code, from the list the server uses.
+  ...Object.fromEntries(
+    Object.values(SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES).map((code) => [
+      code,
+      capacityRecoveryExhausted,
+    ]),
+  ),
   subscription_account_refused: subscriptionFailureText,
   subscription_capacity_unavailable: subscriptionFailureText,
   subscription_lease_busy: subscriptionFailureText,

@@ -17,6 +17,7 @@ import { createObservability } from "@opengeni/observability";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { commandOutcomeUnknownAfterReplacementAgentError } from "../../../packages/runtime/src/sandbox/selfhosted/control-rpc";
+import { FileTransferOutcomeError } from "../../../packages/runtime/src/sandbox/selfhosted/file-transfer";
 import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
 import {
   runEagerOwnedSandboxSetup,
@@ -50,6 +51,13 @@ const liveness = {
     ),
   "agent replaced before the request reached it": () =>
     agentErrorToControlError(connectionReplacedAgentError(true)),
+  "file delivery whose agent was replaced before its begin": () =>
+    new FileTransferOutcomeError(
+      "fsw-1",
+      "begin",
+      agentErrorToControlError(connectionReplacedAgentError(true)),
+      agentErrorToControlError(connectionReplacedAgentError(true)),
+    ),
   "compute agent did not answer in time": () =>
     controlError({
       message: "The agent of compute sandbox sbx-1 did not answer within 120s.",

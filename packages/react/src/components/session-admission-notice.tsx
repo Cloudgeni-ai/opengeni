@@ -218,7 +218,7 @@ export function SessionMachineAccessNotice({
     return (
       <div
         data-testid="own-machine-shared-heads-up"
-        className={`flex min-w-0 items-start gap-1.5 text-xs text-fg-muted ${className ?? ""}`}
+        className={`flex min-w-0 items-start gap-1.5 text-xs text-og-fg-muted ${className ?? ""}`}
       >
         <InfoIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
         <span className="min-w-0">
@@ -654,7 +654,7 @@ export function SessionMachineChoices({
           )}
           <p className="text-xs">{t("sessionAdmission.savedMessageMachineNote")}</p>
           {error ? (
-            <p role="alert" className="text-status-failed">
+            <p role="alert" className="text-og-status-failed">
               {failureDetail || error}
             </p>
           ) : null}

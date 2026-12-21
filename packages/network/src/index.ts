@@ -13,6 +13,7 @@ import { isIP } from "node:net";
 
 export * from "./json-base64";
 export * from "./mcp-oauth-discovery";
+export * from "./provider-connections";
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -87,6 +88,10 @@ export type PinnedFetchOptions = {
   localhostReroute?: LocalhostReroute;
   /** See {@link ResolvePinnedDestinationOptions.refuseLinkLocal}. */
   refuseLinkLocal?: boolean;
+  /** See {@link ResolvePinnedDestinationOptions.dnsRetryDelaysMs}. */
+  dnsRetryDelaysMs?: readonly number[];
+  /** See {@link ResolvePinnedDestinationOptions.signal}. */
+  signal?: AbortSignal | null;
 };
 
 /**
@@ -316,7 +321,27 @@ export type ResolvePinnedDestinationOptions = {
    * no model server lives there.
    */
   refuseLinkLocal?: boolean;
+  /**
+   * Look a hostname up again after each of these delays when the lookup
+   * fails or returns no address, before refusing it as today. For a
+   * destination that is known to exist, such as Opengeni's own internal
+   * service names: one dropped or failed answer (a cluster DNS restart, a
+   * SERVFAIL, a record briefly missing while a service rolls) is transient
+   * there, and must not fail the work that needed it. A persistent failure
+   * still refuses after the last delay. An invalid answer is never retried.
+   * Omitted: one lookup, as for every other destination.
+   */
+  dnsRetryDelaysMs?: readonly number[];
+  /** Abandons a pending retry delay; the request's own signal. */
+  signal?: AbortSignal | null;
 };
+
+/**
+ * Backoff for {@link ResolvePinnedDestinationOptions.dnsRetryDelaysMs} on
+ * internal destinations: four lookups over about three seconds, well inside
+ * an MCP connect's timeout.
+ */
+export const INTERNAL_DESTINATION_DNS_RETRY_DELAYS_MS: readonly number[] = [250, 1_000, 2_000];
 
 export type DestinationPolicyReason =
   | "invalid_url"
@@ -342,6 +367,49 @@ const defaultDnsLookup: DnsLookup = async (hostname) => {
   const answers = await nodeLookup(hostname, { all: true });
   return answers.map((entry) => normalizeDnsAnswer(entry));
 };
+
+function dnsRetryDelay(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * One hostname lookup, looked up again after each retry delay while it fails
+ * or answers no address. The last outcome (its error, or its empty answer)
+ * is what the caller classifies, exactly as for a single lookup.
+ */
+async function lookupWithRetry(
+  hostname: string,
+  lookup: DnsLookup,
+  delaysMs: readonly number[],
+  signal: AbortSignal | null | undefined,
+): Promise<readonly DnsAddress[]> {
+  for (let attempt = 0; ; attempt += 1) {
+    const retryAfter = delaysMs[attempt];
+    let answer: readonly DnsAddress[];
+    try {
+      answer = await lookup(hostname);
+    } catch (error) {
+      const invalidAnswer =
+        error instanceof DestinationPolicyError && error.reason === "invalid_dns_answer";
+      if (invalidAnswer || retryAfter === undefined) throw error;
+      await dnsRetryDelay(retryAfter, signal);
+      continue;
+    }
+    if (answer.length > 0 || retryAfter === undefined) return answer;
+    await dnsRetryDelay(retryAfter, signal);
+  }
+}
 
 // Dispatch from the module's bootstrap context, not the caller's. Undici pools
 // keep-alive sockets and their timers beyond the request, and on Bun those
@@ -527,8 +595,15 @@ export async function resolvePinnedDestination(
   try {
     addresses = literalFamily
       ? [{ address: hostname, family: literalFamily === 6 ? 6 : 4 }]
-      : await (options.dnsLookup ?? defaultDnsLookup)(hostname);
+      : await lookupWithRetry(
+          hostname,
+          options.dnsLookup ?? defaultDnsLookup,
+          options.dnsRetryDelaysMs ?? [],
+          options.signal,
+        );
   } catch (error) {
+    // A request abandoned during a retry delay keeps its own abort reason.
+    if (options.signal?.aborted && error === options.signal.reason) throw error;
     if (error instanceof DestinationPolicyError && error.reason === "invalid_dns_answer") {
       throw error;
     }
@@ -816,7 +891,10 @@ export async function pinnedFetch(
   options: PinnedFetchOptions = {},
 ): Promise<Response> {
   const rawUrl = input instanceof Request ? input.url : input;
-  const destination = await resolvePinnedDestination(rawUrl, settings, options);
+  const destination = await resolvePinnedDestination(rawUrl, settings, {
+    ...options,
+    signal: options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : null),
+  });
   const fetchImpl = options.fetchImpl ?? pinnedRequestFetch;
   const send = async (
     request: string | URL | Request,

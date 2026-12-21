@@ -6,7 +6,7 @@ import { STATUS_META, type StatusTone } from "./status-dot";
 /* ----------------------------------------------------------------------------
    MetaChip — the one quiet metadata chip (doctrine D7).
 
-   Replaces the dozens of hand-rolled `rounded border px-1.5 text-[10px]`
+   Replaces the dozens of hand-rolled `rounded-og-md border px-1.5 text-[10px]`
    clones. Follows the chip doctrine: no filled pills, color only via an
    optional status dot — the text itself stays muted. Anything louder than
    this is not a chip; it's a Notice or a Button.
@@ -23,10 +23,10 @@ import { STATUS_META, type StatusTone } from "./status-dot";
 export type MetaChipVariant = "text" | "outline" | "soft";
 
 const VARIANT_CLASS: Record<MetaChipVariant, string> = {
-  text: "gap-1 text-xs leading-4 font-medium text-fg-subtle",
+  text: "gap-1 text-xs leading-4 font-medium text-og-fg-subtle",
   outline:
-    "h-5.5 gap-1 rounded-full border border-border bg-surface px-2 text-2xs font-medium text-fg-muted",
-  soft: "h-5.5 gap-1 rounded-full border border-transparent bg-surface-2 px-2 text-2xs font-medium text-fg-muted",
+    "h-5.5 gap-1 rounded-full border border-og-border bg-og-surface-1 px-2 text-og-2xs font-medium text-og-fg-muted",
+  soft: "h-5.5 gap-1 rounded-full border border-transparent bg-og-surface-2 px-2 text-og-2xs font-medium text-og-fg-muted",
 };
 
 export function MetaChip({
@@ -59,8 +59,8 @@ export function MetaChip({
         variant
           ? cn("shrink-0 align-middle whitespace-nowrap", VARIANT_CLASS[variant])
           : cn(
-              "gap-1.5 border border-border bg-surface-2/60 px-1.5 py-0.5 text-2xs font-medium text-fg-muted",
-              rounded === "full" ? "rounded-full" : "rounded-md",
+              "gap-1.5 border border-og-border bg-og-surface-2/60 px-1.5 py-0.5 text-og-2xs font-medium text-og-fg-muted",
+              rounded === "full" ? "rounded-full" : "rounded-og-md",
             ),
         className,
       )}
@@ -69,7 +69,7 @@ export function MetaChip({
         <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", STATUS_META[dot].dot)} />
       ) : null}
       {icon ? (
-        <span aria-hidden className="inline-flex shrink-0 text-fg-subtle [&>svg]:size-3">
+        <span aria-hidden className="inline-flex shrink-0 text-og-fg-subtle [&>svg]:size-3">
           {icon}
         </span>
       ) : null}

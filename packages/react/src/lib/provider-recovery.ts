@@ -64,7 +64,14 @@ const RECOVERY_CODES: ReadonlySet<string> = new Set([
   "sandbox_capacity_unavailable",
   "sandbox_service_unavailable",
   "retained_attachment_unavailable",
+  "object_storage_unavailable",
   "turn_execution_policy_definition_mismatch",
+]);
+
+/** Waits on Opengeni's own services: no retry budget, so no attempt count to show. */
+const UNCOUNTED_WAIT_CODES: ReadonlySet<string> = new Set([
+  "first_party_mcp_setup_unavailable",
+  "object_storage_unavailable",
 ]);
 
 /** Matches the worker's default budget for legacy events that omit it. */
@@ -126,11 +133,10 @@ export function parseProviderRecovery(payload: unknown): ProviderRecoveryFacts |
     condition: condition(record, code),
     modelLabel: text(record.modelLabel),
     providerLabel: text(record.providerLabel),
-    attempt: code === "first_party_mcp_setup_unavailable" ? null : attempt,
-    maxAttempts:
-      code === "first_party_mcp_setup_unavailable"
-        ? null
-        : (count(record.maxProviderRecoveryCount) ?? DEFAULT_MAX_ATTEMPTS),
+    attempt: UNCOUNTED_WAIT_CODES.has(code) ? null : attempt,
+    maxAttempts: UNCOUNTED_WAIT_CODES.has(code)
+      ? null
+      : (count(record.maxProviderRecoveryCount) ?? DEFAULT_MAX_ATTEMPTS),
     modelRoute: MODEL_CODES.has(code),
     ...(SANDBOX_WAIT_CODES.has(code)
       ? {
@@ -168,6 +174,8 @@ export function providerRecoverySubject(t: OpenGeniText, facts: ProviderRecovery
       return t("lib.providerRecovery.aRequiredMcpServerIsn");
     case "first_party_mcp_setup_unavailable":
       return t("lib.providerRecovery.opengeniToolServiceUnavailable");
+    case "object_storage_unavailable":
+      return t("lib.providerRecovery.opengeniFileStorageUnavailable");
     case "mcp_transport_unavailable":
       return t("lib.providerRecovery.aRequiredMcpServerIs");
     case "sandbox_command_start_unavailable":

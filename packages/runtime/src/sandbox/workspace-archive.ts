@@ -22,7 +22,7 @@ import {
   workspaceTarExcludeArgs,
   workspaceTopLevelExcludeGlobs,
 } from "./workspace-tar-excludes";
-import type { VerifiedHostWorkspaceArchive } from "./archive-spool";
+import type { StoredWorkspaceArchive, VerifiedHostWorkspaceArchive } from "./archive-spool";
 import type { ChannelASession } from "./channel-a";
 import {
   executeSynchronousCommand,
@@ -62,7 +62,8 @@ export type VerifiedWorkspaceArchive = {
 
 export type VerifiedWorkspaceArchivePayload =
   | VerifiedWorkspaceArchive
-  | VerifiedHostWorkspaceArchive;
+  | VerifiedHostWorkspaceArchive
+  | StoredWorkspaceArchive;
 
 /** Archives bound for object storage never pass through one whole in-memory
  * buffer: host-backed workspaces are read from disk into a private spool, and
@@ -328,8 +329,8 @@ type WorkspaceSession = {
    * explicit provider policy to bypass replacing/unledgered native capture. */
   persistWorkspaceTar?: () => Promise<Uint8Array | undefined>;
   /** Top-level globs the session's own archive leaves out beyond the
-   * manifest's ephemeral paths (compute and OpenSandbox: their restore
-   * staging and backup folders). */
+   * manifest's ephemeral paths (compute: its restore staging and backup
+   * folders). */
   workspaceArchiveExcludedGlobs?: () => readonly unknown[];
   state?: {
     workspacePersistence?: unknown;
@@ -352,7 +353,9 @@ export type WorkspaceArchiveCaptureOptions = {
   requestId: string;
   modalTarReader?: {
     previous?: TarWorkspaceArchiveDescriptor;
-    reopen: () => Promise<VerifiedHostWorkspaceArchive | null>;
+    /** Prove the published object still holds `previous` (see
+     * `StoredWorkspaceArchive`); null captures and uploads afresh. */
+    reopen: () => Promise<StoredWorkspaceArchive | null>;
     onWrite?: () => void;
   };
   strategy?: "configured" | "portable_tar";
@@ -1657,18 +1660,29 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
   await target.assertWorkspaceCaptureAuthority?.();
   const before = await fingerprintSandboxWorkspace(target);
   const reader = options?.modalTarReader;
-  let reused: VerifiedHostWorkspaceArchive | null = null;
   if (
     reader?.previous &&
     stream.workspaceTarDigest &&
     fingerprintsEqual(before, reader.previous.workspace) &&
     (await stream.workspaceTarDigest().catch(() => null)) === reader.previous.archiveSha256
   ) {
-    // Even after a byte-for-byte source match, check the stored bytes. A
-    // missing or corrupt object needs a new upload with a fresh key.
-    reused = await reader.reopen();
+    // The box hashed its tar in place: it holds exactly the published bytes.
+    // Still prove the stored object (missing or replaced needs a new upload
+    // with a fresh key), without moving the archive anywhere.
+    const reused = await reader.reopen();
+    if (reused) {
+      const after = await fingerprintSandboxWorkspace(target);
+      if (!fingerprintsEqual(before, after)) {
+        throw new WorkspaceArchiveIntegrityError(
+          "workspace_changed_during_capture",
+          "workspace changed while its durable archive was being captured",
+          { retryable: true },
+        );
+      }
+      return reused;
+    }
   }
-  const spool = reused?.spool ?? (await captureWorkspaceTarStreamToSpool(stream, reader?.onWrite));
+  const spool = await captureWorkspaceTarStreamToSpool(stream, reader?.onWrite);
   try {
     if (spool.byteSize === 0) {
       throw new WorkspaceArchiveIntegrityError(
@@ -1685,7 +1699,6 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
         { retryable: true },
       );
     }
-    if (reused) return reused;
     return {
       kind: "host_spool",
       spool,

@@ -1,4 +1,5 @@
 import {
+  antigravitySubscriptionOffersModel,
   configuredStaticUsageLimits,
   canonicalizeConfiguredModelId,
   resolveModelProviderForTurn,
@@ -154,6 +155,7 @@ export function modelFundingForAdmission(
  */
 const CORE_ROUTED_FUNDING: Partial<Record<string, (settings: Settings) => boolean>> = {
   xai: (settings) => settings.supergrokSubscriptionEnabled,
+  antigravity: (settings) => settings.antigravitySubscriptionEnabled,
   claude: (settings) => settings.claudeSubscriptionEnabled,
 };
 
@@ -169,6 +171,11 @@ export async function coreRoutedSubscriptionFunding(
   },
 ): Promise<boolean | undefined> {
   if (!input.model) return undefined;
+  if (
+    input.model.startsWith("antigravity/") &&
+    !antigravitySubscriptionOffersModel(settings, input.model)
+  )
+    return false;
   const source = resolveModelProviderForTurn(settings, input.model)?.model.credentialSource;
   if (source?.kind !== "connected_subscription") return undefined;
   if (!CORE_ROUTED_FUNDING[source.provider]?.(settings)) return undefined;
@@ -188,11 +195,13 @@ export async function requireLimit(deps: LimitDependencies, input: LimitCheckInp
     return;
   }
   throw new HTTPException(
-    decision.code === SUBSCRIPTION_API_UNAVAILABLE_CODE || decision.code === ACCOUNT_DENIED_CODE
-      ? 403
-      : CREDIT_REFUSAL_CODES.has(decision.code) || decision.code === "allowance_exhausted"
-        ? 402
-        : 429,
+    decision.code === "subscription_unavailable"
+      ? 422
+      : decision.code === SUBSCRIPTION_API_UNAVAILABLE_CODE || decision.code === ACCOUNT_DENIED_CODE
+        ? 403
+        : CREDIT_REFUSAL_CODES.has(decision.code) || decision.code === "allowance_exhausted"
+          ? 402
+          : 429,
     {
       message: decision.message,
       cause: decision,
@@ -251,6 +260,13 @@ export async function checkLimit(
         ...(input.acceptedTurn ? { acceptedTurn: input.acceptedTurn } : {}),
       })
     : undefined;
+  if (input.model?.startsWith("antigravity/") && coreFunding !== true) {
+    return {
+      allowed: false,
+      code: "subscription_unavailable",
+      message: "Your Antigravity subscription cannot serve this model here.",
+    };
+  }
   const { fundedWithoutCredits, countsTowardTokenCap, byok, ownSubscription } =
     modelFundingForAdmission(deps.settings, input.model, codexBilled, coreFunding);
   const creditDecision = await checkCreditBalance(

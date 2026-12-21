@@ -10,6 +10,7 @@ import {
   type MemberAllowanceDefault,
   type MemberAllowanceRule,
   type MemberAllowanceUsage,
+  type WorkspaceAllowanceConfig,
   type WorkspaceAllowanceState,
   type WorkspaceUsageResponse,
 } from "@opengeni/sdk/usage-allowances";
@@ -58,7 +59,31 @@ export type BudgetDraft = {
   includedCredits: number;
   anchorDay: number;
   memberDefault: MemberAllowanceDefault;
+  /** Whether usage not paid with credits counts, at list price. */
+  countsUnbilled: boolean;
 };
+
+/**
+ * The whole budget a save writes: a save replaces the budget, so settings the
+ * form doesn't show (thresholds set through the API) are carried over, and
+ * what it counts is sent once it was ever set; a budget that never set it
+ * stays without it.
+ */
+export function budgetSaveRequest(
+  draft: BudgetDraft,
+  saved: WorkspaceAllowanceConfig | null | undefined,
+) {
+  return {
+    includedCredits: draft.includedCredits,
+    period: "monthly" as const,
+    anchorDay: draft.anchorDay,
+    memberDefault: draft.memberDefault,
+    ...(saved?.thresholds ? { thresholds: saved.thresholds } : {}),
+    ...(draft.countsUnbilled || saved?.unbilledUsage !== undefined
+      ? { unbilledUsage: draft.countsUnbilled ? ("list_price" as const) : ("ignore" as const) }
+      : {}),
+  };
+}
 
 /**
  * One workspace's budget: its configuration (owners, workspace admins), the
@@ -126,14 +151,7 @@ export function useWorkspaceBudget(
       const version = allowance.value?.version ?? 0;
       try {
         await setWorkspaceAllowance(client, workspaceId, {
-          includedCredits: draft.includedCredits,
-          period: "monthly",
-          anchorDay: draft.anchorDay,
-          memberDefault: draft.memberDefault,
-          // Keep thresholds the owner may have set elsewhere (API/SDK).
-          ...(allowance.value?.config?.thresholds
-            ? { thresholds: allowance.value.config.thresholds }
-            : {}),
+          ...budgetSaveRequest(draft, allowance.value?.config),
           expectedVersion: version,
         });
       } catch (error) {

@@ -119,8 +119,8 @@ test("the back icon leads to the parent while its ancestry loads or fails", () =
   expect(loading.getAttribute("data-to-session")).toBe(parentSessionId);
   const failed = renderBack({ parentSessionId, ancestors: [], error: new Error("lost") })!;
   expect(failed.getAttribute("aria-label")).toBe("Back to parent session; ancestry unavailable");
-  expect(failed.className.split(" ")).toContain("text-status-failed");
-  expect(loading.className.split(" ")).not.toContain("text-status-failed");
+  expect(failed.className.split(" ")).toContain("text-og-status-failed");
+  expect(loading.className.split(" ")).not.toContain("text-og-status-failed");
   // Nowhere to go back to: nothing to tap.
   expect(renderBack({ parentSessionId: null, ancestors: [], error: new Error("lost") })).toBeNull();
   expect(renderBack({ parentSessionId: null, ancestors: [] })).toBeNull();

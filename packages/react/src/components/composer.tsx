@@ -1,4 +1,4 @@
-import type { ClientModel, EffectiveSessionControl } from "@opengeni/sdk";
+import { isMaintenanceError, type ClientModel, type EffectiveSessionControl } from "@opengeni/sdk";
 import {
   ArrowUpIcon,
   ChevronDownIcon,
@@ -8,6 +8,7 @@ import {
   PauseIcon,
   PlayIcon,
   SquareIcon,
+  WifiOffIcon,
   XIcon,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -35,7 +36,7 @@ import {
 import { argHint, defaultCommands } from "../commands/registry";
 import { useErrorMessage } from "../lib/error-message";
 import type { Notice, SlashCommand } from "../commands/types";
-import type { ComposerState } from "../hooks/use-composer";
+import type { ComposerState, ComposerStopConfirmation } from "../hooks/use-composer";
 import { shouldSteerOnKey, shouldSubmitOnKey } from "../hooks/use-composer";
 import { useSettlingStop } from "../hooks/use-settling-stop";
 import type { UseFileAttachmentsResult } from "../hooks/use-file-attachments";
@@ -59,12 +60,23 @@ import {
 } from "../lib/composer-responsive-context";
 import { composerSubmissionErrorMessage } from "../lib/format";
 import {
+  connectionActionNotice,
+  connectionNotice as connectionNoticeText,
+  connectionNoticeCause,
   isActionFailure,
-  OPENGENI_UPDATING_ACTION_NOTICE,
-  OPENGENI_UPDATING_NOTICE,
+  type ConnectionNoticeCause,
 } from "../lib/transient-retry";
-import { useCalmServiceFailure } from "../lib/use-calm-service-failure";
-import { defaultChatComposerMessages, type ChatComposerMessages } from "../composer-messages";
+import {
+  STREAM_RECONNECTING_NOTICE_DELAY_MS,
+  useCalmServiceFailure,
+  useDelayedFlag,
+  useDeviceOnline,
+} from "../lib/use-calm-service-failure";
+import {
+  defaultChatComposerMessages,
+  defaultStopConfirmDescription,
+  type ChatComposerMessages,
+} from "../composer-messages";
 import { singleSendText } from "../messages/single-send";
 import type { PickerModelRow } from "../model-policy";
 import { readStoredFilePreviewUrl, useStoredFiles } from "../stored-file-preview";
@@ -75,7 +87,6 @@ import { TooltipProvider } from "./tooltip";
 import { useOpenGeniText } from "../messages/runtime";
 import { useComposerImageTags } from "../hooks/use-composer-image-tags";
 import { restoredImageKey } from "../lib/image-markers";
-import { escapeStopsRun } from "./composer-escape";
 import {
   AttachmentChips,
   ComposerTip,
@@ -105,9 +116,12 @@ export type ComposerDelivery = Pick<
   | "clearError"
   | "canBuyCredits"
   | "reconnecting"
+  | "serviceMaintenance"
   | "annotations"
   | "requestAnnotationReview"
->;
+> &
+  /** Present where Send can name the dictations taken into the chat (`useComposer`). */
+  Partial<Pick<ComposerState, "addDictation">>;
 
 export type ComposerDraftState = Pick<
   ComposerState,
@@ -121,7 +135,16 @@ export type ComposerDraftState = Pick<
 
 export type ComposerControlState = Pick<
   ComposerState,
-  "pause" | "pausing" | "resume" | "resumeScope" | "resuming" | "stop" | "stopping"
+  | "pause"
+  | "pausing"
+  | "resume"
+  | "resumeScope"
+  | "resuming"
+  | "stop"
+  | "stopping"
+  | "stopConfirmation"
+  | "confirmStop"
+  | "cancelStopConfirmation"
 >;
 
 export type ComposerControlLinks = {
@@ -268,10 +291,10 @@ export type ComposerSubmitBlocker =
 
 /**
  * How the composer offers run control.
- * - `stop` (default): a Stop control while the conversation works. Stop (or
- *   Escape in the chat) ends what runs now; the chat is left idle, not paused,
- *   and nothing starts again until the next message. Pauses applied elsewhere
- *   still show the paused strip.
+ * - `stop` (default): a Stop control while the conversation works. Stop ends
+ *   what runs now; the chat is left idle, not paused, and nothing starts again
+ *   until the next message. Escape never stops. Pauses applied elsewhere still
+ *   show the paused strip.
  * - `pause`: the workstream Pause control instead of Stop.
  * - `none`: no run control.
  */
@@ -300,6 +323,12 @@ export type UseChatComposerControllerOptions = {
    * keeps Stop (or Pause) available while the conversation itself is idle.
    */
   running?: boolean | undefined;
+  /**
+   * A voice call is live (or reconnecting) in this composer. The call's own
+   * controls own the row then: Stop is not offered, and the person stops work
+   * by saying so. Stop comes back once the call ends or fails.
+   */
+  callActive?: boolean | undefined;
   /** Up in an empty composer pulls the latest waiting prompt back for editing. */
   queuedRecall?: ComposerQueuedRecall | undefined;
   /**
@@ -479,6 +508,7 @@ export function useChatComposerController({
   messages: messageOverrides,
   runControl = "stop",
   running = false,
+  callActive = false,
   queuedRecall,
   imageTags = false,
 }: UseChatComposerControllerOptions) {
@@ -1089,18 +1119,32 @@ export function useChatComposerController({
       }),
     [commandContext, commands],
   );
-  // While Opengeni is updating (or briefly unreachable) the composer shows
-  // one calm line and keeps retrying; the error itself only surfaces if it
-  // outlasts a normal update. An explicit action (Stop, Resume, Steer) is not
-  // retried for the person, so it says calmly that it did not go through.
+  // While Opengeni can't be reached the composer shows one calm line under
+  // it, naming only the cause it knows (offline, updating, else reconnecting),
+  // and keeps retrying; the error itself only surfaces if it outlasts a normal
+  // update. An explicit action (Stop, Resume, Steer) is not retried for the
+  // person, so it says calmly that it did not go through.
+  const online = useDeviceOnline();
+  // Switching networks reports offline for a moment; like a dropped stream,
+  // going offline shows only once it lasts. A line already showing for
+  // another reason names the offline cause at once.
+  const lastingOffline = useDelayedFlag(!online, STREAM_RECONNECTING_NOTICE_DELAY_MS);
   const calmServiceFailure = useCalmServiceFailure(delivery.error);
   const calmActionFailure = calmServiceFailure && isActionFailure(delivery.error);
-  const serviceUpdating =
-    (calmServiceFailure && !calmActionFailure) || delivery.reconnecting === true;
+  const connectionCause = connectionNoticeCause({
+    online,
+    maintenance:
+      delivery.serviceMaintenance === true ||
+      (calmServiceFailure && isMaintenanceError(delivery.error)),
+  });
+  const connectionNotice: { cause: ConnectionNoticeCause; message: string } | null =
+    lastingOffline || (calmServiceFailure && !calmActionFailure) || delivery.reconnecting === true
+      ? { cause: connectionCause, message: connectionNoticeText(t, connectionCause) }
+      : null;
   const activeNotice =
     notice ??
     (calmActionFailure
-      ? { tone: "ok" as const, message: OPENGENI_UPDATING_ACTION_NOTICE(t) }
+      ? { tone: "ok" as const, message: connectionActionNotice(t, connectionCause) }
       : delivery.error && !calmServiceFailure
         ? {
             tone: "error" as const,
@@ -1187,26 +1231,27 @@ export function useChatComposerController({
     return ran && accepted;
   }, [control, controlBusy, pause, runControlOperation, settling.stop]);
   const stopping = settling.stopping;
-  // Escape in the chat stops the run, like Stop, whenever Stop is offered.
-  const stopOffered =
-    runControl === "stop" &&
-    !paused &&
-    control !== undefined &&
-    (effectiveControl ? workstreamWorking : running);
-  const escapeBlocked = helpOpen || confirmState !== null;
+  // Stop that would also end agents or background commands waits for the
+  // person to confirm it inline; a lone reply stops at once.
+  const stopConfirmation = control?.stopConfirmation ?? null;
+  const cancelStopConfirmation = control?.cancelStopConfirmation;
+  const confirmStop = useCallback(async (): Promise<boolean> => {
+    const confirm = control?.confirmStop;
+    if (!confirm || controlBusy) return false;
+    let accepted = false;
+    const ran = await runControlOperation(async () => {
+      accepted = await settling.settle(confirm);
+    });
+    return ran && accepted;
+  }, [control?.confirmStop, controlBusy, runControlOperation, settling]);
+  // Once nothing works any more there is nothing left to confirm.
   useEffect(() => {
-    if (!stopOffered || escapeBlocked) return;
-    // On window, so every handler nearer the target (menus, the palette, an
-    // IME, dictation) has had Escape first and could mark it handled.
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const root = rootRef.current;
-      if (!root || !escapeStopsRun(event, root)) return;
-      event.preventDefault();
-      void stop();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [escapeBlocked, stop, stopOffered]);
+    if (stopConfirmation && !workstreamWorking) cancelStopConfirmation?.();
+  }, [cancelStopConfirmation, stopConfirmation, workstreamWorking]);
+  // A call that goes live takes the row back from a waiting Stop question.
+  useEffect(() => {
+    if (stopConfirmation && callActive) cancelStopConfirmation?.();
+  }, [callActive, cancelStopConfirmation, stopConfirmation]);
 
   return {
     id,
@@ -1226,6 +1271,7 @@ export function useChatComposerController({
     sending: delivery.sending || submitting,
     error: delivery.error,
     clearError: delivery.clearError,
+    addDictation: delivery.addDictation,
     hasDraftState: draft !== undefined,
     draftConflict: draft?.draftConflict ?? null,
     draftSaving: draft?.draftSaving ?? false,
@@ -1237,11 +1283,16 @@ export function useChatComposerController({
     hasControl: control !== undefined,
     runControl,
     running,
+    callActive,
     pausing: control?.pausing ?? false,
     resuming: control?.resuming ?? false,
     stopping,
     pause,
     stop,
+    /** What a pressed Stop would also end, waiting for the person to confirm. */
+    stopConfirmation,
+    confirmStop,
+    cancelStopConfirmation: () => cancelStopConfirmation?.(),
     resume,
     resumeScope,
     paused,
@@ -1262,9 +1313,15 @@ export function useChatComposerController({
     setHelpOpen,
     helpCommands,
     activeNotice,
-    /** Opengeni is updating: show the calm reconnecting line, not an error. */
-    serviceUpdating,
-    serviceUpdatingMessage: OPENGENI_UPDATING_NOTICE(t),
+    /**
+     * Opengeni can't be reached: the one calm line under the composer, naming
+     * the cause (`offline`, `updating` or `reconnecting`), never an error.
+     */
+    connectionNotice,
+    /** @deprecated Use `connectionNotice`. True while it shows. */
+    serviceUpdating: connectionNotice !== null,
+    /** @deprecated Use `connectionNotice`. Its message. */
+    serviceUpdatingMessage: connectionNotice?.message ?? connectionNoticeText(t, "reconnecting"),
     canSubmit,
     submitBlocker,
     submit,
@@ -1311,6 +1368,7 @@ export type ChatComposerContextValue = Pick<
   | "id"
   | "value"
   | "setValue"
+  | "addDictation"
   | "focusInput"
   | "submit"
   | "canSubmit"
@@ -1767,7 +1825,19 @@ export const Input = forwardRef<HTMLTextAreaElement, ComposerInputProps>(functio
 export function Confirmation() {
   const controller = useComposerController();
   const command = controller.confirmState?.command;
-  if (!command || !controller.confirmState) return null;
+  if (!command || !controller.confirmState) {
+    if (!controller.stopConfirmation) return null;
+    return (
+      <StopConfirmBar
+        confirmation={controller.stopConfirmation}
+        messages={controller.messages}
+        stopping={controller.stopping}
+        onCancel={controller.cancelStopConfirmation}
+        onConfirm={() => void controller.confirmStop()}
+        returnFocusRef={controller.textareaRef}
+      />
+    );
+  }
   return (
     <ConfirmBar
       command={command}
@@ -1996,6 +2066,8 @@ function pausePresence(controller: ChatComposerController): "shown" | "reserved"
 }
 
 function stopPresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  // A live call has its own controls; Stop waits until it ends.
+  if (controller.callActive) return "none";
   return controller.runControl === "stop" ? runControlPresence(controller) : "none";
 }
 
@@ -2108,7 +2180,6 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
           onClick={() => void controller.stop()}
           disabled={busy}
           aria-label={label}
-          aria-keyshortcuts="Escape"
           className={cn(
             "inline-flex size-8 items-center justify-center rounded-full border border-og-border pointer-coarse:size-11",
             "bg-og-surface-1 text-og-fg transition-colors duration-150",
@@ -2232,8 +2303,8 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     const registerSend = useContext(ComposerSendPresenceContext)?.registerSend;
     useLayoutEffect(() => registerSend?.(), [registerSend]);
     // While the conversation works and there is nothing to send, Send is
-    // Stop, in the same place and size (Escape in the chat does the same).
-    // Typing turns it back into Send, which queues as usual.
+    // Stop, in the same place and size. Typing turns it back into Send, which
+    // queues as usual.
     const stopMode =
       stopPresence(controller) === "shown" &&
       (controller.submitBlocker === "empty" || controller.stopping);
@@ -2259,7 +2330,6 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
             disabled={busy}
             data-og-tip={tip}
             aria-label={label}
-            aria-keyshortcuts="Escape"
             className={cn(
               "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
               "border border-og-primary-border bg-og-primary text-og-primary-fg",
@@ -2386,20 +2456,25 @@ export function Status() {
           >
             {controller.activeNotice.message}
           </motion.p>
-        ) : controller.serviceUpdating ? (
+        ) : controller.connectionNotice ? (
           <motion.p
-            key="service-updating"
-            data-og-composer-status="updating"
+            key="connection"
+            data-og-composer-status={controller.connectionNotice.cause}
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}
             exit={{ opacity: 0, height: 0 }}
             className="flex items-center gap-1.5 overflow-hidden px-1 pt-1.5 text-og-control text-og-fg-muted"
           >
-            <LoaderCircleIcon
-              aria-hidden="true"
-              className="size-3.5 shrink-0 animate-og-spin motion-reduce:animate-none"
-            />
-            <span>{controller.serviceUpdatingMessage}</span>
+            {/* Offline waits on the device, so nothing spins. */}
+            {controller.connectionNotice.cause === "offline" ? (
+              <WifiOffIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            ) : (
+              <LoaderCircleIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 animate-og-spin motion-reduce:animate-none"
+              />
+            )}
+            <span>{controller.connectionNotice.message}</span>
           </motion.p>
         ) : null}
       </AnimatePresence>
@@ -2434,8 +2509,8 @@ function ComposerAnnouncements() {
         <p role={controller.activeNotice.tone === "error" ? "alert" : "status"}>
           {controller.activeNotice.message}
         </p>
-      ) : controller.serviceUpdating ? (
-        <p role="status">{controller.serviceUpdatingMessage}</p>
+      ) : controller.connectionNotice ? (
+        <p role="status">{controller.connectionNotice.message}</p>
       ) : null}
       {controller.draftConflict ? <p role="alert">{controller.messages.draftConflict}</p> : null}
     </div>
@@ -2661,6 +2736,98 @@ function RestoredResourceChips({
   );
 }
 
+/** How long after it shows the confirmation ignores its Stop, so a double-pressed Stop can't confirm itself. */
+const STOP_CONFIRM_ARM_MS = 350;
+
+/**
+ * Asks before a Stop that would also end agents or background commands. It
+ * takes the footer's place, like a dangerous slash command's confirmation;
+ * Escape or Cancel keeps everything running.
+ */
+function StopConfirmBar({
+  confirmation,
+  messages,
+  stopping,
+  onCancel,
+  onConfirm,
+  returnFocusRef,
+}: {
+  confirmation: ComposerStopConfirmation;
+  messages: ChatComposerMessages;
+  stopping: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+  returnFocusRef?: RefObject<HTMLTextAreaElement | null> | undefined;
+}) {
+  const t = useOpenGeniText();
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const confirmRef = useRef<HTMLButtonElement | null>(null);
+  const shownAtRef = useRef(0);
+  const descriptionId = useId();
+  useEffect(() => {
+    shownAtRef.current = Date.now();
+    confirmRef.current?.focus({ preventScroll: true });
+    const bar = barRef.current;
+    const returnTo = returnFocusRef?.current ?? null;
+    return () => {
+      // Focus left inside the closing bar goes back to the box, except on a
+      // touch screen, where focusing the box would open the keyboard.
+      if (!bar?.contains(document.activeElement)) return;
+      if (window.matchMedia?.("(pointer: coarse)").matches) {
+        (document.activeElement as HTMLElement | null)?.blur();
+        return;
+      }
+      returnTo?.focus({ preventScroll: true });
+    };
+  }, [returnFocusRef]);
+  const description =
+    messages.stopConfirmDescription?.(confirmation) ??
+    defaultStopConfirmDescription(t, confirmation);
+  return (
+    <div
+      ref={barRef}
+      role="alertdialog"
+      aria-label={messages.stopConfirmLabel ?? t("composerMessages.confirmStop")}
+      aria-describedby={descriptionId}
+      data-testid="stop-confirm"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 pb-2.5 pt-1"
+    >
+      <span id={descriptionId} className="min-w-0 flex-1 basis-48 px-1.5 text-og-sm text-og-fg">
+        {description}
+      </span>
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-og-md border border-og-border bg-og-surface-2 px-2.5 py-1 text-og-sm text-og-fg-muted hover:bg-og-surface-3 pointer-coarse:min-h-11"
+        >
+          {messages.cancel}
+        </button>
+        <button
+          ref={confirmRef}
+          type="button"
+          data-analytics-action="stop-confirm"
+          disabled={stopping}
+          onClick={() => {
+            if (Date.now() - shownAtRef.current < STOP_CONFIRM_ARM_MS) return;
+            onConfirm();
+          }}
+          className="rounded-og-md border border-og-status-failed/50 bg-og-status-failed/15 px-2.5 py-1 text-og-sm text-og-status-failed hover:bg-og-status-failed/25 disabled:opacity-50 pointer-coarse:min-h-11"
+        >
+          {messages.stopConfirmAction ?? messages.stopAriaLabel ?? t("composer.stop")}
+        </button>
+      </span>
+    </div>
+  );
+}
+
 function ConfirmBar({
   command,
   messages,
@@ -2751,7 +2918,7 @@ function HelpPanel({
           const hint = argHint(command.args);
           return (
             <li key={command.name} className="flex items-baseline gap-2 px-3 py-1">
-              <span className="font-mono text-og-sm text-og-accent">
+              <span className="font-og-mono text-og-sm text-og-accent">
                 /{command.name}
                 {hint ? <span className="ml-1 text-og-fg-subtle">{hint}</span> : null}
               </span>

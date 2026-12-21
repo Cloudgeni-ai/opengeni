@@ -27,6 +27,7 @@ use super::{
 mod connect;
 mod drains;
 mod images;
+mod leadership;
 mod lifecycles;
 mod lost;
 mod pointers;
@@ -401,13 +402,16 @@ impl PostgresStore {
         &self,
         row: &SandboxRow,
         request_id: Option<&str>,
+        creating: bool,
     ) -> Result<(Write, bool)> {
         let fields = Fields::of(row)?;
         // A retired request's row is locked by the delete that retires it,
         // so this waits for that delete and then reads the row again.
         let request = "request as (select 1 from compute_create_requests \
              where team = $2 and request_id = $18 and gone_ms is null for share)";
-        let (request, live) = if request_id.is_some() {
+        let (request, live) = if creating {
+            ("request as (select 1 from compute_lifecycles where id=$1 and team=$2 and record->>'state'='creating' for share), ".to_owned()," and exists (select 1 from request)")
+        } else if request_id.is_some() {
             (
                 format!("{request}, "),
                 " and exists (select 1 from request)",
@@ -456,7 +460,7 @@ impl PostgresStore {
                      on conflict (id) do nothing returning 1) {WRITTEN}, \
                      exists (select 1 from gone) as gone{}",
                     owner_lost(5, None),
-                    if request_id.is_some() {
+                    if request_id.is_some() || creating {
                         ", exists (select 1 from request) as live"
                     } else {
                         ""
@@ -466,7 +470,7 @@ impl PostgresStore {
             )
             .await
             .map_err(database)?;
-        let live = request_id.is_none() || written.get::<_, bool>("live");
+        let live = (!creating && request_id.is_none()) || written.get::<_, bool>("live");
         let write = if written.get::<_, bool>("gone") {
             Write::TemplateGone
         } else {
@@ -724,16 +728,7 @@ impl Store for PostgresStore {
     }
 
     async fn try_lead(&self) -> Result<Option<PostgresLead>> {
-        let client = self.client().await?;
-        let taken: bool = client
-            .query_one("select pg_try_advisory_lock($1)", &[&LEADER_LOCK])
-            .await
-            .map_err(database)?
-            .get(0);
-        // Taken out of the pool either way: a pooled connection must never
-        // carry the lock to a request.
-        let client = deadpool_postgres::Object::take(client);
-        Ok(taken.then_some(PostgresLead(client)))
+        self.try_lead_now().await
     }
 
     async fn leads(&self, lead: &mut PostgresLead) -> bool {
@@ -741,11 +736,13 @@ impl Store for PostgresStore {
     }
 
     async fn insert(&self, row: &SandboxRow) -> Result<Write> {
-        self.insert_for(row, None).await.map(|(write, _)| write)
+        self.insert_for(row, None, false)
+            .await
+            .map(|(write, _)| write)
     }
 
     async fn insert_requested(&self, row: &SandboxRow, request_id: &str) -> Result<Option<Write>> {
-        let (write, live) = self.insert_for(row, Some(request_id)).await?;
+        let (write, live) = self.insert_for(row, Some(request_id), false).await?;
         Ok(live.then_some(write))
     }
 
@@ -1085,8 +1082,8 @@ impl Store for PostgresStore {
         self.delete_template_now(team, id).await
     }
 
-    async fn unused_images(&self, now_ms: u64, before_ms: u64) -> Result<Vec<ImageId>> {
-        self.unused_images_now(now_ms, before_ms).await
+    async fn unused_images(&self, now: u64, before: u64, stored: u64) -> Result<Vec<ImageId>> {
+        self.unused_images_now(now, before, stored).await
     }
 
     async fn collect_image(

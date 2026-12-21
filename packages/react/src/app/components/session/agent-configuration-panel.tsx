@@ -270,10 +270,10 @@ export function AgentConfigurationPanel(props: {
       data-agent-panel
       className="flex h-full min-h-[28rem] w-full min-w-0 flex-col overflow-hidden"
     >
-      <div className="flex min-w-0 items-start justify-between gap-3 border-b border-border px-4 py-3">
+      <div className="flex min-w-0 items-start justify-between gap-3 border-b border-og-border px-4 py-3">
         <div className="min-w-0">
-          <h2 className="text-sm font-medium text-fg">{editing ? "Edit agent" : "Agent"}</h2>
-          <p className="mt-0.5 text-xs leading-4.5 text-fg-muted">
+          <h2 className="text-sm font-medium text-og-fg">{editing ? "Edit agent" : "Agent"}</h2>
+          <p className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">
             {editing
               ? `Applies from the next turn · ${capabilitySummary(draft.values, availability)}`
               : `${config ? startingPoint : "Before agent settings"} · ${capabilitySummary(current.values, availability)}`}
@@ -303,7 +303,7 @@ export function AgentConfigurationPanel(props: {
         tabIndex={0}
         role="region"
         aria-label={editing ? "Edit agent" : "Agent settings"}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand/55"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-og-accent/55"
       >
         <div className="flex min-w-0 flex-col gap-6 px-4 py-4">
           {editing ? (
@@ -363,7 +363,7 @@ export function AgentConfigurationPanel(props: {
                   Editing converts it, starting from what it can do now.
                 </Notice>
               ) : props.lastChange ? (
-                <p className="text-xs leading-4.5 text-fg-muted">
+                <p className="text-xs leading-4.5 text-og-fg-muted">
                   Changed <RelativeTime date={props.lastChange.at} inSentence />.{" "}
                   {props.lastChange.pending
                     ? "Applies from the next turn."
@@ -371,7 +371,7 @@ export function AgentConfigurationPanel(props: {
                 </p>
               ) : null}
               {!canEdit ? (
-                <p className="text-xs leading-4.5 text-fg-muted">
+                <p className="text-xs leading-4.5 text-og-fg-muted">
                   You can see these settings. Changing them needs permission to run this session.
                 </p>
               ) : null}
@@ -379,7 +379,7 @@ export function AgentConfigurationPanel(props: {
                 <p
                   className={cn(
                     "text-sm leading-5 break-words whitespace-pre-wrap",
-                    config?.identity || legacyPersona ? "text-fg" : "text-fg-muted",
+                    config?.identity || legacyPersona ? "text-og-fg" : "text-og-fg-muted",
                   )}
                 >
                   {config?.identity ?? legacyPersona ?? "Opengeni's general assistant."}
@@ -439,7 +439,7 @@ export function AgentConfigurationPanel(props: {
                     <TechnicalDetails session={configuration} />
                   </>
                 ) : (
-                  <p role="status" className="text-sm text-fg-muted">
+                  <p role="status" className="text-sm text-og-fg-muted">
                     Loading tool details…
                   </p>
                 )
@@ -449,7 +449,7 @@ export function AgentConfigurationPanel(props: {
         </div>
       </div>
       {editing ? (
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 border-t border-og-border px-4 py-3">
           <Button
             type="button"
             variant="ghost"
@@ -496,18 +496,18 @@ function PanelSection({
     <section
       aria-labelledby={id}
       data-agent-section={title}
-      className="flex min-w-0 flex-col gap-3 border-t border-border pt-5 first:border-t-0 first:pt-0"
+      className="flex min-w-0 flex-col gap-3 border-t border-og-border pt-5 first:border-t-0 first:pt-0"
     >
       <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h3
           id={id}
           ref={headingRef}
           tabIndex={headingRef ? -1 : undefined}
-          className="scroll-mt-4 text-sm leading-5 font-medium text-fg outline-hidden"
+          className="scroll-mt-4 text-sm leading-5 font-medium text-og-fg outline-hidden"
         >
           {title}
         </h3>
-        {source ? <p className="m-0 text-xs leading-4.5 text-fg-muted">{source}</p> : null}
+        {source ? <p className="m-0 text-xs leading-4.5 text-og-fg-muted">{source}</p> : null}
       </div>
       {children}
     </section>
@@ -541,26 +541,29 @@ function ConnectedApps({ session }: { session: Session }) {
   if (own.length === 0 && workspace.length === 0) return null;
   return (
     <section aria-labelledby="agent-connected-apps" className="min-w-0">
-      <h3 id="agent-connected-apps" className="pb-1 text-xs leading-4.5 font-medium text-fg-subtle">
+      <h3
+        id="agent-connected-apps"
+        className="pb-1 text-xs leading-4.5 font-medium text-og-fg-subtle"
+      >
         Connected tools
       </h3>
       <dl className="m-0 flex min-w-0 flex-col gap-2 text-sm leading-5">
         {own.length > 0 ? (
           <div className="min-w-0">
-            <dt className="text-xs leading-4.5 text-fg-muted">Added to this session</dt>
-            <dd className="m-0 break-words text-fg">{own.join(", ")}</dd>
+            <dt className="text-xs leading-4.5 text-og-fg-muted">Added to this session</dt>
+            <dd className="m-0 break-words text-og-fg">{own.join(", ")}</dd>
           </div>
         ) : null}
         {workspace.length > 0 ? (
           <div className="min-w-0">
-            <dt className="text-xs leading-4.5 text-fg-muted">
+            <dt className="text-xs leading-4.5 text-og-fg-muted">
               From the workspace ({workspace.length})
             </dt>
-            <dd className="m-0 break-words text-fg">{workspace.join(", ")}</dd>
+            <dd className="m-0 break-words text-og-fg">{workspace.join(", ")}</dd>
           </div>
         ) : null}
       </dl>
-      <p className="mt-2 text-xs leading-4.5 text-fg-muted">
+      <p className="mt-2 text-xs leading-4.5 text-og-fg-muted">
         Each app lists its own tools when a turn starts.
       </p>
     </section>
@@ -587,14 +590,14 @@ function TechnicalDetails({ session }: { session: Session }) {
       summary={`${tools.length} tools${servers.length ? ` · ${servers.length} tool servers` : ""}`}
     >
       <div className="flex min-w-0 flex-col gap-5 pt-2 pb-2">
-        <p className="text-xs leading-4.5 text-fg-muted">
+        <p className="text-xs leading-4.5 text-og-fg-muted">
           {anyVisibility
             ? "Up front: sent with every request. On demand: the agent finds it by search when it needs it."
             : "What this session can use. Each app lists its own tools when a turn starts."}
         </p>
         {groups.map((group) => (
           <section key={group.owner} className="min-w-0">
-            <h4 className="pb-1 text-xs leading-4.5 font-medium text-fg-subtle">
+            <h4 className="pb-1 text-xs leading-4.5 font-medium text-og-fg-subtle">
               {toolOwnerLabel(group.owner)}
             </h4>
             <ul className="m-0 flex min-w-0 list-none flex-col p-0">
@@ -603,14 +606,16 @@ function TechnicalDetails({ session }: { session: Session }) {
                   key={`${tool.source}:${tool.name}`}
                   className="flex min-h-7 min-w-0 items-center justify-between gap-3"
                 >
-                  <code className="min-w-0 font-mono text-xs break-all text-fg">{tool.name}</code>
+                  <code className="min-w-0 font-og-mono text-xs break-all text-og-fg">
+                    {tool.name}
+                  </code>
                   {tool.visibility ? (
                     <span
                       className={cn(
-                        "shrink-0 rounded-full border px-2 text-2xs leading-4.5",
+                        "shrink-0 rounded-full border px-2 text-og-2xs leading-4.5",
                         tool.visibility === "upfront"
-                          ? "border-brand/30 text-brand"
-                          : "border-border text-fg-muted",
+                          ? "border-og-accent/30 text-og-accent"
+                          : "border-og-border text-og-fg-muted",
                       )}
                     >
                       {tool.visibility === "upfront" ? "Up front" : "On demand"}
@@ -623,15 +628,17 @@ function TechnicalDetails({ session }: { session: Session }) {
         ))}
         {servers.length > 0 ? (
           <section className="min-w-0">
-            <h4 className="pb-1 text-xs leading-4.5 font-medium text-fg-subtle">Tool servers</h4>
+            <h4 className="pb-1 text-xs leading-4.5 font-medium text-og-fg-subtle">Tool servers</h4>
             <ul className="m-0 flex min-w-0 list-none flex-col p-0">
               {servers.map((server) => (
                 <li
                   key={server.id}
                   className="flex min-h-7 min-w-0 items-center justify-between gap-3"
                 >
-                  <code className="min-w-0 font-mono text-xs break-all text-fg">{server.id}</code>
-                  <span className="shrink-0 text-2xs text-fg-subtle">
+                  <code className="min-w-0 font-og-mono text-xs break-all text-og-fg">
+                    {server.id}
+                  </code>
+                  <span className="shrink-0 text-og-2xs text-og-fg-subtle">
                     {server.toolsKnown
                       ? toolOwnerLabel(server.capability)
                       : "Tools listed when a turn starts"}

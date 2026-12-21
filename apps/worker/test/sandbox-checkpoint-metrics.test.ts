@@ -13,6 +13,7 @@ import {
   recordSandboxProviderMissingBeforeCapture,
   recordSandboxRotationBacklogGauges,
   recordSandboxCheckpointStalenessGauges,
+  recordSandboxOrphanSweepFailure,
   runtimeMetricsHooksForObservability,
 } from "../src/observability-metrics";
 import { recordWorkspaceCaptureCompleted } from "../src/activities/workspace-capture";
@@ -24,6 +25,35 @@ function workerObservability() {
 }
 
 describe("sandbox checkpoint and deadline metrics", () => {
+  test("orphan sweep failures name an oversized provider list apart from other errors", async () => {
+    const observability = workerObservability();
+    recordSandboxOrphanSweepFailure(
+      observability,
+      "compute",
+      {
+        kind: "response_too_large",
+        message: "compute control service GET /v1/sandboxes answered more than 67108864 bytes",
+      },
+      1_797_235_200_000,
+    );
+    recordSandboxOrphanSweepFailure(observability, "modal", new Error("boom"));
+    recordSandboxOrphanSweepFailure(observability, "compute", null);
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(
+      /opengeni_sandbox_orphan_sweep_failures_total\{[^}]*provider="compute"[^}]*reason="response_too_large"[^}]*\} 1/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_sandbox_orphan_sweep_failures_total\{[^}]*provider="modal"[^}]*reason="error"[^}]*\} 1/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_sandbox_orphan_sweep_failures_total\{[^}]*provider="compute"[^}]*reason="error"[^}]*\} 1/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_sandbox_orphan_sweep_last_failure_timestamp_seconds\{[^}]*provider="compute"[^}]*reason="response_too_large"[^}]*\} 1797235200\b/,
+    );
+    expect(metrics).not.toContain("67108864");
+  });
+
   test("physical capture timing uses bounded backend and outcome labels", async () => {
     const observability = workerObservability();
     const hooks = runtimeMetricsHooksForObservability(observability);
@@ -60,6 +90,55 @@ describe("sandbox checkpoint and deadline metrics", () => {
     );
     expect(metrics).not.toContain("private-provider");
     expect(metrics).not.toContain("secret-reason");
+    await observability.flush();
+  });
+  test("workspace archive bytes are counted by storage backend and fixed purpose", async () => {
+    const observability = workerObservability();
+    const hooks = runtimeMetricsHooksForObservability(observability);
+    hooks.onWorkspaceArchiveTransfer?.({ backend: "azure-blob", purpose: "upload", bytes: 6e9 });
+    hooks.onWorkspaceArchiveTransfer?.({ backend: "azure-blob", purpose: "upload", bytes: 1e9 });
+    hooks.onWorkspaceArchiveTransfer?.({
+      backend: "private-store",
+      purpose: "secret" as never,
+      bytes: 5,
+    });
+    hooks.onWorkspaceArchiveTransfer?.({ backend: "gcs", purpose: "restore", bytes: NaN });
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(
+      /opengeni_workspace_archive_object_bytes_total\{[^}]*backend="azure-blob"[^}]*purpose="upload"[^}]*\} 7000000000/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_workspace_archive_object_bytes_total\{[^}]*backend="unknown"[^}]*purpose="unknown"[^}]*\} 5/,
+    );
+    expect(metrics).not.toContain("private-store");
+    expect(metrics).not.toContain('backend="gcs"');
+    await observability.flush();
+  });
+  test("each capture's bytes are one observation per direction", async () => {
+    const observability = workerObservability();
+    const hooks = runtimeMetricsHooksForObservability(observability);
+    hooks.onWorkspaceCaptureTransfer?.({
+      backend: "modal",
+      operation: "drain",
+      sourceReadBytes: 0,
+      storageWriteBytes: 0,
+      storageReadBytes: 0,
+    });
+    hooks.onWorkspaceCaptureTransfer?.({
+      backend: "private-provider",
+      operation: "checkpoint",
+      sourceReadBytes: 6e9,
+      storageWriteBytes: 6e9,
+      storageReadBytes: 6e9,
+    });
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(
+      /opengeni_workspace_capture_transfer_bytes_count\{[^}]*backend="modal"[^}]*direction="storage_read"[^}]*operation="drain"[^}]*\} 1/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_workspace_capture_transfer_bytes_sum\{[^}]*backend="unknown"[^}]*direction="source_read"[^}]*operation="checkpoint"[^}]*\} 6000000000/,
+    );
+    expect(metrics).not.toContain("private-provider");
     await observability.flush();
   });
   test("checkpoint staleness publishes fixed buckets and a bounded max age", async () => {

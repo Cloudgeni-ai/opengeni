@@ -93,6 +93,7 @@ pub fn canonical_hello() -> v1::Hello {
             run_as: false,
             op_release: false,
             github_gateway_proxy: false,
+            app_managed_update: None,
             exec: true,
             filesystem: true,
             git: true,

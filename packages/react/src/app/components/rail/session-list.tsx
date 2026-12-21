@@ -4378,12 +4378,12 @@ export function SessionList() {
 
   const siteGroupsTruncatedNote =
     hierarchyMode && browseStatus !== "archived" && rootPage.siteGroupsTruncated ? (
-      <p className="px-2 pb-2 text-[11px] text-fg-subtle" role="status">
+      <p className="px-2 pb-2 text-[11px] text-og-fg-subtle" role="status">
         Some older apps aren&apos;t shown. Find them in{" "}
         <Link
           to="/workspaces/$workspaceId/artifacts"
           params={{ workspaceId: rail.workspaceId }}
-          className="underline underline-offset-2 hover:text-fg"
+          className="underline underline-offset-2 hover:text-og-fg"
         >
           Artifacts
         </Link>
@@ -4427,7 +4427,7 @@ export function SessionList() {
               id={`${appsSectionId}-title`}
               // Reachable by Tab only while its menu has something to offer.
               tabIndex={appsShowLess ? 0 : -1}
-              className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label"
+              className="min-w-0 flex-1 truncate text-sm font-normal text-og-fg-label"
             >
               Apps
             </span>
@@ -4448,7 +4448,7 @@ export function SessionList() {
                 aria-expanded={false}
                 aria-label={`Show ${appsSectionNodes.hidden} more apps`}
                 onClick={() => setAppsShowAll(true)}
-                className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
+                className="min-h-8 rounded-og-md px-2 text-xs font-normal text-og-fg-muted hover:bg-og-hover hover:text-og-fg pointer-coarse:min-h-11"
               >
                 {`Show ${appsSectionNodes.hidden} more`}
               </button>
@@ -4464,7 +4464,7 @@ export function SessionList() {
       <WorkstreamRowContexts roots={workstreamRoots} runsReveal={scheduledRunsReveal}>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="mb-1 flex min-w-0 shrink-0 items-center gap-1 pl-[18px] pr-3 pt-1">
-            <span className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label">
+            <span className="min-w-0 flex-1 truncate text-sm font-normal text-og-fg-label">
               {search ? "Search results" : browseControlsActive ? "Browse sessions" : "Sessions"}
             </span>
             <Tooltip>
@@ -4477,7 +4477,7 @@ export function SessionList() {
                   aria-label="Search sessions"
                   aria-haspopup="dialog"
                   aria-keyshortcuts={searchShortcut?.ariaKeys}
-                  className="shrink-0 text-fg-label hover:text-fg pointer-coarse:size-11"
+                  className="shrink-0 text-og-fg-label hover:text-og-fg pointer-coarse:size-11"
                 >
                   <SearchIcon aria-hidden="true" className="size-3.5" />
                 </Button>
@@ -4495,7 +4495,7 @@ export function SessionList() {
                     size="icon-xs"
                     aria-label="New project"
                     onClick={() => setChannelDialogOpen(true)}
-                    className="shrink-0 text-fg-label hover:text-fg pointer-coarse:size-11"
+                    className="shrink-0 text-og-fg-label hover:text-og-fg pointer-coarse:size-11"
                   >
                     <FolderPlusIcon className="size-3.5" />
                   </Button>
@@ -4518,16 +4518,16 @@ export function SessionList() {
                           ? "Session view, customized"
                           : "Session view"
                   }
-                  className="relative shrink-0 text-fg-label hover:text-fg pointer-coarse:size-11"
+                  className="relative shrink-0 text-og-fg-label hover:text-og-fg pointer-coarse:size-11"
                 >
                   <ListFilterIcon className="size-3.5" />
                   {needsYouCount > 0 && !needsYouOnly ? (
                     <span
                       data-needs-you-dot
-                      className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-status-waiting"
+                      className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-og-status-waiting"
                     />
                   ) : browseControlsActive ? (
-                    <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-brand" />
+                    <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-og-accent" />
                   ) : null}
                 </Button>
               </DropdownMenuTrigger>
@@ -4603,11 +4603,11 @@ export function SessionList() {
               // holds it until the person's choice of app rows is known.
               <SessionListSkeleton />
             ) : error && allSessions.length === 0 ? (
-              <div role="alert" className="px-2 py-3 text-xs text-fg-subtle">
+              <div role="alert" className="px-2 py-3 text-xs text-og-fg-subtle">
                 Session history is unavailable.{" "}
                 <button
                   type="button"
-                  className="underline hover:text-fg"
+                  className="underline hover:text-og-fg"
                   onClick={() => void refresh()}
                 >
                   Retry
@@ -4617,7 +4617,7 @@ export function SessionList() {
               !showEmptyGroups &&
               (search || browseControlsActive) &&
               (search || browseStatus === "active") ? (
-              <div className="px-2 py-4 text-center text-xs text-fg-subtle">
+              <div className="px-2 py-4 text-center text-xs text-og-fg-subtle">
                 <p>
                   {needsYouOnly && !search
                     ? "Nothing needs you right now."
@@ -4628,7 +4628,7 @@ export function SessionList() {
                 ) : null}
                 <button
                   type="button"
-                  className="mt-2 min-h-8 rounded px-2 underline hover:text-fg pointer-coarse:min-h-11"
+                  className="mt-2 min-h-8 rounded-og-md px-2 underline hover:text-og-fg pointer-coarse:min-h-11"
                   onClick={() => {
                     updateSearchDraft("");
                     clearBrowseControls();
@@ -4672,7 +4672,7 @@ export function SessionList() {
                       </PinnedParentTitles.Provider>
                     </PinnedJumpNumbers.Provider>
                     {pinnedTruncated ? (
-                      <p className="px-2 pb-2 text-[11px] text-fg-subtle" role="status">
+                      <p className="px-2 pb-2 text-[11px] text-og-fg-subtle" role="status">
                         Showing the 100 most recently pinned sessions. Older pins are omitted.
                       </p>
                     ) : null}
@@ -5148,7 +5148,7 @@ function SessionGroupPaginationControl(
               : `${action} older sessions in ${group.label}`
           }
           onClick={() => void loadWithFocus()}
-          className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
+          className="min-h-8 rounded-og-md px-2 text-xs font-normal text-og-fg-muted hover:bg-og-hover hover:text-og-fg disabled:opacity-60 pointer-coarse:min-h-11"
         >
           {revealCount !== undefined
             ? loading
@@ -5172,7 +5172,7 @@ function SessionGroupPaginationControl(
         </button>
       </ShowLessContextMenu>
       {failed ? (
-        <p role="status" className="mt-1 text-2xs text-status-failed">
+        <p role="status" className="mt-1 text-og-2xs text-og-status-failed">
           Older sessions in this group didn&apos;t load.
         </p>
       ) : null}
@@ -5326,7 +5326,7 @@ function SessionGroup(props: {
         // A described project explains itself in a tooltip instead.
         title={projectDescription ? undefined : `${summary.label} · ${summary.total} total`}
         aria-describedby={projectDescription ? projectDescriptionId : undefined}
-        className="flex h-full min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left text-sm font-normal text-fg"
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left text-sm font-normal text-og-fg"
       >
         <span className="flex w-4 shrink-0 items-center">
           <ProjectGlyph project={props.project} open={sectionExpanded} />
@@ -5334,7 +5334,7 @@ function SessionGroup(props: {
         <span className="min-w-0 flex-1 truncate">{props.label}</span>
         {props.project?.visibility === "private" ? (
           <>
-            <LockIcon aria-hidden="true" className="size-3 shrink-0 text-fg-subtle" />
+            <LockIcon aria-hidden="true" className="size-3 shrink-0 text-og-fg-subtle" />
             <span className="sr-only">Only me</span>
           </>
         ) : null}
@@ -5417,14 +5417,14 @@ function SessionGroup(props: {
           onDragEnd={props.onProjectDragEnd}
           onDragLeave={() => setSessionDragOver(false)}
           className={cn(
-            sessionDragOver && "bg-accent ring-1 ring-ring",
-            "group/section relative flex h-8 w-full min-w-0 items-center rounded-md pr-1 text-fg hover:bg-hover pointer-coarse:h-11",
+            sessionDragOver && "bg-og-surface-2 ring-1 ring-og-accent",
+            "group/section relative flex h-8 w-full min-w-0 items-center rounded-og-md pr-1 text-og-fg hover:bg-og-hover pointer-coarse:h-11",
             props.project && "cursor-grab active:cursor-grabbing",
             props.project && props.draggedProjectId === props.project.id && "opacity-45",
             props.project &&
               props.dragOverProjectId === props.project.id &&
               props.draggedProjectId !== props.project.id &&
-              "ring-1 ring-inset ring-accent",
+              "ring-1 ring-inset ring-og-surface-2",
           )}
         >
           {projectDescription ? (
@@ -5449,7 +5449,7 @@ function SessionGroup(props: {
                   type="button"
                   aria-label={`Actions for ${props.label}`}
                   className={cn(
-                    "absolute top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded text-fg-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent group-hover/section:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100",
+                    "absolute top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-og-md text-og-fg-subtle opacity-0 transition-opacity hover:bg-og-hover hover:text-og-fg focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-og-surface-2 group-hover/section:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100",
                     props.allowNewSession !== false ? "right-7" : "right-0.5",
                   )}
                 >
@@ -5497,7 +5497,7 @@ function SessionGroup(props: {
                 <NewSessionLink
                   channelId={props.channelId}
                   aria-label={`New chat in ${props.label}`}
-                  className="absolute right-0.5 top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded text-fg-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent group-hover/section:opacity-100 pointer-coarse:right-0 pointer-coarse:size-9 pointer-coarse:opacity-100"
+                  className="absolute right-0.5 top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-og-md text-og-fg-subtle opacity-0 transition-opacity hover:bg-og-hover hover:text-og-fg focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-og-surface-2 group-hover/section:opacity-100 pointer-coarse:right-0 pointer-coarse:size-9 pointer-coarse:opacity-100"
                 >
                   <PlusIcon aria-hidden="true" className="size-3.5" />
                 </NewSessionLink>
@@ -5515,7 +5515,7 @@ function SessionGroup(props: {
             className={
               props.hideHeading
                 ? "sr-only"
-                : "px-1.5 pb-0.5 pt-2 text-2xs font-normal uppercase tracking-wider text-fg-muted"
+                : "px-1.5 pb-0.5 pt-2 text-og-2xs font-normal uppercase tracking-wider text-og-fg-muted"
             }
           >
             {props.label}
@@ -5555,7 +5555,7 @@ function SessionGroup(props: {
         </div>
       ) : null}
       {sectionExpanded && renderedNodes.length === 0 && props.emptyLabel && !props.pagination ? (
-        <p className="px-6 py-2 text-xs text-fg-subtle">{props.emptyLabel}</p>
+        <p className="px-6 py-2 text-xs text-og-fg-subtle">{props.emptyLabel}</p>
       ) : null}
       {sectionExpanded && props.pagination ? (
         <SessionGroupPaginationControl
@@ -5928,7 +5928,7 @@ function ScheduledRunsBranch(props: {
                 if (props.runs.length < shown.length + count && moreToRead)
                   props.onLoad(page?.nextCursor ?? undefined);
               }}
-              className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
+              className="min-h-8 rounded-og-md px-2 text-xs font-normal text-og-fg-muted hover:bg-og-hover hover:text-og-fg disabled:opacity-60 pointer-coarse:min-h-11"
             >
               {loading ? "Loading…" : failed ? "Retry" : `Show ${count} more`}
             </button>
@@ -5955,14 +5955,14 @@ function TreeLoadRow({
         type="button"
         onClick={onClick}
         style={style}
-        className="h-8 w-full rounded-md pr-2 text-left text-xs text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:h-11"
+        className="h-8 w-full rounded-og-md pr-2 text-left text-xs text-og-fg-muted hover:bg-og-hover hover:text-og-fg pointer-coarse:h-11"
       >
         {text}
       </button>
     </div>
   ) : (
     <div role="listitem">
-      <div style={style} className="flex h-8 items-center text-xs text-fg-subtle" role="status">
+      <div style={style} className="flex h-8 items-center text-xs text-og-fg-subtle" role="status">
         {text}
       </div>
     </div>
@@ -6048,6 +6048,11 @@ function SessionRow(props: {
   // chat, with the pointer still on its row), so the hover card gives way, as
   // tooltips do.
   const [hoverOpen, setHoverOpen] = useState(false);
+  // Dragging the row (to split it beside a pane) is no hover. The card stays
+  // closed from the drag's start until the pointer really moves over the row
+  // again: after a drop the browser reports the pointer entering the row it
+  // left, with no move, and the card would open there and stay.
+  const hoverHeld = useRef(false);
   useEffect(() => {
     if (!hoverOpen || typeof document === "undefined") return;
     const close = () => setHoverOpen(false);
@@ -6099,14 +6104,14 @@ function SessionRow(props: {
   // text and a faint accent edge. The border is always present (transparent
   // otherwise) so selecting a row never shifts its contents.
   const rowClassName = cn(
-    "group relative flex h-8 w-full items-center gap-1.5 rounded-md border py-1 pl-1.5 pr-1 text-left text-sm pointer-coarse:h-11 pointer-coarse:py-0",
+    "group relative flex h-8 w-full items-center gap-1.5 rounded-og-md border py-1 pl-1.5 pr-1 text-left text-sm pointer-coarse:h-11 pointer-coarse:py-0",
     rail.isMobile && "h-12 py-1.5 pointer-coarse:h-12",
     props.active
-      ? "border-brand/20 bg-selection text-fg"
-      : "border-transparent text-fg-label hover:bg-hover hover:text-fg",
+      ? "border-og-accent/20 bg-og-selection text-og-fg"
+      : "border-transparent text-og-fg-label hover:bg-og-hover hover:text-og-fg",
     // The roving tab stop shows the hover wash only while it holds keyboard
     // focus; otherwise it would read as a stray hover.
-    !props.active && "has-[[data-session-focus]:focus-visible]:bg-hover",
+    !props.active && "has-[[data-session-focus]:focus-visible]:bg-og-hover",
   );
 
   const lead = (
@@ -6120,7 +6125,7 @@ function SessionRow(props: {
             event.stopPropagation();
             props.onToggleExpand();
           }}
-          className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-muted outline-hidden hover:text-fg focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:h-11 pointer-coarse:w-11"
+          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-og-md text-og-fg-muted outline-hidden hover:text-og-fg focus-visible:ring-1 focus-visible:ring-og-accent pointer-coarse:h-11 pointer-coarse:w-11"
         >
           <ChevronRightIcon
             className={cn("size-3 shrink-0 transition-transform", props.expanded && "rotate-90")}
@@ -6159,7 +6164,7 @@ function SessionRow(props: {
           }}
           maxLength={SESSION_TITLE_MAX_LENGTH}
           aria-label="Session title"
-          className="min-w-0 flex-1 truncate rounded-sm bg-transparent text-sm outline-hidden ring-1 ring-ring/40 focus-visible:ring-ring"
+          className="min-w-0 flex-1 truncate rounded-og-sm bg-transparent text-sm outline-hidden ring-1 ring-og-accent/40 focus-visible:ring-og-accent"
         />
         <RailTrailingMetadata
           summary={props.aggregateStatus}
@@ -6187,7 +6192,7 @@ function SessionRow(props: {
             openDelay={100}
             closeDelay={80}
             open={hoverOpen && !contextMenuOpen}
-            onOpenChange={(open) => setHoverOpen(open && !contextMenuOpen)}
+            onOpenChange={(open) => setHoverOpen(open && !contextMenuOpen && !hoverHeld.current)}
           >
             <HoverCardTrigger asChild>
               <Link
@@ -6208,12 +6213,17 @@ function SessionRow(props: {
                     return;
                   }
                   event.stopPropagation();
+                  hoverHeld.current = true;
+                  setHoverOpen(false);
                   event.dataTransfer.effectAllowed = "move";
                   event.dataTransfer.setData(SESSION_DRAG_TYPE, props.session.id);
                   event.dataTransfer.setData(
                     SESSION_WORKSPACE_DRAG_TYPE,
                     props.session.workspaceId,
                   );
+                }}
+                onPointerMove={() => {
+                  hoverHeld.current = false;
                 }}
                 {...openPrefetch}
                 data-session-index={props.index}
@@ -6304,7 +6314,7 @@ function SessionRow(props: {
                   }
                   rail.setDrawerOpen(false);
                 }}
-                className="flex h-full min-w-0 flex-1 items-center gap-1 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-1 focus-visible:ring-offset-surface"
+                className="flex h-full min-w-0 flex-1 items-center gap-1 rounded-og-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-og-surface-1"
               >
                 <SessionRowContent
                   quickActionSlots={Number(!props.session.archived) + 1}
@@ -6786,8 +6796,8 @@ function appNeedsYou(node: SessionTreeNode): boolean {
 
 function EmptySessions({ archived = false }: { archived?: boolean | undefined }) {
   return (
-    <div className="mt-2 grid gap-2 rounded-lg border border-dashed border-border px-3 py-4 text-center">
-      <p className="text-xs text-fg-muted">
+    <div className="mt-2 grid gap-2 rounded-og-lg border border-dashed border-og-border px-3 py-4 text-center">
+      <p className="text-xs text-og-fg-muted">
         {archived ? "No archived sessions" : "No sessions yet"}
       </p>
       {!archived ? (
@@ -6838,7 +6848,7 @@ export function CollapsedSessionsButton() {
             aria-label="Search sessions"
             aria-keyshortcuts={searchShortcut?.ariaKeys}
             onClick={() => requestCommandMenu(windowEvents)}
-            className="text-fg-label hover:text-fg"
+            className="text-og-fg-label hover:text-og-fg"
           >
             <SearchIcon className="size-4" />
           </Button>
@@ -6859,15 +6869,15 @@ export function CollapsedSessionsButton() {
                 : `Sessions${runningCount > 0 ? ` (${runningCount} running)` : ""}`
             }
             onClick={() => rail.setCollapsed(false)}
-            className="relative text-fg-label hover:text-fg"
+            className="relative text-og-fg-label hover:text-og-fg"
           >
             <MessagesSquareIcon
-              className={cn("size-4", firstLoad && "motion-safe:animate-pulse")}
+              className={cn("size-4", firstLoad && "motion-safe:animate-og-tw-pulse")}
             />
             {failed ? (
-              <span className="absolute -right-0.5 -top-0.5 flex size-2 rounded-full bg-status-failed" />
+              <span className="absolute -right-0.5 -top-0.5 flex size-2 rounded-full bg-og-status-failed" />
             ) : runningCount > 0 ? (
-              <span className="absolute -right-0.5 -top-0.5 flex min-w-3.5 items-center justify-center rounded-full bg-brand-strong px-1 text-2xs font-semibold leading-tight text-brand-fg">
+              <span className="absolute -right-0.5 -top-0.5 flex min-w-3.5 items-center justify-center rounded-full bg-og-accent-deep px-1 text-og-2xs font-semibold leading-tight text-og-accent-fg">
                 {runningCount}
               </span>
             ) : null}
@@ -6891,8 +6901,8 @@ function SessionListSkeleton() {
     <div className="grid gap-1 px-1 pt-2">
       {skeletonRows.map((rowKey) => (
         <div key={rowKey} className="flex h-8 items-center gap-2 px-1">
-          <span className="size-1.5 shrink-0 rounded-full bg-surface-3" />
-          <span className="h-3 flex-1 animate-pulse rounded bg-surface-2" />
+          <span className="size-1.5 shrink-0 rounded-full bg-og-surface-3" />
+          <span className="h-3 flex-1 animate-og-tw-pulse rounded-og-md bg-og-surface-2" />
         </div>
       ))}
     </div>

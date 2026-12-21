@@ -11,13 +11,17 @@ import { HTTPException } from "hono/http-exception";
 import { createApp } from "../src/app";
 import { ApiHttpError } from "../src/http/api-error";
 import { browserRouteError } from "../src/routes/browser-sessions";
+import { computerRouteError } from "../src/routes/computer-sessions";
 import {
+  AGENT_UNSUPPORTED_DETAIL_KEY,
+  AGENT_UNSUPPORTED_PLATFORM,
   INTERACTION_ACTION_DEADLINE_ERROR_DETAIL_CODE,
   interactionActionDeadlineApiError,
   interactionControlApiError,
   interactionControlRequestFor,
   legacyInteractionCapacityError,
   legacyInteractionCapacityFailure,
+  legacyUnreadableWindowError,
   publicControlFailureCode,
 } from "../src/http/interaction-control-error";
 
@@ -264,6 +268,53 @@ describe("connected-machine interaction control errors", () => {
     expect(interactionControlApiError(unsupported, "computer", "action")!.message).toBe(
       "This connected machine does not support this computer action.",
     );
+    // A computer whose system cannot run the browser controller at all (a
+    // Linux without its loader) says so, and that neither a retry nor a
+    // reinstall helps; the agent's own reason still never crosses.
+    const platform = controlError(AgentErrorCode.ERROR_CODE_UNSUPPORTED, {
+      detail: { [AGENT_UNSUPPORTED_DETAIL_KEY]: AGENT_UNSUPPORTED_PLATFORM, path: "/private" },
+    });
+    for (const request of ["open", "action", "read", "request", "live_view"] as const) {
+      const projected = interactionControlApiError(platform, "browser", request)!;
+      expect(projected.status).toBe(409);
+      expect(projected.code).toBe("conflict");
+      expect(projected.retryable).toBe(false);
+      expect(projected.message).toBe(
+        "Managed browsers can't run on this computer: its Linux lacks the system loader the browser controller needs. Open the browser on another machine or in the person's own Chrome.",
+      );
+      expect(projected.details).toMatchObject({ controlFailureCode: "unsupported" });
+      expect(JSON.stringify(projected)).not.toContain("PRIVATE");
+      expect(JSON.stringify(projected)).not.toContain("/private");
+    }
+    expect((browserRouteError(platform, "open") as ApiHttpError).message).toBe(
+      "Managed browsers can't run on this computer: its Linux lacks the system loader the browser controller needs. Open the browser on another machine or in the person's own Chrome.",
+    );
+    // Only that exact code: an unknown value, another key, another failure
+    // class or the computer surface keep their messages.
+    for (const detail of [
+      { [AGENT_UNSUPPORTED_DETAIL_KEY]: "something_else" },
+      { reason: AGENT_UNSUPPORTED_PLATFORM },
+    ]) {
+      expect(
+        interactionControlApiError(
+          controlError(AgentErrorCode.ERROR_CODE_UNSUPPORTED, { detail }),
+          "browser",
+          "open",
+        )!.message,
+      ).toBe(interactionControlApiError(unsupported, "browser", "open")!.message);
+    }
+    expect(
+      interactionControlApiError(
+        controlError(AgentErrorCode.ERROR_CODE_OS, {
+          detail: { [AGENT_UNSUPPORTED_DETAIL_KEY]: AGENT_UNSUPPORTED_PLATFORM },
+        }),
+        "browser",
+        "open",
+      )!.message,
+    ).toBe("The connected machine's operating system could not run this browser request.");
+    expect(interactionControlApiError(platform, "computer", "action")!.message).toBe(
+      "This connected machine does not support this computer action.",
+    );
     const consent = interactionControlApiError(
       controlError(AgentErrorCode.ERROR_CODE_CONSENT_REQUIRED),
       "computer",
@@ -343,6 +394,112 @@ describe("action deadline errors", () => {
     expect(
       interactionActionDeadlineApiError(new HTTPException(503, { cause: transport })),
     ).toBeNull();
+  });
+});
+
+describe("legacy unreadable window errors", () => {
+  // The exact sentence agents before 0.1.173 sent for a window they could not
+  // read twice; their Windows adapter sent it for every minimized window.
+  const legacySentence = (targetId: string) =>
+    `${targetId} is still open, but it could not be read, even when tried again a moment later. Its app may be busy or changing the window: observe it once more in a few seconds, and if it still cannot be read, use another way the app offers or ask the person to finish it at the computer.`;
+  const legacy = (
+    overrides: Partial<{ status: number; code: string; message: string; retryable: boolean }> = {},
+  ) =>
+    new BrowserControlRequestError(overrides.status ?? 503, {
+      code: (overrides.code ?? "resource_unavailable") as "resource_unavailable",
+      message: overrides.message ?? legacySentence("cua:window:18224:133630"),
+      retryable: overrides.retryable ?? false,
+    });
+  const fixedMessage =
+    "This window could not be read, even when it was tried again a moment later. If it is minimized, it has to be shown on screen before it can be read.";
+
+  async function envelope(error: unknown) {
+    const app = createApp({
+      settings: testSettings(),
+      db: {} as never,
+      bus: {} as never,
+      workflowClient: {} as never,
+      managedAuth: null,
+    });
+    app.get("/v1/test/computer-read", () => {
+      throw computerRouteError(error, "read");
+    });
+    const response = await app.request("http://localhost/v1/test/computer-read", {
+      headers: { "x-opengeni-correlation-id": "outer-api-request" },
+    });
+    return { status: response.status, body: (await response.json()) as { error: unknown } };
+  }
+
+  test("an older agent's failed window read is a definite 409, not a workspace outage", async () => {
+    // Before: every 503 reached the caller as a retryable workspace outage.
+    expect(await envelope(legacy())).toEqual({
+      status: 409,
+      body: {
+        error: {
+          status: 409,
+          code: "conflict",
+          message: fixedMessage,
+          retryable: false,
+          requestId: "outer-api-request",
+        },
+      },
+    });
+    // Any window, on any platform the adapter ran on.
+    expect(
+      legacyUnreadableWindowError(legacy({ message: legacySentence("cua:window:1:2") }))?.message,
+    ).toBe(fixedMessage);
+  });
+
+  test("the agent's own text never reaches the caller", async () => {
+    const { body } = await envelope(legacy());
+    expect(JSON.stringify(body)).not.toContain("cua:window");
+    expect(JSON.stringify(body)).not.toContain("observe it once more");
+  });
+
+  test("near misses keep their existing mapping", async () => {
+    const nearMisses = [
+      // A retryable 503 is a different failure.
+      legacy({ retryable: true }),
+      // Another status or code.
+      legacy({ status: 500 }),
+      legacy({ code: "driver_failed" }),
+      // Current agents send the same sentence as a definite unsupported read.
+      legacy({ status: 409, code: "unsupported" }),
+      // Extra or changed text, or a target that is not a window.
+      legacy({ message: `${legacySentence("cua:window:18224:133630")} PRIVATE /home/user` }),
+      legacy({ message: legacySentence("cua:window:18224:133630").replace("busy", "idle") }),
+      legacy({ message: legacySentence("tab:5B100F269B816655") }),
+      legacy({ message: `prefix ${legacySentence("cua:window:18224:133630")}` }),
+    ];
+    for (const error of nearMisses) expect(legacyUnreadableWindowError(error)).toBeNull();
+    // The current agents' unsupported read keeps its own sentence.
+    const current = await envelope(legacy({ status: 409, code: "unsupported" }));
+    expect(current.status).toBe(409);
+    expect(current.body).toMatchObject({
+      error: { message: legacySentence("cua:window:18224:133630") },
+    });
+  });
+
+  test("browsers and real workspace outages are unchanged", async () => {
+    // The browser routes do not take this mapping.
+    expect(browserRouteError(legacy()).message).not.toBe(fixedMessage);
+    // A controller that is stopping or not reachable is still an outage to retry.
+    for (const outage of [
+      legacy({ message: "computer controller is stopping", retryable: true }),
+      legacy({ message: "computer controller is stopping" }),
+      new BrowserControlTransportError("browser controller request transport failed"),
+    ]) {
+      expect(await envelope(outage)).toMatchObject({
+        status: 503,
+        body: {
+          error: {
+            code: "upstream_unavailable",
+            message: "The workspace is temporarily unavailable — retry.",
+            retryable: true,
+          },
+        },
+      });
+    }
   });
 });
 

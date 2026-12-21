@@ -28,7 +28,19 @@ import type {
 } from "./codex-realtime";
 import { OpenGeniApiError } from "./errors";
 import { prepareRealtimeWebrtc, type PreparedRealtimeWebrtc } from "./realtime-webrtc-preparation";
+import {
+  holdRealtimeConnectionTicket,
+  type RealtimeConnectionTicket,
+  type RealtimeConnectionTicketHolder,
+} from "./realtime-connection-ticket";
 import { watchRealtimeAudioFlow } from "./realtime-audio-flow";
+import {
+  createCallRecorder,
+  type CallCaptureSources,
+  type CallRecorder,
+  type CallRecorderClient,
+  type CallRecorderSnapshot,
+} from "./call-recorder";
 import type { RealtimeAudioFlowIssue, RealtimeAudioFlowWatch } from "./realtime-audio-flow";
 import type {
   ActivateCodexRealtimeConnectionRequest,
@@ -37,6 +49,8 @@ import type {
   CodexRealtimeWebrtcResponse,
   GatewayRealtimeConnectRequest,
   GatewayRealtimeConnectResponse,
+  PrepareSessionRealtimeConnectionRequest,
+  PrepareSessionRealtimeConnectionResponse,
   SessionRealtimeWebsocketRequest,
   SessionRealtimeWebsocketResponse,
   EndSessionRealtimeRequest,
@@ -50,12 +64,27 @@ import type {
   RealtimeVoiceSettings,
 } from "./types";
 
+/** Live video the caller shares on a call: a camera, or a screen on the web. */
+export type RealtimeVideoSource = {
+  track: MediaStreamTrack;
+  kind: "camera" | "screen";
+};
+
 export { projectSessionRealtimeLifecycle } from "./codex-realtime-lifecycle";
 export type { SessionRealtimeLifecycleProjection } from "./codex-realtime-lifecycle";
 
 const HEARTBEAT_INTERVAL_MS = 10_000;
 const OUTBOUND_SYNC_INTERVAL_MS = 1_000;
 export const CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS = 20_000;
+/**
+ * The id of the pre-negotiated events data channel (WARP), as in OpenAI's
+ * example. Any id from 0 to 65534 works; the offer and request carry it.
+ */
+export const REALTIME_EVENTS_DATA_CHANNEL_ID = 4;
+// How long a start waits for a connection still being prepared in advance
+// before negotiating anew. It was requested earlier, so it usually finishes
+// sooner than a new negotiation would.
+const CONNECTION_TICKET_WAIT_MS = 1_500;
 // Opengeni policy: rotate conservatively without asserting an upstream lifetime.
 // The shortest documented provider session lifetime is Azure OpenAI Realtime's
 // 30 minutes (OpenAI Realtime allows 60; GPT-Live documents an "expired" close
@@ -168,6 +197,26 @@ export type CodexRealtimeControllerSnapshot = {
    * next start. A custom controller that leaves this out words its own `error`.
    */
   failureCode?: CodexRealtimeFailureCode | null;
+  /**
+   * Live video on the call: whether the caller can share it now (the model
+   * takes video and the connection negotiated it) and what they share.
+   * `track` is the shared track itself, for a local preview (the controller
+   * owns it and stops it when sharing ends). Absent from custom controllers;
+   * treat absent as unavailable.
+   */
+  video?: {
+    available: boolean;
+    source: "camera" | "screen" | null;
+    track?: MediaStreamTrack | null | undefined;
+  };
+  /**
+   * The call's recording for the chat's agent, when the controller records
+   * calls (`callRecording`): `starting` while the server creates it (audio
+   * is already being captured), `recording` while it keeps up, `interrupted`
+   * while uploads keep failing. A call UI shows it so the caller knows.
+   * Null or absent when this call is not recorded.
+   */
+  recording?: CallRecorderSnapshot["state"] | null | undefined;
 };
 
 export type CodexRealtimeRefusal = { code: string; message: string };
@@ -287,6 +336,16 @@ export type CodexRealtimeControllerClient = {
     request: CodexRealtimeWebrtcRequest,
     options?: { signal?: AbortSignal | undefined },
   ): Promise<CodexRealtimeWebrtcResponse>;
+  /**
+   * Prepare a provider connection in advance (Instant Connect). Optional:
+   * without it, calls negotiate when they start.
+   */
+  prepareSessionRealtimeWebrtcConnection?(
+    workspaceId: string,
+    sessionId: string,
+    request: PrepareSessionRealtimeConnectionRequest,
+    options?: { signal?: AbortSignal | undefined },
+  ): Promise<PrepareSessionRealtimeConnectionResponse>;
   negotiateRealtimeWebsocket?(
     workspaceId: string,
     sessionId: string,
@@ -334,6 +393,9 @@ export type CodexRealtimeOwnerStorage = Pick<Storage, "getItem" | "setItem" | "r
 /** Canonical browser-owner storage namespace for a public realtime model. */
 export function sessionRealtimeOwnerStorageNamespace(model: SessionRealtimeModel): string {
   if (model === "opengeni-azure/gpt-live-1") return "azure-live-owner";
+  if (model.startsWith("opengeni-openai/") || model.startsWith("workspace-openai/")) {
+    return "gpt-live-owner";
+  }
   if (model === "gpt-live-1-boulder-alpha") return "codex-realtime-owner";
   if (model === "supergrok/grok-voice-think-fast-2.0") return "xai-realtime-owner";
   return "gateway-realtime-owner";
@@ -421,10 +483,39 @@ export type CreateCodexRealtimeControllerOptions = {
    * offer (see its catalog entry) are ignored.
    */
   getVoiceSettings?: (() => RealtimeVoiceSettings | undefined) | undefined;
+  /**
+   * Negotiate live video, so the caller can share a camera or screen with
+   * `setVideoSource`. Only for a model whose catalog entry has
+   * `capabilities.videoInput`; transports without video ignore it.
+   */
+  video?: boolean | undefined;
+  /**
+   * Prepare the provider connection in advance when `prepare()` is called
+   * (the caller hovers or opens the call), so starting makes no provider
+   * request. Only for a model whose catalog entry has
+   * `capabilities.instantConnect`; other transports ignore it.
+   */
+  instantConnect?: boolean | undefined;
+  /**
+   * Pre-negotiate the events data channel (WARP). Only for a model whose
+   * catalog entry has `capabilities.preNegotiatedDataChannel`; other
+   * transports ignore it.
+   */
+  preNegotiatedDataChannel?: boolean | undefined;
+  /**
+   * Record the call for the chat's agent, which can then fetch exact
+   * stretches of what the caller said and showed. Best-effort and private to
+   * the caller; it never affects the call. Omit to not record.
+   */
+  callRecording?: { client: CallRecorderClient; sources: CallCaptureSources } | undefined;
 };
 
 export type RealtimeControllerTransportStarter = (input: {
   prepared?: PreparedRealtimeWebrtc | undefined;
+  /** A connection prepared in advance for the prepared offer; start with its SDP. */
+  connectionTicket?: RealtimeConnectionTicket | undefined;
+  /** Pre-negotiate the events channel of a new (unprepared) offer with this id. */
+  dataChannelId?: number | undefined;
   client: CodexRealtimeControllerClient;
   workspaceId: string;
   sessionId: string;
@@ -452,6 +543,19 @@ export type CodexRealtimeController = {
   prepare?(): Promise<void>;
   /** Connect during ring only with an audio device that gates capture/playback until Answer; hold context delivery. */
   prepareIncoming?(input: { callId: string; device: string }): Promise<void>;
+  /**
+   * What a call would start with changed (the conversation, instructions or
+   * voice settings): refresh the connection prepared in advance, if any, so
+   * starting needs no request. A start never uses stale context either way:
+   * the server checks the prepared session against the current one.
+   */
+  refreshPreparation?(): void;
+  /**
+   * Drop an unused preparation (local offer and prepared connection), for
+   * example while the page or app is in the background. `prepare()` makes a
+   * new one. Does nothing while a call starts or runs.
+   */
+  releasePreparation?(): void;
   snapshot(): CodexRealtimeControllerSnapshot;
   subscribe(listener: (snapshot: CodexRealtimeControllerSnapshot) => void): () => void;
   /**
@@ -467,9 +571,24 @@ export type CodexRealtimeController = {
   retryAudibleOutput(): Promise<boolean>;
   setInputMuted(muted: boolean): void;
   setOutputMuted(muted: boolean): void;
+  /**
+   * Share a camera or screen track on the call, or stop sharing with null.
+   * The controller owns the track from here: it stops it when sharing is
+   * replaced or stopped, or the call ends. Available while
+   * `snapshot().video.available`.
+   */
+  setVideoSource?(source: RealtimeVideoSource | null): Promise<void>;
   stop(): Promise<void>;
   /** Close browser resources but retain owner proof for truthful reload recovery. */
   close(): void;
+};
+
+/** A local offer prepared before the call starts, with its connection prepared in advance. */
+type Preparation = {
+  abort: AbortController;
+  task: Promise<PreparedRealtimeWebrtc>;
+  /** The connection prepared in advance for this offer (Instant Connect). */
+  ticket: RealtimeConnectionTicketHolder | null;
 };
 
 type OwnerRecord = {
@@ -566,11 +685,32 @@ export function createCodexRealtimeController(
     error: null,
     refusal: null,
     failureCode: null,
+    video: { available: false, source: null, track: null },
   };
   let active: ConnectionRuntime | null = null;
+  // The default connected-Codex transport carries no video; GPT-Live ones do.
+  const negotiateVideo = options.video === true && options.startTransport !== undefined;
+  // Likewise, only alternate WebRTC transports opt in to Instant Connect and
+  // the pre-negotiated events channel (the Codex call endpoint has neither).
+  const instantConnect =
+    options.instantConnect === true &&
+    options.startTransport !== undefined &&
+    options.prepareWebrtc === true;
+  const preparedDataChannelId =
+    options.preNegotiatedDataChannel === true &&
+    options.startTransport !== undefined &&
+    options.prepareWebrtc === true
+      ? REALTIME_EVENTS_DATA_CHANNEL_ID
+      : undefined;
+  // The shared video, kept across connection rotations, and whether the live
+  // connection is sending it (what the server bills video minutes from).
+  let videoSource: RealtimeVideoSource | null = null;
+  let videoSending = false;
   let pendingAbort: AbortController | null = null;
   let pendingGeneration: number | null = null;
   let microphone: MediaStream | null = null;
+  // One recording per call, kept across connection rotations and microphone changes.
+  let callRecorder: (CallRecorder & { realtimeId: string }) | null = null;
   let heartbeatTimer: unknown = null;
   let syncTimer: unknown = null;
   let rotationTimer: unknown = null;
@@ -736,20 +876,129 @@ export function createCodexRealtimeController(
   const releaseMicrophone = (): void => {
     const current = microphone;
     microphone = null;
+    callRecorder?.setMicrophone(null);
     current?.getTracks().forEach((track) => track.stop());
     publish({ microphone: "inactive" });
+  };
+
+  const ensureCallRecorder = (realtimeId: string): void => {
+    const recording = options.callRecording;
+    if (!recording || !microphone) return;
+    if (callRecorder?.realtimeId === realtimeId) return;
+    endCallRecording();
+    try {
+      let current: (CallRecorder & { realtimeId: string }) | null = null;
+      const recorder = createCallRecorder({
+        client: recording.client,
+        workspaceId: options.workspaceId,
+        sessionId: options.sessionId,
+        realtimeId,
+        microphone,
+        sources: recording.sources,
+        randomUUID,
+        // The recorder keeps its own monotonic clock: only durations leave the device.
+        onChange: (snapshot) => {
+          // Counters change with every batch; listeners hear only a new state.
+          if (current && callRecorder === current && state.recording !== snapshot.state) {
+            publish({ recording: snapshot.state });
+          }
+        },
+      });
+      current = Object.assign(recorder, { realtimeId });
+      callRecorder = current;
+      publish({ recording: recorder.snapshot().state });
+      recorder.setMuted(state.inputMuted);
+      if (videoSource) recorder.setVideoTrack(videoSource.track);
+    } catch {
+      callRecorder = null;
+    }
+  };
+
+  const endCallRecording = (): void => {
+    const current = callRecorder;
+    callRecorder = null;
+    if (current && state.recording != null) publish({ recording: null });
+    void current?.stop().catch(() => undefined);
   };
 
   const closeActive = (): void => {
     const current = active;
     active = null;
+    videoSending = false;
     current?.audioFlow?.stop();
     current?.bridge.close();
     current?.transport.stop();
-    publish({ bridge: null, audibleOutput: "inactive" });
+    publish({
+      bridge: null,
+      audibleOutput: "inactive",
+      video: {
+        available: false,
+        source: videoSource?.kind ?? null,
+        track: videoSource?.track ?? null,
+      },
+    });
   };
 
-  let preparation: { abort: AbortController; task: Promise<PreparedRealtimeWebrtc> } | null = null;
+  const publishVideo = (): void => {
+    publish({
+      video: {
+        available: active?.transport.setVideoTrack !== undefined,
+        source: videoSource?.kind ?? null,
+        track: videoSource?.track ?? null,
+      },
+    });
+  };
+
+  // Put the shared video on a connection and tell its voice model.
+  const applyVideo = async (runtime: ConnectionRuntime): Promise<void> => {
+    const transport = runtime.transport;
+    if (!transport.setVideoTrack) return;
+    const source = videoSource;
+    const sent = await transport.setVideoTrack(source?.track ?? null);
+    if (active !== runtime || videoSource !== source) return;
+    videoSending = sent && source !== null;
+    transport.announceVideo?.(videoSending ? source!.kind : null);
+  };
+
+  const releaseVideoSource = (): void => {
+    const current = videoSource;
+    videoSource = null;
+    videoSending = false;
+    callRecorder?.setVideoTrack(null);
+    if (current) {
+      current.track.removeEventListener?.("ended", onVideoTrackEnded);
+      current.track.stop();
+    }
+  };
+
+  const onVideoTrackEnded = (): void => {
+    // The caller ended sharing outside the app (the browser's own stop button).
+    void setVideoSource(null).catch(() => undefined);
+  };
+
+  const setVideoSource = async (source: RealtimeVideoSource | null): Promise<void> => {
+    if (source && !negotiateVideo) {
+      source.track.stop();
+      throw new Error("This voice model does not take live video");
+    }
+    if (source?.track === videoSource?.track && source?.kind === videoSource?.kind) return;
+    const wasSending = videoSending;
+    releaseVideoSource();
+    if (source) {
+      videoSource = source;
+      source.track.addEventListener?.("ended", onVideoTrackEnded);
+      callRecorder?.setVideoTrack(source.track);
+    }
+    publishVideo();
+    const runtime = active;
+    if (runtime) await applyVideo(runtime);
+    // Video minutes are billed from the server's own clock: report the change now.
+    if (wasSending !== videoSending && state.mode?.state === "active") {
+      void heartbeat().catch(() => undefined);
+    }
+  };
+
+  let preparation: Preparation | null = null;
   let incoming: {
     callId: string;
     device: string;
@@ -766,19 +1015,51 @@ export function createCodexRealtimeController(
     }
     if (options.startTransport && !options.prepareWebrtc) return;
     const abort = new AbortController();
-    const entry = {
+    const entry: Preparation = {
       abort,
       task: prepareRealtimeWebrtc({
         createPeerConnection: options.createPeerConnection ?? (() => new RTCPeerConnection()),
         signal: abort.signal,
+        ...(negotiateVideo ? { video: true } : {}),
+        ...(preparedDataChannelId === undefined ? {} : { dataChannelId: preparedDataChannelId }),
       }),
+      ticket: null,
     };
     preparation = entry;
+    let prepared: PreparedRealtimeWebrtc;
     try {
-      await entry.task;
+      prepared = await entry.task;
     } catch (error) {
       if (preparation === entry) preparation = null;
       throw error;
+    }
+    const offer = prepared.offer();
+    const prepareConnection = options.client.prepareSessionRealtimeWebrtcConnection;
+    if (
+      instantConnect &&
+      offer &&
+      prepareConnection &&
+      preparation === entry &&
+      !abort.signal.aborted
+    ) {
+      // In the background: preparing only shortens a start that may follow.
+      entry.ticket = holdRealtimeConnectionTicket({
+        peerConnection: prepared.peerConnection,
+        offer,
+        model,
+        prepare: (request, requestOptions) =>
+          prepareConnection.call(
+            options.client,
+            options.workspaceId,
+            options.sessionId,
+            request,
+            requestOptions,
+          ),
+        now: () => now().getTime(),
+        setTimeout: scheduleTimeout,
+        clearTimeout: unscheduleTimeout,
+      });
+      abort.signal.addEventListener("abort", () => entry.ticket?.stop(), { once: true });
     }
   };
 
@@ -792,7 +1073,11 @@ export function createCodexRealtimeController(
     pendingAbort = null;
     pendingGeneration = null;
     closeActive();
-    if (releaseMedia) releaseMicrophone();
+    if (releaseMedia) {
+      releaseVideoSource();
+      releaseMicrophone();
+      publish({ video: { available: false, source: null, track: null } });
+    }
   };
 
   const clearOwner = (): void => {
@@ -808,6 +1093,7 @@ export function createCodexRealtimeController(
     stopping = false;
     connectionTask = null;
     closeBrowserResources();
+    endCallRecording();
     clearOwner();
     reconnectAttempt = 0;
     recoveryTerminal = false;
@@ -863,6 +1149,7 @@ export function createCodexRealtimeController(
         throw signal.reason ?? domException("Aborted", "AbortError");
       }
       microphone = acquired;
+      callRecorder?.setMicrophone(acquired);
       for (const track of acquired.getAudioTracks()) track.enabled = !state.inputMuted;
       publish({ microphone: "active" });
       return acquired;
@@ -1326,6 +1613,15 @@ export function createCodexRealtimeController(
             })
           : undefined,
       ]);
+      // A connection prepared for this offer, if one is ready or nearly so: a
+      // preparation already in flight finishes sooner than a new negotiation.
+      const ticketHolder = prepared ? localPreparation?.ticket : null;
+      const connectionTicket = ticketHolder
+        ? await abortable(ticketHolder.take(CONNECTION_TICKET_WAIT_MS), abort.signal).catch(
+            () => null,
+          )
+        : null;
+      localPreparation?.ticket?.stop();
       if (closed || stopping || abort.signal.aborted || pendingGeneration !== targetGeneration) {
         throw abort.signal.reason ?? domException("Aborted", "AbortError");
       }
@@ -1333,6 +1629,8 @@ export function createCodexRealtimeController(
       const operationId = randomUUID();
       const commonTransportInput = {
         prepared,
+        ...(prepared && connectionTicket ? { connectionTicket } : {}),
+        ...(preparedDataChannelId === undefined ? {} : { dataChannelId: preparedDataChannelId }),
         client: options.client,
         workspaceId: options.workspaceId,
         sessionId: options.sessionId,
@@ -1485,6 +1783,7 @@ export function createCodexRealtimeController(
       clearNegotiationTimer();
       const previous = active;
       let bridge!: CodexRealtimeV3Bridge;
+      ensureCallRecorder(activated.mode.id);
       bridge = createCodexRealtimeV3Bridge({
         events: connected.events,
         connectionId: connected.connectionId,
@@ -1501,6 +1800,8 @@ export function createCodexRealtimeController(
           await syncForGeneration(targetGeneration, activated.mode.id, request),
         randomUUID,
         now: () => now().getTime(),
+        setTimeout: scheduleTimeout,
+        clearTimeout: unscheduleTimeout,
         deliveryHealthy: () =>
           transportHealth === "connected" && active?.generation === targetGeneration,
         ...(options.getModelContext ? { getModelContext: options.getModelContext } : {}),
@@ -1516,6 +1817,7 @@ export function createCodexRealtimeController(
         onFinalTranscript: (role) => {
           if (role === "assistant") audioFlow?.assistantReplied();
         },
+        callClockMs: () => callRecorder?.clockMs() ?? null,
       });
       audioFlow = startAudioFlow(targetGeneration, connected);
       active = { generation: targetGeneration, transport: connected, bridge, audioFlow };
@@ -1558,6 +1860,12 @@ export function createCodexRealtimeController(
             "Codex realtime connection generation was retired during activation",
         );
       }
+      // The shared video continues on the new connection, and its voice
+      // model is told what the caller shares. A new connection starts with
+      // nothing attached, so there is nothing to do without a shared video.
+      publishVideo();
+      const runtime = active;
+      if (videoSource) void applyVideo(runtime).catch(() => undefined);
       startTimers();
     } catch (error) {
       audioFlow?.stop();
@@ -1645,6 +1953,7 @@ export function createCodexRealtimeController(
           browserInstanceId: owner.browserInstanceId,
           ownerKey: owner.ownerKey,
           expectedVersion: current.version,
+          ...(negotiateVideo ? { videoActive: videoSending } : {}),
         },
       );
       // Publish the renewed version before releasing the mutation FIFO. A
@@ -1737,6 +2046,7 @@ export function createCodexRealtimeController(
   const setInputMuted = (muted: boolean): void => {
     if (state.inputMuted === muted) return;
     for (const track of microphone?.getAudioTracks() ?? []) track.enabled = !muted;
+    callRecorder?.setMuted(muted);
     publish({ inputMuted: muted });
   };
 
@@ -1902,6 +2212,16 @@ export function createCodexRealtimeController(
 
   const controller: CodexRealtimeController = {
     prepare,
+    refreshPreparation: () => {
+      preparation?.ticket?.refresh();
+    },
+    releasePreparation: () => {
+      const entry = preparation;
+      if (!entry || active || incoming || pendingGeneration !== null) return;
+      if (!["idle", "error"].includes(state.status)) return;
+      preparation = null;
+      entry.abort.abort(domException("Realtime preparation released", "AbortError"));
+    },
     prepareIncoming: async (input) => {
       if (incoming) {
         await incoming.task;
@@ -2081,6 +2401,7 @@ export function createCodexRealtimeController(
     retryAudibleOutput,
     setInputMuted,
     setOutputMuted,
+    setVideoSource,
     stop: async () => {
       cancellations += 1;
       await stopRealtime();
@@ -2101,6 +2422,7 @@ export function createCodexRealtimeController(
       incoming = null;
       stopping = false;
       closeBrowserResources();
+      endCallRecording();
       listeners.clear();
     },
   };

@@ -223,8 +223,16 @@
   --og-logo-dark-ink-filter: invert(1);
   --og-logo-light-ink-filter: none;
   --og-logo-ink-plate: var(--og-color-surface-2);
+}
 
-  color-scheme: dark;
+/* Native controls and scrollbars follow the theme inside Opengeni's roots
+   only, never across the host's page. A light context hands its scheme to a
+   root nested inside it through --_og-color-scheme. Layered, so a root's own
+   `scheme-*` utility still wins. */
+@layer base {
+  .og-root {
+    color-scheme: var(--_og-color-scheme, dark);
+  }
 }
 
 @supports (color: color-mix(in lab, red, red)) {
@@ -359,6 +367,7 @@
   --og-logo-ink-plate: var(--og-color-surface-1);
 
   color-scheme: light;
+  --_og-color-scheme: light;
 }
 
 @supports (color: color-mix(in lab, red, red)) {

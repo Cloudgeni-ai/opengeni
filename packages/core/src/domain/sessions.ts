@@ -6,7 +6,11 @@ import type {
   SessionSkillsRead,
   TeamsConversationProof,
 } from "@opengeni/db";
-import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
+import type {
+  BillingOrigin,
+  SessionPromptDelivery,
+  SteerSessionMessageDelivery,
+} from "@opengeni/contracts";
 import {
   sessionAgentFieldNamesOrgAgent,
   WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
@@ -17,9 +21,12 @@ import {
   refuseOrgAgentChatMachine,
   type PreparedOrgAgentSessionCreate,
 } from "./org-agents";
+import { messageNamedRepositoryResources } from "./message-named-repositories";
 import {
   isDirectModelId,
+  MESSAGE_DICTATIONS_METADATA_KEY,
   MESSAGE_TIME_ZONE_METADATA_KEY,
+  messageDictationIds,
   messageSentByPerson,
   ModelPolicyRefusedError,
   ModelUnavailableError,
@@ -107,6 +114,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
   deploymentUnavailableFirstPartyMcpTools,
+  currentSandboxBackendFor,
   sandboxBackendServed,
   sandboxSizeOffered,
   sandboxResourceClassForPlanTier,
@@ -123,6 +131,8 @@ import {
   XAI_SUBSCRIPTION_MODEL_ID_PREFIX,
   codeSearchDeploymentPolicy,
   agentConfigDeploymentPolicy,
+  antigravityProductModelId,
+  antigravitySubscriptionOffersModel,
   type Settings,
 } from "@opengeni/config";
 import type { CodeSearchDeploymentPolicy } from "@opengeni/contracts/code-search";
@@ -158,6 +168,7 @@ import {
   resolveWorkspaceSessionToolDefaults,
   resolveWorkspaceDefaultExecutionTarget,
   machineCanBeWorkspaceDefault,
+  SessionTargetMachineOfflineError,
   metadataWithTurnExecutionPolicyV1,
   readTurnExecutionPolicyV1,
   stableJson,
@@ -386,6 +397,13 @@ import {
   agentPersonalGitHubRepositoryServices,
   resolveAgentPersonalGitHubRepositoryResources,
 } from "./agent-personal-github-resources";
+
+/** Every delivery a message admission accepts (Send, Steer and the Steer route's). */
+type MessageDelivery = SessionPromptDelivery | SteerSessionMessageDelivery;
+
+/** `add_or_send` is a Send with a mark: it shares Send's permission, receipt and limits. */
+const deliveryIsSend = (delivery: MessageDelivery): boolean =>
+  delivery === "send" || delivery === "add_or_send";
 
 const reservedSessionMcpServerIds = new Set(["opengeni", "files", "docs", "codex_apps"]);
 const maxSessionMcpCredentialHeaders = 16;
@@ -1417,9 +1435,19 @@ export async function createAndStartSessionWithOutcome(input: {
         seedTargetForNewSession.workingDir ?? null,
       )
     : null;
+  // A known machine that is merely offline is refused in words a person can
+  // act on, naming the machine (typed, so clients can word it themselves).
+  const targetMachineOffline =
+    preflightTarget && !preflightTarget.ok && preflightTarget.offlineMachineName
+      ? new SessionTargetMachineOfflineError(
+          seedTargetForNewSession!.sandboxId,
+          preflightTarget.offlineMachineName,
+        )
+      : null;
   const targetPreflightFailureMessage =
     preflightTarget && !preflightTarget.ok
-      ? `cannot target sandbox ${seedTargetForNewSession!.sandboxId}: ${preflightTarget.reason}`
+      ? (targetMachineOffline?.message ??
+        `cannot target sandbox ${seedTargetForNewSession!.sandboxId}: ${preflightTarget.reason}`)
       : null;
   let targetSeededBeforeCreateCommit = false;
   const beforeCreateCommit =
@@ -1434,6 +1462,7 @@ export async function createAndStartSessionWithOutcome(input: {
           if (targetPreflightFailureMessage && context?.created !== false) {
             throw new HTTPException(422, {
               message: targetPreflightFailureMessage,
+              ...(targetMachineOffline ? { cause: targetMachineOffline } : {}),
             });
           }
           if (requiresActiveWorkspaceCustomModel && context?.created !== false) {
@@ -2112,6 +2141,12 @@ export function canonicalConfiguredModel(
     return model;
   }
   const canonicalModel = canonicalizeConfiguredModelId(settings, model);
+  if (canonicalModel.startsWith("antigravity/")) {
+    // One level's id, as earlier releases stored it, names its family's model.
+    if (antigravitySubscriptionOffersModel(settings, canonicalModel))
+      return antigravityProductModelId(canonicalModel);
+    throw modelUnavailableHttpException(model);
+  }
   if (
     canonicalModel.startsWith(CODEX_MODEL_ID_PREFIX) &&
     settings.resolvedCodexModelsJson !== undefined
@@ -2151,6 +2186,12 @@ export function canonicalConfiguredModel(
 
 export function assertConfiguredModel(settings: Settings, model: string | null | undefined): void {
   canonicalConfiguredModel(settings, model);
+}
+
+/** These routes need the exact turn's frozen personal authority, not a
+ * workspace-level prediction made before the message transaction. */
+function requiresAcceptedSubscriptionFunding(model: string): boolean {
+  return model.startsWith(CODEX_MODEL_ID_PREFIX) || model.startsWith("antigravity/");
 }
 
 /**
@@ -2268,6 +2309,8 @@ type PostUserMessageTurnInput = {
   modelContext?: string | null;
   /** The sender's IANA zone, frozen in the accepted turn's metadata. */
   timeZone?: string | null;
+  /** The dictations this message was spoken as, frozen in the accepted turn's metadata. */
+  dictationRecordingIds?: readonly string[] | null;
   resources: ResourceRef[];
   /** Actor-owned resources used only for the exact durable-draft fence. */
   composerDraftResources?: ResourceRef[];
@@ -2294,7 +2337,7 @@ type PostUserMessageTurnInput = {
    */
   organizationMembershipFence?: "shared" | "exclusive";
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
-  delivery?: SessionPromptDelivery;
+  delivery?: MessageDelivery;
   origin?: "human" | "operator";
   /** Content-free product surface the request entered through. */
   surface?: SessionTurnSurface | null;
@@ -2441,9 +2484,15 @@ export async function postUserMessageTurn(
   // The sender's zone is frozen with the turn so claim renders its local time
   // once, from durable data, and history replays it byte for byte.
   const timeZone = normalizeMessageTimeZone(input.timeZone);
+  const dictationRecordingIds = messageDictationIds({
+    [MESSAGE_DICTATIONS_METADATA_KEY]: input.dictationRecordingIds ?? [],
+  });
   const turnMetadata = {
     ...(siteOrigin ? { [SITE_ORIGIN_METADATA_KEY]: siteOrigin } : {}),
     ...(timeZone ? { [MESSAGE_TIME_ZONE_METADATA_KEY]: timeZone } : {}),
+    ...(dictationRecordingIds.length > 0
+      ? { [MESSAGE_DICTATIONS_METADATA_KEY]: dictationRecordingIds }
+      : {}),
     ...(input.connectionAccountGaps?.length
       ? { connectionAccountGaps: input.connectionAccountGaps.slice(0, 32) }
       : {}),
@@ -2989,6 +3038,9 @@ async function createSessionForRequestInFileScope(
             // session proxy drops browser-sent organization agent fields, so
             // they come only from the product's `createSession` hook.
             manageAgents: authorizationHoldsOrganizationPermission(authorization, "agents:manage"),
+            // Who may read the organization's agents learns why an existing
+            // one can't run here; everyone else gets the generic not found.
+            readAgents: authorizationHoldsOrganizationPermission(authorization, "agents:read"),
           },
         )
       : null;
@@ -3713,7 +3765,7 @@ async function createSessionForRequestInFileScope(
         resolveMcpApprovalRecommendation(policy, inherited.approvalFloor) ?? false;
     }
   }
-  const resources = normalizeResources(
+  const submittedResources = normalizeResources(
     // An agent may name a repository as the person with just uri, ref and
     // connectionType; its own turn's Your GitHub delegation fills in the rest.
     await resolveAgentPersonalGitHubRepositoryResources({
@@ -3734,6 +3786,18 @@ async function createSessionForRequestInFileScope(
       }),
     }),
   );
+  // A repository the person's first message names is attached as if picked
+  // (see messageNamedRepositoryResources); the draft fence below still
+  // compares what was submitted.
+  const resources = normalizeResources([
+    ...submittedResources,
+    ...(await messageNamedRepositoryResources(unresolvedDeps, {
+      grant,
+      workspaceId,
+      text: payload.initialMessage,
+      attached: submittedResources,
+    })),
+  ]);
   const inheritedOrSubmittedSkills = hasOwnProperty(rawPayload, "skills")
     ? payload.skills
     : (parentSession?.skills ?? payload.skills);
@@ -4076,7 +4140,7 @@ async function createSessionForRequestInFileScope(
     payload.expectedNewSessionDraftRevision !== undefined
       ? {
           text: payload.initialMessage ?? "",
-          resources,
+          resources: submittedResources,
           tools: toolsProvided ? requestedTools : [],
           toolsProvided,
           model,
@@ -4597,8 +4661,12 @@ async function createSessionForRequestInFileScope(
       }
     }
   }
-  const effectiveSandboxBackend =
-    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend;
+  // A child of a chat stored on a removed backend (OpenSandbox) is created on
+  // this deployment's backend, where its parent's next turn also runs.
+  const effectiveSandboxBackend = currentSandboxBackendFor(
+    settings,
+    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend,
+  );
   const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
   // Never refuses a create: a size this deployment does not offer for the
   // session's box is the standard size.
@@ -4637,7 +4705,7 @@ async function createSessionForRequestInFileScope(
         "self-hosted execution runs on a Connected Machine, but no machine was selected or inherited; connect the parent session to a machine or provide machineTarget",
     });
   }
-  if (payload.startMode !== "realtime" && !model.startsWith("codex/")) {
+  if (payload.startMode !== "realtime" && !requiresAcceptedSubscriptionFunding(model)) {
     const frozenCreationInitiator = await measureSessionStartPhase(
       unresolvedDeps.observability,
       "initiator_freeze",
@@ -4804,7 +4872,7 @@ async function createSessionForRequestInFileScope(
                   turnId,
                   grant: initialAppActionGrant,
                 });
-              if (model.startsWith("codex/")) {
+              if (requiresAcceptedSubscriptionFunding(model)) {
                 await requireLimit(
                   { ...deps, db: tx },
                   {
@@ -5020,7 +5088,7 @@ export async function createSessionForRequest(
 }
 
 function sessionPromptBoundaryRequestHash(input: {
-  delivery: SessionPromptDelivery;
+  delivery: MessageDelivery;
   controlEtag: string | null;
   expectedDraftRevision: number | null;
   text: string;
@@ -5091,9 +5159,11 @@ async function acceptSessionUserMessageInFileScope(
     clientEventId?: string;
     mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[];
     connectionAccounts?: McpConnectionAccountSelection[];
-    delivery?: SessionPromptDelivery;
+    delivery?: MessageDelivery;
     /** The sender's IANA zone as the client reported it; unresolvable names are ignored. */
     timeZone?: string | null;
+    /** The dictations the sender's composer took into this chat for this message. */
+    dictationRecordingIds?: readonly string[] | null;
     origin?: "human" | "operator";
     /**
      * Product surface when the entry point knows it (for example Slack or an
@@ -5154,10 +5224,11 @@ async function acceptSessionUserMessageInFileScope(
         context: delegatedServiceInitiator.context,
       }
     : (promptInitiator.actor ?? { type: "human", subjectId: grant.subjectId });
-  // `steer_or_send` may steer, so it needs Steer authority.
+  // `steer_or_send` may steer, so it needs Steer authority. `add_or_send`
+  // never steers: it needs exactly what a Send needs.
   await requireSessionAuthorization(deps, grant, {
     sessionId,
-    operation: delivery === "send" ? "session.append" : "session.steer",
+    operation: deliveryIsSend(delivery) ? "session.append" : "session.steer",
     surface: "core",
   });
   const requestedResources = normalizeResources(input.resources ?? []);
@@ -5242,7 +5313,7 @@ async function acceptSessionUserMessageInFileScope(
     await requireSessionUsageLimitAllows(
       db,
       { accountId: grant.accountId, workspaceId, sessionId, runtime: true },
-      { sink: deps.observability, boundary: delivery === "send" ? "send" : "steer" },
+      { sink: deps.observability, boundary: deliveryIsSend(delivery) ? "send" : "steer" },
     );
     const settings = await resolveWorkspaceModelBoundarySettings(
       deps,
@@ -5292,6 +5363,21 @@ async function acceptSessionUserMessageInFileScope(
         });
       }
     }
+    // Repositories the message names are attached with it, as if picked
+    // (see messageNamedRepositoryResources). The request's identity and its
+    // draft fence stay what was submitted.
+    const messageNamedResources = await messageNamedRepositoryResources(deps, {
+      grant,
+      workspaceId,
+      text: input.text,
+      attached: [...existingSession.resources, ...requestedResources],
+      removed: existingSession.removedRepositories,
+    });
+    const admittedResources = messageNamedResources.length
+      ? normalizeResources([...requestedResources, ...messageNamedResources])
+      : requestedResources;
+    const admittedDraftResources =
+      composerDraftResources ?? (messageNamedResources.length ? requestedResources : undefined);
     const annotations = await validateSubmittedTimelineAnnotations(
       db,
       workspaceId,
@@ -5339,7 +5425,7 @@ async function acceptSessionUserMessageInFileScope(
         }
       }
     }
-    if (!effectiveModel.startsWith("codex/")) {
+    if (!requiresAcceptedSubscriptionFunding(effectiveModel)) {
       await requireLimit(deps, {
         accountId: grant.accountId,
         workspaceId,
@@ -5377,7 +5463,7 @@ async function acceptSessionUserMessageInFileScope(
       ...existingSession.resources.filter(
         (resource) => !isOptionalGitHubAppRepositoryResource(resource),
       ),
-      ...requestedResources,
+      ...admittedResources,
     ]);
     const mcpCredentialUpdates = validateSessionMcpCredentialUpdates({
       settings,
@@ -5457,7 +5543,7 @@ async function acceptSessionUserMessageInFileScope(
       workspaceId,
       settings: runtimeSettings,
       tools: connectionAccountTools,
-      resources: [...existingSession.resources, ...requestedResources],
+      resources: [...existingSession.resources, ...admittedResources],
       source: connectionDelegationSource,
       targetSessionId: sessionId,
       ...(input.connectionAccounts
@@ -5536,8 +5622,8 @@ async function acceptSessionUserMessageInFileScope(
       text: input.text,
       annotations,
       modelContext: input.modelContext ?? null,
-      resources: requestedResources,
-      ...(composerDraftResources ? { composerDraftResources } : {}),
+      resources: admittedResources,
+      ...(admittedDraftResources ? { composerDraftResources: admittedDraftResources } : {}),
       model: input.model ?? null,
       reasoningEffort: input.reasoningEffort ?? null,
       latencyMode: input.latencyMode ?? null,
@@ -5551,6 +5637,9 @@ async function acceptSessionUserMessageInFileScope(
         ? { connectionAccountGaps: connectionAccountGaps(omittedSelections) }
         : {}),
       ...(timeZone ? { timeZone } : {}),
+      ...(input.dictationRecordingIds?.length
+        ? { dictationRecordingIds: input.dictationRecordingIds }
+        : {}),
 
       organizationMembershipFence: "shared",
       captureTurnAuthority: async (tx: Database, turnId: string) => {
@@ -5565,7 +5654,7 @@ async function acceptSessionUserMessageInFileScope(
           });
         // The prompt transaction has frozen the exact authority at this
         // point. A refusal rolls back both prompt and receipt atomically.
-        if (effectiveModel.startsWith("codex/"))
+        if (requiresAcceptedSubscriptionFunding(effectiveModel))
           await requireLimit(
             { ...deps, db: tx },
             {

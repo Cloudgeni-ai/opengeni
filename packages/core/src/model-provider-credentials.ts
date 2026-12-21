@@ -32,6 +32,7 @@ import {
   withWorkspaceOpperCatalogProvider,
   withWorkspaceOpperCredential,
   withXaiSubscriptionCatalogProvider,
+  withAntigravitySubscriptionCatalogProvider,
 } from "@opengeni/config";
 import { retainedClaudeUpstreamModelId } from "./model-catalog";
 import {
@@ -58,6 +59,7 @@ import {
   loadModelProviderExecutionInputs,
   decryptOrganizationCompatibleEndpointKeys,
   listOrganizationCompatibleEndpointsForWorkspace,
+  listOrganizationDeploymentModelListPricesForWorkspace,
   type ModelProviderExecutionInputs,
 } from "@opengeni/db";
 
@@ -478,6 +480,14 @@ export async function settingsWithOrganizationProviderCredentials(
         undefined,
       );
   }
+  // What the organization says the deployment's own unpriced models cost:
+  // usage estimates only, never debit authority (see
+  // `configuredModelListPricingSchedules`).
+  const deploymentModelListPrices =
+    prepared?.deploymentModelListPrices ??
+    (await listOrganizationDeploymentModelListPricesForWorkspace(db, { accountId, workspaceId }));
+  if (Object.keys(deploymentModelListPrices).length > 0)
+    result = { ...result, organizationDeploymentModelListPrices: deploymentModelListPrices };
   return result;
 }
 
@@ -562,7 +572,10 @@ export async function settingsWithModelProviderCredentials(
     early ?? (await loadModelProviderExecutionInputs(db, { accountId, workspaceId, ...inputs }));
   // EU-only inference (`settingsWithInferenceResidency`, read in the same
   // transaction as the rest): set before any overlay that resolves a route.
-  const residencySettings = withInferenceResidencyRequirement(xaiSettings, prepared.euOnly);
+  const selectedSettings = productModelId?.startsWith("antigravity/")
+    ? withAntigravitySubscriptionCatalogProvider(xaiSettings, [productModelId])
+    : xaiSettings;
+  const residencySettings = withInferenceResidencyRequirement(selectedSettings, prepared.euOnly);
   const gatewaySettings = await settingsWithWorkspaceGatewayCredential(
     db,
     accountId,

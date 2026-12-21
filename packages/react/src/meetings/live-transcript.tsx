@@ -109,17 +109,17 @@ export function LiveTranscript({
     status.tone === "waiting" ? (
       // A dropped connection is a state of the whole box, so it reads as a banner over it.
       <p
-        className="flex items-start gap-2 rounded-[10px] border border-status-waiting/40 bg-status-waiting/10 px-3 py-2 text-xs leading-4.5 font-medium text-fg-label"
+        className="flex items-start gap-2 rounded-[10px] border border-og-status-waiting/40 bg-og-status-waiting/10 px-3 py-2 text-xs leading-4.5 font-medium text-og-fg-label"
         aria-live="polite"
       >
         <span
           aria-hidden="true"
-          className="mt-1.5 inline-block size-1.5 shrink-0 animate-pulse rounded-full bg-status-waiting motion-reduce:animate-none"
+          className="mt-1.5 inline-block size-1.5 shrink-0 animate-og-tw-pulse rounded-full bg-og-status-waiting motion-reduce:animate-none"
         />
         {status.text}
       </p>
     ) : (
-      <p className="text-xs leading-4 text-fg-muted" aria-live="polite">
+      <p className="text-xs leading-4 text-og-fg-muted" aria-live="polite">
         {status.text}
       </p>
     )
@@ -133,9 +133,9 @@ export function LiveTranscript({
       {heading ? (
         <>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <h3 className="text-xs leading-4 font-medium text-fg-label">
+            <h3 className="text-xs leading-4 font-medium text-og-fg-label">
               {msg("meetings.liveTranscript.liveTranscript")}{" "}
-              <span className="font-normal text-fg-muted">
+              <span className="font-normal text-og-fg-muted">
                 {msg("meetings.liveTranscript.preview")}
               </span>
             </h3>
@@ -146,7 +146,7 @@ export function LiveTranscript({
       ) : (
         statusLine
       )}
-      <div className="relative min-w-0 rounded-[10px] border border-border bg-surface-2/60">
+      <div className="relative min-w-0 rounded-[10px] border border-og-border bg-og-surface-2/60">
         <div
           ref={scrollRef}
           role="log"
@@ -154,30 +154,30 @@ export function LiveTranscript({
           aria-label={msg("meetings.liveTranscript.liveTranscriptText")}
           tabIndex={0}
           className={cn(
-            "max-h-64 min-h-16 overflow-y-auto rounded-[10px] px-3 py-2.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+            "max-h-64 min-h-16 overflow-y-auto rounded-[10px] px-3 py-2.5 focus-visible:ring-2 focus-visible:ring-og-accent focus-visible:outline-hidden",
             // Older text above fades out, so a clipped first line reads as "scroll up".
             scroll.above && "[mask-image:linear-gradient(to_bottom,transparent,black_2.5rem)]",
           )}
         >
           {turns.length === 0 && heard.length === 0 ? (
-            <p className="text-sm leading-5 text-fg-muted">{empty}</p>
+            <p className="text-sm leading-5 text-og-fg-muted">{empty}</p>
           ) : (
             <ol className="grid gap-3">
               {turns.map((turn, index) => (
                 <li key={turn.key} className="grid min-w-0 gap-0.5">
                   <div className="flex items-center gap-2">
                     <SpeakerDot slot={turn.trackNumber + 1} />
-                    <span className="text-xs leading-4 font-semibold text-fg">
+                    <span className="text-xs leading-4 font-semibold text-og-fg">
                       {speakerName(turn.trackNumber)}
                     </span>
-                    <span className="text-xs leading-4 text-fg-muted tabular-nums">
+                    <span className="text-xs leading-4 text-og-fg-muted tabular-nums">
                       {formatClock(turn.startMilliseconds)}
                     </span>
                   </div>
-                  <p className="text-sm leading-5 text-pretty text-fg">
+                  <p className="text-sm leading-5 text-pretty text-og-fg">
                     {tidyLiveText(turn.texts)}
                     {continuing && index === turns.length - 1 ? (
-                      <span className="text-fg-label"> {continuing.text}</span>
+                      <span className="text-og-fg-label"> {continuing.text}</span>
                     ) : null}
                   </p>
                 </li>
@@ -186,18 +186,18 @@ export function LiveTranscript({
                 <li key={`partial:${partial.trackNumber}`} className="grid min-w-0 gap-0.5">
                   <div className="flex items-center gap-2">
                     <SpeakerDot slot={partial.trackNumber + 1} />
-                    <span className="text-xs leading-4 font-semibold text-fg">
+                    <span className="text-xs leading-4 font-semibold text-og-fg">
                       {speakerName(partial.trackNumber)}
                     </span>
-                    <span className="inline-flex items-center gap-1 text-xs leading-4 font-medium text-fg-label">
+                    <span className="inline-flex items-center gap-1 text-xs leading-4 font-medium text-og-fg-label">
                       <span
                         aria-hidden="true"
-                        className="inline-block size-1.5 animate-pulse rounded-full bg-status-waiting motion-reduce:animate-none"
+                        className="inline-block size-1.5 animate-og-tw-pulse rounded-full bg-og-status-waiting motion-reduce:animate-none"
                       />
                       {msg("meetings.liveTranscript.now")}
                     </span>
                   </div>
-                  <p className="text-sm leading-5 text-fg-label">{partial.text}</p>
+                  <p className="text-sm leading-5 text-og-fg-label">{partial.text}</p>
                 </li>
               ))}
             </ol>
@@ -209,7 +209,7 @@ export function LiveTranscript({
             size="xs"
             variant="outline"
             onClick={jumpToLatest}
-            className="absolute right-3 bottom-2 rounded-full bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)] pointer-coarse:h-11"
+            className="absolute right-3 bottom-2 rounded-full bg-og-surface-1 shadow-[0_1px_2px_rgb(0_0_0/0.08)] pointer-coarse:h-11"
           >
             <ArrowDownIcon aria-hidden="true" />
             {msg("meetings.liveTranscript.latest")}

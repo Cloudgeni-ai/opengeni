@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use compute_control::e2b::lifecycle::{OnTimeout, Record, State};
+use compute_control::store::SlotClaims as _;
 use compute_control::store::{
     Admission, AgentRef, Collector, Found, Gone, HostRow, Import, Imported, Inserted, LifecycleRow,
     Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec, Store,
@@ -1841,6 +1842,140 @@ fn lifecycle(team: &str, state: State, end_ms: u64) -> LifecycleRow {
     }
 }
 
+async fn burst_capacity<S: Store>(stores: &[S]) {
+    use compute_control::store::CapacityNeed;
+    let need = CapacityNeed {
+        base: 0,
+        pending: 0,
+        host: compute_fleet::Resources {
+            memory_mib: 24576,
+            cpu_millis: 4000,
+            disk_mib: 65536,
+        },
+        guest: compute_fleet::Resources {
+            memory_mib: 4096,
+            cpu_millis: 100,
+            disk_mib: 1024,
+        },
+    };
+    for i in 0..256 {
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), Some(need))
+            .await
+            .unwrap();
+        stores[0]
+            .request_capacity(&i.to_string(), Some(need))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 43);
+    let mut cpu_bound = need;
+    cpu_bound.guest.cpu_millis = 2000;
+    for i in 0..256 {
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), Some(cpu_bound))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 128);
+    for i in 0..256 {
+        stores[0]
+            .request_capacity(&i.to_string(), None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 0);
+    let mut mixed = need;
+    mixed.base = 1;
+    mixed.host.cpu_millis = 8000;
+    for i in 0..6 {
+        mixed.guest.cpu_millis = if i < 4 { 4000 } else { 8000 };
+        mixed.pending = u32::from(i < 4);
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), Some(mixed))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 5);
+    mixed.pending = 1;
+    for i in 4..6 {
+        stores[0]
+            .request_capacity(&i.to_string(), Some(mixed))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 4);
+    for i in 0..6 {
+        stores[0]
+            .request_capacity(&i.to_string(), None)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn memory_only_signals_survive_upgrade_and_old_writers_still_work() {
+    use compute_control::store::PlacementStore;
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema = format!("compute_demand_{:x}", random());
+    let insert = format!(
+        "insert into {schema}.compute_capacity_requests(demand_key, base, host_mib, memory_mib, expires) values ($1, 0, 4096, 4096, now()+interval '30 seconds')"
+    );
+    client.batch_execute(&format!("create schema {schema};
+        create table {schema}.compute_schema(one boolean primary key default true, version integer not null);
+        insert into {schema}.compute_schema(version) values(14);
+        create table {schema}.compute_capacity_requests(demand_key text primary key, base bigint not null, host_mib bigint not null, memory_mib bigint not null, expires timestamptz not null)" )).await.unwrap();
+    client.execute(&insert, &[&"before"]).await.unwrap();
+    let scoped = format!("{url} options='-c search_path={schema}'");
+    let store = PostgresStore::connect(&scoped, None, 2).await.unwrap();
+    assert_eq!(store.capacity_floor().await.unwrap(), 1);
+    client.execute(&insert, &[&"after"]).await.unwrap();
+    assert_eq!(store.capacity_floor().await.unwrap(), 2);
+    drop(store);
+    client
+        .batch_execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn memory_coalesces_burst_demand() {
+    let store = MemoryStore::default();
+    burst_capacity(&[store.clone(), store]).await;
+}
+
+async fn retired_placement<S: Store>(store: S) {
+    let (host, _) = registered(&store, &register(&name(), random(), vec![])).await;
+    let mut row = sandbox(host);
+    let mut life = lifecycle(&row.team, State::Creating, 5);
+    row.id = life.id;
+    assert!(store.insert_lifecycle(&life).await.unwrap());
+    life.record.set(State::Killing, 7);
+    assert!(replace_lifecycle(&store, &mut life).await.unwrap());
+    assert_eq!(store.insert_creating(&row).await.unwrap(), None);
+    assert!(store.delete_lifecycle(life.id, life.version).await.unwrap());
+    assert_eq!(store.insert_creating(&row).await.unwrap(), None);
+    assert_eq!(store.sandbox(row.id).await.unwrap(), None);
+    let fresh = lifecycle(&row.team, State::Creating, 10);
+    row.id = fresh.id;
+    assert!(store.insert_lifecycle(&fresh).await.unwrap());
+    assert_eq!(
+        store.insert_creating(&row).await.unwrap(),
+        Some(Write::Done)
+    );
+}
+
+#[tokio::test]
+async fn an_e2b_create_cannot_insert_after_retirement() {
+    each(retired_placement, retired_placement).await;
+}
+
 async fn lifecycles<S: Store>(store: S) {
     let team = format!("team-{:x}", random());
     // Due long ago, so other checks sharing the database find it first.
@@ -2005,6 +2140,8 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     let (host, _) = registered(&stores[0], &register(&name(), random(), Vec::new())).await;
     let row = sandbox(host);
     assert_eq!(stores[0].insert(&row).await.unwrap(), Write::Done);
+    burst_capacity(&stores).await;
+    slot_interlocks(&stores).await;
     drop(stores);
     let again = PostgresStore::connect(&scoped, None, 2).await.unwrap();
     assert_eq!(again.sandbox(row.id).await.unwrap(), Some(row));
@@ -2013,12 +2150,76 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 13);
+    assert_eq!(version, 15);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))
         .await
         .unwrap();
+}
+
+async fn slot_interlocks(stores: &[PostgresStore]) {
+    assert!(
+        stores[0]
+            .claim_slot("7", "original", "runCommand")
+            .await
+            .unwrap()
+    );
+    let (original, _) = registered(&stores[0], &register("original", random(), Vec::new())).await;
+    assert!(
+        !stores[0]
+            .claim_slot("7", "original", "delete")
+            .await
+            .unwrap()
+    );
+    assert!(stores[0].drain_to_remove(original, 1).await.unwrap());
+    assert!(
+        stores[0]
+            .claim_slot("7", "original", "delete")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !stores[1]
+            .claim_slot("7", "replacement", "powerOff")
+            .await
+            .unwrap()
+    );
+    stores[1].release_slot("7", "replacement").await.unwrap();
+    assert!(
+        !stores[2]
+            .claim_slot("7", "original", "delete")
+            .await
+            .unwrap()
+    );
+    assert!(!stores[1].deletions().await.unwrap()[0].accepted);
+    assert!(
+        !stores[1]
+            .set_state(original, HostState::Draining, HostState::Live)
+            .await
+            .unwrap()
+    );
+    stores[0]
+        .accept_delete("7", "original", Some("operation"))
+        .await
+        .unwrap();
+    stores[2]
+        .failed_delete("original", "earlier")
+        .await
+        .unwrap();
+    assert!(!stores[2].take_back_slow(original, 2).await.unwrap());
+    stores[0]
+        .failed_delete("original", "operation")
+        .await
+        .unwrap();
+    assert!(stores[2].take_back_slow(original, 3).await.unwrap());
+    assert!(
+        stores[1]
+            .claim_slot("7", "replacement", "start")
+            .await
+            .unwrap()
+    );
+    stores[1].release_slot("7", "replacement").await.unwrap();
 }
 
 /// A replica of an older build, still running during a rollout, refuses
@@ -2336,8 +2537,20 @@ async fn unused<S: Store>(
     before_ms: u64,
     mine: &[ImageId],
 ) -> Vec<ImageId> {
+    unused_stored(store, now_ms, before_ms, 0, mine).await
+}
+
+/// As [`unused`], recording first the images stored before
+/// `stored_before_ms` that have no record.
+async fn unused_stored<S: Store>(
+    store: &S,
+    now_ms: u64,
+    before_ms: u64,
+    stored_before_ms: u64,
+    mine: &[ImageId],
+) -> Vec<ImageId> {
     let mut found: Vec<ImageId> = store
-        .unused_images(now_ms, before_ms)
+        .unused_images(now_ms, before_ms, stored_before_ms)
         .await
         .unwrap()
         .into_iter()
@@ -2623,10 +2836,182 @@ async fn builds<S: Store>(store: &S) {
     assert_eq!(store.image_built(&old).await.unwrap(), Some(rebuilt));
 }
 
+/// Stores image `image` under its pointer, as a host does before the
+/// service records it: the pointer's version.
+async fn stored<S: Store>(store: &S, image: ImageId) -> i64 {
+    store
+        .write_pointer(&image.pointer(), stamp(1, 1), b"stored", None)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// An image a host stored that nothing recorded, as when the service
+/// stopped asking before it heard of it, gets a record once it was stored
+/// before the time given, or at a time not known, and is then collected
+/// like any other nothing uses. A use recorded after keeps it, as it keeps
+/// any other. An emptied pointer, a sandbox's pointer and an image
+/// recorded already are left as they are.
+async fn unrecorded<S: Store>(store: &S) {
+    let team = format!("team-{:x}", random());
+    let recorded = unused_image(store, &team, now_ms()).await;
+    let [orphan, booted, captured, built, emptied, imported, fresh] =
+        std::array::from_fn(|_| image_id());
+    for image in [recorded, orphan, booted, captured, built] {
+        stored(store, image).await;
+    }
+    let version = stored(store, emptied).await;
+    store
+        .write_pointer(&emptied.pointer(), stamp(1, 2), b"", Some(version))
+        .await
+        .unwrap()
+        .unwrap();
+    let (host, _) = registered(store, &register(&name(), random(), Vec::new())).await;
+    let mut started = sandbox(host);
+    started.team.clone_from(&team);
+    started.spec.config.image = Some(booted);
+    assert_eq!(store.insert(&started).await.unwrap(), Write::Done);
+    store
+        .write_pointer(&started.id.to_string(), stamp(1, 1), b"saved", None)
+        .await
+        .unwrap()
+        .unwrap();
+    // Moved into the store from object storage: when it was stored is not
+    // known.
+    store
+        .adopt_pointers(&[Found {
+            name: imported.pointer(),
+            owner: stamp(1, 1),
+            pointer: b"stored".to_vec(),
+        }])
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let stored_before = now_ms();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    stored(store, fresh).await;
+    let mine = [
+        recorded, orphan, booted, captured, built, emptied, imported, fresh,
+    ];
+    let sorted = |mut images: Vec<ImageId>| {
+        images.sort();
+        images
+    };
+
+    let at = now_ms();
+    assert_eq!(
+        unused_stored(store, at, at, stored_before, &mine).await,
+        vec![recorded],
+        "the ones recorded now are found unused from now on; the one \
+         recorded before keeps the time it was found unused; a sandbox's \
+         pointer names no image"
+    );
+
+    // Uses recorded after: a capture's template, a name's build.
+    let kept = template(&team, captured, None, 1);
+    assert_eq!(store.insert_template(&kept).await.unwrap(), Inserted::Done);
+    let source = format!("registry.example/sandbox@sha256:{:064x}", random());
+    let name = format!("image-{:016x}", random());
+    assert_eq!(
+        store.record_built(&source, &name, built, at).await.unwrap(),
+        Some(built)
+    );
+    assert_eq!(
+        unused_stored(store, at + 10, at + 1, stored_before, &mine).await,
+        sorted(vec![recorded, orphan, imported]),
+        "unused since they were recorded; the template, the build and \
+         the sandbox keep theirs, and the one stored later has no record"
+    );
+
+    // The one stored later is recorded once it is old enough, and never
+    // the one whose pointer is emptied.
+    let later = now_ms() + 60_000;
+    assert_eq!(
+        unused_stored(store, at + 20, at + 1, later, &mine).await,
+        sorted(vec![recorded, orphan, imported])
+    );
+    assert_eq!(
+        unused_stored(store, at + 30, at + 21, later, &mine).await,
+        sorted(vec![recorded, orphan, imported, fresh])
+    );
+    assert!(store.delete(started.id, started.version).await.unwrap());
+    assert_eq!(
+        unused_stored(store, at + 40, at + 40, later, &mine).await,
+        sorted(vec![recorded, orphan, imported, fresh])
+    );
+    assert_eq!(
+        unused_stored(store, at + 50, at + 41, later, &mine).await,
+        sorted(vec![recorded, orphan, imported, fresh, booted]),
+        "the sandbox's image, recorded while it ran, once the sandbox is gone"
+    );
+
+    for image in [captured, built] {
+        let claimed = collector(at + 50, 0);
+        assert!(!store.collect_image(image, at + 41, &claimed).await.unwrap());
+    }
+    forgotten_stay_forgotten(
+        store,
+        &team,
+        &[recorded, orphan, imported, fresh, booted],
+        at + 50,
+        later,
+    )
+    .await;
+    assert!(store.delete_template(&team, &kept.id).await.unwrap());
+}
+
+/// Claims and forgets `images`, each unused since before `at - 9`: none
+/// takes a use once claimed, and once forgotten, as a collector does it,
+/// their emptied pointers give them no record again, though they were
+/// stored before `stored_before_ms`.
+async fn forgotten_stay_forgotten<S: Store>(
+    store: &S,
+    team: &str,
+    images: &[ImageId],
+    at: u64,
+    stored_before_ms: u64,
+) {
+    let claimed = collector(at, 0);
+    for image in images {
+        assert!(store.collect_image(*image, at - 9, &claimed).await.unwrap());
+        assert_eq!(
+            store
+                .insert_template(&template(team, *image, None, 2))
+                .await
+                .unwrap(),
+            Inserted::Collecting,
+            "a capture recorded late finds it claimed"
+        );
+    }
+    for image in images.iter().copied() {
+        let version = store
+            .pointer(&image.pointer())
+            .await
+            .unwrap()
+            .unwrap()
+            .version;
+        store
+            .write_pointer(&image.pointer(), stamp(1, 2), b"", Some(version))
+            .await
+            .unwrap()
+            .unwrap();
+        store.collected(image, &claimed.id).await.unwrap();
+    }
+    assert_eq!(
+        unused_stored(store, at + 10, at + 10, stored_before_ms, images).await,
+        Vec::new()
+    );
+    assert_eq!(
+        unused_stored(store, at + 20, at + 11, stored_before_ms, images).await,
+        Vec::new()
+    );
+}
+
 /// Captured and built images are collected only once nothing has used
 /// them for a while, by one collector at a time, which holds an image
 /// until its claim lapses, and no use of an image is recorded once one
-/// claims it.
+/// claims it. An image stored and never recorded is recorded once it was
+/// stored long enough ago.
 /// One check, its parts in turn: each look for unused images notes the
 /// time on every captured image in the store, so two at once would move
 /// each other's.
@@ -2635,6 +3020,7 @@ async fn collection<S: Store>(store: S) {
     claims(&store).await;
     uses_after_a_claim(&store).await;
     builds(&store).await;
+    unrecorded(&store).await;
 }
 
 #[tokio::test]

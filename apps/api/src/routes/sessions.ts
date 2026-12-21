@@ -1,20 +1,28 @@
 import { prepareAgentChatCreate } from "../agent-chats";
 import {
+  hidesCreditUsage,
   noteCreditUsageAudience,
   stripCreditUsageForRelayedBrowsers,
 } from "../http/credit-usage-audience";
-import { readSessionResponsePair } from "./session-response-reads";
+import {
+  prewarmSessionCreateResponseReads,
+  readSessionResponsePair,
+} from "./session-response-reads";
 import { sessionChatResponse, type SessionChatResponse } from "./session-chat-response";
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
+import { buildSessionOpenAiLiveBroker, prepareSessionOpenAiLiveConnection } from "../openai-live";
+import { INSTANT_CONNECT_RATE_LIMIT, observeInstantConnect } from "../gpt-live-instant-connect";
+import { createConnectionRateLimiter } from "../mcp/connection-rate-limit";
 import { getRetainedProviderCommand } from "@opengeni/db/retained-provider-commands";
 import {
+  externalActorContinuationForAuthorization,
   assertGoalResumeAllowed,
   GoalResumeBlockedError,
   turnAppActionGrant,
   MissingPermissionRefusal,
   OrgAgentSessionCreateError,
 } from "@opengeni/core";
-import { UnsupportedLatencyModeError } from "@opengeni/config";
+import { UnsupportedLatencyModeError, withCurrentSandboxBackend } from "@opengeni/config";
 import {
   searchSessionMessagesForSubject,
   SessionMessageSearchCursorError,
@@ -31,6 +39,7 @@ import {
   GitHubRepositoryUnavailableError,
   ModelPolicyRefusedError,
   ModelUnavailableError,
+  SessionTargetMachineOfflineError,
 } from "@opengeni/contracts";
 import {
   ContinueAfterCapabilitySetupRequest,
@@ -122,7 +131,11 @@ import {
   loadCodexSessionPointerProjection,
   type CodexSessionPointerProjection,
 } from "../codex-session-pointers";
-import { getToolActionReview, getToolReviewDetailsPage } from "@opengeni/db";
+import {
+  getSessionToolEventBindings,
+  getToolActionReview,
+  getToolReviewDetailsPage,
+} from "@opengeni/db";
 import {
   AcknowledgeStreamRequest,
   ApplySessionGoalRevisionRequest,
@@ -134,6 +147,7 @@ import {
   BeginSessionRealtimeRequest,
   ClearSessionContextRequest,
   CodexRealtimeWebrtcRequest,
+  PrepareSessionRealtimeConnectionRequest,
   SessionRealtimeWebsocketRequest,
   ClientSessionEvent,
   CompactSessionContextRequest,
@@ -236,7 +250,11 @@ import {
   type VaultApiError,
   VAULT_ERROR_HTTP_STATUS,
 } from "@opengeni/contracts";
-import { streamTokenDegraded } from "@opengeni/config";
+import {
+  realtimeModelCapabilities,
+  resolveOpenAiLiveModel,
+  streamTokenDegraded,
+} from "@opengeni/config";
 import {
   recordAuditEvent,
   acceptSessionApprovalDecision,
@@ -318,6 +336,7 @@ import {
   SessionCommandIdempotencyError,
   SessionModelSettingsMismatchError,
   SessionControlConflictError,
+  StopNeedsConfirmationError,
   SessionRealtimeConflictError,
   SessionToolPolicyVersionConflictError,
   SessionContextBusyError,
@@ -413,6 +432,7 @@ import {
   SessionAuthorizationUnavailableError,
   SessionTenancyManagedHumanRequiredError,
   SessionTenancyPersistenceOutcomeUnknownError,
+  type AccessGrantAuthorization,
   type ResolvedSessionAuthorization,
 } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
@@ -503,7 +523,10 @@ import {
   serveWorkspaceCaptureFile,
   WorkspaceCaptureManifestCache,
 } from "./workspace-capture";
-import { publishSandboxFileArtifact } from "../sandbox-file-artifacts";
+import {
+  publishSandboxFileArtifact,
+  SANDBOX_FILE_PUBLISH_WAIT_MS,
+} from "../sandbox-file-artifacts";
 import { ApiHttpError, approvalForbiddenHttpError } from "../http/api-error";
 import { observeWorkDiscovery, summarizeWorkDiscoveryRows } from "../work-discovery-observability";
 import { recordAcceptedApiAdmission } from "../admission-trace";
@@ -610,6 +633,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   const sessionDetailsCache = new SessionDetailsCache();
   const PARTIAL_DETAILS_TTL_MS = 2_000;
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
+  /** Per-user budget for preparing call connections (eager, so bounded). */
+  const instantConnectRateLimit = createConnectionRateLimiter(INSTANT_CONNECT_RATE_LIMIT);
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
     c: Context,
@@ -1029,6 +1054,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         });
       }
       const agentChat = await prepareAgentChatCreate(deps, grant, workspaceId, payload);
+      // The response reads after the commit use more pooled connections at
+      // once than the create does. Ask for them now, so they open while the
+      // create runs instead of holding the response. Only a hint: it writes
+      // nothing, decides nothing and cannot fail the request.
+      await measureSessionCreatePhase(deps.observability, "connection_prewarm", () =>
+        prewarmSessionCreateResponseReads(db, acceptsCompactSessionResponse(c)),
+      );
       const create = () =>
         createSessionForRequest(deps, grant, workspaceId, payload, authorization, agentChat);
       session = await measureSessionCreatePhase(deps.observability, "core_create", () =>
@@ -1599,10 +1631,45 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
   });
 
+  // Server-to-server companion to the event read, never a browser route.
+  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-event-bindings", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const auth = await requireAccessGrantAuthorization(c, deps, workspaceId, "sessions:read");
+    if (!isToolPresentationRead(c, auth)) throw new HTTPException(404, { message: "Not found" });
+    const input = parseRequestBody(
+      z
+        .object({
+          eventIds: z.array(z.string().uuid()).min(1).max(64),
+          connections: z
+            .array(
+              z
+                .object({ serverId: z.string().min(1).max(256), connectionId: z.string().uuid() })
+                .strict(),
+            )
+            .min(1)
+            .max(128),
+        })
+        .strict(),
+      await c.req.json().catch(() => null),
+      { status: 400, message: "Invalid event selection" },
+    );
+    c.header("Cache-Control", "private, no-store");
+    return c.json(
+      await getSessionToolEventBindings(db, {
+        ...input,
+        accountId: auth.grant.accountId,
+        workspaceId,
+        sessionId: c.req.param("sessionId"),
+      }),
+    );
+  });
+
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-reviews/:approvalId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const auth = await requireAccessGrantAuthorization(c, deps, workspaceId, "sessions:read");
+    const { grant } = auth;
     const input = {
+      expectedTurnId: presentationReviewTurnId(c, auth),
       accountId: grant.accountId,
       workspaceId,
       sessionId: c.req.param("sessionId"),
@@ -2229,10 +2296,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
               promotionMode: browserActivation === "required" ? "staged" : "legacy",
             },
           );
-          if (
-            claimed.mode.model !== "gpt-live-1-boulder-alpha" &&
-            claimed.mode.model !== AZURE_LIVE_MODEL_ID
-          ) {
+          if (realtimeModelCapabilities(claimed.mode.model).transport !== "webrtc") {
             throw new CodexRealtimeBrokerError(
               "invalid_request",
               "This voice model does not use WebRTC negotiation",
@@ -2308,8 +2372,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         if (!refused) throw error;
         return refused;
       }
-      const broker =
-        claim.mode.model === AZURE_LIVE_MODEL_ID
+      const broker = resolveOpenAiLiveModel(claim.mode.model)
+        ? buildSessionOpenAiLiveBroker(
+            db,
+            settings,
+            { accountId: grant.accountId, workspaceId, sessionId, subjectId: grant.subjectId },
+            claim.mode.model,
+            deps.codexFetch,
+            { onTicket: (outcome) => observeInstantConnect(deps.observability, outcome) },
+          )
+        : claim.mode.model === AZURE_LIVE_MODEL_ID
           ? buildSessionAzureLiveBroker(
               db,
               settings,
@@ -2335,6 +2407,17 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
               },
             );
       try {
+        if (
+          providerRequest.dataChannelId !== undefined &&
+          !resolveOpenAiLiveModel(claim.mode.model)
+        ) {
+          // Only GPT-Live on the OpenAI API takes a pre-negotiated data
+          // channel (its broker decides per region).
+          throw new CodexRealtimeBrokerError(
+            "invalid_request",
+            "This voice model does not take a pre-negotiated data channel",
+          );
+        }
         const answer = await broker({
           request: providerRequest,
           signal: c.req.raw.signal,
@@ -2432,6 +2515,110 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     }
   });
+
+  /**
+   * Prepare (or refresh) a WebRTC connection for a call the caller is likely
+   * to start (OpenAI Instant Connect), so starting it makes no provider
+   * request. Nothing starts, is recorded or billed here: the provider's answer
+   * stays sealed in the returned ticket until the call starts with it as
+   * `connectionTicket`. Admission is checked now only so a call that would be
+   * refused prepares nothing.
+   */
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/webrtc/connections",
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const sessionId = c.req.param("sessionId");
+      const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      await requireAiProcessingConsent(c, deps);
+      if (!z.string().uuid().safeParse(sessionId).success) {
+        throw new HTTPException(404, { message: "session not found" });
+      }
+      const parsed = parseRequestBody(
+        PrepareSessionRealtimeConnectionRequest,
+        await c.req.json().catch(() => null),
+        { status: 422, message: "invalid realtime connection request" },
+      );
+      c.header("cache-control", "private, no-store");
+      const retryAfterSeconds = instantConnectRateLimit.admit(
+        `${grant.accountId}:${grant.subjectId}`,
+      );
+      if (retryAfterSeconds > 0) {
+        observeInstantConnect(deps.observability, "rate_limited");
+        c.header("retry-after", String(retryAfterSeconds));
+        return c.json(
+          {
+            error: {
+              status: 429,
+              code: "rate_limited",
+              message: "Too many call connections prepared; try again shortly",
+              retryable: true,
+              details: { retryAfterSeconds },
+            },
+          },
+          429,
+        );
+      }
+      try {
+        await realtimeVoiceBilling.admit({
+          accountId: grant.accountId,
+          workspaceId,
+          model: parsed.model,
+          attribution: creditDebitAttributionForGrant(grant),
+        });
+      } catch (error) {
+        const refused = await realtimeVoiceRefusalResponse(c, error);
+        if (refused) return refused;
+        throw error;
+      }
+      try {
+        if (!resolveOpenAiLiveModel(parsed.model)) {
+          throw new CodexRealtimeBrokerError(
+            "invalid_request",
+            "This voice model cannot prepare a connection in advance",
+          );
+        }
+        const prepared = await prepareSessionOpenAiLiveConnection(
+          db,
+          settings,
+          { accountId: grant.accountId, workspaceId, sessionId, subjectId: grant.subjectId },
+          {
+            model: parsed.model,
+            sdp: parsed.sdp,
+            dataChannelId: parsed.dataChannelId,
+            ticket: parsed.ticket,
+            signal: c.req.raw.signal,
+            ...(deps.codexFetch ? { fetch: deps.codexFetch } : {}),
+          },
+        );
+        observeInstantConnect(deps.observability, parsed.ticket ? "refreshed" : "prepared");
+        return c.json({ ticket: prepared.ticket, expiresAt: prepared.expiresAt.toISOString() });
+      } catch (error) {
+        if (!(error instanceof CodexRealtimeBrokerError)) throw error;
+        observeInstantConnect(deps.observability, "failed");
+        const failure = codexRealtimeHttpFailure(error);
+        deps.observability?.warn(
+          "Realtime WebRTC connection preparation rejected",
+          codexRealtimeFailureLogAttributes(error),
+        );
+        return c.json(
+          {
+            error: {
+              status: failure.status,
+              code: failure.code,
+              message: error.message,
+              retryable: failure.retryable,
+              details: {
+                reason: error.reason,
+                ...(error.providerStatus === null ? {} : { providerStatus: error.providerStatus }),
+              },
+            },
+          },
+          failure.status,
+        );
+      }
+    },
+  );
 
   /**
    * Open (or rotate) the provider WebSocket of an active realtime mode: claim
@@ -2674,8 +2861,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
       const grant = authorization.grant;
       await requireAiProcessingConsent(c, deps);
-      const beforeCommit = externalContinuationCommitAuthorizer(authorization);
-      const captureLinked = prepareExternalLinkTurnAdmission(authorization);
+      // Sync only reads membership. Use the shared fence throughout, including
+      // linked delegation: a provisioning read would lock the member row before
+      // the session, while a personal machine claim checks it after the session.
+      const membership = { membershipFence: "shared" } as const;
+      const beforeCommit = externalContinuationCommitAuthorizer(authorization, membership);
+      const captureLinked = prepareExternalLinkTurnAdmission(authorization, membership);
       if (
         !z.string().uuid().safeParse(sessionId).success ||
         !z.string().uuid().safeParse(realtimeId).success
@@ -2718,7 +2909,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           undefined,
           // External reauthorization takes the organization-membership lock,
           // which precedes the tenancy fence and the canonical session prefix.
-          Boolean(beforeCommit),
+          beforeCommit ? membership.membershipFence : false,
         );
         await publishRealtimeMutation(grant.accountId, workspaceId, sessionId, result);
         c.header("cache-control", "private, no-store");
@@ -5206,6 +5397,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           annotations: payload.annotations,
           modelContext: payload.modelContext ?? null,
           timeZone: payload.timeZone ?? null,
+          dictationRecordingIds: payload.dictationRecordingIds ?? null,
           resources: payload.resources,
           model: payload.model ?? null,
           reasoningEffort: payload.reasoningEffort ?? null,
@@ -5228,6 +5420,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         }),
       );
     } catch (error) {
+      // Core re-checks Steer authority for `steer` and `steer_or_send`; a
+      // refusal reads as "session not found", like the HTTP gate's.
+      if (
+        error instanceof SessionAuthorizationDeniedError ||
+        error instanceof SessionAuthorizationUnavailableError
+      ) {
+        throw sessionAuthorizationHttpError(error);
+      }
       return commandConflictResponse(c, error);
     }
     recordAcceptedApiAdmission(deps.observability, result);
@@ -5305,6 +5505,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             annotations: event.payload.annotations,
             modelContext: event.payload.modelContext ?? null,
             timeZone: event.payload.timeZone ?? null,
+            dictationRecordingIds: event.payload.dictationRecordingIds ?? null,
             resources: event.payload.resources ?? [],
             model: event.payload.model ?? null,
             reasoningEffort: event.payload.reasoningEffort ?? null,
@@ -5599,10 +5800,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
     assertOwnershipEnabled();
     const sessionId = c.req.param("sessionId");
-    const session = await getSession(db, workspaceId, sessionId);
-    if (!session) {
+    const storedSession = await getSession(db, workspaceId, sessionId);
+    if (!storedSession) {
       throw new HTTPException(404, { message: "session not found" });
     }
+    // A session stored on a removed backend (OpenSandbox) reports the backend
+    // it runs on now.
+    const session = withCurrentSandboxBackend(settings, storedSession);
     // Capability truth follows the ACTIVE placement, not the session's managed
     // home lease. A connected machine has no Modal group lease; treating that
     // absence as `cold` makes the client suppress the very viewer attach that
@@ -6211,7 +6415,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       grant,
       accountId: grant.accountId,
       workspaceId,
-      session,
+      // A session stored on a removed backend (OpenSandbox) is served on the
+      // backend it runs on now.
+      session: withCurrentSandboxBackend(settings, session),
       subjectId: grant.subjectId,
       waitSignal: c.req.raw.signal,
       operation,
@@ -6271,16 +6477,20 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     );
     const ctx = await channelAPreamble(c, "files:read", "artifact.publish");
     const request = await parseChannelABody(c, PublishSandboxFileArtifactRequest);
-    return c.json(
-      await publishSandboxFileArtifact(deps, {
-        grant: ctx.grant,
-        authorization,
-        session: ctx.session,
-        path: request.path,
-        visibility: request.visibility,
-        signal: ctx.waitSignal,
-      }),
-    );
+    // A large file uploads from the sandbox as a job. Callers opting in with
+    // respondAsync=true get 202 with its progress while it moves, and publish
+    // the same path again to follow it; others keep the final-only contract.
+    const respondAsync = c.req.query("respondAsync") === "true";
+    const published = await publishSandboxFileArtifact(deps, {
+      grant: ctx.grant,
+      authorization,
+      session: ctx.session,
+      path: request.path,
+      visibility: request.visibility,
+      signal: ctx.waitSignal,
+      ...(respondAsync ? { waitMs: SANDBOX_FILE_PUBLISH_WAIT_MS } : {}),
+    });
+    return published.type === "sandbox_file_upload" ? c.json(published, 202) : c.json(published);
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/fs/write", async (c) => {
@@ -6896,7 +7106,11 @@ export function sessionAuthorizationOperationForHttp(
     if (verb === "PUT") return "session.model_account.write";
     return null;
   }
-  if (suffix === "/realtime/webrtc" && verb === "POST") {
+  // Preparing a connection in advance is part of starting a call.
+  if (
+    (suffix === "/realtime/webrtc" || suffix === "/realtime/webrtc/connections") &&
+    verb === "POST"
+  ) {
     return "session.realtime.start";
   }
   if (
@@ -6917,6 +7131,10 @@ export function sessionAuthorizationOperationForHttp(
     return "session.realtime.control";
   }
   if (/^\/realtime\/[^/]+\/connections\/[^/]+\/activate$/.test(suffix) && verb === "POST") {
+    return "session.realtime.control";
+  }
+  // The call's recording for the chat's agent; only the call's owner creates it.
+  if (/^\/realtime\/[^/]+\/recording$/.test(suffix) && verb === "POST") {
     return "session.realtime.control";
   }
   if (/^\/realtime\/[^/]+$/.test(suffix) && verb === "DELETE") {
@@ -6941,6 +7159,7 @@ export function sessionAuthorizationOperationForHttp(
     return verb === "POST" ? "session.context.write" : null;
   }
   if (suffix === "/events/stream" && verb === "GET") return "session.stream.read";
+  if (suffix === "/tool-event-bindings" && verb === "POST") return "session.events.read";
   if (/^\/events\/[^/]+\/message-preview$/.test(suffix) && verb === "GET")
     return "session.events.read";
   if (suffix === "/events") {
@@ -6962,7 +7181,10 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/control" && verb === "POST") return "session.control";
   if (suffix === "/retry" && verb === "POST") return "session.control";
   if (suffix === "/sandbox-recovery" && ["GET", "POST"].includes(verb)) return "session.control";
-  if (suffix === "/steer" && verb === "POST") return "session.steer";
+  // Same gate as POST /events: `add_or_send` needs only what a Send needs.
+  // `steer` and `steer_or_send` are re-authorized as `session.steer` inside
+  // acceptSessionUserMessageWithOutcome after the body is parsed.
+  if (suffix === "/steer" && verb === "POST") return "session.append";
   if (suffix === "/human-input-requests" && verb === "GET") {
     return "session.human_input.read";
   }
@@ -8098,6 +8320,26 @@ export function sessionCreateErrorResponse(c: Context, error: unknown): Response
       422,
     );
   }
+  if (
+    error instanceof HTTPException &&
+    error.status === 422 &&
+    error.cause instanceof SessionTargetMachineOfflineError
+  ) {
+    // The new chat's machine is known but not connected: name it, so the
+    // composer can say which machine to reconnect or replace.
+    return c.json(
+      {
+        code: "SESSION_CREATE_REJECTED",
+        message: error.message,
+        details: {
+          code: error.cause.code,
+          sandboxId: error.cause.sandboxId,
+          machineName: error.cause.machineName,
+        },
+      },
+      422,
+    );
+  }
   if (error instanceof HTTPException && error.status === 422) {
     return c.json(
       {
@@ -8140,6 +8382,19 @@ export function commandConflictResponse(c: Context, error: unknown): Response {
   if (error instanceof SessionControlConflictError) {
     return c.json({ code: error.code, message: error.message }, 409);
   }
+  if (error instanceof StopNeedsConfirmationError) {
+    return c.json(
+      {
+        code: error.code,
+        message: error.message,
+        details: {
+          subSessionCount: error.subSessionCount,
+          backgroundCommandCount: error.backgroundCommandCount,
+        },
+      },
+      409,
+    );
+  }
   if (error instanceof SessionCommandIdempotencyError) {
     return c.json({ code: error.code, message: error.message }, 409);
   }
@@ -8147,6 +8402,21 @@ export function commandConflictResponse(c: Context, error: unknown): Response {
     return c.json({ code: error.code, message: error.message }, 403);
   }
   throw error;
+}
+
+function isToolPresentationRead(c: Context, auth: AccessGrantAuthorization): boolean {
+  return !!externalActorContinuationForAuthorization(auth) && !hidesCreditUsage(c, auth.grant);
+}
+
+// Only the embedding server ties a saved review to a matched event. Ordinary
+// browser and agent reads keep looking up a review by its approval id alone.
+function presentationReviewTurnId(c: Context, auth: AccessGrantAuthorization) {
+  if (!isToolPresentationRead(c, auth)) return undefined;
+  return parseRequestQuery(
+    z.object({ expectedTurnId: z.string().uuid().optional() }),
+    c.req.query(),
+    { status: 400, message: "Invalid review request" },
+  ).expectedTurnId;
 }
 
 function compactSessionResponse(c: Context): boolean {

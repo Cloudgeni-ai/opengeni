@@ -1,3 +1,8 @@
+import {
+  isTransientImageLoadError,
+  useAutomaticImageRetry,
+  useImageLoadRecovery,
+} from "../../../lib/image-load-recovery";
 import type { ArtifactCatalogItem, RetainedArtifactReference } from "@opengeni/sdk";
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, Loader2Icon, XIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
@@ -275,14 +280,14 @@ export function ArtifactViewer({
         >
           <XIcon aria-hidden="true" />
         </Button>
-        <ArtifactTypeIcon kind={item.kind} className="size-4 shrink-0 text-fg-subtle" />
+        <ArtifactTypeIcon kind={item.kind} className="size-4 shrink-0 text-og-fg-subtle" />
         <Dialog.Title className="min-w-0 flex-1 truncate text-sm font-medium">
           {item.title}
         </Dialog.Title>
         {item.kind === "image" ? (
           <ZoomControls
             controller={zoom}
-            className="mr-1 hidden border-r border-border/80 pr-2 sm:flex"
+            className="mr-1 hidden border-r border-og-border/80 pr-2 sm:flex"
           />
         ) : null}
         <div className="flex shrink-0 items-center gap-1">
@@ -301,7 +306,7 @@ export function ArtifactViewer({
           <span
             data-artifact-viewer-position
             aria-live="polite"
-            className="min-w-14 text-center text-xs text-fg-muted tabular-nums"
+            className="min-w-14 text-center text-xs text-og-fg-muted tabular-nums"
           >
             {index + 1} of {count}
           </span>
@@ -331,7 +336,7 @@ export function ArtifactViewer({
       <div
         ref={body}
         data-artifact-viewer-body
-        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-2"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-og-surface-2"
         {...(item.kind === "image"
           ? { onPointerDown, onPointerUp: onPointerEnd, onPointerCancel: onPointerEnd }
           : {})}
@@ -386,7 +391,7 @@ function useNoticeable(waiting: boolean) {
 type ImageState =
   | { kind: "loading" }
   | { kind: "ready"; artifact: RetainedArtifactReference }
-  | { kind: "failed" };
+  | { kind: "failed"; transient?: boolean };
 
 function usableImage(artifact: { available: boolean }, artifactId: string) {
   const reference = artifact as RetainedArtifactReference;
@@ -417,6 +422,10 @@ function ViewerImage({
       ? { kind: "ready", artifact: cached }
       : { kind: "loading" };
   });
+  // A server that couldn't be reached is asked again by itself.
+  useAutomaticImageRetry(state.kind === "failed" && state.transient === true, () =>
+    setRetry((value) => value + 1),
+  );
   useEffect(() => {
     let active = true;
     void sources
@@ -431,8 +440,8 @@ function ViewerImage({
               : { kind: "ready", artifact: artifact as RetainedArtifactReference },
         );
       })
-      .catch(() => {
-        if (active) setState({ kind: "failed" });
+      .catch((error: unknown) => {
+        if (active) setState({ kind: "failed", transient: isTransientImageLoadError(error) });
       });
     return () => {
       active = false;
@@ -461,8 +470,8 @@ function ViewerImage({
 
 function ImageLoading({ visible }: { visible: boolean }) {
   return (
-    <div role="status" className="absolute inset-0 grid place-items-center text-fg-subtle">
-      {visible ? <Loader2Icon aria-hidden className="size-5 animate-spin" /> : null}
+    <div role="status" className="absolute inset-0 grid place-items-center text-og-fg-subtle">
+      {visible ? <Loader2Icon aria-hidden className="size-5 animate-og-tw-spin" /> : null}
       <span className="sr-only">Loading image…</span>
     </div>
   );
@@ -471,7 +480,7 @@ function ImageLoading({ visible }: { visible: boolean }) {
 function ImageUnavailable({ title, onRetry }: { title: string; onRetry: () => void }) {
   return (
     <div role="status" className="absolute inset-0 grid place-items-center p-6 text-center">
-      <p className="text-sm text-fg-muted">
+      <p className="text-sm text-og-fg-muted">
         {title} couldn't be shown.{" "}
         <Button type="button" variant="ghost" size="sm" onClick={onRetry}>
           Retry
@@ -500,7 +509,7 @@ function ZoomableImage({
   zoom: ZoomPanController;
 }) {
   const image = useRetainedImageObjectUrl(artifact, load);
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(image.kind === "ready" ? image.url : null);
   const noticeable = useNoticeable(image.kind === "loading");
   if (image.kind === "loading") return <ImageLoading visible={noticeable} />;
   if (image.kind !== "ready" || failed) return <ImageUnavailable title={alt} onRetry={onRetry} />;
@@ -510,8 +519,8 @@ function ZoomableImage({
       src={image.url}
       alt={alt}
       naturalSize={artifact.dimensions ?? null}
-      onError={() => setFailed(true)}
-      imageClassName="rounded-md shadow-og-lg"
+      onError={onError}
+      imageClassName="rounded-og-md shadow-og-lg"
     />
   );
 }

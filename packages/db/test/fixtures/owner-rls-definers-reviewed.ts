@@ -42,7 +42,8 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.bind_scheduled_task_run_connection_authorities(uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.bind_session_site_audience()": TENANT_WRITE,
   "<data>.capture_company_brain_turn_context_snapshot()": TENANT_WRITE,
-  "<data>.capture_usage_allowance_period(uuid,uuid,jsonb,timestamp with time zone)": INNER_CAPABILITY,
+  "<data>.capture_usage_allowance_period_at(uuid,uuid,jsonb,timestamp with time zone,timestamp with time zone,bigint)":
+    INNER_CAPABILITY,
   "<data>.clone_scheduled_task_revision_authority(uuid,uuid,uuid,bigint,bigint)": SCOPE,
   "<data>.company_brain_inspect_context_receipts(uuid,uuid,text,uuid,timestamp with time zone,uuid,integer)": TENANT,
   "<data>.company_profile_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
@@ -123,8 +124,11 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.undo_governed_learning_activation(uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.upsert_organization_plan(uuid,text,text,text,timestamp with time zone,timestamp with time zone,boolean)": TENANT,
   "<data>.upsert_organization_shared_workspace_member(uuid,uuid,text,uuid,text,text,jsonb,boolean)": TENANT,
+  "<data>.usage_allowance_boundary_between(uuid,timestamp with time zone,timestamp with time zone)":
+    INNER_CAPABILITY,
   "<data>.usage_allowance_effective_period(uuid,jsonb,timestamp with time zone)": INNER_CAPABILITY,
   "<data>.usage_allowance_members(uuid,uuid)": TENANT,
+  "<data>.usage_allowance_read(jsonb,uuid,uuid)": INNER_CAPABILITY,
   "<data>.validate_scheduled_occurrence_accepted_execution()": TENANT_WRITE,
   "<data>.workspace_instruction_policy_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
   "<data>.workspace_learning_policy_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
@@ -256,6 +260,20 @@ export const OWNER_CLAIM_ROUTINES_TENANT_ACCESS: Readonly<
     access: ["select:enrollments", "select:organization_memberships", "select:sandboxes"],
     reason:
       "Reads the machine, its enrollment and its owner's membership in its caller's tenant scope, before it opens the fence inventory for the audience's chats.",
+  },
+  "opengeni_private.claim_sandbox_archive_retirements_v1(uuid,integer,bigint,bigint)": {
+    access: ["select:sandbox_leases"],
+    reason:
+      "Locks its own workspace's leases of the claimed groups FOR SHARE in its caller's tenant scope (workspace_isolation admits exactly that account and workspace), before it opens the claim for the reference check.",
+  },
+  "opengeni_private.observe_sandbox_archive_objects_v1(jsonb,bigint)": {
+    access: [
+      "select:retired_session_sandbox_groups",
+      "select:sandbox_leases",
+      "select:sessions",
+    ],
+    reason:
+      "Says why nothing names its own workspace's unreferenced groups (a lease row, a deleted chat, the group's chats) in its caller's tenant scope (workspace_isolation admits exactly that account and workspace); the open claim only adds that workspace's private chats.",
   },
   "opengeni_private.sync_slack_installation_binding()": {
     access: ["insert:slack_installation_bindings", "update:slack_installation_bindings"],

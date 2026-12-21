@@ -30,7 +30,7 @@ export function AppServerStatusLineView({
     <button
       type="button"
       data-app-server-status=""
-      className="mr-1 min-w-0 truncate rounded-sm text-2xs font-medium text-danger hover:underline focus-visible:outline-2"
+      className="mr-1 min-w-0 truncate rounded-og-sm text-og-2xs font-medium text-og-danger hover:underline focus-visible:outline-2"
       title={
         detail ? `${detail} Ask in the app's chat to fix it.` : "Ask in the app's chat to fix it."
       }

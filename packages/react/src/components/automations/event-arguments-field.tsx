@@ -69,7 +69,7 @@ export function EventArgumentsField({
         />
       ))}
       {error ? (
-        <p role="alert" className="m-0 text-xs leading-4.5 text-danger">
+        <p role="alert" className="m-0 text-xs leading-4.5 text-og-danger">
           {error}
         </p>
       ) : null}

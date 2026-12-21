@@ -1,5 +1,465 @@
 # @opengeni/worker-bundle
 
+## 6.60.0
+
+### Patch Changes
+
+- fcdb3e3: The artifact materializer's codec children no longer fail or hang at start-up on hosts with many CPUs or when several start at once. Their process limit used to count every task of the materializer's user, including the materializer's own threads and the other children, and Bun sizes its thread pools from the CPU count. The limit is now set inside each child's own user namespace, so it counts only that child's tasks, and the child's thread pools are pinned so it needs the same few tasks on any host. `OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES` keeps its default of 64 and now has a minimum of 20. The image build and CI start the child at least 4 at a time, and CI also checks that its task count does not grow with the CPU count.
+- 5b51bf8: The materializer startup check now enforces the same ten-task budget on every CPU set. A child that uses fewer threads on two CPUs no longer causes a healthy four-CPU startup to fail the release check. Production limits are unchanged.
+- 2d6cc67: Add organization instructions: one versioned instruction text that organization owners and admins set for every agent in every workspace of the organization. It is composed after the platform core prompt and before each workspace's own instructions, frozen per accepted turn like workspace governance, and given its own allowance on top of the composed governance size limit. New `GET`/`PUT /v1/organizations/:organizationId/instruction-policy`, `GET .../revisions/:revisionId` and `POST .../rollback` routes with matching SDK methods; agents can read it but never change it, and PostgreSQL refuses a write by anyone but the organization's owners and admins. Saves and rollbacks stay off until `OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED=true`, which an operator sets once every turn worker composes organization instructions.
+- e8e86af: An organization or personal Sandbox Environment's provider image is refreshed again when a chat in another workspace uses it. The refresh now reads the version in the workspace its rows live in, which the turn's materialized environment names (`homeWorkspaceId`). Before, it looked in the chat's workspace, never found the version, and asked again on the next turn every day. A verification whose version or change is not in its workspace now fails as `RigVerificationTargetNotFoundError`, whose wording the logs keep.
+
+  A scheduled run whose turn failed keeps the turn's failure code, its `recoveryHint`, a capacity wait's reason and, for a subscription refusal, its refusal class and model, in the new `scheduled_task_runs.turn_failure` column; `error` stays `scheduled_turn_failed`. A schedule whose turn found no subscription whose plan includes its model now pauses itself and tells its owner to choose another model or connect a subscription that includes it, since every later run fails the same way. Failures that clear by themselves, such as usage limits, keep the schedule running as before.
+
+- 8fc4b25: When a chat's first request switches to another API key because the original key ran out of credit, generate its title on the answering route instead of sending it to the exhausted key.
+- 7686dd4: Files move in and out of browsers and file storage without Opengeni size caps. Only the limits of the systems underneath remain: disk space, the storage backend's largest object, and Chrome's one-megabyte native messaging message.
+
+  - Uploading into the person's own Chrome without the extension's file access has no 32 MiB limit. Bytes still go in chunks that fit Chrome's message limit, and the page now decodes them into one reused buffer and keeps the file as Blobs, so page memory stays flat however large the file is. The extension popup shows a "File uploads" section with a button to the extension's settings page when file access is off, since direct access is faster.
+  - Browser downloads have no 5 GiB per file and 10 GiB per session limits. A download that would fill the disk, or that Chrome stops for lack of space, fails with `download_disk_full`.
+  - Staging workspace files into a browser for upload has no 5 GB total and no fixed 18-minute limit. A transfer now fails only when it stops moving for two minutes, and the client joins it in bounded waits for as long as it moves. Staged files are deleted once the page that received them is gone. Saving a browser download to storage works the same way.
+  - An upload action's deadline follows the size of its files instead of always allowing the controller's 20-minute maximum.
+  - Sandbox file transfers (publishing a sandbox file, importing a file into a sandbox) run as jobs inside the sandbox that a repeated request joins, so no single API request is held open for a multi-gigabyte transfer. A job is an internal retained command of the sandbox: it keeps the sandbox in use while it runs, is never shown as a background command, and an abandoned one is stopped by the existing idle command containment. `POST .../artifacts/publish?respondAsync=true` answers 202 with `type: "sandbox_file_upload"` progress until the receipt is ready; the browser download save route answers 202 with state `importing`, and the recording save route with state `saving`, while they wait on such a job. The SDK follows all three.
+  - The `browser_download_save` tool no longer blocks for the whole transfer. Each step asks the route to wait only as long as the time left allows (the new `waitMs` query with `respondAsync=true`, at most 90 seconds, and the SDK option of the same name), so the call provably returns by its bound. After about 150 seconds it returns the save's progress with a message to call again with the same arguments, which joins the running save, as `sandbox_file_publish` does. The save route accepts `joinRunning=true` (with `respondAsync=true`) to follow a running save of the same request under another operation id, and the SDK's new `saveBrowserDownloadStep` makes one such bounded step.
+  - File storage takes files beyond one PUT's limit. `createUpload` plans S3 multipart uploads or Azure Blob blocks above a threshold (1 GiB by default) and `completeUpload` finishes them on the server; GCS keeps one signed PUT up to its 5 TiB maximum. Each upload records whether it was planned in parts, so a single-PUT upload makes no extra storage calls. Planning the same upload again reuses its part upload and signs every part again; parts already sent stay, and a part sent again replaces the earlier copy. Server-side streams use parts only above the backend's single-PUT limit, with fixed buffers, so their memory does not grow with size.
+  - `POST /v1/files/uploads` accepts `multipart: true` and returns `parts` for large files. Clients that do not send `multipart` get one PUT as before, and a 413 that says to send parts when a file is larger than one PUT. The SDK's `uploadFile` sends parts four at a time and resends a failed part after a randomized, growing pause.
+  - Browser download saves and sandbox file publishing upload in parts when the browser controller says it can send them; older controllers keep one PUT up to the backend's single-PUT limit. The upload reaper aborts the parts of an expired upload and deletes the object even if the abort fails.
+  - On AWS, the runtime role also needs `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`; the Terraform module grants them, and docs/deployment.md lists them for self-managed buckets.
+
+  Changes that API consumers must handle:
+
+  - The browser download failure code `download_quota_exceeded` is renamed `download_disk_full`, since the only remaining reason is a full disk. Clients that match on the old code must match the new one.
+  - `GET /v1/config` reports `fileUploads.maxSizeBytes` as the storage backend's largest object (5 TiB on S3-compatible storage and GCS, about 190 TiB on Azure Blob) instead of 5 GB. Files above the backend's single-PUT limit (5 GB on S3, 5000 MiB on Azure) must be uploaded with `multipart: true`.
+  - `browser_download_save` may now return a progress result (optional `state`, `operationId`, `downloadId`, optional `transferredBytes` and `sizeBytes`, and `message`) instead of the receipt; Code Mode and other tool callers that read `destinationPath` or `fileId` must check for `state` first.
+
+  During a rolling deploy, while replicas of the old and new versions both serve. The old version has no transfer jobs: it publishes a sandbox file and imports a browser download synchronously inside one request.
+
+  - Old replicas publish sandbox files with one PUT up to 5 GB and refuse larger files. A publish that lands on an old replica uploads the whole file again from the start under the same object key; the result is the same bytes.
+  - An upload planned in parts by a new replica cannot be completed by an old one; the next request on a new replica completes it.
+  - The old save route ignores `waitMs` and `joinRunning`. It imports synchronously, holding the request for the whole import, so a `browser_download_save` step that lands on an old replica can outlast the tool's bound, and a step that follows a running save under a new operation id starts a fresh save there instead of joining it.
+  - The old import writes its own temporary file (`.opengeni-download-<operation>-<frame>.tmp`) and commits it from the API, while a new replica's job writes `.opengeni-download-<operation>.tmp` and commits inside the job. If both run for the same save, the destination checks let only one write the file, and the other fails as if something else had created the destination.
+  - Old replicas and workers do not read the new `purpose` column. On Connected Machines and compute sandboxes they may list an internal transfer job as a background command, and an old worker may report its end like one and wake the session. Old workers also do not run a settled job's cleanup, so its job directory and any partial import file stay until a new replica's next launch or settle on that sandbox removes them.
+  - Migration 2075 adds `purpose` to retained processes and background commands, `internal_output_tail` to background commands, `transfer_partial_path` to retained processes, and the upload plan columns; old replicas ignore them.
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [2d6de27]
+- Updated dependencies [fce46ac]
+- Updated dependencies [9e517c7]
+- Updated dependencies [23ab07f]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [14ef71d]
+- Updated dependencies [e8e86af]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/runtime@6.60.0
+  - @opengeni/db@6.60.0
+  - @opengeni/config@6.60.0
+  - @opengeni/core@6.60.0
+  - @opengeni/sdk@6.60.0
+  - @opengeni/observability@6.60.0
+  - @opengeni/storage@6.60.0
+  - @opengeni/capabilities@6.60.0
+  - @opengeni/codemode@6.60.0
+  - @opengeni/codex@6.60.0
+  - @opengeni/decisions@6.60.0
+  - @opengeni/documents@6.60.0
+  - @opengeni/events@6.60.0
+  - @opengeni/github@6.60.0
+  - @opengeni/interaction@6.60.0
+  - @opengeni/orchestrator@6.60.0
+  - @opengeni/tool-gateway@6.60.0
+  - @opengeni/vaults@6.60.0
+  - @opengeni/vaults-bitwarden@6.60.0
+  - @opengeni/vaults-keeper@6.60.0
+  - @opengeni/vaults-onepassword@6.60.0
+  - @opengeni/vaults-protonpass@6.60.0
+  - @opengeni/jev@6.60.0
+  - @opengeni/agent-proto@6.60.0
+  - @opengeni/antigravity-subscription@6.60.0
+  - @opengeni/network@6.60.0
+  - @opengeni/subscriptions@6.60.0
+  - @opengeni/xai-subscription@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- d5576a9: A retained file read that fails because temporary storage credentials expired or are still being renewed counts as a read whose cause can't be told (`retained_attachment_unavailable`): the turn gets its few retries and continues once the credentials are renewed, instead of failing as refused storage. On AWS S3 with the SDK's default credentials (for example a web identity role, IRSA), STS can answer the hourly renewal with an HTTP 400 such as `IDPCommunicationError` that AWS documents as passing, and S3 answers an expired session token with `ExpiredToken`. Storage that refuses access for good (access denied, bad keys, a missing bucket or object) still fails the turn at once.
+
+  Throttling and request timeouts count as storage that can't answer right now, whatever their HTTP status: AWS STS throttles a credential renewal with HTTP 400 (`Throttling`), and S3 answers a request timeout with HTTP 400 (`RequestTimeout`). Such a turn waits for storage like any other outage instead of failing as refused.
+
+  A turn waiting for file storage that also loses its database connection while recording the wait keeps recovering while workers of different versions run side by side during a deploy.
+
+- Updated dependencies [d5576a9]
+  - @opengeni/storage@6.59.1
+  - @opengeni/core@6.59.1
+  - @opengeni/documents@6.59.1
+  - @opengeni/agent-proto@6.59.1
+  - @opengeni/antigravity-subscription@6.59.1
+  - @opengeni/capabilities@6.59.1
+  - @opengeni/codemode@6.59.1
+  - @opengeni/codex@6.59.1
+  - @opengeni/config@6.59.1
+  - @opengeni/contracts@6.59.1
+  - @opengeni/db@6.59.1
+  - @opengeni/decisions@6.59.1
+  - @opengeni/events@6.59.1
+  - @opengeni/github@6.59.1
+  - @opengeni/interaction@6.59.1
+  - @opengeni/jev@6.59.1
+  - @opengeni/network@6.59.1
+  - @opengeni/observability@6.59.1
+  - @opengeni/orchestrator@6.59.1
+  - @opengeni/runtime@6.59.1
+  - @opengeni/sdk@6.59.1
+  - @opengeni/subscriptions@6.59.1
+  - @opengeni/tool-gateway@6.59.1
+  - @opengeni/vaults@6.59.1
+  - @opengeni/vaults-bitwarden@6.59.1
+  - @opengeni/vaults-keeper@6.59.1
+  - @opengeni/vaults-onepassword@6.59.1
+  - @opengeni/vaults-protonpass@6.59.1
+  - @opengeni/xai-subscription@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- adace2c: Portable compaction on Chat Completions routes, including Gemini through Antigravity, now summarizes on the same prepared request as the chat's ordinary requests: the same system instruction, tool declarations, settings (output cap included) and history, with the checkpoint prompt and a text-only instruction appended. The checkpoint reads the prompt cache the chat already warmed instead of re-reading the whole conversation uncached. Its stored summary is held to the compaction output budget, and only a `stop` finish counts as a summary. A checkpoint inside a turn stores the same history as before. An idle or `/compact` checkpoint on these routes now prepares the agent first, as on Responses and Claude, so it stores the same form they do: the turn's current context items stay ahead of the summary.
+- d8f8390: A turn whose history needs a stored file (an uploaded image, a pasted text or a retained screenshot) now waits while Opengeni's own object storage can't be reached, instead of failing the chat after five quick retries. A store that is down or restarting (connection refused, a timeout, a DNS failure, an HTTP 5xx or throttling) is a dependency wait like Opengeni's own tool service: no retry budget, retries that settle at one a minute, and the chat shows that it is waiting for file storage. A read that can never succeed (the object is missing, its bytes no longer match their checksum, or storage refuses access or is not configured) now fails the turn at once with `retained_attachment_unreadable` and says retrying won't help. A read whose cause can't be told keeps the five retries it had.
+
+  Images in the web and desktop app (agent icons, avatars, logos, attachment thumbnails and previews) that failed to load while their server was unreachable now load again by themselves once it is back, without a page reload: they show their fallback and are tried again after growing pauses, and at once when the page comes back into view, the connection returns or another image recovers.
+
+- 9bc57aa: Under a model route fallback, a turn's model request events now name the route each request was sent on (the fallback route after the chosen route refused it), matching the usage they record. Calls of the same turn now follow the turn's probe of an exhausted route: a call made while the probe is in flight waits for its outcome, and a session title generated by its own workflow is routed after the turn's request instead of before it, so it no longer stays on the fallback route once the probe has switched the turn back.
+- Updated dependencies [95fbc4a]
+- Updated dependencies [12343f7]
+- Updated dependencies [adace2c]
+- Updated dependencies [c236bc7]
+- Updated dependencies [d8f8390]
+- Updated dependencies [95fbc4a]
+- Updated dependencies [9bc57aa]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/runtime@6.59.0
+  - @opengeni/sdk@6.59.0
+  - @opengeni/db@6.59.0
+  - @opengeni/storage@6.59.0
+  - @opengeni/capabilities@6.59.0
+  - @opengeni/codemode@6.59.0
+  - @opengeni/codex@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/core@6.59.0
+  - @opengeni/decisions@6.59.0
+  - @opengeni/documents@6.59.0
+  - @opengeni/events@6.59.0
+  - @opengeni/github@6.59.0
+  - @opengeni/interaction@6.59.0
+  - @opengeni/observability@6.59.0
+  - @opengeni/orchestrator@6.59.0
+  - @opengeni/tool-gateway@6.59.0
+  - @opengeni/vaults@6.59.0
+  - @opengeni/vaults-bitwarden@6.59.0
+  - @opengeni/vaults-keeper@6.59.0
+  - @opengeni/vaults-onepassword@6.59.0
+  - @opengeni/vaults-protonpass@6.59.0
+  - @opengeni/jev@6.59.0
+  - @opengeni/agent-proto@6.59.0
+  - @opengeni/antigravity-subscription@6.59.0
+  - @opengeni/network@6.59.0
+  - @opengeni/subscriptions@6.59.0
+  - @opengeni/xai-subscription@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- f5ebdfb: Keep completed tool results during recovery when another function in the same response fails before the batch returns.
+- cdbab11: The artifact materializer's codec child starts reliably again under its production limits. Since the materializer is compiled with Bun 1.5, the child's runtime reservations (mimalloc's 1 GiB arena, JavaScriptCore's self-sizing structure heap, glibc's per-thread arenas and a larger executable) could fill the address-space limit before the codec ran, so start-ups aborted depending on the limit and CPU count and the pods crash-looped. The child now runs with every runtime reservation pinned to a fixed size, and its address-space allowance is derived from those sizes and the executable's size, so the memory budget is memory the codec can use and the JIT stays on. The default child memory budget rises from 512 MiB to 1 GiB, so the memory a child can really use stays about where it was before (the JavaScript heap used to borrow mimalloc's 1 GiB reservation on top of the budget). The materializer image runs tini as PID 1 so sandbox processes are reaped and no longer exhaust the child's process limit. The image build starts the child 200 times under the production limits for the default and smallest budgets, CI repeats that through the full sandboxed launcher, and a failed start names the limits it ran under. The Helm chart renders the materializer's numeric settings as integers.
+- c06fa87: Session archives (the bundle and transcript of an archived chat, and the files the secret history scrub rewrites) are now compressed with a 128 MiB zstd window and long-distance matching, still at level 9. Chat histories repeat content far apart, which the old window could not see: a real 210 MB bundle shrinks from 31.7 MB to 25.4 MB at the same CPU time, using about 90 MiB more memory while a large file is written. The decoded bytes are unchanged. Existing archives read back as before, and every default zstd decoder reads the new ones.
+- c762352: Workspace captures no longer write a separate tree-index object next to each manifest. Nothing read it: the manifest carries the same tree and is what every reader loads. A new operator command, `bun run operator:workspace-capture-storage-sweep`, reports (and with `--apply` removes) capture objects no reader can reach: tree-index objects from older releases, objects of failed captures, and objects no capture row names that are older than a day. Keys an available capture names are never deleted. See docs/workspace-capture-storage.md.
+- Updated dependencies [fb22da1]
+- Updated dependencies [41f0038]
+- Updated dependencies [9719678]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6309d81]
+- Updated dependencies [296c064]
+- Updated dependencies [715569b]
+- Updated dependencies [6ff4131]
+- Updated dependencies [412fd9f]
+- Updated dependencies [c06fa87]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [340e61e]
+- Updated dependencies [d87cd55]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [7dcc7cc]
+- Updated dependencies [c762352]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/db@6.58.0
+  - @opengeni/runtime@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/sdk@6.58.0
+  - @opengeni/core@6.58.0
+  - @opengeni/storage@6.58.0
+  - @opengeni/orchestrator@6.58.0
+  - @opengeni/network@6.58.0
+  - @opengeni/capabilities@6.58.0
+  - @opengeni/codemode@6.58.0
+  - @opengeni/codex@6.58.0
+  - @opengeni/decisions@6.58.0
+  - @opengeni/documents@6.58.0
+  - @opengeni/events@6.58.0
+  - @opengeni/github@6.58.0
+  - @opengeni/interaction@6.58.0
+  - @opengeni/observability@6.58.0
+  - @opengeni/tool-gateway@6.58.0
+  - @opengeni/vaults@6.58.0
+  - @opengeni/vaults-bitwarden@6.58.0
+  - @opengeni/vaults-keeper@6.58.0
+  - @opengeni/vaults-onepassword@6.58.0
+  - @opengeni/vaults-protonpass@6.58.0
+  - @opengeni/xai-subscription@6.58.0
+  - @opengeni/jev@6.58.0
+  - @opengeni/agent-proto@6.58.0
+  - @opengeni/antigravity-subscription@6.58.0
+  - @opengeni/subscriptions@6.58.0
+
+## 6.57.0
+
+### Minor Changes
+
+- 90509d5: Add a default-off personal Google Antigravity subscription adapter for managed deployments. Sign-in uses the OAuth client of Google's Antigravity CLI (the deployment supplies its id, secret and redirect) and the person pastes back the code Google shows; every request is then written the way that CLI writes it. Opengeni owns Gemini tool calls and history. A missing grant or model never routes the request to a paid Gemini API.
+- 65b1206: Let an organization's API-key model route continue on another of its routes when the provider definitively refuses because the account is exhausted. A route entry in the model account fallback order (`"organization-openai/*": ["organization-azure-openai/*"]`) names the routes that serve the same model under the same upstream id. The refused request runs again at once on the next eligible route in the same model call, for the agent, compaction and session titles, and usage is recorded on the route that served it. The exhausted route is skipped for five minutes, then probed, and the first success switches back. State is shared through the new `model_route_exhaustions` table. The session's chosen model never changes, and turns without an eligible fallback behave as before.
+- f1a565d: The Postgres orchestrator now repairs work that stopped progressing. Once a minute, one control worker looks for sessions, turns, wake-ups, scheduled tasks and background jobs that are past due, and moves them on through the engine's normal path, so nothing runs twice. Every case is counted in `opengeni_orchestrator_stuck_work_total{kind,action}` and logged with its ids, and the Helm chart adds alerts for repairs, for work that stays stuck and for a checker that stops reporting. Nothing changes with the default Temporal engine. See "Stuck work" in `docs/postgres-orchestrator.md`.
+- f1a565d: Opengeni can run without Temporal. Set `OPENGENI_ORCHESTRATOR=postgres` to run session loops, turn dispatch, background jobs and scheduled tasks on PostgreSQL. Temporal stays the default, and nothing changes unless you set it.
+
+  - `OPENGENI_ORCHESTRATOR` (`temporal` or `postgres`, default `temporal`) picks the engine for new work.
+  - `OPENGENI_ORCHESTRATOR_DRAIN` (`auto`, `true` or `false`, default `auto`) keeps the other engine running until the work it owns has finished, so you can switch and switch back without stopping chats.
+  - `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` (default 60000), `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` (default 512), `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX` (default 10) and `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` (default 3) tune the Postgres engine.
+  - Temporal settings in `runOpenGeniWorker` and the API are optional when the Postgres engine is selected. Existing options and exports are unchanged.
+  - Helm (`orchestrator.backend`, `orchestrator.drain`), Terraform (`orchestrator`, `temporal.mode = "none"`) and local development can install Opengeni without a Temporal server.
+
+  See `docs/postgres-orchestrator.md` for the design and the switch-over steps.
+
+- 0aad95c: Workspace archive tars that nothing references any more can now be retired. Until now a published archive was never deleted, so superseded revisions and every archive of a sandbox whose chats were deleted or archived stayed in object storage forever. The sandbox reaper can now list the archive prefix, keep unreferenced archives in a quarantine and, once they have stayed unreferenced for the whole quarantine, delete them one exact key at a time. It is off by default: set `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT=preview` to only record what would go, and `enforce` to delete. `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS` (default 7 days) and `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS` (default 24 hours) tune it, and `bun run operator:sandbox-archive-retirement-summary` shows what enforce would delete. The database routines it needs are granted in a later release; until then the sweep reports itself unavailable. Object storage adapters gain an optional `listObjects`.
+
+### Patch Changes
+
+- 7c35d1a: The Steer route accepts `delivery: "add_or_send"`: the message is added to the running turn, which reads it at its next model step and keeps going without being replaced; its pending approvals and questions stay open. It needs only Send's permission. When nothing is running, or the running turn cannot read it as its own sender's input, it runs as its own turn like a Send that never steers or replaces a wait. `steerMessage` in the SDK takes the new option.
+
+  Hosts that authorize sessions themselves now see `session.append` at the `/steer` HTTP gate, as on `/composer-draft/submit`; `session.steer` is still checked for `steer` and `steer_or_send`.
+
+- 425c5e6: Agent steps, tool calls and routed sandbox operations now report where their time goes, by phase, so the work between one model response and the next request can be attributed.
+- 46a15d5: Automatic context compaction now runs only when it can shrink the request. When the part of a request compaction cannot shrink (instructions, tool schemas, kept messages, the current turn) was already above a model's automatic limit, the worker used to compact after every model step, replacing the model's newest tool results with a summary each time, until a repeated checkpoint failed the turn with `context_compaction_failed`. An automatic checkpoint now waits until the history since the previous checkpoint is at least the summary budget (20,000 tokens on ordinary windows); one that cannot shrink the request no longer fails a turn whose request still fits the model's real window. An idle checkpoint request with too little new history is skipped with the new `too_little_new_history` reason. Overflow, request-size, stored-size and image triggers and `/compact` are unchanged.
+- ee2dcc8: Self-hosted deployments can transcribe meetings, dictation and the live transcript with Amazon Transcribe in their own AWS account, signed with the deployment's AWS identity. `OPENGENI_AWS_TRANSCRIBE_REGION` turns it on; nothing changes without it.
+
+  Recorders name the live protocols they speak, so a client from before Amazon Transcribe gets a clear "update the app" refusal instead of a live transcript it cannot open. The console now allows the live transcript connections of ElevenLabs, OpenAI and Azure OpenAI as well.
+
+- e87bcbe: A turn waiting for model capacity now costs workflow work in proportion to its checks and wakes, not to the minutes it waits. Two things made a waiting turn start a new workflow run about once a minute. First, its next check was pinned to the 60-second lifetime of the accounts' model lists, because each check read the lists again and every fresh list's expiry counted as a reason to look again. Now only a list that alone keeps a usable account from the turn sets a recheck at its expiry, and otherwise the waiter's own backoff of one to fifteen minutes applies. Second, the wait started a new workflow run before every sleep. Now it keeps checking in one run until that run's history reaches 250 events, which still keeps replay short when many waiting turns wake together. A wake, Pause, Steer or Cancel that arrives while a check is running now triggers another check at once, and every capacity change still wakes waiting turns immediately. Workflows already running keep replaying as recorded.
+- f7081ae: When an agent is refused for a missing card (opening a browser or a computer on the Free plan), the chat now shows Add a card at that step right away, and still shows it when the chat is opened again later: the refusal is recorded as a new session event, `sandbox.card_required`. Back from adding the card it is verified without another step, and the chat it was added from continues by itself. A chat embedded in another product opens the card page in the person's browser instead, which confirms the card on the Billing page; the embedded chat says so up front, watches for the card, and is continued with a message once the card is added. The agent is told to point to that prompt instead of starting card setup itself or sending the person to payment settings.
+
+  Verifying a card for the Free plan now works from a chat and from Billing. An agent acting as the organization's owner can start card verification and hand over the Stripe page; before, its call was refused with "Only the organization owner can add its card" even for the owner. Billing shows Verify your card while the organization still needs one, since a card saved under Payment details does not count.
+
+- 53e31d0: Claude no longer reads Opengeni's inert search text as its own earlier words. A Claude web search that can no longer continue never ran and is left out of later requests, and a search result that cannot be sent back natively becomes a labelled search record in the next user message instead of text in Claude's reply. Claude had copied that text into its next visible message. Searches stored before this change keep exactly what their earlier requests sent, so no conversation loses its prompt cache.
+
+  A Claude message that only copies that older text is now hidden from the chat transcript, counts as an empty reply, and is replayed as a short note. Copies stored before this change keep their bytes.
+
+- 06e2474: A workspace or organization compaction limit saved for a Claude subscription model now applies whichever of the model's IDs a turn runs under. The same model is listed as `claude/<model>`, `workspace-claude-subscription/<model>` and `organization-claude-subscription/<model>`; the limit was read only under the exact ID it was saved with, so a turn resolving the model under another ID kept compacting at the model's default. When more than one ID holds a value the lower one applies, and saving or resetting a limit now clears the model's other IDs.
+- f17a642: Credential profile variables now reach commands on Opengeni compute sandboxes. Before, a command got them only when it also used a secret reference.
+- 078fba8: Large shell outputs are truncated faster on compute sandboxes, Connected Machines, Modal and durable Docker and local shells. Set `OPENGENI_SANDBOX_SDK_OUTPUT_TRUNCATION=1` to switch back to the previous implementation.
+
+  Compute and Connected Machine file reads wait for each chunk before checking access for the next one, restoring the original timing of permission checks.
+
+- f1a565d: A reply that comes with a web search or a generated image is now saved to the conversation in the same write that shows it, like any other reply. Before, a worker that stopped between showing such a reply and saving it left a recovered turn that answered a second time.
+- 14c55da: Knowledge vector indexing keeps working while work remains and takes turns between organizations. One pass used to embed at most 2 jobs of 32 chunks every 15 seconds (256 chunks per minute), in strict oldest-first order, so one large import held back every other organization's new entries. A pass now runs rounds until nothing is due or its time budget is spent, paced by a long-run chunk cap (256 chunks per minute by default) that holds across passes and control workers: each request waits until the cap allows its own chunks, so a one-chunk note is sent within a quarter of a second instead of after a full round's allowance, a job waits only after its funding and other gates have passed (outside its transaction, which is rolled back first so the gates' writes such as the frozen billing mode are not kept, with every gate run again in the transaction that sends the request) so a job that will not be sent never delays the next one, a request's chunks are counted when it is sent, a rate below the configured round sends smaller requests, and an indexing request is sent once (`embedMany(texts, { retry: false })`; the job's backoff retries it, search requests keep the client's retries), so any 60 seconds hold at most the rate plus one round, and the claim gives one place to the longest-waiting job and the others to one job per organization in turn. Every per-batch gate (funding, allowances, usage limits, EU residency) is unchanged. New settings: `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` (4), `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` (32), `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` (180000; 0 restores one round per pass) and `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` (256; raise it up to your embedding provider's quota, 0 removes the cap for unlimited indexing). The cap is a long-run limit, not a promise of unchanged embedding usage: the old schedule reached 256 chunks a minute only with full 32-chunk jobs (a backlog of one-chunk notes went at 8 a minute), while the new pass uses the cap whenever work is due. Size provider headroom from the burst bound, the cap plus one round in any 60 seconds (384 chunks with the defaults), leaving room for search traffic. A chunk is a Knowledge excerpt of up to 1,200 UTF-16 code units with the entry title added (`OPENGENI_DOCUMENT_CHUNK_SIZE` does not change it); token usage depends on the text, so measure representative inputs. New control-worker metrics: `opengeni_knowledge_index_chunks_embedded_total`, `opengeni_knowledge_index_jobs_total`, `opengeni_knowledge_index_passes_total`, `opengeni_knowledge_index_oldest_due_wait_seconds` and `opengeni_knowledge_index_due`. A locked job never hides a due job behind it from the claim. A pass ends itself inside its five-minute activity timeout: no round starts after the pass budget (at most 4:00, read immediately before each claim), and at a fixed hard stop at 4:30, or whenever the activity is cancelled, no further request starts, the request in flight is aborted (`embedMany(texts, { signal })`) and the jobs the round had not finished go back to the queue due at once, without a backoff or a failed attempt (`outcome="released"`, `ended="hard_stop"`); a request the provider answered before the stop keeps its own outcome, stored or failed with its backoff. Migrations 2048 and 2049 are rolling.
+- e8af5f1: Agents can reach the right passage of a long Knowledge source. A `knowledge_search` card now says where its passage starts (`at`, the character offset `knowledge_get` accepts) and lists up to two further matching passages of the same entry in `more`. A card with an offset also names the revision that was searched (`revisionId`), which the reader passes to `knowledge_get` with the offset, so an entry republished between the search and the read cannot shift the text under it; a revision that is no longer readable is refused (`found: false`, `reason: "revision_not_readable"`) and never answered from another revision. `knowledge_get` takes `find`, a phrase or a few words, and returns where they occur in the entry and a page that starts at the first match; it reads the stored text, so it also works while the vector index is pending or search has fallen back to keywords. When the phrase occurs nowhere in the entry, `find` lists the places where the most of its words occur close together as whole words, in reading order, and `more` with an `offset` past the last match continues with exactly the matches one long listing would show next. A page opened by `find` leads with at most a quarter of `maxChars`, so the match starts inside even a short page, and no page starts or ends inside a surrogate pair. Reads without `find` return what they returned before.
+
+  Both agent search tools ask for up to three matching passages per entry (migration 2035, rolling); index chunks that share text with a passage already chosen do not count towards the three. HTTP and SDK lists and `knowledge_prepare_save` still return one excerpt per entry. `@opengeni/db` exports `KNOWLEDGE_SEARCH_MAX_PASSAGES` and the `passages` option of `listKnowledgeEntries`; `@opengeni/core` exports `readKnowledgeContent`, `findKnowledgePassages` and `knowledgeEntryNotFound`.
+
+- 1dad585: An agent's next turn no longer waits for the previous turn's workspace snapshot when it can start at once, a goal's next turn no longer waits for the turn-end workspace capture, and a child's result reaches its parent before the child's own turn-end capture. The capture checks for new work more cheaply, keeps its review revision when the next turn must still wait, and a past-deadline wait that a later turn already answered no longer makes it check repeatedly. On the Postgres engine, looking up a workflow's latest run reads one row per queue instead of every run it kept.
+- 86641c3: Postgres orchestrator (`OPENGENI_ORCHESTRATOR`) fixes for workspaces listed to run on it. With the default Temporal engine and no workspace listed, one thing changes: a start of a background workflow (a session title, a recording, a video, a credential renewal) whose Temporal request hangs now fails after 30 seconds and is retried by its caller.
+
+  - Background commands keep their cloud credentials after their turn while a worker's Postgres engine is still starting. The renewal now starts at once instead of being retried for up to 4 minutes and then removed.
+  - A workflow start whose Temporal request hangs no longer holds up a workspace move indefinitely. Each start now has 30 seconds to reach its engine and is retried after that.
+  - A worker whose job lanes or schedules fail to start after its Postgres engine starts no longer refuses its listed workspaces' new work meanwhile.
+  - A process with `OPENGENI_ORCHESTRATOR_DRAIN=false` no longer starts a listed workspace's work on Temporal or runs its sessions' Temporal turns. It refuses those workspaces' new work and logs an error naming them. If only the cutover marker is left after a rollback, it logs one warning to clear it.
+  - After a rollback from a Postgres primary, a retried agent publish move is no longer started again on Temporal.
+
+- ee9a6ad: Realtime voice calls get three fixes. Messages from other agents and finished-worker results that wait for the session agent during a call now reach the voice as labelled, silent context it must not say as its own status. A turn that ends with `wait_for_input` now gives the call its `reply` as the turn's answer even when no person's message started the turn, such as the turn that placed an agent call; `turn.completed` still records `reply` only for a turn that answers a person's message. A delegation that repeats the call's latest delegation word for word, while that work is still running and the person has said nothing new, no longer restarts the work: the running turn answers through the newest delegation instead. A call now starts with only the earlier conversation (the person's words and the assistant's replies): the compaction checkpoint summary is no longer replayed as if the person said it, the agent's developer context items are no longer replayed as voice instructions, and the voice instructions say that history may be out of date rather than calling it authoritative.
+- 4e641c5: Record one usage row for every meeting transcript, also when nobody is charged for it (credit billing off, or the workspace's own key): the audio sent to the model and its estimated provider cost, under the meeting's recording and version.
+- 9d28b33: Record the usage a provider bills for Responses requests that do not complete. A failed or incomplete response's reported usage was dropped because the request failed before its usage reached the turn, and a request interrupted after the provider created it (cancelled, disconnected, or superseded by new user input) was recorded with zero tokens or not at all. Each such call now leaves one Insights call fact marked `failed`, `incomplete` or `interrupted` (new nullable `model_call_facts.response_status`), with the provider-cost estimate and no credit charge. An interrupted call reports no usage, so its fact records a local estimate of the request and streamed output, marked by the new nullable `model_call_facts.usage_estimated`. Retries are separate responses and are never double counted.
+- cb38486: Recover a child's result without reporting it twice when its worker stops after recording a workspace revision. If a turn deferred its recovery snapshot for queued work but cannot release its sandbox, try the normal checkpoint while the turn still owns the box.
+- f1a565d: A turn recovered after its answer was committed no longer answers twice. When an attempt is interrupted (a Pause, a lost lease, a worker death or a database restart) after it committed its reply but before the turn settled, the next attempt settles the turn with that reply instead of calling the model again. A repeated final answer (a write retried after a lost commit acknowledgement, or a settlement copy) is no longer appended to the session a second time. This applies to both the Temporal and the Postgres engine.
+- f1a565d: A reply is saved to the conversation in the same write that shows it. Before, a worker that stopped right after a reply was shown, before the reply reached the conversation, left a recovered turn that answered a second time. This applies to both the Temporal and the Postgres engine.
+- 66bff87: Restore the previous tool output behavior so agents can edit development configuration without automatic credential-format masking. This also withdraws the added OpenAPI credential-echo masking. Existing saved-secret redaction remains in place. Previously stored output is unchanged.
+- af0973d: Workspace archive storage can be watched, and the retirement dry run and summary ship in the API image. Each completed listing of `sandbox-archives/v1/` (with `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT` at `preview` or `enforce`) now publishes `opengeni_sandbox_archive_storage_objects{state}` and `_bytes{state}` (referenced, busy, too young, unreferenced, ignored; they add up to every listed object), `opengeni_sandbox_archive_storage_unreferenced_objects{cause}` and `_bytes{cause}`, and `opengeni_sandbox_archive_storage_listed_timestamp_seconds`, so a deployment can alert when archive storage grows. Migration 2050 replaces the observing definer in place (same decisions, still withheld from the runtime) so that it also returns bytes per class and, for each unreferenced sandbox group, why nothing names it: older revisions of a group with a lease row, a deleted chat, chats that are all archived, a chat restored after its sandbox was forgotten, or no chat. The dry run reports archives of groups with no lease row by those causes, with group counts, no longer reads the private ledger, and connects as the runtime when `OPENGENI_MIGRATIONS_DATABASE_URL` is not set. `bun run operator:sandbox-archive-retirement-dry-run` and `bun run operator:sandbox-archive-retirement-summary` now run from `/app` in the API image. `@opengeni/db` exports `sandboxArchiveUnreferencedCauses`; `SandboxArchiveObservation` gains the byte fields and `unreferencedGroups`, and `SandboxArchiveDryRun` drops its per-key `unreferenced` list.
+- 5eff72a: The `azure` sandbox preparation profile no longer saves the Azure CLI sign-in in the workspace. A managed sandbox's home directory is its workspace, so the CLI's default `~/.azure`, with the deployment's service principal secret and token cache in plain files, was saved in workspace archives and snapshots and restored into later sandboxes. The sign-in now lives in `/tmp/opengeni-azure-cli` on the sandbox, outside the workspace; a replaced or restored sandbox signs in again at the start of its next turn, and agent commands use that sign-in as before. Terminals use it too where the sandbox's commands run as root; on a sandbox whose commands run as another user the hook cannot tell login shells about the new directory, so `az` in a terminal there is not signed in until `AZURE_CONFIG_DIR=/tmp/opengeni-azure-cli` is exported in it. Connected Machines are unaffected.
+
+  At the start of a turn the hook removes the earlier sign-in files from `.azure` in the workspace when they name the deployment's service principal and nothing wrote them for 95 minutes, and leaves settings, extensions and other files alone. Archives and snapshots taken before the upgrade still contain the old copy. Modal's `snapshot_filesystem` persistence and Opengeni compute save the whole machine, so their copies contain the new directory too.
+
+  When the hook refuses to sign in (an `AZURE_CONFIG_DIR` inside the workspace, a sign-in directory it does not own, or an earlier sign-in it cannot remove), the turn starts without the sign-in and the agent is told not to run `az login` itself. A sign-in that the Azure CLI itself refuses, for example for a wrong secret, is now reported the same way; without a subscription configured it used to pass unnoticed.
+
+  **Operators who use the `azure` profile: rotate the service principal secret after upgrading.** New sandboxes sign in with the new secret. A sandbox that is already running keeps the environment it was created with, so it keeps the old secret until it is replaced: keep the old secret valid until the running sandboxes have been replaced, then revoke it. Leave `AZURE_CONFIG_DIR` unset in the sandbox environment. See "Azure CLI sign-in in sandboxes" in `docs/credentials.md`.
+
+- d60a05b: An old timer can no longer start a new run after a schedule moves, pauses or switches to manual. Saving a schedule now leaves a durable retry if the API stops before installing the timer. Runs already accepted keep their original execution.
+- f1a565d: A calendar scheduled task runs once on the night the clocks change, also where Temporal fires it a second time at another local time. Temporal fires a 01:30 Europe/Oslo schedule again at 02:30 summer time on the night the clocks go back, and on Lord Howe Island fires 02:15 at both 02:30 and 02:45 on the night they go forward; the second fire now merges into the run that already happened. Fires at the schedule's own time run as before, and a fire of a schedule's earlier time that is processed after an edit moved it does not take the edited time's run.
+- 5a9ca36: PostgreSQL connections are now named after the service that opened them, so `pg_stat_activity`, server logs and pooler statistics tell the API, the control and turn workers and the artifact services apart. `PGAPPNAME` is honoured when set; otherwise `createDb` takes a new `serviceName` option and falls back to the entry script's name. A writing connection's name ends with ` [opengeni-writer-v2]`, the receipt the database checks before trusting it with the current content protocols; migration 2028 accepts that suffix alongside the exact name earlier releases set, so old and new binaries work side by side during a rolling deploy. LISTEN connections are named `<service>:session-list` and `<service>:orchestrator-listen`, and migration runs `<service>:migrate`.
+- 4e641c5: Record stateless token counts and provider costs separately from credit charges on billing usage events. Chat completions now accept the same optional reporting label as embeddings and decisions. Opengeni's own Knowledge and tool-search embedding requests and every dictation call now leave one usage record each, and a decision served by an Azure resource is recorded as Azure.
+- 4f2c135: Keep previously shown pasted text and file receipts stable when another paste arrives or the input budget changes. New pastes that do not fit remain readable as files.
+- 6781695: A turn of a chat that runs an agent reaches its tool preparation a little sooner. Two database reads of tool-context preparation (the agents whose Can use rules apply to the chat, and whether the chat's history holds a tool-search router) used to run one after another, each waiting for the step before it. They now start together with the workspace, video and Skill metadata reads, after the native-link check, and are joined where each was read before, so the first failure, the events and their order, and the prepared tools are the same. This removes one or two sequential database transactions from the path between a turn's credentials and its `tools` phase for a chat that runs an agent, was started by another chat, belongs to a Slack agent, or carries an agent configuration. A chat with none of those is unchanged.
+- f1a565d: Two transient failures before the first model call no longer leave a message unanswered. A database login refused with 28P01 (invalid password, as during an app-role password rotation) now retries the turn with backoff instead of parking the session until someone acts or failing the turn. One failed lookup of the internal tools address (`OPENGENI_MCP_INTERNAL_URL`) is looked up again with a short bounded backoff instead of failing the turn; a persistent failure still fails as before. Both orchestrator engines get both fixes.
+- 3c656f1: An agent's next turn starts right away when input that starts it arrives during or just after the previous turn, such as a child result, an agent message, a command result while the agent waits, or an answer to the agent's question or the end of its deadline. The turn-end workspace capture now stops when the next turn would start, as it already did for a queued message. Input that only waits, such as a notice during a wait or a result while a person is asked a question, lets the capture finish. A goal's next turn still starts after the capture.
+- 3c2168e: A failed turn's recorded `failureOrigin` now uses the same attribution as the turns metric, so a turn that failed because the customer's own MCP server could not connect is recorded as `customer_tool_server` on `turn.failed`, not `platform`. Both read one value, computed once, so they cannot differ again. The managed analytics failure export (`host_export_claim_failure_sidecars`, migration 2055) exports `customer_tool_server` too; before, only the four older values passed.
+
+  A model stream that fails after the provider started answering (HTTP 200, an event other than the start marker, no terminal response), and that nothing more specific classifies, now fails the turn with the additive code `provider_stream_failed`. In practice this is the in-stream error frame the OpenAI SDK raises, for example on OpenAI-compatible Chat Completions endpoints. Claude's `event: error` and the Responses terminal failures our routes classify already have their own codes, which they keep; for them only the new log applies. A Claude in-stream permission error and a Codex or xAI subscription `response.failed` are not logged. The runtime marks such an error where the provider model's own stream rejects (`observeProviderStream`), and only when it is the provider's own in-stream error: the OpenAI SDK's error for an in-stream frame (no HTTP status), Claude's `event: error` (now tagged `streamEvent` on `AnthropicRequestError`) or a Responses terminal failure. An HTTP error response to a fresh request inside the same stream (for example a Claude `pause_turn` continuation) and a connection failure are not. An error in our adapters or in our handling of its events, and an aborted request, are never marked. The record keeps authored copy ("The model provider ended its response with an error.") with the provider's own text as `detail`, plus the provider's `providerErrorCode` and `providerErrorType` when they are short identifiers. It stays non-retryable, as it was without a code. On a provider the customer connects and pays for, its `failureOrigin` is `customer_provider`; on a deployment-paid provider it stays `platform`. An error the provider labels a rejected request (for example `invalid_request_error`, or a bare `400`) keeps its uncoded platform record. Clients that do not know the code show the recorded copy with the provider's text behind Details; the web app also classifies that provider text as it did before.
+
+  SDK users: for such a failure `OpenGeniChatError.code` is now `provider_stream_failed` (was `turn_failed`) and its `message` is the authored copy; the provider's own text is in `error.event.payload.detail`.
+
+  The worker logs one content-free warning, "model stream failed after first byte", for such a failure: the attempt's correlation key, the provider and model labels other worker logs already carry, the provider kind, timings, the recorded failure code, the error class, the provider's error code and type, and its HTTP status when present. Never the message or the request. A Stop, Pause or worker shutdown while the provider is answering is not logged.
+
+- a8cddd7: Keep turns on healthy workers when the database is slow: a turn heartbeats while it is claimed, and a quiescence receipt waiting on the database releases only its own attempt instead of draining the worker.
+- 3cd6382: A drain, drain retry or warm checkpoint of a box whose workspace has not changed since its last saved archive no longer downloads that whole archive from object storage to re-verify it. The archive locator now records the provider version that its upload readback verified (`versionTokenSha256` on `WorkspaceArchiveObjectRef`). When the box's in-place tar hash matches, one HEAD that shows the same version and size proves the stored object. Older locators are read and hashed once without a local copy, then record their version. `uploadWorkspaceArchiveSpool` returns the verified version, and the new `verifyStoredWorkspaceArchiveObject` proves a stored object. An unchanged capture is now a `StoredWorkspaceArchive` (`kind: "stored_object"`) in `VerifiedWorkspaceArchivePayload`, and `VerifiedHostWorkspaceArchive` loses its `revalidated` field. New metrics count archive bytes moved per storage backend and purpose (`opengeni_workspace_archive_object_bytes_total`) and the bytes each drain or checkpoint capture moved (`opengeni_workspace_capture_transfer_bytes`).
+- e4f01dd: Keep worker connections available for turn cancellation within the existing exit deadline. Report incomplete drains and count confirmed lost dispatches across recovery paths.
+- e94eaab: Workspace capture reads untracked files once per repository instead of twice, and its failure and slow-capture logs now show how long each sub-read took.
+- f114c1e: New sessions on the built-in OpenAI/Azure route can now reuse a prompt prefix that their workspace's other sessions already cached. For GPT-5.6 and later models (including GPT-6.x), the built-in route now sends `prompt_cache_key` as a one-way hash of the workspace id instead of the session id. OpenAI's prompt-caching guide says the key is not needed to optimize caching on those models and only separates cache accounting, so with a key per session every new session had to write its whole prompt to the cache again. Different workspaces keep different keys and the raw id is never sent. Older models, registry providers, Codex and Claude are unchanged, and so is everything the model sees. Set `OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session` to restore per-session keys.
+- Updated dependencies [477c90a]
+- Updated dependencies [7c35d1a]
+- Updated dependencies [32664c5]
+- Updated dependencies [425c5e6]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [46a15d5]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [a3006e1]
+- Updated dependencies [dcdcf5f]
+- Updated dependencies [e87bcbe]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [ab4a1b0]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [53e31d0]
+- Updated dependencies [06e2474]
+- Updated dependencies [8f2b2bb]
+- Updated dependencies [be2aba5]
+- Updated dependencies [f17a642]
+- Updated dependencies [944b52e]
+- Updated dependencies [c019bfa]
+- Updated dependencies [ce08417]
+- Updated dependencies [f20b4c3]
+- Updated dependencies [078fba8]
+- Updated dependencies [510bd9d]
+- Updated dependencies [15e973a]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [339ca1b]
+- Updated dependencies [efb1c6d]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [3535671]
+- Updated dependencies [0f733ad]
+- Updated dependencies [14c55da]
+- Updated dependencies [e8af5f1]
+- Updated dependencies [0d06d3a]
+- Updated dependencies [a060fad]
+- Updated dependencies [c763a5a]
+- Updated dependencies [ff3612e]
+- Updated dependencies [88dcf8c]
+- Updated dependencies [7667aa9]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [1baa3af]
+- Updated dependencies [8218d98]
+- Updated dependencies [246af9e]
+- Updated dependencies [1dad585]
+- Updated dependencies [e083f49]
+- Updated dependencies [308f03b]
+- Updated dependencies [e81a028]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [075253a]
+- Updated dependencies [65b1206]
+- Updated dependencies [3ea9228]
+- Updated dependencies [86641c3]
+- Updated dependencies [f1a565d]
+- Updated dependencies [f1a565d]
+- Updated dependencies [71c409a]
+- Updated dependencies [fbd901b]
+- Updated dependencies [7975545]
+- Updated dependencies [408194d]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [4e641c5]
+- Updated dependencies [9d28b33]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [cb38486]
+- Updated dependencies [f1a565d]
+- Updated dependencies [2f7edd6]
+- Updated dependencies [66bff87]
+- Updated dependencies [d4f4399]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [13eec89]
+- Updated dependencies [0aad95c]
+- Updated dependencies [af0973d]
+- Updated dependencies [5eff72a]
+- Updated dependencies [ae5cf6f]
+- Updated dependencies [d60a05b]
+- Updated dependencies [f1a565d]
+- Updated dependencies [f1a565d]
+- Updated dependencies [66b65b5]
+- Updated dependencies [f1a565d]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [5a9ca36]
+- Updated dependencies [c6b3abd]
+- Updated dependencies [45872f5]
+- Updated dependencies [f1a565d]
+- Updated dependencies [1d17a4b]
+- Updated dependencies [1124a3d]
+- Updated dependencies [4e641c5]
+- Updated dependencies [3b98e76]
+- Updated dependencies [4f2c135]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [f1a565d]
+- Updated dependencies [3c656f1]
+- Updated dependencies [3c2168e]
+- Updated dependencies [9376e20]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [cda6306]
+- Updated dependencies [d393408]
+- Updated dependencies [a131ac3]
+- Updated dependencies [e4f01dd]
+- Updated dependencies [7a5d1be]
+- Updated dependencies [f114c1e]
+  - @opengeni/db@6.57.0
+  - @opengeni/contracts@6.57.0
+  - @opengeni/core@6.57.0
+  - @opengeni/sdk@6.57.0
+  - @opengeni/runtime@6.57.0
+  - @opengeni/observability@6.57.0
+  - @opengeni/antigravity-subscription@6.57.0
+  - @opengeni/config@6.57.0
+  - @opengeni/subscriptions@6.57.0
+  - @opengeni/github@6.57.0
+  - @opengeni/documents@6.57.0
+  - @opengeni/orchestrator@6.57.0
+  - @opengeni/vaults@6.57.0
+  - @opengeni/tool-gateway@6.57.0
+  - @opengeni/capabilities@6.57.0
+  - @opengeni/storage@6.57.0
+  - @opengeni/codemode@6.57.0
+  - @opengeni/network@6.57.0
+  - @opengeni/agent-proto@6.57.0
+  - @opengeni/events@6.57.0
+  - @opengeni/codex@6.57.0
+  - @opengeni/decisions@6.57.0
+  - @opengeni/interaction@6.57.0
+  - @opengeni/vaults-bitwarden@6.57.0
+  - @opengeni/vaults-keeper@6.57.0
+  - @opengeni/vaults-onepassword@6.57.0
+  - @opengeni/vaults-protonpass@6.57.0
+  - @opengeni/xai-subscription@6.57.0
+  - @opengeni/jev@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

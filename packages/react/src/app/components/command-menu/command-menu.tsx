@@ -241,7 +241,7 @@ function Highlighted(props: { text: string; query: string | undefined }) {
     if (index > 0 && isMarked !== runMarked) {
       parts.push(
         runMarked ? (
-          <mark key={parts.length} className="bg-transparent font-medium text-fg">
+          <mark key={parts.length} className="bg-transparent font-medium text-og-fg">
             {run}
           </mark>
         ) : (
@@ -256,7 +256,7 @@ function Highlighted(props: { text: string; query: string | undefined }) {
   if (run) {
     parts.push(
       runMarked ? (
-        <mark key={parts.length} className="bg-transparent font-medium text-fg">
+        <mark key={parts.length} className="bg-transparent font-medium text-og-fg">
           {run}
         </mark>
       ) : (
@@ -273,7 +273,9 @@ function SnippetText(props: { snippet: NonNullable<Item["snippet"]> }) {
   return (
     <>
       {text.slice(0, matchStart)}
-      <mark className="bg-transparent font-medium text-fg">{text.slice(matchStart, matchEnd)}</mark>
+      <mark className="bg-transparent font-medium text-og-fg">
+        {text.slice(matchStart, matchEnd)}
+      </mark>
       {text.slice(matchEnd)}
     </>
   );
@@ -1479,7 +1481,7 @@ function CommandMenuDialog(props: {
   return (
     <DialogPrimitive.Root open={props.open} onOpenChange={onOpenChange}>
       <DialogPortal>
-        <ModalLayer overlay={DialogOverlay} className="bg-black/25 dark:bg-black/45">
+        <ModalLayer overlay={DialogOverlay} className="bg-black/25 og-dark:bg-black/45">
           <DialogPrimitive.Content
             data-og-command-menu=""
             aria-label="Command menu"
@@ -1514,34 +1516,34 @@ function CommandMenuDialog(props: {
             onKeyDown={onKeyDown}
             className={cn(
               "fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(560px,76dvh)] w-[calc(100vw-1.5rem)] max-w-[640px] -translate-x-1/2 flex-col overflow-hidden",
-              "rounded-2xl border border-border bg-surface text-fg shadow-og-lg outline-hidden",
+              "rounded-og-tw-2xl border border-og-border bg-og-surface-1 text-og-fg shadow-og-lg outline-hidden",
               "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-98",
               "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-98",
               "duration-[120ms] max-sm:top-3",
             )}
           >
             <DialogPrimitive.Title className="sr-only">Command menu</DialogPrimitive.Title>
-            <div className="flex min-h-13 shrink-0 items-center gap-2.5 border-b border-border px-4">
-              <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+            <div className="flex min-h-13 shrink-0 items-center gap-2.5 border-b border-og-border px-4">
+              <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-og-fg-muted" />
               {focusChat ? (
                 <button
                   type="button"
                   onClick={leaveChat}
                   title="Back to all results"
-                  className="inline-flex max-w-[45%] shrink-0 items-center gap-1 rounded-full bg-hover py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-fg outline-hidden hover:bg-selection focus-visible:outline-2 focus-visible:outline-ring/55"
+                  className="inline-flex max-w-[45%] shrink-0 items-center gap-1 rounded-full bg-og-hover py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-og-fg outline-hidden hover:bg-og-selection focus-visible:outline-2 focus-visible:outline-og-accent/55"
                 >
                   <span className="truncate">{focusChat.title}</span>
-                  <ChevronRightIcon aria-hidden="true" className="size-3.5 text-fg-muted" />
+                  <ChevronRightIcon aria-hidden="true" className="size-3.5 text-og-fg-muted" />
                 </button>
               ) : pickingWorkspace ? (
                 <button
                   type="button"
                   onClick={leaveChat}
                   title="Back to all results"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-hover py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-fg outline-hidden hover:bg-selection focus-visible:outline-2 focus-visible:outline-ring/55"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-og-hover py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-og-fg outline-hidden hover:bg-og-selection focus-visible:outline-2 focus-visible:outline-og-accent/55"
                 >
                   Workspaces
-                  <ChevronRightIcon aria-hidden="true" className="size-3.5 text-fg-muted" />
+                  <ChevronRightIcon aria-hidden="true" className="size-3.5 text-og-fg-muted" />
                 </button>
               ) : null}
               <input
@@ -1570,12 +1572,12 @@ function CommandMenuDialog(props: {
                 onChange={(event) => setQuery(event.target.value)}
                 // The whole menu is the focus context; a ring on the field adds noise.
                 style={{ outline: "none" }}
-                className="h-13 min-w-0 flex-1 bg-transparent text-[15px] text-fg outline-hidden placeholder:text-fg-subtle"
+                className="h-13 min-w-0 flex-1 bg-transparent text-[15px] text-og-fg outline-hidden placeholder:text-og-fg-subtle"
               />
               {searching ? (
                 <span
                   aria-hidden="true"
-                  className="size-3.5 shrink-0 animate-spin rounded-full border-[1.5px] border-fg-subtle/40 border-t-fg-muted"
+                  className="size-3.5 shrink-0 animate-og-tw-spin rounded-full border-[1.5px] border-og-fg-subtle/40 border-t-og-fg-muted"
                 />
               ) : null}
             </div>
@@ -1587,7 +1589,7 @@ function CommandMenuDialog(props: {
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
             >
               {items.length === 0 ? (
-                <p className="px-2.5 py-6 text-center text-sm text-fg-muted">
+                <p className="px-2.5 py-6 text-center text-sm text-og-fg-muted">
                   {searching ? "Searching…" : "No matches"}
                 </p>
               ) : (
@@ -1595,7 +1597,7 @@ function CommandMenuDialog(props: {
                   group.items.length === 0 ? null : (
                     <div key={group.label} role="group" aria-label={group.label}>
                       {groups.length > 1 || !focusChat ? (
-                        <div className="truncate px-2.5 pt-2 pb-1 text-xs leading-4.5 font-medium text-fg-muted">
+                        <div className="truncate px-2.5 pt-2 pb-1 text-xs leading-4.5 font-medium text-og-fg-muted">
                           {group.label}
                         </div>
                       ) : null}
@@ -1620,8 +1622,8 @@ function CommandMenuDialog(props: {
                               })
                             }
                             className={cn(
-                              "relative flex min-h-9 w-full min-w-0 cursor-default items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-fg-label select-none pointer-coarse:min-h-11",
-                              selected ? "bg-hover text-fg" : null,
+                              "relative flex min-h-9 w-full min-w-0 cursor-default items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-og-fg-label select-none pointer-coarse:min-h-11",
+                              selected ? "bg-og-hover text-og-fg" : null,
                             )}
                           >
                             {item.chat ? (
@@ -1633,7 +1635,7 @@ function CommandMenuDialog(props: {
                                     aria-hidden="true"
                                     className={cn(
                                       "size-4 shrink-0",
-                                      selected ? "text-fg" : "text-fg-muted",
+                                      selected ? "text-og-fg" : "text-og-fg-muted",
                                     )}
                                   />
                                 }
@@ -1641,7 +1643,7 @@ function CommandMenuDialog(props: {
                             ) : item.tile ? (
                               <span
                                 aria-hidden="true"
-                                className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-surface-3 text-2xs font-semibold text-fg-muted"
+                                className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-og-surface-3 text-og-2xs font-semibold text-og-fg-muted"
                               >
                                 {item.tile}
                               </span>
@@ -1650,7 +1652,7 @@ function CommandMenuDialog(props: {
                                 aria-hidden="true"
                                 className={cn(
                                   "size-4 shrink-0",
-                                  selected ? "text-fg" : "text-fg-muted",
+                                  selected ? "text-og-fg" : "text-og-fg-muted",
                                 )}
                               />
                             )}
@@ -1664,7 +1666,7 @@ function CommandMenuDialog(props: {
                                 </span>
                                 <span
                                   data-chat-parent=""
-                                  className="max-w-[30%] shrink-0 truncate text-xs text-fg-muted sm:max-w-[40%]"
+                                  className="max-w-[30%] shrink-0 truncate text-xs text-og-fg-muted sm:max-w-[40%]"
                                 >
                                   in {item.parentTitle}
                                 </span>
@@ -1682,7 +1684,7 @@ function CommandMenuDialog(props: {
                             {item.workspaceTag ? <WorkspaceTag name={item.workspaceTag} /> : null}
                             <ChatStatusMarks status={item.status ?? null} />
                             {item.meta ? (
-                              <span className="shrink-0 text-xs text-fg-muted tabular-nums">
+                              <span className="shrink-0 text-xs text-og-fg-muted tabular-nums">
                                 {item.meta}
                               </span>
                             ) : null}
@@ -1702,7 +1704,7 @@ function CommandMenuDialog(props: {
                 )
               )}
             </div>
-            <div className="hidden shrink-0 items-center gap-4 border-t border-border px-4 py-2 text-xs text-fg-muted pointer-fine:flex">
+            <div className="hidden shrink-0 items-center gap-4 border-t border-og-border px-4 py-2 text-xs text-og-fg-muted pointer-fine:flex">
               <FooterHint
                 keys={[{ code: "ArrowUp" }, { code: "ArrowDown" }]}
                 label="Move"

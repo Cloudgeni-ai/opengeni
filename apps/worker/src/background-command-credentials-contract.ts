@@ -9,6 +9,13 @@ export function backgroundCommandCredentialsTaskQueue(base: string): string {
   return base.endsWith(QUEUE_SUFFIX) ? base : `${base}${QUEUE_SUFFIX}`;
 }
 
+/**
+ * A box that stays unreachable this many renewals in a row is given up (its
+ * tokens expire within the hour); a failed renewal is tried again after this.
+ */
+export const BACKGROUND_CREDENTIAL_RENEWAL_MAX_FAILURES = 20;
+export const BACKGROUND_CREDENTIAL_RENEWAL_FAILURE_RETRY_MS = 60_000;
+
 /** One renewal per attempt: a later attempt's handoff is its own workflow. */
 export function backgroundCommandCredentialsWorkflowId(
   sessionId: string,

@@ -83,7 +83,7 @@ export function AppConnectCardView({
       aria-label="Connect tools for this app"
       data-app-connect-card=""
       className={cn(
-        "pointer-events-auto flex max-w-[min(22rem,calc(100%-1.5rem))] items-start gap-1 rounded-lg border border-border bg-bg p-1.5 shadow-lg",
+        "pointer-events-auto flex max-w-[min(22rem,calc(100%-1.5rem))] items-start gap-1 rounded-og-lg border border-og-border bg-og-bg p-1.5 shadow-og-tw-lg",
         className,
       )}
     >
@@ -103,7 +103,7 @@ export function AppConnectCardView({
                 <span className="truncate">{siteConnectCardLabel(item)}</span>
               </Button>
             ) : (
-              <p className="px-3 py-1.5 text-sm text-fg-muted">{siteConnectCardLabel(item)}</p>
+              <p className="px-3 py-1.5 text-sm text-og-fg-muted">{siteConnectCardLabel(item)}</p>
             )}
           </li>
         ))}
@@ -113,7 +113,7 @@ export function AppConnectCardView({
         variant="ghost"
         size="icon-sm"
         aria-label="Dismiss"
-        className="text-fg-muted hover:text-fg"
+        className="text-og-fg-muted hover:text-og-fg"
         onClick={onDismiss}
       >
         <XIcon />

@@ -3,9 +3,14 @@ import * as core from "@opengeni/core";
 import * as db from "@opengeni/db";
 import type { AccessGrant } from "@opengeni/contracts";
 import { ModelCallError } from "@opengeni/core";
+import type { Settings } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { createModelCallService } from "../src/model-calls/service";
 import * as rls from "../src/access-grant-rls";
+import {
+  databaseCatalogDocument,
+  databaseCatalogSettings,
+} from "./fixtures/database-model-catalog";
 
 const restores: Array<() => void> = [];
 afterEach(() => {
@@ -53,9 +58,13 @@ function harness(
     euOnly?: boolean;
     policy?: unknown;
     respond?: () => Response;
+    /** Deployment settings; a database catalog also takes `catalog`. */
+    settings?: Partial<Settings>;
+    /** The deployment catalog document the database holds. */
+    catalog?: unknown;
   } = {},
 ) {
-  const settings = testSettings({});
+  const settings = testSettings(options.settings ?? {});
   const row =
     options.row === undefined
       ? { kind: "embedding" as const, upstreamModelId: "text-embedding-3-large", retiredAt: null }
@@ -83,8 +92,17 @@ function harness(
       : null,
   );
   spy(db, "getWorkspaceModelPolicy", async () => options.policy ?? null);
-  spy(core, "settingsWithInferenceResidency", async () =>
-    options.euOnly ? { ...settings, requiredModelGeography: "eu" } : settings,
+  if (options.catalog !== undefined)
+    spy(db, "getDeploymentModelCatalog", async () => ({
+      document: options.catalog,
+      version: 1,
+      updatedAt: new Date(),
+    }));
+  spy(
+    core,
+    "settingsWithInferenceResidency",
+    async (_db: unknown, input: { settings: Settings }) =>
+      options.euOnly ? { ...input.settings, requiredModelGeography: "eu" } : input.settings,
   );
   spy(db, "loadOrganizationModelProviderCredential", async () =>
     options.credential === undefined
@@ -107,6 +125,20 @@ function harness(
 }
 
 describe("embeddings on an organization embedding model", () => {
+  test("with a database catalog, the route joins the deployment catalog, not the environment's registry", async () => {
+    // Hosted production: the environment's model registry only supplies the
+    // catalog's host transports and does not read as a catalog of its own.
+    const h = harness({ settings: databaseCatalogSettings, catalog: databaseCatalogDocument });
+    const output = await h.service.embed({
+      ...caller,
+      request: { model: AZURE_MODEL, input: "only" },
+    });
+    expect(output.model).toBe(AZURE_MODEL);
+    expect(new TextDecoder().decode(output.body)).toBe(SINGLE_BODY);
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]!.url).toBe("https://contoso.openai.azure.com/openai/v1/embeddings");
+  });
+
   test("forwards the request to the exact Azure deployment and returns its bytes unchanged", async () => {
     const h = harness();
     const output = await h.service.embed({

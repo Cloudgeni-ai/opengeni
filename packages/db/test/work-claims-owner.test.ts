@@ -15,7 +15,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
@@ -46,7 +46,7 @@ beforeAll(async () => {
   app = postgres(appUrl.toString(), {
     max: 1,
     prepare: false,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
     onnotice: () => undefined,
   });
 }, 900_000);

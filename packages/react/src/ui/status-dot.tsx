@@ -13,12 +13,16 @@ import { cn } from "../lib/cn";
 export type StatusTone = "queued" | "running" | "waiting" | "idle" | "failed" | "cancelled";
 
 export const STATUS_META: Record<StatusTone, { dot: string; text: string; label: string }> = {
-  queued: { dot: "bg-status-queued", text: "text-status-queued", label: "Queued" },
-  running: { dot: "bg-status-running", text: "text-status-running", label: "Running" },
-  waiting: { dot: "bg-status-waiting", text: "text-status-waiting", label: "Waiting on you" },
-  idle: { dot: "bg-status-idle", text: "text-status-idle", label: "Idle" },
-  failed: { dot: "bg-status-failed", text: "text-status-failed", label: "Failed" },
-  cancelled: { dot: "bg-status-cancelled", text: "text-status-cancelled", label: "Cancelled" },
+  queued: { dot: "bg-og-status-queued", text: "text-og-status-queued", label: "Queued" },
+  running: { dot: "bg-og-status-running", text: "text-og-status-running", label: "Running" },
+  waiting: { dot: "bg-og-status-waiting", text: "text-og-status-waiting", label: "Waiting on you" },
+  idle: { dot: "bg-og-status-idle", text: "text-og-status-idle", label: "Idle" },
+  failed: { dot: "bg-og-status-failed", text: "text-og-status-failed", label: "Failed" },
+  cancelled: {
+    dot: "bg-og-status-cancelled",
+    text: "text-og-status-cancelled",
+    label: "Cancelled",
+  },
 };
 
 /* ----------------------------------------------------------------------------
@@ -51,33 +55,33 @@ export const SEMANTIC_TONE_META: Record<
   }
 > = {
   success: {
-    dot: "bg-status-idle",
-    text: "text-status-idle",
-    soft: "border-status-idle/25 bg-status-idle/10",
+    dot: "bg-og-status-idle",
+    text: "text-og-status-idle",
+    soft: "border-og-status-idle/25 bg-og-status-idle/10",
     meaning: "Fine",
   },
   attention: {
-    dot: "bg-status-waiting",
-    text: "text-status-waiting",
-    soft: "border-status-waiting/25 bg-status-waiting/10",
+    dot: "bg-og-status-waiting",
+    text: "text-og-status-waiting",
+    soft: "border-og-status-waiting/25 bg-og-status-waiting/10",
     meaning: "Needs you",
   },
   progress: {
-    dot: "bg-status-running",
-    text: "text-status-running",
-    soft: "border-status-running/25 bg-status-running/10",
+    dot: "bg-og-status-running",
+    text: "text-og-status-running",
+    soft: "border-og-status-running/25 bg-og-status-running/10",
     meaning: "Working",
   },
   danger: {
-    dot: "bg-danger",
-    text: "text-danger",
-    soft: "border-danger/25 bg-danger/10",
+    dot: "bg-og-danger",
+    text: "text-og-danger",
+    soft: "border-og-danger/25 bg-og-danger/10",
     meaning: "Failed",
   },
   neutral: {
-    dot: "bg-fg-subtle",
-    text: "text-fg-muted",
-    soft: "border-border bg-surface-2",
+    dot: "bg-og-fg-subtle",
+    text: "text-og-fg-muted",
+    soft: "border-og-border bg-og-surface-2",
     meaning: "Paused or off",
   },
 };
@@ -118,7 +122,7 @@ export function StatusDot({
         "inline-block size-2 shrink-0 rounded-full",
         size === "sm" && "size-1.5",
         fill,
-        pulse && "motion-safe:animate-pulse",
+        pulse && "motion-safe:animate-og-tw-pulse",
         className,
       )}
     />

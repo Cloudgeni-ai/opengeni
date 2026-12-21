@@ -53,6 +53,8 @@ export type DesktopCapability =
   | "computerCapabilities"
   /** A still of the window's page, taken without a prompt (for feedback reports). */
   | "captureWindow"
+  /** Pick a window or screen from a list with thumbnails, and take its picture. */
+  | "screenPicker"
   /** A shortcut dictates anywhere: the text lands where the person is typing. */
   | "dictation";
 
@@ -339,6 +341,59 @@ export interface DesktopAppShotMeeting {
   positionMilliseconds: number;
 }
 
+/** A window or screen the person can pick to take a picture of. */
+export interface DesktopScreenSource {
+  /** Pass it to `screenPicker.capture`. */
+  id: string;
+  kind: "window" | "screen";
+  /** The window's title, or the screen's name. */
+  name: string;
+  /** The app a window belongs to, where the system says. */
+  app?: string;
+  /** A small picture of it now, as an image data URL, when the system gave one. */
+  thumbnail?: string;
+  /** The app's icon, as a PNG data URL, where there is one. */
+  appIcon?: string;
+}
+
+export type DesktopScreenSourcesResult =
+  | { ok: true; sources: DesktopScreenSource[] }
+  | {
+      ok: false;
+      code: DesktopAppShotErrorCode;
+      permission?: DesktopAppShotPermissionId;
+      /** A plain English sentence. */
+      message: string;
+    };
+
+/**
+ * The list of windows and screens to take a picture of. Part of the desktop
+ * bridge, or on its own as `window.opengeniScreenPicker` in any Electron app
+ * that shows Opengeni's meetings (see {@link getDesktopScreenPicker}).
+ */
+export interface DesktopScreenPicker {
+  /**
+   * The windows open now (in front first, where the system says) and the
+   * screens; only one kind when `kind` says. The screens come at once, and
+   * the windows can take a second or two, so a list can ask for each.
+   */
+  sources(kind?: DesktopScreenSource["kind"]): Promise<DesktopScreenSourcesResult>;
+  /**
+   * The picture of one source, full size. A window carries its app, title
+   * and, where the system allows, its text and page address, as the
+   * shortcut's capture does. Nothing is sent anywhere by itself.
+   */
+  capture(sourceId: string): Promise<DesktopAppShotResult>;
+  /**
+   * macOS: ask for Screen Recording, the system prompt the first time and
+   * its list in System Settings after that. Absent from older apps, which
+   * ask through `appShots`.
+   */
+  requestPermission?(): Promise<void>;
+  /** Screen Recording was allowed or taken away. Absent from older apps. */
+  onChange?(listener: () => void): Unsubscribe;
+}
+
 /** What became of a capture taken during a meeting, for the app to say while its window is away. */
 export type DesktopAppShotMeetingImage =
   | {
@@ -563,7 +618,16 @@ export type DesktopDictationReport =
        */
       warning?: string;
     }
-  | { dictationId: string; phase: "transcribing" }
+  | {
+      dictationId: string;
+      phase: "transcribing";
+      /**
+       * A plain sentence shown while it is saved and transcribed, when
+       * something holds it up (storage can't be reached, so the speech
+       * waits on this computer). Ignored by older apps.
+       */
+      warning?: string;
+    }
   | {
       dictationId: string;
       phase: "done";
@@ -593,6 +657,11 @@ export type DesktopDictationReport =
        * to keep with its recent dictations; it is deleted everywhere else.
        */
       audio?: DesktopDictationAudio;
+      /**
+       * A plain sentence for the app to show once it has kept the speech,
+       * such as that it is in the recent dictations. Ignored by older apps.
+       */
+      notice?: string;
     };
 
 /** A finished dictation, kept on this computer so its text can be copied again. */
@@ -823,6 +892,11 @@ export interface DesktopBridge {
     /** Settings, permissions or the shortcut's state changed. */
     onChange(listener: () => void): Unsubscribe;
   };
+  /**
+   * Pick what to take a picture of. With the `screenPicker` capability.
+   * The app's own windows aren't listed, and its window stays where it is.
+   */
+  readonly screenPicker?: DesktopScreenPicker;
   /** The app's own updates. With the `updates` capability. */
   readonly updates?: {
     state(): Promise<DesktopUpdateState>;
@@ -872,6 +946,29 @@ export const DESKTOP_SYSTEM_AUDIO_GLOBAL = "opengeniSystemAudio";
  * `handleDictationIpc()` from `@opengeni/desktop/dictation`.
  */
 export const DESKTOP_DICTATION_GLOBAL = "opengeniDictation";
+
+/**
+ * The global an app's preload defines for the meeting screen picker when it
+ * isn't an Opengeni desktop shell: `exposeScreenPicker()` from
+ * `@opengeni/desktop/preload/screen-picker`, answered in the main process by
+ * `handleScreenPickerIpc()` from `@opengeni/desktop/screen-picker`.
+ */
+export const DESKTOP_SCREEN_PICKER_GLOBAL = "opengeniScreenPicker";
+
+/** The screen picker of the app this page runs in, or null outside one that has it. */
+export function getDesktopScreenPicker(
+  bridge: DesktopBridge | null = getDesktopBridge(),
+): DesktopScreenPicker | null {
+  if (bridge?.capabilities.includes("screenPicker") && bridge.screenPicker) {
+    return bridge.screenPicker;
+  }
+  const candidate = (globalThis as Record<string, unknown>)[DESKTOP_SCREEN_PICKER_GLOBAL];
+  if (!candidate || typeof candidate !== "object") return null;
+  const picker = candidate as Partial<DesktopScreenPicker>;
+  return typeof picker.sources === "function" && typeof picker.capture === "function"
+    ? (picker as DesktopScreenPicker)
+    : null;
+}
 
 /** Dictation from the app this page runs in, or null outside one that offers it. */
 export function getDesktopDictation(
@@ -976,6 +1073,10 @@ export const DESKTOP_IPC = {
   appShotsMeetingImage: "og:app-shots:meeting-image",
   appShotsSendToChat: "og:app-shots:send-to-chat",
   appShotsChanged: "og:app-shots:changed",
+  screenPickerSources: "og:screen-picker:sources",
+  screenPickerCapture: "og:screen-picker:capture",
+  screenPickerRequestPermission: "og:screen-picker:request-permission",
+  screenPickerChanged: "og:screen-picker:changed",
   updatesState: "og:updates:state",
   updatesInstall: "og:updates:install",
   updatesChanged: "og:updates:changed",

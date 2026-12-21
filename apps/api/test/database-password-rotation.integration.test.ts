@@ -108,10 +108,7 @@ function policy() {
   });
 }
 
-const randomPassword = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+const randomPassword = () => crypto.getRandomValues(new Uint8Array(24)).toHex();
 
 /**
  * A Secret volume as kubelet lays it out: each key is a symlink through
@@ -409,7 +406,7 @@ describe("runtime database password rotation", () => {
         await admin`
           select pg_terminate_backend(pid) from pg_stat_activity
           where datname = current_database() and usename = 'opengeni_app'
-            and query = 'select current_schema() as schema'`;
+            and (query = 'select current_schema() as schema' or query like 'with beat as (%')`;
         await waitFor(async () => generation.listenEvents.slice(before).includes("disconnected"), {
           timeoutMs: 5_000,
           intervalMs: 20,

@@ -23,6 +23,9 @@ export type ComputeControlErrorKind =
   | "unavailable"
   | "unknown_outcome"
   | "internal"
+  /** The answer was larger than COMPUTE_CONTROL_RESPONSE_MAX_BYTES. Not
+   * retried: the same request would answer the same size again. */
+  | "response_too_large"
   | "transport";
 
 const RETRYABLE_KINDS: ReadonlySet<ComputeControlErrorKind> = new Set([
@@ -36,12 +39,57 @@ const RETRYABLE_KINDS: ReadonlySet<ComputeControlErrorKind> = new Set([
   "transport",
 ]);
 
+/** The most bytes one compute control answer may carry. The largest answer,
+ * the sandbox list, is about 1 KB per sandbox (about 4.6 MB for 5,400). A
+ * larger answer fails with a clear error instead of being read whole into
+ * the worker's memory. */
+export const COMPUTE_CONTROL_RESPONSE_MAX_BYTES = 64 * 1024 * 1024;
+
+/** The most bytes read from a failed answer: only its code and the first 500
+ * characters of its message are kept. */
+const COMPUTE_CONTROL_ERROR_BODY_MAX_BYTES = 64 * 1024;
+
+/** The body as text, reading at most `maxBytes`; a longer body is cancelled
+ * as soon as it passes the bound. */
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  tooLarge: () => Error,
+): Promise<string> {
+  const declared = Number(response.headers.get("content-length") ?? Number.NaN);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  if (!response.body) return await response.text();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
 export class ComputeControlError extends Error {
   readonly name = "ComputeControlError";
   readonly kind: ComputeControlErrorKind;
   readonly status: number | null;
   /** Safe to repeat the same request (the same request_id for a create). */
   readonly retryable: boolean;
+  /** Set on a `no_capacity` refusal of a box created at the large size (a
+   *  wake or restart of it): a turn it parks waits in the large line. A
+   *  create that fell back to the standard size, or any standard box, is
+   *  unset: its refusal means the standard fleet is full. */
+  refusedSize?: "large";
 
   constructor(input: {
     kind: ComputeControlErrorKind;
@@ -58,6 +106,15 @@ export class ComputeControlError extends Error {
 
 export function isComputeSandboxNotFound(error: unknown): boolean {
   return error instanceof ComputeControlError && error.kind === "not_found";
+}
+
+/** Mark a `no_capacity` refusal with the size of the box it refused (see
+ *  `ComputeControlError.refusedSize`); returns the error for a rethrow. */
+export function markComputeRefusedSize(error: unknown, size: "standard" | "large"): unknown {
+  if (size === "large" && error instanceof ComputeControlError && error.kind === "no_capacity") {
+    error.refusedSize = "large";
+  }
+  return error;
 }
 
 /** The sandbox is gone for good: never existed, deleted, or its request's
@@ -162,18 +219,31 @@ export type ComputeControlClientOptions = {
   fetch?: typeof fetch;
   /** Per-attempt request deadline. Create and wake can take a while: the
    * control service answers a create once the guest kept its init, and a wake once the
-   * sandbox runs (a restore from a remote archive takes seconds). */
+   * sandbox runs. A remote disk fetch can outlast several attempts. */
   requestTimeoutMs?: number;
+  /** Create and wake may wait for a VM to boot. Other operations keep their usual deadline. */
+  placementTimeoutMs?: number;
   /** Bounded attempts for retryable failures (same body, same request_id). */
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** Clock for telling a quick `no_capacity` from one the service waited on (tests). */
+  now?: () => number;
   /** Ends every request of this client: an aborted signal fails the request
    * in flight at once and stops further attempts. */
   signal?: AbortSignal;
+  /** The most bytes one answer may carry (default
+   * COMPUTE_CONTROL_RESPONSE_MAX_BYTES). */
+  responseMaxBytes?: number;
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_ATTEMPTS = 4;
+/**
+ * A `no_capacity` answered sooner than this did not wait for elastic
+ * capacity (a fleet without an elastic wait answers at once): it is asked
+ * once more, to ride out a placement race. One the service waited on is not.
+ */
+const NO_CAPACITY_QUICK_ANSWER_MS = 10_000;
 
 const KNOWN_CODES: ReadonlySet<string> = new Set([
   "not_found",
@@ -232,25 +302,39 @@ export class ComputeControlClient {
   private readonly apiKey: string;
   private readonly fetchImpl: typeof fetch;
   private readonly requestTimeoutMs: number;
+  private readonly placementTimeoutMs: number;
   private readonly maxAttempts: number;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
   private readonly signal: AbortSignal | undefined;
+  private readonly responseMaxBytes: number;
 
   constructor(options: ComputeControlClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/u, "");
     this.apiKey = options.apiKey;
     this.fetchImpl = options.fetch ?? fetch;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.placementTimeoutMs = Math.max(this.requestTimeoutMs, options.placementTimeoutMs ?? 0);
     this.maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.now = options.now ?? Date.now;
     this.signal = options.signal;
+    this.responseMaxBytes = Math.max(
+      1,
+      options.responseMaxBytes ?? COMPUTE_CONTROL_RESPONSE_MAX_BYTES,
+    );
   }
 
   /** Create (or, for a repeated request_id and body, return and wake) one
    * sandbox. Answers once the guest kept its init; its agent may not have
    * connected yet. */
   async create(body: ComputeCreateRequest): Promise<ComputeSandboxView> {
-    return await this.request<ComputeSandboxView>("POST", "/v1/sandboxes", body);
+    return await this.request<ComputeSandboxView>(
+      "POST",
+      "/v1/sandboxes",
+      body,
+      this.placementTimeoutMs,
+    );
   }
 
   /** Make the sandbox run, placing and adopting it when no host owns it (a
@@ -264,7 +348,7 @@ export class ComputeControlClient {
       "POST",
       `/v1/sandboxes/${encodeURIComponent(sandboxId)}/wake`,
       {},
-      options.timeoutMs,
+      options.timeoutMs ?? this.placementTimeoutMs,
       options.maxAttempts,
     );
   }
@@ -274,6 +358,19 @@ export class ComputeControlClient {
       "GET",
       `/v1/sandboxes/${encodeURIComponent(sandboxId)}`,
     );
+  }
+
+  /** A single, read-only observation of the owner's current step. Being
+   * remote alone does not mean the host has admitted a fetch. */
+  async fetchingDisk(sandboxId: string, timeoutMs: number): Promise<boolean> {
+    const state = await this.request<{ level: string; step: string | null }>(
+      "GET",
+      `/v1/sandboxes/${encodeURIComponent(sandboxId)}/state`,
+      undefined,
+      Math.min(timeoutMs, this.requestTimeoutMs),
+      1,
+    );
+    return state?.level === "remote" && state.step === "fetch";
   }
 
   /** Boot the sandbox afresh from its disk, keeping its files and shape. Its
@@ -407,13 +504,27 @@ export class ComputeControlClient {
     maxAttempts: number = this.maxAttempts,
   ): Promise<T> {
     let lastError: ComputeControlError | undefined;
+    let askedAgainForRoom = false;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (attempt > 0) await this.backoff(Math.min(8_000, 250 * 2 ** attempt));
       if (this.signal?.aborted) break;
+      const startedAt = this.now();
       try {
         return await this.attempt<T>(method, path, body, timeoutMs);
       } catch (error) {
         if (!(error instanceof ComputeControlError) || !error.retryable) throw error;
+        // Every host was asked and refused. Asking again within seconds
+        // repeats that fan-out across the whole fleet, so the caller decides
+        // when to come back (a turn parks in the sandbox capacity wait), and
+        // the error stays retryable for it. A quick answer (the service did
+        // not wait for elastic capacity) is asked once more to ride out a
+        // placement race; one the service waited on is not asked again.
+        if (error.kind === "no_capacity") {
+          if (askedAgainForRoom || this.now() - startedAt >= NO_CAPACITY_QUICK_ANSWER_MS) {
+            throw error;
+          }
+          askedAgainForRoom = true;
+        }
         lastError = error;
       }
     }
@@ -472,8 +583,23 @@ export class ComputeControlClient {
       else controller.signal.addEventListener("abort", fail, { once: true });
     });
     ended.catch(() => {});
-    const readText = (response: Response): Promise<string> =>
-      Promise.race([response.text(), ended]);
+    const readText = (
+      response: Response,
+      maxBytes: number = this.responseMaxBytes,
+    ): Promise<string> =>
+      Promise.race([
+        readBoundedText(
+          response,
+          maxBytes,
+          () =>
+            new ComputeControlError({
+              kind: "response_too_large",
+              status: response.status,
+              message: `compute control service ${method} ${route} answered more than ${maxBytes} bytes`,
+            }),
+        ),
+        ended,
+      ]);
     try {
       let response: Response;
       try {
@@ -496,7 +622,9 @@ export class ComputeControlClient {
         throw error instanceof ComputeControlError ? error : unanswered(error);
       }
       if (!response.ok) {
-        const { code, message } = await errorBody(response, readText);
+        const { code, message } = await errorBody(response, (failed) =>
+          readText(failed, Math.min(this.responseMaxBytes, COMPUTE_CONTROL_ERROR_BODY_MAX_BYTES)),
+        );
         throw new ComputeControlError({
           kind: kindFor(response.status, code),
           status: response.status,

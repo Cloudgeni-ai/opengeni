@@ -29,6 +29,12 @@ const SLOW_STAGES = {
   help: "Turn cleanup stages observed to exceed thirty seconds.",
 };
 const initialized = new WeakSet<Observability>();
+/** Entered only once the attempt is physically quiescent: what remains is a
+ * database commit. Exiting the process stops nothing physical there, so its
+ * stall releases just this attempt (its heartbeats stop and the engine hands
+ * it to recovery) instead of draining every turn on the worker, which under a
+ * saturated database only adds load. Containment stays the backstop. */
+const RELEASABLE_STAGES: ReadonlySet<TurnFinalizationStage> = new Set(["quiescence_receipt"]);
 function diagnose(operation: () => void): void {
   try {
     operation();
@@ -44,6 +50,8 @@ export function startTurnFinalizationMonitor(input: {
   details: TurnHeartbeatDetails;
   heartbeat: (details: TurnHeartbeatDetails) => void;
   requestWorkerDrain: () => void | (() => void);
+  /** Stops this activity's heartbeats for good (see RELEASABLE_STAGES). */
+  releaseAttempt?: () => void;
   execution?: { workspaceId: string; sessionId: string; attemptId: string };
   timeoutMs?: number;
   slowAfterMs?: number;
@@ -51,6 +59,9 @@ export function startTurnFinalizationMonitor(input: {
   outstandingWriters?: TurnToolCancellationFence["outstandingWriters"];
 }) {
   const { observability, details } = input;
+  // Diagnostic only: a change within this stage must not reset its deadline.
+  let credentialOp: "handoff" | "clear_admission" | "clear_command" | "clear_settlement" =
+    "handoff";
   const writerDetails = () => {
     const writers = input.outstandingWriters?.() ?? [];
     return writers.length
@@ -82,6 +93,7 @@ export function startTurnFinalizationMonitor(input: {
   let stage: TurnFinalizationStage | null = null;
   let disarm = () => {};
   let stopped = false;
+  let released = false;
   let slowTimer: ReturnType<typeof setTimeout> | undefined;
   // A contained stage holds the host's containment until it moves on: the host
   // may stop early only while every in-flight activity is such a stall.
@@ -101,6 +113,13 @@ export function startTurnFinalizationMonitor(input: {
     stage = null;
   };
   return {
+    /** The attempt was released: it must not heartbeat again. */
+    get released() {
+      return released;
+    },
+    credentialOperation(op: typeof credentialOp) {
+      credentialOp = op;
+    },
     enter(next: TurnFinalizationStage) {
       if (stopped || stage === next) return;
       leave();
@@ -109,30 +128,46 @@ export function startTurnFinalizationMonitor(input: {
       details.finalizationStage = next;
       details.finalizationStageStartedAt = new Date().toISOString();
       diagnose(() => observability.incrementGauge({ ...INFLIGHT, labels: { stage: next } }));
-      disarm = armTurnQuiescenceWatchdog({
-        enabled: true,
-        ...(next === "workspace_snapshot" && input.snapshotProgress
-          ? { snapshotProgress: input.snapshotProgress }
-          : {}),
-        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-        onTimeout: () => {
-          try {
-            observability.error("turn finalization stalled; containing worker", {
-              surface: "turn_finalization",
-              outcome: "containment",
-              reason: next,
-              ...(next === "tool_writers" ? writerDetails() : {}),
-              ...correlation,
-            });
-          } catch {
-            // Diagnostic failure must never disable physical containment.
-          }
-        },
-        terminateWorker: () => {
-          const release = input.requestWorkerDrain();
-          if (typeof release === "function") releaseContainment = release;
-        },
-      });
+      // A releasable stage still stuck one more deadline after its release
+      // contains the worker, so the hard bound on a stuck finalizer holds.
+      const arm = (releasing: boolean): (() => void) =>
+        armTurnQuiescenceWatchdog({
+          enabled: true,
+          ...(next === "workspace_snapshot" && input.snapshotProgress
+            ? { snapshotProgress: input.snapshotProgress }
+            : {}),
+          ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+          onTimeout: () => {
+            try {
+              observability.error(
+                releasing
+                  ? "turn finalization stalled; releasing attempt to recovery"
+                  : "turn finalization stalled; containing worker",
+                {
+                  surface: "turn_finalization",
+                  outcome: releasing ? "released" : "containment",
+                  reason: next,
+                  ...(next === "credential_cleanup" ? { op: credentialOp } : {}),
+                  ...(next === "tool_writers" ? writerDetails() : {}),
+                  ...correlation,
+                },
+              );
+            } catch {
+              // Diagnostic failure must never disable physical containment.
+            }
+          },
+          terminateWorker: () => {
+            if (releasing) {
+              released = true;
+              diagnose(() => input.releaseAttempt?.());
+              disarm = arm(false);
+              return;
+            }
+            const release = input.requestWorkerDrain();
+            if (typeof release === "function") releaseContainment = release;
+          },
+        });
+      disarm = arm(RELEASABLE_STAGES.has(next) && input.releaseAttempt !== undefined && !released);
       // Record the precursor while the process remains scrapeable.
       slowTimer = setTimeout(
         () =>
@@ -142,6 +177,7 @@ export function startTurnFinalizationMonitor(input: {
               surface: "turn_finalization",
               outcome: "slow",
               reason: next,
+              ...(next === "credential_cleanup" ? { op: credentialOp } : {}),
               ...(next === "tool_writers" ? writerDetails() : {}),
               ...correlation,
             });
@@ -149,7 +185,7 @@ export function startTurnFinalizationMonitor(input: {
         input.slowAfterMs ?? 30_000,
       );
       slowTimer.unref?.();
-      diagnose(() => input.heartbeat(details));
+      if (!released) diagnose(() => input.heartbeat(details));
     },
     stop() {
       if (stopped) return;

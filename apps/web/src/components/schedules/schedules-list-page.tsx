@@ -9,6 +9,7 @@ import { Link } from "@tanstack/react-router";
 import {
   LayoutTemplateIcon,
   LockIcon,
+  PlugIcon,
   PlusIcon,
   RadioTowerIcon,
   SparklesIcon,
@@ -158,10 +159,16 @@ const COLUMNS: RowListColumn[] = [
 export function SchedulesListPage({
   workspaceId,
   targetSessionId,
+  capabilitiesTabs,
 }: {
   workspaceId: string;
   /** Show only the automations that post into this chat (from the chat header). */
   targetSessionId?: string;
+  /**
+   * Shown as the Automations tab of Capabilities (the full console): the
+   * Capabilities header with these tabs, and the list's own actions.
+   */
+  capabilitiesTabs?: ReactNode;
 }) {
   const { client, accessContext, workspaces, managedSelfContext } = useAppContext();
   // In a personal workspace everything is only yours: no chip needs to say so.
@@ -372,13 +379,16 @@ export function SchedulesListPage({
   return (
     <>
       <PageHeader
-        icon={<ZapIcon />}
-        title="Automations"
+        icon={capabilitiesTabs ? <PlugIcon /> : <ZapIcon />}
+        title={capabilitiesTabs ? "Capabilities" : "Automations"}
         description={
-          eventTriggers
-            ? "Agent work that runs on a schedule or when something happens."
-            : "Recurring agent work in this workspace."
+          capabilitiesTabs
+            ? "What your agents can use and know"
+            : eventTriggers
+              ? "Agent work that runs on a schedule or when something happens."
+              : "Recurring agent work in this workspace."
         }
+        tabs={capabilitiesTabs}
         actions={
           canCreate || eventTriggers ? (
             <>

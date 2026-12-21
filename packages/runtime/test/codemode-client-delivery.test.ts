@@ -2,7 +2,16 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { mkdtempSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import {
@@ -682,4 +691,145 @@ describe("managed release-owned Codemode delivery", () => {
       await rm(buildRoot, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("managed Codemode client warm check", () => {
+  const realNode = Bun.which("node")!;
+  const realPath = process.env.PATH ?? "";
+
+  function runWithPath(path: string) {
+    return async (cmd: string) => {
+      const child = Bun.spawn(["/bin/sh", "-c", cmd], {
+        env: { ...process.env, PATH: path },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      return { stdout, stderr, exitCode };
+    };
+  }
+
+  /** A bin directory whose node answers --version at once and takes `delayMs`
+   * to start a program, like a cold Node reading and hashing the client. */
+  async function binWith(delayMs: number, tools: "all" | "none") {
+    const bin = await mkdtemp(resolve(tmpdir(), "opengeni-codemode-bin-"));
+    await writeFile(
+      `${bin}/node`,
+      [
+        "#!/bin/sh",
+        `if [ "$1" = "--version" ]; then exec ${realNode} --version; fi`,
+        `sleep ${delayMs / 1_000}`,
+        `exec ${realNode} "$@"`,
+        "",
+      ].join("\n"),
+    );
+    await chmod(`${bin}/node`, 0o755);
+    if (tools === "none") {
+      // Only what the check itself runs: no sha256sum, shasum or openssl.
+      await symlink(Bun.which("sleep")!, `${bin}/sleep`);
+    }
+    return { bin, run: runWithPath(tools === "all" ? `${bin}:${realPath}` : bin) };
+  }
+
+  test("a warm box is verified without starting Node to hash the client", async () => {
+    const client = cleanupClient("warm-without-node-hash");
+    const directory = managedCodemodeClientDirectory(client);
+    const slow = await binWith(3_000, "all");
+    let requests = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => {
+        requests++;
+        return new Response(JSON.stringify(client));
+      },
+    });
+    try {
+      await installManagedCodemodeClient(fileSession() as never, client, shell);
+      // The previous check ran `node -e` on every warm box, so each of these
+      // took at least the Node start-up delay.
+      for (const download of [undefined, { url: `http://127.0.0.1:${server.port}/c.json` }]) {
+        const started = performance.now();
+        await installReleaseClient({} as never, client, slow.run, undefined, sandboxRoot, download);
+        expect(performance.now() - started).toBeLessThan(1_500);
+      }
+      expect(requests).toBe(0);
+    } finally {
+      server.stop(true);
+      await rm(directory, { recursive: true, force: true });
+      await rm(slow.bin, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  test.each(["tampered file", "linked file", "linked directory", "not executable", "no node"])(
+    "a warm copy with a %s is not reused",
+    async (damage) => {
+      const client = cleanupClient(`warm-damage-${damage}`);
+      const directory = managedCodemodeClientDirectory(client);
+      const elsewhere = await mkdtemp(resolve(tmpdir(), "opengeni-codemode-elsewhere-"));
+      // A box with a hasher but no Node.
+      const noNode = await mkdtemp(resolve(tmpdir(), "opengeni-codemode-no-node-"));
+      await symlink(Bun.which("sha256sum")!, `${noNode}/sha256sum`);
+      try {
+        await installManagedCodemodeClient(fileSession() as never, client, shell);
+        if (damage === "tampered file") await writeFile(`${directory}/client.mjs`, "tampered");
+        if (damage === "linked file") {
+          await copyFile(`${directory}/client.mjs`, `${elsewhere}/client.mjs`);
+          await rm(`${directory}/client.mjs`);
+          await symlink(`${elsewhere}/client.mjs`, `${directory}/client.mjs`);
+        }
+        if (damage === "linked directory") {
+          for (const name of ["ogtool", "client.mjs", "package.json"]) {
+            await copyFile(`${directory}/${name}`, `${elsewhere}/${name}`);
+          }
+          await chmod(`${elsewhere}/ogtool`, 0o755);
+          await rm(directory, { recursive: true, force: true });
+          await symlink(elsewhere, directory);
+        }
+        if (damage === "not executable") await chmod(`${directory}/ogtool`, 0o644);
+        const run = damage === "no node" ? runWithPath(noNode) : shell;
+        // The intact copy passes the same check when nothing is damaged.
+        if (damage === "no node") {
+          expect((await run("command -v node || echo none")).stdout.trim()).toBe("none");
+          await installManagedCodemodeClient({} as never, client, shell);
+        }
+        // Without file ingress, only a reusable warm copy can succeed.
+        await expect(installManagedCodemodeClient({} as never, client, run)).rejects.toThrow(
+          "requires sandbox file ingress",
+        );
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+        await rm(elsewhere, { recursive: true, force: true });
+        await rm(noNode, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("a box without sha256sum, shasum or openssl falls back to the Node check", async () => {
+    const client = cleanupClient("warm-node-fallback");
+    const directory = managedCodemodeClientDirectory(client);
+    const bare = await binWith(0, "none");
+    try {
+      expect(
+        (
+          await bare.run(
+            "command -v sha256sum || command -v shasum || command -v openssl || echo none",
+          )
+        ).stdout.trim(),
+      ).toBe("none");
+      await installManagedCodemodeClient(fileSession() as never, client, shell);
+      // Warm and intact: the Node check accepts it without ingress.
+      await installReleaseClient({} as never, client, bare.run, undefined, sandboxRoot);
+      await writeFile(`${directory}/client.mjs`, "tampered");
+      await expect(
+        installReleaseClient({} as never, client, bare.run, undefined, sandboxRoot),
+      ).rejects.toThrow("requires sandbox file ingress");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(bare.bin, { recursive: true, force: true });
+    }
+  });
 });

@@ -17,7 +17,7 @@ export {
 } from "./mcp-account-parameters";
 import type { SearchRecordForm } from "./hosted-search-evidence";
 import type { NangoIntegrationDefinition, NangoProxyTransport } from "@opengeni/contracts/nango";
-import type { DestinationPolicyReason } from "@opengeni/network";
+import { withModelProviderConnections, type DestinationPolicyReason } from "@opengeni/network";
 import { NANGO_TOOLS_MCP_BRIDGE_ADAPTER, type NangoToolsMcpBridgeContext } from "./nango-tools-mcp";
 import {
   NANGO_PROXY_TRANSPORTS as NANGO_PREFLIGHT_TRANSPORTS,
@@ -33,6 +33,26 @@ export {
   type CommandCompletionSource,
 } from "./command-completion-delivery";
 import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
+import {
+  createToolFailureLoopGuard,
+  installToolFailureLoopGuard,
+  recordToolResult,
+  settleToolStep,
+  toolFailureLoopGuardFor,
+  toolFailureStopMessage,
+  UNKNOWN_TOOL_NAME,
+} from "./tool-failure-loop-guard";
+export {
+  CONSECUTIVE_TOOL_FAILURE_LIMIT,
+  SAME_TOOL_FAILURE_LIMIT,
+  TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
+  readToolFailureHistory,
+  seedToolFailureLoopGuard,
+  toolFailureStopMessage,
+  type ToolFailureHistoryEntry,
+  type ToolFailureHistoryRow,
+  type ToolFailureStop,
+} from "./tool-failure-loop-guard";
 import {
   installToolOutputSecretRedaction,
   redactingAttemptToolDefinitions,
@@ -52,6 +72,9 @@ import {
   dropSandboxSetupNotices,
 } from "./sandbox-setup-notices";
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
+import { installToolResultFollowUp, type ToolResultFollowUp } from "./tool-result-follow-up";
+export type { ToolResultFollowUp, ToolResultFollowUpCall } from "./tool-result-follow-up";
+export { recordDeliveredDirectories } from "./lazy-manifest";
 export {
   installToolOutputSecretRedaction,
   isPlaintextSecretReadTool,
@@ -96,6 +119,9 @@ export {
 } from "./prepared-compaction-request";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { anthropicCompactionRequest } from "./anthropic-compaction";
+import { chatCompactionRequest } from "./chat-compaction";
+export { chatCompactionRequest } from "./chat-compaction";
+export { PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION } from "./prepared-compaction-request";
 export {
   createAnthropicCompactionSizer,
   fitCompactionPrefix,
@@ -147,6 +173,7 @@ import { isRunMcpCredentialError, RunMcpCredentials } from "./mcp-run-credential
 import {
   mcpToolRecommendsApproval,
   normalizeCredentialProviderMcpUrl,
+  resourcesIncludeRepository,
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
@@ -170,6 +197,7 @@ export {
   awsStsEndpoint,
   AwsStsError,
   isAwsRegionName,
+  presignAwsUrl,
   signAwsRequest,
   type AssumeAwsRoleInput,
   type AwsCredentials,
@@ -177,8 +205,18 @@ export {
   type AwsCredentialProvider,
 } from "./aws-sts";
 export * from "./cloud-identity";
+import {
+  resetApplyPatchSandboxTiming,
+  takeToolCallSandboxTiming,
+  type ToolCallSandboxTiming,
+} from "./sandbox/routing/tool-call-sandbox-timing";
 export * from "./anthropic-request-size";
 export * from "./prompt-epoch";
+export {
+  isProviderStreamFailure,
+  observeProviderStream,
+  providerStreamFailureOf,
+} from "./provider-stream-failure";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {
   captureMcpOperationDispatch,
@@ -362,6 +400,12 @@ import {
   type McpRequestReplayInfo,
 } from "./mcp-network";
 import {
+  McpToolListCredentialRecorder,
+  mcpRequestCredentialDigest,
+  mcpToolListCacheKey,
+  type McpToolListCache,
+} from "./mcp-tool-list-cache";
+import {
   LazyToolModelProvider,
   catalogConnectableIntegrationLookup,
   catalogConnectCardRequest,
@@ -449,7 +493,12 @@ export function fixedBridgeConnectorTools(
   return null;
 }
 
-import { McpResultCustomDataBridge, unwrapSdkMcpResultProjection } from "./mcp-result-custom-data";
+import {
+  McpResultCustomDataBridge,
+  unwrapSdkMcpResultProjection,
+  isRecordingAudioToolIdentity,
+  withRecordingExcerptAudioForSdk,
+} from "./mcp-result-custom-data";
 import {
   McpAccountParameterChoiceError,
   isMcpAccountParameterChoiceError,
@@ -688,7 +737,6 @@ import {
   withRoutingMutationOutputRejectionFence,
   renderRoutingMutationOutcomeUnknownToolResult,
   restoredSandboxSessionStateFromEntry,
-  setOpenSandboxApplyDiff,
   setSelfhostedApplyDiff,
   codemodeTokenFileFromEnvironment,
   GIT_SESSION_CONFIG_LINES,
@@ -738,6 +786,11 @@ import {
   SANDBOX_CODEMODE_TOKEN_FILE,
   SANDBOX_PLATFORM_CREDENTIALS_DIR,
 } from "./sandbox/platform-credentials";
+import {
+  azureCliLoginCommand,
+  withAzureCliConfigClient,
+  withAzureCliConfigSession,
+} from "./sandbox/azure-cli-config";
 import {
   installManagedCodemodeClient,
   loadManagedCodemodeClient,
@@ -791,6 +844,7 @@ export {
   isModelPreempted,
   isPreemptedModelResponse,
   preemptedResponseCutOffText,
+  preemptedResponseStreamStarted,
   preemptedResponseDone,
 } from "./model-preemption";
 import {
@@ -818,6 +872,7 @@ import type {
 } from "./metrics";
 import { mcpToolMetricLabel } from "./metrics";
 import {
+  IncompleteChatCompletionError,
   MultiProviderModelProvider,
   OpenGeniResponsesModel,
   buildOpenAIClientFromSettings,
@@ -829,6 +884,7 @@ import {
 } from "./model-provider";
 import {
   workspaceSkills,
+  type RepositorySkillReaderMode,
   type RepositorySkillsIndex,
   type WorkspaceSkillSearchPath,
 } from "./workspace-skills";
@@ -839,7 +895,7 @@ import {
   type RepositorySkillsContextState,
 } from "./repository-skills-context";
 export { REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES } from "./workspace-skills";
-export type { RepositorySkillsIndex } from "./workspace-skills";
+export type { RepositorySkillReaderMode, RepositorySkillsIndex } from "./workspace-skills";
 export type {
   HistoryWithRepositorySkills,
   PublishRepositorySkills,
@@ -888,8 +944,10 @@ import {
   nextModelContextCaptureIndex,
 } from "./model-request-capture";
 import { decodeValidatedViewImageDataUrl } from "./view-image-validation";
+import type { ModelRouteFallback } from "./model-route-fallback";
 import { withLeanExecCommandArguments } from "./sandbox/lean-exec-arguments";
 export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
+export type { UnsuccessfulModelResponse } from "./model-request-capture";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,
@@ -904,6 +962,7 @@ import {
   contextRobustnessFilterForSettings,
   incrementalModelInputProjectionFilter,
   stripProviderItemId,
+  type AutomaticCompactionOptions,
   type HistoryFootprintCompactionOptions,
 } from "./model-input";
 import {
@@ -981,6 +1040,7 @@ export {
   MCP_TOOL_CALL_OUTCOMES,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
   SANDBOX_READINESS_REPLACEMENT_OUTCOMES,
+  WORKSPACE_ARCHIVE_TRANSFER_PURPOSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
@@ -992,6 +1052,7 @@ export {
   type McpToolCallOutcome,
   type RuntimeMetricsHooks,
   type SandboxReadinessReplacementOutcome,
+  type WorkspaceArchiveTransferPurpose,
   type WorkspaceCaptureSkipReason,
 } from "./metrics";
 export type {
@@ -1122,6 +1183,7 @@ export {
   stripProviderItemIdsFilter,
 } from "./model-input";
 export type {
+  AutomaticCompactionOptions,
   ContextRobustnessFilterOptions,
   HistoryFootprintCompactionOptions,
   ModelInputProjectionPolicy,
@@ -1153,8 +1215,10 @@ export {
   OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY,
   mcpResultFromCustomData,
   mcpResultModelContent,
+  RECORDING_EXCERPT_AUDIO_META_KEY,
   releaseMcpResultCustomDataFromSdkEvent,
 } from "./mcp-result-custom-data";
+export { responsesAudioInputBody } from "./responses-audio-input";
 export type {
   ModelResponseServiceTierEvent,
   ModelResponseUsage,
@@ -1172,9 +1236,6 @@ export type {
 // diff semantics; without this, `createEditor()` throws a clear "not injected" error
 // rather than mis-editing. Runs at import time, before any turn binds a capability.
 setSelfhostedApplyDiff(
-  applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
-);
-setOpenSandboxApplyDiff(
   applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
 );
 
@@ -1221,11 +1282,19 @@ export {
   classifyProviderAccountRefusal,
   classifyProviderAccountRefusalError,
   classifyProviderQuotaError,
+  classifyProviderQuotaRefusal,
   providerMessageRetryHintMs,
   providerQuotaExhaustedMessage,
   type ProviderQuotaExhaustion,
   type ProviderQuotaScope,
 } from "./provider-quota";
+export {
+  MODEL_ROUTE_EXHAUSTION_COOLDOWN_MS,
+  ModelRouteFallback,
+  RouteFallbackModel,
+  type ModelRoute,
+  type ModelRouteExhaustionStore,
+} from "./model-route-fallback";
 // The provider-bound Model classes used by buildModelInstance/resolveTurnModel.
 // Re-exported so callers (and routing tests) can assert which wire API a
 // resolved turn was bound to — OpenAIChatCompletionsModel for registry "chat"
@@ -1257,6 +1326,9 @@ export {
   type AttachmentUploadTimes,
   compactionReplacementFingerprint,
   compactionThresholdTokens,
+  automaticCompactionMinimumNewHistoryTokens,
+  historyTokensSinceCheckpoint,
+  isContextCheckpointItem,
   clampCompactionThresholdRatio,
   decideCompaction,
   buildSummaryItem,
@@ -1768,6 +1840,38 @@ function normalizeGeneratedSessionTitle(
 /** A trailing "_TITLE", "NO_TITLE" or "_NO_TITLE" after a title, with any closing punctuation. */
 const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
 
+type SummarizeForCompactionBaseOptions = {
+  client?: OpenAI;
+  provider?: ResolvedModelProvider;
+  maxOutputTokens?: number;
+  model?: string;
+  promptCacheKey?: string;
+  systemInstructions?: string;
+  signal?: AbortSignal;
+  onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
+};
+
+type PreparedCompactionPrefix = Omit<ModelRequest, "input">;
+
+/**
+ * Options for {@link summarizeForCompaction}. A Chat Completions checkpoint on
+ * the agent's prepared prefix also needs `routeModel`, the Model the turn's
+ * ordinary requests use on this route: the checkpoint is sent through it, so
+ * it serializes exactly as the ordinary requests do. Responses and Anthropic
+ * Messages build their prepared checkpoint without it.
+ */
+export type SummarizeForCompactionRouteOptions =
+  | {
+      api?: Exclude<ModelProviderApi, "chat">;
+      preparedRequest?: PreparedCompactionPrefix;
+      routeModel?: Model;
+    }
+  | { api: "chat"; preparedRequest?: undefined; routeModel?: Model }
+  | { api: "chat"; preparedRequest: PreparedCompactionPrefix; routeModel: Model };
+
+export type SummarizeForCompactionOptions = SummarizeForCompactionBaseOptions &
+  SummarizeForCompactionRouteOptions;
+
 /**
  * Run the compaction summarizer as one plain, tool-less, non-streaming model
  * call against the resolved provider. `input` is the active history plus
@@ -1776,6 +1880,8 @@ const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
  * It is a single summary call: prepared Responses requests retain tool schemas
  * and provider settings for the existing prefix, but tool selection is disabled
  * and no tool execution loop or inline provider compaction runs.
+ * With a prepared request, every wire API summarizes on the agent's prepared
+ * prefix (Chat Completions through `routeModel`, the route's own chat model).
  *
  * Provider-aware: the summary always runs on the SAME provider that serves the
  * turn (registry providers can't summarize through OpenAI/Azure, and vice
@@ -1788,18 +1894,7 @@ const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
 export async function summarizeForCompaction(
   settings: Settings,
   input: Array<Record<string, unknown>>,
-  options: {
-    client?: OpenAI;
-    provider?: ResolvedModelProvider;
-    api?: ModelProviderApi;
-    maxOutputTokens?: number;
-    model?: string;
-    promptCacheKey?: string;
-    systemInstructions?: string;
-    preparedRequest?: Omit<ModelRequest, "input">;
-    signal?: AbortSignal;
-    onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
-  } = {},
+  options: SummarizeForCompactionOptions = {},
 ): Promise<string> {
   const client = options.client ?? buildOpenAIClientFromSettings(settings);
   const api = options.api ?? "responses";
@@ -1812,6 +1907,23 @@ export async function summarizeForCompaction(
   // Set when an endpoint refused the output cap and the summary was requested
   // without one; the summary is then held to the cap here instead.
   let outputCapDropped = false;
+  if (api === "chat" && options.preparedRequest) {
+    if (!options.routeModel) {
+      // The options type requires it; a caller that bypassed the type gets a
+      // classified checkpoint failure, never a turn-ending plain error.
+      throw new CompactionProviderResponseError({
+        stage: "chat_completion",
+        reason: "missing_route_model",
+      });
+    }
+    return await summarizeOnPreparedChatPrefix(input, {
+      preparedRequest: options.preparedRequest,
+      routeModel: options.routeModel,
+      maxOutputTokens: maxTokens,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.onUsage ? { onUsage: options.onUsage } : {}),
+    });
+  }
   if (api === "chat") {
     const transcript = renderCompactionPromptInputForChat(input);
     const requestCompletion = (outputCap: boolean) => {
@@ -1926,7 +2038,7 @@ export async function summarizeForCompaction(
       model,
       instrumentedModelFetch(
         provider.id,
-        globalThis.fetch,
+        withModelProviderConnections(globalThis.fetch),
         false,
         inferenceResidencyRequirement(settings),
       ),
@@ -1978,6 +2090,86 @@ export async function summarizeForCompaction(
     throw new EmptyCompactionSummaryError(compactionResponseDiagnostics(response, summary));
   }
   return outputCapDropped ? truncateCompactionSummary(summary, maxTokens) : summary;
+}
+
+/**
+ * A Chat Completions checkpoint on the agent's prepared prefix. It streams
+ * through the route's own chat model, as the ordinary requests do, so the
+ * system message, tools, settings and history serialize exactly as the chat's
+ * last request sent them; for Gemini through Antigravity that is the same
+ * system instruction, function declarations and contents. The request keeps
+ * the ordinary tool choice; if the model calls a tool instead of summarizing,
+ * it is asked once more with tool selection disabled, and partial text beside
+ * a tool call is never accepted as the summary.
+ *
+ * The request also keeps the ordinary output cap (see chatCompactionRequest),
+ * so the stored summary is held to the compaction output budget here. Only a
+ * `stop` finish is a summary: `length`, `content_filter` or any other finish
+ * preserves the active history, as the standalone checkpoint does.
+ */
+async function summarizeOnPreparedChatPrefix(
+  input: Array<Record<string, unknown>>,
+  options: {
+    preparedRequest: Omit<ModelRequest, "input">;
+    routeModel: Model;
+    maxOutputTokens: number;
+    signal?: AbortSignal;
+    onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
+  },
+): Promise<string> {
+  const model = options.routeModel;
+  const send = async (forbidToolCalls: boolean) => {
+    const request = chatCompactionRequest(input, {
+      preparedRequest: options.preparedRequest,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(forbidToolCalls ? { forbidToolCalls } : {}),
+    });
+    const response = await sendCompactionRequest(async () => {
+      let done: ModelResponse | undefined;
+      for await (const event of model.getStreamedResponse(request)) {
+        if (event.type === "response_done") {
+          done = {
+            usage: Usage.fromJSON(
+              event.response.usage as NonNullable<Parameters<typeof Usage.fromJSON>[0]>,
+            ),
+            output: event.response.output,
+            responseId: event.response.id,
+            ...(event.response.providerData ? { providerData: event.response.providerData } : {}),
+          };
+        }
+      }
+      if (!done) throw new IncompleteChatCompletionError();
+      return done;
+    });
+    const usage = modelResponseUsageFromResponse(response);
+    if (usage) await options.onUsage?.(usage);
+    return response;
+  };
+  let response = await send(false);
+  if (compactionResponseCalledTool(response)) response = await send(true);
+  if (compactionResponseCalledTool(response)) {
+    throw new EmptyCompactionSummaryError({ stage: "checkpoint_response", reason: "tool_call" });
+  }
+  // The route's chat model reports the primary choice's finish reason. Like
+  // the standalone Chat Completions checkpoint, only `stop` is a summary.
+  const finishReason = (response.providerData as { finish_reason?: unknown } | undefined)
+    ?.finish_reason;
+  if (finishReason !== "stop") {
+    throw new EmptyCompactionSummaryError({
+      stage: "chat_completion",
+      reason: "non_stop_finish",
+      finishReason: ["length", "content_filter", "tool_calls", "function_call"].includes(
+        String(finishReason),
+      )
+        ? finishReason
+        : "unknown",
+    });
+  }
+  const summary = extractResponseOutputText(response).trim();
+  if (!summary) {
+    throw new EmptyCompactionSummaryError(compactionResponseDiagnostics(response, summary));
+  }
+  return truncateCompactionSummary(summary, options.maxOutputTokens);
 }
 
 /** Send one checkpoint request; any provider or transport failure becomes the content-free error. */
@@ -2263,10 +2455,16 @@ export async function requestRemoteCompactionV2(
     response = await withModelRequestCapture(
       options.captureAgent ? agentModelContextCaptures.get(options.captureAgent) : undefined,
       async () => {
-        void notifyModelRequestCapture(request);
-        return new CompactionResponsesModel(options.client, options.model, provider).fetchResponse(
-          request,
-        );
+        const settleCapture = notifyModelRequestCapture(request);
+        try {
+          return await new CompactionResponsesModel(
+            options.client,
+            options.model,
+            provider,
+          ).fetchResponse(request);
+        } finally {
+          void settleCapture();
+        }
       },
     );
   } catch (error) {
@@ -2863,6 +3061,15 @@ export type BuildAgentOptions = {
    * requests.
    */
   firstRequestToolsRevision?: number;
+  /**
+   * How a chat with repositories offers `repository_skill_read`. `listed`
+   * (default) puts it in every request. A chat whose prompt epoch began
+   * without it (its first repository came mid-chat) keeps its tool list:
+   * `searchable` finds it through the turn's tool search, and `files` (no
+   * search this turn) leaves it out, so the index says to read SKILL.md with
+   * file tools. See docs/prompt-epochs.md.
+   */
+  repositorySkillReader?: RepositorySkillReaderMode;
   /** Live authority fence for intrinsic sandbox tools outside the MCP gateway. */
   authorizeAttemptExecution?: () => Promise<void> | void;
   /** Trusted attempt-local wait receipt shared with prepared tools. */
@@ -3025,10 +3232,11 @@ export type BuildAgentOptions = {
   codexConnectorNamespaces?: ReadonlySet<string>;
   /** Live: best-effort MCP servers unavailable this attempt (PreparedAgentTools.unavailableMcpServers). */
   unavailableMcpServers?: ReadonlyMap<string, string>;
-  // Stable per-session routing key for provider-side prompt prefix caches. The
-  // worker passes this only for transports whose docs/API surface accept
-  // prompt_cache_key; registry providers that use a different affinity field stay
-  // unset to avoid unknown-parameter 400s.
+  // Stable key for provider-side prompt prefix caches: the session id, or a
+  // workspace hash on the built-in route for GPT-5.6+ models (see the worker's
+  // promptCacheKeyForTurn). The worker passes this only for transports whose
+  // docs/API surface accept prompt_cache_key; registry providers that use a
+  // different affinity field stay unset to avoid unknown-parameter 400s.
   promptCacheKey?: string;
   sandboxEnvironment?: Record<string, string>;
   /**
@@ -3301,6 +3509,12 @@ export type BuildAgentOptions = {
    * (sandbox-setup-notices.ts), so audit views can show the tool's own output.
    */
   onSandboxSetupNoticeDelivered?: (appended: string) => void;
+  /**
+   * Runs after each function tool returns and may replace the result the
+   * model reads (tool-result-follow-up.ts). Results only: the tools list and
+   * instructions stay the same.
+   */
+  toolResultFollowUp?: ToolResultFollowUp;
 };
 
 /** @deprecated Persistent display metadata is no longer model-visible. */
@@ -3928,6 +4142,16 @@ export function appendGenesisTitleDirective(instructions: string, titleHint?: bo
 
 const agentFileDownloads = new WeakMap<object, SandboxFileDownload[]>();
 const agentRepositoryCloneHooks = new WeakMap<object, SandboxLifecycleHook[]>();
+// What the agent's repository-clone hook was built from, so a repository
+// attached during the turn joins it (addTurnAttachedRepository).
+const agentCloneInputs = new WeakMap<
+  object,
+  {
+    settings: Settings;
+    resources: ResourceRef[];
+    activeSandboxBackend: Settings["sandboxBackend"] | undefined;
+  }
+>();
 const agentArtifactRuntimeHooks = new WeakMap<object, SandboxLifecycleHook[]>();
 // TOKEN-BROKER (B1): the per-turn provider git token seeds, stashed alongside
 // the agent's repository-clone hooks (a parallel map keyed by the agent). Kept
@@ -4194,6 +4418,24 @@ function invalidToolInputOnlyErrorFunction(toolName: string) {
     }
     return `The ${toolName} tool was not called because its arguments do not match its input schema. Correct the arguments and call the tool again.`;
   };
+}
+
+/**
+ * End the turn through the attempt's input-wait gate when its tool calls keep
+ * failing (see tool-failure-loop-guard.ts). Without a gate nothing can end
+ * the turn at a tool boundary, so nothing is installed.
+ */
+function installTurnToolFailureLoopGuard(
+  agent: Agent<any, any>,
+  inputWaitYield: InputWaitYield | undefined,
+): void {
+  if (!inputWaitYield || toolFailureLoopGuardFor(agent)) return;
+  const guard = createToolFailureLoopGuard((stop) => {
+    inputWaitYield.stopTurn(stop, toolFailureStopMessage(stop));
+  });
+  installToolFailureLoopGuard(agent, guard);
+  // A response is counted once all its calls settled (see settleToolStep).
+  inputWaitYield.onToolsSettled(() => settleToolStep(guard));
 }
 
 const SkillReadToolInput = z.object({
@@ -4595,10 +4837,14 @@ export function buildOpenGeniAgent(
       );
     }
     installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+    if (options.toolResultFollowUp) {
+      installToolResultFollowUp(agent, options.toolResultFollowUp);
+    }
     if (options.toolOutputSecretRedaction) {
       installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
     }
     installRepeatedToolCallGuard(agent);
+    installTurnToolFailureLoopGuard(agent, options.inputWaitYield);
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
     }
@@ -4637,6 +4883,12 @@ export function buildOpenGeniAgent(
       ...(editableArtifactToolsAvailable ? { editableArtifactToolsAvailable: true } : {}),
       ...(options.videoGeneration ? { videoGenerationAvailable: true } : {}),
       ...repositoryWorkspaceSkillPathsOption(resources),
+      ...(options.repositorySkillReader !== undefined && options.repositorySkillReader !== "listed"
+        ? { repositorySkillReader: options.repositorySkillReader }
+        : {}),
+      ...(lazyToolTransportFor(settings, options) === "generic_dispatch"
+        ? { genericToolDispatch: true }
+        : {}),
       ...(options.deferRepositorySkillIndex ? { deferRepositorySkillIndex: true } : {}),
       publishRepositorySkills: async (index) => {
         // Without a publisher nothing is stored, so nothing is shown: an
@@ -4692,6 +4944,11 @@ export function buildOpenGeniAgent(
     ),
     ...sandboxRepositoryCloneHooks(settings, resources, options.activeSandboxBackend),
   ]);
+  agentCloneInputs.set(agent, {
+    settings,
+    resources,
+    activeSandboxBackend: options.activeSandboxBackend,
+  });
   if (artifactRuntimeAvailable) {
     agentArtifactRuntimeHooks.set(
       agent,
@@ -4768,10 +5025,14 @@ export function buildOpenGeniAgent(
     );
   }
   installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+  if (options.toolResultFollowUp) {
+    installToolResultFollowUp(agent, options.toolResultFollowUp);
+  }
   if (options.toolOutputSecretRedaction) {
     installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
   }
   installRepeatedToolCallGuard(agent);
+  installTurnToolFailureLoopGuard(agent, options.inputWaitYield);
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
   }
@@ -4944,6 +5205,7 @@ function maybeInstallLazyToolTransport(
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
     rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
     toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
+    options.repositorySkillReader === "searchable",
   );
   const attemptTools = mcpServers.find(
     (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,
@@ -6427,6 +6689,10 @@ function buildAgentCapabilitiesFromComposition(
     videoGenerationAvailable?: boolean;
     workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];
     deferRepositorySkillIndex?: boolean;
+    /** How `repository_skill_read` is offered (BuildAgentOptions.repositorySkillReader). */
+    repositorySkillReader?: RepositorySkillReaderMode;
+    /** Loaded tools are called through tool_invoke (generic routes). */
+    genericToolDispatch?: boolean;
     publishRepositorySkills?: (index: RepositorySkillsIndex | null) => Promise<void>;
     structuredToolTransport?: boolean;
     supportsImageInput?: boolean;
@@ -6544,6 +6810,11 @@ function buildAgentCapabilitiesFromComposition(
         skillComposition.nativeToolNames,
         {
           ...(options.deferRepositorySkillIndex ? { deferred: true } : {}),
+          ...(options.repositorySkillReader !== undefined &&
+          options.repositorySkillReader !== "listed"
+            ? { reader: options.repositorySkillReader }
+            : {}),
+          ...(options.genericToolDispatch ? { genericToolDispatch: true } : {}),
           ...(options.publishRepositorySkills ? { publish: options.publishRepositorySkills } : {}),
         },
       ),
@@ -6800,6 +7071,14 @@ export type PrepareToolsOptions = {
   // The turn's frozen causal human. Informational, never authority.
   initiatingHumanSubjectId?: string | null;
   initiatingHumanExternalIdentity?: { source: string; externalId: string } | null;
+  /**
+   * The cross-turn tool list cache this preparation may use. Omitted, every
+   * remote server lists live, as before; the worker's turn path passes its
+   * process cache.
+   */
+  mcpToolListCache?: McpToolListCache;
+  /** Each cross-turn tool list lookup a remote server made this turn. */
+  onMcpToolListCacheLookup?: (outcome: "hit" | "miss") => void;
   /** Trusted selected session-attached remote identities, never workspace defaults. */
   sessionAttachedRemoteMcpTargets?: readonly { id: string; url: string }[];
   /** Renewable, attempt-local headers; never copied into the MCP registry. */
@@ -7484,6 +7763,18 @@ export async function prepareAgentTools(
         // Protocol negotiation can replace the original fetch error. Keep the
         // bounded reason beside this physical server, like list size refusals.
         const destinationPolicyFailure: McpDestinationPolicyFailure = {};
+        // A remote server of a customer's (never Opengeni's own, and never
+        // Codex Apps, whose listing also records the account's connectors)
+        // may serve its tools/list from the cross-turn cache. Its transport
+        // records which credential each setup request carried.
+        const toolListCache =
+          settings.mcpToolListCacheEnabled !== false &&
+          options.workspaceId &&
+          !firstParty &&
+          !isCodexAppsMcpServer(config)
+            ? (options.mcpToolListCache ?? null)
+            : null;
+        const toolListRecorder = toolListCache ? new McpToolListCredentialRecorder() : null;
         const guardedTransport = guardedMcpFetch(
           firstParty ? { ...settings, integrationsAllowPrivateNetworkTargets: true } : settings,
           baseFetch,
@@ -7494,6 +7785,8 @@ export async function prepareAgentTools(
               }
             },
             ...(firstParty ? { requireHttpsOutsideLocalTest: false } : {}),
+            // The internal tools address: retry a failed lookup with backoff.
+            ...(firstParty ? { internalDestination: true } : {}),
             ...(useBunNativeFetch && !isCodexAppsMcpServer(config)
               ? { usePinnedRequestTransport: true }
               : useBunNativeFetch
@@ -7506,6 +7799,8 @@ export async function prepareAgentTools(
           await options.authorizeProviderRequest?.();
           options.requestSignal?.throwIfAborted();
           const credentialed = options.runMcpCredentials?.requestInit(config, input, init) ?? init;
+          if (toolListRecorder)
+            await recordMcpSetupCredential(toolListRecorder, input, credentialed);
           // Opengeni's own endpoints added as a remote server learn which
           // workspace is calling, so EU-only content stays out of non-EU ones.
           const initial = firstParty
@@ -7709,6 +8004,16 @@ export async function prepareAgentTools(
         if (!bridge) {
           server.listSizeRefusal = listSizeRefusal;
           server.destinationPolicyFailure = destinationPolicyFailure;
+          if (toolListCache && toolListRecorder) {
+            server.toolListCache = mcpToolListCacheBinding(
+              toolListCache,
+              toolListRecorder,
+              config,
+              url,
+              options,
+              resolvedMcpConnectionIds,
+            );
+          }
         }
         return {
           server,
@@ -9117,6 +9422,80 @@ function mcpRequestHasSession(input: Parameters<FetchLike>[0], init: Parameters<
   return new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).has(
     "mcp-session-id",
   );
+}
+
+type McpToolListCacheBinding = {
+  cache: McpToolListCache;
+  recorder: McpToolListCredentialRecorder;
+  /** The cache key for a listing made with this credential, or null for no caching. */
+  key: (credentialDigest: string) => string | null;
+  onLookup?: (outcome: "hit" | "miss") => void;
+};
+
+function mcpToolListCacheBinding(
+  cache: McpToolListCache,
+  recorder: McpToolListCredentialRecorder,
+  config: Settings["mcpServers"][number],
+  url: string,
+  options: PrepareToolsOptions,
+  resolvedMcpConnectionIds: ReadonlyMap<string, string>,
+): McpToolListCacheBinding {
+  let configDigest: string | null;
+  try {
+    configDigest = digestCanonicalJson(config);
+  } catch {
+    configDigest = null;
+  }
+  return {
+    cache,
+    recorder,
+    key: (credentialDigest) => {
+      if (!options.workspaceId || configDigest === null) return null;
+      // A connection-backed server is keyed by the connection the broker
+      // resolved for this turn; before that is known nothing is cached.
+      const connectionId = config.connectionRef
+        ? (resolvedMcpConnectionIds.get(config.id) ?? null)
+        : null;
+      if (config.connectionRef && connectionId === null) return null;
+      return mcpToolListCacheKey({
+        workspaceId: options.workspaceId,
+        subjectId: JSON.stringify([
+          options.credentialSubjectId ?? null,
+          options.initiatingHumanSubjectId ?? null,
+          options.initiatingHumanExternalIdentity ?? null,
+        ]),
+        serverId: config.id,
+        url,
+        configDigest,
+        connectionId,
+        credentialDigest,
+      });
+    },
+    ...(options.onMcpToolListCacheLookup ? { onLookup: options.onMcpToolListCacheLookup } : {}),
+  };
+}
+
+const MCP_TOOL_LIST_CACHE_METHODS: readonly string[] = [
+  "initialize",
+  "server/discover",
+  "tools/list",
+];
+
+/** Record the credential a setup or tools/list request carries, for the tool list cache. */
+async function recordMcpSetupCredential(
+  recorder: McpToolListCredentialRecorder,
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+): Promise<void> {
+  const body = typeof init?.body === "string" ? init.body : null;
+  if (!body || !MCP_TOOL_LIST_CACHE_METHODS.some((method) => body.includes(`"${method}"`))) return;
+  const request = await mcpRequestReplayInfo(input, init);
+  if (request.batch || !request.method || !MCP_TOOL_LIST_CACHE_METHODS.includes(request.method)) {
+    return;
+  }
+  const headers = new Headers(input instanceof Request ? input.headers : undefined);
+  new Headers(init?.headers ?? {}).forEach((value, name) => headers.set(name, value));
+  recorder.record(request.method, mcpRequestCredentialDigest(headers));
 }
 
 function connectionBrokerFetch(
@@ -11513,16 +11892,21 @@ class AttemptDefinitionMcpServer implements MCPServer {
     // A name this server did not list (or left out this turn) is not found.
     const expectedIdentity = this.catalogIdentities.get(toolName)?.identity;
     if (expectedIdentity === undefined) throw new ToolGatewayToolNotFoundError();
-    return await this.resultCustomDataBridge.captureResult(args, async (cleanArgs) =>
-      environment.callModel({
-        modelName: toolName,
-        ...(sourceCallId === undefined ? {} : { sourceCallId }),
-        expectedIdentity,
-        arguments: cleanArgs ?? {},
-        subjectId: this.subjectId,
-        ...(meta === undefined ? {} : { transportMeta: meta }),
-        ...(options?.signal ? { signal: options.signal } : {}),
-      }),
+    // The bridge keeps the exact result; the SDK gets recording audio as a
+    // file, from the built-in recording tool only.
+    return withRecordingExcerptAudioForSdk(
+      await this.resultCustomDataBridge.captureResult(args, async (cleanArgs) =>
+        environment.callModel({
+          modelName: toolName,
+          ...(sourceCallId === undefined ? {} : { sourceCallId }),
+          expectedIdentity,
+          arguments: cleanArgs ?? {},
+          subjectId: this.subjectId,
+          ...(meta === undefined ? {} : { transportMeta: meta }),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        }),
+      ),
+      isRecordingAudioToolIdentity(this.catalogIdentities.get(toolName)),
     );
   }
 
@@ -11584,6 +11968,14 @@ export class PrefixedMcpServer implements MCPServer {
   /** Set by this server's transport when a tools/list response is refused for size. */
   listSizeRefusal: { refused: boolean } | undefined;
   destinationPolicyFailure: McpDestinationPolicyFailure | undefined;
+  /**
+   * Set for a remote server whose tools/list may come from the cross-turn
+   * cache (see mcp-tool-list-cache.ts). Its transport records the credential
+   * of each setup request in `recorder`.
+   */
+  toolListCache: McpToolListCacheBinding | undefined;
+  /** The key this turn's list was served from, when it came from the cache. */
+  private toolListCacheKey: string | null = null;
   private listedToolSchemaTokens = 0;
   private alwaysVisibleToolSchemaTokens = 0;
   private readonly eagerToolNames: ReadonlySet<string>;
@@ -11933,8 +12325,27 @@ export class PrefixedMcpServer implements MCPServer {
     if (!this.rawToolList) {
       if (this.listSizeRefusal) this.listSizeRefusal.refused = false;
       const setup = this.destinationPolicyFailure;
+      // A cached list was accepted under this turn's credential, which this
+      // turn's own live setup just used: like a live list, it clears the
+      // setup diagnostic that setup answer registered.
+      const cached = this.cachedRawTools();
+      if (cached) {
+        const clear = setup?.clearSetupFailure;
+        if (setup) delete setup.clearSetupFailure;
+        this.rawToolList = (async () => {
+          if (clear) {
+            try {
+              await clear();
+            } catch {
+              // A diagnostic write failure must not replace the tool list.
+            }
+          }
+          return cached;
+        })();
+        return this.rawToolList;
+      }
       if (setup) delete setup.clearSetupFailure;
-      this.rawToolList = (this.inner.listTools() as Promise<unknown[]>).then(
+      this.rawToolList = this.listRawToolsLive().then(
         async (tools) => {
           // Only a tool list the client accepted clears a saved setup diagnostic.
           const clear = setup?.clearSetupFailure;
@@ -11955,6 +12366,69 @@ export class PrefixedMcpServer implements MCPServer {
       );
     }
     return this.rawToolList;
+  }
+
+  /**
+   * This turn's list from the cross-turn cache, found by the credential this
+   * turn's own setup used. A due entry is refreshed in the background over
+   * this turn's connection; this turn keeps the list it was served.
+   */
+  private cachedRawTools(): unknown[] | null {
+    const binding = this.toolListCache;
+    const setupCredential = binding?.recorder.setupCredentialDigest;
+    if (!binding || !setupCredential) return null;
+    const key = binding.key(setupCredential);
+    if (!key) return null;
+    const hit = binding.cache.get(key);
+    if (!hit) {
+      binding.onLookup?.("miss");
+      return null;
+    }
+    this.toolListCacheKey = key;
+    binding.onLookup?.("hit");
+    if (hit.refreshDue && binding.cache.beginRefresh(key)) {
+      void this.storeLiveToolList(binding).then(
+        (stored) => {
+          if (stored !== key) binding.cache.endRefresh(key);
+        },
+        () => binding.cache.endRefresh(key),
+      );
+    }
+    return hit.tools;
+  }
+
+  private async listRawToolsLive(): Promise<unknown[]> {
+    const binding = this.toolListCache;
+    if (!binding) return (await this.inner.listTools()) as unknown[];
+    const { value } = await this.listAndStore(binding);
+    return value;
+  }
+
+  /** List live and store the result under the credential every page used. */
+  private async listAndStore(
+    binding: McpToolListCacheBinding,
+  ): Promise<{ value: unknown[]; key: string | null }> {
+    const { value, credentialDigest } = await binding.recorder.track(
+      async () => (await this.inner.listTools()) as unknown[],
+    );
+    const key = credentialDigest ? binding.key(credentialDigest) : null;
+    if (key) binding.cache.set(key, value);
+    return { value, key };
+  }
+
+  private async storeLiveToolList(binding: McpToolListCacheBinding): Promise<string | null> {
+    return (await this.listAndStore(binding)).key;
+  }
+
+  /**
+   * A call to a tool from a cached list failed, either thrown or as an error
+   * result (how standard SDK servers answer a removed tool): the server may no
+   * longer list it, so the next turn lists live.
+   */
+  private evictCachedToolList(): void {
+    if (this.toolListCacheKey === null) return;
+    this.toolListCache?.cache.delete(this.toolListCacheKey);
+    this.toolListCacheKey = null;
   }
 
   freezeTools(): Promise<RuntimeMcpTool[]> {
@@ -12592,6 +13066,7 @@ export class PrefixedMcpServer implements MCPServer {
         },
       });
       const parsed = AttemptToolResult.parse(output);
+      if (parsed.isError === true) this.evictCachedToolList();
       const result = this.firstPartyCatalog ? stripFirstPartyArgumentRejection(parsed) : parsed;
       assertMcpPayloadWithinBytes(
         result,
@@ -12619,6 +13094,7 @@ export class PrefixedMcpServer implements MCPServer {
       }
       return result;
     } catch (error) {
+      this.evictCachedToolList();
       // Not a provider failure: the choice text is the result, never "unavailable".
       if (isMcpAccountParameterChoiceError(error)) throw error;
       if (isRunMcpCredentialError(error)) {
@@ -13085,11 +13561,24 @@ export type RunAgentStreamOptions = {
   /** Register terminal response settlement before the next producer model request. */
   onModelResponse?: ModelCallLifecycle["onModelResponse"];
   /**
+   * A provider request the provider bills ended without its usage reaching the
+   * run: failed or incomplete with usage, or interrupted without any (see
+   * UnsuccessfulModelResponse). Awaited before the request ends; a rejection
+   * is ignored.
+   */
+  onUnsuccessfulModelResponse?: ModelCallLifecycle["onUnsuccessfulModelResponse"];
+  /**
    * Awaited after a model response's items have been streamed and before any
    * of its tools, handoffs or approvals run. Hosts make the response's tool
    * calls durable here; a rejection fails the run before any tool starts.
    */
   beforeToolExecution?: (items: readonly RunItem[]) => Promise<void> | void;
+  /**
+   * Nonblocking: a tool call of the run started or ended (the runner's
+   * `agent_tool_start` / `agent_tool_end`). An end carries the call's routed
+   * sandbox time when it ran sandbox operations. Must not throw or block.
+   */
+  onToolCallTiming?: (event: AgentToolCallTimingEvent) => void;
   /**
    * Called when the run ends at a model-step boundary because the previous
    * response had no text and no tool call (see contentlessModelResponseGuard).
@@ -13098,6 +13587,14 @@ export type RunAgentStreamOptions = {
   onContentlessModelResponse?: () => void;
   /** Lets a Steer cut the in-flight model request short (see streamWithPreemption). */
   modelPreemption?: ModelCallLifecycle["modelPreemption"];
+  /**
+   * The turn's route fallback (see `model-route-fallback.ts`): the agent's
+   * model requests move to the next route when the chosen route's provider
+   * account is exhausted. Absent or null: requests use the chosen route only.
+   */
+  modelRouteFallback?: ModelRouteFallback | null;
+  /** Under a route fallback, each route a model request is sent on, right before it is sent. */
+  onModelRoute?: ModelCallLifecycle["onModelRoute"];
   /**
    * The session's prompt epoch (see `prompt-epoch.ts`, `docs/prompt-epochs.md`):
    * every model request of the run sends the epoch's system instructions and
@@ -13134,6 +13631,8 @@ export type RunAgentStreamOptions = {
   onCompactionHandover?: (error: import("./context-compaction").CompactionNeededError) => void;
   /** Stored-size and per-request image compaction triggers. */
   contextHistoryFootprint?: HistoryFootprintCompactionOptions;
+  /** Automatic token-threshold state kept across one turn attempt's streams. */
+  contextAutomaticCompaction?: AutomaticCompactionOptions;
   // Host-managed git credential renewal registration. Called only after the
   // initial token-file seed completed on a real provisioned box. The worker
   // owns the multi-day timer and uses this pinned, un-proxied session to
@@ -13399,7 +13898,11 @@ export async function runAgentStream(
           contentless.observe(event);
           return overrides.onModelResponse?.(event) ?? Promise.resolve();
         },
+        ...(overrides.onUnsuccessfulModelResponse
+          ? { onUnsuccessfulModelResponse: overrides.onUnsuccessfulModelResponse }
+          : {}),
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
+        ...(overrides.onModelRoute ? { onModelRoute: overrides.onModelRoute } : {}),
         stableSystemPrefix: agentInstructionInspection.get(agent)?.stablePrefix,
         ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),
       },
@@ -13456,6 +13959,14 @@ async function runAgentStreamInternal(
     overrides.onModelVisibleContext,
   );
   installNonLazyModelRequestCapture(agent);
+  // The agent's commands use the sign-in the azure-cli-login hook keeps
+  // outside the workspace.
+  const azureCliSignIn = azureCliLoginAppliesToRun(agent, settings, environment);
+  // Managed boxes the run creates or resumes are wrapped whenever the hook is
+  // configured, even when the turn started on a Connected Machine: a turn can
+  // move to a managed box, where the hook runs, and its commands must then
+  // find the sign-in instead of signing in again inside the workspace.
+  const azureCliSignInOnManagedBoxes = azureCliLoginConfiguredForRun(agent, settings, environment);
   if (overrides.onRunCredentialSessionReady && !overrides.runCredentialSessionId) {
     throw new Error("runCredentialSessionId is required when run credential setup is enabled");
   }
@@ -13484,7 +13995,7 @@ async function runAgentStreamInternal(
     const credentialAgentSession = chatGitSessionKey
       ? withGitSessionSession(runCredentialAgentSession, chatGitSessionKey)
       : runCredentialAgentSession;
-    const agentSession = codemodeTokenFile
+    const codemodeAgentSession = codemodeTokenFile
       ? withCodemodeTokenSession(
           credentialAgentSession,
           codemodeTokenFile,
@@ -13492,6 +14003,12 @@ async function runAgentStreamInternal(
           codemodeClientDirectory,
         )
       : credentialAgentSession;
+    // A routing session adds the selection only to commands it dispatches to a
+    // managed box, so a turn that starts on a Connected Machine and moves to a
+    // managed box finds the sign-in, and the machine's commands stay as they are.
+    const agentSession = azureCliSignInOnManagedBoxes
+      ? withAzureCliConfigSession(codemodeAgentSession, { direct: azureCliSignIn })
+      : codemodeAgentSession;
     const runCredentialSetupSession = overrides.runCredentialSessionId
       ? withRunCredentialsSession(setupSession, overrides.runCredentialSessionId)
       : setupSession;
@@ -13608,7 +14125,9 @@ async function runAgentStreamInternal(
         )
       : credentialResourceClient;
     const decoratedClient = withSandboxLifecycleHooks(
-      codemodeResourceClient,
+      azureCliSignInOnManagedBoxes
+        ? withAzureCliConfigClient(codemodeResourceClient)
+        : codemodeResourceClient,
       ownedHooks,
       ownedHookContext,
     );
@@ -13652,6 +14171,9 @@ async function runAgentStreamInternal(
               ...(overrides.contextHistoryFootprint
                 ? { historyFootprintCompaction: overrides.contextHistoryFootprint }
                 : {}),
+              ...(overrides.contextAutomaticCompaction
+                ? { automaticCompaction: overrides.contextAutomaticCompaction }
+                : {}),
               ...(overrides.contextCompactionSignal
                 ? { contextCompactionSignal: overrides.contextCompactionSignal }
                 : {}),
@@ -13673,7 +14195,7 @@ async function runAgentStreamInternal(
       historyOwnership: "external",
       modelResponseRetention: "last",
       toolExecution: { preApprovalInputGuardrails: true },
-      ...lazyToolRunBindings(agent),
+      ...lazyToolRunBindings(agent, overrides.onToolCallTiming),
       callModelInputFilter: ownedFilter,
       errorHandlers: withModelStepHandover(inputWaitYield?.errorHandlers),
       ...beforeToolExecutionRunOption(overrides),
@@ -13699,11 +14221,13 @@ async function runAgentStreamInternal(
                 (agentSession as { state?: { manifest?: Manifest } }).state?.manifest,
               );
               deliverHeldSandboxSetupNotices(agent, prepared);
-              return runScopedRunner(settings, agent, inputWaitYield).run(
+              return runScopedRunner(
+                settings,
                 agent,
-                prepared.input,
-                ownedRunOptions,
-              );
+                inputWaitYield,
+                overrides.onToolCallTiming,
+                overrides.modelRouteFallback,
+              ).run(agent, prepared.input, ownedRunOptions);
             },
             overrides.onModelTransportDispatched,
           ),
@@ -13750,7 +14274,7 @@ async function runAgentStreamInternal(
     runCredentialClient && chatGitSessionKey
       ? withGitSessionClient(runCredentialClient, chatGitSessionKey)
       : runCredentialClient;
-  const codemodeClient =
+  const codemodeOnlyClient =
     credentialClient && codemodeTokenFile
       ? withCodemodeTokenClient(
           credentialClient,
@@ -13759,6 +14283,10 @@ async function runAgentStreamInternal(
           codemodeClientDirectory,
         )
       : credentialClient;
+  const codemodeClient =
+    codemodeOnlyClient && azureCliSignInOnManagedBoxes
+      ? withAzureCliConfigClient(codemodeOnlyClient)
+      : codemodeOnlyClient;
   // TOKEN-BROKER (B1): the per-turn git token seed, forwarded OFF-MANIFEST so the
   // repository-clone hook seeds it to the box's token file before the clone.
   const gitTokenSeeds = gitTokenSeedsForAgent(agent);
@@ -13841,6 +14369,9 @@ async function runAgentStreamInternal(
             ...(overrides.contextHistoryFootprint
               ? { historyFootprintCompaction: overrides.contextHistoryFootprint }
               : {}),
+            ...(overrides.contextAutomaticCompaction
+              ? { automaticCompaction: overrides.contextAutomaticCompaction }
+              : {}),
             ...(overrides.contextCompactionSignal
               ? { contextCompactionSignal: overrides.contextCompactionSignal }
               : {}),
@@ -13861,7 +14392,7 @@ async function runAgentStreamInternal(
     historyOwnership: "external",
     modelResponseRetention: "last",
     toolExecution: { preApprovalInputGuardrails: true },
-    ...lazyToolRunBindings(agent),
+    ...lazyToolRunBindings(agent, overrides.onToolCallTiming),
     // Built-in per-call guard chain: normalize computer calls, optionally strip
     // provider ids, trim to the input budget on the client-compaction path, and
     // raise the proactive compaction signal. This runs for turn-start replay AND
@@ -13888,11 +14419,13 @@ async function runAgentStreamInternal(
               (agent as { defaultManifest?: Manifest }).defaultManifest,
             );
             deliverHeldSandboxSetupNotices(agent, prepared);
-            return runScopedRunner(settings, agent, inputWaitYield).run(
+            return runScopedRunner(
+              settings,
               agent,
-              prepared.input,
-              runOptions,
-            );
+              inputWaitYield,
+              overrides.onToolCallTiming,
+              overrides.modelRouteFallback,
+            ).run(agent, prepared.input, runOptions);
           },
           overrides.onModelTransportDispatched,
         ),
@@ -13979,14 +14512,28 @@ export function discardHeldSoftSetupFailureNotices(agent: object): void {
  * Runner inherits the SDK's default config for everything else, identical to the
  * default runner. setDefaultModelProvider remains only as a boot-time fallback.
  */
-function lazyToolRunBindings(agent: Agent<any, any>): {
+function lazyToolRunBindings(
+  agent: Agent<any, any>,
+  onToolCallTiming?: (event: AgentToolCallTimingEvent) => void,
+): {
   toolNotFoundBehavior?: "return_error_to_model";
   resolveMissingFunctionTool?: ReturnType<typeof createResolveMissingFunctionTool>;
 } {
   const runtime = lazyToolRuntimeForAgent(agent);
+  const resolve = missingToolResolverForAgent(agent);
   return {
     ...(runtime ? { toolNotFoundBehavior: "return_error_to_model" as const } : {}),
-    resolveMissingFunctionTool: missingToolResolverForAgent(agent),
+    resolveMissingFunctionTool: onToolCallTiming
+      ? async (input) => {
+          // Resolution can wait for the remote tool catalog; time it apart.
+          notifyToolCallTiming(onToolCallTiming, { kind: "resolve_start" });
+          try {
+            return await resolve(input);
+          } finally {
+            notifyToolCallTiming(onToolCallTiming, { kind: "resolve_end" });
+          }
+        }
+      : resolve,
   };
 }
 
@@ -14284,8 +14831,10 @@ function runScopedRunner(
   settings: Settings,
   agent: Agent<any, any>,
   inputWaitYield?: InputWaitYieldStream,
+  onToolCallTiming?: (event: AgentToolCallTimingEvent) => void,
+  modelRouteFallback?: ModelRouteFallback | null,
 ): Runner {
-  const baseProvider = new MultiProviderModelProvider(settings);
+  const baseProvider = new MultiProviderModelProvider(settings, modelRouteFallback);
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
   // LazyToolModel already captures the post-hide request. Non-lazy string models
   // resolve through this provider, which is the actual getResponse seam.
@@ -14293,17 +14842,90 @@ function runScopedRunner(
     modelProvider: lazyRuntime
       ? new LazyToolModelProvider(baseProvider, lazyRuntime)
       : new ModelRequestCaptureProvider(baseProvider),
+    // A call to a tool that does not exist is a failed call too, counted as
+    // an unknown tool: its name is the model's text. The SDK's own message
+    // is kept.
+    toolErrorFormatter: ({ kind }) => {
+      const guard = toolFailureLoopGuardFor(agent);
+      if (kind === "tool_not_found" && guard) recordToolResult(guard, UNKNOWN_TOOL_NAME, true);
+      return undefined;
+    },
   });
   if (inputWaitYield) {
     runner.on("agent_tool_start", inputWaitYield.beginToolExecution);
     runner.on("agent_end", inputWaitYield.closeStream);
   }
+  if (onToolCallTiming) observeAgentToolCallTiming(runner, onToolCallTiming);
   return runner;
+}
+
+export type AgentToolCallTimingEvent =
+  | { kind: "start"; callId: string; toolName: string }
+  | { kind: "end"; callId: string; toolName: string; sandbox?: ToolCallSandboxTiming }
+  /** The run resolves a called tool the request did not list (this can wait
+   * for the remote tool catalog), before the response's tools run. */
+  | { kind: "resolve_start" }
+  | { kind: "resolve_end" };
+
+function notifyToolCallTiming(
+  observe: (event: AgentToolCallTimingEvent) => void,
+  event: AgentToolCallTimingEvent,
+): void {
+  try {
+    observe(event);
+  } catch {
+    // Timing diagnostics never affect a tool call.
+  }
+}
+
+/** Report each tool call's start and end on `runner`, the end with the call's
+ * routed sandbox time. Listener failures never reach the run. */
+export function observeAgentToolCallTiming(
+  runner: Runner,
+  observe: (event: AgentToolCallTimingEvent) => void,
+): void {
+  const callOf = (tool: unknown, details: unknown) => {
+    const callId = (details as { toolCall?: { callId?: unknown } } | undefined)?.toolCall?.callId;
+    const toolName = (tool as { name?: unknown } | undefined)?.name;
+    return typeof callId === "string" && callId.length > 0
+      ? { callId, toolName: typeof toolName === "string" ? toolName : "" }
+      : null;
+  };
+  const isHostedApplyPatch = (tool: unknown) =>
+    (tool as { type?: unknown } | undefined)?.type === "apply_patch";
+  runner.on("agent_tool_start", (context, _agent, tool, details) => {
+    try {
+      // A hosted apply_patch call's sandbox scope is its run's current one.
+      if (isHostedApplyPatch(tool)) resetApplyPatchSandboxTiming(context);
+      const call = callOf(tool, details);
+      if (call) observe({ kind: "start", ...call });
+    } catch {
+      // Timing diagnostics never affect a tool call.
+    }
+  });
+  runner.on("agent_tool_end", (context, _agent, tool, _output, details) => {
+    try {
+      const call = callOf(tool, details);
+      if (!call) return;
+      // Scopes are kept per run: call ids are only unique within a response.
+      const sandbox = takeToolCallSandboxTiming(context, call.callId, {
+        applyPatch: isHostedApplyPatch(tool),
+      });
+      observe({ kind: "end", ...call, ...(sandbox ? { sandbox } : {}) });
+    } catch {
+      // Timing diagnostics never affect a tool call.
+    }
+  });
 }
 
 export { restoreGenericDispatchHistoryItems } from "./lazy-tool-transport";
 export { isOpeningToolLoadResponse } from "./lazy-tool-transport";
-export { isAlwaysVisibleBaseToolName } from "./lazy-tool-transport";
+export {
+  isAlwaysVisibleBaseToolName,
+  PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES,
+} from "./lazy-tool-transport";
+export { REPOSITORY_SKILL_READ_TOOL_NAME, TOOL_SEARCH_NAME } from "./lazy-tool-transport";
+export { McpToolListCache, processMcpToolListCache } from "./mcp-tool-list-cache";
 export { HARNESS_CONTROL_FIRST_PARTY_TOOLS } from "./codex-tool-search";
 export { connectableIntegrationsNamedIn } from "./lazy-tool-transport";
 export type { LazyToolTransport } from "./lazy-tool-transport";
@@ -16174,6 +16796,117 @@ function sandboxRepositoryCloneHooks(
 }
 
 /**
+ * What addTurnAttachedRepository would do, changing nothing: `absent` (it
+ * would add it), `present` or `unsupported`.
+ */
+export function turnAttachedRepositoryStatus(
+  agent: Agent<any, any>,
+  resource: Extract<ResourceRef, { kind: "repository" }>,
+): "absent" | "present" | "unsupported" {
+  const inputs = agentCloneInputs.get(agent);
+  if (!inputs) return "unsupported";
+  const backend = inputs.activeSandboxBackend ?? inputs.settings.sandboxBackend;
+  if (!repositoryUsesSandboxClone(inputs.settings, resource, backend)) return "unsupported";
+  return resourcesIncludeRepository(inputs.resources, resource.uri) ? "present" : "absent";
+}
+
+/**
+ * Add a repository attached to the chat during this turn to the agent's
+ * repository-clone hook, so every later setup of the attempt clones it with
+ * the turn's own repositories (one credential helper covers them all). The
+ * agent's instructions and tools stay as they are. `present`: the turn
+ * already clones it. `unsupported`: the platform doesn't clone it into this
+ * agent's sandbox (a Connected Machine, or an agent without a sandbox).
+ */
+export function addTurnAttachedRepository(
+  agent: Agent<any, any>,
+  resource: Extract<ResourceRef, { kind: "repository" }>,
+): "added" | "present" | "unsupported" {
+  const status = turnAttachedRepositoryStatus(agent, resource);
+  if (status !== "absent") return status;
+  const inputs = agentCloneInputs.get(agent)!;
+  inputs.resources = [...inputs.resources, resource];
+  agentRepositoryCloneHooks.set(agent, [
+    ...(agentRepositoryCloneHooks.get(agent) ?? []).filter(
+      (hook) => hook.id !== "repository-clone",
+    ),
+    ...sandboxRepositoryCloneHooks(inputs.settings, inputs.resources, inputs.activeSandboxBackend),
+  ]);
+  return "added";
+}
+
+/**
+ * Replace the Git credentials the agent's later setups write (newly minted to
+ * cover a repository attached during the turn).
+ */
+export function replaceAgentGitCredentials(
+  agent: Agent<any, any>,
+  credentials: { gitTokens: GitTokenSeeds; bindings: GitCredentialBindingSeed[] },
+): void {
+  if (Object.keys(credentials.gitTokens).length > 0) {
+    agentGitTokenSeeds.set(agent, { ...credentials.gitTokens });
+  } else {
+    agentGitTokenSeeds.delete(agent);
+  }
+  if (credentials.bindings.length > 0) {
+    agentGitCredentialBindings.set(agent, credentials.bindings);
+  } else {
+    agentGitCredentialBindings.delete(agent);
+  }
+}
+
+/**
+ * Run only the agent's repository-clone hook now, in the chat's own Git
+ * credential directory: repositories already in the sandbox are skipped, new
+ * ones are cloned, and the chat's credential helper is written for all of
+ * them. Used after a repository is attached mid-turn; does nothing on a
+ * Connected Machine. Returns the mount paths of optional repositories the
+ * clone skipped (unreachable, or a folder already in the way).
+ */
+export async function runAgentRepositoryClone(
+  agent: Agent<any, any>,
+  session: SandboxSessionLike,
+  opts: {
+    environment: Record<string, string>;
+    onRuntimeEvent?: SandboxLifecycleHookContext["onRuntimeEvent"];
+    commandRunner?: SandboxLifecycleCommandRunner;
+  },
+): Promise<{ skippedMountPaths: string[] }> {
+  const skippedMountPaths: string[] = [];
+  const inputs = agentCloneInputs.get(agent);
+  if (!inputs || agentActiveSandboxBackend.get(agent) === "selfhosted") {
+    return { skippedMountPaths };
+  }
+  const hooks = sandboxRepositoryCloneHooksForAgent(agent).filter(
+    (hook) => hook.id === "repository-clone",
+  );
+  if (hooks.length === 0) return { skippedMountPaths };
+  const chatGitSessionKey = gitSessionKeyForAgent(agent);
+  const setupSession = chatGitSessionKey
+    ? withGitSessionSession(session, chatGitSessionKey)
+    : session;
+  const gitTokenSeeds = gitTokenSeedsForAgent(agent) ?? {};
+  const gitCredentialBindings = gitCredentialBindingsForAgent(agent);
+  await runBeforeAgentStartHooks(setupSession, hooks, {
+    environment: opts.environment,
+    onRuntimeEvent: async (event) => {
+      const skipped = (event.payload as { skippedOptionalRepositories?: unknown })
+        .skippedOptionalRepositories;
+      if (event.type === "sandbox.operation.completed" && Array.isArray(skipped)) {
+        skippedMountPaths.push(...skipped.filter((path) => typeof path === "string"));
+      }
+      await opts.onRuntimeEvent?.(event);
+    },
+    ...(Object.keys(gitTokenSeeds).length > 0 ? { gitTokenSeeds } : {}),
+    ...(gitCredentialBindings ? { gitCredentialBindings } : {}),
+    ...(chatGitSessionKey ? { gitSessionKey: chatGitSessionKey } : {}),
+    sandboxBackend: sandboxBackendForAgent(agent, inputs.settings),
+    ...(opts.commandRunner ? { commandRunner: opts.commandRunner } : {}),
+  });
+  return { skippedMountPaths };
+}
+
+/**
  * Whether the platform should seed a repository resource by `git clone` inside
  * the sandbox before the agent starts.
  *
@@ -17673,6 +18406,14 @@ export const GH_GATEWAY_KIT_FILE_NAME = `gh-gateway-${createHash("sha256")
   .digest("hex")
   .slice(0, 16)}.sh`;
 
+/**
+ * The sandbox image's credential helper for github.com requests a chat has no
+ * access for (docker/opengeni-git-credential-missing): it says the repository
+ * isn't attached and what attaches it, instead of Git's raw prompt failure.
+ */
+export const SANDBOX_GIT_CREDENTIAL_MISSING_HELPER =
+  "/usr/local/bin/opengeni-git-credential-missing";
+
 function gitCredentialHelperCommandLines(
   resources: Extract<ResourceRef, { kind: "repository" }>[] = [],
   bindings: GitCredentialBindingSeed[] = [],
@@ -17864,6 +18605,9 @@ function gitCredentialHelperCommandLines(
     "username= token_file=",
     'case "$protocol|$host|$path" in',
     ...bindingCases,
+    // A github.com repository this chat has no binding for: the image's
+    // helper says why Git has no access (an older image stays silent).
+    `  "https|github.com|"*) [ ! -x ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} ] || printf 'path=%s\\n' "$path" | ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} get; exit 0 ;;`,
     "  *) exit 0 ;;",
     "esac",
     '[ -r "$token_file" ] || exit 0',
@@ -18875,7 +19619,6 @@ const MANAGED_SHELL_TOOLS_BACKENDS: ReadonlySet<Settings["sandboxBackend"]> = ne
   "blaxel",
   "cloudflare",
   "vercel",
-  "opensandbox",
 ]);
 
 /**
@@ -19727,27 +20470,6 @@ export async function runRepositoryCloneHook(
   }
 }
 
-export function azureCliLoginCommand(): string {
-  return [
-    "set +x",
-    'export HOME="${HOME:-/workspace}"',
-    'mkdir -p "$HOME/.azure"',
-    'CLIENT_ID="${AZURE_CLIENT_ID:-${ARM_CLIENT_ID:-}}"',
-    'CLIENT_SECRET="${AZURE_CLIENT_SECRET:-${ARM_CLIENT_SECRET:-}}"',
-    'TENANT_ID="${AZURE_TENANT_ID:-${ARM_TENANT_ID:-}}"',
-    'SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-${ARM_SUBSCRIPTION_ID:-}}"',
-    'if [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] && [ -n "$TENANT_ID" ]; then',
-    '  command -v az >/dev/null 2>&1 || { echo "Azure CLI is not installed in the sandbox" >&2; exit 127; }',
-    '  az account show --only-show-errors >/dev/null 2>&1 || az login --service-principal --username "$CLIENT_ID" --password "$CLIENT_SECRET" --tenant "$TENANT_ID" --allow-no-subscriptions --only-show-errors --output none',
-    // if/fi, NOT `[ -n ] && az`: this line ends the credentialed if-body, so with a
-    // no-subscription SP (an explicitly supported config — the login above passes
-    // --allow-no-subscriptions) the bare `[ -n ]` would exit the whole script 1 and
-    // fail the turn.
-    '  if [ -n "$SUBSCRIPTION_ID" ]; then az account set --subscription "$SUBSCRIPTION_ID" --only-show-errors; fi',
-    "fi",
-  ].join("\n");
-}
-
 function assertSandboxCommandSucceeded(result: unknown, operation: string): void {
   const output = sandboxCommandOutput(result);
   if (sandboxCommandStillRunning(result)) {
@@ -19768,11 +20490,41 @@ function assertSandboxCommandSucceeded(result: unknown, operation: string): void
   }
 }
 
+export { azureCliLoginCommand };
+
 function hasAzureServicePrincipal(environment: Record<string, string>): boolean {
   const clientId = environment.AZURE_CLIENT_ID || environment.ARM_CLIENT_ID;
   const clientSecret = environment.AZURE_CLIENT_SECRET || environment.ARM_CLIENT_SECRET;
   const tenantId = environment.AZURE_TENANT_ID || environment.ARM_TENANT_ID;
   return Boolean(clientId && clientSecret && tenantId);
+}
+
+/**
+ * Whether the `azure-cli-login` hook signs in on this run's sandbox: named by
+ * the deployment's preparation profiles or the Sandbox Environment, with a
+ * service principal configured, and never on a Connected Machine. The agent's
+ * commands then select the hook's sign-in directory, which is outside the
+ * workspace (sandbox/azure-cli-config.ts).
+ */
+function azureCliLoginAppliesToRun(
+  agent: Agent<any, any>,
+  settings: Settings,
+  environment: Record<string, string>,
+): boolean {
+  if (agentActiveSandboxBackend.get(agent) === "selfhosted") return false;
+  return azureCliLoginConfiguredForRun(agent, settings, environment);
+}
+
+/** Whether the `azure-cli-login` hook is configured for this run's managed boxes. */
+function azureCliLoginConfiguredForRun(
+  agent: Agent<any, any>,
+  settings: Settings,
+  environment: Record<string, string>,
+): boolean {
+  return unionCredentialHooks(
+    sandboxLifecycleHooksForIds(sandboxLifecycleHookIds(settings)),
+    rigCredentialHooksForAgent(agent),
+  ).some((hook) => hook.id === "azure-cli-login" && (hook.shouldRun?.({ environment }) ?? true));
 }
 
 export async function runAzureCliLoginHook(

@@ -703,6 +703,84 @@ describe("unified Knowledge storage", () => {
     ).toBeNull();
   });
 
+  test("a read by revision returns exactly that revision or nothing", async () => {
+    // A search match's offsets belong to the revision that was searched. The
+    // read must return that revision, or nothing: never another one's text.
+    const f = await fixture();
+    const { agent } = await attempt(f, "review_first");
+    const published = await save(f.human, "First published text");
+    const republished = await save(f.human, "An introduction. First published text", {
+      entryId: published.entryId,
+      expectedVersion: published.version,
+    });
+    // A superseded revision that was published stays readable by its ID.
+    for (const context of [f.human, agent]) {
+      const old = await getKnowledgeEntry(client.db, context, published.entryId, {
+        revisionId: published.revisionId,
+      });
+      expect(old?.revision.id).toBe(published.revisionId);
+      expect(old?.revision.outcome).toBe("superseded");
+      expect(old?.revision.entry.content).toBe("First published text");
+    }
+    expect(
+      (await getKnowledgeEntry(client.db, agent, published.entryId))?.revision.entry.content,
+    ).toBe("An introduction. First published text");
+
+    // A pending match is read with its revision and the needs_review view.
+    const proposal = await save(agent, "A proposed correction", {
+      entryId: published.entryId,
+      expectedVersion: republished.version,
+    });
+    expect(proposal.outcome).toBe("pending");
+    const listed = await listKnowledgeEntries(client.db, agent, {
+      view: "needs_review",
+      query: "correction",
+    });
+    expect(listed.entries.map((entry) => entry.revision.id)).toEqual([proposal.revisionId]);
+    const pending = await getKnowledgeEntry(client.db, agent, published.entryId, {
+      revisionId: proposal.revisionId,
+      view: "needs_review",
+    });
+    expect(pending?.revision.id).toBe(proposal.revisionId);
+    expect(pending?.revision.entry.content).toBe("A proposed correction");
+    // The published view never serves an unapproved revision, by ID either.
+    expect(
+      await getKnowledgeEntry(client.db, agent, published.entryId, {
+        revisionId: proposal.revisionId,
+      }),
+    ).toBeNull();
+    // A published revision is not a pending one.
+    expect(
+      await getKnowledgeEntry(client.db, agent, published.entryId, {
+        revisionId: republished.revisionId,
+        view: "needs_review",
+      }),
+    ).toBeNull();
+
+    // The proposal is replaced: its revision is no longer readable, and the
+    // read does not fall back to the newer proposal or the published text.
+    const replaced = await save(agent, "A second proposed correction", {
+      entryId: published.entryId,
+      expectedVersion: proposal.version,
+    });
+    expect(replaced.outcome).toBe("pending");
+    for (const view of ["needs_review", "published"] as const) {
+      expect(
+        await getKnowledgeEntry(client.db, agent, published.entryId, {
+          revisionId: proposal.revisionId,
+          view,
+        }),
+      ).toBeNull();
+    }
+    // A revision of another entry, or one that never existed, is nothing.
+    const other = await save(f.human, "Another entry");
+    for (const revisionId of [other.revisionId, crypto.randomUUID()]) {
+      expect(
+        await getKnowledgeEntry(client.db, agent, published.entryId, { revisionId }),
+      ).toBeNull();
+    }
+  });
+
   test("review reliability: rejected new proposals remain discoverable and restorable", async () => {
     const f = await fixture();
     const { agent } = await attempt(f, "review_first");
@@ -1258,6 +1336,59 @@ describe("unified Knowledge storage", () => {
       },
     };
     expect(await getKnowledgeOriginalFile(client.db, stranger, source.receipt.entryId)).toBeNull();
+  });
+
+  test("a file read only through its chat never becomes or backs a Knowledge source", async () => {
+    const f = await fixture();
+    const own = await attempt(f);
+    const other = await attempt(f);
+    const insertFile = async (readThroughSessionId: string | null) => {
+      const id = crypto.randomUUID();
+      await shared!
+        .admin`INSERT INTO files(id,account_id,workspace_id,status,filename,safe_filename,
+          content_type,size_bytes,sha256,bucket,object_key,read_through_session_id)
+        VALUES(${id},${f.accountId},${f.workspaceId},'ready','frame.jpg','frame.jpg','image/jpeg',4,
+          ${"e".repeat(64)},'test',${`workspaces/${f.workspaceId}/files/${id}/retained/recording-frame.jpg`},
+          ${readThroughSessionId})`;
+      return id;
+    };
+    // A recording excerpt kept with one chat: preparing it as a source
+    // fails from that chat and from any other.
+    const excerpt = await insertFile(own.session.id);
+    for (const { agent } of [own, other]) {
+      await fails(inspectKnowledgeFilePreparation(client.db, agent, excerpt), "42501");
+      await fails(
+        completeKnowledgeFilePreparation(client.db, agent, {
+          fileId: excerpt,
+          title: "Frame",
+          content: "A frame of the call",
+        }),
+        "42501",
+      );
+    }
+    // A source naming such a file (here one marked after it was kept) is
+    // not visible: neither its entry nor its original file is read.
+    const fileId = await insertFile(null);
+    const source = await completeKnowledgeFilePreparation(client.db, own.agent, {
+      fileId,
+      title: "Frame",
+      content: "A frame of the call",
+    });
+    if (source.status !== "retained") throw new Error("Expected retained source");
+    const entryId = source.receipt.entryId;
+    expect((await getKnowledgeEntry(client.db, f.human, entryId))?.revision.entry.content).toBe(
+      "A frame of the call",
+    );
+    expect((await getKnowledgeOriginalFile(client.db, f.human, entryId))?.id).toBe(fileId);
+    // The mark is written only when a file is created; the database refuses
+    // to change it later, so the fixture sets it past the triggers.
+    await shared!.admin.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE files SET read_through_session_id=${own.session.id} WHERE id=${fileId}`;
+    });
+    expect(await getKnowledgeEntry(client.db, f.human, entryId)).toBeNull();
+    expect(await getKnowledgeOriginalFile(client.db, f.human, entryId)).toBeNull();
+    expect(await getKnowledgeOriginalFile(client.db, other.agent, entryId)).toBeNull();
   });
 
   test("tree roots page independently of nested members and preserve scope and archive visibility", async () => {

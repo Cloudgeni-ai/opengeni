@@ -76,6 +76,9 @@ describe("session-only entry", () => {
       // The archive's stop reason, so an archive never reads as cancelled: a
       // dependency-free contracts leaf shared with the server.
       "@opengeni/contracts/session-history",
+      // The capacity-wait reasons and codes a server records, so each reads in
+      // the host's words: a dependency-free contracts leaf.
+      "@opengeni/contracts/subscription-capacity-wait",
       // isRecord and errorMessage: a dependency-free contracts leaf, not a barrel.
       "@opengeni/contracts/values",
       "@opengeni/sdk",
@@ -259,7 +262,21 @@ describe("session-only entry", () => {
     );
     // Stop shows "stopping" until the run is seen to end (React only, no imports).
     expect(reactSources.some((id) => id.endsWith("/src/hooks/use-settling-stop.ts"))).toBe(true);
-    expect(reactSources.length).toBe(75);
+    // The headless Steer action and its queue membership rules, without the views.
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-steer-all-queued.ts"))).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/queued-turns.ts"))).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/queue-presentation-model.ts"))).toBe(false);
+    // Pure reader for a tool refused for a missing verified card (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/card-required.ts"))).toBe(true);
+    // The send host components in a conversation call (a context, no other imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/conversation-send.ts"))).toBe(true);
+    // The host's error formatter (a context, no other imports) and the generic
+    // error copy read from the message catalog (the SDK's description, no React).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/error-message-context.ts"))).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/lib/error-message-text.ts"))).toBe(true);
+    // Images that failed while their server was unreachable load again (React only).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/image-load-recovery.ts"))).toBe(true);
+    expect(reactSources.length).toBe(82);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

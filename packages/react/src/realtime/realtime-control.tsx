@@ -18,8 +18,10 @@ import {
   LoaderCircleIcon,
   MicIcon,
   MicOffIcon,
+  MonitorUpIcon,
+  PhoneOffIcon,
   RotateCcwIcon,
-  SquareIcon,
+  VideoIcon,
   Volume2Icon,
   VolumeXIcon,
   XIcon,
@@ -62,6 +64,7 @@ import {
   type RealtimeControllerClient,
   type RealtimeLoadState,
   type RealtimeModelOption,
+  type SessionRealtimeCallRecording,
   type SessionRealtimeControllerFactory,
   sessionRealtimeLifecycleIsActive,
   useRealtimeLanguagePreference,
@@ -69,6 +72,13 @@ import {
   useSessionRealtime,
 } from "./session-realtime";
 import { type MicrophoneAccess, useMicrophoneAccess } from "./microphone-access";
+import {
+  acquireFlippedCameraTrack,
+  acquireRealtimeVideoTrack,
+  cameraShareSupported,
+  screenShareSupported,
+} from "./video-share";
+import { RealtimeVideoTile } from "./video-tile";
 import {
   realtimeErrorText,
   realtimeFailureText,
@@ -96,6 +106,7 @@ export {
 export type {
   RealtimeLoadState,
   RealtimeModelOption,
+  SessionRealtimeCallRecording,
   SessionRealtimeControllerFactory,
 } from "./session-realtime";
 export type { MicrophoneAccess } from "./microphone-access";
@@ -134,6 +145,7 @@ const REALTIME_MODEL_PROVIDERS = [
   "Connected SuperGrok",
   "Your Gateway",
   "Your ElevenLabs",
+  "Your OpenAI",
 ] as const;
 type RealtimeModelProvider = (typeof REALTIME_MODEL_PROVIDERS)[number];
 
@@ -175,6 +187,12 @@ const REALTIME_PROVIDER_META = (
     label: t("realtime.realtimeControl.yourElevenlabs"),
     hint: t("realtime.realtimeControl.billedToYourElevenlabs"),
   },
+  "Your OpenAI": {
+    key: "openai",
+    billingClass: "byok",
+    label: t("realtime.realtimeControl.yourOpenai"),
+    hint: t("realtime.realtimeControl.billedToYourOpenai"),
+  },
 });
 /** Display name; the catalog's `provider` value stays the wire identifier. */
 function realtimeProviderLabel(t: OpenGeniText, provider: RealtimeModelProvider): string {
@@ -195,6 +213,11 @@ export function SessionRealtimeControl(props: {
   onRealtimeAutostartConsumed?: (() => void) | undefined;
   /** Host hides dictate (and can choreograph layout) while realtime voice is live. */
   onVoiceActiveChange?: ((active: boolean) => void) | undefined;
+  /**
+   * The call is live or reconnecting (not connecting, ending or failed). A
+   * host hides Stop meanwhile; see ChatComposer `callActive`.
+   */
+  onCallLiveChange?: ((live: boolean) => void) | undefined;
   /**
    * `split` attaches the model chevron at every breakpoint (public default).
    * `split-desktop` hides it below `sm` when the host owns mobile selection.
@@ -218,6 +241,11 @@ export function SessionRealtimeControl(props: {
    * model does not offer are ignored.
    */
   voiceSettings?: RealtimeVoiceSettings | undefined;
+  /**
+   * Record the call for the chat's agent; off by default. See
+   * `SessionRealtimeCallRecording` and docs/recordings.md.
+   */
+  callRecording?: SessionRealtimeCallRecording | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -237,6 +265,9 @@ export function SessionRealtimeControl(props: {
     modelUnavailableReason: selectedModel.unavailableReason,
     language: selection.languageFor(selectedModel.id),
     voiceSettings: selection.voiceSettingsFor(selectedModel.id, props.voiceSettings),
+    video: selectedModel.capabilities?.videoInput === true,
+    instantConnect: selectedModel.capabilities?.instantConnect === true,
+    preNegotiatedDataChannel: selectedModel.capabilities?.preNegotiatedDataChannel === true,
   });
   const autostartModelRef = useRef(props.realtimeAutostartModel ?? null);
   const autostartStartedRef = useRef(false);
@@ -246,11 +277,17 @@ export function SessionRealtimeControl(props: {
   const onRealtimeAutostartConsumed = props.onRealtimeAutostartConsumed;
   const onVoiceActiveChange = props.onVoiceActiveChange;
   const voiceActive = realtime.snapshot.mode?.state === "active";
+  const onCallLiveChange = props.onCallLiveChange;
+  const callLive = realtimeCallLive(realtime.snapshot);
 
   useEffect(() => {
     onVoiceActiveChange?.(voiceActive);
   }, [onVoiceActiveChange, voiceActive]);
   useEffect(() => () => onVoiceActiveChange?.(false), [onVoiceActiveChange]);
+  useEffect(() => {
+    onCallLiveChange?.(callLive);
+  }, [onCallLiveChange, callLive]);
+  useEffect(() => () => onCallLiveChange?.(false), [onCallLiveChange]);
 
   useEffect(() => {
     const pending = autostartModelRef.current;
@@ -305,13 +342,45 @@ export function SessionRealtimeControl(props: {
       models={selection.models}
       onSelectModel={realtime.lifecycleActive ? undefined : selection.selectModel}
       onStart={realtime.start}
+      onPrepare={realtime.prepare}
       onStop={realtime.stop}
       onRetry={realtime.retry}
       onRetryAudibleOutput={realtime.retryAudibleOutput}
       onSetInputMuted={realtime.setInputMuted}
       onSetOutputMuted={realtime.setOutputMuted}
+      video={realtime.video}
+      onShareVideo={async (kind) => {
+        if (kind === null) {
+          await realtime.setVideoSource(null);
+          return;
+        }
+        const track = await acquireRealtimeVideoTrack(kind);
+        await realtime.setVideoSource({ track, kind });
+      }}
+      onFlipCamera={async () => {
+        const current = realtime.video.track;
+        if (realtime.video.source !== "camera" || !current) return;
+        let track: MediaStreamTrack;
+        try {
+          track = await acquireFlippedCameraTrack(current);
+        } catch (error) {
+          // The old camera was let go to open the other one: stop sharing.
+          if (current.readyState === "ended") await realtime.setVideoSource(null);
+          throw error;
+        }
+        await realtime.setVideoSource({ track, kind: "camera" });
+      }}
     />
   );
+}
+
+/**
+ * Whether a call is on in this tab: live, or reconnecting after a drop. Not
+ * while it is still connecting, ending, failed or owned by another tab.
+ */
+export function realtimeCallLive(snapshot: SessionRealtimeControllerSnapshot): boolean {
+  if (snapshot.mode?.state !== "active") return false;
+  return snapshot.status === "active" || snapshot.status === "recovering";
 }
 
 const IDLE_REALTIME_SNAPSHOT: SessionRealtimeControllerSnapshot = {
@@ -495,14 +564,60 @@ export function RealtimeVoiceControl(props: {
   models?: readonly RealtimeModelOption[] | undefined;
   onSelectModel?: ((modelId: string) => void) | undefined;
   onStart: () => Promise<void>;
+  /**
+   * The caller is likely to start (pointer over or focus on the start button,
+   * or the voice menu opened): prepare the connection so starting is faster.
+   */
+  onPrepare?: (() => Promise<void>) | undefined;
   onStop: () => Promise<void>;
   onRetry: () => Promise<void>;
   onRetryAudibleOutput: () => Promise<void>;
   onSetInputMuted: (muted: boolean) => void;
   onSetOutputMuted: (muted: boolean) => void;
+  /**
+   * Live video on the call; the camera and screen buttons show while it is
+   * available, and what is shared (`track`) shows live in a floating tile.
+   */
+  video?:
+    | {
+        available: boolean;
+        source: "camera" | "screen" | null;
+        track?: MediaStreamTrack | null | undefined;
+      }
+    | undefined;
+  /** Start sharing the camera or screen, or stop with null. */
+  onShareVideo?: ((kind: "camera" | "screen" | null) => Promise<void>) | undefined;
+  /** Switch the shared camera between front and back (the tile's switch button). */
+  onFlipCamera?: (() => Promise<void>) | undefined;
 }) {
   const t = useOpenGeniText();
   const reduceMotion = useReducedMotion();
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [cameraDenied, setCameraDenied] = useState(false);
+  const shareVideo = props.onShareVideo;
+  const videoSource = props.video?.source ?? null;
+  const toggleVideo = useCallback(
+    (kind: "camera" | "screen") => {
+      if (!shareVideo) return;
+      setVideoFailed(false);
+      setCameraDenied(false);
+      // A denied camera or a cancelled screen picker leaves the call on voice;
+      // a camera that was not allowed says so (a cancelled picker needs not).
+      void shareVideo(videoSource === kind ? null : kind).catch((error: unknown) => {
+        setVideoFailed(true);
+        if (kind === "camera" && videoPermissionDenied(error)) setCameraDenied(true);
+      });
+    },
+    [shareVideo, videoSource],
+  );
+  useEffect(() => {
+    if (!cameraDenied) return;
+    const timer = setTimeout(() => setCameraDenied(false), CAMERA_DENIED_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [cameraDenied]);
+  const flipCamera = props.onFlipCamera;
+  const videoTrack = props.video?.track ?? null;
+  const showVideo = props.video?.available === true && shareVideo !== undefined;
   const showPurchasePrompts = useShowPurchasePrompts();
   const modelMenu = props.modelMenu ?? "split";
   const settingsOnly = modelMenu === "settings-only";
@@ -576,6 +691,15 @@ export function RealtimeVoiceControl(props: {
       : modeOwned
         ? props.onStop
         : props.onStart;
+  const onPrepare = props.onPrepare;
+  const prepareStart = useCallback(() => {
+    if (runMainAction !== props.onStart || !startable) return;
+    void onPrepare?.().catch(() => undefined);
+  }, [runMainAction, props.onStart, startable, onPrepare]);
+  // While a call is open the main action hangs up. It reads as hanging up (a
+  // red, labelled phone), never as a square beside the agent's Stop: ending
+  // a call must not look like stopping the work.
+  const endsCall = modeOwned && !audioBlocked && !retryConnection;
   const diagnosticsVisible = !settingsOnly && props.showDiagnostics;
   // `context`: no caret. Right-click (or Shift+F10) and a long press on the
   // button open the same voice menu, so the bar keeps one round button.
@@ -648,9 +772,23 @@ export function RealtimeVoiceControl(props: {
       aria-label={t("realtime.realtimeControl.realtimeVoice")}
       data-picker-side={props.menuSide ?? "top"}
       data-model-menu={modelMenu}
-      className="og-realtime-control inline-flex shrink-0 items-center"
+      data-call-open={modeOwned ? "" : undefined}
+      className={cn(
+        "og-realtime-control inline-flex shrink-0 items-center",
+        // The call's own controls (mutes and End call) sit together in one
+        // capsule, set apart from Send when there is a draft. Its border and
+        // padding overhang the row so the composer keeps its height.
+        modeOwned &&
+          "og-realtime-call -my-[3px] rounded-full border border-og-border bg-og-surface-2/70 p-0.5 [&:not(:last-child)]:mr-1.5 pointer-coarse:[&:not(:last-child)]:mr-2",
+      )}
     >
       <RealtimeComposerGlow phase={status.phase} reduceMotion={reduceMotion === true} />
+      {modeOwned &&
+      (props.snapshot.recording === "starting" ||
+        props.snapshot.recording === "recording" ||
+        props.snapshot.recording === "interrupted") ? (
+        <RealtimeRecordingMark state={props.snapshot.recording} />
+      ) : null}
       <AnimatePresence initial={false}>
         {modeOwned ? (
           <motion.div
@@ -720,10 +858,56 @@ export function RealtimeVoiceControl(props: {
                 enterDelay={reduceMotion ? 0 : 0.4}
                 onToggle={() => props.onSetOutputMuted(!props.snapshot.outputMuted)}
               />
+              {showVideo && cameraShareSupported() ? (
+                <RealtimeVideoButton
+                  kind="camera"
+                  sharing={videoSource === "camera"}
+                  failed={videoFailed}
+                  reduceMotion={reduceMotion === true}
+                  enterDelay={reduceMotion ? 0 : 0.46}
+                  onToggle={() => toggleVideo("camera")}
+                />
+              ) : null}
+              {showVideo && screenShareSupported() ? (
+                <RealtimeVideoButton
+                  kind="screen"
+                  sharing={videoSource === "screen"}
+                  failed={videoFailed}
+                  reduceMotion={reduceMotion === true}
+                  enterDelay={reduceMotion ? 0 : 0.52}
+                  onToggle={() => toggleVideo("screen")}
+                />
+              ) : null}
             </motion.div>
           </motion.div>
         ) : null}
       </AnimatePresence>
+      {modeOwned && showVideo && videoSource && videoTrack ? (
+        <RealtimeVideoTile
+          key={videoTrack.id}
+          track={videoTrack}
+          kind={videoSource}
+          onStop={() => toggleVideo(videoSource)}
+          onFlip={
+            videoSource === "camera" && flipCamera && cameraCanFlip(videoTrack)
+              ? () => void flipCamera().catch(() => setVideoFailed(true))
+              : undefined
+          }
+        />
+      ) : null}
+      {cameraDenied && modeOwned ? (
+        // The call goes on with voice; say why the camera didn't start.
+        <span
+          role="status"
+          data-realtime-attention=""
+          data-testid="realtime-camera-denied"
+          className="og-realtime-camera-denied mr-1.5 inline-flex min-w-0 items-center px-1 text-og-xs font-medium leading-tight text-og-status-waiting"
+        >
+          <span className="line-clamp-2 max-w-48 text-right">
+            {t("realtime.realtimeControl.cameraNotAllowed")}
+          </span>
+        </span>
+      ) : null}
       {startFailed && !failureDismissed ? (
         <button
           type="button"
@@ -776,6 +960,7 @@ export function RealtimeVoiceControl(props: {
             type="button"
             data-testid="realtime-primary-action"
             data-phase={status.phase}
+            data-ends-call={endsCall ? "" : undefined}
             aria-label={mainLabel}
             aria-pressed={modeOwned}
             // The context-menu variant explains itself in a tooltip instead.
@@ -794,6 +979,8 @@ export function RealtimeVoiceControl(props: {
               }
               void runMainAction().catch(() => undefined);
             }}
+            onPointerEnter={prepareStart}
+            onFocus={prepareStart}
             {...(contextModelMenu
               ? {
                   // The settings are a menu of this button: say so, and open
@@ -834,18 +1021,23 @@ export function RealtimeVoiceControl(props: {
               // Match transcription mic: ghost icon when idle; filled only when live.
               // Public contract: coarse pointers keep a 44px target; split menu uses
               // left-only rounding at `sm+` where the chevron attaches.
-              "og-realtime-primary relative inline-flex size-8 items-center justify-center outline-hidden",
+              "og-realtime-primary relative inline-flex items-center justify-center outline-hidden",
+              endsCall
+                ? "h-8 gap-1.5 px-3 text-og-sm font-medium pointer-coarse:h-11 pointer-coarse:px-4"
+                : "size-8 pointer-coarse:size-11",
               showAttachedModelMenu ? "rounded-og-md" : "rounded-full",
               "transition-[background-color,border-color,color,box-shadow] duration-200 ease-og-out",
               "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
-              "disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:size-11",
+              "disabled:cursor-not-allowed disabled:opacity-45",
               showAttachedModelMenu &&
                 (desktopOnlyModelMenu
                   ? "sm:rounded-l-og-md sm:rounded-r-none"
                   : "rounded-l-og-md rounded-r-none"),
-              props.primary === true && status.phase === "idle"
-                ? "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover"
-                : voiceButtonTone(status.phase),
+              endsCall
+                ? END_CALL_TONE
+                : props.primary === true && status.phase === "idle"
+                  ? "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover"
+                  : voiceButtonTone(status.phase),
               props.primary === "when-empty" &&
                 status.phase === "idle" &&
                 "group-data-[og-composer-empty]/og-composer:border group-data-[og-composer-empty]/og-composer:border-og-primary-border group-data-[og-composer-empty]/og-composer:bg-og-primary group-data-[og-composer-empty]/og-composer:text-og-primary-fg group-data-[og-composer-empty]/og-composer:hover:bg-og-primary-hover",
@@ -854,8 +1046,16 @@ export function RealtimeVoiceControl(props: {
             <RealtimeActionGlyph
               phase={status.phase}
               audioBlocked={audioBlocked}
+              endsCall={endsCall}
               reduceMotion={reduceMotion === true}
             />
+            {/* The narrowest rows keep the red hang-up and its accessible name
+                but drop the visible word, so the call never pushes Send out. */}
+            {endsCall ? (
+              <span aria-hidden className="og-realtime-end-label max-[359.98px]:hidden">
+                {mainLabel}
+              </span>
+            ) : null}
           </motion.button>
         </VoiceSettingsTip>
 
@@ -884,7 +1084,7 @@ export function RealtimeVoiceControl(props: {
                     "transition-[background-color,border-color,color] duration-200 ease-og-out",
                     "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
                     desktopOnlyModelMenu && "hidden sm:inline-flex",
-                    voiceChevronTone(status.phase),
+                    endsCall ? END_CALL_CHEVRON_TONE : voiceChevronTone(status.phase),
                   )}
                 >
                   <ChevronDownIcon className="size-3" aria-hidden />
@@ -980,7 +1180,7 @@ export function RealtimeVoiceControl(props: {
                   disabled={props.snapshot.status === "stopping"}
                   onSelect={() => void props.onStop().catch(() => undefined)}
                 >
-                  <SquareIcon />
+                  <PhoneOffIcon />
                   {t("realtime.realtimeControl.endVoiceConversation")}
                 </DropdownMenuItem>
               ) : null}
@@ -1176,6 +1376,74 @@ function RealtimeMuteButton(props: {
         "transition-[background-color,border-color,color] duration-150 ease-og-out",
         "focus-visible:ring-2 focus-visible:ring-og-accent/45 pointer-coarse:size-11",
         props.muted
+          ? "border border-og-accent/35 bg-og-accent-soft text-og-accent"
+          : "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg",
+      )}
+    >
+      <Icon className="size-3.5" aria-hidden />
+    </motion.button>
+  );
+}
+
+/** Share the camera or screen with the voice model during a call. */
+/** How long the "camera not allowed" notice stays. */
+const CAMERA_DENIED_NOTICE_MS = 8_000;
+
+/** The person (or the browser's settings) refused the camera. */
+function videoPermissionDenied(error: unknown): boolean {
+  const name = typeof error === "object" && error !== null && "name" in error ? error.name : null;
+  return name === "NotAllowedError" || name === "SecurityError";
+}
+
+/** A camera that reports which way it faces can usually be switched (phones, tablets). */
+function cameraCanFlip(track: MediaStreamTrack): boolean {
+  const facing = track.getSettings?.().facingMode;
+  return facing === "user" || facing === "environment";
+}
+
+function RealtimeVideoButton(props: {
+  kind: "camera" | "screen";
+  sharing: boolean;
+  failed: boolean;
+  reduceMotion: boolean;
+  enterDelay?: number | undefined;
+  onToggle(): void;
+}) {
+  const t = useOpenGeniText();
+  const camera = props.kind === "camera";
+  const label = camera
+    ? props.sharing
+      ? t("realtime.realtimeControl.stopSharingCamera")
+      : t("realtime.realtimeControl.shareCamera")
+    : props.sharing
+      ? t("realtime.realtimeControl.stopSharingScreen")
+      : t("realtime.realtimeControl.shareScreen");
+  const title =
+    props.failed && !props.sharing ? t("realtime.realtimeControl.videoCouldNotStart") : label;
+  const Icon = camera ? VideoIcon : MonitorUpIcon;
+  return (
+    <motion.button
+      type="button"
+      aria-label={label}
+      aria-pressed={props.sharing}
+      title={title}
+      data-realtime-video={props.kind}
+      initial={props.reduceMotion ? false : { scale: 0.72, opacity: 0 }}
+      animate={{ scale: 1, opacity: 1 }}
+      transition={{
+        delay: props.enterDelay ?? 0,
+        type: "spring",
+        stiffness: 420,
+        damping: 26,
+        mass: 0.7,
+      }}
+      {...(props.reduceMotion ? {} : { whileTap: { scale: 0.92 } })}
+      onClick={props.onToggle}
+      className={cn(
+        "inline-flex size-8 shrink-0 items-center justify-center rounded-og-md outline-hidden",
+        "transition-[background-color,border-color,color] duration-150 ease-og-out",
+        "focus-visible:ring-2 focus-visible:ring-og-accent/45 pointer-coarse:size-11",
+        props.sharing
           ? "border border-og-accent/35 bg-og-accent-soft text-og-accent"
           : "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg",
       )}
@@ -1502,7 +1770,7 @@ function RealtimeDiagnosticsMenu({ snapshot }: { snapshot: SessionRealtimeContro
             <DropdownMenuItem
               key={label}
               disabled
-              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 rounded-og-md font-mono text-[11px] opacity-100"
+              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 rounded-og-md font-og-mono text-[11px] opacity-100"
             >
               <span className="truncate text-og-fg-subtle">{label}</span>
               <span className="truncate text-right text-og-fg">{value}</span>
@@ -1734,7 +2002,9 @@ function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduceMotion:
                   ? { opacity: [0.34, 0.62, 0.42] }
                   : { opacity: [0.28, 0.58, 0.28] }
           }
-          exit={{ opacity: 0 }}
+          // Its own transition: the pulse repeats forever, and a fade-out that
+          // inherited it would never finish, leaving the glow after the call.
+          exit={{ opacity: 0, transition: { duration: props.reduceMotion ? 0.12 : 0.2 } }}
           transition={
             props.reduceMotion
               ? { duration: 0.12 }
@@ -1745,7 +2015,9 @@ function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduceMotion:
                 }
           }
           className={cn(
-            "pointer-events-none absolute -inset-px z-[1] rounded-og-lg ring-1 ring-inset shadow-og-glow",
+            // The composer's own radius, so the glow lies on its border as one
+            // ring rather than a second, differently rounded box.
+            "pointer-events-none absolute -inset-px z-[1] rounded-og-composer ring-1 ring-inset shadow-og-glow",
             props.phase === "speaking"
               ? "ring-og-status-running/50"
               : props.phase === "blocked" || props.phase === "error"
@@ -1761,11 +2033,13 @@ function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduceMotion:
 function RealtimeActionGlyph(props: {
   phase: RealtimeVisualPhase;
   audioBlocked: boolean;
+  endsCall: boolean;
   reduceMotion: boolean;
 }) {
   if (["connecting", "reconnecting", "stopping"].includes(props.phase)) {
     return <LoaderCircleIcon className="size-3.5 animate-og-spin" aria-hidden />;
   }
+  if (props.endsCall) return <PhoneOffIcon className="size-3.5" aria-hidden />;
   if (props.phase === "blocked") {
     return props.audioBlocked ? (
       <Volume2Icon className="size-3.5" aria-hidden />
@@ -1776,27 +2050,14 @@ function RealtimeActionGlyph(props: {
   if (props.phase === "error" || props.phase === "elsewhere" || props.phase === "unavailable") {
     return <CircleAlertIcon className="size-3.5" aria-hidden />;
   }
-  if (props.phase === "listening" || props.phase === "speaking") {
-    return (
-      <span className="relative inline-flex size-4 items-center justify-center">
-        {!props.reduceMotion ? (
-          <motion.span
-            aria-hidden
-            className="absolute inset-0 rounded-full border border-current"
-            animate={{ opacity: [0.65, 0], scale: [0.65, 1.45] }}
-            transition={{
-              duration: props.phase === "speaking" ? 0.9 : 1.5,
-              ease: "easeOut",
-              repeat: Number.POSITIVE_INFINITY,
-            }}
-          />
-        ) : null}
-        <SquareIcon className="relative size-2.5 fill-current" aria-hidden />
-      </span>
-    );
-  }
   return <AudioLinesIcon className="size-4" aria-hidden />;
 }
+
+/** Hanging up: the platform's red, never the primary fill Stop and Send use. */
+const END_CALL_TONE =
+  "border border-transparent bg-og-danger-fill text-og-danger-fg hover:bg-og-danger-fill/90";
+const END_CALL_CHEVRON_TONE =
+  "border border-l-0 border-transparent bg-og-danger-fill text-og-danger-fg hover:bg-og-danger-fill/90";
 
 function RealtimeStatusDot(props: { phase: RealtimeVisualPhase; reduceMotion: boolean }) {
   const live = props.phase === "listening" || props.phase === "speaking";
@@ -1827,6 +2088,49 @@ function RealtimeStatusDot(props: { phase: RealtimeVisualPhase; reduceMotion: bo
                 : "bg-og-accent",
         )}
       />
+    </span>
+  );
+}
+
+/**
+ * The call is recorded for the chat's agent: a small still red dot at the
+ * start of the call's controls (its name for screen readers and on hover).
+ * When uploads keep failing it turns amber and says so in words, since parts
+ * of the call may then be missing from the recording. While the recording is
+ * starting the caller's voice is already being kept, so it shows as recording.
+ */
+function RealtimeRecordingMark(props: { state: "starting" | "recording" | "interrupted" }) {
+  const t = useOpenGeniText();
+  const interrupted = props.state === "interrupted";
+  const label = interrupted
+    ? t("realtime.realtimeControl.recordingInterrupted")
+    : t("realtime.realtimeControl.recording");
+  const hint = interrupted
+    ? t("realtime.realtimeControl.recordingInterruptedHint")
+    : t("realtime.realtimeControl.recordingHint");
+  return (
+    <span
+      role="status"
+      title={hint}
+      data-testid="realtime-recording"
+      data-recording-state={props.state}
+      className={cn(
+        "og-realtime-recording inline-flex shrink-0 items-center gap-1 pl-2 pr-0.5 text-og-xs font-medium leading-tight",
+        interrupted ? "text-og-status-waiting" : "text-og-fg-muted",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          interrupted ? "bg-og-status-waiting" : "bg-og-status-failed",
+        )}
+      />
+      {interrupted ? (
+        <span className="max-w-32 truncate">{label}</span>
+      ) : (
+        <span className="sr-only">{label}</span>
+      )}
     </span>
   );
 }

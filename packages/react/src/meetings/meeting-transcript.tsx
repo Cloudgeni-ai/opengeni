@@ -82,12 +82,12 @@ const NO_PENDING_IMAGES: readonly PendingMeetingImage[] = [];
 
 /** The chart palette, one hue per voice. */
 const SPEAKER_DOT: Record<number, string> = {
-  1: "bg-chart-1",
-  2: "bg-chart-2",
-  3: "bg-chart-3",
-  4: "bg-chart-4",
-  5: "bg-chart-5",
-  6: "bg-chart-6",
+  1: "bg-og-chart-1",
+  2: "bg-og-chart-2",
+  3: "bg-og-chart-3",
+  4: "bg-og-chart-4",
+  5: "bg-og-chart-5",
+  6: "bg-og-chart-6",
 };
 
 /**
@@ -96,7 +96,7 @@ const SPEAKER_DOT: Record<number, string> = {
  */
 export function speakerHueStyle(slot: number | undefined): CSSProperties | undefined {
   return slot !== undefined && SPEAKER_DOT[slot]
-    ? ({ "--speaker-hue": `var(--color-chart-${slot})` } as CSSProperties)
+    ? ({ "--speaker-hue": `var(--og-chart-${slot})` } as CSSProperties)
     : undefined;
 }
 
@@ -107,24 +107,24 @@ export function speakerHueStyle(slot: number | undefined): CSSProperties | undef
  * same contrast.
  */
 const SPEAKER_TEXT =
-  "text-[color-mix(in_oklab,var(--speaker-hue)_50%,var(--color-fg))] dark:text-[color-mix(in_oklab,var(--speaker-hue)_62%,var(--color-fg))]";
+  "text-[color-mix(in_oklab,var(--speaker-hue)_50%,var(--og-color-fg))] og-dark:text-[color-mix(in_oklab,var(--speaker-hue)_62%,var(--og-color-fg))]";
 
 /** A faint fill in the voice's hue, for a mention of that speaker. */
 const SPEAKER_TINT = "bg-[color-mix(in_oklab,var(--speaker-hue)_14%,transparent)]";
 
 /** The text colour of a speaker's colour slot, with {@link speakerHueStyle}; muted when there is none. */
 export function speakerTextClass(slot: number | undefined): string {
-  return speakerHueStyle(slot) ? SPEAKER_TEXT : "text-fg-muted";
+  return speakerHueStyle(slot) ? SPEAKER_TEXT : "text-og-fg-muted";
 }
 
 /** The faint fill of a speaker's colour slot, with {@link speakerHueStyle}; the chip surface when there is none. */
 export function speakerTintClass(slot: number | undefined): string {
-  return speakerHueStyle(slot) ? SPEAKER_TINT : "bg-surface-2";
+  return speakerHueStyle(slot) ? SPEAKER_TINT : "bg-og-surface-2";
 }
 
 /** A turn's pencil and ⋯: shown on hover or focus of the turn, always on touch. */
 const TURN_ACTION =
-  "size-7 rounded-[8px] text-fg-subtle opacity-0 transition-opacity duration-[120ms] group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 motion-reduce:transition-none pointer-coarse:size-11 pointer-coarse:opacity-100";
+  "size-7 rounded-[8px] text-og-fg-subtle opacity-0 transition-opacity duration-[120ms] group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 motion-reduce:transition-none pointer-coarse:size-11 pointer-coarse:opacity-100";
 
 export function SpeakerDot({ slot, className }: { slot: number | undefined; className?: string }) {
   return (
@@ -132,7 +132,7 @@ export function SpeakerDot({ slot, className }: { slot: number | undefined; clas
       aria-hidden="true"
       className={cn(
         "size-2 shrink-0 rounded-full",
-        SPEAKER_DOT[slot ?? 0] ?? "bg-fg-subtle",
+        SPEAKER_DOT[slot ?? 0] ?? "bg-og-fg-subtle",
         className,
       )}
     />
@@ -297,7 +297,7 @@ export function SpeakerNameMenu({
               <span>
                 {msg("meetings.transcript.isThisDisplayname", { displayName: displayName })}
               </span>
-              <span className="text-xs leading-4 font-normal text-fg-muted">
+              <span className="text-xs leading-4 font-normal text-og-fg-muted">
                 {suggestionMatch(suggested, msg)
                   ? msg("meetings.transcript.suggestedBecauseTheVoiceSounds", {
                       suggestionMatch: suggestionMatch(suggested, msg),
@@ -326,7 +326,7 @@ export function SpeakerNameMenu({
               {msg("meetings.transcript.noLeaveUnnamed")}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-xs leading-4 font-normal text-fg-muted">
+            <DropdownMenuLabel className="text-xs leading-4 font-normal text-og-fg-muted">
               {msg("meetings.transcript.orPickWhoItIs")}
             </DropdownMenuLabel>
           </>
@@ -351,7 +351,7 @@ export function SpeakerNameMenu({
           <DropdownMenuItem key={person.id} onSelect={() => pick(person)}>
             <span className="min-w-0 flex-1 truncate">{person.displayName}</span>
             {current?.personId === person.id && !suggested ? (
-              <CheckIcon aria-hidden="true" className="text-brand" />
+              <CheckIcon aria-hidden="true" className="text-og-accent" />
             ) : null}
           </DropdownMenuItem>
         ))}
@@ -375,7 +375,7 @@ export function SpeakerNameMenu({
         {voiceItem ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-xs leading-4 font-normal text-fg-muted">
+            <DropdownMenuLabel className="text-xs leading-4 font-normal text-og-fg-muted">
               {msg("meetings.transcript.usedToSuggestNamesIn")}
             </DropdownMenuLabel>
             {voiceItem}
@@ -590,7 +590,7 @@ function UnrecordedLine({
     // note in the conversation's flow, and wraps cleanly when it is long.
     <li
       data-unrecorded=""
-      className="flex max-w-[72ch] min-w-0 items-start gap-1.5 pl-1 text-fg-muted"
+      className="flex max-w-[72ch] min-w-0 items-start gap-1.5 pl-1 text-og-fg-muted"
     >
       <Icon aria-hidden="true" className="mt-px size-3.5 shrink-0" />
       <span className="text-xs leading-4 text-pretty tabular-nums">
@@ -779,7 +779,7 @@ function MeetingTranscriptContent({
                             ? msg("meetings.transcript.nameSuggestedFromTheirVoice", { name: name })
                             : msg("meetings.transcript.nameChangeWhoThisIs", { name: name })
                       }
-                      className="group/speaker -mx-1.5 flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-0.5 text-sm leading-5 font-semibold transition-colors duration-[120ms] hover:bg-hover data-[state=open]:bg-hover pointer-coarse:min-h-11"
+                      className="group/speaker -mx-1.5 flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-0.5 text-sm leading-5 font-semibold transition-colors duration-[120ms] hover:bg-og-hover data-[state=open]:bg-og-hover pointer-coarse:min-h-11"
                     >
                       <span
                         data-speaker-name=""
@@ -789,32 +789,32 @@ function MeetingTranscriptContent({
                         {name}
                       </span>
                       {suggested ? (
-                        <span className="shrink-0 rounded-full border border-dashed border-border-strong px-1.5 text-xs leading-4 font-normal text-fg-muted">
+                        <span className="shrink-0 rounded-full border border-dashed border-og-border-strong px-1.5 text-xs leading-4 font-normal text-og-fg-muted">
                           {msg("meetings.transcript.suggested")}
                         </span>
                       ) : null}
                       {unnamed ? (
                         // An unnamed speaker always shows it can be named, not only on hover.
-                        <span className="flex shrink-0 items-center gap-1 text-xs leading-4 font-normal text-fg-muted group-hover/speaker:text-fg">
+                        <span className="flex shrink-0 items-center gap-1 text-xs leading-4 font-normal text-og-fg-muted group-hover/speaker:text-og-fg">
                           <PencilIcon aria-hidden="true" className="size-3" />
                           {msg("meetings.transcript.name")}
                         </span>
                       ) : (
                         <ChevronDownIcon
                           aria-hidden="true"
-                          className="size-3.5 shrink-0 text-fg-subtle opacity-0 transition-opacity duration-[120ms] group-hover/speaker:opacity-100 group-focus-visible/speaker:opacity-100 group-data-[state=open]/speaker:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none"
+                          className="size-3.5 shrink-0 text-og-fg-subtle opacity-0 transition-opacity duration-[120ms] group-hover/speaker:opacity-100 group-focus-visible/speaker:opacity-100 group-data-[state=open]/speaker:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none"
                         />
                       )}
                     </button>
                   </SpeakerNameMenu>
                 ) : (
-                  <span className="text-sm leading-5 font-semibold text-fg-muted">{name}</span>
+                  <span className="text-sm leading-5 font-semibold text-og-fg-muted">{name}</span>
                 )}
                 {onSeek ? (
                   <button
                     type="button"
                     onClick={() => onSeek(turn.startMilliseconds)}
-                    className="rounded-[6px] px-1 text-xs leading-4 text-fg-muted tabular-nums underline-offset-2 transition-colors duration-[120ms] hover:text-fg hover:underline pointer-coarse:min-h-11"
+                    className="rounded-[6px] px-1 text-xs leading-4 text-og-fg-muted tabular-nums underline-offset-2 transition-colors duration-[120ms] hover:text-og-fg hover:underline pointer-coarse:min-h-11"
                     aria-label={msg("meetings.transcript.playFromFormatclock", {
                       formatClock: at,
                     })}
@@ -822,7 +822,7 @@ function MeetingTranscriptContent({
                     {at}
                   </button>
                 ) : (
-                  <span className="text-xs leading-4 text-fg-muted tabular-nums">{at}</span>
+                  <span className="text-xs leading-4 text-og-fg-muted tabular-nums">{at}</span>
                 )}
                 {readOnly ? null : (
                   <>
@@ -897,7 +897,7 @@ function MeetingTranscriptContent({
               {/* A soft bubble, left-aligned for everyone, like a chat. */}
               <p
                 data-turn-bubble=""
-                className="w-fit max-w-full rounded-[14px] rounded-tl-[4px] bg-surface-2 px-3.5 py-2 text-[15px] leading-6 text-pretty text-fg"
+                className="w-fit max-w-full rounded-[14px] rounded-tl-[4px] bg-og-surface-2 px-3.5 py-2 text-[15px] leading-6 text-pretty text-og-fg"
               >
                 {turn.segments.map((segment, position) => (
                   <span key={segment.index}>
@@ -906,8 +906,8 @@ function MeetingTranscriptContent({
                       data-segment={segment.index}
                       className={cn(
                         "rounded-[3px] transition-colors duration-[120ms] box-decoration-clone",
-                        segment.index === activeSegment && "bg-brand/15 text-fg",
-                        onSeek && "cursor-pointer hover:bg-hover",
+                        segment.index === activeSegment && "bg-og-accent/15 text-og-fg",
+                        onSeek && "cursor-pointer hover:bg-og-hover",
                       )}
                       onClick={onSeek ? () => onSeek(segment.startMilliseconds) : undefined}
                     >

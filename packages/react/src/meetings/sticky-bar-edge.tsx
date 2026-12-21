@@ -17,7 +17,7 @@ export function StickyBarEdge({ edge }: { edge: "top" | "bottom" }) {
       data-og-sticky-edge={edge}
       className="pointer-events-none absolute inset-0"
       style={{
-        boxShadow: `0 ${down ? "" : "-"}50vh 0 50vh var(--color-bg)`,
+        boxShadow: `0 ${down ? "" : "-"}50vh 0 50vh var(--og-color-bg)`,
         clipPath: down ? "inset(0 0 -100vh 0)" : "inset(-100vh 0 0 0)",
       }}
     />

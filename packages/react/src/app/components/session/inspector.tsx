@@ -167,14 +167,14 @@ export function SessionInspector(props: {
 
   return (
     <div className="flex h-full min-h-[28rem] w-full min-w-0 flex-col overflow-hidden">
-      <div className="flex min-w-0 items-center justify-between gap-3 border-b border-border px-3 py-3">
+      <div className="flex min-w-0 items-center justify-between gap-3 border-b border-og-border px-3 py-3">
         <div className="flex min-w-0 items-center gap-2">
-          <FileJsonIcon className="size-4 shrink-0 text-brand" />
+          <FileJsonIcon className="size-4 shrink-0 text-og-accent" />
           <div className="min-w-0">
             <div className="text-sm font-medium">
               {terminalSession ? "Archived debug" : "Debug"}
             </div>
-            <div className="truncate text-xs text-fg-subtle">{props.events.length} events</div>
+            <div className="truncate text-xs text-og-fg-subtle">{props.events.length} events</div>
           </div>
         </div>
         <ConnectionPill state={props.connectionState} />
@@ -257,7 +257,7 @@ export function SessionInspector(props: {
               <InspectorSection title="Runtime">
                 <InfoRow
                   label="Model"
-                  value={<ModelName model={props.session.model} markClassName="text-fg-muted" />}
+                  value={<ModelName model={props.session.model} markClassName="text-og-fg-muted" />}
                 />
                 <InfoRow
                   label="Effort"
@@ -266,7 +266,7 @@ export function SessionInspector(props: {
                 <InfoRow label={computeLabel} value={computeValue} />
                 <InfoRow label="Sandbox Environment" value={props.session.rigId ?? "none"} />
                 {props.session.tenancy ? (
-                  <div className="space-y-2 rounded-md border border-border bg-bg/35 p-2">
+                  <div className="space-y-2 rounded-og-md border border-og-border bg-og-bg/35 p-2">
                     <div className="text-xs font-medium">Restart with sandbox environment</div>
                     <Select
                       value={selectedRigId}
@@ -282,7 +282,7 @@ export function SessionInspector(props: {
                         </option>
                       ))}
                     </Select>
-                    <p className="text-2xs text-fg-subtle">
+                    <p className="text-og-2xs text-og-fg-subtle">
                       Sandbox Environment setup is immutable for a live sandbox. Restart creates an
                       independent history fork with a fresh sandbox and leaves this session
                       unchanged.
@@ -294,20 +294,24 @@ export function SessionInspector(props: {
                       disabled={restarting}
                       onClick={() => void restartWithSetup()}
                     >
-                      {restarting ? <Loader2Icon className="animate-spin" /> : <RotateCcwIcon />}
+                      {restarting ? (
+                        <Loader2Icon className="animate-og-tw-spin" />
+                      ) : (
+                        <RotateCcwIcon />
+                      )}
                       {pendingRestartAttempt ? "Retry restart" : "Restart with setup"}
                     </Button>
                   </div>
                 ) : null}
                 {runtimeFailure ? (
-                  <p className="text-2xs text-status-waiting">{runtimeFailure}</p>
+                  <p className="text-og-2xs text-og-status-waiting">{runtimeFailure}</p>
                 ) : null}
                 <InfoRow label="Stream" value={props.connectionState} />
               </InspectorSection>
 
               <InspectorSection title="Repositories">
                 {repositories.length === 0 ? (
-                  <p className="text-xs text-fg-subtle">
+                  <p className="text-xs text-og-fg-subtle">
                     No repositories selected for this session.
                   </p>
                 ) : (
@@ -316,20 +320,20 @@ export function SessionInspector(props: {
                       ({ key, item: resource }) => (
                         <div
                           key={key}
-                          className="min-w-0 rounded-md border border-border bg-bg/35 p-2"
+                          className="min-w-0 rounded-og-md border border-og-border bg-og-bg/35 p-2"
                         >
                           <div className="min-w-0 truncate text-xs font-medium">
                             {repositoryDisplayName(resource)}
                           </div>
-                          <div className="mt-1 min-w-0 truncate font-mono text-2xs text-fg-subtle">
+                          <div className="mt-1 min-w-0 truncate font-og-mono text-og-2xs text-og-fg-subtle">
                             {resource.uri}
                           </div>
-                          <div className="mt-2 flex min-w-0 flex-wrap gap-1.5 text-2xs text-fg-subtle">
-                            <span className="max-w-full truncate rounded border border-border px-1.5 py-0.5">
+                          <div className="mt-2 flex min-w-0 flex-wrap gap-1.5 text-og-2xs text-og-fg-subtle">
+                            <span className="max-w-full truncate rounded-og-md border border-og-border px-1.5 py-0.5">
                               ref {resource.ref}
                             </span>
                             {resource.mountPath ? (
-                              <span className="max-w-full truncate rounded border border-border px-1.5 py-0.5">
+                              <span className="max-w-full truncate rounded-og-md border border-og-border px-1.5 py-0.5">
                                 {resource.mountPath}
                               </span>
                             ) : null}
@@ -367,14 +371,17 @@ export function SessionInspector(props: {
           <ScrollArea className="h-full min-w-0">
             <div className="min-w-0 space-y-2 p-3">
               {lifecycleEvents.map((event) => (
-                <div key={event.id} className="rounded-md border border-border bg-bg/35 p-2">
+                <div
+                  key={event.id}
+                  className="rounded-og-md border border-og-border bg-og-bg/35 p-2"
+                >
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="truncate font-medium">{eventDisplayLabel(event)}</span>
-                    <span className="shrink-0 font-mono text-2xs text-fg-subtle">
+                    <span className="shrink-0 font-og-mono text-og-2xs text-og-fg-subtle">
                       #{event.sequence}
                     </span>
                   </div>
-                  <div className="mt-1 text-2xs text-fg-subtle">
+                  <div className="mt-1 text-og-2xs text-og-fg-subtle">
                     {formatTimestamp(event.occurredAt)}
                   </div>
                 </div>
@@ -397,7 +404,7 @@ function EventDebugRow({ event }: { event: SessionEvent }) {
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="min-w-0 overflow-hidden rounded-md border border-border bg-bg/35"
+      className="min-w-0 overflow-hidden rounded-og-md border border-og-border bg-og-bg/35"
     >
       <CollapsibleTrigger asChild>
         <button
@@ -406,18 +413,20 @@ function EventDebugRow({ event }: { event: SessionEvent }) {
         >
           <div className="min-w-0">
             <div className="truncate text-xs font-medium">{eventDisplayLabel(event)}</div>
-            <div className="mt-1 truncate font-mono text-2xs text-fg-subtle">
+            <div className="mt-1 truncate font-og-mono text-og-2xs text-og-fg-subtle">
               {event.turnId ?? event.id}
             </div>
           </div>
           <div className="shrink-0 text-right">
-            <div className="font-mono text-2xs text-fg-muted">#{event.sequence}</div>
-            <div className="mt-1 text-2xs text-fg-subtle">{formatTimestamp(event.occurredAt)}</div>
+            <div className="font-og-mono text-og-2xs text-og-fg-muted">#{event.sequence}</div>
+            <div className="mt-1 text-og-2xs text-og-fg-subtle">
+              {formatTimestamp(event.occurredAt)}
+            </div>
           </div>
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <pre className="max-h-72 max-w-full overflow-auto border-t border-border p-2 text-2xs leading-5 text-fg-muted">
+        <pre className="max-h-72 max-w-full overflow-auto border-t border-og-border p-2 text-og-2xs leading-5 text-og-fg-muted">
           {JSON.stringify(event.payload, null, 2)}
         </pre>
       </CollapsibleContent>
@@ -429,7 +438,7 @@ function RawJsonPane({ value }: { value: unknown }) {
   const json = JSON.stringify(value, null, 2);
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
-      <div className="flex items-center justify-end border-b border-border p-2">
+      <div className="flex items-center justify-end border-b border-og-border p-2">
         <Button
           type="button"
           variant="ghost"
@@ -444,7 +453,9 @@ function RawJsonPane({ value }: { value: unknown }) {
         </Button>
       </div>
       <ScrollArea className="min-h-0 min-w-0 flex-1">
-        <pre className="max-w-full overflow-auto p-3 text-2xs leading-5 text-fg-muted">{json}</pre>
+        <pre className="max-w-full overflow-auto p-3 text-og-2xs leading-5 text-og-fg-muted">
+          {json}
+        </pre>
       </ScrollArea>
     </div>
   );

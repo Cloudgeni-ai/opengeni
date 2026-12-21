@@ -120,23 +120,26 @@ export function HumanInputDelegationRecord({
       data-human-input-delegation-settled={line.settled ? "" : undefined}
       className="flex min-w-0 flex-col gap-1"
     >
-      <p className="m-0 text-xs font-medium text-fg-muted">
+      <p className="m-0 text-xs font-medium text-og-fg-muted">
         {fromViewer
           ? t("messageTimeline.youLetTheAgentDecide")
           : t("humanInputModel.letTheAgentDecide")}
       </p>
-      <p className="m-0 text-sm text-fg [overflow-wrap:anywhere]">{question}</p>
+      <p className="m-0 text-sm text-og-fg [overflow-wrap:anywhere]">{question}</p>
       <p
         role="status"
         className={cn(
           "m-0 inline-flex min-w-0 items-center gap-1.5 text-xs",
-          line.settled ? "text-fg" : "text-fg-muted",
+          line.settled ? "text-og-fg" : "text-og-fg-muted",
         )}
       >
         {line.settled ? (
-          <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-status-success" />
+          <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-status-idle" />
         ) : (
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-waiting" />
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-og-status-waiting"
+          />
         )}
         <span className="min-w-0 [overflow-wrap:anywhere]">{line.text}</span>
       </p>

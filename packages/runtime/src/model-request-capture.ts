@@ -1,7 +1,9 @@
 import { rememberPreparedModelRequest } from "./prepared-compaction-request";
 import { AnthropicMessagesModel } from "./anthropic-messages";
+import { requestPreparationModel } from "./model-route-fallback";
 import { prepareAnthropicSystemSplit } from "./system-prompt-cache-prefix";
 import { streamWithPreemption } from "./model-preemption";
+import { observeProviderStream } from "./provider-stream-failure";
 import { resolvePromptEpoch, type PromptEpochResolver } from "./prompt-epoch";
 import { cloneRequestValue } from "./request-clone";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -18,6 +20,12 @@ export type ModelRequestCapture = ((request: ModelRequest) => void | Promise<voi
 };
 const modelRequestCapture = new AsyncLocalStorage<ModelRequestCapture>();
 const captureIndices = new WeakMap<object, number>();
+/**
+ * Each capture context's model request whose SDK-prefix capture is not
+ * delivered yet (see `notifyModelRequestCapture`). Model calls of one agent
+ * run one at a time, so a context has at most one.
+ */
+const pendingPrefixCaptures = new WeakMap<ModelRequestCapture, { request: ModelRequest }>();
 
 /**
  * Where an admission check is requested. The model wrapper asks once when the
@@ -27,11 +35,47 @@ const captureIndices = new WeakMap<object, number>();
  */
 export type ModelCallAdmissionPoint = "model_entry" | "transport";
 
+/**
+ * A Responses request the provider bills but whose usage never reaches the
+ * run's events. One the provider ended as `failed` or `incomplete` reports
+ * its usage, but the Agents SDK throws before its `response_done`; `response`
+ * is the provider's own terminal response (id, status and usage), read with
+ * `modelResponseUsageFromResponse`. An interrupted one reports none.
+ */
+export type UnsuccessfulModelResponse =
+  | {
+      status: "failed" | "incomplete";
+      response: unknown;
+    }
+  | {
+      /**
+       * The provider created the response, but its stream ended before a
+       * terminal event: the caller cancelled it, the connection was lost or
+       * the stream failed. The provider bills what it processed but reported
+       * no usage, so the host can only estimate it. A request that ended
+       * before the provider created its response is not reported. A Steer's
+       * preemption is not reported here: its response ends with a preempted
+       * `response_done`.
+       */
+      status: "interrupted";
+      /** The provider's response id, from the stream's first event. */
+      responseId: string;
+      /** Output text the provider streamed before the end, for an estimate. */
+      streamedText: string;
+    };
+
 /** Awaited producer-side authority, separate from observational request capture. */
 export type ModelCallLifecycle = {
   beforeModelRequest?: (point: ModelCallAdmissionPoint) => Promise<void>;
   /** Register before yielding so the next model entry waits for consumer settlement. */
   onModelResponse?: (event: StreamEvent) => Promise<void>;
+  /**
+   * A provider request ended without usage reaching the run (see
+   * UnsuccessfulModelResponse). Awaited before the request fails, so the host
+   * can record what the provider bills; a rejection is ignored and never
+   * changes the request's own outcome.
+   */
+  onUnsuccessfulModelResponse?: (response: UnsuccessfulModelResponse) => Promise<void>;
   /**
    * Fires when new user input (a Steer) should cut the in-flight model request
    * short. Read once per request, when it starts streaming.
@@ -45,11 +89,32 @@ export type ModelCallLifecycle = {
   promptEpoch?: PromptEpochResolver;
   /** Shared prefix of this agent's own render, before SDK preparation. */
   stableSystemPrefix?: string | undefined;
+  /**
+   * Under a route fallback (see `model-route-fallback.ts`), each route a
+   * model request is sent on, right before it is sent. The latest one is the
+   * route of everything the request reports. Must not throw.
+   */
+  onModelRoute?: (route: import("./model-route-fallback").ModelRoute) => void;
 };
 const modelCallLifecycle = new AsyncLocalStorage<ModelCallLifecycle>();
 
 export function withModelCallLifecycle<T>(lifecycle: ModelCallLifecycle, fn: () => T): T {
   return modelCallLifecycle.run(lifecycle, fn);
+}
+
+/** The current run's route observer, bound now (see `onModelRoute`). */
+export function modelRouteReporter():
+  | ((route: import("./model-route-fallback").ModelRoute) => void)
+  | undefined {
+  const report = modelCallLifecycle.getStore()?.onModelRoute;
+  if (!report) return undefined;
+  return (route) => {
+    try {
+      report(route);
+    } catch {
+      // Attribution never changes the request's own outcome.
+    }
+  };
 }
 
 export async function beforeModelRequest(
@@ -64,12 +129,32 @@ export function modelResponseSettlement(event: StreamEvent): Promise<void> | und
 }
 
 /**
+ * The host's recorder for unsuccessful responses (see
+ * `UnsuccessfulModelResponse`), bound now: a stream's cleanup can run outside
+ * the request's async context. Its rejections are swallowed: recording never
+ * changes the request's own outcome.
+ */
+export function unsuccessfulModelResponseReporter():
+  | ((response: UnsuccessfulModelResponse) => Promise<void>)
+  | undefined {
+  const report = modelCallLifecycle.getStore()?.onUnsuccessfulModelResponse;
+  if (!report) return undefined;
+  return (response) =>
+    Promise.resolve()
+      .then(() => report(response))
+      .catch(() => {
+        // Recording is best effort; the request's own failure stays authoritative.
+      });
+}
+
+/**
  * The request with its session's prompt epoch applied. Call it after every
  * request filter and before `rememberPreparedModelRequest`, so compaction
  * checkpoints extend exactly the prefix ordinary requests sent.
  */
 export async function applyPromptEpoch(request: ModelRequest, model: Model): Promise<ModelRequest> {
   const lifecycle = modelCallLifecycle.getStore();
+  model = requestPreparationModel(model);
   if (model instanceof AnthropicMessagesModel) {
     request = prepareAnthropicSystemSplit(
       request,
@@ -84,7 +169,13 @@ export function streamPreemptibleModelRequest(
   request: ModelRequest,
   open: (request: ModelRequest) => AsyncIterable<StreamEvent>,
 ): AsyncIterable<StreamEvent> {
-  return streamWithPreemption(request, modelCallLifecycle.getStore()?.modelPreemption?.(), open);
+  // The provider's own stream, so its mid-response failures can be told from
+  // ours (see observeProviderStream).
+  return streamWithPreemption(
+    request,
+    modelCallLifecycle.getStore()?.modelPreemption?.(),
+    (opened) => observeProviderStream(open(opened), opened.signal),
+  );
 }
 
 /** The same agent can re-enter runAgentStream after in-activity compaction. */
@@ -113,6 +204,8 @@ export function captureProviderRequestBody(
   const context = modelRequestCapture.getStore();
   const callback = context?.onProviderRequest;
   if (!callback) return { init, captured: Promise.resolve(), cancel: () => {} };
+  // This request's exact wire body supersedes its SDK-prefix capture.
+  pendingPrefixCaptures.delete(context);
   // Reserve identity at dispatch, not when asynchronous reading finishes.
   const index = context.nextProviderRequestIndex?.();
   const observer = (providerId: string, body: string | null, reason?: string) =>
@@ -183,16 +276,35 @@ export function captureProviderRequestBody(
   return { init: nextInit, captured, cancel: () => cancel() };
 }
 
-export async function notifyModelRequestCapture(request: ModelRequest): Promise<void> {
+const settledCapture = async (): Promise<void> => {};
+
+/**
+ * Begin the SDK-prefix capture of a model request and return its settlement.
+ * The request is copied now, before the caller can change it. The settlement
+ * delivers it unless the transport captured this request's provider body
+ * since: every observed snapshot replaces the previous one, so a prefix
+ * capture followed by the wire body's only wrote a snapshot that was
+ * replaced at once, and the content only it named (the SDK's instructions
+ * and tools, which a wire capture keeps in its body) was collected and
+ * written again on every later request. Settle once the request has been
+ * dispatched: at its response or first stream event, or when it fails.
+ * Settling again does nothing.
+ */
+export function notifyModelRequestCapture(request: ModelRequest): () => Promise<void> {
   const capture = modelRequestCapture.getStore();
-  if (!capture) return;
-  try {
-    // Copy the SDK request immediately. This is not the provider wire body.
-    // object after we yield to persistence.
-    await capture(snapshotModelRequestPrefix(request));
-  } catch {
-    // Observational. A failure must never change model execution.
-  }
+  if (!capture) return settledCapture;
+  // Copy the SDK request immediately. This is not the provider wire body.
+  const pending = { request: snapshotModelRequestPrefix(request) };
+  pendingPrefixCaptures.set(capture, pending);
+  return async () => {
+    if (pendingPrefixCaptures.get(capture) !== pending) return;
+    pendingPrefixCaptures.delete(capture);
+    try {
+      await capture(pending.request);
+    } catch {
+      // Observational. A failure must never change model execution.
+    }
+  };
 }
 
 function snapshotModelRequestPrefix(request: ModelRequest): ModelRequest {
@@ -209,21 +321,31 @@ export class ModelRequestCaptureModel implements Model {
     await beforeModelRequest("model_entry");
     const prepared = await applyPromptEpoch(request, this.inner);
     rememberPreparedModelRequest(prepared);
-    void notifyModelRequestCapture(prepared);
-    return this.inner.getResponse(prepared);
+    const settleCapture = notifyModelRequestCapture(prepared);
+    try {
+      return await this.inner.getResponse(prepared);
+    } finally {
+      void settleCapture();
+    }
   }
 
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
     await beforeModelRequest("model_entry");
     const prepared = await applyPromptEpoch(request, this.inner);
     rememberPreparedModelRequest(prepared);
-    void notifyModelRequestCapture(prepared);
-    for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
-      this.inner.getStreamedResponse(preemptible),
-    )) {
-      const settlement = modelResponseSettlement(event);
-      void settlement?.catch(() => undefined);
-      yield event;
+    const settleCapture = notifyModelRequestCapture(prepared);
+    try {
+      for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
+        this.inner.getStreamedResponse(preemptible),
+      )) {
+        // A synthesized response_started can precede network I/O.
+        if (event.type !== "response_started") void settleCapture();
+        const settlement = modelResponseSettlement(event);
+        void settlement?.catch(() => undefined);
+        yield event;
+      }
+    } finally {
+      void settleCapture();
     }
   }
 

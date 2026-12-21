@@ -87,8 +87,10 @@ export async function storeSessionSkillSet(
 }
 
 /**
- * Write a session's folders: its set, and (until every running binary reads
- * sets) the same folders inline for binaries that predate migration 1860.
+ * Write a session's folders: store its set and name it. The row keeps no
+ * inline copy (migration 2041): every running binary reads the set, and the
+ * copy cost a whole rewrite of the folders on every write. A legacy inline
+ * copy is cleared by the same statement.
  * Returns the digest the session named before, for `collectSessionSkillSets`.
  */
 export async function storeSessionSkills(
@@ -104,7 +106,7 @@ export async function storeSessionSkills(
   const [row] = await rawRows<{ previous_digest: string | null }>(
     db,
     sql`update sessions updated
-      set skills = ${JSON.stringify(input.skills)}::jsonb, skill_set_digest = ${digest}
+      set skills = '[]'::jsonb, skill_set_digest = ${digest}
       from (select previous.id, previous.skill_set_digest from sessions previous
         where previous.workspace_id = ${input.workspaceId}::uuid and previous.id = ${input.sessionId}::uuid
         for update) previous

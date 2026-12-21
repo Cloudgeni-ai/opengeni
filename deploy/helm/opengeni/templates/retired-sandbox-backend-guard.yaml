@@ -1,0 +1,2 @@
+{{- /* Renders nothing; fails a release that still selects a removed sandbox backend. See _retired-sandbox-backend.tpl. */ -}}
+{{- include "opengeni.retiredSandboxBackendGuard" . -}}

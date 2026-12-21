@@ -61,7 +61,7 @@ export function RepositoryRefInput(props: {
         setFocused(false);
       }}
     >
-      <GitBranchIcon className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-fg-subtle" />
+      <GitBranchIcon className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-og-fg-subtle" />
       <Input
         value={props.value}
         onChange={(event) => props.onChange(event.target.value)}
@@ -72,18 +72,18 @@ export function RepositoryRefInput(props: {
         className={cn(props.compact ? "h-7" : "h-8", "pl-7 text-xs")}
       />
       {showMenu ? (
-        <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-auto rounded-md border border-border bg-surface p-1 shadow-xl">
+        <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-auto rounded-og-md border border-og-border bg-og-surface-1 p-1 shadow-og-tw-xl">
           {loading ? (
-            <div className="flex items-center gap-2 px-2 py-2 text-xs text-fg-muted">
-              <Loader2Icon className="size-3.5 animate-spin" />
+            <div className="flex items-center gap-2 px-2 py-2 text-xs text-og-fg-muted">
+              <Loader2Icon className="size-3.5 animate-og-tw-spin" />
               Loading branches…
             </div>
           ) : error ? (
-            <div className="px-2 py-2 text-xs leading-4 text-status-failed">
+            <div className="px-2 py-2 text-xs leading-4 text-og-status-failed">
               Couldn&apos;t load branches. Your typed ref is still valid.
             </div>
           ) : matches.length === 0 ? (
-            <div className="px-2 py-2 text-xs leading-4 text-fg-muted">
+            <div className="px-2 py-2 text-xs leading-4 text-og-fg-muted">
               No matching branches. The typed ref will be kept.
             </div>
           ) : (
@@ -96,11 +96,11 @@ export function RepositoryRefInput(props: {
                   props.onChange(branch.name);
                   setFocused(false);
                 }}
-                className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-fg hover:bg-surface-2"
+                className="flex w-full items-center justify-between gap-2 rounded-og-md px-2 py-1.5 text-left text-xs text-og-fg hover:bg-og-surface-2"
               >
                 <span className="min-w-0 truncate">{branch.name}</span>
                 {branch.isDefault ? (
-                  <span className="flex shrink-0 items-center gap-1 text-2xs text-fg-subtle">
+                  <span className="flex shrink-0 items-center gap-1 text-og-2xs text-og-fg-subtle">
                     <CheckIcon className="size-3" /> Default
                   </span>
                 ) : null}

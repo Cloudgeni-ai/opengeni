@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/contracts",
-  "version": "6.56.1",
+  "version": "6.60.0",
   "description": "Shared zod schemas and wire-contract types for the Opengeni API.",
   "license": "Apache-2.0",
   "repository": {
@@ -121,6 +121,10 @@
     "./connection-card-notice": {
       "types": "./src/connection-card-notice.ts",
       "default": "./src/connection-card-notice.ts"
+    },
+    "./notification-origin": {
+      "types": "./src/notification-origin.ts",
+      "default": "./src/notification-origin.ts"
     },
     "./service-domains": {
       "types": "./src/service-domains.ts",
@@ -493,6 +497,10 @@
     "./desktop-app": {
       "types": "./src/desktop-app.ts",
       "default": "./src/desktop-app.ts"
+    },
+    "./workspace-busy-send": {
+      "types": "./src/workspace-busy-send.ts",
+      "default": "./src/workspace-busy-send.ts"
     },
     "./integration-capability-id": {
       "types": "./src/integration-capability-id.ts",

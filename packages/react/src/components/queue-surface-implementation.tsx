@@ -325,11 +325,11 @@ export function QueueSurface({
       className="og-root mx-auto mb-2 w-full max-w-3xl shrink-0 px-4 sm:px-6"
       data-testid="queue-surface"
     >
-      <div className="overflow-hidden rounded-lg border border-border bg-surface/80 shadow-sm">
+      <div className="overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1/80 shadow-og-tw-sm">
         {queue.stoppingPreviousAttempt ? <QueueStoppingStatus queue={queue} dividerAfter /> : null}
         <button
           type="button"
-          className="flex w-full min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-left outline-hidden transition-colors hover:bg-surface-2/60 focus-visible:bg-surface-2/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 pointer-coarse:min-h-[44px]"
+          className="flex w-full min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-left outline-hidden transition-colors hover:bg-og-surface-2/60 focus-visible:bg-og-surface-2/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent/40 pointer-coarse:min-h-[44px]"
           onClick={() => setOpen((value) => !value)}
           aria-description={!open && totalCount > 0 ? collapsedPreview.summary : undefined}
           aria-expanded={open}
@@ -349,9 +349,9 @@ export function QueueSurface({
         >
           <ChevronDownIcon
             aria-hidden="true"
-            className={`size-3.5 shrink-0 text-fg-subtle transition-transform ${open ? "rotate-180" : ""}`}
+            className={`size-3.5 shrink-0 text-og-fg-subtle transition-transform ${open ? "rotate-180" : ""}`}
           />
-          <span className="text-og-control font-medium text-fg">
+          <span className="text-og-control font-medium text-og-fg">
             {count > 0 ? t("queueSurfaceImplementation.queuedPrompts", { count }) : null}
             {count > 0 && pendingInputCount > 0 ? " · " : null}
             {pendingInputCount > 0
@@ -359,14 +359,14 @@ export function QueueSurface({
               : null}
           </span>
           {readOnly ? (
-            <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-og-xs text-fg-subtle">
+            <span className="shrink-0 rounded-og-md border border-og-border px-1.5 py-0.5 text-og-xs text-og-fg-subtle">
               {t("queueSurfaceImplementation.readOnly")}
             </span>
           ) : null}
           {!open && totalCount > 0 ? (
             <span
               aria-hidden="true"
-              className={`max-w-full truncate text-fg-muted ${
+              className={`max-w-full truncate text-og-fg-muted ${
                 collapsedPreview.collapsedVisual === collapsedPreview.summary
                   ? "min-w-0 flex-1 text-og-control"
                   : "shrink-0 text-[10px]"
@@ -377,7 +377,7 @@ export function QueueSurface({
               {collapsedPreview.collapsedVisual}
             </span>
           ) : null}
-          {queue.loading ? <Loader2Icon className="ml-auto size-3.5 animate-spin" /> : null}
+          {queue.loading ? <Loader2Icon className="ml-auto size-3.5 animate-og-tw-spin" /> : null}
         </button>
 
         {open && standaloneInputs.length > 0 ? (
@@ -386,7 +386,7 @@ export function QueueSurface({
 
         {open && count > 0 && readOnly ? (
           <ol
-            className="max-h-[min(30rem,60dvh)] divide-y divide-border overflow-y-auto overscroll-contain border-t border-border"
+            className="max-h-[min(30rem,60dvh)] divide-y divide-og-border overflow-y-auto overscroll-contain border-t border-og-border"
             aria-label={t("queueSurfaceImplementation.queuedPrompts2")}
             data-testid="queue-list"
           >
@@ -427,7 +427,7 @@ export function QueueSurface({
           >
             <SortableContext items={ids} strategy={verticalListSortingStrategy}>
               <ol
-                className="max-h-[min(30rem,60dvh)] divide-y divide-border overflow-y-auto overscroll-contain border-t border-border"
+                className="max-h-[min(30rem,60dvh)] divide-y divide-og-border overflow-y-auto overscroll-contain border-t border-og-border"
                 aria-label={t("queueSurfaceImplementation.queuedPrompts2")}
                 data-testid="queue-list"
               >
@@ -493,7 +493,7 @@ export function QueueSurface({
             <DragOverlay modifiers={[verticalOnly]}>
               {draggedTurnId ? (
                 <div
-                  className="max-h-20 w-[min(36rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-hidden rounded-md border border-brand/40 bg-surface px-3 py-2 text-og-control text-fg shadow-lg"
+                  className="max-h-20 w-[min(36rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-hidden rounded-og-md border border-og-accent/40 bg-og-surface-1 px-3 py-2 text-og-control text-og-fg shadow-og-tw-lg"
                   data-testid="queue-drag-overlay"
                 >
                   <p
@@ -535,8 +535,8 @@ function PendingMachineInputs({
 }) {
   const t = useOpenGeniText();
   return (
-    <section className="border-t border-border px-3 py-2">
-      <p className="text-og-xs font-medium text-fg-subtle">
+    <section className="border-t border-og-border px-3 py-2">
+      <p className="text-og-xs font-medium text-og-fg-subtle">
         {attached
           ? t("queueSurfaceImplementation.updatesWillJoinThisPrompt", { count: inputs.length })
           : t("queueSurfaceImplementation.incomingUpdatesWaitingToRun")}
@@ -545,10 +545,10 @@ function PendingMachineInputs({
         {inputs.map((input) => (
           <li
             key={input.id}
-            className="line-clamp-3 break-words text-og-control text-fg"
+            className="line-clamp-3 break-words text-og-control text-og-fg"
             dir="auto"
           >
-            <strong className="capitalize text-fg-muted">
+            <strong className="capitalize text-og-fg-muted">
               {input.kind.replace("_terminal", "").replaceAll("_", " ")}
             </strong>{" "}
             · {input.sourceId}
@@ -588,7 +588,7 @@ function QueuePrompt({
             index: index + 1,
             summary: preview.summary,
           })}
-          className="max-w-full overflow-hidden text-og-control leading-5 text-fg"
+          className="max-w-full overflow-hidden text-og-control leading-5 text-og-fg"
           data-testid={`queue-prompt-preview-${index + 1}`}
           dir="auto"
           role="note"
@@ -606,14 +606,14 @@ function QueuePrompt({
             </span>
             {preview.visibleIdentity && preview.visibleIdentityLabel ? (
               <span
-                className="flex min-w-0 max-w-[70%] shrink-0 items-center gap-1 text-og-xs leading-4 text-fg-muted sm:mt-0.5 sm:max-w-full"
+                className="flex min-w-0 max-w-[70%] shrink-0 items-center gap-1 text-og-xs leading-4 text-og-fg-muted sm:mt-0.5 sm:max-w-full"
                 data-testid={`queue-prompt-identity-row-${index + 1}`}
               >
-                <span className="shrink-0 font-medium text-fg-subtle">
+                <span className="shrink-0 font-medium text-og-fg-subtle">
                   {preview.visibleIdentityLabel}
                 </span>
                 <span
-                  className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-mono [unicode-bidi:plaintext]"
+                  className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-og-mono [unicode-bidi:plaintext]"
                   data-testid={`queue-prompt-identity-${index + 1}`}
                   dir="auto"
                 >
@@ -632,7 +632,7 @@ function QueuePrompt({
       ) : null}
       {content === "unavailable" ? (
         <p
-          className="text-og-control leading-5 text-fg-muted italic"
+          className="text-og-control leading-5 text-og-fg-muted italic"
           data-testid={`queue-prompt-unavailable-${index + 1}`}
         >
           {QUEUE_ITEM_CONTENT_UNAVAILABLE(t)}
@@ -648,7 +648,7 @@ function QueuePrompt({
               ? t("queueSurfaceImplementation.hideFullContentForPrompt", { number: index + 1 })
               : t("queueSurfaceImplementation.showFullContentForPrompt", { number: index + 1 })
           }
-          className="mt-1 inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 whitespace-normal rounded-md text-left text-og-xs font-medium text-fg outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-[44px]"
+          className="mt-1 inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 whitespace-normal rounded-og-md text-left text-og-xs font-medium text-og-fg outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:min-h-[44px]"
           data-testid={`queue-prompt-disclosure-${index + 1}`}
           onClick={() => {
             const next = !expanded;
@@ -672,7 +672,7 @@ function QueuePrompt({
           aria-label={t("queueSurfaceImplementation.fullContentForQueuedPrompt2", {
             index: index + 1,
           })}
-          className="mt-1.5 max-h-64 w-full min-w-0 max-w-full overflow-auto overscroll-contain rounded-md border border-border bg-surface-2/60 p-2 whitespace-pre-wrap break-all font-mono text-og-control leading-5 text-fg [unicode-bidi:plaintext]"
+          className="mt-1.5 max-h-64 w-full min-w-0 max-w-full overflow-auto overscroll-contain rounded-og-md border border-og-border bg-og-surface-2/60 p-2 whitespace-pre-wrap break-all font-og-mono text-og-control leading-5 text-og-fg [unicode-bidi:plaintext]"
           data-testid={`queue-prompt-full-${index + 1}`}
           dir="auto"
           tabIndex={0}
@@ -697,8 +697,8 @@ function ReadOnlyQueueRow({
 }) {
   const t = useOpenGeniText();
   return (
-    <li className="flex min-w-0 items-start gap-2 bg-surface px-3 py-2">
-      <span className="mt-1 shrink-0 font-mono text-og-xs text-fg-subtle">{index + 1}</span>
+    <li className="flex min-w-0 items-start gap-2 bg-og-surface-1 px-3 py-2">
+      <span className="mt-1 shrink-0 font-og-mono text-og-xs text-og-fg-subtle">{index + 1}</span>
       <div className="min-w-0 flex-1">
         <QueuePrompt
           prompt={turn.prompt}
@@ -715,7 +715,7 @@ function ReadOnlyQueueRow({
           sessionId={turn.sessionId}
           resources={turn.resources}
         />
-        <div className="mt-1 flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-og-xs text-fg-subtle">
+        <div className="mt-1 flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-og-xs text-og-fg-subtle">
           {turn.resources.length > 0 ? (
             <span className="shrink-0">
               {t("queueSurfaceImplementation.resources", { count: turn.resources.length })}
@@ -784,7 +784,7 @@ function SortableQueueRow({
         transform: CSS.Transform.toString(sortable.transform),
         transition: sortable.transition,
       }}
-      className={`bg-surface ${sortable.isDragging || keyboardDragging ? "relative z-10 shadow-lg ring-1 ring-brand/40" : ""}`}
+      className={`bg-og-surface-1 ${sortable.isDragging || keyboardDragging ? "relative z-10 shadow-og-tw-lg ring-1 ring-og-accent/40" : ""}`}
     >
       <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-1.5 px-2 py-1.5 sm:grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:gap-x-2 sm:px-3 sm:py-2">
         <button
@@ -795,7 +795,7 @@ function SortableQueueRow({
           {...sortable.listeners}
           onKeyDown={onHandleKeyDown}
           disabled={reorderDisabled}
-          className="col-start-1 row-start-1 mt-0.5 inline-flex size-7 shrink-0 touch-none items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:size-[44px]"
+          className="col-start-1 row-start-1 mt-0.5 inline-flex size-7 shrink-0 touch-none items-center justify-center rounded-og-md text-og-fg-subtle hover:bg-og-surface-2 hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:size-[44px]"
           aria-label={t("queueSurfaceImplementation.reorderQueuedPromptIndex", {
             index: index + 1,
           })}
@@ -803,7 +803,7 @@ function SortableQueueRow({
         >
           <GripVerticalIcon className="size-3.5" />
         </button>
-        <span className="col-start-2 row-start-1 mt-1 shrink-0 font-mono text-og-xs text-fg-subtle">
+        <span className="col-start-2 row-start-1 mt-1 shrink-0 font-og-mono text-og-xs text-og-fg-subtle">
           {index + 1}
         </span>
         <div className="col-span-full row-start-2 min-w-0 sm:col-span-1 sm:col-start-3 sm:row-start-1">
@@ -822,7 +822,7 @@ function SortableQueueRow({
             sessionId={turn.sessionId}
             resources={turn.resources}
           />
-          <div className="mt-1 flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-og-xs text-fg-subtle">
+          <div className="mt-1 flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-og-xs text-og-fg-subtle">
             {turn.resources.length > 0 ? (
               <span className="shrink-0">
                 {t("queueSurfaceImplementation.resources", { count: turn.resources.length })}
@@ -840,12 +840,12 @@ function SortableQueueRow({
             <div
               role="status"
               aria-live="polite"
-              className="mt-1 flex items-center gap-1.5 text-og-xs font-medium text-status-waiting"
+              className="mt-1 flex items-center gap-1.5 text-og-xs font-medium text-og-status-waiting"
               data-testid={`queue-mutation-${pending}`}
             >
               <Loader2Icon
                 aria-hidden="true"
-                className="size-3 shrink-0 animate-spin motion-reduce:animate-none"
+                className="size-3 shrink-0 animate-og-tw-spin motion-reduce:animate-none"
               />
               {queueMutationPendingLabel(t, pending)}
             </div>
@@ -861,10 +861,10 @@ function SortableQueueRow({
             })}
             data-analytics-action="steer"
             title={t("queueSurfaceImplementation.steerInterruptTheCurrentTurn")}
-            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-og-control font-medium text-fg outline-hidden transition-[background-color] hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
+            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-og-md px-2 text-og-control font-medium text-og-fg outline-hidden transition-[background-color] hover:bg-og-surface-2 focus-visible:ring-2 focus-visible:ring-og-accent/40 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
           >
             {pending === "steer" ? (
-              <Loader2Icon className="size-3.5 animate-spin" />
+              <Loader2Icon className="size-3.5 animate-og-tw-spin" />
             ) : (
               <ZapIcon className="size-3.5" />
             )}
@@ -878,10 +878,10 @@ function SortableQueueRow({
               index: index + 1,
             })}
             title={t("queueSurfaceImplementation.deleteThisQueuedPrompt")}
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md outline-hidden transition-colors hover:bg-surface-2 hover:text-status-failed focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:size-[44px]"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-og-md outline-hidden transition-colors hover:bg-og-surface-2 hover:text-og-status-failed focus-visible:ring-2 focus-visible:ring-og-accent/40 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:size-[44px]"
           >
             {pending === "delete" ? (
-              <Loader2Icon className="size-3.5 animate-spin" />
+              <Loader2Icon className="size-3.5 animate-og-tw-spin" />
             ) : (
               <Trash2Icon className="size-3.5" />
             )}
@@ -894,10 +894,10 @@ function SortableQueueRow({
                 aria-label={t("queueSurfaceImplementation.moreActionsForQueuedPrompt", {
                   index: index + 1,
                 })}
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md outline-hidden transition-colors hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:size-[44px]"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-og-md outline-hidden transition-colors hover:bg-og-surface-2 focus-visible:ring-2 focus-visible:ring-og-accent/40 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:size-[44px]"
               >
                 {pending && pending !== "steer" && pending !== "delete" ? (
-                  <Loader2Icon className="size-3.5 animate-spin" />
+                  <Loader2Icon className="size-3.5 animate-og-tw-spin" />
                 ) : (
                   <EllipsisIcon className="size-3.5" />
                 )}
@@ -956,20 +956,20 @@ function SortableQueueRow({
         </div>
       </div>
       {confirmingReplace ? (
-        <div className="mx-3 mb-2 rounded-md border border-status-waiting/30 bg-status-waiting/10 p-2 text-og-control text-fg">
+        <div className="mx-3 mb-2 rounded-og-md border border-og-status-waiting/30 bg-og-status-waiting/10 p-2 text-og-control text-og-fg">
           <p>{QUEUE_REPLACE_DRAFT_COPY(t).title}</p>
-          <p className="mt-0.5 text-fg-muted">{QUEUE_REPLACE_DRAFT_COPY(t).detail}</p>
+          <p className="mt-0.5 text-og-fg-muted">{QUEUE_REPLACE_DRAFT_COPY(t).detail}</p>
           <div className="mt-2 flex justify-end gap-1.5">
             <button
               type="button"
-              className="rounded-md px-2 py-1 font-medium hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="rounded-og-md px-2 py-1 font-medium hover:bg-og-surface-2 focus-visible:ring-2 focus-visible:ring-og-accent/40"
               onClick={onCancelReplace}
             >
               {QUEUE_REPLACE_DRAFT_COPY(t).keep}
             </button>
             <button
               type="button"
-              className="rounded-md border border-og-primary-border bg-og-primary text-og-primary-fg px-2 py-1 font-medium hover:bg-og-primary-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="rounded-og-md border border-og-primary-border bg-og-primary text-og-primary-fg px-2 py-1 font-medium hover:bg-og-primary-hover focus-visible:ring-2 focus-visible:ring-og-accent/40"
               onClick={onConfirmReplace}
             >
               {QUEUE_REPLACE_DRAFT_COPY(t).replace}

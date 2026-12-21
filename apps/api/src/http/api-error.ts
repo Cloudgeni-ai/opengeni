@@ -29,6 +29,7 @@ import {
   ConnectionAccountSelectionError,
   isAgentSetupIncompleteCause,
   MissingPermissionRefusal,
+  ScheduledTaskSyncError,
   SessionUsageLimitHttpError,
   sessionUsageLimitRefusalFromError,
   TranscriptionServiceError,
@@ -187,6 +188,43 @@ export function scheduledTaskTargetAccessHttpError(error: unknown): ApiHttpError
         details: result.data,
       })
     : null;
+}
+
+/**
+ * A scheduled-task create or edit whose schedule the scheduler did not take.
+ * Says plainly whether the change was saved: undone (nothing to reconcile;
+ * retry), or not undone (outcome unknown; the saved task is reconciled).
+ * A refusal for a limit or an unreachable scheduler is a retryable 503; any
+ * other scheduler error keeps the 500 it always had and is not retryable,
+ * since repeating the same write fails the same way. `details.code` is
+ * `scheduled_task_<reason>`. Lock or commit failures keep their own mapping.
+ *
+ * `existingTask` words an undone edit, pause or resume of a task that already
+ * existed: the task was left as it was, rather than nothing being saved.
+ */
+export function scheduledTaskSyncHttpError(
+  error: unknown,
+  options: { existingTask?: boolean } = {},
+): ApiHttpError | null {
+  if (!(error instanceof ScheduledTaskSyncError) || error.reason === "storage_error") return null;
+  const busy = error.reason === "scheduler_refused" || error.reason === "scheduler_unavailable";
+  const message = !error.persistenceRestored
+    ? "The schedule could not be registered, and the change may still be saved. Check the scheduled task before retrying."
+    : options.existingTask
+      ? busy
+        ? "The scheduler can't take this change right now, so the scheduled task was left as it was. Try again later."
+        : "The schedule could not be updated, so the scheduled task was left as it was."
+      : busy
+        ? "The scheduler can't take this schedule right now, so the change was not saved. Try again later."
+        : "The schedule could not be registered, so the change was not saved.";
+  return new ApiHttpError(busy ? 503 : 500, {
+    code: busy ? "upstream_unavailable" : "internal_error",
+    message,
+    retryable: busy,
+    outcomeUnknown: !error.persistenceRestored,
+    details: { code: `scheduled_task_${error.reason}` },
+    cause: error,
+  });
 }
 
 /** Preserve typed admission details through the common public error envelope. */

@@ -1,14 +1,30 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { readTurnExecutionPolicyV1, TurnExecutionPolicyV1 } from "@opengeni/contracts";
 import {
+  DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  DEFAULT_FIRST_PARTY_MCP_TOOLS,
+  readTurnExecutionPolicyV1,
+  TurnExecutionPolicyV1,
+} from "@opengeni/contracts";
+import {
+  addSessionSystemUpdateWithSourceMutation,
+  applySessionTurnSettlement,
   armSubscriptionCoreCapacityWait,
+  bindScheduledTaskRunSessionInTransaction,
   bootstrapWorkspace,
   capacityWaitNotificationKey,
   claimSessionWorkForAttempt,
   configureChildLifecycleNotices,
   createDb,
+  createScheduledTask,
+  createScheduledTaskRun,
   createSession,
+  createSessionGoal,
+  evaluateGoalContinuation,
+  getScheduledTargetSessionExecution,
+  getScheduledTaskPersonalResourceAuthoritySubject,
+  getScheduledTaskRevisionAuthority,
+  getScheduledTaskRunAcceptedExecution,
   getSession,
   getSessionTurn,
   getSubscriptionCoreCapacityWaitForSession,
@@ -18,7 +34,10 @@ import {
   mutateWorkspaceControlInTransaction,
   reconcileSubscriptionCoreCapacityWait,
   setSessionModelInTransaction,
+  settleScheduledTaskRunInTransaction,
+  submitHumanPromptInTransaction,
   withWorkspaceSessionActivityRls,
+  withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
 
 let shared: SharedTestDatabase;
@@ -239,6 +258,205 @@ async function eventsOf(grant: Grant, sessionId: string) {
   return await listSessionEvents(client.db, grant.workspaceId, sessionId);
 }
 
+/** Delivers one accepted, dispatched scheduled occurrence into an idle chat. */
+async function deliverScheduledOccurrence(grant: Grant, sessionId: string) {
+  const task = await createScheduledTask(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    name: "Nightly check-in",
+    status: "active",
+    schedule: { type: "manual" },
+    temporalScheduleId: `capacity-wait-${crypto.randomUUID()}`,
+    runMode: "existing_session",
+    overlapPolicy: "allow_concurrent",
+    agentConfig: { prompt: "Check in on the work", resources: [], tools: [], metadata: {} },
+    createdBy: { kind: "service", subjectId: "scheduler" },
+    targetSessionId: sessionId,
+    metadata: {},
+  });
+  const personalResourceAuthoritySubjectId = await getScheduledTaskPersonalResourceAuthoritySubject(
+    client.db,
+    {
+      accountId: task.accountId,
+      workspaceId: task.workspaceId,
+      taskId: task.id,
+      taskAuthorityRevision: task.authorityRevision,
+    },
+  );
+  const targetSessionExecution = await getScheduledTargetSessionExecution(
+    client.db,
+    task.workspaceId,
+    sessionId,
+    personalResourceAuthoritySubjectId,
+  );
+  if (!targetSessionExecution) throw new Error("scheduled target execution is unavailable");
+  const causalHumanAuthority = await getScheduledTaskRevisionAuthority(client.db, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    taskId: task.id,
+    taskAuthorityRevision: task.authorityRevision,
+  });
+  const runId = crypto.randomUUID();
+  const run = await createScheduledTaskRun(client.db, {
+    runId,
+    workspaceId: task.workspaceId,
+    taskId: task.id,
+    taskAuthorityRevision: task.authorityRevision,
+    taskExecutionDigest: task.executionDigest,
+    triggerType: "scheduled",
+    producerKey: `capacity-wait-run:${runId}`,
+    acceptedExecutionSnapshot: {
+      version: 1,
+      task,
+      resolvedModel: targetSessionExecution.model,
+      resolvedReasoningEffort: targetSessionExecution.reasoningEffort,
+      resolvedLatencyMode: targetSessionExecution.latencyMode,
+      resolvedSandboxBackend: targetSessionExecution.sandboxBackend,
+      resolvedSandboxOs: targetSessionExecution.sandboxOs,
+      resolvedTools: targetSessionExecution.tools,
+      resolvedFirstPartyMcpTools: targetSessionExecution.firstPartyMcpTools ?? [
+        ...DEFAULT_FIRST_PARTY_MCP_TOOLS,
+      ],
+      resolvedFirstPartyMcpPermissions: targetSessionExecution.firstPartyMcpPermissions ?? [
+        ...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+      ],
+      resolvedVariableSet: null,
+      resolvedRig: null,
+      resolvedSlackBotConnection: null,
+      targetSessionExecution,
+      generatedSessionBinding: null,
+      personalConnectionDelegations: [],
+      personalResourceAuthoritySubjectId,
+      causalHumanSubjectId:
+        personalResourceAuthoritySubjectId ?? causalHumanAuthority?.subjectId ?? null,
+      causalHumanAuthority,
+      xaiProviderAccountAuthoritySnapshot: { version: 1, scope: "workspace" },
+      claudeProviderAccountAuthoritySnapshot: { version: 1 as const, scope: "workspace" as const },
+      claudeAuthoritySubjectId: null,
+      xaiAuthoritySubjectId: null,
+      connectionAuthoritySubjectId: null,
+      triggerInitiator: { kind: "service", subjectId: "scheduler" },
+      agentRunUsageIdempotencyKey: null,
+      incidentPreflightRequired: false,
+      alertOccurrenceLabels: null,
+    },
+  });
+  await bindScheduledTaskRunSessionInTransaction(client.db, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    runId: run.id,
+    sessionId,
+  });
+  const accepted = await getScheduledTaskRunAcceptedExecution(client.db, {
+    workspaceId: task.workspaceId,
+    runId: run.id,
+  });
+  if (!accepted) throw new Error("scheduled run is missing its accepted execution");
+  const delivered = await addSessionSystemUpdateWithSourceMutation(
+    client.db,
+    {
+      accountId: task.accountId,
+      workspaceId: task.workspaceId,
+      sessionId,
+      kind: "scheduled_occurrence",
+      classification: "info",
+      sourceId: run.id,
+      dedupeKey: `scheduled-task-run:${run.id}`,
+      summary: task.agentConfig.prompt,
+      payload: {
+        type: "scheduled_occurrence",
+        text: task.agentConfig.prompt,
+        scheduledTaskId: task.id,
+        scheduledTaskRunId: run.id,
+      },
+      lineage: {
+        scheduledTaskId: task.id,
+        scheduledTaskRunId: run.id,
+        causalHumanSubjectId: accepted.causalHumanSubjectId,
+      },
+      personalConnectionDelegations: accepted.personalConnectionDelegations,
+      xaiProviderAccountAuthoritySnapshot: accepted.xaiProviderAccountAuthoritySnapshot,
+      scheduledTaskRunId: run.id,
+    },
+    async (tx, wakeEventId) => {
+      if (!wakeEventId) throw new Error("scheduled occurrence produced no wake event");
+      await settleScheduledTaskRunInTransaction(tx, {
+        workspaceId: task.workspaceId,
+        runId: run.id,
+        sessionId,
+        triggerEventId: wakeEventId,
+        status: "dispatched",
+      });
+    },
+  );
+  if (!delivered.added) throw new Error("scheduled occurrence was not delivered");
+  return run.id;
+}
+
+/**
+ * A chat whose first turn finished, then a scheduled occurrence ran in it and
+ * parked on an exhausted API-key route: the production case.
+ */
+async function scheduledWaitingChat(grant: Grant) {
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    initialMessage: "do the work",
+    resources: [],
+    tools: [],
+    metadata: {},
+    createdBy: { kind: "subject", subjectId: grant.subjectId },
+    model: "scripted-model",
+    reasoningEffort: "medium" as const,
+    latencyMode: "standard" as const,
+    sandboxBackend: "none",
+  });
+  await initializeSessionStartAtomically(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    sessionId: session.id,
+    clientEventId: `initial:${session.id}`,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+    goal: null,
+  });
+  const first = await claim(grant, session.id);
+  if (first.claimed.action !== "claimed") throw new Error("first turn was not claimed");
+  const settled = await applySessionTurnSettlement(client.db, grant.workspaceId, {
+    sessionId: session.id,
+    turnId: first.claimed.turn.id,
+    triggerEventId: first.claimed.turn.triggerEventId,
+    attemptId: first.attemptId,
+    turnStatus: "completed",
+    sessionStatus: "idle",
+    activeTurnId: null,
+    events: [{ type: "turn.completed", payload: { reason: "test" } }],
+  });
+  if (settled.action !== "settled") throw new Error(`first turn not settled: ${settled.action}`);
+  const runId = await deliverScheduledOccurrence(grant, session.id);
+  const { claimed, attemptId } = await claim(grant, session.id);
+  if (claimed.action !== "claimed") throw new Error("scheduled turn was not claimed");
+  expect(claimed.turn.scheduledTaskRunId).toBe(runId);
+  const armed = await armSubscriptionCoreCapacityWait(client.db, "api_key", {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    sessionId: session.id,
+    turnId: claimed.turn.id,
+    attemptId,
+    waitReason: "api_key_credits_exhausted",
+    earliestResetAt: null,
+    failurePayload: { error: "The API key has no credits left." },
+  });
+  if (armed.action !== "waiting") throw new Error(`wait not armed: ${armed.action}`);
+  return { session, turn: claimed.turn, waiter: armed.waiter, runId };
+}
+
+async function scheduledRun(runId: string) {
+  const [run] = await shared.admin<Array<{ status: string; error: string | null }>>`
+    select status, error from scheduled_task_runs where id = ${runId}`;
+  return run;
+}
+
 describe("long subscription capacity waits", () => {
   test("a top-level chat's person is notified at once with the reset time", async () => {
     const grant = await workspace();
@@ -379,5 +597,123 @@ describe("long subscription capacity waits", () => {
     await workspaceControl(grant, "resume");
     await rearm(grant, chat);
     expect(await notices(grant, chat)).toEqual(["posted", "withdrawn", "posted"]);
+  });
+});
+
+describe("a scheduled occurrence waiting for capacity", () => {
+  test("switching the chat's model saves it, ends the occurrence, and frees the chat", async () => {
+    const grant = await workspace();
+    const chat = await scheduledWaitingChat(grant);
+
+    const switched = await switchModel(grant, chat.session.id, chat.turn.id);
+    // The occurrence's accepted execution is frozen, so it does not continue
+    // on the new model and is not reported as continuing.
+    expect(switched.releasedCapacityWaitTurnId).toBeNull();
+    expect(switched.model).toBe("other-model");
+    const session = await getSession(client.db, grant.workspaceId, chat.session.id);
+    expect(session).toMatchObject({ model: "other-model", status: "idle", activeTurnId: null });
+
+    const turn = await getSessionTurn(client.db, grant.workspaceId, chat.turn.id);
+    expect(turn).toMatchObject({ status: "superseded", model: "scripted-model" });
+    expect(await scheduledRun(chat.runId)).toEqual({
+      status: "skipped",
+      error: "scheduled_turn_superseded",
+    });
+    expect(
+      await getSubscriptionCoreCapacityWaitForSession(
+        client.db,
+        grant.workspaceId,
+        chat.session.id,
+      ),
+    ).toBeNull();
+    const events = await eventsOf(grant, chat.session.id);
+    expect(events.find((event) => event.type === "turn.superseded")?.payload).toMatchObject({
+      reason: "model_switch",
+      scheduledTaskRunId: chat.runId,
+      model: "other-model",
+    });
+    const key = capacityWaitNotificationKey(chat.turn.id);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "session.notification.withdrawn" &&
+          (event.payload as { key?: string }).key === key,
+      ),
+    ).toBe(true);
+    const [wake] = await shared.admin<Array<{ pending: boolean }>>`
+      select wake_revision > delivered_revision as pending
+      from session_workflow_wake_outbox where session_id = ${chat.session.id}`;
+    expect(wake?.pending).toBe(true);
+
+    // The chat goes on with its next turn, on the new model.
+    await withWorkspaceSubjectSessionActivityRls(
+      client.db,
+      grant.workspaceId,
+      grant.subjectId,
+      (db) =>
+        db.transaction((tx) =>
+          submitHumanPromptInTransaction(tx as unknown as typeof db, {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId,
+            sessionId: chat.session.id,
+            subjectId: grant.subjectId,
+            actor: { type: "human", subjectId: grant.subjectId },
+            operationKey: crypto.randomUUID(),
+            delivery: "send",
+            text: "carry on",
+            resources: [],
+            reasoningEffortFallback: "low",
+            source: "user",
+          }),
+        ),
+    );
+    const { claimed } = await claim(grant, chat.session.id);
+    if (claimed.action !== "claimed") throw new Error(`not claimed: ${claimed.action}`);
+    expect(claimed.turn.model).toBe("other-model");
+    expect(claimed.turn.scheduledTaskRunId).toBeNull();
+  });
+
+  test("a scheduled turn Pause already released is ended by a model switch too", async () => {
+    const grant = await workspace();
+    const chat = await scheduledWaitingChat(grant);
+    await control(grant, chat.session.id, "pause");
+    expect((await getSessionTurn(client.db, grant.workspaceId, chat.turn.id))?.status).toBe(
+      "recovering",
+    );
+
+    const switched = await switchModel(grant, chat.session.id, chat.turn.id);
+    expect(switched.releasedCapacityWaitTurnId).toBeNull();
+    expect(await getSessionTurn(client.db, grant.workspaceId, chat.turn.id)).toMatchObject({
+      status: "superseded",
+      model: "scripted-model",
+    });
+    expect(await getSession(client.db, grant.workspaceId, chat.session.id)).toMatchObject({
+      model: "other-model",
+      status: "idle",
+      activeTurnId: null,
+    });
+    expect((await scheduledRun(chat.runId))?.status).toBe("skipped");
+    // Nothing runs while paused, and nothing is left to resume.
+    expect((await claim(grant, chat.session.id)).claimed.action).not.toBe("claimed");
+    await control(grant, chat.session.id, "resume");
+    expect((await claim(grant, chat.session.id)).claimed.action).not.toBe("claimed");
+  });
+
+  test("a chat with an active goal goes on with its goal at once", async () => {
+    const grant = await workspace();
+    const chat = await scheduledWaitingChat(grant);
+    await createSessionGoal(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: chat.session.id,
+      text: "Keep the model library current",
+      createdBy: "api",
+    });
+    await switchModel(grant, chat.session.id, chat.turn.id);
+    const decision = await evaluateGoalContinuation(client.db, {
+      workspaceId: grant.workspaceId,
+      sessionId: chat.session.id,
+    });
+    expect(decision.decision).toBe("continue");
   });
 });

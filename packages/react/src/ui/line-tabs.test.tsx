@@ -42,7 +42,7 @@ describe("LineTabs", () => {
       )!;
       const badge = review.querySelector('[data-slot="line-tab-count"]')!;
       expect(badge.getAttribute("aria-hidden")).toBe("true");
-      expect(badge.className).toContain("text-status-waiting");
+      expect(badge.className).toContain("text-og-status-waiting");
       expect(review.textContent).toContain(", 3 waiting");
       // The trailing action sits outside the tablist, on the same rule.
       const bar = container.querySelector('[data-slot="line-tabs-bar"]')!;

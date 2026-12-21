@@ -958,7 +958,7 @@ export function BrowserViewer({
     return (
       <BrowserFrame className={className} toolbarEnd={toolbarEnd}>
         <BrowserNotice
-          icon={<LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />}
+          icon={<LoaderCircleIcon aria-hidden="true" className="size-4 animate-og-tw-spin" />}
           text={t("browserViewer.findingBrowsers")}
         />
       </BrowserFrame>
@@ -1355,7 +1355,10 @@ function BrowserLifecyclePanel(props: {
           ) : sleeping ? (
             <MoonIcon aria-hidden="true" className="size-4.5" />
           ) : (
-            <LoaderCircleIcon aria-hidden="true" className="size-4.5 motion-safe:animate-spin" />
+            <LoaderCircleIcon
+              aria-hidden="true"
+              className="size-4.5 motion-safe:animate-og-tw-spin"
+            />
           )}
         </span>
         <p className="mt-3 text-og-menu font-medium text-og-fg">{label}</p>
@@ -1424,7 +1427,7 @@ function BrowserToolbar(props: {
           ) : null}
           <ChevronDownIcon className="size-3 shrink-0 text-og-fg-subtle" />
         </summary>
-        <div className="absolute left-2 top-10 z-30 flex max-h-[calc(100%-3rem)] w-72 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-og-md border border-og-border bg-og-surface-1 p-1 shadow-xl">
+        <div className="absolute left-2 top-10 z-30 flex max-h-[calc(100%-3rem)] w-72 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-og-md border border-og-border bg-og-surface-1 p-1 shadow-og-tw-xl">
           <div className="min-h-0 max-h-96 overflow-y-auto overscroll-contain">
             <BrowserSessionGroup
               label={t("browserViewer.currentAgent")}
@@ -1473,7 +1476,7 @@ function BrowserToolbar(props: {
         className="grid size-7 shrink-0 place-items-center rounded-og-sm text-og-fg-muted transition hover:bg-og-surface-2 hover:text-og-fg"
         aria-label={t("browserViewer.refreshBrowsers")}
       >
-        <RefreshCwIcon className={cn("size-3.5", props.refreshing && "animate-spin")} />
+        <RefreshCwIcon className={cn("size-3.5", props.refreshing && "animate-og-tw-spin")} />
       </button>
       <BrowserLaunchMenu
         attachedBridges={props.attachedBridges}
@@ -1659,7 +1662,7 @@ function BrowserLaunchMenu(props: {
         aria-label={t("browserViewer.newBrowser")}
       >
         {busy ? (
-          <LoaderCircleIcon className="size-3.5 animate-spin" />
+          <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />
         ) : (
           <PlusIcon className="size-3.5" />
         )}
@@ -1668,7 +1671,7 @@ function BrowserLaunchMenu(props: {
       </summary>
       <div
         className={cn(
-          "absolute z-40 max-h-[calc(100%-3rem)] w-72 max-w-[calc(100%-1rem)] overflow-y-auto rounded-og-md border border-og-border bg-og-surface-1 p-1 text-left shadow-xl",
+          "absolute z-40 max-h-[calc(100%-3rem)] w-72 max-w-[calc(100%-1rem)] overflow-y-auto rounded-og-md border border-og-border bg-og-surface-1 p-1 text-left shadow-og-tw-xl",
           props.prominent ? "left-1/2 top-2 -translate-x-1/2" : "right-2 top-10",
         )}
       >
@@ -1861,7 +1864,7 @@ function BrowserProfileMenu(props: {
     <details ref={detailsRef} className="min-w-0">
       <summary className="flex h-7 max-w-40 cursor-pointer list-none items-center gap-1.5 rounded-og-sm px-2 text-og-xs text-og-fg-muted transition hover:bg-og-surface-2 hover:text-og-fg [&::-webkit-details-marker]:hidden">
         {props.saving ? (
-          <LoaderCircleIcon className="size-3 animate-spin" />
+          <LoaderCircleIcon className="size-3 animate-og-tw-spin" />
         ) : attached ? (
           <MonitorIcon className="size-3" />
         ) : (
@@ -1875,7 +1878,7 @@ function BrowserProfileMenu(props: {
         ) : null}
         <ChevronDownIcon className="size-3 shrink-0 text-og-fg-subtle" />
       </summary>
-      <div className="absolute right-2 top-10 z-40 max-h-[calc(100%-3rem)] w-72 max-w-[calc(100%-1rem)] overflow-y-auto rounded-og-md border border-og-border bg-og-surface-1 p-3 shadow-xl">
+      <div className="absolute right-2 top-10 z-40 max-h-[calc(100%-3rem)] w-72 max-w-[calc(100%-1rem)] overflow-y-auto rounded-og-md border border-og-border bg-og-surface-1 p-3 shadow-og-tw-xl">
         <div className="flex items-start gap-2">
           <span className="grid size-7 shrink-0 place-items-center rounded-og-sm bg-og-surface-2 text-og-fg-muted">
             {attached ? (
@@ -1985,7 +1988,7 @@ function BrowserProfileMenu(props: {
           props.history?.identityId === props.identity.id &&
           props.history.loading ? (
           <p className="mt-3 flex items-center gap-1.5 border-t border-og-border px-2 pt-2 text-og-xs text-og-fg-subtle">
-            <LoaderCircleIcon className="size-3 animate-spin" />{" "}
+            <LoaderCircleIcon className="size-3 animate-og-tw-spin" />{" "}
             {t("browserViewer.loadingSavedVersions")}
           </p>
         ) : null}
@@ -2026,7 +2029,7 @@ function BrowserProfileMenu(props: {
               className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-og-sm border border-og-border bg-og-surface-2 px-3 text-og-control font-medium text-og-fg transition hover:bg-og-surface-3 disabled:opacity-50"
             >
               {props.saving ? (
-                <LoaderCircleIcon className="size-3.5 animate-spin" />
+                <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />
               ) : (
                 <SaveIcon className="size-3.5" />
               )}
@@ -2060,7 +2063,7 @@ function BrowserProfileMenu(props: {
                   className="inline-flex h-8 items-center gap-1 rounded-og-sm border border-og-primary-border bg-og-primary text-og-primary-fg px-2.5 text-og-control font-medium transition hover:bg-og-primary-hover disabled:opacity-50"
                 >
                   {props.saving ? (
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />
                   ) : (
                     <SaveIcon className="size-3.5" />
                   )}
@@ -2343,7 +2346,7 @@ function BrowserAddressBar(props: {
         onClick={props.onReload}
         disabled={!props.target || busy}
       >
-        <RotateCwIcon aria-hidden="true" className={cn("size-3.5", busy && "animate-spin")} />
+        <RotateCwIcon aria-hidden="true" className={cn("size-3.5", busy && "animate-og-tw-spin")} />
       </ViewerIconButton>
       <div
         className={cn(
@@ -2448,7 +2451,7 @@ function BrowserConnectionBadge(props: { state: string }) {
           )}
         />
       ) : (
-        <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+        <LoaderCircleIcon aria-hidden="true" className="size-3 animate-og-tw-spin" />
       )}
       {browserConnectionLabel(t, props.state)}
     </span>
@@ -3180,7 +3183,7 @@ function BrowserViewport(props: {
           role="status"
           className="pointer-events-none absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-og-border bg-og-bg/95 px-3 py-1 text-og-xs text-og-fg-muted shadow-og-sm"
         >
-          <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+          <LoaderCircleIcon aria-hidden="true" className="size-3 animate-og-tw-spin" />
           {pictureState === "reconnecting"
             ? t("browserViewer.reconnecting")
             : t("browserViewer.connecting")}
@@ -3225,7 +3228,7 @@ function BrowserViewport(props: {
       ) : null}
       {props.mutating && showCanvas && !pictureState ? (
         <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-1.5 rounded-full border border-og-border bg-og-bg/95 px-2.5 py-1 text-og-xs text-og-fg-muted shadow-og-sm">
-          <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+          <LoaderCircleIcon aria-hidden="true" className="size-3 animate-og-tw-spin" />
           {props.activityLabel ?? t("browserViewer.acting")}
         </div>
       ) : null}
@@ -3292,7 +3295,7 @@ function SemanticBrowserFallback(props: {
       <div className="absolute inset-0 grid place-items-center bg-og-surface-1 p-6">
         <div className="w-full max-w-sm text-center">
           <BrowserNotice
-            icon={<LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />}
+            icon={<LoaderCircleIcon aria-hidden="true" className="size-4 animate-og-tw-spin" />}
             text={browserConnectionLabel(t, props.connectionState)}
           />
           {pageControls}
@@ -3363,7 +3366,7 @@ function SemanticBrowserFallback(props: {
           </button>
         ) : null}
         {failed && reference ? (
-          <p className="mt-3 select-all truncate font-mono text-[10px] text-og-fg-subtle">
+          <p className="mt-3 select-all truncate font-og-mono text-[10px] text-og-fg-subtle">
             {t("browserViewer.referenceValue", { reference })}
           </p>
         ) : null}
@@ -3484,7 +3487,7 @@ function BrowserDiagnosticsDrawer(props: {
       id="browser-diagnostics-drawer"
       role="region"
       aria-label={t("browserViewer.browserDiagnostics")}
-      className="absolute inset-y-0 right-0 z-40 flex min-h-0 w-full max-w-md flex-col border-l border-og-border bg-og-surface-1 shadow-2xl"
+      className="absolute inset-y-0 right-0 z-40 flex min-h-0 w-full max-w-md flex-col border-l border-og-border bg-og-surface-1 shadow-og-tw-2xl"
     >
       <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-og-border px-3 py-2">
         <BugIcon className="size-4 shrink-0 text-og-fg-muted" />
@@ -3505,7 +3508,7 @@ function BrowserDiagnosticsDrawer(props: {
           className="grid size-7 shrink-0 place-items-center rounded-og-sm text-og-fg-muted transition hover:bg-og-surface-2 hover:text-og-fg disabled:opacity-40"
           aria-label={t("browserViewer.refreshBrowserDiagnostics")}
         >
-          <RefreshCwIcon className={cn("size-3.5", props.state.loading && "animate-spin")} />
+          <RefreshCwIcon className={cn("size-3.5", props.state.loading && "animate-og-tw-spin")} />
         </button>
         <button
           type="button"
@@ -3623,7 +3626,7 @@ function BrowserDiagnosticsDrawer(props: {
           </div>
           {props.state.loading && !props.state.batch ? (
             <div className="flex items-center gap-2 py-6 text-og-control text-og-fg-muted">
-              <LoaderCircleIcon className="size-3.5 animate-spin" />{" "}
+              <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />{" "}
               {t("browserViewer.loadingDiagnostics")}
             </div>
           ) : props.state.error ? (
@@ -3728,13 +3731,13 @@ function BrowserDownloadsPanel(props: {
           {t("browserViewer.downloads")}
         </h3>
         {props.refreshing ? (
-          <LoaderCircleIcon className="ml-auto size-3 animate-spin text-og-fg-muted" />
+          <LoaderCircleIcon className="ml-auto size-3 animate-og-tw-spin text-og-fg-muted" />
         ) : null}
       </div>
 
       {props.loading ? (
         <div className="flex items-center gap-2 py-5 text-og-control text-og-fg-muted">
-          <LoaderCircleIcon className="size-3.5 animate-spin" />{" "}
+          <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />{" "}
           {t("browserViewer.loadingDownloads")}
         </div>
       ) : props.error ? (
@@ -3764,7 +3767,7 @@ function BrowserDownloadsPanel(props: {
                 className="rounded-og-sm border border-og-border bg-og-bg p-2.5"
               >
                 <div className="flex min-w-0 items-start gap-2">
-                  <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded bg-og-surface-2 text-og-fg-muted">
+                  <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-og-md bg-og-surface-2 text-og-fg-muted">
                     {isSaved ? (
                       <FileCheck2Icon className="size-3.5 text-og-status-idle" />
                     ) : (
@@ -3815,7 +3818,7 @@ function BrowserDownloadsPanel(props: {
                         className="inline-flex h-7 shrink-0 items-center gap-1 rounded-og-sm border border-og-border bg-og-surface-1 px-2 text-[10px] font-medium text-og-fg transition hover:bg-og-surface-2 disabled:opacity-40"
                       >
                         {isSaving ? (
-                          <LoaderCircleIcon className="size-3 animate-spin" />
+                          <LoaderCircleIcon className="size-3 animate-og-tw-spin" />
                         ) : (
                           <SaveIcon className="size-3" />
                         )}
@@ -3937,6 +3940,7 @@ function diagnosticKindLabel(
     case "page_error":
       return t("browserViewer.pageError");
     case "failed_request":
+    case "request":
       return t("browserViewer.request");
     case "download":
       return t("browserViewer.download");

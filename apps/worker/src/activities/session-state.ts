@@ -1,7 +1,8 @@
-import { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "./agent-turn/provider-recovery-policy";
+import { isDependencyWait } from "./agent-turn/provider-recovery-policy";
 import { settleRecordedModelUsage } from "./agent-turn/model-usage";
 import {
   settleSessionAttemptInterruptions,
+  appliedSessionAttemptInterruptionDecision,
   applySessionTurnSettlement,
   enqueueSessionWorkflowWake,
   failSessionWorkBeforeAttemptClaim,
@@ -39,8 +40,11 @@ import { interactionInterventionMetricObserver } from "@opengeni/observability";
 import { recordTurnsQueuedGauge, recordWorkerDeathRecoveryMetrics } from "../observability-metrics";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
+  PROVIDER_BACKPRESSURE_DELAY_MS,
+  SANDBOX_CAPACITY_UNAVAILABLE_CODE,
   providerRecoveryCountFromMetadata,
   providerRecoveryLimit,
+  providerRecoveryJitterMs,
 } from "./agent-turn/errors";
 import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
@@ -77,6 +81,7 @@ import { SESSION_READ_ONLY_FAILURE_MESSAGE, SESSION_READ_ONLY_FAILURE_TYPE } fro
 
 export type SessionStateActivityOverrides = Partial<{
   settleSessionAttemptInterruptions: typeof settleSessionAttemptInterruptions;
+  appliedSessionAttemptInterruptionDecision: typeof appliedSessionAttemptInterruptionDecision;
   applySessionTurnSettlement: typeof applySessionTurnSettlement;
   enqueueSessionWorkflowWake: typeof enqueueSessionWorkflowWake;
   failSessionWorkBeforeAttemptClaim: typeof failSessionWorkBeforeAttemptClaim;
@@ -123,6 +128,9 @@ export function createSessionStateActivities(
 ) {
   const settleSessionAttemptInterruptionsFn =
     overrides.settleSessionAttemptInterruptions ?? settleSessionAttemptInterruptions;
+  const appliedSessionAttemptInterruptionDecisionFn =
+    overrides.appliedSessionAttemptInterruptionDecision ??
+    appliedSessionAttemptInterruptionDecision;
   const applySessionTurnSettlementFn =
     overrides.applySessionTurnSettlement ?? applySessionTurnSettlement;
   const enqueueSessionWorkflowWakeFn =
@@ -395,6 +403,17 @@ export function createSessionStateActivities(
           ? "legacy_retryable_preclaim_database_failure"
           : null;
     if (recoveredClaimCode) {
+      // A full sandbox fleet and unreachable object storage are waits like
+      // our own tool service: they spend no retry budget, and when the failed
+      // attempt could not record its place in the capacity line it backs off
+      // instead of asking a full fleet again at once.
+      const budgetFreeWait = isDependencyWait(providerFailureCode);
+      const continueDelayMs =
+        providerRecoveryContinueDelayMs ??
+        (providerFailureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE
+          ? PROVIDER_BACKPRESSURE_DELAY_MS +
+            providerRecoveryJitterMs(PROVIDER_BACKPRESSURE_DELAY_MS, Math.random())
+          : undefined);
       // Known usage from the failed attempt is recorded under its original
       // source identities before any replacement attempt can dispatch. A
       // failure here retries this DB-only lane; nothing is re-requested.
@@ -422,13 +441,10 @@ export function createSessionStateActivities(
         ...(setupRecoveryExhausted ? { sandboxSetupRecoveryExhausted: true } : {}),
         // The internal setup wire count is a CAS witness only. Preserve the
         // existing model-provider budget and clock while our API is unavailable.
-        ...(providerRecoveryCount !== undefined &&
-        providerFailureCode !== FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE
+        ...(providerRecoveryCount !== undefined && !budgetFreeWait
           ? { providerRecoveryCount }
           : {}),
-        ...(providerRecoveryContinueDelayMs !== undefined
-          ? { retryAfterMs: providerRecoveryContinueDelayMs }
-          : {}),
+        ...(continueDelayMs !== undefined ? { retryAfterMs: continueDelayMs } : {}),
         detail: {
           code: setupOutcomeUnknown
             ? "sandbox_command_start_outcome_unknown"
@@ -450,9 +466,7 @@ export function createSessionStateActivities(
           ...(providerRecoveryCount !== undefined
             ? {
                 databaseFailureCode: recoveredClaimCode,
-                ...(providerFailureCode !== FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE
-                  ? { providerRecoveryCount }
-                  : {}),
+                ...(!budgetFreeWait ? { providerRecoveryCount } : {}),
                 ...(providerFailureCode === PROVIDER_OVERLOAD_RECOVERY_CODE
                   ? {
                       providerCondition: "overloaded",
@@ -476,9 +490,7 @@ export function createSessionStateActivities(
       );
       return {
         action: "recovering",
-        ...(providerRecoveryContinueDelayMs !== undefined
-          ? { continueDelayMs: providerRecoveryContinueDelayMs }
-          : {}),
+        ...(continueDelayMs !== undefined ? { continueDelayMs } : {}),
       };
     }
     const trigger = await getSessionEventFn(db, input.workspaceId, turn.triggerEventId);
@@ -530,6 +542,28 @@ export function createSessionStateActivities(
     }
     await refreshQueuedTurnsGauge(db, observability, countQueuedTurnsFn, recordTurnsQueuedGaugeFn);
     return { action: applied.action };
+  }
+
+  /**
+   * Read-only, Postgres engine: the decision a settlement already applied
+   * for this exact attempt (see appliedSessionAttemptInterruptionDecision).
+   * A session loop that re-attaches to a running turn reads it when its own
+   * settlement answers `stale`, so a cancel decided by a loop that stopped
+   * before it cancelled the turn is still carried out. Temporal workflows
+   * never call it: their history replays the settlement's result.
+   */
+  async function readAppliedSessionInterruption(
+    input: SettleSessionInterruptionsInput,
+  ): Promise<{ applied: "paused" | "continue" | null }> {
+    const { db } = await services();
+    return {
+      applied: await appliedSessionAttemptInterruptionDecisionFn(
+        db,
+        input.workspaceId,
+        input.sessionId,
+        input.attemptId,
+      ),
+    };
   }
 
   /** Persist an exact activity-owned physical-quiescence proof through the
@@ -1025,6 +1059,8 @@ export function createSessionStateActivities(
       settleUnlessDeleted(input, { action: "stale" as const }, () =>
         settleSessionInterruptions(input),
       ),
+    readAppliedSessionInterruption: (input: SettleSessionInterruptionsInput) =>
+      settleUnlessDeleted(input, { applied: null }, () => readAppliedSessionInterruption(input)),
     // A late proof can also reach a session archived after its turn was
     // cancelled; its receipt can then never commit (see above).
     persistSessionAttemptQuiescence: (input: PersistSessionAttemptQuiescenceInput) =>

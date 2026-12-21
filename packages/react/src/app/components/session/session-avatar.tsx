@@ -8,6 +8,11 @@
  */
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
+  isTransientImageLoadError,
+  useAutomaticImageRetry,
+  useImageLoadRecovery,
+} from "../../../lib/image-load-recovery";
+import {
   BookOpenIcon,
   BotIcon,
   BriefcaseIcon,
@@ -97,13 +102,13 @@ const SIZE: Record<SessionAvatarSize, { box: string; icon: string; text: string;
       emoji: "text-xs",
     },
     md: {
-      box: "size-8 rounded-md",
+      box: "size-8 rounded-og-md",
       icon: "size-4",
       text: "text-xs",
       emoji: "text-base",
     },
     lg: {
-      box: "size-12 rounded-lg",
+      box: "size-12 rounded-og-lg",
       icon: "size-6",
       text: "text-base",
       emoji: "text-2xl",
@@ -167,7 +172,7 @@ export function SessionAvatar({
           box,
           dims.emoji,
           // SESSION_AVATAR_TILE.emojiLight and .emojiDark (a test keeps them in step).
-          "bg-[oklch(0.92_0.045_var(--avatar-hue))] dark:bg-[oklch(0.36_0.055_var(--avatar-hue))]",
+          "bg-[oklch(0.92_0.045_var(--avatar-hue))] og-dark:bg-[oklch(0.36_0.055_var(--avatar-hue))]",
         )}
         style={{ "--avatar-hue": avatar.hue } as CSSProperties}
       >
@@ -240,21 +245,29 @@ function ImageAvatar({
     const cached = retainedImageCache(client).peek<RetainedArtifactMetadata>(`${scope}meta`);
     return cached && usableImage(cached, artifactId) ? cached : null;
   });
+  // Unreachable server: shows the fallback and asks again by itself.
+  const [unreachable, setUnreachable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useAutomaticImageRetry(unreachable, () => setAttempt((value) => value + 1));
   useEffect(() => {
     let active = true;
     void cachedRetainedMetadata(retainedImageCache(client), scope, () =>
       client.getRetainedArtifact(workspaceId, artifactId),
     )
       .then((metadata) => {
-        if (active) setArtifact(usableImage(metadata, artifactId) ? metadata : null);
+        if (!active) return;
+        setUnreachable(false);
+        setArtifact(usableImage(metadata, artifactId) ? metadata : null);
       })
-      .catch(() => {
-        if (active) setArtifact(null);
+      .catch((error: unknown) => {
+        if (!active) return;
+        setUnreachable(isTransientImageLoadError(error));
+        setArtifact(null);
       });
     return () => {
       active = false;
     };
-  }, [client, workspaceId, artifactId, scope]);
+  }, [client, workspaceId, artifactId, scope, attempt]);
   const load = useMemo(
     () =>
       cachedRetainedArtifactLoader(
@@ -292,16 +305,20 @@ function LoadedImageAvatar({
   fallback: React.ReactNode;
 }) {
   const state = useRetainedImageObjectUrl(artifact, load);
-  const [failed, setFailed] = useState(false);
-  if (state.kind !== "ready" || failed) return <>{fallback}</>;
+  const image = useImageLoadRecovery(state.kind === "ready" ? state.url : null);
+  if (state.kind !== "ready" || image.failed) return <>{fallback}</>;
   return (
-    <span aria-hidden="true" data-session-avatar="image" className={cn(className, "bg-surface-2")}>
+    <span
+      aria-hidden="true"
+      data-session-avatar="image"
+      className={cn(className, "bg-og-surface-2")}
+    >
       <img
         src={state.url}
         alt={name}
         className="size-full object-cover"
         draggable={false}
-        onError={() => setFailed(true)}
+        onError={image.onError}
       />
     </span>
   );

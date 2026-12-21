@@ -64,8 +64,21 @@ export function consoleSignedOutStep(input: {
   return "continue";
 }
 
-/** The Console page to come back to: this one when it is a Console page, else Overview. */
+/**
+ * The Console page to come back to: this one when it is a Console page, else
+ * Overview. A card verification return to `/billing` (where a card checkout
+ * that names no return page ends) comes back to its organization's Usage
+ * page with the return's own query, so the card is still confirmed, and its
+ * result shown, after sign-in. The keys are
+ * `CARD_VERIFICATION_RETURN_QUERY`'s (@opengeni/contracts), kept literal here.
+ */
 export function consoleSignInReturnFor(pathname: string, search: string): string {
+  const query = new URLSearchParams(search);
+  if (/^\/billing\/?$/u.test(pathname) && query.has("cardVerification")) {
+    const organization = query.get("cardAccount");
+    if (organization) query.set("org", organization);
+    return consoleSignInReturnPath(`${CONSOLE_SIGN_IN_DEFAULT_RETURN}/usage?${query}`);
+  }
   if (pathname !== CONSOLE_SIGN_IN_DEFAULT_RETURN && !pathname.startsWith("/console/")) {
     return CONSOLE_SIGN_IN_DEFAULT_RETURN;
   }

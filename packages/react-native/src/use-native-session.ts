@@ -27,6 +27,7 @@ import {
   type SessionReadClientLike,
   type TimelineGroup,
   type TimelineItem,
+  type UseComposerOptions,
   type UseSessionResult,
   type UseSessionLineageResult,
 } from "@opengeni/react/session";
@@ -138,6 +139,17 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
   sessionId: string;
   mcpApprovalPolicyServerId?: string;
   /**
+   * Add per-message context and observe the exact local submission before
+   * delivery. A sendExtras getter must be pure: the composer also reads it
+   * during render. Native uploads still block sending and contribute files.
+   */
+  composerOptions?:
+    | Pick<
+        UseComposerOptions,
+        "sendExtras" | "onSubmitted" | "restoreHostAttachment" | "prepareModelContext"
+      >
+    | undefined;
+  /**
    * What an ordinary Send does while the agent is working: `queue` (default)
    * runs it after the current turn; `steer` has the agent read it within
    * seconds (a reply still being written stops; running tools are not cut off).
@@ -156,6 +168,12 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
    * while the chat is closed or after a restart.
    */
   offlineSendQueue?: boolean;
+  /**
+   * Ask before a Stop that would end more than the chat's own reply (working
+   * sub-chats or running background commands). Off by default: Stop stops
+   * everything at once. See the composer's `confirmStopBeyondReply`.
+   */
+  confirmStopBeyondReply?: boolean;
   /**
    * The newest event sequence the person has seen in this chat. Omitted:
    * everything loaded counts as read while the app is in front. Pass the
@@ -202,6 +220,8 @@ export function useOpenGeniNativeSession(
     files: environment.adapters.files,
     crypto: environment.adapters.crypto,
   });
+  const host = input.composerOptions;
+  const files = nativeComposerAttachmentCallbacks(attachments);
   const composer = useComposer(input.sessionId, {
     client: input.client,
     workspaceId: input.workspaceId,
@@ -219,10 +239,23 @@ export function useOpenGeniNativeSession(
       }),
     busySend: input.busySend,
     offerQueue: input.offerQueue,
-    sendExtras: () => ({ resources: attachments.readyResources }),
+    restoreHostAttachment: host?.restoreHostAttachment,
+    prepareModelContext: host?.prepareModelContext,
+    sendExtras: () => {
+      const extras = typeof host?.sendExtras === "function" ? host.sendExtras() : host?.sendExtras;
+      return {
+        ...extras,
+        resources: [...(extras?.resources ?? []), ...attachments.readyResources],
+      };
+    },
     sendBlocked: () => attachments.hasUnresolved,
-    ...nativeComposerAttachmentCallbacks(attachments),
+    onSubmitted: (text, message) => {
+      files.onSubmitted(text, message);
+      return host?.onSubmitted?.(text, message);
+    },
+    onSent: files.onSent,
     offlineSendQueue: input.offlineSendQueue === true,
+    confirmStopBeyondReply: input.confirmStopBeyondReply === true,
   });
   useNativeOpenChat(input.workspaceId, input.sessionId);
   const control = useSessionControl(input.sessionId, {

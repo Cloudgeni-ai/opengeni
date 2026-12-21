@@ -483,4 +483,39 @@ describe("session-state interrupt settlement", () => {
     ).toEqual({ action: "pending" });
     expect(reconciled).toBe(false);
   });
+
+  test("reads the decision a settlement already applied for the exact attempt", async () => {
+    const reads: unknown[] = [];
+    const activities = createSessionStateActivities(
+      async () =>
+        ({
+          db: fakeDb,
+          bus: { publish: async () => undefined },
+          settings: {},
+          observability: {},
+          wakeSessionWorkflow: null,
+        }) as any,
+      {
+        appliedSessionAttemptInterruptionDecision: mock(
+          async (_db, workspaceId, sessionId, attemptId) => {
+            reads.push({ workspaceId, sessionId, attemptId });
+            return "paused" as const;
+          },
+        ),
+      },
+    );
+
+    expect(
+      await activities.readAppliedSessionInterruption({
+        accountId: "account-1",
+        workspaceId: "workspace-1",
+        sessionId: "session-1",
+        attemptId: "attempt-1",
+        workflowId: "session-session-1",
+      }),
+    ).toEqual({ applied: "paused" });
+    expect(reads).toEqual([
+      { workspaceId: "workspace-1", sessionId: "session-1", attemptId: "attempt-1" },
+    ]);
+  });
 });

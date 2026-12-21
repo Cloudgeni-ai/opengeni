@@ -257,7 +257,7 @@ export function useSessionCapabilities(
   }, []);
 
   // Refused for a missing card (card verification gate): attach again once a
-  // card is verified (app/lib/card-verification.ts raises the event).
+  // card is verified (app/lib/card-verification.tsx raises the event).
   const cardRefusedRef = useRef(false);
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -627,7 +627,7 @@ export function useSessionCapabilities(
                 if (cardRequired && typeof window !== "undefined") {
                   window.dispatchEvent(
                     new CustomEvent("opengeni:card-required", {
-                      detail: { workspaceId, accountId: null },
+                      detail: { workspaceId, accountId: null, sessionId },
                     }),
                   );
                 }

@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { withApprovalDisplayTitle } from "../src/activities/agent-turn/approval-display-title";
+import {
+  withApprovalDisplayTitle,
+  withApprovalReviewTitle,
+} from "../src/activities/agent-turn/approval-display-title";
 
 const gmail = (toolName: string, args: unknown) => ({
   id: "call-1",
@@ -64,4 +67,31 @@ test("an approval without display details is left alone", () => {
   const bare = { id: "call-4", name: "shell", arguments: {} };
   expect(withApprovalDisplayTitle(bare)).toBe(bare);
   expect(withApprovalDisplayTitle(null)).toBe(null);
+});
+
+test("an approval is named with its saved card's title over the tool's label", () => {
+  const titles = new Map([["call-5", "Attach acme/api to this chat"]]);
+  const attach = {
+    id: "call-5",
+    name: "github_repository_attach",
+    arguments: '{"repository":"acme/api"}',
+    display: { toolName: "github_repository_attach", title: "Github repository attach" },
+  };
+  const named = withApprovalReviewTitle(attach, titles);
+  expect(named).toEqual({
+    ...attach,
+    display: { ...attach.display, title: "Attach acme/api to this chat" },
+  });
+  // Then nothing words it again.
+  expect(withApprovalDisplayTitle(named)).toBe(named);
+  // An SDK approval keys its call by rawItem.callId.
+  const sdk = { rawItem: { callId: "call-5" }, display: { toolName: "x" } };
+  expect(
+    (withApprovalReviewTitle(sdk, titles) as { display: { title: string } }).display.title,
+  ).toBe("Attach acme/api to this chat");
+  // Another call, or one without display details, is left alone.
+  const other = { ...attach, id: "call-6" };
+  expect(withApprovalReviewTitle(other, titles)).toBe(other);
+  const bare = { id: "call-5", name: "shell" };
+  expect(withApprovalReviewTitle(bare, titles)).toBe(bare);
 });

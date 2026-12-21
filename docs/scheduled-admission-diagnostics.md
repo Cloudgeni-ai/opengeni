@@ -89,6 +89,13 @@ runs from before the last edit or resume do not count):
   hourly waits for three such runs in a row; a daily, weekly or one-time
   schedule, and a schedule's last run before its end, tell at the first one.
 
+Each pass reviews up to 32 schedules, the ones reviewed longest ago first, and
+leaves out the runs the review itself ignores (`chain_limit`,
+`duplicate_agent_run`, `owner_only_event`). A schedule listed again therefore
+goes to the back, and schedules whose newest run is not a blocker can never
+keep a blocked schedule from being reviewed (migration
+`2054_scheduled_task_blocker_inventory_fair.sql`, rolling).
+
 An organization membership's authorization revision advances only when
 something about the member's access changes (a different role, suspension,
 reactivation, offboarding, narrowed workspace permissions). Setting a member's

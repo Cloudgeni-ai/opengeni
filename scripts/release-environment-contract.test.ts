@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 
 const workflowDir = resolve(import.meta.dir, "../.github/workflows");
 const ciEnvironment =
   "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'public-release' || 'ci-build' }}";
 const signing = ["APPLE_ASC_KEY", "APPLE_CERT_P12", "APPLE_CERT_PASSWORD"];
 const credentials: Record<string, readonly string[]> = {
-  "package-release": ["NPM_TOKEN"],
-  "production-release": ["NPM_TOKEN"],
-  "embedded-release": ["NPM_TOKEN"],
+  // npm writes use trusted publishing (GitHub OIDC): no environment holds an
+  // npm token, so any `secrets.NPM_TOKEN` reference fails below.
+  "package-release": [],
+  "production-release": [],
+  "embedded-release": [],
   "agent-release": [...signing, "APPLE_DEVELOPER_ID", "OPENGENI_AGENT_MINISIGN_KEY"],
   "desktop-release": signing,
   "public-release": ["OPENGENI_AGENT_MINISIGN_KEY"],
@@ -18,7 +20,7 @@ const credentials: Record<string, readonly string[]> = {
 const workflows = new Map(
   readdirSync(workflowDir)
     .filter((name) => /\.ya?ml$/.test(name))
-    .map((name) => [name, parse(readFileSync(resolve(workflowDir, name), "utf8"))]),
+    .map((name) => [name, YAML.parse(readFileSync(resolve(workflowDir, name), "utf8"))]),
 );
 
 describe("release credential environment boundary", () => {
@@ -47,7 +49,7 @@ describe("release credential environment boundary", () => {
           expect(credentials[environment], `${file}/${id}/${name}`).toContain(name);
       }
     }
-    expect(consumers).toBeGreaterThanOrEqual(10);
+    expect(consumers).toBeGreaterThanOrEqual(5);
   });
 
   test("untrusted CI events cannot select the credential environment or signing step", () => {

@@ -112,7 +112,10 @@ pub async fn create<S: Store>(
     // it before the sandbox is recorded, so the wait never counts against
     // the create's deadline (`CREATE_WITHIN_MS`), which the host's create
     // and the init fill on their own.
-    front.service.image_ready(&template.image).await?;
+    let service = &front.service;
+    service
+        .image_ready(&template.image, &template.config(SleepConfig::default()))
+        .await?;
     let id = new_id()?;
     let now = now_ms();
     let record = Record {
@@ -131,7 +134,9 @@ pub async fn create<S: Store>(
         traffic_token: if public { None } else { Some(token()?) },
         cpu_count: u32::from(template.vcpus),
         memory_mb: template.memory_mib,
-        changed_ms: now,
+        // Keep the on-disk record compatible with old sweepers: the
+        // ordinary create/init allowance begins after placement's budget.
+        changed_ms: lifecycle::create_clock(now, front.service.settings().capacity_wait),
     };
     let row = LifecycleRow {
         id,
@@ -177,7 +182,8 @@ pub async fn create<S: Store>(
     };
     let metadata: BTreeMap<String, String> = body.metadata.unwrap_or_default();
     let started = async {
-        front.service.create_as(id, team, spec, metadata).await?;
+        let guard = crate::service::CreateGuard::Lifecycle;
+        service.create_for(id, team, spec, metadata, guard).await?;
         give_init(front, team, id, &init).await
     };
     if let Err(refused) = started.await {

@@ -6,6 +6,7 @@ import {
 } from "@opengeni/contracts";
 import { hasPermission, type ApiRouteDeps } from "@opengeni/core";
 import { syncName, type AppSyncHooks, type AppSyncUpgradePlan } from "../app-packages/syncs";
+import { issueSummary, withSharedUnionIssues } from "../http/union-issues";
 import {
   createAppSyncFromDefinition,
   listAppSyncDefinitions,
@@ -28,6 +29,22 @@ function readDefinition(raw: Record<string, unknown>) {
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message.slice(0, 500) : "Unknown error";
+}
+
+const UNKNOWN_FORMAT = "This sync isn't in a format this deployment knows";
+
+/**
+ * Why a package's sync can't be read. A rule of ours it breaks (such as a
+ * day-of-month schedule) is named; anything else may be a newer format.
+ */
+function unreadableReason(raw: AppPackageSync): string {
+  const { events: _events, ...withoutEvents } = raw;
+  const parsed = readDefinition(withoutEvents);
+  if (parsed.success) return UNKNOWN_FORMAT;
+  const ours = withSharedUnionIssues(parsed.error.issues).filter(
+    (issue) => issue.code === "custom",
+  );
+  return ours.length > 0 ? issueSummary(ours) : UNKNOWN_FORMAT;
 }
 
 const MANAGE_REASON = "Changing syncs needs permission to manage automations in this workspace";
@@ -111,7 +128,7 @@ async function compare(
     if (!next || typeof raw.name !== "string") {
       plan.problems.push({
         name,
-        reason: "This sync isn't in a format this deployment knows",
+        reason: next ? UNKNOWN_FORMAT : unreadableReason(raw),
       });
       continue;
     }
@@ -197,7 +214,7 @@ export const APP_PACKAGE_SYNC_HOOKS: AppSyncHooks = {
       const { events: _events, ...withoutEvents } = raw;
       const parsed = readDefinition(withoutEvents);
       if (!parsed.success) {
-        notCreated.push({ name, reason: "This sync isn't in a format this deployment knows" });
+        notCreated.push({ name, reason: unreadableReason(raw) });
         continue;
       }
       if (existing.has(parsed.data.name)) {

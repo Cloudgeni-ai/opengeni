@@ -42,7 +42,7 @@ ordinary search receipts and `tool_invoke` apply to the existing generic routes.
 + Native search returns loaded function definitions directly.
 + In ordinary search receipts, `schemasLoaded: true` means `tools` have loaded schemas but `suggestions` are unloaded alternatives; with `schemasLoaded: false`, load chosen exact names with `tool_search({query: '', names: [...]})` before calling them.
 + Known exact names bypass ranking and inference.
-+ Once its schema is in context, call the tool by name or through `tool_invoke` where available; do not rediscover it unless its schema is no longer in context.
++ Once its schema is in context, call the tool through `tool_invoke` where that tool is offered, otherwise by name; do not rediscover it unless its schema is no longer in context.
 + When you need several capabilities, search for them in parallel `tool_search` calls in the same response, or load known exact names together with `names`; broad searches with small limits can omit a relevant tool.
 + Use `tool_list({view: 'groups'})` for a compact directory, then list an exact returned `group`.
 + If search misses, browse the relevant groups and follow `nextCursor` until covered, then load chosen exact names with `tool_search`.

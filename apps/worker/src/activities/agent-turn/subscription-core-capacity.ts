@@ -9,6 +9,7 @@
 import {
   childWaitingCapacityDedupeKey,
   getSessionGoal,
+  slowCapacityReleaseLine,
   subscriptionCoreTurnActor,
 } from "@opengeni/db";
 import type {
@@ -470,6 +471,15 @@ export async function parkProviderCapacityTurn(
     signalCodexCapacityWorkflow,
   } = deps;
   const turnId = attempt.turnId!;
+  // A turn its pool's line just released found the pool exhausted again (or
+  // its credits still gone): the line slows, so the rest of the backlog
+  // follows the pool's capacity instead of piling back into the wait.
+  const released = attempt.subscriptionCapacityRelease;
+  if (released && released.executionGeneration + 1 === attempt.executionGeneration) {
+    await slowCapacityReleaseLine(db, { line: released.line, ticket: released.ticket }).catch(
+      () => undefined,
+    );
+  }
   const goal = await getSessionGoal(db, input.workspaceId, input.sessionId);
   const activeGoal = goal?.status === "active" ? goal : null;
   let armed: Awaited<ReturnType<CoreWaitBinding["arm"]>>;

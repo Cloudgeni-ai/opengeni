@@ -6,9 +6,9 @@ import { formatClockTime } from "./format";
  * Subscription and provider-capacity outcomes, worded on the client from
  * their stable codes. The worker records English copy in `error` (stored
  * unchanged and the text the model and other agents read); a person reads the
- * host's own wording of the same outcome. Each mapping returns null for a
- * sub-reason it does not know, so the recorded text still shows for anything
- * newer than this client.
+ * host's own wording of the same outcome, and never that recorded text: a
+ * code or reason newer than this client reads as an overridable generic
+ * message instead.
  *
  * Codes and parameters read here (all already on the recorded payload):
  * - `subscription_account_refused`: `refusal`, and `model` when no available
@@ -20,9 +20,13 @@ import { formatClockTime } from "./format";
  * - `subscription_core_unsupported`.
  * - `codex_usage_limit_reached`: `resetsAt`.
  * - `codex_included_usage_exhausted`.
+ * - Capacity waits (`codex.capacity.waiting`, `turn.capacity_waiting`):
+ *   `waitReason`, `actionRequired`, and for waits recorded before every wait
+ *   named its reason, a `<provider>_allocator_disabled`,
+ *   `<provider>_relogin_required` or `<provider>_account_forbidden` code.
  *
- * The copy names no provider: the recorded payload does not carry one, and
- * the session already shows which model and account it runs on.
+ * The copy names no provider: the recorded payload does not always carry
+ * one, and the session already shows which model and account it runs on.
  */
 
 type Payload = Record<string, unknown>;
@@ -32,18 +36,26 @@ function stringField(payload: Payload, key: string): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-/** The person-facing text of a turn that failed with a subscription or capacity code, or null. */
+/**
+ * The person-facing text of a turn that failed with a subscription or capacity
+ * code, or null for a code this function does not word.
+ */
 export function subscriptionFailureText(t: OpenGeniText, payload: Payload): string | null {
   switch (payload.code) {
     case "subscription_account_refused":
       return accountRefusalText(t, payload);
     case "subscription_capacity_unavailable": {
       const reason = stringField(payload, "waitReason");
-      return reason ? (capacityFailureText(t, reason) ?? providerWaitText(t, reason)) : null;
+      return (
+        (reason ? (capacityFailureText(t, reason) ?? providerWaitText(t, reason)) : null) ??
+        t("lib.subscriptionFailure.capacityUnavailable")
+      );
     }
     case "subscription_lease_busy":
       // A retryable hold retries by itself; only the stopped chain is an outcome.
-      return payload.retryable === false ? t("lib.subscriptionFailure.leaseBusyExhausted") : null;
+      return payload.retryable === false
+        ? t("lib.subscriptionFailure.leaseBusyExhausted")
+        : t("lib.subscriptionFailure.leaseBusyRetrying");
     case "subscription_failover_exhausted":
       return typeof payload.failoverSteps === "number"
         ? t("lib.subscriptionFailure.modelAccountFailoverExhausted")
@@ -64,7 +76,7 @@ export function subscriptionFailureText(t: OpenGeniText, payload: Payload): stri
   }
 }
 
-function accountRefusalText(t: OpenGeniText, payload: Payload): string | null {
+function accountRefusalText(t: OpenGeniText, payload: Payload): string {
   const refusal = stringField(payload, "refusal");
   const model = stringField(payload, "model");
   // Every available subscription refused the model on its plan.
@@ -83,7 +95,7 @@ function accountRefusalText(t: OpenGeniText, payload: Payload): string | null {
     case "access_lost":
       return t("lib.subscriptionFailure.accountAccessLost");
     default:
-      return null;
+      return t("lib.subscriptionFailure.accountUnavailable");
   }
 }
 
@@ -118,21 +130,16 @@ function providerWaitText(t: OpenGeniText, reason: string): string | null {
       return t("lib.subscriptionFailure.codexPlanNoCapacity");
     case "codex_rate_limited":
       return t("lib.subscriptionFailure.codexRateLimited");
+    case "api_key_credits_exhausted":
+      return t("lib.subscriptionFailure.apiKeyCreditsExhausted");
     default:
       return null;
   }
 }
 
-/**
- * The person-facing text of a turn that is waiting for subscription capacity,
- * from its recorded `waitReason`, or null for a reason this client does not
- * know. The waiting turn continues by itself unless the text says otherwise.
- */
-export function subscriptionCapacityWaitText(t: OpenGeniText, payload: Payload): string | null {
-  const reason = stringField(payload, "waitReason");
+/** A known wait reason, worded for a turn that is still waiting; null for a newer one. */
+function waitReasonText(t: OpenGeniText, reason: string): string | null {
   switch (reason) {
-    case null:
-      return null;
     case "pinned_account_disabled":
       return t("lib.subscriptionFailure.pinnedAccountDisabled");
     case "pinned_account_unavailable":
@@ -150,4 +157,39 @@ export function subscriptionCapacityWaitText(t: OpenGeniText, payload: Payload):
     default:
       return providerWaitText(t, reason);
   }
+}
+
+/**
+ * Waits recorded before every wait named its reason identify the ones a
+ * person must resolve by code alone, for any provider.
+ */
+export const ACTION_CAPACITY_WAIT_CODE =
+  /_(?:allocator_disabled|relogin_required|account_forbidden)$/;
+
+function actionWaitCodeText(t: OpenGeniText, code: string): string | null {
+  if (code.endsWith("_allocator_disabled"))
+    return t("lib.subscriptionFailure.waitAccountsTurnedOff");
+  if (code.endsWith("_relogin_required"))
+    return t("lib.subscriptionFailure.waitAccountNeedsSignIn");
+  if (code.endsWith("_account_forbidden"))
+    return t("lib.subscriptionFailure.waitAccountRefusedRequest");
+  return null;
+}
+
+/**
+ * The person-facing text of a turn that is waiting for capacity, from its
+ * recorded `waitReason` (or, for an older wait, its code). The waiting turn
+ * continues by itself unless the text says otherwise. A reason this client
+ * does not know reads as a generic message, never the recorded text.
+ */
+export function capacityWaitText(t: OpenGeniText, payload: Payload): string {
+  const reason = stringField(payload, "waitReason");
+  const code = stringField(payload, "code");
+  return (
+    (reason ? waitReasonText(t, reason) : null) ??
+    (code ? actionWaitCodeText(t, code) : null) ??
+    (payload.actionRequired === true
+      ? t("lib.subscriptionFailure.waitNeedsAttention")
+      : t("timeline.projection.waitingForAnAccount"))
+  );
 }

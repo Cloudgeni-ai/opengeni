@@ -1225,7 +1225,7 @@ type RecencyOrder = {
   scope: SQL;
 };
 
-function recencyOrder(
+export function recencyOrder(
   newest: boolean,
   byActivity: boolean,
   changedSince: string | null,
@@ -1456,18 +1456,33 @@ async function rankCandidates(
   db: Database,
   workspaceId: string,
   filters: SQL[],
-  input: {
-    candidates: Candidates;
-    position: RecentPosition | null;
-    newest: boolean;
-    grouped: boolean;
-    order: RecencyOrder;
-    /** With recentSessions: nothing after this session. */
-    edge: RecentKey | null;
-  },
+  input: RankCandidatesInput,
 ): Promise<Array<RecentHit & { key: string | null }>> {
-  const { position, newest, grouped, order, edge } = input;
   if (input.candidates.sessionIds.length === 0) return [];
+  return [
+    ...(await db.execute<RecentHit & { key: string | null }>(
+      rankCandidatesSql(workspaceId, filters, input),
+    )),
+  ];
+}
+
+export type RankCandidatesInput = {
+  candidates: Candidates;
+  position: RecentPosition | null;
+  newest: boolean;
+  grouped: boolean;
+  order: RecencyOrder;
+  /** With recentSessions: nothing after this session. */
+  edge: RecentKey | null;
+};
+
+/** rankCandidates' statement; exported for its plan test. */
+export function rankCandidatesSql(
+  workspaceId: string,
+  filters: SQL[],
+  input: RankCandidatesInput,
+): SQL {
+  const { position, newest, grouped, order, edge } = input;
   const k = schema.sessionEventCursors;
   const s = schema.sessions;
   const e = schema.sessionEvents;
@@ -1488,9 +1503,12 @@ async function rankCandidates(
         )} ${inProgress.message!.sequence}::int
           or candidate.session_id <> ${inProgress.sessionId}::uuid and ${afterSql(order, position)})`
       : afterSql(order, position);
-  const rows = await db.execute<RecentHit & { key: string | null }>(sql`
-    select ranked.*, ${HIT_COLUMNS}
-    from (
+  // The display joins below read only the chosen rows. A materialized CTE
+  // chooses them once: as a plain subquery under its one-row estimate the
+  // planner may drive a nested loop from the display tables and rescan it
+  // once per event or chat of the workspace.
+  return sql`
+    with ranked as materialized (
       select ordered.* from (
         select candidate.session_id as "sessionId", candidate.sequence as sequence,
           ${e.id} as "eventId", not candidate.encoded as definite,
@@ -1504,26 +1522,30 @@ async function rankCandidates(
           ${`{${input.candidates.sequences.join(",")}}`}::int[],
           ${`{${input.candidates.encoded.map((value) => (value ? "t" : "f")).join(",")}}`}::boolean[])
           as candidate(session_id, sequence, encoded)
-        inner join ${k} on ${k.workspaceId} = ${workspaceId} and ${k.sessionId} = candidate.session_id
+        -- Each lookup is a one-row lateral the candidate list drives. As
+        -- plain joins a generic plan could read every event (and cursor) of
+        -- the workspace and rescan the candidates for each.
+        cross join lateral (select * from ${k}
+          where ${k.workspaceId} = ${workspaceId} and ${k.sessionId} = candidate.session_id
+          limit 1) as ${k}
         cross join ${filteredSession(workspaceId, sql`candidate.session_id`, filters)}
-        inner join ${e} on ${e.workspaceId} = ${workspaceId}
-          and ${e.sessionId} = candidate.session_id and ${e.sequence} = candidate.sequence
-        where ${and(
-          order.scope,
-          boundary,
-          edge ? sql`not ${afterSql(order, edge)}` : sql`true`,
-          validMessageSql(workspaceId),
-        )}
+        cross join lateral (select * from ${e}
+          where ${e.workspaceId} = ${workspaceId}
+            and ${e.sessionId} = candidate.session_id and ${e.sequence} = candidate.sequence
+            and ${validMessageSql(workspaceId)}
+          limit 1) as ${e}
+        where ${and(order.scope, boundary, edge ? sql`not ${afterSql(order, edge)}` : sql`true`)}
       ) ordered
       where ${grouped ? sql`ordered.earlier = 0` : sql`true`}
       order by ordered.sort_key ${direction} ${nulls}, ordered."sessionId" ${direction}, ordered.sequence ${direction}
       limit 33
-    ) ranked
+    )
+    select ranked.*, ${HIT_COLUMNS}
+    from ranked
     inner join ${e} hit_event on hit_event.workspace_id = ${workspaceId} and hit_event.id = ranked."eventId"
     inner join ${s} hit_session on hit_session.workspace_id = ${workspaceId} and hit_session.id = ranked."sessionId"
     order by ranked.sort_key ${direction} ${nulls}, ranked."sessionId" ${direction}, ranked.sequence ${direction}
-  `);
-  return [...rows];
+  `;
 }
 
 /** For each range in order, its first `perHit` candidates in traversal
@@ -1533,15 +1555,28 @@ async function rankCandidates(
 async function walkChunk(
   db: Database,
   workspaceId: string,
-  input: { ranges: QueuedSession[]; newest: boolean; perHit: number },
+  input: WalkChunkInput,
 ): Promise<Array<RecentHit & { ord: number }>> {
+  return [...(await db.execute<RecentHit & { ord: number }>(walkChunkSql(workspaceId, input)))];
+}
+
+export type WalkChunkInput = {
+  ranges: Pick<QueuedSession, "sessionId" | "lo" | "hi">[];
+  newest: boolean;
+  perHit: number;
+};
+
+/** walkChunk's statement; exported for its plan test. */
+export function walkChunkSql(workspaceId: string, input: WalkChunkInput): SQL {
   const { ranges, newest, perHit } = input;
   const c = schema.sessionMessageSearchTexts;
   const e = schema.sessionEvents;
   const direction = sql.raw(newest ? "desc" : "asc");
-  const rows = await db.execute<RecentHit & { ord: number }>(sql`
-    select chosen.*, ${HIT_COLUMNS}
-    from (
+  // Chosen once, then joined to its display rows (see rankCandidates). As a
+  // plain subquery a generic plan rescanned it once per event of the
+  // workspace, detoasting and pattern-testing each long text that many times.
+  return sql`
+    with chosen as materialized (
       select chunk.ord::int as ord, hit.*
       from unnest(${`{${ranges.map((range) => range.sessionId).join(",")}}`}::uuid[],
         ${`{${ranges.map((range) => range.lo).join(",")}}`}::int[],
@@ -1562,12 +1597,13 @@ async function walkChunk(
       ) hit
       order by chunk.ord, hit.sequence ${direction}
       limit 33
-    ) chosen
+    )
+    select chosen.*, ${HIT_COLUMNS}
+    from chosen
     inner join ${e} hit_event on hit_event.workspace_id = ${workspaceId} and hit_event.id = chosen."eventId"
     inner join ${schema.sessions} hit_session on hit_session.workspace_id = ${workspaceId} and hit_session.id = chosen."sessionId"
     order by chosen.ord, chosen.sequence ${direction}
-  `);
-  return [...rows];
+  `;
 }
 
 function scanState(

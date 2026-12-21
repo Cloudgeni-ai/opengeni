@@ -39,11 +39,19 @@ function rig(
     defaultScript?: (exec: ExecRequest) => FakeOpScript;
     /** "turn": a turn's ledger adoption; "direct": a caller without a turn
      * records only abandoned commands; "failing": recording fails. */
-    ledger?: "turn" | "direct" | "failing";
+    ledger?: "turn" | "direct" | "internal" | "failing";
     /** Delay of the nth admission (0-based). */
     admissionDelayMs?: (call: number) => number;
     /** The connection generation the nth admission (0-based) reads; 1. */
     generationAt?: (call: number) => number;
+    /** Runs before the nth admission (0-based) reads the live connection. */
+    onAdmission?: (call: number) => void;
+    /** Fields the nth admission (0-based) reports instead of the rig's. */
+    admissionChange?: (call: number) => {
+      workspaceId?: string;
+      cpuMaxMillicores?: number;
+      withoutOpStream?: boolean;
+    } | null;
   } = {},
 ) {
   const state = { live: OLD, gone: new Set<string>() };
@@ -130,13 +138,19 @@ function rig(
       return { data: ControlResponse.encode(response).finish() };
     },
   }));
-  const adoptions: { connectionInstanceId: string; opId: string; abandoned?: boolean }[] = [];
+  const adoptions: {
+    connectionInstanceId: string;
+    opId: string;
+    abandoned?: boolean;
+    purpose?: string;
+  }[] = [];
   const record = async (input: (typeof adoptions)[number]) => {
     if (options.ledger === "failing") throw new Error("ledger unavailable");
     adoptions.push(input);
     return { commandId: `command-${adoptions.length}` };
   };
   let admissions = 0;
+  const ops: { op: string; outcome: string; healed?: boolean; faultClass?: string }[] = [];
   const session = new SelfhostedSession({
     workspaceId: WORKSPACE,
     workspaceRoot: ROOT,
@@ -147,34 +161,60 @@ function rig(
     timeoutMs: options.controlTimeoutMs ?? 2_000,
     execTimeoutMs: options.execTimeoutMs ?? 5_000,
     retryClock: { sleep: async () => {}, jitter: () => 0.5 },
+    onOp: (observation) =>
+      ops.push({
+        op: observation.op,
+        outcome: observation.outcome,
+        ...(observation.outcome === "ok"
+          ? { healed: observation.healed, faultClass: observation.faultClass }
+          : {}),
+      }),
     resolveOperationAdmission: async () => {
       const call = admissions++;
       const delay = options.admissionDelayMs?.(call) ?? 0;
       if (delay > 0) await Bun.sleep(delay);
+      options.onAdmission?.(call);
       const generation = String(options.generationAt?.(call) ?? 1);
+      const change = options.admissionChange?.(call) ?? null;
       return {
         connectionInstanceId: state.live,
         workspaceRoot: ROOT,
+        ...(change?.workspaceId ? { workspaceId: change.workspaceId } : {}),
         operationResourcePolicy: {
           memoryMaxBytes: null,
           memoryHighBytes: null,
-          cpuMaxMillicores: null,
+          cpuMaxMillicores: change?.cpuMaxMillicores ?? null,
           revision: 1,
         },
         operationResourcePolicySupported: true,
         operationCpuQuotaSupported: true,
-        opStream: {
-          transport,
-          ackIntervalMs: 20,
-          silenceTimeoutMs: 120,
-          reconnectHoldMs: 600,
-          connectionGeneration: generation,
-        },
+        ...(change?.withoutOpStream
+          ? {}
+          : {
+              opStream: {
+                transport,
+                ackIntervalMs: 20,
+                silenceTimeoutMs: 120,
+                reconnectHoldMs: 600,
+                connectionGeneration: generation,
+              },
+            }),
       };
     },
     ...(options.ledger === "direct"
       ? { abandonCommand: async (input) => await record({ ...input }) }
-      : { adoptBackgroundCommand: record }),
+      : options.ledger === "internal"
+        ? {
+            // Internal job custody only: a visible ledger row would fail.
+            retainInternalJob: async (input) => await record({ ...input }),
+            adoptBackgroundCommand: async () => {
+              throw new Error("never a visible command");
+            },
+            abandonCommand: async () => {
+              throw new Error("never a visible command");
+            },
+          }
+        : { adoptBackgroundCommand: record }),
     opStream: { transport, ackIntervalMs: 20, silenceTimeoutMs: 120, reconnectHoldMs: 600 },
   });
   /** A client on the old connection, as the session's recovery reads use. */
@@ -205,6 +245,7 @@ function rig(
     adoptions,
     transport,
     oldClient,
+    ops,
   };
 }
 
@@ -279,6 +320,40 @@ describe("an exec whose agent restarts", () => {
       expect.objectContaining({ connectionInstanceId: OLD, opId, abandoned: true }),
     ]);
     // Never repeated on the new agent.
+    expect(runners.get(NEW)!.runs.has(opId)).toBe(false);
+  });
+
+  test("an internal transfer job whose agent is replaced stays internal, never a visible command", async () => {
+    let restarted = false;
+    const context = rig({
+      ledger: "internal",
+      onRequest: (request) => {
+        if (request.op?.$case === "opAttach" && !restarted) {
+          restarted = true;
+          context.restart();
+        }
+      },
+    });
+    const { session, runners, adoptions } = context;
+    const opId = "call_restart_transfer:0";
+    runners.get(OLD)!.script(opId, { frames: [], live: true, holdUntilCancel: true });
+
+    const error = await runWithToolCallCorrelation("call_restart_transfer", () =>
+      session.execRetainedJob({ cmd: "bash run.sh", yieldTimeMs: 5_000 }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expectOutcomeUnknown(error, { startConfirmed: true, stopRequested: true });
+    // Handed over once, to internal custody, with the stop request.
+    expect(adoptions).toEqual([
+      expect.objectContaining({
+        connectionInstanceId: OLD,
+        opId,
+        abandoned: true,
+        purpose: "workspace_transfer",
+      }),
+    ]);
     expect(runners.get(NEW)!.runs.has(opId)).toBe(false);
   });
 
@@ -773,6 +848,146 @@ describe("an exec whose connection changes hands and comes back before its start
     );
     expect(startGenerations(requests)).toEqual(["1"]);
   });
+});
+
+describe("an exec whose agent is replaced after admission, before its start is sent", () => {
+  // As a compute box's agent reconnects through its busy host while the
+  // turn's setup commands are admitted: the same machine on a new connection,
+  // nothing sent on the old one. Not a route or policy change.
+  const startInstances = (requests: { request: ControlRequest; instance: string }[]) =>
+    requests.filter((r) => r.request.op?.$case === "opStart").map((r) => r.instance);
+
+  test("a start no attempt sent runs once on the new agent", async () => {
+    const context = rig({
+      // Admission 0 reads the old connection; by the check just before the
+      // start (admission 1) the agent holds a new one.
+      onAdmission: (call) => {
+        if (call === 1) context.restart();
+      },
+    });
+    const { session, runners, requests, adoptions, ops } = context;
+    const opId = "call_replaced_before_start:0";
+    runners.get(NEW)!.script(opId, {
+      frames: [{ channel: "stdout", bytes: "ran on the new agent" }],
+      exit: { exitCode: 0 },
+    });
+    const result = await runWithToolCallCorrelation("call_replaced_before_start", () =>
+      session.exec({ cmd: "echo hi" }),
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe("ran on the new agent");
+    expect(startInstances(requests)).toEqual([NEW]);
+    expect(runners.get(OLD)!.runs.has(opId)).toBe(false);
+    expect(runners.get(NEW)!.runs.get(opId)?.startCount).toBe(1);
+    expect(adoptions).toEqual([]);
+    // A command that ran is reported as recovered, not as a failed operation.
+    expect(ops.filter((o) => o.op === "exec")).toEqual([
+      { op: "exec", outcome: "ok", healed: true, faultClass: "reconnecting" },
+    ]);
+  });
+
+  test("an agent replaced before every start says it did not run, never that the route changed", async () => {
+    const context = rig({
+      // Every check just before a start (the odd admissions) finds the agent
+      // on another connection than the admission before it.
+      onAdmission: (call) => {
+        if (call % 4 === 1) context.restart();
+        if (call % 4 === 3) context.returnOld();
+      },
+    });
+    const { session, requests, adoptions, ops } = context;
+    const error = await runWithToolCallCorrelation("call_replaced_every_start", () =>
+      session.exec({ cmd: "touch once" }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(SelfhostedControlError);
+    const control = error as SelfhostedControlError;
+    // The typed liveness failure sandbox setup retries, not an epoch fence.
+    expect(control.connectionReplaced).toBe(true);
+    expect(control.neverSent).toBe(true);
+    expect(control.fenced).toBe(false);
+    expect(String(error)).toMatch(/so it did not run/);
+    expect(String(error)).not.toMatch(/route or operation policy changed/);
+    expect(startInstances(requests)).toEqual([]);
+    expect(adoptions).toEqual([]);
+    // Reported once, when the command gives up.
+    expect(ops.filter((o) => o.op === "exec")).toEqual([{ op: "exec", outcome: "failed" }]);
+  });
+
+  test("a start an earlier attempt may have delivered is never sent to the new agent", async () => {
+    const context = rig({
+      // The first start is answered DRAINING; by the check before its retry
+      // (admission 2) the agent holds a new connection.
+      onAdmission: (call) => {
+        if (call === 2) context.restart();
+      },
+    });
+    const { session, runners, requests, adoptions } = context;
+    const opId = "call_replaced_before_retry:0";
+    runners.get(OLD)!.script(opId, { frames: [], exit: { exitCode: 0 }, drainingStarts: 1 });
+    const error = await runWithToolCallCorrelation("call_replaced_before_retry", () =>
+      session.exec({ cmd: "touch once" }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(SelfhostedControlError);
+    expect((error as SelfhostedControlError).fenced).toBe(false);
+    // Handed to the ledger with a stop bound to the old connection.
+    expectOutcomeUnknown(error, { startConfirmed: false, stopRequested: true });
+    expect(adoptions.map((a) => a.connectionInstanceId)).toEqual([OLD]);
+    expect(startInstances(requests)).toEqual([OLD]);
+    expect(runners.get(NEW)!.runs.has(opId)).toBe(false);
+  });
+
+  test("a re-admission that fails before sending still reports the command's failure once", async () => {
+    const context = rig({
+      onAdmission: (call) => {
+        if (call === 1) context.restart();
+        // The re-admission finds no live machine.
+        if (call === 2) throw new Error("machine is offline");
+      },
+    });
+    const { session, requests, ops } = context;
+    const error = await runWithToolCallCorrelation("call_replaced_then_offline", () =>
+      session.exec({ cmd: "touch once" }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(startInstances(requests)).toEqual([]);
+    expect(ops.filter((o) => o.op === "exec")).toEqual([{ op: "exec", outcome: "failed" }]);
+  });
+
+  for (const [name, change] of [
+    ["its policy", { cpuMaxMillicores: 500 }],
+    ["its workspace route", { workspaceId: "other-workspace" }],
+    ["its op stream", { withoutOpStream: true }],
+  ] as const) {
+    test(`a new connection that also changes ${name} stays fenced and sends nothing`, async () => {
+      const context = rig({
+        onAdmission: (call) => {
+          if (call === 1) context.restart();
+        },
+        admissionChange: (call) => (call >= 1 ? change : null),
+      });
+      const { session, requests, adoptions } = context;
+      const error = await runWithToolCallCorrelation("call_replaced_and_changed", () =>
+        session.exec({ cmd: "touch once" }),
+      ).then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(SelfhostedControlError);
+      expect((error as SelfhostedControlError).fenced).toBe(true);
+      expect((error as SelfhostedControlError).connectionReplaced).toBe(false);
+      expect(startInstances(requests)).toEqual([]);
+      expect(adoptions).toEqual([]);
+    });
+  }
 });
 
 describe("an exec whose start is held by a link that ends", () => {

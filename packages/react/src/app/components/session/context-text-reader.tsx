@@ -109,7 +109,7 @@ export function ContextTextReader({
     return finding && active >= 0 && matchEnd > 0 && active < start + value.length ? (
       <>
         {value.slice(0, offset)}
-        <mark className="rounded-sm bg-amber-300/25 text-inherit">
+        <mark className="rounded-og-sm bg-amber-300/25 text-inherit">
           {value.slice(offset, matchEnd)}
         </mark>
         {value.slice(matchEnd)}
@@ -140,7 +140,7 @@ export function ContextTextReader({
         }
       }}
     >
-      <div className="sticky top-0 z-10 mb-3 flex min-w-0 items-center justify-between gap-2 border-b border-border bg-bg py-2">
+      <div className="sticky top-0 z-10 mb-3 flex min-w-0 items-center justify-between gap-2 border-b border-og-border bg-og-bg py-2">
         {finding ? (
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <Input
@@ -162,7 +162,7 @@ export function ContextTextReader({
                 }
               }}
             />
-            <span className="shrink-0 text-2xs text-fg-subtle" aria-live="polite">
+            <span className="shrink-0 text-og-2xs text-og-fg-subtle" aria-live="polite">
               {query ? (matches.length ? `${occurrence + 1}/${matches.length}` : "No results") : ""}
             </span>
             <Button
@@ -223,8 +223,8 @@ export function ContextTextReader({
         ref={body}
         className={
           code
-            ? "font-mono text-xs leading-6 text-fg-muted"
-            : "mx-auto max-w-[72ch] font-sans text-[13px] leading-[21px] text-fg"
+            ? "font-og-mono text-xs leading-6 text-og-fg-muted"
+            : "mx-auto max-w-[72ch] font-og-sans text-[13px] leading-[21px] text-og-fg"
         }
         style={large ? { height: virtualizer.getTotalSize(), position: "relative" } : undefined}
       >

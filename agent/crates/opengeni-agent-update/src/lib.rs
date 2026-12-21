@@ -34,6 +34,8 @@
 
 #[cfg(target_os = "macos")]
 mod app_bundle;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod app_install;
 mod apply;
 mod error;
 mod manifest;
@@ -52,6 +54,8 @@ use tracing::{info, warn};
 
 #[cfg(target_os = "macos")]
 pub use app_bundle::{app_bundle_root, APP_BUNDLE_TARGET};
+#[cfg(target_os = "macos")]
+pub use app_install::AppUpdateCleanup;
 #[cfg(unix)]
 pub use apply::replace_running_exe_at;
 pub use apply::{backup_path, promote, replace_running_exe, rollback, swap_binary, BACKUP_SUFFIX};
@@ -382,6 +386,25 @@ impl PendingUpdate {
     ) -> UpdateResult<String> {
         app_bundle::apply(install_path, &self.bytes, &self.version, commit)
     }
+}
+
+/// Removes the copies earlier whole-app updates (and interrupted installers)
+/// left beside the installed app, under the app's update lock: all of them
+/// when the installed app verifies as the release this agent runs, otherwise
+/// all but the newest complete verified copy, and none when nothing verifies.
+/// `None` when another update holds the lock.
+///
+/// # Errors
+/// Returns an error when `install_path` is not inside an app bundle or the
+/// lock cannot be opened. Copies that cannot be removed are listed in the
+/// returned report.
+#[cfg(target_os = "macos")]
+pub fn clean_app_update_leftovers(install_path: &Path) -> UpdateResult<Option<AppUpdateCleanup>> {
+    let cleanup = app_bundle::clean_leftovers(install_path)?;
+    if let Some(cleanup) = &cleanup {
+        cleanup.log("at start");
+    }
+    Ok(cleanup)
 }
 
 #[cfg(target_os = "macos")]

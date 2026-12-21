@@ -177,8 +177,27 @@ impl PostgresStore {
         &self,
         now_ms: u64,
         before_ms: u64,
+        stored_before_ms: u64,
     ) -> Result<Vec<ImageId>> {
         let client = self.client().await?;
+        // Every image a host stored long enough ago that has no record
+        // gets one, as migration 10 gave the ones stored before it. The
+        // pointer and the record are read at one time, and a collector
+        // deletes a record only once it emptied the pointer, so an image
+        // being forgotten is never given a record again.
+        client
+            .execute(
+                "insert into compute_captured_images (image) \
+                 select substr(p.name, 8) from compute_pointers p \
+                 where p.name ~ '^rootfs-[0-9a-f]{64}$' and octet_length(p.pointer) > 0 \
+                 and (p.saved_ms is null or p.saved_ms < $1) \
+                 and not exists (select 1 from compute_captured_images c \
+                 where c.image = substr(p.name, 8)) \
+                 on conflict (image) do nothing",
+                &[&big(stored_before_ms)?],
+            )
+            .await
+            .map_err(database)?;
         // Only rows that change are written. A mark this makes as a
         // template of the image commits is cleared by the next look, and
         // a claim looks again under the image's lock.

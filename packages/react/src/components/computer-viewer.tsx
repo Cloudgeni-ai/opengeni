@@ -582,7 +582,7 @@ export function ComputerViewer({
   if (registry.loading && liveSessions.length === 0) {
     return (
       <ComputerNotice
-        icon={<LoaderCircleIcon className="size-4 animate-spin" />}
+        icon={<LoaderCircleIcon className="size-4 animate-og-tw-spin" />}
         text={t("computerViewer.findingWorkspaceDesktops")}
         {...(className ? { className } : {})}
       />
@@ -613,7 +613,7 @@ export function ComputerViewer({
             {error ? (
               <CircleAlertIcon className="size-5 text-og-danger" />
             ) : (
-              <LoaderCircleIcon className="size-5 animate-spin" />
+              <LoaderCircleIcon className="size-5 animate-og-tw-spin" />
             )}
           </span>
           <p className="mt-3 text-og-menu font-medium text-og-fg">
@@ -630,7 +630,7 @@ export function ComputerViewer({
               className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-og-sm border border-og-primary-border bg-og-primary text-og-primary-fg px-3 text-og-control font-medium transition hover:bg-og-primary-hover disabled:opacity-50"
             >
               {creating || registry.refreshing ? (
-                <LoaderCircleIcon className="size-3.5 animate-spin" />
+                <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />
               ) : (
                 <RotateCcwIcon className="size-3.5" />
               )}
@@ -837,7 +837,7 @@ function ComputerUnselectedPanel(props: {
           {props.error || props.generationLoss ? (
             <CircleAlertIcon className="size-4.5 text-og-danger" />
           ) : (
-            <LoaderCircleIcon className="size-4.5 animate-spin" />
+            <LoaderCircleIcon className="size-4.5 animate-og-tw-spin" />
           )}
         </span>
         <p className="mt-3 text-og-menu font-medium text-og-fg">
@@ -863,7 +863,7 @@ function ComputerUnselectedPanel(props: {
             className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-og-sm border border-og-border bg-og-surface-1 px-3 text-og-control font-medium text-og-fg transition hover:bg-og-surface-2 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {props.creating ? (
-              <LoaderCircleIcon className="size-3.5 animate-spin" />
+              <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />
             ) : (
               <RotateCcwIcon className="size-3.5" />
             )}
@@ -919,7 +919,7 @@ function ComputerToolbar(props: {
           ) : null}
           <ChevronDownIcon className="size-3 shrink-0 text-og-fg-subtle" />
         </summary>
-        <div className="absolute left-2 top-10 z-30 flex max-h-[calc(100%-3rem)] w-72 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-og-md border border-og-border bg-og-surface-1 p-1 shadow-xl">
+        <div className="absolute left-2 top-10 z-30 flex max-h-[calc(100%-3rem)] w-72 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-og-md border border-og-border bg-og-surface-1 p-1 shadow-og-tw-xl">
           <div className="min-h-0 max-h-96 overflow-y-auto overscroll-contain">
             <ComputerSessionGroup
               label={t("computerViewer.currentAgent")}
@@ -978,7 +978,7 @@ function ComputerToolbar(props: {
         className="grid size-7 place-items-center rounded-og-sm text-og-fg-muted transition hover:bg-og-surface-2 hover:text-og-fg"
         aria-label={t("computerViewer.refreshDesktops")}
       >
-        <RefreshCwIcon className={cn("size-3.5", props.refreshing && "animate-spin")} />
+        <RefreshCwIcon className={cn("size-3.5", props.refreshing && "animate-og-tw-spin")} />
       </button>
       {props.onCreate ? (
         <button
@@ -989,7 +989,7 @@ function ComputerToolbar(props: {
           aria-label={t("computerViewer.openANewDesktop")}
         >
           {props.creating ? (
-            <LoaderCircleIcon className="size-3.5 animate-spin" />
+            <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />
           ) : (
             <PlusIcon className="size-3.5" />
           )}
@@ -1128,7 +1128,7 @@ function ComputerTargetPicker(props: {
             </span>
             <ChevronDownIcon className="size-3" />
           </summary>
-          <div className="absolute right-2 top-10 z-30 flex max-h-[calc(100%-3rem)] w-64 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-og-md border border-og-border bg-og-surface-1 p-1 shadow-xl">
+          <div className="absolute right-2 top-10 z-30 flex max-h-[calc(100%-3rem)] w-64 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-og-md border border-og-border bg-og-surface-1 p-1 shadow-og-tw-xl">
             <p className="shrink-0 px-2 py-1 text-og-xs text-og-fg-subtle">
               {t("computerViewer.appsAndWindows")}
             </p>
@@ -1167,7 +1167,7 @@ function ComputerTargetPicker(props: {
         </details>
       ) : null}
       {props.loading ? (
-        <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-og-fg-muted" />
+        <LoaderCircleIcon className="size-3.5 shrink-0 animate-og-tw-spin text-og-fg-muted" />
       ) : null}
     </>
   );
@@ -1202,7 +1202,7 @@ function ComputerLifecyclePanel(props: {
         {failed ? (
           <CircleAlertIcon className="mx-auto size-5 text-og-danger" />
         ) : (
-          <LoaderCircleIcon className="mx-auto size-5 animate-spin text-og-fg-muted" />
+          <LoaderCircleIcon className="mx-auto size-5 animate-og-tw-spin text-og-fg-muted" />
         )}
         <p className="mt-3 text-og-menu font-medium text-og-fg">
           {generationLoss
@@ -1225,7 +1225,7 @@ function ComputerLifecyclePanel(props: {
             className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-og-sm border border-og-border bg-og-surface-1 px-3 text-og-control font-medium text-og-fg transition hover:bg-og-surface-2"
           >
             {props.creating ? (
-              <LoaderCircleIcon className="size-3.5 animate-spin" />
+              <LoaderCircleIcon className="size-3.5 animate-og-tw-spin" />
             ) : (
               <RotateCcwIcon className="size-3.5" />
             )}
@@ -1938,7 +1938,7 @@ function ComputerViewport(props: {
       ) : null}
       {props.mutating ? (
         <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-1.5 rounded-full border border-white/10 bg-black/65 px-2.5 py-1 text-[11px] text-white/80 backdrop-blur">
-          <LoaderCircleIcon className="size-3 animate-spin" /> {t("computerViewer.acting")}
+          <LoaderCircleIcon className="size-3 animate-og-tw-spin" /> {t("computerViewer.acting")}
         </div>
       ) : null}
       {showCanvas && (!rawInputEnabled || !props.pointerInput || !props.keyboardInput) ? (
@@ -2011,14 +2011,14 @@ function ComputerViewportFallback(props: {
     .slice(0, 10);
   return (
     <div className="absolute inset-0 grid place-items-center bg-og-bg p-6">
-      <div className="w-full max-w-md rounded-og-lg border border-og-border bg-og-surface-1 p-4 shadow-lg">
+      <div className="w-full max-w-md rounded-og-lg border border-og-border bg-og-surface-1 p-4 shadow-og-tw-lg">
         <div className="flex items-center gap-2">
           {props.error ? (
             <CircleAlertIcon className="size-4 text-og-danger" />
           ) : appControls ? (
             <PanelsTopLeftIcon className="size-4 text-og-fg-muted" />
           ) : (
-            <LoaderCircleIcon className="size-4 animate-spin text-og-fg-muted" />
+            <LoaderCircleIcon className="size-4 animate-og-tw-spin text-og-fg-muted" />
           )}
           <p className="text-og-menu font-medium text-og-fg">
             {isAttachedChromeGenerationLossError(props.error)
@@ -2252,14 +2252,14 @@ function ComputerStatusBar(props: {
                     : (props.target?.kind ?? t("computerViewer.desktop"))}
       </span>
       {screen ? <MousePointer2Icon className="size-3" aria-hidden /> : null}
-      {props.refreshing ? <LoaderCircleIcon className="size-3 animate-spin" /> : null}
+      {props.refreshing ? <LoaderCircleIcon className="size-3 animate-og-tw-spin" /> : null}
       {props.controlCount > 0 || props.showControls ? (
         <button
           type="button"
           onClick={props.onToggleControls}
           aria-pressed={props.showControls}
           className={cn(
-            "rounded px-1.5 py-0.5 transition hover:bg-og-surface-2 hover:text-og-fg",
+            "rounded-og-md px-1.5 py-0.5 transition hover:bg-og-surface-2 hover:text-og-fg",
             props.showControls && "bg-og-surface-2 text-og-fg",
           )}
         >

@@ -766,6 +766,21 @@ export async function getKnowledgeEntries(
   return records.map((record) => (record ? decorated[index++]! : null));
 }
 
+/**
+ * The most query words keyword ranking uses, the longest first (migration
+ * 2079). It also bounds the frozen counts a cursor carries: at 32 words a
+ * cursor stays well under the 2,048 characters a list request accepts.
+ */
+export const KNOWLEDGE_KEYWORD_MAX_TERMS = 32;
+
+/** One count (0 to 1,000) and one common flag per ranked word of the query. */
+const KeywordFrozen = z
+  .object({
+    common: z.array(z.boolean()).max(KNOWLEDGE_KEYWORD_MAX_TERMS),
+    df: z.array(z.number().int().min(0).max(1000)).max(KNOWLEDGE_KEYWORD_MAX_TERMS),
+  })
+  .strict();
+
 const Cursor = z
   .object({
     v: z.literal(3),
@@ -775,20 +790,62 @@ const Cursor = z
      *  from before the order key returns none; its pages continue in id order. */
     afterOrderedAt: z.iso.datetime({ offset: true }).optional(),
     queryHash: z.string().length(64),
+    /** Any-word keyword search: the first page's access-checked counts and
+     *  common words, which later pages score with (migration 2079). */
+    keywordFrozen: KeywordFrozen.optional(),
   })
   .strict();
 
 /** The order key a list read returns beside each row; not part of the projection. */
 const OrderedRow = z
-  .object({ orderedAt: z.iso.datetime({ offset: true }).optional() })
+  .object({
+    orderedAt: z.iso.datetime({ offset: true }).optional(),
+    keywordFrozen: KeywordFrozen.optional(),
+  })
   .passthrough();
-function splitOrderedRow(row: unknown): { orderedAt: string | undefined; row: unknown } {
-  const { orderedAt, ...rest } = OrderedRow.parse(row);
-  return { orderedAt, row: rest };
+function splitOrderedRow(row: unknown): {
+  orderedAt: string | undefined;
+  keywordFrozen: z.infer<typeof KeywordFrozen> | undefined;
+  row: unknown;
+} {
+  const { orderedAt, keywordFrozen, ...rest } = OrderedRow.parse(row);
+  return { orderedAt, keywordFrozen, row: rest };
 }
 
 function encodeCursor(cursor: z.infer<typeof Cursor>): string {
   return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+}
+
+/**
+ * The keyword ranking a keyword search with a query asks for: 2 is any-word
+ * matching ranked by how many, and how rare, of the query's words an entry
+ * holds (migration 2079). A database function from before 2079 ignores it and
+ * ranks as before.
+ */
+export const KNOWLEDGE_KEYWORD_RANKING = 2;
+
+/** The most matching passages one searched entry can return. */
+export const KNOWLEDGE_SEARCH_MAX_PASSAGES = 3;
+
+export type KnowledgeEntryListOptions = {
+  /**
+   * Matching passages to return per searched entry, best first. The default
+   * is one: the best index chunk. With more, the passages are content chunks
+   * that share no text with one already chosen (neighbouring chunks overlap),
+   * and the title is returned only when no content passage matches. It changes
+   * only each entry's `excerpts`, never which entries match, their order or
+   * the cursor, so it is not part of the query hash.
+   */
+  passages?: number | undefined;
+};
+
+/** The database refused a cursor's keyword counts (migration 2079). */
+function keywordCursorRefused(error: unknown): boolean {
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 5; depth += 1) {
+    if (cause.message.includes("Knowledge keyword cursor does not match this search")) return true;
+    cause = cause.cause;
+  }
+  return false;
 }
 
 export async function listKnowledgeEntries(
@@ -796,13 +853,36 @@ export async function listKnowledgeEntries(
   context: KnowledgeContext,
   input: KnowledgeEntryListRequest = {},
   embedding?: { model: string; values: number[] } | undefined,
+  options: KnowledgeEntryListOptions = {},
 ) {
   const { cursor, ...request } = KnowledgeEntryListRequest.parse(input);
+  const passages = z
+    .number()
+    .int()
+    .min(1)
+    .max(KNOWLEDGE_SEARCH_MAX_PASSAGES)
+    .optional()
+    .parse(options.passages);
   // Newest first: by latest change, or by creation inside an Added window. A
   // query still ranks by relevance first; the order only breaks ties.
   const order = request.createdSince ? "created" : "updated";
+  // Keyword search with a query asks for any-word matching (migration 2079).
+  // Its scores are not comparable with the earlier every-word ranking, so the
+  // ranking is part of the query hash: a cursor from the earlier ranking, or
+  // from a binary that does not ask for this one, asks for a refresh instead
+  // of continuing at a score from another scale and skipping results.
+  const keywordRanking =
+    request.mode === "keyword" && request.query ? KNOWLEDGE_KEYWORD_RANKING : undefined;
   const queryHash = createHash("sha256")
-    .update(JSON.stringify({ context, request, order, embeddingModel: embedding?.model ?? null }))
+    .update(
+      JSON.stringify({
+        context,
+        request,
+        order,
+        embeddingModel: embedding?.model ?? null,
+        ...(keywordRanking ? { keywordRanking } : {}),
+      }),
+    )
     .digest("hex");
   let position: z.infer<typeof Cursor> | null = null;
   try {
@@ -821,6 +901,9 @@ export async function listKnowledgeEntries(
   }
   // A page that began without an order key continues in its original order.
   const ordered = !position || position.afterOrderedAt !== undefined;
+  // Any-word keyword search scores later pages with the first page's counts,
+  // so an entry nobody changed keeps its score and its place in the order.
+  const keywordFrozen = keywordRanking ? position?.keywordFrozen : undefined;
   const rows = await read(db, context, {
     ...request,
     operation: "list",
@@ -838,6 +921,21 @@ export async function listKnowledgeEntries(
           embeddingModel: embedding.model,
         }
       : {}),
+    ...(passages ? { passages } : {}),
+    ...(keywordRanking ? { keywordRanking } : {}),
+    ...(keywordFrozen ? { keywordFrozen } : {}),
+  }).catch((error: unknown) => {
+    // Counts that do not fit this query's words: the cursor is not this search's.
+    if (keywordFrozen && keywordCursorRefused(error)) {
+      throw new z.ZodError([
+        {
+          code: "custom",
+          path: ["cursor"],
+          message: "This search changed. Refresh the results to continue.",
+        },
+      ]);
+    }
+    throw error;
   });
   const page = rows.slice(0, request.limit).map(splitOrderedRow);
   const entries = await withIndexStatus(
@@ -860,6 +958,7 @@ export async function listKnowledgeEntries(
             afterScore: entries.at(-1)!.score ?? 0,
             ...(last.orderedAt ? { afterOrderedAt: last.orderedAt } : {}),
             queryHash,
+            ...(keywordRanking && last.keywordFrozen ? { keywordFrozen: last.keywordFrozen } : {}),
           })
         : null,
   };

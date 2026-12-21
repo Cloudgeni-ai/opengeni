@@ -10,6 +10,7 @@ This root creates a cleanup-friendly GCP substrate for the Helm chart:
 - Optional Cloud SQL PostgreSQL when `postgres.mode = "managed"`.
 - Private Service Connect / service networking for managed Cloud SQL when `postgres.private_ip_enabled = true`.
 - `temporal.mode = "officialChart"` output wiring for the stack-wrapper managed upstream Temporal chart, or `external` for Temporal Cloud/customer endpoints.
+- `temporal.mode = "none"` with `orchestrator = { backend = "postgres" }` for an install without Temporal: no Temporal host or Temporal Helm values are emitted, and `helm_set_values` carries `orchestrator.backend`. The defaults keep the Temporal orchestrator and today's outputs. See the Postgres orchestrator section in `docs/deployment.md`.
 
 Connected Machines (`OPENGENI_SANDBOX_BACKEND=selfhosted`) add one more deployed
 component, the `opengeni-relay` stream relay. Its image is pushed to the same
@@ -145,7 +146,13 @@ identity token and gets its certificate itself. Tested on GKE 1.36 with
      teamLinks: {opengeni: wss://opengeni.example.com/v1/compute/agent-link}
      archive: <archive output>
      gcpGroup: <host_group output>
-     scaling: {hostMemoryMib: <host_memory_mib output>, min: 1, max: 4}
+     scaling:
+       hostMemoryMib: <host_memory_mib output>
+       memoryProfile: <host_memory_profile output>
+       hostCpuMillis: <guaranteed millicores after host headroom>
+       hostDiskMib: <usable state disk after headroom in MiB>
+       min: 1
+       max: 4
      imageSources:
        opengeni: ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:<digest>
        opengeni-desktop: ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:<digest>

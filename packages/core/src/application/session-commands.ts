@@ -1006,6 +1006,7 @@ export async function controlHumanSessionWorkstreamWithOutcome(
                 actor: { type: "human", subjectId: context.subjectId },
                 operationKey: input.clientEventId,
                 reason: input.reason ?? null,
+                ...(input.expectOnlyReply === true ? { expectOnlyReply: true } : {}),
                 controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
               }),
           },

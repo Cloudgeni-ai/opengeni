@@ -306,7 +306,9 @@ export function createVaultInteractionSecretsPort(deps: {
         { accountId: principal.accountId, workspaceId: principal.workspaceId },
         itemIds,
       )) {
-        ruleFieldKeys.set(rule.itemId, [...(ruleFieldKeys.get(rule.itemId) ?? []), rule.fieldKey]);
+        const group = ruleFieldKeys.get(rule.itemId);
+        if (group) group.push(rule.fieldKey);
+        else ruleFieldKeys.set(rule.itemId, [rule.fieldKey]);
       }
       const credentials: BrowserPasskeyCredential[] = [];
       const skipped: Array<{ itemId: string; reason: PasskeyLeaseSkipReason }> = [];

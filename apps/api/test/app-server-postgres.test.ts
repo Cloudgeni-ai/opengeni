@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  APP_SERVER_MAX_TOTAL_BYTES,
   APP_SERVER_RUN_TOKEN_HEADER,
   appServerHostSuffix,
   type AccessGrant,
@@ -16,6 +17,7 @@ import {
   createWorkspace,
   enqueueAppSyncRun,
   ensureExternalIdentity,
+  getAppServerManifest,
   listScheduledTaskRuns,
   startAppServerRun,
   type DbClient,
@@ -437,6 +439,7 @@ test("a member without their own connection gets shared-account data from the ap
   // The member's identity reaches the code; the call ran on the shared account
   // with the publisher's authority, never the member's or a personal account.
   const run = f.runs.at(-1)!;
+  expect(run.context).not.toHaveProperty("syncRunId");
   expect(run.context.viewer).toMatchObject({ id: `user:${f.member.subjectId}`, kind: "member" });
   expect(f.toolCalls).toEqual([
     { serverId: "linear__team", toolName: "list_issues", subjectId: f.owner.subjectId, args: {} },
@@ -1174,6 +1177,7 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
   // owner, recorded as a `sync` run, and its answer is the stored record.
   const run = f.runs.at(-1)!;
   expect(run.context.trigger).toBe("sync");
+  expect(run.context.syncRunId).toBe(settled!.id);
   expect(run.context.viewer).toMatchObject({ id: `user:${syncOwner.subjectId}`, kind: "member" });
   expect(run.request).toMatchObject({ method: "POST", path: "/refresh" });
   expect(f.toolCalls.at(-1)).toMatchObject({
@@ -1212,6 +1216,30 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
   // Refused for the code's connector (Linear), so the run's own mark is what refuses it.
   expect(JSON.stringify(refused.json)).toContain("Linear");
   f.setInventory(reachable);
+
+  // The first executor already ran the code when a second executor reclaims
+  // its expired lease. Both executions belong to the same logical sync.
+  let expire = true;
+  const priorAttempts = f.runs.length;
+  f.setIsolate(async () => {
+    if (expire) {
+      expire = false;
+      await shared.admin`update app_sync_queue set lease_until = now() - interval '1 second'
+        where task_id = ${syncId}`;
+      await drainAppSyncRuns(f.deps, { limit: 50 });
+    }
+    return { bodyBase64: Buffer.from("{}").toString("base64") };
+  });
+  const reclaimed = await fire();
+  expect(reclaimed?.status).toBe("succeeded");
+  expect(reclaimed!.id).not.toBe(settled!.id);
+  const attempts = f.runs.slice(priorAttempts).map((attempt) => attempt.context);
+  expect(attempts.map((attempt) => attempt.syncRunId)).toEqual([reclaimed!.id, reclaimed!.id]);
+  const executionIds = attempts.map((attempt) => attempt.runId).sort();
+  expect(new Set(executionIds).size).toBe(2);
+  const stored = await shared.admin<{ id: string }[]>`select id from app_server_runs
+    where site_id = ${f.siteId} and sync_run_id = ${reclaimed!.id} order by id`;
+  expect(stored.map((row) => row.id)).toEqual(executionIds);
 
   // The code's own writes carry the sync run's chain depth, so a sync woken
   // by its own changes stops at the chain limit.
@@ -1309,4 +1337,885 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
   const gone = await fire().catch((error: unknown) => ({ status: "refused", error }));
   expect(["refused", "failed"]).toContain(String(gone?.status));
   expect(f.runs.length).toBe(before);
+});
+
+// --- app packages carry server code (docs/app-packages.md#server-code) ---------------
+
+/** Export the app's package, install it as a new app, and the helpers to upgrade one. */
+async function packageHelpers(f: Awaited<ReturnType<typeof fixture>>) {
+  const workspaceId = f.scope.workspaceId;
+  const exportPackage = async (appId = f.siteId) => {
+    const exported = await f.request(f.owner, "POST", `/${appId}/package`, {});
+    expect(exported.status, JSON.stringify(exported.json)).toBe(200);
+    return exported.json.package as Record<string, any>;
+  };
+  const install = async (pkg: unknown, idempotencyKey: string = crypto.randomUUID()) => {
+    const response = await f.app.request(`/v1/workspaces/${workspaceId}/app-packages/install`, {
+      method: "POST",
+      headers: f.owner.headers,
+      body: JSON.stringify({ package: pkg, idempotencyKey }),
+    });
+    const json = (await response.json()) as any;
+    // A replay answers 200 with the app the first attempt made.
+    expect(response.status, JSON.stringify(json)).toBe(json.replayed ? 200 : 201);
+    return json;
+  };
+  const upgrade = async (appId: string, body: Record<string, unknown>) =>
+    await f.request(f.owner, "POST", `/${appId}/package/upgrade`, body);
+  const manifestOf = async (appId: string) => {
+    const current = await f.request(f.owner, "GET", `/${appId}`);
+    expect(current.status, JSON.stringify(current.json)).toBe(200);
+    const versionId = String(
+      current.json.currentVersion?.id ?? current.json.artifact?.currentVersion?.id,
+    );
+    return await getAppServerManifest(db.db, workspaceId, appId, versionId);
+  };
+  return { exportPackage, install, upgrade, manifestOf };
+}
+
+test("an app package carries its server code through export, install, upgrade and going back", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const original = await getAppServerManifest(db.db, f.scope.workspaceId, f.siteId, f.versionId());
+
+  // Export writes the version's modules and what its manifest lists.
+  const pkg = await p.exportPackage();
+  expect(pkg.version).toBe(1);
+  expect(pkg.app.server).toEqual({ ...PLAIN_CODE, toolResults: "value" });
+
+  // Install publishes the same code with the new app.
+  const installed = await p.install(pkg);
+  expect(installed.installed.server).toBe(true);
+  expect(installed.notInstalled.filter((entry: any) => entry.name === "server")).toEqual([]);
+  const copyId = String(installed.app.id);
+  expect((await p.manifestOf(copyId))?.digest).toBe(original!.digest);
+  // And it runs.
+  const ran = await f.request(f.owner, "POST", `/${copyId}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  expect(f.runs.at(-1)?.context.appId).toBe(copyId);
+
+  // A newer package's code is planned, then published with the new version.
+  const changed = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        ...pkg.app.server,
+        files: [
+          { path: "index.js", content: "export default { fetch: () => new Response('v2') };" },
+        ],
+      },
+    },
+  };
+  const dry = await p.upgrade(copyId, { package: changed, dryRun: true });
+  expect(dry.status, JSON.stringify(dry.json)).toBe(200);
+  expect(dry.json.plan.version).toMatchObject({ changed: true, server: true, html: false });
+  const applied = await p.upgrade(copyId, {
+    package: changed,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(applied.status, JSON.stringify(applied.json)).toBe(200);
+  expect(applied.json.upgraded.version).toBe(true);
+  const upgradedManifest = await p.manifestOf(copyId);
+  expect(upgradedManifest?.digest).not.toBe(original!.digest);
+  expect(upgradedManifest?.files.map((file) => file.path)).toEqual(["index.js"]);
+
+  // An older package (no server code) keeps the app's code.
+  const { server: _server, ...appWithoutServer } = changed.app;
+  const older = await p.upgrade(copyId, {
+    package: { ...changed, app: appWithoutServer },
+    dryRun: true,
+  });
+  expect(older.status, JSON.stringify(older.json)).toBe(200);
+  expect(older.json.plan.version).toMatchObject({ changed: false, server: false });
+
+  // Going back restores the code the app had before the upgrade.
+  const back = await p.upgrade(copyId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(back.status, JSON.stringify(back.json)).toBe(200);
+  expect(back.json.plan.version.server).toBe(true);
+  expect((await p.manifestOf(copyId))?.digest).toBe(original!.digest);
+});
+
+test("an older package without server code installs as before", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const { server: _server, ...app } = pkg.app;
+  const installed = await p.install({ ...pkg, app });
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([]);
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+});
+
+test("where server code can't run, or the installer can't publish it, the app installs without it", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+
+  // Code that lists a vault secret needs a workspace admin to publish.
+  const withSecret = await p.install({
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: { ...pkg.app.server, egress: ["api.example.com"], secrets: [VAULT_REFERENCE] },
+    },
+  });
+  expect(withSecret.installed.server).toBe(false);
+  expect(withSecret.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(withSecret.notInstalled[0].reason).toContain("Only a workspace admin");
+  expect(await p.manifestOf(String(withSecret.app.id))).toBeNull();
+
+  // A deployment without server code: install reports it, upgrades with new code stop.
+  (f.deps.settings as { sitesServerCodeEnabled: boolean }).sitesServerCodeEnabled = false;
+  const unavailable = await p.install(pkg);
+  expect(unavailable.installed.server).toBe(false);
+  expect(unavailable.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(unavailable.notInstalled[0].reason).toContain("app_server_unavailable");
+  expect(await p.manifestOf(String(unavailable.app.id))).toBeNull();
+
+  const newer = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        ...pkg.app.server,
+        files: [
+          { path: "index.js", content: "export default { fetch: () => new Response('v2') };" },
+        ],
+      },
+    },
+  };
+  const refused = await p.upgrade(f.siteId, {
+    package: newer,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+  expect(refused.json.error.details.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  // The same code as the app's needs no publish, so it doesn't stop an upgrade.
+  const same = await p.upgrade(f.siteId, { package: pkg, dryRun: true });
+  expect(same.status, JSON.stringify(same.json)).toBe(200);
+  expect(same.json.plan.conflicts).toEqual([]);
+  expect(same.json.plan.version.server).toBe(false);
+
+  // The copy installed without its code upgrades without it too: every later
+  // package's code differs from none, and stopping would block it for good.
+  const copyId = String(unavailable.app.id);
+  const withPage = { ...newer, app: { ...newer.app, html: "<!doctype html><h1>Issues v2</h1>" } };
+  const planned = await p.upgrade(copyId, { package: withPage, dryRun: true });
+  expect(planned.status, JSON.stringify(planned.json)).toBe(200);
+  expect(planned.json.plan.conflicts).toEqual([]);
+  expect(planned.json.plan.version).toMatchObject({ changed: true, html: true, server: false });
+  expect(planned.json.plan.problems).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const upgraded = await p.upgrade(copyId, {
+    package: withPage,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+  expect(upgraded.json.upgraded.version).toBe(true);
+  expect(await p.manifestOf(copyId)).toBeNull();
+});
+
+test("an invalid server bundle installs the app without code but stops an upgrade", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const broken = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      html: "<!doctype html><h1>Issues, new page</h1>",
+      server: { ...pkg.app.server, main: "missing.js" },
+    },
+  };
+
+  const installed = await p.install(broken);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+
+  // Not an older package without code: the new page would run with the old code.
+  const dry = await p.upgrade(f.siteId, { package: broken, dryRun: true });
+  expect(dry.status, JSON.stringify(dry.json)).toBe(200);
+  expect(dry.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const before = await p.manifestOf(f.siteId);
+  const refused = await p.upgrade(f.siteId, {
+    package: broken,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+  expect((await p.manifestOf(f.siteId))?.digest).toBe(before!.digest);
+
+  // An explicit null isn't an older package without code either: it stops the upgrade.
+  const nulled = { ...broken, app: { ...broken.app, server: null } };
+  const nullDry = await p.upgrade(f.siteId, { package: nulled, dryRun: true });
+  expect(nullDry.status, JSON.stringify(nullDry.json)).toBe(200);
+  expect(nullDry.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const nullRefused = await p.upgrade(f.siteId, {
+    package: nulled,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(nullRefused.status, JSON.stringify(nullRefused.json)).toBe(409);
+  expect((await p.manifestOf(f.siteId))?.digest).toBe(before!.digest);
+
+  // A field a newer Opengeni adds to the bundle is ignored, not a reason to drop the code.
+  const newer = await p.install({
+    ...pkg,
+    app: { ...pkg.app, server: { ...pkg.app.server, future: { cron: "0 * * * *" } } },
+  });
+  expect(newer.installed.server).toBe(true);
+  expect(newer.notInstalled).toEqual([]);
+});
+
+test("server code a bundle check passes file by file but not in all stops an upgrade, even of an app without code", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const half = "x".repeat(APP_SERVER_MAX_TOTAL_BYTES / 2 + 1);
+  const oversized = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      html: "<!doctype html><h1>Issues, new page</h1>",
+      server: {
+        ...pkg.app.server,
+        files: [
+          { path: "index.js", content: `export default {}; // ${half}` },
+          { path: "lib.js", content: half },
+        ],
+      },
+    },
+  };
+
+  // Install leaves the code out and says why.
+  const installed = await p.install(oversized);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(installed.notInstalled[0].reason).toContain("in all");
+
+  // An upgrade stops, also of the copy that has no code: an invalid bundle
+  // isn't code the destination can't publish, it's a broken package.
+  const copyId = String(installed.app.id);
+  expect(await p.manifestOf(copyId)).toBeNull();
+  const dry = await p.upgrade(copyId, { package: oversized, dryRun: true });
+  expect(dry.status, JSON.stringify(dry.json)).toBe(200);
+  expect(dry.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const refused = await p.upgrade(copyId, {
+    package: oversized,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+});
+
+test("a package's tool calls need a shared account here, and an unreadable inventory is retried", async () => {
+  const f = await fixture();
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  expect(pkg.app.server.tools).toEqual(["linear/list_issues"]);
+
+  // Linear is known here, but only as someone's own account: the code's call
+  // would be refused, so install leaves the code out and says so.
+  f.setInventory({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(),
+    accounts: [{ serverId: "linear__owner", canonicalServerId: "linear", shared: false } as never],
+    capabilityServers: new Set(),
+  });
+  const installed = await p.install(pkg);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(installed.notInstalled[0].reason).toContain("no shared Linear account");
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+
+  // An inventory that can't be read isn't taken as verified: retry.
+  f.setInventory(() => {
+    throw new Error("connections unavailable");
+  });
+  const retry = await f.app.request(`/v1/workspaces/${f.scope.workspaceId}/app-packages/install`, {
+    method: "POST",
+    headers: f.owner.headers,
+    body: JSON.stringify({ package: pkg, idempotencyKey: crypto.randomUUID() }),
+  });
+  expect(retry.status, await retry.clone().text()).toBe(503);
+});
+
+test("code exported, installed and exported again from another workspace keeps calling its tool", async () => {
+  const f = await fixture();
+  const hex = (digit: string) => digit.repeat(64);
+  const route = (digit: string) => `account-${hex(digit)}`;
+  const linearAt = (serverId: string): SiteToolAccountInventory => ({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(),
+    accounts: [
+      { serverId, canonicalServerId: "linear", shared: true, connector: "Linear" } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  // The code builds its tool name from the account id, and imports a module
+  // whose file is named after the route: both must survive as they are.
+  const helper = `lib/${route("a")}.js`;
+  const code = {
+    main: "index.js",
+    tools: [`${route("a")}/list_issues`],
+    files: [
+      {
+        path: "index.js",
+        content: `import { tool } from "./${helper}"; const id = "${hex("a")}"; export default { async fetch(request, env) { return Response.json(await env.tools.call("account-" + id + "/" + tool, {})); } };`,
+      },
+      { path: helper, content: `export const tool = "list_issues";` },
+    ],
+  };
+  const p = await packageHelpers(f);
+  // Runs the code as JavaScript would: the import must name a module, and the tool is computed.
+  f.setIsolate(async (run, host) => {
+    const source = Buffer.from(run.modules["index.js"]!, "base64").toString("utf8");
+    const imported = /from "\.\/([^"]+)"/u.exec(source)![1]!;
+    if (!run.modules[imported]) return { status: 500, error: `module not found: ${imported}` };
+    const id = /const id = "([^"]+)"/u.exec(source)![1]!;
+    const called = await host("tools.call", { tool: `account-${id}/list_issues`, arguments: {} });
+    return { bodyBase64: Buffer.from(JSON.stringify(called.json)).toString("base64") };
+  });
+  const run = async (appId: string, serverId: string) => {
+    const ran = await f.request(f.owner, "POST", `/${appId}/server`, { path: "/" });
+    expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+    expect(JSON.parse(ran.json.body).error).toBeUndefined();
+    expect(f.toolCalls.at(-1)).toMatchObject({ serverId, toolName: "list_issues" });
+  };
+
+  // Workspace A: the code calls its shared Linear account by its route.
+  f.setInventory(linearAt(route("a")));
+  const published = await f.publish(code);
+  expect(published.status, JSON.stringify(published.json)).toBe(200);
+  const fromA = await p.exportPackage();
+  expect(fromA.app.server.tools).toEqual([`${route("a")}/list_issues`, "linear/list_issues"]);
+  expect(fromA.app.server.files).toEqual(code.files);
+
+  // Workspace B, with its own shared Linear account: installed exactly as it
+  // came, A's route bound to Linear beside it, and its call runs on B's account.
+  f.setInventory(linearAt(route("b")));
+  const inB = await p.install(fromA);
+  expect(inB.installed.server).toBe(true);
+  const manifestInB = await p.manifestOf(String(inB.app.id));
+  expect(manifestInB?.tools).toEqual([`${route("a")}/list_issues`, "linear/list_issues"]);
+  expect(manifestInB?.accountRoutes).toEqual({ [route("a")]: "linear" });
+  await run(String(inB.app.id), route("b"));
+  // Exported again, the code and its tools are what A exported.
+  const fromB = await p.exportPackage(String(inB.app.id));
+  expect(fromB.app.server).toEqual(fromA.app.server);
+
+  // Workspace C: the call runs on C's shared account.
+  f.setInventory(linearAt(route("c")));
+  const inC = await p.install(fromB);
+  expect(inC.installed.server).toBe(true);
+  await run(String(inC.app.id), route("c"));
+});
+
+test("a committed cross-workspace upgrade replays while the tools can't be read", async () => {
+  const f = await fixture();
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  const linearAt = (serverId: string): SiteToolAccountInventory => ({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(),
+    accounts: [
+      { serverId, canonicalServerId: "linear", shared: true, connector: "Linear" } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  const calling = (tool: string, label: string) =>
+    `export default { async fetch(request, env) { return Response.json({ label: ${JSON.stringify(label)}, result: await env.tools.call(${JSON.stringify(tool)}, {}) }); } };`;
+  const p = await packageHelpers(f);
+
+  // Made in A, installed in B.
+  f.setInventory(linearAt(route("a")));
+  const tool = `${route("a")}/list_issues`;
+  expect(
+    (
+      await f.publish({
+        main: "index.js",
+        tools: [tool],
+        files: [{ path: "index.js", content: calling(tool, "v1") }],
+      })
+    ).status,
+  ).toBe(200);
+  const v1 = await p.exportPackage();
+  expect(
+    (
+      await f.publish({
+        main: "index.js",
+        tools: [tool],
+        files: [{ path: "index.js", content: calling(tool, "v2") }],
+      })
+    ).status,
+  ).toBe(200);
+  const v2 = await p.exportPackage();
+  f.setInventory(linearAt(route("b")));
+  const inB = await p.install(v1);
+  const appId = String(inB.app.id);
+  expect(inB.installed.server).toBe(true);
+
+  // Upgraded in B to A's next version.
+  const key = crypto.randomUUID();
+  const upgraded = await p.upgrade(appId, { package: v2, idempotencyKey: key });
+  expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+  expect(upgraded.json.upgraded.version).toBe(true);
+  const after = await p.manifestOf(appId);
+  expect(after?.accountRoutes).toEqual({ [route("a")]: "linear" });
+
+  // The same upgrade again, while B's tools can't be read: the code it
+  // published is recognized as the package's, so it completes without a check.
+  f.setInventory(() => {
+    throw new Error("connections unavailable");
+  });
+  const retried = await p.upgrade(appId, { package: v2, idempotencyKey: key });
+  expect(retried.status, JSON.stringify(retried.json)).toBe(200);
+  expect(retried.json.plan.version.server).toBe(false);
+  expect((await p.manifestOf(appId))?.digest).toBe(after!.digest);
+});
+
+test("a foreign account route whose tools pair with different connectors is reported, not installed", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  // Here both connectors have a shared account, so each tool alone would pair.
+  f.setInventory({
+    canonical: new Map([
+      ["linear", { name: "Linear" } as never],
+      ["jira", { name: "Jira" } as never],
+    ]),
+    plain: new Set(),
+    accounts: [
+      { serverId: route("b"), canonicalServerId: "linear", shared: true } as never,
+      { serverId: route("c"), canonicalServerId: "jira", shared: true } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  const mixed = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        ...pkg.app.server,
+        tools: [
+          `${route("a")}/list_issues`,
+          `${route("a")}/list_projects`,
+          "linear/list_issues",
+          "jira/list_projects",
+        ],
+      },
+    },
+  };
+  const installed = await p.install(mixed);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(installed.notInstalled[0].reason).toContain("different connectors");
+  expect(installed.notInstalled[0].reason).toContain(`${route("a")}: jira, linear`);
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+
+  // An upgrade to it stops rather than pairing each tool on its own.
+  const copy = await p.install(pkg);
+  const upgrade = await p.upgrade(String(copy.app.id), { package: mixed, dryRun: true });
+  expect(upgrade.status, JSON.stringify(upgrade.json)).toBe(200);
+  expect(upgrade.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+});
+
+test("going back keeps a restored version's bound account routes when deriving them is now ambiguous", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  const withCode = (label: string) => ({
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        main: "index.js",
+        // Another workspace's route, its Linear tool, and Jira's tool of the same name.
+        tools: [`${route("a")}/list_issues`, "linear/list_issues", "jira/list_issues"],
+        files: [
+          {
+            path: "index.js",
+            content: `export default { fetch: () => new Response(${JSON.stringify(label)}) };`,
+          },
+        ],
+        toolResults: "value",
+      },
+    },
+  });
+  // Jira is a server the workspace configures without accounts: only Linear
+  // pairs with the route, which is bound to it at install.
+  f.setInventory({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(["jira"]),
+    servers: new Map([["jira", { url: "https://jira.example.test/mcp" }]]),
+    accounts: [{ serverId: route("b"), canonicalServerId: "linear", shared: true } as never],
+    capabilityServers: new Set(),
+  });
+  const installed = await p.install(withCode("v1"));
+  expect(installed.installed.server).toBe(true);
+  const appId = String(installed.app.id);
+  const v1 = await p.manifestOf(appId);
+  expect(v1?.accountRoutes).toEqual({ [route("a")]: "linear" });
+  const upgraded = await p.upgrade(appId, {
+    package: withCode("v2"),
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+  expect((await p.manifestOf(appId))?.digest).not.toBe(v1!.digest);
+
+  // Jira becomes a connector with a shared account: deriving the route's
+  // connector again would find two.
+  f.setInventory({
+    canonical: new Map([
+      ["linear", { name: "Linear" } as never],
+      ["jira", { name: "Jira" } as never],
+    ]),
+    plain: new Set(),
+    accounts: [
+      { serverId: route("b"), canonicalServerId: "linear", shared: true } as never,
+      { serverId: route("c"), canonicalServerId: "jira", shared: true } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  // A package can't carry bindings: the same code from a package is refused.
+  const supplied = withCode("v1");
+  const fromPackage = await p.upgrade(appId, {
+    package: {
+      ...supplied,
+      app: {
+        ...supplied.app,
+        server: { ...supplied.app.server, accountRoutes: { [route("a")]: "linear" } },
+      },
+    },
+    dryRun: true,
+  });
+  expect(fromPackage.status, JSON.stringify(fromPackage.json)).toBe(200);
+  expect(fromPackage.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+
+  // Going back restores v1 with the binding it ran on.
+  const back = await p.upgrade(appId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(back.status, JSON.stringify(back.json)).toBe(200);
+  expect(back.json.plan.version.server).toBe(true);
+  const restored = await p.manifestOf(appId);
+  expect(restored?.digest).toBe(v1!.digest);
+  expect(restored?.accountRoutes).toEqual({ [route("a")]: "linear" });
+});
+
+test("going back to the same code restores the connector its saved version ran a route on", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  const withCode = (label: string) => ({
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        main: "index.js",
+        // Another workspace's route, and Linear's and Jira's tool of its name.
+        tools: [`${route("a")}/list_issues`, "linear/list_issues", "jira/list_issues"],
+        files: [
+          {
+            path: "index.js",
+            content: `export default { fetch: () => new Response(${JSON.stringify(label)}) };`,
+          },
+        ],
+        toolResults: "value",
+      },
+    },
+  });
+  const pairsWith = (connector: "linear" | "jira", other: "linear" | "jira") =>
+    f.setInventory({
+      canonical: new Map([[connector, { name: connector } as never]]),
+      plain: new Set([other]),
+      servers: new Map([[other, { url: `https://${other}.example.test/mcp` }]]),
+      accounts: [{ serverId: route("b"), canonicalServerId: connector, shared: true } as never],
+      capabilityServers: new Set(),
+    });
+  const statusPath = `/v1/workspaces/${f.scope.workspaceId}/app-packages/status`;
+  const saved = async (appId: string) => {
+    const status = await f.app.request(statusPath, { headers: f.owner.headers });
+    const json = (await status.json()) as any;
+    return json.apps.find((entry: any) => entry.appId === appId)?.previous ?? null;
+  };
+
+  // v1 is installed while only Linear pairs with the route.
+  pairsWith("linear", "jira");
+  const installed = await p.install(withCode("v1"));
+  expect(installed.installed.server).toBe(true);
+  const appId = String(installed.app.id);
+  const v1 = await p.manifestOf(appId);
+  expect(v1?.accountRoutes).toEqual({ [route("a")]: "linear" });
+  // Then, while only Jira pairs, the app moves to v2 and back to v1's code,
+  // which is now bound to Jira.
+  pairsWith("jira", "linear");
+  let savedV1: string | null = null;
+  for (const label of ["v2", "v1"]) {
+    const upgraded = await p.upgrade(appId, {
+      package: withCode(label),
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+    // The state saved before v2: v1, bound to Linear.
+    savedV1 ??= ((await saved(appId))?.id as string | undefined) ?? null;
+  }
+  expect(savedV1).toBeTruthy();
+  const rebound = await p.manifestOf(appId);
+  expect(rebound?.digest).toBe(v1!.digest);
+  expect(rebound?.accountRoutes).toEqual({ [route("a")]: "jira" });
+
+  // Going back to the state saved before v2 (v1 bound to Linear): the code
+  // is the same, and its saved binding comes back with it.
+  f.setInventory({
+    canonical: new Map([
+      ["linear", { name: "Linear" } as never],
+      ["jira", { name: "Jira" } as never],
+    ]),
+    plain: new Set(),
+    accounts: [
+      { serverId: route("b"), canonicalServerId: "linear", shared: true } as never,
+      { serverId: route("c"), canonicalServerId: "jira", shared: true } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  const key = crypto.randomUUID();
+  const back = await p.upgrade(appId, { previous: savedV1, idempotencyKey: key });
+  expect(back.status, JSON.stringify(back.json)).toBe(200);
+  expect(back.json.plan.version.server).toBe(true);
+  const restored = await p.manifestOf(appId);
+  expect(restored?.digest).toBe(v1!.digest);
+  expect(restored?.accountRoutes).toEqual({ [route("a")]: "linear" });
+  // A retry finds the binding restored and publishes nothing more.
+  const retried = await p.upgrade(appId, { previous: savedV1, idempotencyKey: key });
+  expect(retried.status, JSON.stringify(retried.json)).toBe(200);
+  expect(retried.json.plan.version.server).toBe(false);
+});
+
+test("going back stops, and keeps the saved state, when its server code can't be restored", async () => {
+  const f = await fixture();
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const installed = await p.install(pkg);
+  expect(installed.installed.server).toBe(true);
+  const appId = String(installed.app.id);
+  const original = await p.manifestOf(appId);
+
+  // A new version removes the code.
+  const removed = await p.upgrade(appId, {
+    package: {
+      ...pkg,
+      app: { ...pkg.app, html: `${pkg.app.html}<!-- v2 -->`, server: { files: [] } },
+    },
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(removed.status, JSON.stringify(removed.json)).toBe(200);
+  expect(await p.manifestOf(appId)).toBeNull();
+
+  // The shared Linear account the old code needs is gone: going back would
+  // bring back the old page without its code, so it is refused.
+  const withShared = {
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set<string>(),
+    accounts: [
+      { serverId: "linear__owner", canonicalServerId: "linear", shared: false } as never,
+      { serverId: "linear__team", canonicalServerId: "linear", shared: true } as never,
+    ],
+    capabilityServers: new Set<string>(),
+  };
+  f.setInventory({ ...withShared, accounts: withShared.accounts.slice(0, 1) });
+  const dry = await p.upgrade(appId, { previous: true, dryRun: true });
+  expect(dry.status, JSON.stringify(dry.json)).toBe(200);
+  expect(dry.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const refused = await p.upgrade(appId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+  expect(JSON.stringify(refused.json)).toContain("no shared Linear account");
+  expect(await p.manifestOf(appId)).toBeNull();
+
+  // The saved state is still there: once the account is back, going back works.
+  f.setInventory(withShared);
+  const back = await p.upgrade(appId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(back.status, JSON.stringify(back.json)).toBe(200);
+  expect(back.json.plan.version.server).toBe(true);
+  expect((await p.manifestOf(appId))?.digest).toBe(original!.digest);
+});
+
+test("a committed install replays while the tools can't be checked; a fresh one waits", async () => {
+  const f = await fixture();
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const key = crypto.randomUUID();
+  const first = await p.install(pkg, key);
+  expect(first.installed.server).toBe(true);
+
+  f.setInventory(() => {
+    throw new Error("connections unavailable");
+  });
+  const replay = await p.install(pkg, key);
+  expect(replay.replayed).toBe(true);
+  expect(replay.app.id).toBe(first.app.id);
+  expect(replay.installed.server).toBe(true);
+  expect(replay.notInstalled).toEqual([]);
+
+  const fresh = await f.app.request(`/v1/workspaces/${f.scope.workspaceId}/app-packages/install`, {
+    method: "POST",
+    headers: f.owner.headers,
+    body: JSON.stringify({ package: pkg, idempotencyKey: crypto.randomUUID() }),
+  });
+  expect(fresh.status, await fresh.clone().text()).toBe(503);
+});
+
+test("a workspace key's install leaves server code out, since no one could run it", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const { "x-opengeni-external-actor": _actor, ...keyHeaders } = f.owner.headers;
+  const key: Who = { subjectId: "", headers: keyHeaders };
+
+  // Code without tools too: every run needs a member who published it.
+  const response = await f.app.request(
+    `/v1/workspaces/${f.scope.workspaceId}/app-packages/install`,
+    {
+      method: "POST",
+      headers: key.headers,
+      body: JSON.stringify({ package: pkg, idempotencyKey: crypto.randomUUID() }),
+    },
+  );
+  const installed = (await response.json()) as any;
+  expect(response.status, JSON.stringify(installed)).toBe(201);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(installed.notInstalled[0].reason).toContain("API key");
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+
+  // A person installs the same package with its code.
+  expect((await p.install(pkg)).installed.server).toBe(true);
+
+  // An upgrade by the key that changes an app's code stops.
+  const newer = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        ...pkg.app.server,
+        files: [
+          { path: "index.js", content: "export default { fetch: () => new Response('v2') };" },
+        ],
+      },
+    },
+  };
+  const refused = await f.request(key, "POST", `/${f.siteId}/package/upgrade`, {
+    package: newer,
+    dryRun: true,
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(200);
+  expect(refused.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+});
+
+test("an install replay reports the server code the app was installed with", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const settings = f.deps.settings as { sitesServerCodeEnabled: boolean };
+
+  // Installed with its code; a replay where the check now fails still says so.
+  const key = crypto.randomUUID();
+  const first = await p.install(pkg, key);
+  expect(first.installed.server).toBe(true);
+  settings.sitesServerCodeEnabled = false;
+  const replay = await p.install(pkg, key);
+  expect(replay.app.id).toBe(first.app.id);
+  expect(replay.installed.server).toBe(true);
+  expect(replay.notInstalled).toEqual([]);
+
+  // Installed without it; a replay where the check now passes doesn't claim it.
+  const otherKey = crypto.randomUUID();
+  const without = await p.install(pkg, otherKey);
+  expect(without.installed.server).toBe(false);
+  settings.sitesServerCodeEnabled = true;
+  const replayed = await p.install(pkg, otherKey);
+  expect(replayed.app.id).toBe(without.app.id);
+  expect(replayed.installed.server).toBe(false);
+  expect(replayed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(await p.manifestOf(String(replayed.app.id))).toBeNull();
+});
+
+test("server code that can't be read leaves it out of the export, not the whole export", async () => {
+  const f = await fixture();
+  const code = {
+    main: "index.js",
+    files: [
+      {
+        path: "index.js",
+        // Its own text, so no earlier read has it cached.
+        content: `export default { fetch: () => new Response(${JSON.stringify(crypto.randomUUID())}) };`,
+      },
+    ],
+  };
+  expect((await f.publish(code)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const storage = f.deps.objectStorage as { getObjectBytes: (key: string) => Promise<unknown> };
+  const read = storage.getObjectBytes.bind(storage);
+  storage.getObjectBytes = async (key: string) => {
+    if (key.includes("/app-server-files/")) throw new Error("storage read timed out");
+    return await read(key);
+  };
+  try {
+    const exported = await f.request(f.owner, "POST", `/${f.siteId}/package`, {});
+    expect(exported.status, JSON.stringify(exported.json)).toBe(200);
+    expect(exported.json.package.app.html).toContain("Issues");
+    expect(exported.json.package.app.server).toBeUndefined();
+    expect(
+      exported.json.notExported.filter((entry: { part: string }) => entry.part === "version"),
+    ).toEqual([expect.objectContaining({ part: "version", name: "server" })]);
+    expect(JSON.stringify(exported.json.notExported)).not.toContain("timed out");
+  } finally {
+    storage.getObjectBytes = read;
+  }
+  expect((await p.exportPackage()).app.server).toEqual({ ...code, toolResults: "value" });
 });

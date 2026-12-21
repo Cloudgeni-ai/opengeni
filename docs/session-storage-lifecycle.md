@@ -46,13 +46,20 @@ Sets are introduced expand/contract, because binaries that predate migration
    after a rollback) changes a session's folders by writing the inline value
    alone; a trigger then forgets the row's set, so readers return the new
    inline folders rather than the old set. Storage does not shrink yet.
-2. Once that release is the previous production release, the next one stops
-   writing the inline copy and moves existing rows to sets with a batched
-   backfill, one session per transaction. Clearing an inline value logs the
-   deletion of its TOAST chunks, not their content: about 15 KB of
-   write-ahead log per session with a 0.5 MB stored value, spread over the
-   backfill rather than in one transaction (see
-   [the measurements](benchmarks/session-skill-sets.md)).
+2. Once that release is the previous production release, the next one
+   (migrations 2041 to 2045) stops writing the inline copy and moves existing
+   rows to sets with a batched backfill (2043, 200 sessions per transaction,
+   resumable). A trigger clears the inline copy whenever a row names a set,
+   so the previous release's dual writes during the rollout leave no copy
+   behind, and the 1860 trigger that forgot a set on an inline-only write
+   goes with the last binary that could make one. The scheduled-run identity
+   fence compares the folders a chat carries (its set, or its inline value
+   when it names none). Clearing an inline value logs the deletion of its
+   TOAST chunks, not their content: about 15 KB of write-ahead log per
+   session with a 0.5 MB stored value, spread over the backfill rather than
+   in one transaction. Afterwards a write of a session's folders logs about
+   2 KB instead of a compressed copy of the folders (about 700 KB for 1.5 MB
+   of folders; see [the measurements](benchmarks/session-skill-sets.md)).
 3. The freed space is reusable inside PostgreSQL at once. To return it to
    the operating system, rewrite `sessions` afterwards (see "Returning disk
    space" below).
@@ -75,6 +82,20 @@ code units, 2 Ki–64 Ki units per chunk, never splitting a surrogate pair), so
 consecutive attempts share every chunk except the changed tail. Chunk
 parameters affect only deduplication, never correctness: hydration
 concatenates the chunks.
+
+The conversation does not grow at the end of the body, though: `input` (or
+`messages`) is followed by `tools` and the request settings, so new items land
+in the middle. A plain rolling-hash pass would replace the chunk spanning that
+point on every request, usually tens of kilobytes of unchanged text, and leave
+the old chunk for the collector. So the chunker also cuts at the body's JSON
+structure. The `]` closing an array that is a top-level member's value starts
+a new chunk, so what follows the array is chunked the same however long the
+array is. The array's open end (the text since the last hash boundary) is cut
+at its item separators into pieces of at least the minimum length. Appending
+an item then replaces at most one short piece, until the hash finds a
+boundary in the new text and one chunk replaces the pieces it covers. The cuts
+only steer boundaries: a body that is not a JSON object is chunked by the hash
+alone, and stored snapshots chunked either way hydrate the same.
 
 `packages/db/src/session-content-blobs.ts` is the only encoder and hydrator.
 Every reader selects `content_refs` and hydrates; a NULL value is the legacy
@@ -139,10 +160,15 @@ a reference as a NULL value:
    creates the collector without runtime `EXECUTE` (the previous release
    rejects a grant on a definer it does not know), so the pass reports it
    unavailable; there is nothing to collect yet.
-2. Once that release is the previous production release, the next one grants
-   the collector and stores new tool catalog entries as references. Existing
-   inline rows stay valid and leave with their sessions' archives, so no
-   backfill rewrites them.
+2. Once that release is the previous production release, the next one
+   (migration 2064) grants the collector and stores new tool catalog entries
+   as references: `persistAttemptToolCatalog` writes an entry the session
+   does not hold yet once per workspace, inserting the value only when the
+   workspace does not hold it either, and a reference row in the session.
+   Existing inline rows stay valid and leave with their sessions' archives,
+   so no backfill rewrites them. A new session's catalog then logs its
+   reference rows instead of every entry again (see
+   [the measurements](benchmarks/session-content-writes.md)).
 
 ### Legacy compaction
 
@@ -201,6 +227,16 @@ blobs stay. The lock is held for about as long as deleting one batch, and a
 session with nothing to collect never takes it. A reader never sees a snapshot
 whose blobs were deleted between two statements. Archived and archiving
 sessions are skipped; their blobs leave with the archive purge.
+
+A tool catalog names one blob per tool, hundreds per catalog, and nearly
+every attempt of a session carries the same catalog. Since migration 2065
+each catalog row has `entry_set_digest`, the SHA-256 of its entry list,
+derived by a trigger on every insert and every update of `content_refs` (a
+written value is derived again). Rows with the same key name the same
+digests, so the collector expands one catalog per distinct key and every row
+without one; a long session costs its distinct catalogs, not its attempts.
+Rows stored before 2065 were filled by 2068 in batches (see
+[the measurements](benchmarks/session-content-writes.md)).
 
 Migration 1359 created both routines without runtime `EXECUTE`, because the
 previous release rejected a grant on a definer it did not know; 1697 grants
@@ -463,8 +499,14 @@ root's) come back:
   worker downloads the bundle, verifies its size and SHA-256 against the
   manifest, its header against the session and each table's rows against the
   footer counts, then, in one transaction, returns the session to live and
-  re-inserts the purged rows exactly as they were (rows still present are
-  kept). Only that transaction may leave the archived state: it marks itself
+  re-inserts the purged rows exactly as they were. A bundle row whose primary
+  key is still in the database (a scheduled run's occurrence update and the
+  history it delivered, which the purge keeps) is kept as it is and never
+  offered to the insert: BEFORE INSERT triggers run before `ON CONFLICT`, so
+  re-offering it would run that table's acceptance fences on a row accepted
+  long ago (an occurrence's run is no longer queued, so they refuse it).
+  Purged rows are inserted as new and pass every fence. Only that
+  transaction may leave the archived state: it marks itself
   with the transaction-local `opengeni.session_content_restore` setting, which
   the session guard checks. Either every row is back and the chat is live, or
   nothing changed and the workflow retries.

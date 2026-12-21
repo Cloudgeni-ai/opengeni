@@ -44,6 +44,7 @@ import { createObservability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { releaseTurnSandboxAfterWriterDrain } from "../src/activities/agent-turn/quiescence";
 import type { ActivityServices } from "../src/activities/types";
 import {
   maybePersistWarmWorkspaceSnapshot,
@@ -606,12 +607,14 @@ describe("checkpoints of held boxes between turns", () => {
     expect(row!.archive_generation).toBeNull();
   });
 
-  test("identical streamed tar revalidates the stored object without a new upload or slot rotation; corrupt bytes are repaired", async () => {
+  test("identical streamed tar revalidates the stored object by version without a read, upload or slot rotation; a replaced object is repaired", async () => {
     const fixture = await heldBoxFixture({ heldBy: "interaction", persistence: "tar" });
     const provider = modalProvider(undefined, "tar");
     const bytes = Buffer.alloc(1024);
     let reads = 0;
     let puts = 0;
+    let rangeReads = 0;
+    let version = "v1";
     let stored = Buffer.alloc(0);
     Object.assign(provider.session, {
       hydrateWorkspaceTarStream: async () => {},
@@ -630,10 +633,14 @@ describe("checkpoints of held boxes between turns", () => {
         stored = Buffer.concat(parts);
       },
       async headObject() {
-        return { ContentLength: stored.length, VersionToken: "v1" };
+        return { ContentLength: stored.length, VersionToken: version };
       },
       async getObjectRange(input: { start: number; endInclusive: number }) {
-        return { bytes: stored.subarray(input.start, input.endInclusive + 1), versionToken: "v1" };
+        rangeReads++;
+        return {
+          bytes: stored.subarray(input.start, input.endInclusive + 1),
+          versionToken: version,
+        };
       },
     } as unknown as ObjectStorage;
     const activities = createSandboxLeaseActivities(
@@ -657,18 +664,36 @@ describe("checkpoints of held boxes between turns", () => {
     };
     const first = await save();
     expect(first.workspaceArchiveRef).toBeDefined();
+    // The upload's own readback proved this version.
+    expect(first.workspaceArchiveRef.versionTokenSha256).toBe(
+      createHash("sha256").update("v1").digest("hex"),
+    );
+    expect(rangeReads).toBe(1);
     const second = await save();
     expect(second.workspaceArchiveRef).toEqual(first.workspaceArchiveRef);
     expect(second.workspaceArchiveMeta).toEqual(first.workspaceArchiveMeta);
     expect(second.workspaceArchivePrevRef).toBeUndefined();
-    expect([reads, puts]).toEqual([1, 1]);
+    // Proved by HEAD: nothing read from the box or from storage.
+    expect([reads, puts, rangeReads]).toEqual([1, 1, 1]);
+    // The object was replaced (any write changes its version) with bad bytes:
+    // the full readback finds them, and a fresh capture is uploaded.
     stored[0] = 1;
+    version = "v2";
     const repaired = await save();
     expect(repaired.workspaceArchiveRef.key).not.toBe(first.workspaceArchiveRef.key);
     expect([reads, puts]).toEqual([2, 2]);
+    const readsAfterRepair = rangeReads;
     const third = await save();
     expect(third.workspaceArchivePrevRef).toEqual(repaired.workspaceArchivePrevRef);
-    expect([reads, puts]).toEqual([2, 2]);
+    expect([reads, puts, rangeReads]).toEqual([2, 2, readsAfterRepair]);
+    // A locator written before versions were recorded is read in full once,
+    // then records the version and is proved by HEAD again.
+    await admin`update sandbox_leases set resume_state = resume_state #- '{sessionState,workspaceArchiveRef,versionTokenSha256}' where id = ${fixture.leaseId}`;
+    const legacy = await save();
+    expect(legacy.workspaceArchiveRef).toEqual(third.workspaceArchiveRef);
+    expect([reads, puts, rangeReads]).toEqual([2, 2, readsAfterRepair + 1]);
+    await save();
+    expect([reads, puts, rangeReads]).toEqual([2, 2, readsAfterRepair + 1]);
   }, 60_000);
 
   test("Modal tar saves while an interaction stays open between turns and repeats at the interval", async () => {
@@ -1266,6 +1291,66 @@ describe("checkpoints of held boxes between turns", () => {
       update sandbox_leases set lease_epoch = lease_epoch + 1 where id = ${fixture.leaseId}
       returning untracked_writer_since`;
     expect(rolled!.untracked_writer_since).toBeNull();
+  }, 60_000);
+
+  test("after failed handoff release the skipped checkpoint survives losing the box", async () => {
+    const fixture = await heldBoxFixture({ heldBy: "viewer", keepTurn: true });
+    const [tab] = await admin<{ holder_id: string }[]>`
+      select holder_id from sandbox_lease_holders where lease_id = ${fixture.leaseId}
+        and kind = 'viewer'`;
+    await removeHolder(fixture, tab!.holder_id);
+    const { turnId, sessionId, attemptId } = fixture.attempt;
+    await admin`update session_turn_attempts set state = 'closed', outcome = 'completed',
+      closed_at = now(), quiesced_at = now() where id = ${attemptId}`;
+    await admin`update session_turns set status = 'completed', finished_at = now(),
+      active_attempt_id = null where id = ${turnId}`;
+    await admin`update sessions set status = 'idle', active_turn_id = null where id = ${sessionId}`;
+    const { accountId, workspaceId, sandboxGroupId } = fixture;
+    const provider = modalProvider();
+    const failure = new Error("release transaction aborted");
+    let attempts = 0;
+    await expect(
+      releaseTurnSandboxAfterWriterDrain(
+        {
+          release: async () => {
+            attempts++;
+            throw failure;
+          },
+        },
+        {
+          retryDelayMs: 0,
+          deferredSnapshot: () =>
+            maybePersistWarmWorkspaceSnapshot(
+              {
+                db,
+                settings: SETTINGS,
+                objectStorage: null,
+                observability: createObservability(SETTINGS, { component: "worker-test" }),
+              },
+              { accountId, workspaceId, sandboxGroupId, sessionId, turnId, attemptId },
+              provider.session,
+              EPOCH,
+            ),
+        },
+      ),
+    ).rejects.toBe(failure);
+    expect(attempts).toBe(3);
+    expect(provider.snapshots()).toBe(1);
+    const saved = await readLease(db, workspaceId, sandboxGroupId);
+    expect(saved?.archiveComplete).toBe(true);
+    expect(saved?.currentCheckpointArtifactId).toBeTruthy();
+    const loss = await markWarmLeaseInstanceLost(db, {
+      accountId,
+      workspaceId,
+      sandboxGroupId,
+      expectedEpoch: EPOCH,
+      expectedInstanceId: fixture.instanceId,
+      expectedBackend: "modal",
+    });
+    expect(loss.status).toBe("marked");
+    expect((await readLease(db, workspaceId, sandboxGroupId))?.currentCheckpointArtifactId).toBe(
+      saved!.currentCheckpointArtifactId,
+    );
   }, 60_000);
 
   test("a turn's heartbeat checkpoint runs around an open viewer instead of skipping", async () => {

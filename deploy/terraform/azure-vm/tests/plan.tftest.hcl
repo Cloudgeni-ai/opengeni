@@ -87,6 +87,29 @@ variables {
   }
 }
 
+run "elastic_group_keeps_only_the_control_vm_fixed" {
+  command = plan
+  variables {
+    host_count = 0
+    host_scaling = {
+      hostMemoryMib = 8192
+      hostCpuMillis = 3500
+      hostDiskMib   = 65536
+      min           = 0
+      max           = 3
+      workingHours  = "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
+    }
+  }
+  assert {
+    condition     = length(module.elastic) == 1 && length(azurerm_linux_virtual_machine.host) == 0 && length(azurerm_linux_virtual_machine.stack) == 1 && length(azurerm_key_vault_secret.host) == 0
+    error_message = "only the control VM stays fixed; VM enrollment needs no shared certificate"
+  }
+  assert {
+    condition     = length(azurerm_nat_gateway.elastic) == 1 && length(local.machine_cidrs) == 2 && length(local.admin_cidrs) == length(var.allowed_cidrs) + 3 && azurerm_subnet.elastic[0].address_prefixes != azurerm_subnet.main[0].address_prefixes
+    error_message = "elastic guests need their own NAT address admitted by both HTTPS and Caddy"
+  }
+}
+
 run "each_host_has_its_own_identity_state_disk_and_certificate" {
   command = apply
 
@@ -105,6 +128,10 @@ run "each_host_has_its_own_identity_state_disk_and_certificate" {
   assert {
     condition     = length([for a in azurerm_role_assignment.host : a if a.scope == azurerm_key_vault.main.id || a.scope == azurerm_storage_account.main.id]) == 0
     error_message = "no host gets a vault-wide or account-wide grant"
+  }
+  assert {
+    condition     = length(azurerm_virtual_network.main) == 1 && length(azurerm_subnet.main) == 1 && length(azurerm_subnet_network_security_group_association.main) == 1 && length(azurerm_network_interface_security_group_association.host) == 0 && length(azurerm_public_ip.host) == 2 && alltrue([for n in azurerm_network_interface.host : n.ip_configuration[0].subnet_id == azurerm_subnet.main[0].id && n.ip_configuration[0].public_ip_address_id == azurerm_public_ip.host[0].id])
+    error_message = "without host_subnet_id the machines keep this module's network, its subnet rules and a public address each"
   }
 }
 
@@ -126,6 +153,10 @@ run "machines_sync_their_roles_from_the_deployment_container" {
   assert {
     condition     = alltrue([for b in azurerm_storage_blob.host_env : endswith(b.source_content, "export BLOCK='168.63.129.16/32'\n")])
     error_message = "every host blocks Azure's WireServer for its guests"
+  }
+  assert {
+    condition     = alltrue([for b in azurerm_storage_blob.host_env : !strcontains(b.source_content, "HOST_ARGS")])
+    error_message = "without host_args the hosts get no HOST_ARGS"
   }
   assert {
     condition     = strcontains(local.no_ssh, "rm -f ~azureuser/.ssh/authorized_keys")
@@ -182,6 +213,43 @@ run "one_machine_runs_opengeni_and_its_sandboxes" {
   }
 }
 
+run "host_args_reach_every_host" {
+  command   = apply
+  state_key = "reach"
+
+  variables {
+    host_count                 = 1
+    opengeni_vm_runs_sandboxes = true
+    stack_vm_size              = "Standard_D8s_v6"
+    host_args                  = "--reach llm.internal.example.com:443 --reach kv-example.vault.azure.net:443"
+  }
+
+  assert {
+    condition     = keys(azurerm_storage_blob.host_env) == ["opengeni-host-1", "opengeni-vm"] && alltrue([for b in azurerm_storage_blob.host_env : endswith(b.source_content, "export BLOCK='168.63.129.16/32'\nexport HOST_ARGS='--reach llm.internal.example.com:443 --reach kv-example.vault.azure.net:443'\n")])
+    error_message = "every host's settings, the Opengeni VM's own included, keep the WireServer block and carry host_args as HOST_ARGS"
+  }
+}
+
+run "refuses_host_args_with_shell_characters" {
+  command = plan
+
+  variables {
+    host_args = "--reach x:443'; reboot; '"
+  }
+
+  expect_failures = [var.host_args]
+}
+
+run "refuses_host_args_repeating_an_install_flag" {
+  command = plan
+
+  variables {
+    host_args = "--reach llm.internal.example.com:443 --memory-profile bare-metal"
+  }
+
+  expect_failures = [var.host_args]
+}
+
 run "hosts_join_an_existing_control_plane" {
   command   = apply
   state_key = "hosts_only"
@@ -199,6 +267,179 @@ run "hosts_join_an_existing_control_plane" {
     condition     = azurerm_network_security_rule.host_from_control.source_address_prefixes == toset(["203.0.113.21/32"]) && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export ADVERTISE='public'") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export CONTROL_URL='https://203.0.113.20:8443'")
     error_message = "compute-control dials the hosts' public addresses from its own"
   }
+  assert {
+    condition     = length(azurerm_virtual_network.main) == 1 && length(azurerm_subnet_network_security_group_association.main) == 1 && length(azurerm_network_interface_security_group_association.host) == 0 && length(azurerm_public_ip.host) == 2 && length(output.host_public_ips) == 2 && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export PUBLIC_IP='198.51.100.7'")
+    error_message = "without host_subnet_id, hosts of an existing control plane keep this module's network and their public addresses"
+  }
+}
+
+run "host_args_reach_hosts_of_an_existing_control_plane" {
+  command   = apply
+  state_key = "hosts_only"
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://203.0.113.20:8443", dial_cidrs = ["203.0.113.21/32"] }
+    host_args        = "--reach llm.internal.example.com:443"
+  }
+
+  assert {
+    condition     = length(azurerm_storage_blob.host_env) == 2 && alltrue([for b in azurerm_storage_blob.host_env : endswith(b.source_content, "export BLOCK='168.63.129.16/32'\nexport HOST_ARGS='--reach llm.internal.example.com:443'\n")])
+    error_message = "hosts joining an existing control plane carry host_args as HOST_ARGS too"
+  }
+}
+
+run "refuses_moving_public_hosts_into_a_subnet" {
+  command   = plan
+  state_key = "hosts_only"
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://203.0.113.20:8443", dial_cidrs = ["203.0.113.21/32"] }
+    host_subnet_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts"
+  }
+
+  expect_failures = [terraform_data.fixed]
+}
+
+run "private_hosts_join_an_existing_subnet" {
+  command   = apply
+  state_key = "private_hosts"
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+    host_subnet_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts"
+  }
+
+  assert {
+    condition     = length(azurerm_linux_virtual_machine.stack) == 0 && length(azurerm_linux_virtual_machine.host) == 2 && length(azurerm_public_ip.host) == 0 && length(azurerm_public_ip.stack) == 0 && length(output.host_public_ips) == 0
+    error_message = "private hosts: no Opengeni VM and no public address anywhere"
+  }
+  assert {
+    condition     = length(azurerm_virtual_network.main) == 0 && length(azurerm_subnet.main) == 0 && length(azurerm_subnet_network_security_group_association.main) == 0
+    error_message = "private hosts: this module creates no network and attaches nothing to the operator's subnet"
+  }
+  assert {
+    condition     = alltrue([for n in azurerm_network_interface.host : n.ip_configuration[0].subnet_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts" && n.ip_configuration[0].public_ip_address_id == null]) && length(output.host_private_ips) == 2
+    error_message = "each private host has one interface, in the given subnet, with no public address"
+  }
+  assert {
+    condition     = length(azurerm_network_interface_security_group_association.host) == 2 && alltrue([for a in azurerm_network_interface_security_group_association.host : a.network_security_group_id == azurerm_network_security_group.main.id]) && length(azurerm_network_interface_application_security_group_association.host) == 2
+    error_message = "the inbound rules sit on each private host's interface"
+  }
+  assert {
+    condition     = azurerm_network_security_rule.host_from_control.source_address_prefixes == toset(["10.60.0.0/20"]) && azurerm_network_security_rule.host_from_control.destination_port_range == "7443" && azurerm_network_security_rule.deny_vnet.access == "Deny" && azurerm_network_security_rule.deny_vnet.source_address_prefix == "VirtualNetwork" && length(azurerm_network_security_rule.ssh) == 0 && length(azurerm_network_security_rule.https) == 0 && length(azurerm_network_security_rule.acme) == 0
+    error_message = "a private host takes 7443 from dial_cidrs and nothing else, from inside the network either"
+  }
+  assert {
+    condition     = alltrue([for b in azurerm_storage_blob.host_env : strcontains(b.source_content, "export ADVERTISE='private'") && strcontains(b.source_content, "export PUBLIC_IP=''") && strcontains(b.source_content, "export CONTROL_URL='https://compute.internal.example.com:8443'") && endswith(b.source_content, "export BLOCK='168.63.129.16/32'\n")])
+    error_message = "a private host registers its private address, has no public one to block, and keeps the WireServer block"
+  }
+}
+
+run "host_args_and_ssh_reach_private_hosts" {
+  command   = apply
+  state_key = "private_hosts"
+
+  variables {
+    allowed_cidrs    = ["10.60.32.0/27"]
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+    host_subnet_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts"
+    host_args        = "--reach opengeni.internal.example.com:443 --reach relay.internal.example.com:443"
+    ssh_public_key   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz operator"
+  }
+
+  assert {
+    condition     = length(azurerm_storage_blob.host_env) == 2 && alltrue([for b in azurerm_storage_blob.host_env : endswith(b.source_content, "export BLOCK='168.63.129.16/32'\nexport HOST_ARGS='--reach opengeni.internal.example.com:443 --reach relay.internal.example.com:443'\n")])
+    error_message = "private hosts carry host_args as HOST_ARGS: the internal names their sandboxes may reach"
+  }
+  assert {
+    condition     = length(azurerm_network_security_rule.ssh) == 1 && azurerm_network_security_rule.ssh[0].source_address_prefixes == toset(["10.60.32.0/27"]) && length(azurerm_public_ip.host) == 0
+    error_message = "with ssh_public_key, SSH to private hosts opens to allowed_cidrs only, over their private addresses"
+  }
+}
+
+run "a_subnet_id_as_azure_spells_it_is_the_same_subnet" {
+  command   = plan
+  state_key = "private_hosts"
+
+  variables {
+    allowed_cidrs    = ["10.60.32.0/27"]
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+    host_subnet_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/network-rg/providers/microsoft.network/virtualnetworks/aks/subnets/sandbox-hosts"
+    host_args        = "--reach opengeni.internal.example.com:443 --reach relay.internal.example.com:443"
+    ssh_public_key   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz operator"
+  }
+
+  assert {
+    condition     = alltrue([for n in azurerm_network_interface.host : n.ip_configuration[0].subnet_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts"])
+    error_message = "the fixed segments of a subnet id reach AzureRM in the spelling it accepts (/resourceGroups/, Microsoft.Network, virtualNetworks), so an id Azure printed as /resourcegroups/ plans, and names the same subnet as before"
+  }
+}
+
+run "a_subnet_id_in_another_name_casing_is_the_same_subnet" {
+  command   = plan
+  state_key = "private_hosts"
+
+  variables {
+    allowed_cidrs    = ["10.60.32.0/27"]
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+    host_subnet_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/Network-RG/providers/Microsoft.Network/virtualNetworks/AKS/subnets/Sandbox-Hosts"
+    host_args        = "--reach opengeni.internal.example.com:443 --reach relay.internal.example.com:443"
+    ssh_public_key   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz operator"
+  }
+
+  assert {
+    condition     = terraform_data.fixed.input.host_subnet_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/network-rg/providers/microsoft.network/virtualnetworks/aks/subnets/sandbox-hosts"
+    error_message = "Azure treats resource names as the same in any casing, so the subnet recorded at the first apply is compared in lower case and an id Azure answers as Network-RG still plans"
+  }
+}
+
+run "refuses_leaving_the_subnet_after_the_first_apply" {
+  command   = plan
+  state_key = "private_hosts"
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+  }
+
+  expect_failures = [terraform_data.fixed]
+}
+
+run "refuses_private_hosts_without_an_existing_control_plane" {
+  command = plan
+
+  variables {
+    host_subnet_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts"
+  }
+
+  expect_failures = [var.host_subnet_id]
+}
+
+run "refuses_a_subnet_of_another_subscription" {
+  command = plan
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+    host_subnet_id   = "/subscriptions/00000000-0000-0000-0000-000000000009/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts"
+  }
+
+  expect_failures = [var.host_subnet_id]
+}
+
+run "refuses_a_subnet_that_is_not_a_resource_id" {
+  command = plan
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+    host_subnet_id   = "sandbox-hosts"
+  }
+
+  expect_failures = [var.host_subnet_id]
 }
 
 run "refuses_an_opengeni_vm_without_sandboxes" {

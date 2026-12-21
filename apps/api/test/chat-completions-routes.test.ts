@@ -244,6 +244,35 @@ describe("chat completions route", () => {
     });
   });
 
+  test.each([false, true])(
+    "keeps attribution outside the provider request (stream=%s)",
+    async (stream) => {
+      const { service, calls } = fakeService();
+      const label = "tenant-a/translation";
+      const response = await post(service, {
+        model: "m",
+        messages: MESSAGES,
+        stream,
+        tenantLabel: label,
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toContain(label);
+      expect(calls[0]?.tenantLabel).toBe(label);
+      expect(calls[0]?.request).not.toHaveProperty("tenantLabel");
+    },
+  );
+
+  test.each(["", "x".repeat(257), "\u0000", "\ud800"])(
+    "rejects an invalid label before dispatch %#",
+    async (tenantLabel) => {
+      const { service, calls } = fakeService();
+      const response = await post(service, { model: "m", messages: MESSAGES, tenantLabel });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { param: "tenantLabel" } });
+      expect(calls).toHaveLength(0);
+    },
+  );
+
   test("validates the request shape with OpenAI-style errors", async () => {
     const { service } = fakeService();
     const empty = await post(service, { model: "m", messages: [] });

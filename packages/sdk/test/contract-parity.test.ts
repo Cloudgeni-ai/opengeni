@@ -20,6 +20,8 @@ import {
   ClaudeSubscriptionUsage as ContractClaudeSubscriptionUsage,
   CodexRealtimeWebrtcRequest as ContractCodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse as ContractCodexRealtimeWebrtcResponse,
+  PrepareSessionRealtimeConnectionRequest as ContractPrepareSessionRealtimeConnectionRequest,
+  PrepareSessionRealtimeConnectionResponse as ContractPrepareSessionRealtimeConnectionResponse,
   CodexRealtimeVoice as ContractCodexRealtimeVoice,
   EndSessionRealtimeRequest as ContractEndSessionRealtimeRequest,
   WorkspaceModelCatalogResponse as ContractWorkspaceModelCatalogResponse,
@@ -184,6 +186,8 @@ import type {
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
   CodexRealtimeVoice,
+  PrepareSessionRealtimeConnectionRequest,
+  PrepareSessionRealtimeConnectionResponse,
   EndSessionRealtimeRequest,
   WorkspaceModelCatalogResponse,
   CreateWorkspaceGatewayCustomModelRequest,
@@ -533,8 +537,16 @@ describe("SDK / contracts parity", () => {
     const acceptSyncResponse = (
       value: z.infer<typeof ContractSyncSessionRealtimeLedgerResponse>,
     ): SyncSessionRealtimeLedgerResponse => value;
+    const acceptPrepareRequest = (
+      value: PrepareSessionRealtimeConnectionRequest,
+    ): z.input<typeof ContractPrepareSessionRealtimeConnectionRequest> => value;
+    const acceptPrepareResponse = (
+      value: z.infer<typeof ContractPrepareSessionRealtimeConnectionResponse>,
+    ): PrepareSessionRealtimeConnectionResponse => value;
     expect(
       [
+        acceptPrepareRequest,
+        acceptPrepareResponse,
         acceptResponse,
         acceptRequest,
         acceptActivation,

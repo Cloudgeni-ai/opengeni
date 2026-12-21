@@ -106,7 +106,7 @@ function Preview() {
         }}
       >
         <AppContext.Provider value={context}>
-          <div className="og-root h-screen overflow-auto bg-bg text-fg">
+          <div className="og-root h-screen overflow-auto bg-og-bg text-og-fg">
             <main className="mx-auto max-w-[760px] px-4 py-8" data-shot="">
               <MessageTimeline
                 events={events()}

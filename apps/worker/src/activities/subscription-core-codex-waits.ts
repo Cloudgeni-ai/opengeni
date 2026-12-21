@@ -24,16 +24,22 @@ import {
   markSubscriptionCapacityWakeDelivered,
   readSubscriptionCoreCodexTurnModel,
   readSubscriptionCoreTurnIdentity,
+  readSubscriptionCapacityReleaseState,
   reconcileSubscriptionCoreCodexCapacityWait,
   reconcileSubscriptionCoreCapacityWait,
   recoverSubscriptionCoreCodexConnectionHealth,
   retrySubscriptionCapacityWakeDelivery,
+  slowCapacityReleaseLine,
+  subscriptionCapacityLine,
   subscriptionCoreCodexCapacityWaitRef,
   subscriptionCoreProvider,
+  takeCapacityReleaseTicket,
   wakeSubscriptionCoreCodexCapacityWaiters,
   withSubscriptionCapacityWakeOutboxScope,
   withSubscriptionCoreAcceptedTurn,
+  CAPACITY_RELEASE_LINE,
   type Database,
+  type SubscriptionCapacityReleaseTicket,
   type SubscriptionCoreCodexCapacityWait,
   type SubscriptionCoreCodexWaitEvaluation,
   type SubscriptionCoreCodexWakeScope,
@@ -56,6 +62,14 @@ import { workflowIdForSession } from "./common";
 export const CORE_CODEX_WAKE_DELIVERY_MAX_ATTEMPTS = 8;
 const CORE_CODEX_WAKE_DELIVERY_BATCH = 100;
 const CORE_CODEX_WAKE_CLAIM_TTL_MS = 60_000;
+/**
+ * How long a waiter holding a ticket the line has not reached rechecks with
+ * the one cheap read before it is evaluated in full again: the cadence of an
+ * ordinary parked check (15 min), well past one hold (at most 5 min) plus its
+ * timer spread (up to 60 s), so a waiter far back in line still checks
+ * cheaply.
+ */
+export const HELD_TICKET_FULL_CHECK_MS = 15 * 60_000;
 
 /** Exponential retry for one typed wake signal: 1 s doubling to 5 minutes. */
 export function coreCodexWakeRetryDelayMs(attemptCount: number): number {
@@ -81,6 +95,8 @@ type CapacityWaitStore = {
 
 export type CoreWaitBinding = CapacityWaitStore & {
   provider: SubscriptionCoreWaiterProvider;
+  /** A model unconfigured while the turn waited must not leave a permanent waiter. */
+  acceptsModel?: (settings: Settings, modelId: string) => boolean;
   readTurnModel: typeof readSubscriptionCoreCodexTurnModel;
   recoverHealth: (db: Database, identity: SubscriptionCoreTurnIdentity) => Promise<number>;
   evaluatePlacement: (
@@ -287,7 +303,13 @@ export async function evaluateCoreBlockedTurn(
   const identity = await readSubscriptionCoreTurnIdentity(services.db, input);
   if (!identity) return { kind: "revoked" };
   const model = await binding.readTurnModel(services.db, input);
-  if (!model) return { kind: "revoked" };
+  if (
+    !model ||
+    (services.settings &&
+      binding.acceptsModel &&
+      !binding.acceptsModel(services.settings, model.productModelId))
+  )
+    return { kind: "revoked" };
   await recoverCoreHealthAndWake(services, binding, identity);
   const failover = await evaluateFailoverBlockedTurn(services, binding, identity, model);
   if (failover) return failover;
@@ -470,14 +492,66 @@ export async function reconcileCoreCapacityWait(
 ): Promise<CoreCodexReconcileResult | null> {
   let waiter = await binding.getWaiterById(services.db, input);
   if (!waiter) return null;
+  if (waiter.accountId !== input.accountId || waiter.generation !== input.generation) {
+    await deliverSubscriptionCoreCodexWakes(services, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+    }).catch(() => undefined);
+    return { action: "stale" };
+  }
+  // Parked turns of one pool are released through the pool's line, in order
+  // and at a pace (capacity-release-line.ts), so capacity coming back never
+  // resumes the whole backlog at once. Only a turn that may hold a ticket
+  // reads its standing here; any other reads it once capacity is back.
+  const nowMs = input.now?.getTime() ?? Date.now();
+  const releaseLine = subscriptionCapacityLine(waiter.provider, input.accountId);
+  const readReleaseState = async () =>
+    await readSubscriptionCapacityReleaseState(services.db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: waiter!.blockedTurnId,
+      executionGeneration: waiter!.blockedTurnGeneration,
+      line: releaseLine,
+    }).catch(() => null);
+  const releaseState =
+    waiter.blockedTurnLive === false ||
+    waiter.blockedTurnHoldsReleaseTicket === false ||
+    (binding.provider === "api_key" && waiter.nextCheckAt.getTime() > nowMs)
+      ? undefined
+      : await readReleaseState();
+  const heldTicket = releaseState?.ticket ?? null;
+  // A plain timer recheck of a turn the line has not reached is this one
+  // read, without the wake repair, a usage refresh or a placement
+  // evaluation. A wake (capacity, goal or access news) or a turn that has
+  // not been evaluated in full for HELD_TICKET_FULL_CHECK_MS evaluates in
+  // full and keeps its place, so revocation, supersession and failover are
+  // never held up by the line for longer than an ordinary parked check.
+  // A waiter read without its timestamp is evaluated in full.
+  const timerRecheck =
+    waiter.wakeRevision <= waiter.observedWakeRevision &&
+    waiter.updatedAt !== undefined &&
+    nowMs - waiter.updatedAt.getTime() < HELD_TICKET_FULL_CHECK_MS;
+  if (heldTicket && !heldTicket.admitted && timerRecheck) {
+    // The admission time is on the database clock: bound it on this one, so
+    // a skewed worker clock neither spins on an immediate recheck nor waits
+    // past the longest hold.
+    return {
+      action: "waiting",
+      ...subscriptionCoreCodexCapacityWaitRef(waiter),
+      nextCheckAt: new Date(
+        Math.min(
+          Math.max(heldTicket.admitAtMs, nowMs + CAPACITY_RELEASE_LINE.minHoldMs),
+          nowMs + CAPACITY_RELEASE_LINE.maxHoldMs,
+        ),
+      ).toISOString(),
+    };
+  }
   // Repair: drain this workspace's typed wakes that a crash left behind.
   await deliverSubscriptionCoreCodexWakes(services, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
   }).catch(() => undefined);
-  if (waiter.accountId !== input.accountId || waiter.generation !== input.generation) {
-    return { action: "stale" };
-  }
   if (
     binding.provider === "api_key" &&
     waiter.blockedTurnLive !== false &&
@@ -528,11 +602,39 @@ export async function reconcileCoreCapacityWait(
             sessionId: input.sessionId,
             turnId: waiter.blockedTurnId,
           });
+  // Capacity is back for this turn: it takes its place in the pool's line
+  // (or keeps the one it holds). A turn whose retry is still held takes none
+  // (it would not use it), and when its standing could not be read, or the
+  // line cannot be reached, nothing is paced.
+  const standing =
+    evaluation.kind === "run" && waiter.blockedTurnLive !== false
+      ? releaseState === undefined
+        ? await readReleaseState()
+        : releaseState
+      : null;
+  const release: SubscriptionCapacityReleaseTicket | undefined =
+    !standing || standing.retryHeldUntilMs !== null
+      ? undefined
+      : (standing.ticket ??
+        (await takeCapacityReleaseTicket(services.db, { line: releaseLine })
+          .then((taken) => ({
+            line: releaseLine,
+            ticket: taken.ticket,
+            admitted: taken.admitted,
+            admitAtMs: taken.admitAtMs,
+          }))
+          .catch(() => undefined)));
   const result = await binding.reconcileWaiter(services.db, {
     ...input,
     evaluatedWakeRevision: waiter.wakeRevision,
     evaluation,
+    ...(release ? { release } : {}),
   });
+  if (heldTicket && evaluation.kind === "wait") {
+    // The line released this turn but its pool ran out again: the line
+    // slows, so the rest of the backlog is not released into a dry pool.
+    await slowCapacityReleaseLine(services.db, heldTicket).catch(() => undefined);
+  }
   await publishDurableSessionEvents(
     services.bus,
     input.workspaceId,

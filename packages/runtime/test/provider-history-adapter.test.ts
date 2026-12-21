@@ -12,8 +12,10 @@ import { anthropicMessages } from "../src/anthropic-messages";
 import { TURN_OPERATIONAL_NOTICE_PREFIX } from "../src/context-compaction";
 import {
   chatRouteHoistsSystemMessages,
+  isToolDisclosureText,
   MACHINE_CONTINUATION_TEXT,
   projectHistoryForProvider,
+  requestToolRouter,
   ProviderHistoryIncompatibleError,
   responsesRouteDeclaresAdditionalTools,
   responsesRouteHoistsSystemMessages,
@@ -69,6 +71,60 @@ describe("tool disclosure projection", () => {
     expect(projectHistoryForProvider(history, "responses")).toEqual(projected);
   });
 
+  test("a tool_invoke-only declaration is sent as recorded only to a request that declares tool_invoke", () => {
+    const invokeOnly = toolDisclosureItem([OBSERVE], { viaToolInvoke: true, invokeOnly: true });
+    const native = toolDisclosureItem([OBSERVE], { viaToolInvoke: false });
+    const fn = (name: string) => ({ type: "function", name });
+    const generic = requestToolRouter([fn("tool_search"), fn("tool_invoke")]);
+    const nativeSearch = requestToolRouter([
+      { type: "hosted_tool", providerData: { type: "tool_search" } },
+    ]);
+    const declared = requestToolRouter([fn(String(OBSERVE.name)), fn("exec_command")]);
+    const undeclared = requestToolRouter([fn("exec_command")]);
+    expect(generic).toEqual({ kind: "tool_invoke" });
+    expect(nativeSearch).toEqual({ kind: "native_search" });
+    expect(declared.kind).toBe("none");
+    const byName = `These tools are now available: ${String(OBSERVE.name)}. Call them by name.`;
+    const text = (item: Record<string, unknown>) =>
+      typeof item.content === "string"
+        ? item.content
+        : (item.providerData as { content: unknown }).content;
+    for (const api of ["responses", "chat", "anthropic-messages"] as const) {
+      const sent = (item: Record<string, unknown>, options = {}) =>
+        projectHistoryForProvider([item], api, options).map(text);
+      // No router given, or a generic request: the recorded text.
+      expect(sent(invokeOnly)).toEqual([invokeOnly.content]);
+      expect(sent(invokeOnly, { toolRouter: generic })).toEqual([invokeOnly.content]);
+      // Native search has no tool_invoke, and it binds a call by name.
+      expect(sent(invokeOnly, { toolRouter: nativeSearch })).toEqual([native.content]);
+      // No router: the request declares the tool itself, or the notice is left out.
+      expect(sent(invokeOnly, { toolRouter: declared })).toEqual([byName]);
+      expect(sent(invokeOnly, { toolRouter: undeclared })).toEqual([]);
+      // The earlier text also offered the call by name: sent as recorded.
+      for (const toolRouter of [nativeSearch, declared, undeclared])
+        expect(sent(disclosure, { toolRouter })).toEqual([disclosure.content]);
+    }
+    expect(isToolDisclosureText(byName)).toBe(true);
+    // A hoisting route's machine-origin user message carries the same text.
+    const hoisted = projectHistoryForProvider(
+      [{ type: "message", role: "user", content: "open the page" }, invokeOnly],
+      "responses",
+      { toolRouter: nativeSearch, runtimeNoticesAsMachineInput: true },
+    )[1] as { role: string; content: string };
+    expect(hoisted.role).toBe("user");
+    expect(hoisted.content).toEndWith(String(native.content));
+    // A route that declares the tools natively ignores the text.
+    expect(
+      projectHistoryForProvider([invokeOnly], "responses", {
+        toolRouter: undeclared,
+        declaresAdditionalTools: true,
+      })[0],
+    ).toEqual({
+      type: "unknown",
+      providerData: { type: "additional_tools", role: "developer", tools: [OBSERVE] },
+    });
+  });
+
   test("only verified Responses routes receive additional_tools", () => {
     expect(responsesRouteDeclaresAdditionalTools("codex-subscription")).toBe(true);
     for (const kind of [
@@ -91,6 +147,14 @@ describe("tool disclosure projection", () => {
     expect(String(disclosure.content)).toStartWith(
       "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n",
     );
+    // A generic disclosure recorded since invokeOnly existed: a provider that
+    // only accepts declared tool names turns a call by the tool's own name into
+    // a call to another tool, so the text offers tool_invoke alone.
+    const invokeOnly = toolDisclosureItem([OBSERVE], { viaToolInvoke: true, invokeOnly: true });
+    expect(String(invokeOnly.content)).toBe(
+      `These tools are now available through tool_invoke: pass the tool's exact name and a nested arguments object. Do not call one by its own name, which may run a different tool. Definitions:\n${JSON.stringify({ tools: [OBSERVE] })}`,
+    );
+    expect(isToolDisclosureText(String(invokeOnly.content))).toBe(true);
     const native = toolDisclosureItem([OBSERVE], { viaToolInvoke: false });
     expect(String(native.content)).toBe(
       'These tools are now available: interaction__browser_observe. Load them with tool_search using names ["interaction__browser_observe"], then call them by name.',

@@ -93,8 +93,9 @@ MCP source the trigger also holds the subscription arguments the server's
      run. Without it the run starts about 3 seconds after the first event, as
      before. The storm guard counts each run started this way; groups past
      the hour's allowance wait in the inbox. The PR reviewer's ready-made
-     trigger uses both (120 seconds), so it reviews each pull request again
-     once its pushes settle. The automation form offers both under Advanced.
+     trigger uses both (30 seconds), so it reviews each pull request again
+     soon after a push, and pushes made during a review become its next run.
+     The automation form offers both under Advanced.
    - *Overlap* keeps its existing meaning, because an event run is an ordinary
      occurrence: a run into an existing chat with `skip` needs that chat to be
      idle, and otherwise its update waits in the chat for the current turn;
@@ -365,14 +366,52 @@ has.
     three days and redelivers one on request, with its original
     `X-GitHub-Delivery`. Every 5 minutes one API replica (a lease in
     `github_webhook_reconciliations`, migration 1915) reads the App's
-    attempts back to where its last pass found everything settled and asks
-    again for each delivery none of whose attempts succeeded and whose
-    latest one got no answer, a 408, a 429 or a 5xx; a refusal (another 4xx)
-    is not repeated. Its wait is one minute after the latest attempt,
-    doubling with each attempt GitHub lists, so a delivery lost while
-    Opengeni was down arrives soon after it is back, and stored deliveries
-    skip a redelivery by its id. Only the deployment's own App, and only
-    while it sends its webhooks here; a host that provides the App
+    attempts, newest first, back to a little before the newest attempt its
+    last finished scan covered, and asks again for each delivery none of
+    whose attempts succeeded and whose latest one got no answer, a 408, a
+    429 or a 5xx; a receiver's refusal (another 4xx) is not repeated. A busy App
+    records tens of thousands of attempts a day, so the first scan can be
+    hundreds of pages: each page is saved as it is read (the scan position,
+    and per failed or redelivered delivery what its attempts say, in
+    `github_webhook_redelivery_states`, migration 2023), a pass reads for at
+    most two minutes, and the next pass continues a minute later. A page
+    that fails loses nothing read before it, and the pass still asks for
+    the redeliveries due, unless it hasn't read the scan's newest page (a
+    delivery may have succeeded since). A saved position GitHub refuses is kept until
+    GitHub refused it on three passes in a row, since a 422 can mean
+    throttling.
+    GitHub's attempt ids are past 2^53, so they are kept as exact decimal
+    text from GitHub's response to the redelivery request; a JavaScript
+    number would round them to an attempt GitHub doesn't have (404). The
+    release that added migration 2011's state saved rounded ids, so 2023
+    gives this release state of its own, which that release's replicas
+    never touch; its first scan reads back to where that release had
+    settled everything (or all three days).
+    A delivery's wait is one minute after the latest attempt, doubling with
+    each redelivery asked for, and it is asked for again only once a
+    finished scan has read past the last request. At most 40 per pass,
+    never-asked deliveries first (oldest first), then the ones asked for
+    longest ago;
+    when 40 were due the next pass follows a minute later, so a delivery
+    lost while Opengeni was down arrives soon after it is back, and stored
+    deliveries skip a redelivery by its id. A request that got no answer, a
+    408 or a 5xx (GitHub may have taken it) and a refused one (400 or 422)
+    wait like any other request, so the others go first and its wait
+    doubles. GitHub also
+    answers 422 when it throttles, so a refusal counts toward giving the
+    delivery up (at three) only when GitHub takes a later request of the
+    pass; two refusals in a row stop the pass. A delivery GitHub no longer
+    has (404 or 410) is given up at once. A failed redelivery that someone
+    else asked for waits until the scan reads the delivery's first
+    attempt, so one whose first attempt succeeded is not repeated (on the
+    first scan, one whose first attempt is before the range read is). A
+    failed
+    pass logs its step (`dependency`), the error kind and HTTP status, and
+    keeps the step and message in the row's `last_error`. Only the
+    deployment's own App, and only
+    while it sends its webhooks here (while it sends them elsewhere, what
+    was pending is dropped and later scans never read back before then); a
+    host that provides the App
     (`githubAppApi`) owns its redelivery. A delivery that fails for one of
     its workspaces still reaches the others and then answers 5xx, so that
     workspace gets it again.
@@ -613,8 +652,10 @@ are the facts workspace webhooks already send, by the same type names.
   passing the last persisted cursor and `maxAgeMs` of 6 hours. The
   verification envelope is answered with its challenge, and the subscription
   id in its header is recorded. Deliveries are verified over the raw body,
-  deduplicated on `webhook-id` and on `eventId` within the stream, and their
-  cursor watermark is persisted. `gap` marks the next stored event as possibly
+  deduplicated on `webhook-id` and on `eventId`, both within the stream, and
+  their cursor watermark is persisted. A server may send one `webhook-id` to
+  every subscription an event matches, and each stream stores and routes its
+  own copy. `gap` marks the next stored event as possibly
   preceded by missed ones. `terminated` is logged and wakes the subscription,
   which subscribes again or blocks its triggers if the server refuses. A
   delivery for a subscription Opengeni has ended, or one whose id no longer
@@ -654,8 +695,8 @@ are the facts workspace webhooks already send, by the same type names.
     events.
   - They number their errors -32011 to -32015 instead of -32023 to -32027.
     Both numberings are read the same way.
-  - Their `webhook-id` is the event's `eventId`, which deduplication already
-    covers.
+  - Their `webhook-id` is the event's `eventId`, the same for every
+    subscription the event matches, which per-stream deduplication covers.
 
   Over HTTP an unknown method can come back as a 404 carrying the JSON-RPC
   error. The error in the body decides, so a server that stops offering events

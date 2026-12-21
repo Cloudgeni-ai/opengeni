@@ -4,7 +4,7 @@ import { Avatar, AvatarFallback } from "./avatar";
 import { cn } from "../lib/cn";
 
 export const SETTINGS_SWITCHER_CLASS =
-  "w-full border-brand/25 bg-brand-strong/10 py-2 hover:border-brand/40 hover:bg-brand-strong/15";
+  "w-full border-og-accent/25 bg-og-accent-deep/10 py-2 hover:border-og-accent/40 hover:bg-og-accent-deep/15";
 
 export const ScopeSwitcherTrigger = forwardRef<
   HTMLButtonElement,
@@ -26,14 +26,14 @@ export const ScopeSwitcherTrigger = forwardRef<
       ref={ref}
       type="button"
       className={cn(
-        "group flex min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-md border border-border bg-surface-2/50 px-2 py-1.5 text-left transition-colors hover:border-border-strong hover:bg-surface-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand",
+        "group flex min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-og-md border border-og-border bg-og-surface-2/50 px-2 py-1.5 text-left transition-colors hover:border-og-border-strong hover:bg-og-surface-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent",
         compact && (meta ? "min-h-8 gap-1.5 py-1" : "h-8 gap-1.5 py-0 pointer-coarse:h-11"),
         className,
       )}
     >
       {compact ? null : (
-        <Avatar size="sm" className="rounded-md">
-          <AvatarFallback className="rounded-md bg-brand-strong/25 text-2xs font-semibold text-fg-label">
+        <Avatar size="sm" className="rounded-og-md">
+          <AvatarFallback className="rounded-og-md bg-og-accent-deep/25 text-og-2xs font-semibold text-og-fg-label">
             {icon}
           </AvatarFallback>
         </Avatar>
@@ -43,7 +43,7 @@ export const ScopeSwitcherTrigger = forwardRef<
           <span className="truncate text-sm leading-5 font-medium" title={label}>
             {label}
           </span>
-          <span className="truncate text-xs leading-4 text-fg-muted" title={meta}>
+          <span className="truncate text-xs leading-4 text-og-fg-muted" title={meta}>
             {meta}
           </span>
         </span>
@@ -53,7 +53,7 @@ export const ScopeSwitcherTrigger = forwardRef<
         </span>
       )}
       {badge}
-      <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-fg-subtle" />
+      <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-subtle" />
     </button>
   );
 });

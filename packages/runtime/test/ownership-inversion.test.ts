@@ -659,7 +659,7 @@ describe("routed-operation sandbox disappearance discriminator", () => {
       ),
     ).toBe(true);
     expect(
-      isProviderSandboxGoneDuringRoutedOperation("opensandbox", {
+      isProviderSandboxGoneDuringRoutedOperation("e2b", {
         statusCode: 404,
         error: { code: "SANDBOX_NOT_FOUND", message: "sandbox is gone" },
       }),

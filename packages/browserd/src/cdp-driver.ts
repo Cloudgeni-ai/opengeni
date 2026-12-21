@@ -4,7 +4,7 @@ import {
   navigateToInterceptedMetadataDocument,
 } from "./browser-metadata";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { open as openFile, stat } from "node:fs/promises";
 import { basename, extname, resolve as resolvePath } from "node:path";
 import {
   BROWSER_ACTION_NAVIGATION_SETTLE_MS,
@@ -139,23 +139,95 @@ import { nameContainsWords } from "./locator-name";
  * the other declared waits (see browserActionDeadlineMs). */
 const DEFAULT_ACTION_TIMEOUT_MS = BROWSER_DEFAULT_WAIT_MS;
 // Attached Chrome without file access receives upload bytes over its
-// one-megabyte command channel: 384 KiB per chunk is 512 KiB of base64.
+// extension's native messaging channel, which Chrome limits to 1 MB per
+// message: 384 KiB per chunk is 512 KiB of base64 plus the command around it.
+// There is no total limit; the page keeps decoded bytes in Blobs, which Chrome
+// moves out of the renderer (and to disk when large).
 const ATTACHED_TRANSFER_CHUNK_BYTES = 384 * 1024;
-const ATTACHED_TRANSFER_UPLOAD_MAX_BYTES = 32 * 1024 * 1024;
-const TRANSFER_UPLOAD_FILES_FUNCTION = `function (parts, files) {
+// Chunks in flight at once, so the transfer is not paced by round trips.
+const ATTACHED_TRANSFER_CHUNKS_IN_FLIGHT = 8;
+const TRANSFER_UPLOAD_BUFFER_FUNCTION = `function () {
+  return { files: [] };
+}`;
+// Decodes each chunk as it arrives into one reused scratch buffer and copies
+// the buffer into a Blob whenever it fills, so page memory holds neither the
+// base64 text nor a growing set of byte arrays, however large the file is.
+// Chunks normally arrive in order; one that arrives early waits as text.
+const TRANSFER_UPLOAD_CHUNK_FUNCTION = `function (index, seq, data) {
+  const SCRATCH_BYTES = 8 * 1024 * 1024;
+  const file = this.files[index] || (this.files[index] = {
+    next: 0, waiting: new Map(), blobs: [], scratch: null, filled: 0, size: 0
+  });
+  const flush = () => {
+    if (file.filled === 0) return;
+    file.blobs.push(new Blob([file.scratch.subarray(0, file.filled)]));
+    file.filled = 0;
+  };
+  const append = (text) => {
+    // 512 KiB of base64 never decodes to more than 384 KiB.
+    const most = Math.ceil(text.length / 4) * 3;
+    if (!file.scratch) file.scratch = new Uint8Array(SCRATCH_BYTES);
+    if (file.filled + most > SCRATCH_BYTES) flush();
+    let written;
+    if (typeof file.scratch.setFromBase64 === 'function') {
+      written = file.scratch.subarray(file.filled).setFromBase64(text).written;
+    } else {
+      const binary = atob(text);
+      for (let i = 0; i < binary.length; i += 1) file.scratch[file.filled + i] = binary.charCodeAt(i);
+      written = binary.length;
+    }
+    file.filled += written;
+    file.size += written;
+  };
+  file.waiting.set(seq, data);
+  while (file.waiting.has(file.next)) {
+    const text = file.waiting.get(file.next);
+    file.waiting.delete(file.next);
+    file.next += 1;
+    append(text);
+  }
+}`;
+// Chrome keeps a page's Blob bytes in its blob storage, which on 64-bit
+// desktop holds at most 2 GiB in memory plus a tenth of the profile's disk
+// (half on ChromeOS); beyond that the Blob is still created but cannot be
+// read. So read a slice at the start, middle and end of every file before
+// handing the files to the page, and select nothing when one cannot be read.
+const TRANSFER_UPLOAD_FILES_FUNCTION = `async function (buffer, files) {
   if (!(this instanceof HTMLInputElement) || this.type !== 'file' || this.disabled) {
     return 'not_file_input';
   }
   const transfer = new DataTransfer();
-  files.forEach((file, index) => {
-    const chunks = (parts[index] || []).map((data) => {
-      const binary = atob(data);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-      return bytes;
-    });
-    transfer.items.add(new File(chunks, file.name, { type: file.type, lastModified: file.lastModified }));
-  });
+  const built = [];
+  for (const [index, file] of files.entries()) {
+    const received = buffer.files[index] ||
+      { waiting: new Map(), blobs: [], scratch: null, filled: 0, size: 0 };
+    if (received.waiting.size > 0 || received.size !== file.size) return 'incomplete';
+    if (received.filled > 0) {
+      received.blobs.push(new Blob([received.scratch.subarray(0, received.filled)]));
+      received.filled = 0;
+    }
+    received.scratch = null;
+    built.push(new File(received.blobs, file.name, {
+      type: file.type, lastModified: file.lastModified
+    }));
+  }
+  buffer.files = [];
+  const SAMPLE_BYTES = 4096;
+  for (const file of built) {
+    if (file.size === 0) continue;
+    const middle = Math.floor(file.size / 2);
+    for (const start of [0, middle, Math.max(0, file.size - SAMPLE_BYTES)]) {
+      const end = Math.min(file.size, start + SAMPLE_BYTES);
+      try {
+        const read = await file.slice(start, end).arrayBuffer();
+        if (read.byteLength !== end - start) return 'unreadable';
+      } catch {
+        return 'unreadable';
+      }
+    }
+  }
+  if (!this.isConnected || this.disabled) return 'not_file_input';
+  for (const file of built) transfer.items.add(file);
   this.files = transfer.files;
   // What the page then does with them shows on the page, as with files a
   // person picks: a change handler may read them and clear the input (so the
@@ -198,9 +270,6 @@ function uploadMediaType(path: string): string {
   return UPLOAD_MEDIA_TYPES[extname(path).toLowerCase()] ?? "";
 }
 
-function formatMegabytes(bytes: number): string {
-  return `${Math.ceil(bytes / (1024 * 1024))} MB`;
-}
 const BROWSER_START_TIMEOUT_MS = 30_000;
 const TARGET_CREATION_SETTLE_TIMEOUT_MS = 5_000;
 const TARGET_CLOSE_SETTLE_TIMEOUT_MS = 2_000;
@@ -302,6 +371,15 @@ const NETWORK_CHANGED_LOAD_ERROR = "net::ERR_NETWORK_CHANGED";
 /** Recent main-frame loaders remembered per tab, to recognize a navigation's
  * commit even after a later document (a client redirect) replaced it. */
 const COMMITTED_LOADER_HISTORY = 16;
+/** Finished requests remembered per tab for a caller that asks for them.
+ * Kept apart from errors and downloads so a busy page cannot push those out. */
+const REQUEST_DIAGNOSTIC_HISTORY = 500;
+/** Request types listed as a tab's requests: its documents and the calls its
+ * scripts make. Images, fonts, styles and scripts would bury them, and one
+ * that fails is still reported as a failed request. */
+const LISTED_REQUEST_TYPES = new Set(["Document", "XHR", "Fetch", "Other"]);
+/** The longest message a diagnostic entry may carry (BrowserDiagnosticEntry). */
+const MAX_DIAGNOSTIC_MESSAGE = 8_192;
 /** Captures of a tab that keeps committing new documents before giving up. */
 const SCREENSHOT_DOCUMENT_ATTEMPTS = 3;
 /** Bound for each step that keeps scrollbar gutters during a full-page capture. */
@@ -1012,6 +1090,12 @@ type TargetState = {
   diagnostics: Diagnostics;
   diagnosticEntries: BrowserDiagnosticEntry[];
   diagnosticSequence: number;
+  /** The highest sequence dropped from diagnosticEntries to keep it bounded. */
+  droppedDiagnosticSequence: number;
+  /** The tab's finished requests (kind "request"), listed only on request. */
+  requestEntries: BrowserDiagnosticEntry[];
+  /** The highest sequence dropped from requestEntries to keep it bounded. */
+  droppedRequestSequence: number;
   /** Chrome's buffered console messages and exceptions already reported for
    * this tab, so each on-demand replay appends only what is new. */
   runtimeDiagnosticKeys: Set<string>;
@@ -2565,13 +2649,21 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       if (!kinds || kinds.has("console") || kinds.has("page_error")) {
         await this.harvestRuntimeDiagnostics(state);
       }
-      const available = state.diagnosticEntries.filter(
+      // Finished requests are listed only when asked for by name.
+      const listsRequests = kinds?.has("request") ?? false;
+      const listsOthers = !kinds || [...kinds].some((kind) => kind !== "request");
+      const pool = listsRequests
+        ? [...(listsOthers ? state.diagnosticEntries : []), ...state.requestEntries].sort(
+            (left, right) => left.sequence - right.sequence,
+          )
+        : state.diagnosticEntries;
+      const available = pool.filter(
         (entry) => entry.sequence > afterSequence && (!kinds || kinds.has(entry.kind)),
       );
       const entries = available.slice(0, limit);
       const droppedBeforeCursor =
-        state.diagnosticEntries.length > 0 &&
-        state.diagnosticEntries[0]!.sequence > afterSequence + 1;
+        (listsOthers && state.droppedDiagnosticSequence > afterSequence) ||
+        (listsRequests && state.droppedRequestSequence > afterSequence);
       const limited = available.length > entries.length;
       const batch = BrowserDiagnosticBatch.parse({
         browserSessionId: this.browserSessionId,
@@ -3576,7 +3668,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     const retryBeforeInput = () =>
       effects === undefined || effects.state.actionEffectCount === effects.before;
     const actions = command.action.type === "batch" ? command.action.actions : [command.action];
-    const budgetMs = Math.max(0, browserActionDeadlineMs(command.action) - ACTION_REPLY_MARGIN_MS);
+    const uploadBytes = await this.stagedUploadBytes(command.operationId, actions);
+    const budgetMs = Math.max(
+      0,
+      browserActionDeadlineMs(command.action, { uploadBytes }) - ACTION_REPLY_MARGIN_MS,
+    );
     const budget: ActionBudget = {
       deadlineAt: Date.now() + budgetMs,
       seconds: Math.round(budgetMs / 1_000),
@@ -4828,6 +4924,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       },
       diagnosticEntries: [],
       diagnosticSequence: 0,
+      droppedDiagnosticSequence: 0,
+      requestEntries: [],
+      droppedRequestSequence: 0,
       runtimeDiagnosticKeys: new Set(),
       inflightRequests: new Set(),
       networkTrackingOverflow: false,
@@ -5042,6 +5141,8 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           }
           state.networkActivitySequence += 1;
           if (counted(request)) state.lastNetworkActivityAt = Date.now();
+          // Listed after its bookkeeping, which must happen whatever this does.
+          if (request) this.recordFinishedRequest(state, request, null);
         },
         sessionId,
       ),
@@ -5084,6 +5185,14 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           }
           state.networkActivitySequence += 1;
           if (counted(request)) state.lastNetworkActivityAt = Date.now();
+          // Listed after its bookkeeping, which must happen whatever this does.
+          if (request) {
+            this.recordFinishedRequest(state, request, {
+              text: boundedTextField(event.params.errorText, 8_192) ?? "Network request failed",
+              cancelled:
+                event.params.canceled === true || event.params.errorText === "net::ERR_ABORTED",
+            });
+          }
         },
         sessionId,
       ),
@@ -5094,6 +5203,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           const response = isRecord(event.params.response) ? event.params.response : null;
           const request = requestId ? state.requests.get(requestId) : undefined;
           if (request) request.respondedAt = Date.now();
+          if (request && typeof response?.status === "number") {
+            request.status = Math.trunc(response.status);
+          }
           if (
             request &&
             typeof response?.mimeType === "string" &&
@@ -8407,6 +8519,31 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
+  /** The total size of the files this request's uploads select, read from
+   * their staged copies, so the action's own deadline follows its bytes the
+   * same way the API's does. Unknown (no uploads resolved, a missing staging)
+   * leaves the deadline for files of any size; the upload itself then reports
+   * what is missing. */
+  private async stagedUploadBytes(
+    operationId: string,
+    actions: readonly BrowserAction[],
+  ): Promise<number | undefined> {
+    const fileIds = [
+      ...new Set(
+        actions.flatMap((action) => (action.type === "upload" ? action.workspaceFileIds : [])),
+      ),
+    ];
+    if (fileIds.length === 0 || !this.resolveWorkspaceFiles) return undefined;
+    try {
+      const paths = await this.resolveWorkspaceFiles(operationId, fileIds);
+      if (paths.length !== fileIds.length) return undefined;
+      const sizes = await Promise.all(paths.map(async (path) => (await stat(path)).size));
+      return sizes.reduce((sum, size) => sum + size, 0);
+    } catch {
+      return undefined;
+    }
+  }
+
   private async uploadFiles(
     state: TargetState,
     locator: BrowserLocator,
@@ -8633,16 +8770,6 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       throw new InteractionDefiniteDriverError("invalid_action", "upload requires a file input");
     }
     const files = await Promise.all(paths.map(async (path) => ({ path, info: await stat(path) })));
-    const totalBytes = files.reduce((sum, file) => sum + file.info.size, 0);
-    if (totalBytes > ATTACHED_TRANSFER_UPLOAD_MAX_BYTES) {
-      throw new InteractionDefiniteDriverError(
-        "unsupported",
-        `these files total ${formatMegabytes(totalBytes)}; without file access this Chrome can ` +
-          `receive at most ${formatMegabytes(ATTACHED_TRANSFER_UPLOAD_MAX_BYTES)} per upload. ` +
-          'The person can turn on "Allow access to file URLs" for the browser extension in ' +
-          "chrome://extensions to upload larger files",
-      );
-    }
     const world = await this.sendTarget<{ executionContextId?: unknown }>(
       state,
       "Page.createIsolatedWorld",
@@ -8664,45 +8791,19 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     const inputId = resolved.object.objectId;
     let partsId: string | null = null;
     try {
-      const parts = await this.sendTarget<{ result?: unknown }>(state, "Runtime.callFunctionOn", {
+      const buffer = await this.sendTarget<{ result?: unknown }>(state, "Runtime.callFunctionOn", {
         objectId: inputId,
-        functionDeclaration: "function () { return []; }",
+        functionDeclaration: TRANSFER_UPLOAD_BUFFER_FUNCTION,
         returnByValue: false,
       });
-      if (!isRecord(parts.result) || typeof parts.result.objectId !== "string") {
+      if (!isRecord(buffer.result) || typeof buffer.result.objectId !== "string") {
         throw new Error("CDP did not create an upload buffer");
       }
-      partsId = parts.result.objectId;
+      partsId = buffer.result.objectId;
       for (const [index, file] of files.entries()) {
-        const bytes = await readFile(file.path);
-        if (bytes.byteLength !== file.info.size) {
-          throw new InteractionDefiniteDriverError(
-            "resource_unavailable",
-            "an upload file changed while it was being read",
-          );
-        }
-        for (let offset = 0; offset < bytes.byteLength; offset += ATTACHED_TRANSFER_CHUNK_BYTES) {
-          const appended = await this.sendTarget<{ exceptionDetails?: unknown }>(
-            state,
-            "Runtime.callFunctionOn",
-            {
-              objectId: partsId,
-              functionDeclaration:
-                "function (index, data) { (this[index] = this[index] || []).push(data); }",
-              arguments: [
-                { value: index },
-                {
-                  value: bytes
-                    .subarray(offset, offset + ATTACHED_TRANSFER_CHUNK_BYTES)
-                    .toString("base64"),
-                },
-              ],
-              returnByValue: true,
-            },
-          );
-          if (appended.exceptionDetails) throw new Error("browser upload buffer failed");
-        }
+        await this.streamUploadFile(state, partsId, index, file.path, file.info);
       }
+      const effectsBeforeSelection = state.actionEffectCount;
       const result = await this.sendActionTarget<{ result?: unknown; exceptionDetails?: unknown }>(
         state,
         "Runtime.callFunctionOn",
@@ -8715,11 +8816,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
               value: files.map((file) => ({
                 name: basename(file.path),
                 type: uploadMediaType(file.path),
+                size: file.info.size,
                 lastModified: Math.trunc(file.info.mtimeMs),
               })),
             },
           ],
           returnByValue: true,
+          awaitPromise: true,
         },
         { potentialEffect: true },
       );
@@ -8730,6 +8833,23 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         );
       }
       const selected = isRecord(result.result) ? result.result.value : undefined;
+      if (selected === "incomplete" || selected === "unreadable" || selected === "not_file_input") {
+        // The page returned before it touched the input: nothing was selected
+        // and no event fired, so this is not a page effect.
+        state.actionEffectCount = effectsBeforeSelection;
+      }
+      if (selected === "incomplete") {
+        throw new InteractionDefiniteDriverError(
+          "resource_unavailable",
+          "the browser did not receive every byte of the upload; nothing was selected, so try the upload again",
+        );
+      }
+      if (selected === "unreadable") {
+        throw new InteractionDefiniteDriverError(
+          "resource_unavailable",
+          "Chrome could not keep the upload for the page, so nothing was selected. Without file access the extension passes the file's bytes to the page, and Chrome holds such page data in at most 2 GiB of memory plus a tenth of the browser profile's disk (half on ChromeOS). Ask the person to turn on \"Allow access to file URLs\" for the Opengeni Browser extension in chrome://extensions, which lets Chrome upload files directly at any size, or upload smaller files",
+        );
+      }
       if (selected === "not_file_input") {
         throw new InteractionDefiniteDriverError(
           "invalid_action",
@@ -8744,6 +8864,65 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           );
         }
       }
+    }
+  }
+
+  /** Send one file to the page's upload buffer in chunks that fit Chrome's
+   * native messaging limit, several in flight at once, reading the file as it
+   * goes so neither side holds the whole file in memory. */
+  private async streamUploadFile(
+    state: TargetState,
+    bufferId: string,
+    index: number,
+    path: string,
+    info: { size: number; mtimeMs: number },
+  ): Promise<void> {
+    const changed = () =>
+      new InteractionDefiniteDriverError(
+        "resource_unavailable",
+        "an upload file changed while it was being read",
+      );
+    const size = info.size;
+    const handle = await openFile(path, "r");
+    const inFlight: Promise<void>[] = [];
+    let failure: unknown = null;
+    try {
+      for (let offset = 0, seq = 0; offset < size; offset += ATTACHED_TRANSFER_CHUNK_BYTES) {
+        const length = Math.min(ATTACHED_TRANSFER_CHUNK_BYTES, size - offset);
+        const chunk = Buffer.allocUnsafe(length);
+        let filled = 0;
+        while (filled < length) {
+          const { bytesRead } = await handle.read(chunk, filled, length - filled, offset + filled);
+          if (bytesRead === 0) throw changed();
+          filled += bytesRead;
+        }
+        const sent = this.sendTarget<{ exceptionDetails?: unknown }>(
+          state,
+          "Runtime.callFunctionOn",
+          {
+            objectId: bufferId,
+            functionDeclaration: TRANSFER_UPLOAD_CHUNK_FUNCTION,
+            arguments: [{ value: index }, { value: seq }, { value: chunk.toString("base64") }],
+            returnByValue: true,
+          },
+        ).then((appended) => {
+          if (appended.exceptionDetails) throw new Error("browser upload buffer failed");
+        });
+        sent.catch((error: unknown) => {
+          failure ??= error;
+        });
+        inFlight.push(sent);
+        seq += 1;
+        if (inFlight.length >= ATTACHED_TRANSFER_CHUNKS_IN_FLIGHT) await inFlight.shift();
+        if (failure !== null) break;
+      }
+      await Promise.allSettled(inFlight);
+      if (failure !== null) throw failure;
+      const after = await handle.stat();
+      if (after.size !== size || after.mtimeMs !== info.mtimeMs) throw changed();
+    } finally {
+      await Promise.allSettled(inFlight);
+      await handle.close();
     }
   }
 
@@ -12874,6 +13053,57 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     });
   }
 
+  /** Remember one of the tab's requests as it ends, for a caller that lists
+   * the tab's requests: with its status and any network error that ended it.
+   * A page that stops reading a response, or never reads it, cancels it after
+   * its status arrived; that request still got its answer. Runs inside a
+   * network event handler, so a request it cannot describe is left out
+   * rather than thrown. */
+  private recordFinishedRequest(
+    state: TargetState,
+    request: TrackedRequest,
+    networkError: { text: string; cancelled: boolean } | null,
+  ): void {
+    if (request.browserInitiated || !LISTED_REQUEST_TYPES.has(request.type ?? "Other")) return;
+    const status =
+      request.status !== undefined && request.status >= 100 && request.status <= 999
+        ? request.status
+        : null;
+    const failed =
+      (status !== null && status >= 400) ||
+      (networkError !== null && (status === null || !networkError.cancelled));
+    const outcome =
+      status === null
+        ? (networkError?.text ?? "Finished")
+        : networkError === null
+          ? `HTTP ${status}`
+          : `HTTP ${status}, then ${networkError.text}`;
+    const suffix = request.type ? ` (${request.type})` : "";
+    // The error text alone may fill the message's whole length.
+    const message = `${outcome.slice(0, MAX_DIAGNOSTIC_MESSAGE - suffix.length)}${suffix}`;
+    const parsed = BrowserDiagnosticEntry.safeParse({
+      kind: "request",
+      level: failed ? "error" : "info",
+      message,
+      url: request.url,
+      method: request.method,
+      status,
+      filename: null,
+      sequence: state.diagnosticSequence + 1,
+      occurredAt: this.timestamp(),
+    });
+    if (!parsed.success) return;
+    state.diagnosticSequence = parsed.data.sequence;
+    state.requestEntries.push(parsed.data);
+    if (state.requestEntries.length > REQUEST_DIAGNOSTIC_HISTORY) {
+      const dropped = state.requestEntries.splice(
+        0,
+        state.requestEntries.length - REQUEST_DIAGNOSTIC_HISTORY,
+      );
+      state.droppedRequestSequence = dropped.at(-1)!.sequence;
+    }
+  }
+
   /**
    * Append the tab's console messages and uncaught exceptions that were not
    * reported yet. The page session never keeps Runtime enabled, because a page
@@ -12997,10 +13227,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     });
     state.diagnosticEntries.push(parsed);
     if (state.diagnosticEntries.length > INTERACTION_MAX_DIAGNOSTIC_ENTRIES) {
-      state.diagnosticEntries.splice(
+      const dropped = state.diagnosticEntries.splice(
         0,
         state.diagnosticEntries.length - INTERACTION_MAX_DIAGNOSTIC_ENTRIES,
       );
+      state.droppedDiagnosticSequence = dropped.at(-1)!.sequence;
     }
   }
 
@@ -13908,18 +14139,48 @@ export function keyEventPacer(intervalMs: number): KeyEventPacer {
   };
 }
 
+// The node's parent in the flat tree (its slot when slotted, else its parent,
+// a shadow root's host in place of the root), read through the DOM's own
+// getters. Component libraries that emulate slots without a shadow root
+// (Stencil's scoped components, for one) define a `parentNode` property on
+// each relocated child that answers with the component's host, skipping the
+// elements the child is really rendered in, such as the button a tab's
+// label sits in; a walk through that property would find the label outside
+// its own button. A page script cannot reach these getters through the node.
+// Node types rather than instanceof keep it working for a node of another
+// frame's realm; a fragment that is not a shadow root has no parent here.
+const FLAT_PARENT_SOURCE = `(() => {
+  const getter = (prototype, key) => Object.getOwnPropertyDescriptor(prototype, key).get;
+  const parentNode = getter(Node.prototype, "parentNode");
+  const elementSlot = getter(Element.prototype, "assignedSlot");
+  const textSlot = getter(Text.prototype, "assignedSlot");
+  const shadowHost = getter(ShadowRoot.prototype, "host");
+  return (node) => {
+    const slot =
+      node.nodeType === 1 ? elementSlot.call(node) : node.nodeType === 3 ? textSlot.call(node) : null;
+    const next = slot ?? parentNode.call(node) ?? null;
+    if (next === null || next.nodeType !== 11) return next;
+    try {
+      return shadowHost.call(next);
+    } catch {
+      return null;
+    }
+  };
+})()`;
+
 // The positions around one document's node. A child frame's scroll can also
 // move the documents holding it, which scrollPositions reads around each
 // frame's <iframe> element in turn.
 const SCROLL_POSITIONS_FUNCTION = `function() {
   const start = this instanceof Element ? this : this.parentElement;
   if (!(start instanceof Element)) return null;
+  const flatParent = ${FLAT_PARENT_SOURCE};
   const viewport = window.visualViewport;
   const positions = [window.scrollX, window.scrollY, viewport ? viewport.offsetLeft : 0, viewport ? viewport.offsetTop : 0];
   for (let node = start; node; ) {
     if (node instanceof Element) positions.push(node.scrollLeft, node.scrollTop);
-    const parent = node.assignedSlot || node.parentNode;
-    node = parent instanceof ShadowRoot ? parent.host : parent instanceof Element ? parent : null;
+    const parent = flatParent(node);
+    node = parent !== null && parent.nodeType === 1 ? parent : null;
   }
   const root = document.scrollingElement;
   if (root) positions.push(root.scrollLeft, root.scrollTop);
@@ -13941,16 +14202,15 @@ const SCROLL_POSITIONS_FUNCTION = `function() {
 // A layer fixed over the window (a loading mask) is not the container's own,
 // and a target clipped or hidden at the point is missing from the stack.
 const HIT_HELPERS = `
+  const flatParent = ${FLAT_PARENT_SOURCE};
   const topHit = (target, x, y) => {
     const root = target.getRootNode();
     const scope = root && typeof root.elementsFromPoint === "function" ? root : document;
     return scope.elementsFromPoint(x, y)[0] ?? null;
   };
   const owns = (ancestor, node) => {
-    for (let current = node; current; ) {
+    for (let current = node; current; current = flatParent(current)) {
       if (current === ancestor) return true;
-      current = current.assignedSlot ?? current.parentNode ?? null;
-      if (current instanceof ShadowRoot) current = current.host;
     }
     return false;
   };
@@ -14118,10 +14378,6 @@ const SHOWN_PART_HELPER = `
     return scope.elementsFromPoint(x, y).some((node) => owns(target, node));
   };
   const shutOut = (target) => {
-    const flatParent = (node) => {
-      const next = node.assignedSlot ?? node.parentNode ?? null;
-      return next instanceof ShadowRoot ? next.host : next;
-    };
     for (let node = target; node instanceof Element; node = flatParent(node)) {
       if (node.hasAttribute("inert")) return true;
     }
@@ -14404,10 +14660,8 @@ const VISIBLE_PART_FUNCTION = `function(bounds) {
   };
   // The nearest control between the hit and the target, or null.
   const nestedControl = (hit) => {
-    for (let node = hit; node && node !== element; ) {
+    for (let node = hit; node && node !== element; node = flatParent(node)) {
       if (isControl(node)) return node;
-      node = node.assignedSlot ?? node.parentNode ?? null;
-      if (node instanceof ShadowRoot) node = node.host;
     }
     return null;
   };
@@ -15189,10 +15443,11 @@ const SCROLL_FROM_FUNCTION = `function(start, page, deltaX, deltaY) {
   const doc = start.ownerDocument;
   const view = doc.defaultView;
   const root = doc.scrollingElement || doc.documentElement;
-  const parentOf = (element) =>
-    element.assignedSlot ||
-    element.parentElement ||
-    (element.parentNode && element.parentNode.nodeType === 11 ? element.parentNode.host : null);
+  const flatParent = ${FLAT_PARENT_SOURCE};
+  const parentOf = (element) => {
+    const parent = flatParent(element);
+    return parent !== null && parent.nodeType === 1 ? parent : null;
+  };
   const overflow = (element, axis) =>
     view.getComputedStyle(element)[axis === "x" ? "overflowX" : "overflowY"];
   const scrollable = (element, axis) => {
@@ -15401,10 +15656,7 @@ const PRESSABLE_CONTROL_SELECTOR =
 // the element in view.
 const DECORATION_HELPER = `
   const pressableSelector = ${JSON.stringify(PRESSABLE_CONTROL_SELECTOR)};
-  const flatParentOf = (node) => {
-    const next = node.assignedSlot ?? node.parentNode ?? null;
-    return next instanceof ShadowRoot ? next.host : next;
-  };
+  const flatParentOf = ${FLAT_PARENT_SOURCE};
   const holdsNode = (ancestor, node) => {
     for (let current = node; current; current = flatParentOf(current)) {
       if (current === ancestor) return true;

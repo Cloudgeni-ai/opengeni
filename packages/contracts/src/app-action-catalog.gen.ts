@@ -223,7 +223,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "adoptBrowserSessionWorkingCopy",
@@ -292,6 +293,30 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "McpConnectionDecision"
     ],
     "response": []
+  },
+  {
+    "id": "antigravityConnectComplete",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/antigravity/connect/complete",
+    "request": [
+      "AntigravityConnectCompleteRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser",
+    "secretFields": [
+      "request.code",
+      "request.connectToken"
+    ]
+  },
+  {
+    "id": "antigravityConnectStart",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/antigravity/connect/start",
+    "request": [
+      "AntigravityConnectStartRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
   },
   {
     "id": "appendArchivedSessionEvents",
@@ -2406,6 +2431,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "browserOnly": "organization recovery is for when someone can't sign in, so each step is proven by that person's own browser sign-in"
   },
   {
+    "id": "disconnectAntigravityAccount",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
+    "request": [],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+  },
+  {
     "id": "disconnectClaudeSubscriptionAccount",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/claude/accounts/:accountId",
@@ -4507,6 +4540,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getOrganizationInstructionPolicy",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
+    "id": "getOrganizationInstructionPolicyRevision",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy/revisions/:revisionId",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicyRevision"
+    ]
+  },
+  {
     "id": "getOrganizationIntegrationCatalog",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/integration-policy/catalog",
@@ -5891,6 +5942,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:read"
   },
   {
+    "id": "listAntigravityAccounts",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts",
+    "request": [],
+    "response": [
+      "SubscriptionAccountSummary",
+      "SubscriptionPoolSettings"
+    ],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+  },
+  {
     "id": "listApiIntegrations",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/integrations",
@@ -6811,6 +6873,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listOrganizationDeploymentModels",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/deployment-models",
+    "request": [],
+    "response": [
+      "OrganizationDeploymentModelsResponse"
+    ]
+  },
+  {
     "id": "listOrganizationDocumentAuthorityReclassifications",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/document-authority-reclassifications",
@@ -7452,7 +7523,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMemberCandidatesResponse",
       "WorkspaceMemberCandidate"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "listWorkspaceMembers",
@@ -7462,7 +7534,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMembersResponse",
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listWorkspaceOpenRouterCustomModels",
@@ -9022,8 +9095,12 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "PublishSandboxFileArtifactRequest"
     ],
+    "query": [
+      "respondAsync"
+    ],
     "response": [
-      "SandboxFileArtifactReceipt"
+      "SandboxFileArtifactReceipt",
+      "SandboxFileArtifactUploadProgress"
     ],
     "permission": "files:upload"
   },
@@ -9691,7 +9768,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId",
     "request": [],
-    "response": []
+    "response": [],
+    "permission": "members:manage"
   },
   {
     "id": "removeWorkspaceSkill",
@@ -9704,6 +9782,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "SkillWriteReceipt"
     ],
     "permission": "workspace:read"
+  },
+  {
+    "id": "renameAntigravityAccount",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
+    "request": [
+      "SubscriptionAccountRenameRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
   },
   {
     "id": "renameClaudeSubscriptionAccount",
@@ -10086,6 +10174,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "rollbackOrganizationInstructionPolicy",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/instruction-policy/rollback",
+    "request": [
+      "RollbackOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
     "id": "rollbackWorkspaceArtifact",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/rollback",
@@ -10251,7 +10350,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "BrowserDownloadSaveRequest"
     ],
     "query": [
-      "respondAsync"
+      "joinRunning",
+      "respondAsync",
+      "waitMs"
     ],
     "response": [
       "BrowserDownloadSaveProgress",
@@ -10318,6 +10419,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "NewSessionDraft"
     ],
     "permission": "sessions:create"
+  },
+  {
+    "id": "saveOrganizationInstructionPolicy",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [
+      "SaveOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
   },
   {
     "id": "savePersonalInstructions",
@@ -10432,6 +10544,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "AgentCallHostPhones"
     ]
+  },
+  {
+    "id": "setAntigravityAccountAllocator",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId/allocator",
+    "request": [
+      "SubscriptionAccountToggleRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
   },
   {
     "id": "setAtlassianLifecycle",
@@ -10584,6 +10706,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "OrganizationCompatibleEndpointModel"
+    ]
+  },
+  {
+    "id": "setOrganizationDeploymentModelListPrice",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/deployment-models/:modelId/list-price",
+    "request": [
+      "SetOrganizationDeploymentModelListPriceRequest"
+    ],
+    "response": [
+      "OrganizationDeploymentModel"
     ]
   },
   {
@@ -12148,7 +12281,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "updateWorkspaceModelAccessPolicy",

@@ -177,7 +177,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       }
       expect(await host.listItems(ctx, "host-ro")).toEqual([]);
 
-      const archived = await service.archiveForAgent(principal, {
+      const archived = await service.deleteForAgent(principal, {
         reference: "Host RW/Agent login",
       });
       expect(archived.archived).toBe(true);

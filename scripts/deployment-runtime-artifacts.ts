@@ -2,6 +2,7 @@ import {
   DeploymentProfileId,
   ProductOverlayId,
   contractForProfile,
+  deploymentEnvWithTerraformOrchestrator,
   generateRuntimeArtifacts,
   type TerraformOutputs,
 } from "@opengeni/deployment";
@@ -19,9 +20,12 @@ interface Args {
 const args = parseArgs(process.argv.slice(2));
 const profileId = DeploymentProfileId.parse(args.profile);
 const overlay = ProductOverlayId.parse(args.productOverlay);
-const contract = contractForProfile(profileId, overlay);
 const terraformOutputs = await readTerraformOutputs(args.terraformOutput);
-const artifacts = generateRuntimeArtifacts(contract, terraformOutputs, process.env);
+// The orchestrator chosen in tfvars (helm_set_values) applies unless the
+// environment overrides it.
+const env = deploymentEnvWithTerraformOrchestrator(process.env, terraformOutputs);
+const contract = contractForProfile(profileId, overlay, env);
+const artifacts = generateRuntimeArtifacts(contract, terraformOutputs, env);
 
 await mkdir(args.outDir, { recursive: true });
 await Bun.write(`${args.outDir}/helm-values.generated.yaml`, artifacts.helmValuesYaml);

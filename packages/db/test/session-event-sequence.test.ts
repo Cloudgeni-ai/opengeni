@@ -107,15 +107,16 @@ test("sequence-only read preserves cursor authority, tenant isolation and integr
   });
 
   const invariant = `Session event cursor invariant failed for session ${session.id}`;
-  // Ordinary writers maintain the cursor. Bypass those triggers only to build
-  // an inconsistent historical fixture and verify both readers fail closed.
+  // The cursor is the only sequence authority: the retired wide-row projection
+  // is never read, so a stale or leading value changes no reader. Bypass the
+  // writer triggers only to build such a historical fixture.
   await shared.admin.begin(async (tx) => {
     await tx`set local session_replication_role=replica`;
     await tx`update sessions set last_sequence=8 where id=${session.id}`;
   });
-  await expect(read()).rejects.toThrow(invariant);
-  await expect(getSession(client.db, grant.workspaceId, session.id)).rejects.toThrow(invariant);
-  await shared.admin`update sessions set last_sequence=0 where id=${session.id}`;
+  expect(await read()).toBe(7);
+  expect((await getSession(client.db, grant.workspaceId, session.id))?.lastSequence).toBe(7);
+  // A missing cursor still fails closed.
   await shared.admin`delete from session_event_cursors where session_id=${session.id}`;
   await expect(read()).rejects.toThrow(invariant);
   await expect(getSession(client.db, grant.workspaceId, session.id)).rejects.toThrow(invariant);

@@ -170,7 +170,7 @@ export async function setSessionModelInTransaction(
   const now = new Date();
   await db
     .update(schema.sessions)
-    .set({ ...settings, lastSequence: sequence, updatedAt: now })
+    .set({ ...settings, updatedAt: now })
     .where(
       and(
         eq(schema.sessions.workspaceId, input.workspaceId),
@@ -204,10 +204,17 @@ export async function setSessionModelInTransaction(
         turnId: input.capacityRelease.turnId,
         trigger: "model_switch",
         executionPolicy: input.capacityRelease.executionPolicy,
+        actor:
+          input.actor.type === "agent_attempt"
+            ? `attempt:${input.actor.attemptId}`
+            : input.actor.subjectId,
         now,
       })
     : null;
-  const releasedCapacityWaitTurnId = released ? input.capacityRelease!.turnId : null;
+  // A superseded scheduled turn does not continue, so it is not reported as
+  // released onto the new model.
+  const releasedCapacityWaitTurnId =
+    released?.outcome === "continued" ? input.capacityRelease!.turnId : null;
   await updateSessionCommandReceiptResult(db, reserved.receipt.id, {
     result: {
       ...settings,

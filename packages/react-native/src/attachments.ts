@@ -115,9 +115,9 @@ function sentFileIds(input: SendMessageInput): string[] {
  * Composer callbacks that keep the attachment tray in step with sends. An
  * ordinary Send is acknowledged locally (`onSubmitted`), so its files leave
  * the tray at once; waiting for server acceptance left them visible and a
- * second tap re-sent the same files as a file-only message. Steer and
- * recovered sends only report acceptance (`onSent`). Both remove exactly the
- * files that send captured.
+ * second tap re-sent the same files as a file-only message. A fresh Steer
+ * also reports local submission. Acceptance (`onSent`) covers recovered
+ * sends. Both callbacks remove exactly the files that send captured.
  */
 export function nativeComposerAttachmentCallbacks(
   attachments: Pick<NativeFileAttachmentsResult, "removeReadyFiles">,
@@ -416,20 +416,18 @@ export function useNativeFileAttachments(input: {
         appendAttachments: (unique) =>
           setAttachments((current) => [
             ...current,
-            ...unique.map(
-              (file): NativeAttachment => ({
-                id: file.id,
-                name: file.name,
-                contentType: file.contentType,
-                sizeBytes: file.sizeBytes,
-                kind: file.kind,
-                ...(file.previewUri ? { previewUri: file.previewUri } : {}),
-                ...(file.durationSeconds !== undefined
-                  ? { durationSeconds: file.durationSeconds }
-                  : {}),
-                status: "preparing",
-              }),
-            ),
+            ...unique.map((file): NativeAttachment => ({
+              id: file.id,
+              name: file.name,
+              contentType: file.contentType,
+              sizeBytes: file.sizeBytes,
+              kind: file.kind,
+              ...(file.previewUri ? { previewUri: file.previewUri } : {}),
+              ...(file.durationSeconds !== undefined
+                ? { durationSeconds: file.durationSeconds }
+                : {}),
+              status: "preparing",
+            })),
           ]),
         upload,
       });
@@ -506,17 +504,15 @@ export function useNativeFileAttachments(input: {
     setAttachments((current) => {
       const kept = current.filter((entry) => entry.status !== "ready");
       return [
-        ...restored.map(
-          (file): NativeAttachment => ({
-            id: `restored:${file.id}`,
-            name: file.filename,
-            contentType: file.contentType,
-            sizeBytes: file.sizeBytes,
-            kind: nativeAttachmentKind(file.contentType),
-            status: "ready",
-            file,
-          }),
-        ),
+        ...restored.map((file): NativeAttachment => ({
+          id: `restored:${file.id}`,
+          name: file.filename,
+          contentType: file.contentType,
+          sizeBytes: file.sizeBytes,
+          kind: nativeAttachmentKind(file.contentType),
+          status: "ready",
+          file,
+        })),
         ...kept,
       ];
     });

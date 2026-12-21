@@ -33,6 +33,7 @@ import {
   providerRequestImageLimit,
   withBedrockCaller,
   type ModelResponseUsage,
+  type SummarizeForCompactionRouteOptions,
 } from "@opengeni/runtime";
 import { promptEpochModelKey, type PromptCacheRequestFingerprint } from "@opengeni/contracts";
 import {
@@ -61,7 +62,7 @@ import { createTurnMediaArtifacts } from "./media-artifacts";
 import { type SessionEvent } from "@opengeni/contracts";
 import { sessionStartedUnattended } from "./unattended";
 
-import { acceptsPromptCacheKeyForTurn } from "./codex";
+import { promptCacheKeyForTurn } from "./prompt-cache-key";
 import {
   safeErrorDiagnostic,
   compactionFailureProviderMessage,
@@ -79,6 +80,7 @@ import { recordProviderRecoveryOutcome } from "./provider-recovery-metrics";
 
 import type { ClaimTurnOk } from "./claim";
 import type { GovernanceModelOk } from "./governance-model";
+import { resolvedModelForRoute } from "./model-route-fallback";
 import type {
   AttemptIdentityState,
   BillingState,
@@ -94,14 +96,19 @@ export type RemoteCompactionPrefix = {
 };
 
 /**
- * Portable compaction on these wire APIs waits for the ordinary request this
- * agent prepares (tools, instructions and settings) and summarizes on exactly
- * that prefix, so the checkpoint call reads the warm prompt cache instead of
- * rewriting the whole conversation. Chat Completions providers keep the
- * standalone summary request.
+ * Portable compaction waits for the ordinary request this agent prepares
+ * (tools, instructions and settings) and summarizes on exactly that prefix, so
+ * the checkpoint call reads the warm prompt cache instead of rewriting the
+ * whole conversation. Every wire API carries it: Responses and Anthropic
+ * Messages through their own checkpoint requests, Chat Completions (Gemini
+ * through Antigravity, workspace and organization endpoints, other chat
+ * providers) through the route's own chat model. A route that does not cache
+ * prefixes pays nothing extra for it beyond the tool declarations. Only a turn
+ * without a registry route (the legacy built-in fallback) keeps the standalone
+ * summary request.
  */
 export function portableCompactionUsesPreparedPrefix(api: ModelProviderApi | undefined): boolean {
-  return api === "responses" || api === "anthropic-messages";
+  return api === "responses" || api === "anthropic-messages" || api === "chat";
 }
 
 /**
@@ -158,6 +165,8 @@ export type CompactionPrepDeps = {
   turnExecutionPolicy: ClaimTurnOk["turnExecutionPolicy"];
   portableModelSwitchPending?: ClaimTurnOk["portableModelSwitchPending"];
   resolvedModel: GovernanceModelOk["resolvedModel"];
+  /** The turn's route fallback; the summarizer follows it like the agent's requests. */
+  modelRouteFallback?: GovernanceModelOk["modelRouteFallback"];
   workspaceAgentInstructions: GovernanceModelOk["workspaceAgentInstructions"];
   workspaceAgentIdentity: GovernanceModelOk["workspaceAgentIdentity"];
   structuredWorkspacePolicyActive: GovernanceModelOk["structuredWorkspacePolicyActive"];
@@ -208,7 +217,8 @@ export type PostAgentCompactionOutcome =
   | { ok: PostAgentCompactionOk };
 
 /**
- * System instructions for the standalone (chat-provider) compaction request.
+ * System instructions for the standalone compaction request, which only a turn
+ * without a registry route still sends.
  * A session with an agent configuration uses the same modular composer and
  * capability-based module selection as its turns (without a tool surface, so
  * the media guidance stays); a legacy session keeps the historical
@@ -313,6 +323,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     withProviderRequestContext,
     withCodexRemoteCompaction,
   } = deps;
+  const modelRouteFallback = deps.modelRouteFallback ?? null;
 
   const remotePrefix: RemoteCompactionPrefix = {
     agent: null,
@@ -325,14 +336,22 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     return preparedCompactionRequest(remotePrefix.agent);
   };
 
-  const promptCacheKey = acceptsPromptCacheKeyForTurn(resolvedModel) ? input.sessionId : undefined;
-  const compactionUsageState = createCompactionModelUsageEventState(claimedModelUsageSourceKeys);
-  // The summarizer runs on the turn's route (or the built-in fallback for it).
-  const compactionProcessingResidency = servedRouteProcessingResidency(
+  const promptCacheKey = promptCacheKeyForTurn({
     settings,
     resolvedModel,
-    turnExecutionPolicy.productModelId,
-  );
+    upstreamModelId: turnExecutionPolicy.upstreamModelId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+  });
+  const compactionUsageState = createCompactionModelUsageEventState(claimedModelUsageSourceKeys);
+  // The summarizer runs on the turn's route (or the built-in fallback for it),
+  // or on the route that served it under the turn's route fallback.
+  const compactionProcessingResidency = (route: typeof resolvedModel) =>
+    servedRouteProcessingResidency(
+      settings,
+      route,
+      route?.configured.id ?? turnExecutionPolicy.productModelId,
+    );
   let compactionCreditPolicyRevision: number | undefined;
   // Wire fingerprint of the latest compaction request; its usage callback runs
   // after that request's response, before the next compaction request.
@@ -342,7 +361,11 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     withPromptCacheFingerprintObserver((fingerprint) => {
       latestCompactionPromptCacheRequest = fingerprint;
     }, callback);
-  const recordCompactionUsage = async (usage: ModelResponseUsage) => {
+  /** Usage of one summarizer response, recorded and priced on the route that served it. */
+  const recordCompactionUsage = async (
+    usage: ModelResponseUsage,
+    servedBy: typeof resolvedModel = resolvedModel,
+  ) => {
     await processCompactionModelUsageEvent({
       usage,
       creditPolicyRevision: compactionCreditPolicyRevision,
@@ -356,9 +379,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
       turnId: turn.id,
-      provider: resolvedModel?.provider.id ?? settings.openaiProvider,
-      providerApi: resolvedModel?.provider.api ?? "responses",
-      model: resolvedModel?.configured.id ?? turn.model,
+      provider: servedBy?.provider.id ?? settings.openaiProvider,
+      providerApi: servedBy?.provider.api ?? "responses",
+      model: servedBy?.configured.id ?? turn.model,
       externallyBilled: billingState.isExternallyBilledTurn,
       chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
       countsTowardTokenCap: billingState.countsTowardTokenCap,
@@ -377,26 +400,55 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
         latestCompactionPromptCacheRequest = null;
         return request;
       },
-      processingResidency: compactionProcessingResidency,
+      processingResidency: compactionProcessingResidency(servedBy),
     });
   };
   const compactionSummarizerFor = (systemInstructions?: string): CompactionSummarizer => {
+    // The route's wire API and, when the checkpoint summarizes on the agent's
+    // prepared prefix, that prefix. A Chat Completions route also sends the
+    // checkpoint through its own model, so it serializes as the ordinary
+    // requests do.
+    const routeOptions = (
+      route: NonNullable<typeof resolvedModel>,
+    ): SummarizeForCompactionRouteOptions => {
+      const api = route.provider.api;
+      if (api === "chat") {
+        return portableNeedsAgentPrefix
+          ? { api, preparedRequest: preparedPortableRequest(), routeModel: route.model }
+          : { api };
+      }
+      return portableNeedsAgentPrefix
+        ? { api, preparedRequest: preparedPortableRequest() }
+        : { api };
+    };
+    const summarizeOnRoute = (
+      route: NonNullable<typeof resolvedModel>,
+      s: Settings,
+      m: Array<Record<string, unknown>>,
+    ) =>
+      summarizeContextForCompaction(s, m, {
+        client: route.client,
+        provider: route.provider,
+        model: turnExecutionPolicy.upstreamModelId,
+        maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
+        ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+        onUsage: (usage) => recordCompactionUsage(usage, route),
+        ...(systemInstructions ? { systemInstructions } : {}),
+        ...(promptCacheKey ? { promptCacheKey } : {}),
+        ...routeOptions(route),
+      });
     const summarizeModel: CompactionSummarizer = resolvedModel
       ? (s: Settings, m: Array<Record<string, unknown>>) =>
           withProviderRequestContext(() =>
             observeCompactionRequests(() =>
-              summarizeContextForCompaction(s, m, {
-                client: resolvedModel.client,
-                provider: resolvedModel.provider,
-                api: resolvedModel.provider.api,
-                model: turnExecutionPolicy.upstreamModelId,
-                maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
-                ...(cancellationSignal ? { signal: cancellationSignal } : {}),
-                onUsage: recordCompactionUsage,
-                ...(systemInstructions ? { systemInstructions } : {}),
-                ...(promptCacheKey ? { promptCacheKey } : {}),
-                ...(portableNeedsAgentPrefix ? { preparedRequest: preparedPortableRequest() } : {}),
-              }),
+              modelRouteFallback
+                ? // The same request on the next route when the provider refuses
+                  // because the route's account is exhausted (see the turn's
+                  // route fallback); the summary itself is unchanged.
+                  modelRouteFallback.fallback.call((route) =>
+                    summarizeOnRoute(resolvedModelForRoute(modelRouteFallback, route), s, m),
+                  )
+                : summarizeOnRoute(resolvedModel, s, m),
             ),
           )
       : (s: Settings, m: Array<Record<string, unknown>>) =>
@@ -432,9 +484,6 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       return await summarizeModel(s, m);
     };
     summarize.estimatePrefixTokens = () => {
-      if (resolvedModel?.provider.api === "chat") {
-        return estimateSerializedValueTokens(systemInstructions ?? "");
-      }
       const prepared = portableNeedsAgentPrefix ? preparedPortableRequest() : null;
       return (
         estimateSerializedValueTokens(prepared?.systemInstructions ?? systemInstructions ?? "") +
@@ -455,8 +504,8 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
           ...(portableNeedsAgentPrefix ? { preparedRequest: preparedPortableRequest() } : {}),
         });
     }
-    // Every route that sends the agent's prepared prefix (Responses and
-    // Anthropic Messages) can extend the withheld ordinary request.
+    // Every route that sends the agent's prepared prefix can extend the
+    // withheld ordinary request.
     if (portableNeedsAgentPrefix)
       summarize.withheldWireHistory = () =>
         remotePrefix.agent ? takeWithheldCompactionInput(remotePrefix.agent) : undefined;
@@ -526,9 +575,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       events.filter((event) => event.type !== "session.context.compaction.started"),
     );
   };
-  // Responses and Claude compaction prepare the ordinary agent request first so
-  // tool schemas, instructions and settings match the warm cache prefix. Chat
-  // providers keep the standalone portable maintenance path.
+  // Portable compaction prepares the ordinary agent request first so tool
+  // schemas, instructions and settings match the warm cache prefix, on every
+  // wire API (see portableCompactionUsesPreparedPrefix).
   const compactionOnlyTurn = turn.source === "compaction";
   const compactionModeOptions = {
     codexCompactionMode: session.codexCompactionMode,
@@ -649,6 +698,8 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
               force: true,
               clearRequestedCompaction: true,
               trigger: requestTrigger ?? "operator",
+              // The idle checkpoint request runs only when it can help.
+              ...(requestTrigger === "proactive" ? { tokenThresholdTrigger: true } : {}),
               materializeHistory: media.materializeScreenshotHistory,
               projectModelInput: compactionModelHistoryProjector,
               ...compactionModeOptions,
@@ -868,6 +919,8 @@ export async function runPostAgentCompaction(
               force: true,
               clearRequestedCompaction: true,
               trigger: requestTrigger ?? "operator",
+              // The idle checkpoint request runs only when it can help.
+              ...(requestTrigger === "proactive" ? { tokenThresholdTrigger: true } : {}),
               projectModelInput: compactionModelHistoryProjector,
               ...compactionModeOptions,
             },
@@ -1045,6 +1098,7 @@ export async function runPostAgentCompaction(
                 force: true,
                 clearRequestedCompaction: true,
                 trigger: forcedTrigger,
+                ...(forcedTrigger === "proactive" ? { tokenThresholdTrigger: true } : {}),
                 materializeHistory: media.materializeScreenshotHistory,
                 projectModelInput: compactionModelHistoryProjector,
                 ...compactionModeOptions,

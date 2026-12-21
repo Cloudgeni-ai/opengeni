@@ -357,6 +357,33 @@ export function isApprovalRequiresAccountOwnerError(error: unknown): error is Op
   );
 }
 
+/** The code of a `stopSession` with `expectOnlyReply` that would also end more. */
+export const STOP_NEEDS_CONFIRMATION_CODE = "stop_needs_confirmation";
+
+/**
+ * What a refused `stopSession({ expectOnlyReply: true })` would also end:
+ * working sub-sessions and running background commands. Null for any other
+ * error. Nothing was stopped; stopping again without `expectOnlyReply` ends
+ * them all.
+ */
+export function stopNeedsConfirmation(
+  error: unknown,
+): { subSessionCount: number; backgroundCommandCount: number } | null {
+  if (
+    !(error instanceof OpenGeniApiError) ||
+    error.status !== 409 ||
+    error.code !== STOP_NEEDS_CONFIRMATION_CODE
+  ) {
+    return null;
+  }
+  const count = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  return {
+    subSessionCount: count(error.details?.subSessionCount),
+    backgroundCommandCount: count(error.details?.backgroundCommandCount),
+  };
+}
+
 function decodeApiErrorBody(body: string): {
   code: string | undefined;
   message: string | undefined;
@@ -513,118 +540,184 @@ export class OpenGeniStreamError extends Error {
 }
 
 /**
- * Brand-neutral end-user copy for a failed SDK operation. Error.message, body,
- * details and typed fields remain unchanged for diagnostics and host policy.
- * Never use this to rewrite user, assistant or tool content.
+ * The English sentence for each id `describeErrorMessage` returns. `{plan}` is
+ * the plan named in a seat-limit refusal. Hosts that word errors in their own
+ * language translate these ids; `formatErrorMessage` renders exactly this text.
  */
-export function formatErrorMessage(
-  error: unknown,
-  fallback = "The request could not be completed.",
-): string {
+export const englishErrorMessages = {
+  requestNotCompleted: "The request could not be completed.",
+  notConfirmed: "The request could not be confirmed. Check its status before retrying.",
+  serviceUpdating: "The service is updating. Try again in a moment.",
+  privateConversationsUnavailable:
+    "Private conversations are unavailable. Ask an administrator to enable them.",
+  siteNotAvailableForViewer: "This app's assistant is not available for this viewer.",
+  siteUsageLimitReached: "This app's assistant has reached its usage limit for now.",
+  siteBusy: "This app's assistant is busy. Try again in a moment.",
+  sitePausedForVisitors: "This app's assistant is paused for visitors right now.",
+  usageLimitReached:
+    "Usage limit reached. Wait for the reset or ask an administrator for more usage.",
+  organizationFullAskOwner: "This organization is full. Ask an organization owner to upgrade.",
+  askOwnerAboutPlan: "Ask an organization owner about {plan}.",
+  askOwnerToUpgradeToPlan: "Ask an organization owner to upgrade to {plan}.",
+  seatLimitReached: "Your organization has reached its seat limit. Upgrade the plan to add people.",
+  talkToUsAboutPlan: "Talk to us about {plan} to add more people.",
+  upgradeToPlanForSeats: "Upgrade to {plan} to add more people.",
+  conversationListChanged: "The conversation list changed. Refresh and try again.",
+  signIn: "Sign in to continue.",
+  subscriptionsAppsOnly:
+    "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.",
+  noPermission: "You don’t have permission to do that.",
+  itemUnavailable: "The requested item is unavailable.",
+  apiCreditsRequired: "API usage uses credits, not your plan credit. Add credits to continue.",
+  upgradeForOwnKey: "Upgrade to Pro to use your own key.",
+  addCreditsForOwnKey: "Add credits to use your own key.",
+  upgradeForOwnSubscription: "Upgrade to Pro to use your own subscription.",
+  notEnoughCredits: "There are not enough credits to continue.",
+  tooManyRequests: "Too many requests. Wait a moment and try again.",
+  requestUnavailable: "This request is unavailable. Ask an administrator for help.",
+  conflict: "The request conflicts with the current state. Refresh and try again.",
+  notAccepted: "The request could not be accepted. Check your input and try again.",
+  connectionFailed: "The connection could not be completed. Try again later.",
+  serviceTemporarilyUnavailable: "The service is temporarily unavailable. Try again later.",
+  serviceUnavailable: "The service is unavailable. Ask an administrator for help.",
+  attachmentsRequireHttps: "Attachments require HTTPS. Open this page over a secure connection.",
+  attachmentsRequireSecureCrypto:
+    "Attachments require secure browser cryptography. Use a supported browser over HTTPS.",
+  pageOutOfDate: "This page is out of date. Reload it before trying again.",
+  liveConnectionLost:
+    "The live connection could not be restored. Refresh to check the latest state.",
+  /** A sentence followed by the support reference of an unexpected failure. */
+  withReference: "{message} Reference: {reference}.",
+} as const;
+
+/** One sentence `formatErrorMessage` can show; see `englishErrorMessages`. */
+export type ErrorMessageId = Exclude<keyof typeof englishErrorMessages, "withReference">;
+
+/** What `formatErrorMessage` says about an error, before it is worded. */
+export type ErrorMessageDescription = {
+  /** The sentence to show, or null for the caller's fallback. */
+  id: ErrorMessageId | null;
+  /** The plan a seat-limit refusal names (`{plan}`). */
+  values?: { plan: string };
+  /** The support reference an unexpected failure ends with ("Reference: …"). */
+  reference?: string;
+};
+
+/**
+ * Which sentence end-user copy for a failed SDK operation is, without its
+ * words, so a host can show it in its own language. `formatErrorMessage` is
+ * this description in English.
+ */
+export function describeErrorMessage(error: unknown): ErrorMessageDescription {
   if (error instanceof OpenGeniApiError) {
-    let message: string;
-    if (error.outcomeUnknown) {
-      message = "The request could not be confirmed. Check its status before retrying.";
-    } else if (error.code === OPENGENI_MAINTENANCE_ERROR_CODE) {
-      // A planned update, not a failure: the reference would only name the
-      // maintenance responder, so it is omitted.
-      return "The service is updating. Try again in a moment.";
-    } else if (
-      error instanceof OpenGeniSetupError ||
-      error.code === "OPENGENI_SETUP_REQUIRED" ||
-      error.code === "SESSION_TENANCY_NOT_ACTIVATED"
-    ) {
-      message = "Private conversations are unavailable. Ask an administrator to enable them.";
-    } else if (error.details?.code === "not_available_for_viewer") {
-      message = "This app's assistant is not available for this viewer.";
-    } else if (error.details?.code === "site_budget_exhausted") {
-      message = "This app's assistant has reached its usage limit for now.";
-    } else if (error.details?.code === "site_budget_busy") {
-      message = "This app's assistant is busy. Try again in a moment.";
-    } else if (error.details?.code === "site_platform_brake_engaged") {
-      message = "This app's assistant is paused for visitors right now.";
-    } else if (error.code === "allowance_exhausted") {
-      message = "Usage limit reached. Wait for the reset or ask an administrator for more usage.";
-    } else if (error.code === "seat_limit_reached") {
-      // The refusal names the one plan that adds the seat when the server knows it.
-      const label = error.details?.upgradePlanLabel;
-      const named = typeof label === "string" && label.trim() ? label.trim() : null;
-      message =
-        error.details?.askOwner === true
-          ? !named
-            ? "This organization is full. Ask an organization owner to upgrade."
-            : error.details?.upgradePlan === "enterprise"
-              ? `Ask an organization owner about ${named}.`
-              : `Ask an organization owner to upgrade to ${named}.`
-          : !named
-            ? "Your organization has reached its seat limit. Upgrade the plan to add people."
-            : error.details?.upgradePlan === "enterprise"
-              ? `Talk to us about ${named} to add more people.`
-              : `Upgrade to ${named} to add more people.`;
-    } else if (error instanceof OpenGeniSessionListCursorError) {
-      message = "The conversation list changed. Refresh and try again.";
-    } else if (error.status === 401) {
-      message = "Sign in to continue.";
-    } else if (error.details?.code === "subscription_api_unavailable") {
-      message =
-        "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.";
-    } else if (error.status === 403) {
-      message = "You don’t have permission to do that.";
-    } else if (error.status === 404) {
-      message = "The requested item is unavailable.";
-    } else if (error.details?.code === "api_credits_required") {
-      message = "API usage uses credits, not your plan credit. Add credits to continue.";
-    } else if (error.details?.code === "byok_paid_credit_required") {
-      message =
-        error.details?.action &&
-        (error.details.action as { type?: unknown }).type === "upgrade_plan"
-          ? "Upgrade to Pro to use your own key."
-          : "Add credits to use your own key.";
-    } else if (error.details?.code === "subscription_plan_required") {
-      message = "Upgrade to Pro to use your own subscription.";
-    } else if (error.status === 402 || error.code === "payment_required") {
-      message = "There are not enough credits to continue.";
-    } else if (error.status === 429 || error.code === "rate_limited") {
-      message = error.retryable
-        ? "Too many requests. Wait a moment and try again."
-        : "This request is unavailable. Ask an administrator for help.";
-    } else if (error.status === 409) {
-      message = "The request conflicts with the current state. Refresh and try again.";
-    } else if (error.status === 400 || error.status === 422) {
-      message = "The request could not be accepted. Check your input and try again.";
-    } else if (error.status === 408 || error.status === 425 || error.status === 0) {
-      message = error.retryable
-        ? "The connection could not be completed. Try again later."
-        : fallback;
-    } else if (error.status >= 500) {
-      message = error.retryable
-        ? "The service is temporarily unavailable. Try again later."
-        : "The service is unavailable. Ask an administrator for help.";
-    } else {
-      message = fallback;
-    }
+    // A planned update, not a failure: the reference would only name the
+    // maintenance responder, so it is omitted.
+    if (!error.outcomeUnknown && error.code === OPENGENI_MAINTENANCE_ERROR_CODE)
+      return { id: "serviceUpdating" };
+    const described = describeApiError(error);
     // A refusal the person can act on (a 4xx) is only what to do; the request
     // reference is for support, so it stays with unexpected failures.
     const expected = error.status >= 400 && error.status < 500 && !error.outcomeUnknown;
     return error.correlationId && !expected
-      ? `${message} Reference: ${error.correlationId}.`
-      : message;
+      ? { ...described, reference: error.correlationId }
+      : described;
   }
   if (
     error instanceof OpenGeniSecureContextRequiredError ||
     (error instanceof Error && "code" in error && error.code === "secure_context_required")
   ) {
-    return "reason" in error && error.reason === "insecure_context"
-      ? "Attachments require HTTPS. Open this page over a secure connection."
-      : "Attachments require secure browser cryptography. Use a supported browser over HTTPS.";
+    return {
+      id:
+        "reason" in error && error.reason === "insecure_context"
+          ? "attachmentsRequireHttps"
+          : "attachmentsRequireSecureCrypto",
+    };
   }
-  if (error instanceof OpenGeniApiContractMismatchError) {
-    return "This page is out of date. Reload it before trying again.";
+  if (error instanceof OpenGeniApiContractMismatchError) return { id: "pageOutOfDate" };
+  if (error instanceof OpenGeniStreamError) return { id: "liveConnectionLost" };
+  return { id: null };
+}
+
+function describeApiError(error: OpenGeniApiError): ErrorMessageDescription {
+  if (error.outcomeUnknown) return { id: "notConfirmed" };
+  if (
+    error instanceof OpenGeniSetupError ||
+    error.code === "OPENGENI_SETUP_REQUIRED" ||
+    error.code === "SESSION_TENANCY_NOT_ACTIVATED"
+  )
+    return { id: "privateConversationsUnavailable" };
+  if (error.details?.code === "not_available_for_viewer")
+    return { id: "siteNotAvailableForViewer" };
+  if (error.details?.code === "site_budget_exhausted") return { id: "siteUsageLimitReached" };
+  if (error.details?.code === "site_budget_busy") return { id: "siteBusy" };
+  if (error.details?.code === "site_platform_brake_engaged") return { id: "sitePausedForVisitors" };
+  if (error.code === "allowance_exhausted") return { id: "usageLimitReached" };
+  if (error.code === "seat_limit_reached") {
+    // The refusal names the one plan that adds the seat when the server knows it.
+    const label = error.details?.upgradePlanLabel;
+    const plan = typeof label === "string" && label.trim() ? label.trim() : null;
+    const enterprise = error.details?.upgradePlan === "enterprise";
+    if (error.details?.askOwner === true) {
+      if (!plan) return { id: "organizationFullAskOwner" };
+      return { id: enterprise ? "askOwnerAboutPlan" : "askOwnerToUpgradeToPlan", values: { plan } };
+    }
+    if (!plan) return { id: "seatLimitReached" };
+    return { id: enterprise ? "talkToUsAboutPlan" : "upgradeToPlanForSeats", values: { plan } };
   }
-  if (error instanceof OpenGeniStreamError) {
-    return "The live connection could not be restored. Refresh to check the latest state.";
+  if (error instanceof OpenGeniSessionListCursorError) return { id: "conversationListChanged" };
+  if (error.status === 401) return { id: "signIn" };
+  if (error.details?.code === "subscription_api_unavailable")
+    return { id: "subscriptionsAppsOnly" };
+  if (error.status === 403) return { id: "noPermission" };
+  if (error.status === 404) return { id: "itemUnavailable" };
+  if (error.details?.code === "api_credits_required") return { id: "apiCreditsRequired" };
+  if (error.details?.code === "byok_paid_credit_required") {
+    return {
+      id:
+        error.details?.action &&
+        (error.details.action as { type?: unknown }).type === "upgrade_plan"
+          ? "upgradeForOwnKey"
+          : "addCreditsForOwnKey",
+    };
   }
-  return fallback;
+  if (error.details?.code === "subscription_plan_required")
+    return { id: "upgradeForOwnSubscription" };
+  if (error.status === 402 || error.code === "payment_required") return { id: "notEnoughCredits" };
+  if (error.status === 429 || error.code === "rate_limited")
+    return { id: error.retryable ? "tooManyRequests" : "requestUnavailable" };
+  if (error.status === 409) return { id: "conflict" };
+  if (error.status === 400 || error.status === 422) return { id: "notAccepted" };
+  if (error.status === 408 || error.status === 425 || error.status === 0)
+    return { id: error.retryable ? "connectionFailed" : null };
+  if (error.status >= 500)
+    return { id: error.retryable ? "serviceTemporarilyUnavailable" : "serviceUnavailable" };
+  return { id: null };
+}
+
+function englishTemplate(template: string, values: Record<string, string>): string {
+  return template.replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
+}
+
+/**
+ * Brand-neutral end-user copy for a failed SDK operation. Error.message, body,
+ * details and typed fields remain unchanged for diagnostics and host policy.
+ * Never use this to rewrite user, assistant or tool content. For a host's own
+ * language, word `describeErrorMessage` instead.
+ */
+export function formatErrorMessage(
+  error: unknown,
+  fallback: string = englishErrorMessages.requestNotCompleted,
+): string {
+  const described = describeErrorMessage(error);
+  const message = described.id
+    ? englishTemplate(englishErrorMessages[described.id], described.values ?? {})
+    : fallback;
+  return described.reference
+    ? englishTemplate(englishErrorMessages.withReference, {
+        message,
+        reference: described.reference,
+      })
+    : message;
 }
 
 export function isAbortError(error: unknown): boolean {

@@ -261,7 +261,10 @@ test.skipIf(!hasFfmpeg)(
       expect(durations.provider_request).toBeGreaterThanOrEqual(35);
       expect(durations.transcript_long_poll_wait).toBeGreaterThan(100);
       expect(
-        value(recordingSpans.find((span) => span.name === "recording.chunk_put")!, "audioBytes"),
+        value(
+          recordingSpans.find((span) => span.name === "recording.chunk_put")!,
+          "audioBytes",
+        ),
       ).toBe(bytes.byteLength);
       const request = recordingSpans.find((span) => span.name === "recording.provider_request")!;
       expect(value(request, "provider")).toBe("openai");

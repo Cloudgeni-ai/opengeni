@@ -101,12 +101,35 @@ Pins supplied by the request must be usable now; retained pins are kept even
 when their account is gone, so an unrelated edit never fails on a stale pin.
 The old `connectionAccounts` field is rejected on schedule requests.
 
+Saving a schedule also commits its pending Temporal write. If the API stops
+before the immediate sync, the lifecycle pump finishes it. Only the receipt
+read with the installed task can be cleared, even across a rename or two
+edits back to the original time. A restore queues its own write.
 Scheduler synchronization reads the latest saved task while holding a per-task
 lock shared with deletion cleanup. A failed synchronization restores the previous
 definition only if the task still matches that exact write; it cannot undo a
 newer edit or pause. Compensation commits before releasing the synchronization
 lock, so queued writers observe the restored state. Remote timeouts remain errors with potentially unknown
 outcomes, not confirmation that Temporal accepted the change.
+
+A scheduler that is unreachable or does not answer in time (gRPC
+`DEADLINE_EXCEEDED`, `UNAVAILABLE`, `ABORTED`) keeps the saved write and queues
+its reconciliation. A scheduler that answers with a limit refusal
+(`RESOURCE_EXHAUSTED`: a rate, capacity or schedule-count limit) applied nothing,
+so the write is undone and the request fails with a retryable `503
+upstream_unavailable` (`details.code` `scheduled_task_scheduler_refused`);
+a limit could refuse every later retry, so it is never kept as a silent
+pending schedule. A pause is the exception: undoing it would set the task
+active again while its schedule keeps firing, so a refused pause is kept and
+reconciled like an unreachable scheduler (fires check the saved status, so the
+saved pause already stops runs); it succeeds even when its reconciliation
+cannot be queued, and the next sync of the task brings the scheduler in line. Other scheduler errors keep their `500`
+(`scheduled_task_scheduler_error`, not retryable); either error says whether
+the change was saved, with `outcomeUnknown` when it could not be undone. A new task's schedule
+registration commits with its row (`scheduled_task_schedule_outbox`, due after
+a short grace), and the create settles it once the schedule is registered. A
+create that stops before that (a lost answer, a stopped process) is registered
+by the lifecycle pump from the saved row, on either orchestrator.
 
 If a move changes the environment, it returns a
 409 with `details.code = scheduled_target_access_change` and the affected
@@ -148,15 +171,24 @@ before deciding whether to submit a new update.
 These are defaults for newly created sessions. An `existing_session` target or
 an already-created `reusable_session` retains its own model and reasoning;
 the MCP receipt warns about that. Change that session separately when intended.
-Already-admitted occurrences retain their frozen execution settings. Text in a
-launcher prompt naming a child model is also unchanged; editing that instruction
-is a separate content change, not an effect of changing these defaults.
+Already-admitted occurrences of a schedule that starts its own chats retain their
+frozen execution settings. Text in a launcher prompt naming a child model is
+also unchanged; editing that instruction is a separate content change, not an
+effect of changing these defaults.
 
 Both scheduled and event-driven occurrences targeting a chat use that chat's
 effective model settings at admission. A saved settings change takes effect
 without waiting for another turn; an older queued turn starting later does not
 undo it. If the effective settings change while a fresh occurrence is being
 admitted, the database rejects the stale snapshot so the worker can read again.
+The occurrence's turn then runs on the chat's effective model settings (model,
+reasoning effort, latency mode) as they are when that turn is created, like
+any other turn in the chat. An occurrence held behind a busy chat therefore
+follows a model switch made while it waited, for example away from a route
+that ran out of credit. Its accepted snapshot is not rewritten: the turn keeps
+the accepted tools, sandbox and authority, and when the settings changed it
+drops the execution policy accepted for the old model, so the worker resolves
+one for the new model (keeping a caller's `developer_setup` credential ceiling).
 
 ## Who owns a schedule
 
@@ -592,8 +624,10 @@ in-app:
   connector clears a run failure; pausing the schedule removes it. Each item
   carries the task's `executionDigest`, so the web can tell a new blocked
   notice (after a refresh or edit) from one the owner has already seen.
-- **Where the owner sees it.** A dot on the Automations item in the navigation
-  rail, shown until the owner opens Automations (the "seen" marker is per
+- **Where the owner sees it.** A dot in the navigation rail, on Capabilities
+  in the full console (where Automations is its tab) and on Automations under
+  Advanced in the simplified interface, shown until the owner opens
+  Automations (the "seen" marker is per
   browser; the durable truth stays on the server). A new failed run is a new
   notice; so is a blocked account on a new task head. The schedule's row in
   the list shows a "Needs attention" badge (or, for its owner, "Access out of
@@ -660,9 +694,19 @@ go forward. Clock schedules (interval and calendar) handle both:
   hourly schedule therefore gives one run, under every overlap policy and in
   whatever order Temporal starts the missed fires; the next fire on time runs
   as usual. A retry of the fire that ran runs again.
-- **Once when the clocks go back.** A calendar fire records its local time to
-  the minute; a second fire at the same local minute (02:30 occurring twice)
-  is merged into the first.
+- **Once when the clocks go back.** A calendar fire records the local time,
+  to the minute, of the occurrence it belongs to: its own local minute, or
+  for one of the extra fires Temporal makes at a clock change, the
+  occurrence's. Those are exact instants: the night the clocks go back by an
+  hour, an occurrence an hour later (01:30 in Europe/Oslo again at 02:30
+  summer time, or 02:30 at 03:30 when Temporal's search starts inside the
+  repeated hour), and the night they go forward, a skipped time read at the
+  offset before the skip (02:15 on Lord Howe Island at 02:45). A second fire
+  of the same occurrence is merged into the first, both when 02:30 occurs
+  twice and for those extra fires. Every other fire keeps its own minute,
+  also on a clock-change day: a fire of a schedule's earlier time processed
+  after an edit moved it (09:01 to 09:02) does not take the edited time's
+  run.
 - **At the next valid minute when the clocks go forward.** The API writes each
   calendar schedule's Temporal spec with an extra fire for each coming day its
   local time is skipped, at the first minute after the skip (02:30 in
@@ -674,6 +718,26 @@ go forward. Clock schedules (interval and calendar) handle both:
 The nominal time is the one Temporal appends to the fire's workflow id. Fires
 of other producers (event, manual and retry runs) do not claim. A merged fire
 is logged as `scheduled task fire merged`.
+
+Schedules the Postgres orchestrator owns behave the same way: its fires use
+the same workflow ids and claim, its calculator fires a skipped local time at
+the first minute after the skip itself, and it has no Temporal spec to write
+again ([postgres-orchestrator.md](postgres-orchestrator.md) §2.4).
+
+Each clock action carries `clockRevision`, independent of the execution
+digest. Changing the timing rule, pausing or resuming advances it and clears
+the old clock's catch-up state. Changing instructions alone does not. The
+worker checks the revision before advancing that cursor and again under the
+task lock at fresh admission, including App sync and refusal receipts. An
+obsolete fire creates no run. A producer already admitted still replays.
+Existing timers without a revision mean zero until the first clock change.
+During a rolling upgrade a timing edit also queues a write in the database.
+If a previous API reports an unversioned write to a revised timer, its spec
+timestamp no longer matches the versioned one. The database rotates the
+pending receipt so the older pump cannot clear it. A current API reinstalls
+the stamped action. Earlier workers cannot enforce the check, and a fire
+already missed during a mixed rollout is not replayed by this repair. Use
+matching API and control workers before relying on the new guarantee.
 
 Rolling: migration `1894_scheduled_task_fire_state` adds the table, which the
 previous release never reads; it runs every fire as before. Existing schedules

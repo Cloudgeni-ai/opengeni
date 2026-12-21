@@ -78,14 +78,16 @@ test("a failed attempt at a release newer than the target no longer reads as a f
 });
 
 test("whole-app update bootstrap gate admits fixed Mac builds and preserves other platforms", () => {
+  const blocked = (os: "macos" | "windows" | "linux", agentVersion: string | null) =>
+    machineUpdateBlockedReason({ os, agentVersion, agentCapabilities: {} });
   for (const version of [null, "development", "0.1.27", "0.1.28", "0.1.29-beta.1"]) {
-    expect(machineUpdateBlockedReason("macos", version)).toContain("official Mac installer");
+    expect(blocked("macos", version)).toContain("official Mac installer");
   }
   for (const version of ["0.1.29", "0.1.30", "0.2.0", "1.0.0"]) {
-    expect(machineUpdateBlockedReason("macos", version)).toBeNull();
+    expect(blocked("macos", version)).toBeNull();
   }
-  expect(machineUpdateBlockedReason("linux", "0.1.27")).toBeNull();
-  expect(machineUpdateBlockedReason("windows", "0.1.27")).toBeNull();
+  expect(blocked("linux", "0.1.27")).toBeNull();
+  expect(blocked("windows", "0.1.27")).toBeNull();
 });
 
 // Track started ingestion consumers so afterEach can unsubscribe them (each test
@@ -1663,49 +1665,55 @@ describe("Connected Machine signed self-update orchestration", () => {
     90_000,
   );
 
-  test("rejects a legacy Mac updater before reservation or RPC dispatch", async () => {
-    if (!available) return;
-    const { accountId, workspaceId, enrollment } = await seed({ os: "macos" });
-    await handleHelloPayload(
-      db,
-      undefined,
-      Hello.encode(
-        Hello.fromPartial({
-          agentId: enrollment.id,
+  test.each(["macos", "windows"] as const)(
+    "rejects a legacy Mac updater or packaged Windows agent before reservation or RPC dispatch (%s)",
+    async (os) => {
+      if (!available) return;
+      const { accountId, workspaceId, enrollment } = await seed({ os });
+      await handleHelloPayload(
+        db,
+        undefined,
+        Hello.encode(
+          Hello.fromPartial({
+            agentId: enrollment.id,
+            workspaceId,
+            agentVersion: "0.1.28",
+            ...(os === "windows" ? { capabilities: { appManagedUpdate: true } } : {}),
+            binarySha256: "ab".repeat(32),
+            updateChannel: "stable",
+          }),
+        ).finish(),
+        `agent.${workspaceId}.${enrollment.id}.connection.${CONNECTION_INSTANCE_ID}.hello`,
+      );
+      const requests: ControlRequest[] = [];
+      const app = appFor(
+        busWithAgent({
           workspaceId,
-          agentVersion: "0.1.28",
-          binarySha256: "ab".repeat(32),
-          updateChannel: "stable",
+          agentId: enrollment.id,
+          online: true,
+          onRequest: (request) => requests.push(request),
         }),
-      ).finish(),
-      `agent.${workspaceId}.${enrollment.id}.connection.${CONNECTION_INSTANCE_ID}.hello`,
-    );
-    const requests: ControlRequest[] = [];
-    const app = appFor(
-      busWithAgent({
-        workspaceId,
-        agentId: enrollment.id,
-        online: true,
-        onRequest: (request) => requests.push(request),
-      }),
-      {
-        settings: { ...settings, agentStableVersion: "0.1.29" },
-      },
-    );
-    const response = await app.request(
-      `/v1/workspaces/${workspaceId}/machines/${enrollment.id}/update`,
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${await bearer(accountId, workspaceId, ["enrollments:manage"])}`,
+        {
+          settings: { ...settings, agentStableVersion: "0.1.29" },
         },
-      },
-    );
-    expect(response.status).toBe(422);
-    expect(await response.text()).toContain("official Mac installer");
-    expect(requests).toHaveLength(0);
-    expect((await getEnrollment(db, workspaceId, enrollment.id))?.agentUpdate).toBeNull();
-  });
+      );
+      const response = await app.request(
+        `/v1/workspaces/${workspaceId}/machines/${enrollment.id}/update`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${await bearer(accountId, workspaceId, ["enrollments:manage"])}`,
+          },
+        },
+      );
+      expect(response.status).toBe(422);
+      expect(await response.text()).toContain(
+        os === "windows" ? "Windows app" : "official Mac installer",
+      );
+      expect(requests).toHaveLength(0);
+      expect((await getEnrollment(db, workspaceId, enrollment.id))?.agentUpdate).toBeNull();
+    },
+  );
 
   test("dispatches to the exact process and completes only after the matching successor Hello", async () => {
     if (!available) return;
@@ -2642,6 +2650,112 @@ describe("Connected Machine signed self-update orchestration", () => {
       (count) => count === 2,
       "the retried automatic update",
     );
+  }, 90_000);
+
+  test("progress of the update an older agent still carries replaces its busy refusal", async () => {
+    if (!available) return;
+    const { workspaceId, enrollment } = await seed();
+    const subject = `agent.${workspaceId}.${enrollment.id}.connection.${CONNECTION_INSTANCE_ID}`;
+    await handleHelloPayload(
+      db,
+      undefined,
+      Hello.encode(
+        Hello.fromPartial({
+          agentId: enrollment.id,
+          workspaceId,
+          agentVersion: "0.1.15",
+          binarySha256: "ab".repeat(32),
+          updateChannel: "stable",
+        }),
+      ).finish(),
+      `${subject}.hello`,
+    );
+    // The agent still waits with an operation the server gave up as lost (the
+    // machine slept past the lost cutoff) and refuses the new one as busy.
+    const bus = busWithAgent({
+      workspaceId,
+      agentId: enrollment.id,
+      online: true,
+      updateRefusal: { failureCode: "update_already_in_progress", retryable: true },
+    });
+    const updates = createAutomaticAgentUpdater({
+      db,
+      bus,
+      settings: {
+        ...settings,
+        agentAutoUpdate: true,
+        agentStableVersion: "0.1.16",
+        publicBaseUrl: "https://dev.opengeni.example",
+      },
+    })!;
+    const ingest = (event: AgentEvent, connection = CONNECTION_INSTANCE_ID) =>
+      handleAgentEventPayload(
+        db,
+        undefined,
+        AgentEvent.encode(event).finish(),
+        `agent.${workspaceId}.${enrollment.id}.connection.${connection}.events`,
+        bus,
+        updates,
+      );
+    const status = async () => (await getEnrollment(db, workspaceId, enrollment.id))?.agentUpdate;
+    await ingest(
+      AgentEvent.fromPartial({
+        agentId: enrollment.id,
+        event: { $case: "heartbeat", heartbeat: {} },
+      }),
+    );
+    const refused = await waitForValue(
+      status,
+      (update) => update?.status === "failed",
+      "the refused automatic update",
+    );
+    expect(refused?.errorCode).toBe("update_busy_updating");
+    const held = crypto.randomUUID();
+    const progress = (stage: AgentUpdateStage, operationId = held) =>
+      AgentEvent.fromPartial({
+        agentId: enrollment.id,
+        event: {
+          $case: "agentUpdateProgress",
+          agentUpdateProgress: {
+            operationId,
+            targetVersion: "0.1.16",
+            stage,
+            errorCode:
+              stage === AgentUpdateStage.AGENT_UPDATE_STAGE_WAITING_FOR_IDLE
+                ? "update_busy_work"
+                : "",
+            retryable: true,
+            blockers: [{ kind: "native_heavy_running", resourceId: "", count: 2 }],
+          },
+        },
+      });
+
+    // Another process's report and a terminal report never take it over.
+    await ingest(
+      progress(AgentUpdateStage.AGENT_UPDATE_STAGE_WAITING_FOR_IDLE),
+      crypto.randomUUID(),
+    );
+    await ingest(progress(AgentUpdateStage.AGENT_UPDATE_STAGE_FAILED));
+    expect(await status()).toMatchObject({ operationId: refused!.operationId, status: "failed" });
+
+    // The held operation's next report makes it the machine's update again.
+    await ingest(progress(AgentUpdateStage.AGENT_UPDATE_STAGE_WAITING_FOR_IDLE));
+    expect(await status()).toMatchObject({
+      operationId: held,
+      status: "waiting_for_idle",
+      targetVersion: "0.1.16",
+      errorCode: "update_busy_work",
+      blockers: [{ kind: "native_heavy_running", count: 2 }],
+      completedAt: null,
+    });
+    // Its later progress flows as usual.
+    await ingest(progress(AgentUpdateStage.AGENT_UPDATE_STAGE_DOWNLOADING));
+    expect((await status())?.status).toBe("downloading");
+    // A report from the operation it replaced does not take it back.
+    await ingest(
+      progress(AgentUpdateStage.AGENT_UPDATE_STAGE_WAITING_FOR_IDLE, refused!.operationId),
+    );
+    expect(await status()).toMatchObject({ operationId: held, status: "downloading" });
   }, 90_000);
 
   test("an older agent with open managed browsers is not updated automatically until they close", async () => {

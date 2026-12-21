@@ -559,6 +559,10 @@ export async function buildSandboxImage(
         "docker/sandbox.Dockerfile",
         "--build-arg",
         `OPENGENI_SOURCE_SHA=${sourceSha}`,
+        // Test images don't need Debian's newest fixes (CI image jobs check
+        // those), so a Debian update neither rebuilds nor fails them.
+        "--build-arg",
+        "OPENGENI_ARCHIVE_STATE=off",
         "-t",
         tag,
         ".",
@@ -731,6 +735,10 @@ function composeYaml(
   postgres:
     image: ${TEST_POSTGRES_IMAGE}
     pull_policy: never
+    # Temporal keeps about 40 connections in this server, and the API (pool of
+    # 32) and the workers (shared pool, LISTEN and the Postgres engine's own
+    # pool) reach about 60 at their peaks: the default 100 left no headroom.
+    command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_DB: opengeni
       POSTGRES_USER: opengeni

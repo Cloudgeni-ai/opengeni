@@ -2,12 +2,14 @@ import {
   EVENT_DELIVERY_BODY_RETENTION_DAYS,
   EVENT_RETENTION_DAYS,
   NOTIFICATION_SUBTITLE_MAX_CHARS,
+  platformNotificationOrigin,
   SessionNotificationPostedPayload,
 } from "@opengeni/contracts";
 import type { Settings } from "@opengeni/config";
 import {
   closeKeptMcpEventSessions,
   eventTriggersEnabled,
+  githubWebhookReconcileFailureAttributes,
   pumpDueEventSourceFeeds,
   pumpDueMcpEventSubscriptions,
   reconcileGitHubWebhookDeliveries,
@@ -92,6 +94,12 @@ export function eventThrottleNoticePayload(
     body: `It already ran ${notice.maxRunsPerHour} times in the last hour, its limit. New events are collected and handled together in its next run, from about ${resumes} UTC. Raise the limit in the automation's settings if this volume is expected.`,
     urgency: "normal",
     replaced: false,
+    origin: platformNotificationOrigin("automation_throttle", {
+      taskId: notice.taskId,
+      taskName: notice.taskName.trim(),
+      maxRunsPerHour: notice.maxRunsPerHour,
+      resumesAt: notice.resumesAt.toISOString(),
+    }),
   });
 }
 
@@ -106,6 +114,12 @@ export function eventChainLimitNoticePayload(
     body: `${events} came from automations that were themselves started by other automations, ${notice.maxChainDepth} levels deep. To stop automations from waking each other in a loop, it didn't run for them. Its run history shows a skipped run with reason "chain limit".`,
     urgency: "normal",
     replaced: false,
+    origin: platformNotificationOrigin("automation_chain_limit", {
+      taskId: notice.taskId,
+      taskName: notice.taskName.trim(),
+      limitedEvents: notice.limitedEvents,
+      maxChainDepth: notice.maxChainDepth,
+    }),
   });
 }
 
@@ -124,6 +138,11 @@ export function eventOwnerOnlyNoticePayload(
     body: `${events} only the automation's owner may see, such as an Only me meeting or chat, would have run in this chat, which is shared with the workspace, so it didn't run for them. To include such events, make this chat Only me, share them with the workspace, or run the automation in a new chat each time. Its run history shows the skipped run.`,
     urgency: "normal",
     replaced: false,
+    origin: platformNotificationOrigin("automation_owner_only", {
+      taskId: notice.taskId,
+      taskName: notice.taskName.trim(),
+      withheldEvents: notice.withheldEvents,
+    }),
   });
 }
 
@@ -257,17 +276,30 @@ export function startGitHubWebhookReconcilerPump(
   return startLoop(
     async () => {
       const result = await reconcileGitHubWebhookDeliveries(deps);
-      if (result.ran && result.redelivered > 0) {
+      if (!result.ran) return;
+      if (result.redelivered > 0) {
         deps.observability?.warn("Asked GitHub to redeliver failed webhook deliveries", {
+          op: "github_webhook_reconcile",
           redelivered: result.redelivered,
           unsettled: result.unsettled,
         });
+      }
+      if (!result.caughtUp) {
+        deps.observability?.info?.(
+          "GitHub webhook reconciler is catching up; the next pass continues",
+          {
+            op: "github_webhook_reconcile",
+            examined: result.examined,
+            unsettled: result.unsettled,
+          },
+        );
       }
     },
     tickMs,
     (error) =>
       deps.observability?.error("GitHub webhook reconciler pass failed; it will retry", {
-        error: errorMessage(error),
+        ...githubWebhookReconcileFailureAttributes(error),
+        error,
       }),
   );
 }

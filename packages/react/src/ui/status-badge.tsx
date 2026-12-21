@@ -103,10 +103,10 @@ const TONE_ICON: Record<SemanticTone, LucideIcon> = {
 };
 
 const VARIANT_CLASS: Record<StatusBadgeVariant, string> = {
-  dot: "gap-1.5 text-xs leading-4 font-medium text-fg-muted",
+  dot: "gap-1.5 text-xs leading-4 font-medium text-og-fg-muted",
   outline:
-    "h-5.5 gap-1.5 rounded-full border border-border bg-surface px-2 text-2xs font-medium text-fg",
-  tinted: "h-5.5 gap-1.5 rounded-full border px-2 text-2xs font-medium",
+    "h-5.5 gap-1.5 rounded-full border border-og-border bg-og-surface-1 px-2 text-og-2xs font-medium text-og-fg",
+  tinted: "h-5.5 gap-1.5 rounded-full border px-2 text-og-2xs font-medium",
 };
 
 /** Resolves the label and tone for a status key or an explicit tone. */
@@ -163,8 +163,8 @@ export function StatusBadge({
         className={cn(
           "size-3 shrink-0",
           toneMeta.text,
-          tone === "neutral" && "text-fg-subtle",
-          Icon === LoaderCircleIcon && "motion-safe:animate-spin",
+          tone === "neutral" && "text-og-fg-subtle",
+          Icon === LoaderCircleIcon && "motion-safe:animate-og-tw-spin",
         )}
       />
     );
@@ -175,7 +175,7 @@ export function StatusBadge({
         className={cn(
           "inline-flex shrink-0 [&>svg]:size-3",
           toneMeta.text,
-          tone === "neutral" && "text-fg-subtle",
+          tone === "neutral" && "text-og-fg-subtle",
         )}
       >
         {icon}
@@ -198,7 +198,7 @@ export function StatusBadge({
         "inline-flex max-w-full min-w-0 shrink-0 items-center align-middle whitespace-nowrap",
         VARIANT_CLASS[variant],
         variant === "tinted" && toneMeta.soft,
-        variant === "tinted" && (tone === "neutral" ? "text-fg-muted" : toneMeta.text),
+        variant === "tinted" && (tone === "neutral" ? "text-og-fg-muted" : toneMeta.text),
         // A tooltip trigger: a 44px tall tap area on touch, without changing the layout.
         reason &&
           "relative cursor-help rounded-full pointer-coarse:after:absolute pointer-coarse:after:inset-x-0",
@@ -233,12 +233,14 @@ export function StatusBadgeSkeleton({
       data-slot="status-badge-skeleton"
       className={cn(
         "inline-flex shrink-0 items-center gap-1.5 align-middle",
-        variant === "dot" ? "h-4" : "h-5.5 rounded-full border border-border bg-surface px-2",
+        variant === "dot"
+          ? "h-4"
+          : "h-5.5 rounded-full border border-og-border bg-og-surface-1 px-2",
         className,
       )}
     >
-      <span className="size-1.5 shrink-0 rounded-full bg-surface-3" />
-      <span className="h-2 w-14 rounded-full bg-surface-3 motion-safe:animate-pulse" />
+      <span className="size-1.5 shrink-0 rounded-full bg-og-surface-3" />
+      <span className="h-2 w-14 rounded-full bg-og-surface-3 motion-safe:animate-og-tw-pulse" />
     </span>
   );
 }

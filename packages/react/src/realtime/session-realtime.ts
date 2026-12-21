@@ -15,6 +15,7 @@ import {
   type SessionRealtimeControllerSnapshot,
   type SessionRealtimeLifecycleProjection,
   type RealtimeVoiceSettings,
+  type RealtimeVideoSource,
   type SessionRealtimeModel,
   type WorkspaceRealtimeModelCatalogItem,
 } from "@opengeni/sdk/realtime";
@@ -56,6 +57,8 @@ export type RealtimeModelOption = {
   turnEagerness?: WorkspaceRealtimeModelCatalogItem["turnEagerness"];
   /** The provider's defaults for the settings it offers, other than language. */
   voiceDefaults?: RealtimeVoiceSettings | undefined;
+  /** What the model can do on a call beyond voice (live video, standby). */
+  capabilities?: WorkspaceRealtimeModelCatalogItem["capabilities"];
   /** The workspace's saved voice settings for this model. */
   workspaceVoiceSettings?: RealtimeVoiceSettings | undefined;
   /** True on the model the workspace chose to start voice conversations with. */
@@ -300,6 +303,35 @@ export type SessionRealtimeControllerFactory = (
   options: CreateSessionRealtimeControllerOptions,
 ) => SessionRealtimeController;
 
+/**
+ * Whether and how a call is recorded for the chat's agent (docs/recordings.md).
+ * Off unless the host opts in: `true` records with the browser's
+ * MediaRecorder and a canvas, when the client speaks the Opengeni API; a host
+ * with its own capture (React Native) passes its client and sources; `false`
+ * or nothing records nothing. Upgrading the library never starts recording a
+ * host's calls on its own.
+ */
+export type SessionRealtimeCallRecording =
+  | boolean
+  | NonNullable<CreateSessionRealtimeControllerOptions["callRecording"]>;
+
+function callRecordingFor(
+  sdk: typeof import("@opengeni/sdk/realtime"),
+  client: unknown,
+  explicit: SessionRealtimeCallRecording | undefined,
+): CreateSessionRealtimeControllerOptions["callRecording"] {
+  if (!explicit) return undefined;
+  if (explicit !== true) return explicit;
+  const transport = client as { requestJson?: unknown } | null;
+  if (!transport || typeof transport.requestJson !== "function") return undefined;
+  return {
+    client: sdk.callRecorderClientFromTransport(
+      transport as Parameters<typeof sdk.callRecorderClientFromTransport>[0],
+    ),
+    sources: sdk.webCallCaptureSources(),
+  };
+}
+
 type PrestartedSessionRealtime = {
   model: SessionRealtimeModel;
   controller: Promise<SessionRealtimeController>;
@@ -344,6 +376,12 @@ export function prestartSessionRealtime(input: {
    * workspace's saved settings for the model.
    */
   voiceSettings?: RealtimeVoiceSettings | undefined;
+  /** The model takes live video (its catalog `capabilities.videoInput`). */
+  video?: boolean | undefined;
+  /** The model's route pre-negotiates its events channel (catalog `capabilities.preNegotiatedDataChannel`). */
+  preNegotiatedDataChannel?: boolean | undefined;
+  /** How the call is recorded for the chat's agent; see `SessionRealtimeCallRecording`. */
+  callRecording?: SessionRealtimeCallRecording | undefined;
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }): () => void {
   const key = prestartKey(input.workspaceId, input.sessionId);
@@ -359,7 +397,9 @@ export function prestartSessionRealtime(input: {
   // An abandoned call for this session ends before the next one begins.
   const controller = (abandonedSessionRealtime.get(key) ?? Promise.resolve())
     .then(() => import("@opengeni/sdk/realtime"))
-    .then(({ createSessionRealtimeController }) => {
+    .then((sdk) => {
+      const { createSessionRealtimeController } = sdk;
+      const callRecording = callRecordingFor(sdk, input.client, input.callRecording);
       const created = (input.controllerFactory ?? createSessionRealtimeController)({
         client: input.client,
         workspaceId: input.workspaceId,
@@ -368,6 +408,9 @@ export function prestartSessionRealtime(input: {
         getModelContext: () => modelContext.current?.(),
         getLanguage: () => language.current(),
         getVoiceSettings: () => voiceSettings.current(),
+        ...(input.video ? { video: true } : {}),
+        ...(input.preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
+        ...(callRecording ? { callRecording } : {}),
       });
       // The call's state (including a failed start) is read from the
       // controller by the view that adopts it.
@@ -457,6 +500,31 @@ export function useSessionRealtime(options: {
    * settings for the model. Applies from the next connection.
    */
   voiceSettings?: RealtimeVoiceSettings | undefined;
+  /**
+   * The model takes live video (its catalog `capabilities.videoInput`), so the
+   * caller can share a camera or screen with `setVideoSource`.
+   */
+  video?: boolean | undefined;
+  /**
+   * The model's route can prepare its connection in advance (catalog
+   * `capabilities.instantConnect`). Then, while this hook is mounted, the
+   * page (or app) is visible and a call could start, the connection is
+   * prepared in advance, refreshed when the conversation or voice settings
+   * change, and dropped after the page has been hidden for a while, so
+   * starting makes no provider request. Preparing starts nothing and is not
+   * billed; the microphone is still asked for only at start.
+   */
+  instantConnect?: boolean | undefined;
+  /**
+   * Whether the page or app is in the foreground, for `instantConnect`. On
+   * the web it defaults to the document's visibility; native hosts pass
+   * their app state.
+   */
+  visible?: boolean | undefined;
+  /** The model's route pre-negotiates its events channel (catalog `capabilities.preNegotiatedDataChannel`). */
+  preNegotiatedDataChannel?: boolean | undefined;
+  /** How the call is recorded for the chat's agent; see `SessionRealtimeCallRecording`. */
+  callRecording?: SessionRealtimeCallRecording | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -466,6 +534,9 @@ export function useSessionRealtime(options: {
     workspaceId: options.workspaceId,
   });
   const model = options.model ?? CODEX_LIVE_MODEL(t).id;
+  const video = options.video === true;
+  const instantConnect = options.instantConnect === true;
+  const preNegotiatedDataChannel = options.preNegotiatedDataChannel === true;
   /**
    * Kept for compatibility. Replies play through the controller's own audio
    * element, so a mounted element is no longer used.
@@ -479,6 +550,9 @@ export function useSessionRealtime(options: {
   languageRef.current = options.language;
   const voiceSettingsRef = useRef(options.voiceSettings);
   voiceSettingsRef.current = options.voiceSettings;
+  // Read when a call's controller is made; changing it never restarts a call.
+  const callRecordingRef = useRef(options.callRecording);
+  callRecordingRef.current = options.callRecording;
   const [snapshot, setSnapshot] = useState<SessionRealtimeControllerSnapshot>(() => ({
     status: hasStoredSessionRealtimeOwnerProof({
       workspaceId,
@@ -509,6 +583,8 @@ export function useSessionRealtime(options: {
   eventsReadyRef.current = options.eventsReady;
   const lifecycleActive = sessionRealtimeLifecycleIsActive(lifecycle);
   const [prestarted, setPrestarted] = useState(false);
+  // Bumped when a controller is attached, so effects that drive it re-run.
+  const [controllerVersion, setControllerVersion] = useState(0);
 
   useEffect(() => {
     let disposed = false;
@@ -528,9 +604,11 @@ export function useSessionRealtime(options: {
     }
     const pending: Promise<SessionRealtimeController | null> = adopted
       ? adopted.controller
-      : import("@opengeni/sdk/realtime").then(({ createSessionRealtimeController }) => {
+      : import("@opengeni/sdk/realtime").then((sdk) => {
+          const { createSessionRealtimeController } = sdk;
           if (disposed) return null;
           const controllerFactory = options.controllerFactory ?? createSessionRealtimeController;
+          const callRecording = callRecordingFor(sdk, client, callRecordingRef.current);
           return controllerFactory({
             client,
             workspaceId,
@@ -539,6 +617,10 @@ export function useSessionRealtime(options: {
             getModelContext: () => modelContextProviderRef.current?.(),
             getLanguage: () => languageRef.current,
             getVoiceSettings: () => voiceSettingsRef.current,
+            ...(video ? { video: true } : {}),
+            ...(instantConnect ? { instantConnect: true } : {}),
+            ...(preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
+            ...(callRecording ? { callRecording } : {}),
           });
         });
     void pending
@@ -552,6 +634,7 @@ export function useSessionRealtime(options: {
         controllerRef.current = controller;
         controllerModelRef.current = model;
         setPrestarted(adopted !== undefined);
+        setControllerVersion((version) => version + 1);
         unsubscribe = controller.subscribe(setSnapshot);
         if (eventsReadyRef.current) {
           void controller.observeLifecycle(lifecycleRef.current).catch(() => undefined);
@@ -595,7 +678,17 @@ export function useSessionRealtime(options: {
         controllerModelRef.current = null;
       }
     };
-  }, [client, model, options.controllerFactory, options.sessionId, workspaceId, t]);
+  }, [
+    client,
+    model,
+    video,
+    instantConnect,
+    preNegotiatedDataChannel,
+    options.controllerFactory,
+    options.sessionId,
+    workspaceId,
+    t,
+  ]);
 
   useEffect(() => {
     if (!options.eventsReady) return;
@@ -644,6 +737,18 @@ export function useSessionRealtime(options: {
   const setOutputMuted = useCallback((muted: boolean) => {
     controllerRef.current?.setOutputMuted(muted);
   }, []);
+  /**
+   * Share a camera or screen track on the call, or stop with null. The call
+   * owns the track from here and stops it when sharing ends.
+   */
+  const setVideoSource = useCallback(async (source: RealtimeVideoSource | null) => {
+    const controller = controllerRef.current;
+    if (!controller?.setVideoSource) {
+      source?.track.stop();
+      return;
+    }
+    await controller.setVideoSource(source);
+  }, []);
   const admissionInput = {
     sessionStatus: options.sessionStatus,
     controlState: options.effectiveControl.state,
@@ -661,6 +766,44 @@ export function useSessionRealtime(options: {
     controllerModelRef.current === model &&
     (["idle", "error"].includes(snapshot.status) || snapshot.mode?.state === "preparing") &&
     admissionBlocker === null;
+
+  // Instant Connect: keep one connection prepared while a call could start
+  // from this visible view, so Start applies a ready answer.
+  const documentVisible = useDocumentVisible();
+  const visible = options.visible ?? documentVisible;
+  const preparable = instantConnect && canStart && snapshot.status === "idle";
+  useEffect(() => {
+    if (!preparable) return;
+    const controller = controllerRef.current;
+    if (visible) {
+      void controller?.prepare?.().catch(() => undefined);
+      return;
+    }
+    const timer = setTimeout(
+      () => controller?.releasePreparation?.(),
+      INSTANT_CONNECT_HIDDEN_RELEASE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [preparable, visible, controllerVersion]);
+  // What a call would start with: the conversation so far and the voice
+  // settings. A change refreshes the prepared connection (debounced).
+  const conversationSequence = useMemo(
+    () => latestConversationSequence(options.events),
+    [options.events],
+  );
+  const startContextKey = `${conversationSequence}:${options.language ?? ""}:${JSON.stringify(
+    options.voiceSettings ?? null,
+  )}`;
+  const preparedContextKeyRef = useRef(startContextKey);
+  useEffect(() => {
+    if (!instantConnect || preparedContextKeyRef.current === startContextKey) return;
+    preparedContextKeyRef.current = startContextKey;
+    const timer = setTimeout(
+      () => controllerRef.current?.refreshPreparation?.(),
+      INSTANT_CONNECT_REFRESH_DEBOUNCE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [instantConnect, startContextKey]);
 
   return {
     snapshot,
@@ -680,6 +823,9 @@ export function useSessionRealtime(options: {
     retryAudibleOutput,
     setInputMuted,
     setOutputMuted,
+    setVideoSource,
+    /** Live video on the call: whether it can be shared now and what is shared. */
+    video: snapshot.video ?? { available: false, source: null },
   };
 }
 
@@ -698,6 +844,37 @@ function latestDelegationOutcomeSequence(events: readonly SessionEvent[]): numbe
     if (DELEGATION_OUTCOME_EVENT_TYPES.has(event.type)) return event.sequence;
   }
   return 0;
+}
+
+/** How long a hidden page keeps its prepared connection before dropping it. */
+const INSTANT_CONNECT_HIDDEN_RELEASE_MS = 30_000;
+/** Changes to what a call starts with are batched this long before a refresh. */
+const INSTANT_CONNECT_REFRESH_DEBOUNCE_MS = 1_500;
+
+/** The newest event that changes the conversation a call starts from. */
+function latestConversationSequence(events: readonly SessionEvent[]): number {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (event.type === "user.message" || DELEGATION_OUTCOME_EVENT_TYPES.has(event.type)) {
+      return event.sequence;
+    }
+  }
+  return 0;
+}
+
+function subscribeDocumentVisibility(onChange: () => void): () => void {
+  if (typeof document === "undefined") return () => undefined;
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
+/** Whether the document is visible; always true where there is no document. */
+function useDocumentVisible(): boolean {
+  return useSyncExternalStore(
+    subscribeDocumentVisibility,
+    () => typeof document === "undefined" || document.visibilityState !== "hidden",
+    () => true,
+  );
 }
 
 export function sessionRealtimeLifecycleIsActive(

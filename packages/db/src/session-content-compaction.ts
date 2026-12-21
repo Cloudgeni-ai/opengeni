@@ -183,7 +183,10 @@ export async function runSessionContentCompactionCli(): Promise<void> {
   const url = process.env.OPENGENI_DATABASE_URL;
   if (!url) throw new Error("Set OPENGENI_DATABASE_URL to the application database URL");
   const batchArgument = process.argv.find((value) => value.startsWith("--batch-size="));
-  const client = createDb(url, databasePasswordFileOptionsFromEnvironment());
+  const client = createDb(url, {
+    serviceName: "session-content-compaction",
+    ...databasePasswordFileOptionsFromEnvironment(),
+  });
   try {
     const outcome = await compactLegacySessionContent(client.db, {
       batchSize: batchArgument ? Number(batchArgument.split("=")[1]) : 100,

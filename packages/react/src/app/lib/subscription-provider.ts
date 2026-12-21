@@ -7,6 +7,7 @@ const PROVIDER: Record<string, { name: string; billingClass: PickerBillingClass 
   codex: { name: "Codex", billingClass: "codex_subscription" },
   claude: { name: "Claude", billingClass: "claude_subscription" },
   xai: { name: "SuperGrok", billingClass: "supergrok_subscription" },
+  antigravity: { name: "Google Antigravity (Gemini)", billingClass: "antigravity_subscription" },
 };
 
 export function subscriptionProviderPresentation(provider: string): {

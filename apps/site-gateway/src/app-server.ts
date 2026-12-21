@@ -222,6 +222,7 @@ function appEnv(context, run) {
     app: Object.freeze({ id: context.appId, versionId: context.versionId }),
     trigger: context.trigger,
     runId: context.runId,
+    ...(context.trigger === "sync" && context.syncRunId ? { syncRunId: context.syncRunId } : {}),
     tools: Object.freeze({
       call: (tool, args = {}, options = {}) =>
         run.call("tools.call", { tool, arguments: args, ...(options && options.raw === true ? { raw: true } : {}) }),
@@ -335,7 +336,7 @@ export function isAppServerRunRequest(
 }
 
 function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+  return Uint8Array.fromBase64(value);
 }
 
 function timeoutResult(timeoutMs: number): AppServerGatewayRunResult {
@@ -414,7 +415,7 @@ export async function appServerCodeDigest(
     JSON.stringify([run.main, run.limits.cpuMs, Object.entries(run.modules)]),
   );
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return digest.toHex();
 }
 
 async function readRunResult(response: Response): Promise<AppServerGatewayRunResult> {

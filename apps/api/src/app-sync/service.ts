@@ -37,6 +37,7 @@ import {
 import {
   deleteScheduledTaskLifecycle,
   hasPermission,
+  noteSecretReferencesSaved,
   scheduledTaskTemporalScheduleId,
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
@@ -103,7 +104,10 @@ import {
   SiteSqlError,
   upsertSiteSqlRowsForSync,
 } from "../site-sql/service";
-import { processTemporalScheduleCleanupClaims } from "../temporal-schedule-cleanup";
+import {
+  processTemporalScheduleCleanupClaims,
+  scheduleCleanupDeleteInput,
+} from "../temporal-schedule-cleanup";
 import { queueWakeTriggersReady, startWakeablePump } from "../queue-wake-pump";
 import {
   callWorkspaceToolGateway,
@@ -582,14 +586,12 @@ async function writeRecords(
 ): Promise<number> {
   let written = 0;
   for (let start = 0; start < records.length; start += WRITE_BATCH) {
-    const operations = records.slice(start, start + WRITE_BATCH).map(
-      (record): SiteDataWriteOp => ({
-        op: "put",
-        collection,
-        key: record.key,
-        data: record.data,
-      }),
-    );
+    const operations = records.slice(start, start + WRITE_BATCH).map((record): SiteDataWriteOp => ({
+      op: "put",
+      collection,
+      key: record.key,
+      data: record.data,
+    }));
     const result = await writeSiteDataWithAccess(deps, access, operations);
     written += result.results.length;
   }
@@ -893,7 +895,10 @@ async function runServerCodeForSync(
       );
   const { versionId = null, ...answer } = await (
     await appServer()
-  ).appServerRunAnswer(deps, grant, action.siteId, request, { chainDepth: context.chainDepth });
+  ).appServerRunAnswer(deps, grant, action.siteId, request, {
+    chainDepth: context.chainDepth,
+    ...(context.runId ? { syncRunId: context.runId } : {}),
+  });
   // The code's error and body stay in its server runs, where only managers
   // who may use its tools read them; the sync's status is seen more widely.
   if (answer.error || answer.response.status >= 400)
@@ -1726,6 +1731,13 @@ async function insertSync(
         })
       : null;
   const id = crypto.randomUUID();
+  // Secret references in the sync's tool call are used by every run.
+  await noteSecretReferencesSaved(deps.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId: grant.subjectId,
+    value: { action, events: request.events },
+  });
   const task = await deps.db.transaction(async (tx) => {
     const created = await createScheduledTask(tx, {
       id,
@@ -1870,6 +1882,13 @@ export async function updateAppSync(
     siteId,
     action,
   );
+  // Secret references in the sync's tool call are used by every run.
+  await noteSecretReferencesSaved(deps.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId: grant.subjectId,
+    value: { action: nextAction, events: patch.events },
+  });
   const updated = await deps.db.transaction(async (tx) => {
     const next = await updateScheduledTask(tx, grant.workspaceId, task.id, {
       ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
@@ -1960,8 +1979,10 @@ export async function deleteAppSync(
       await processTemporalScheduleCleanupClaims(
         {
           db: deps.db,
-          deleteSchedule: async (temporalScheduleId) =>
-            await deps.workflowClient.deleteScheduledTaskSchedule({ temporalScheduleId }),
+          deleteSchedule: async (temporalScheduleId, claim) =>
+            await deps.workflowClient.deleteScheduledTaskSchedule(
+              scheduleCleanupDeleteInput(temporalScheduleId, claim),
+            ),
         },
         claims,
       );

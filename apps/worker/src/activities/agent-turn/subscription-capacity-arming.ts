@@ -14,6 +14,7 @@ const PROVIDER_NAMES = {
   codex: "Codex",
   claude: "Claude",
   xai: "SuperGrok",
+  antigravity: "Antigravity",
   api_key: "API key",
 } as const;
 

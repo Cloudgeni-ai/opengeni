@@ -2,6 +2,7 @@ import { beginMcpPhase, recordToolCatalogLimit, traceparent } from "@opengeni/ob
 import { CODEMODE_ARGUMENTS_MAX_BYTES, MCP_MAX_CATALOG_TOOL_ENTRIES } from "@opengeni/contracts";
 import {
   DestinationPolicyError,
+  INTERNAL_DESTINATION_DNS_RETRY_DELAYS_MS,
   isNonPublicAddress,
   pinnedFetch,
   resolvePinnedDestination,
@@ -986,6 +987,16 @@ export function guardedMcpFetch<TInput extends string | URL | Request>(
     requireHttpsOutsideLocalTest?: boolean;
     usePinnedRequestTransport?: boolean;
     /**
+     * Opengeni's own endpoint (the internal tools address): a failed or empty
+     * lookup of its hostname is looked up again with a bounded backoff
+     * (INTERNAL_DESTINATION_DNS_RETRY_DELAYS_MS, or `dnsRetryDelaysMs`) before
+     * the request is refused, so one transient DNS failure does not fail the
+     * required first-party server and with it the turn.
+     */
+    internalDestination?: boolean;
+    /** Overrides the internal destination's retry delays (tests). */
+    dnsRetryDelaysMs?: readonly number[];
+    /**
      * Told when a response is refused for size, with its JSON-RPC method. SDK
      * layers can replace the refusal error (a continuation page, an SSE
      * disconnect), so the caller keeps its own record.
@@ -1000,6 +1011,12 @@ export function guardedMcpFetch<TInput extends string | URL | Request>(
       ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
       label: "MCP endpoint",
       requireHttpsOutsideLocalTest: options.requireHttpsOutsideLocalTest ?? true,
+      ...(options.internalDestination
+        ? {
+            dnsRetryDelaysMs: options.dnsRetryDelaysMs ?? INTERNAL_DESTINATION_DNS_RETRY_DELAYS_MS,
+            signal: init?.signal ?? (input instanceof Request ? input.signal : null),
+          }
+        : {}),
     };
     let response: Response;
     const observation = beginMcpPhase("network_headers");

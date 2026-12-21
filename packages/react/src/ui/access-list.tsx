@@ -160,6 +160,22 @@ export function removeBlockedReason(member: AccessMember): string | null {
   return null;
 }
 
+/**
+ * Whether a member's ⋯ menu offers Reset to role and Custom permissions. Both
+ * change the role, so they follow its rule: a locked role locks them, and your
+ * own only when you manage your own access.
+ */
+export function roleMenuActions(member: AccessMember): { reset: boolean; customize: boolean } {
+  const editable =
+    !member.roleLockedReason &&
+    !member.isOwner &&
+    (!member.isYou || Boolean(member.managesOwnAccess));
+  return {
+    reset: editable && member.role === "custom" && Boolean(member.resetRole),
+    customize: editable,
+  };
+}
+
 function isInvite(member: AccessMember): boolean {
   return member.status === "invited" || member.status === "invite_failed";
 }
@@ -171,7 +187,7 @@ function MemberAvatar({ member }: { member: AccessMember }) {
     return (
       <span
         aria-hidden="true"
-        className="grid size-8 shrink-0 place-items-center rounded-[10px] border border-border bg-surface-2 text-fg-muted"
+        className="grid size-8 shrink-0 place-items-center rounded-[10px] border border-og-border bg-og-surface-2 text-og-fg-muted"
       >
         <BotIcon className="size-4" />
       </span>
@@ -185,8 +201,8 @@ function MemberAvatar({ member }: { member: AccessMember }) {
         className={cn(
           "text-xs font-semibold",
           pending
-            ? "border border-dashed border-border-strong bg-transparent text-fg-subtle"
-            : "bg-surface-2 text-fg-muted",
+            ? "border border-dashed border-og-border-strong bg-transparent text-og-fg-subtle"
+            : "bg-og-surface-2 text-og-fg-muted",
         )}
       >
         {member.initials}
@@ -214,7 +230,7 @@ function MemberIdentity({
     <div className="min-w-0">
       {/* One line: the name truncates before the chip wraps. */}
       <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 truncate text-sm leading-5 font-medium text-fg">
+        <span className="min-w-0 truncate text-sm leading-5 font-medium text-og-fg">
           {member.name}
         </span>
         {member.isYou ? <MetaChip variant="outline">You</MetaChip> : null}
@@ -222,12 +238,12 @@ function MemberIdentity({
       {secondary || member.tag ? (
         // Like a ListRow meta line: the separator trails its item, so a
         // wrapped tag ("Only owner") starts its own line cleanly.
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-4.5 text-fg-muted">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-4.5 text-og-fg-muted">
           {secondary ? (
             <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
               <span className="min-w-0 truncate">{secondary}</span>
               {member.tag ? (
-                <span aria-hidden="true" className="text-fg-subtle">
+                <span aria-hidden="true" className="text-og-fg-subtle">
                   ·
                 </span>
               ) : null}
@@ -246,9 +262,9 @@ function MemberIdentity({
       {member.role === "custom" ? (
         // The reset link carries its own icon, so it needs no separator (and no
         // dot is left dangling when it wraps under the text on narrow rows).
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4.5 text-fg-muted">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4.5 text-og-fg-muted">
           <span className="whitespace-nowrap">Hand-picked permissions</span>
-          {resetTo && onResetToRole && !readOnly ? (
+          {resetTo && onResetToRole && !readOnly && roleMenuActions(member).reset ? (
             <button
               type="button"
               onClick={() => void onResetToRole(member)}
@@ -285,10 +301,9 @@ function RowMenu({
 }) {
   const invite = isInvite(member);
   const blocked = removeBlockedReason(member);
-  const canReset = member.role === "custom" && member.resetRole && onResetToRole;
-  // Custom permissions follow the same rule as the role: never your own.
-  const canCustomize =
-    Boolean(onCustomize) && (!member.isYou || member.managesOwnAccess) && !member.isOwner;
+  const actions = roleMenuActions(member);
+  const canReset = actions.reset && Boolean(onResetToRole);
+  const canCustomize = actions.customize && Boolean(onCustomize);
   const hasItems = invite
     ? Boolean(onResendInvite || onRevokeInvite)
     : Boolean((onRemove && !blocked) || canReset || canCustomize);
@@ -299,7 +314,7 @@ function RowMenu({
         <button
           type="button"
           aria-label={`More actions for ${member.name}`}
-          className="grid size-8 shrink-0 place-items-center rounded-[10px] text-fg-subtle transition-colors duration-[120ms] outline-hidden hover:bg-surface-3 hover:text-fg focus-visible:ring-2 focus-visible:ring-brand/55 data-[state=open]:bg-surface-3 data-[state=open]:text-fg pointer-coarse:size-11"
+          className="grid size-8 shrink-0 place-items-center rounded-[10px] text-og-fg-subtle transition-colors duration-[120ms] outline-hidden hover:bg-og-surface-3 hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/55 data-[state=open]:bg-og-surface-3 data-[state=open]:text-og-fg pointer-coarse:size-11"
         >
           <MoreHorizontalIcon aria-hidden="true" className="size-4" />
         </button>
@@ -365,19 +380,19 @@ function roleLockReason(
 
 function LoadingRows({ rows, variant }: { rows: number; variant: AccessListVariant }) {
   return (
-    <ul aria-hidden="true" className="flex flex-col divide-y divide-border">
+    <ul aria-hidden="true" className="flex flex-col divide-y divide-og-border">
       {Array.from({ length: rows }, (_, index) => (
         // oxlint-disable-next-line react/no-array-index-key -- static placeholders
         <li key={index} className="flex min-h-14 items-center gap-3 px-3 py-3">
-          <Skeleton className="size-8 shrink-0 rounded-full bg-surface-3" />
+          <Skeleton className="size-8 shrink-0 rounded-full bg-og-surface-3" />
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <Skeleton className="h-3.5 w-36 max-w-[60%] rounded-full bg-surface-3" />
-            <Skeleton className="h-3 w-48 max-w-[80%] rounded-full bg-surface-3" />
+            <Skeleton className="h-3.5 w-36 max-w-[60%] rounded-full bg-og-surface-3" />
+            <Skeleton className="h-3 w-48 max-w-[80%] rounded-full bg-og-surface-3" />
           </div>
           {variant === "inline" ? (
-            <Skeleton className="hidden h-8 w-[12.5rem] shrink-0 rounded-[10px] bg-surface-3 @md/access:block" />
+            <Skeleton className="hidden h-8 w-[12.5rem] shrink-0 rounded-[10px] bg-og-surface-3 @md/access:block" />
           ) : (
-            <Skeleton className="h-3.5 w-20 shrink-0 rounded-full bg-surface-3" />
+            <Skeleton className="h-3.5 w-20 shrink-0 rounded-full bg-og-surface-3" />
           )}
         </li>
       ))}
@@ -443,6 +458,7 @@ function InlineRow({ member, props }: RowProps) {
             roles={roles}
             value={member.role}
             subjectName={member.name}
+            subjectIsYou={member.isYou}
             noAccessLabel={noAccessLabel}
             disabledReason={lockReason}
             pending={props.savingIds?.includes(member.id)}
@@ -480,13 +496,13 @@ function TextRow({ member, props }: RowProps) {
       <span
         className={cn(
           "shrink-0 text-sm",
-          member.role === null ? "text-fg-subtle" : "text-fg-muted",
+          member.role === null ? "text-og-fg-subtle" : "text-og-fg-muted",
         )}
       >
         {roleLabel(roles, member.role, { noAccessLabel })}
       </span>
       {onOpen ? (
-        <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-fg-subtle" />
+        <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-og-fg-subtle" />
       ) : null}
     </>
   );
@@ -497,7 +513,7 @@ function TextRow({ member, props }: RowProps) {
           type="button"
           onClick={() => onOpen(member)}
           aria-label={`${member.name}, ${roleLabel(roles, member.role, { noAccessLabel })}`}
-          className="flex min-h-14 w-full min-w-0 items-center gap-3 px-3 py-3 text-left transition-colors duration-[120ms] outline-hidden hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand/55"
+          className="flex min-h-14 w-full min-w-0 items-center gap-3 px-3 py-3 text-left transition-colors duration-[120ms] outline-hidden hover:bg-og-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-og-accent/55"
         >
           {content}
         </button>
@@ -513,7 +529,7 @@ function ListVariant({ props }: { props: AccessListProps<string> }) {
   const servicesId = useId();
   const Row = props.variant === "text" ? TextRow : InlineRow;
   // Both list layouts use the resource row's hairlines (see ListRow).
-  const listClass = "flex min-w-0 flex-col divide-y divide-border";
+  const listClass = "flex min-w-0 flex-col divide-y divide-og-border";
   const onlyYou = people.length <= 1 && services.length === 0;
   return (
     <>
@@ -523,13 +539,13 @@ function ListVariant({ props }: { props: AccessListProps<string> }) {
         ))}
       </ul>
       {onlyYou && props.emptyMessage ? (
-        <p className="border-t border-border px-3 pt-3 text-sm text-fg-muted">
+        <p className="border-t border-og-border px-3 pt-3 text-sm text-og-fg-muted">
           {props.emptyMessage}
         </p>
       ) : null}
       {services.length > 0 ? (
-        <div className="border-t border-border pt-4">
-          <h3 id={servicesId} className="px-3 text-xs leading-4.5 font-medium text-fg">
+        <div className="border-t border-og-border pt-4">
+          <h3 id={servicesId} className="px-3 text-xs leading-4.5 font-medium text-og-fg">
             Service accounts
           </h3>
           <ul aria-labelledby={servicesId} className={cn(listClass, "mt-1")}>
@@ -547,9 +563,9 @@ function MatrixVariant({ props }: { props: AccessListProps<string> }) {
   const { roles, scopes = [], onRoleChange, readOnlyReason, noAccessLabel = "No access" } = props;
   const { people, services } = groupAccessMembers(props.members);
   const readOnly = Boolean(readOnlyReason);
-  const cellClass = "border-b border-border px-1.5 py-1.5 align-middle";
+  const cellClass = "border-b border-og-border px-1.5 py-1.5 align-middle";
   // Sticky cells need an opaque fill that matches what the list sits on.
-  const sticky = props.canvas === "surface" ? "bg-surface" : "bg-bg";
+  const sticky = props.canvas === "surface" ? "bg-og-surface-1" : "bg-og-bg";
   const renderRow = (member: AccessMember<string>) => {
     const lockReason = roleLockReason(member, readOnlyReason);
     return (
@@ -583,6 +599,7 @@ function MatrixVariant({ props }: { props: AccessListProps<string> }) {
                   value={value}
                   noAccessLabel={noAccessLabel}
                   subjectName={member.name}
+                  subjectIsYou={member.isYou}
                   aria-label={`${member.name} in ${scope.label}`}
                   disabledReason={lockReason}
                   align="start"
@@ -621,7 +638,7 @@ function MatrixVariant({ props }: { props: AccessListProps<string> }) {
               scope="col"
               className={cn(
                 sticky,
-                "sticky left-0 z-10 border-b border-border pr-4 pb-2 text-left text-xs leading-4.5 font-medium text-fg-subtle",
+                "sticky left-0 z-10 border-b border-og-border pr-4 pb-2 text-left text-xs leading-4.5 font-medium text-og-fg-subtle",
               )}
             >
               Person
@@ -630,7 +647,7 @@ function MatrixVariant({ props }: { props: AccessListProps<string> }) {
               <th
                 key={scope.id}
                 scope="col"
-                className="truncate border-b border-border px-3.5 pb-2 text-left text-xs leading-4.5 font-medium text-fg-subtle"
+                className="truncate border-b border-og-border px-3.5 pb-2 text-left text-xs leading-4.5 font-medium text-og-fg-subtle"
               >
                 {scope.label}
               </th>
@@ -646,7 +663,7 @@ function MatrixVariant({ props }: { props: AccessListProps<string> }) {
                 colSpan={scopes.length + 1}
                 className={cn(
                   sticky,
-                  "border-b border-border pt-4 pb-1.5 text-left text-xs leading-4.5 font-medium text-fg-subtle",
+                  "border-b border-og-border pt-4 pb-1.5 text-left text-xs leading-4.5 font-medium text-og-fg-subtle",
                 )}
               >
                 Service accounts

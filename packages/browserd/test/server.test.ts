@@ -1626,7 +1626,7 @@ describe("BrowserControlServer", () => {
         uploadDownload: async (path, authority, expected) => {
           expect(await readFile(path, "utf8")).toBe("pdf");
           expect(expected.sizeBytes).toBe(3);
-          uploadAuthorities.push(authority.url);
+          uploadAuthorities.push("url" in authority ? authority.url : "");
         },
       },
     );

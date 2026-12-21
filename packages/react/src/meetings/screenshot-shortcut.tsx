@@ -96,7 +96,7 @@ export function ScreenshotShortcutLine({ className }: { className?: string | und
   const { bridge, platform, status } = shortcut;
   const on = status.settings.enabled && !status.shortcutError;
   return (
-    <p className={className ?? "text-xs leading-4.5 text-fg-muted"}>
+    <p className={className ?? "text-xs leading-4.5 text-og-fg-muted"}>
       {on ? (
         msg("meetings.screenshots.pressToAdd", {
           shortcut: screenshotShortcutLabel(status.settings.shortcut, platform, msg),

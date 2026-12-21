@@ -193,6 +193,48 @@ duration as the unlabeled
 `opengeni_workspace_capture_revision_duration_seconds`; it must never reuse the
 physical histogram name, because one metric name has exactly one label set in a
 process registry.
+Its failure log (`workspace capture failed — stage=… reason=… durationMs=…
+phases=…`) and, for a capture that finished without error after 30 seconds or
+more, the `workspace capture slow — result=… durationMs=… phases=…` log list
+the wall time of each sub-read and write by fixed phase name (`git_status`,
+`working_diff`, `branch_diff`, `file_read`, `tree_index`, uploads,
+`database_commit` and so on). `result` is the same bounded value counted in
+`opengeni_workspace_capture_total{result}`. A phase that ran more than once
+adds its call count and longest call (`file_read=5300ms/42max2100ms`), and a
+phase still in flight is marked `(running)`, such as the read that held a
+capture to its deadline. The working and branch diffs run concurrently, so
+their times overlap. The lists carry only durations and counts, never paths,
+refs or content.
+`opengeni_workspace_archive_object_bytes_total{backend,purpose}` counts
+workspace archive bytes moved to or from object storage (`upload`,
+`upload_readback`, `reuse_verify`, `restore`; `backend` is the storage
+backend), and `opengeni_workspace_capture_transfer_bytes{backend,operation,direction}`
+observes once per drain or warm-checkpoint capture how many bytes it read from
+the box and wrote to and read from object storage (see
+[workspace archive storage](workspace-archive-storage.md)).
+
+Agent steps are split by phase. `opengeni_agent_step_phase_seconds{tools,phase}`
+covers one step, from a model response's end to the next request's provider
+dispatch, in exclusive phases that add up to `total`: `response_processing`,
+`catalog_wait` (resolving called tools the request did not list, which can wait
+for the remote tool catalog),
+`call_durability` (the gate that makes the response's tool calls durable),
+`tool_wait`, `tool_execution`, `after_tools` and `pre_dispatch`. `tools` is
+`none`, `shell`, `apply_patch`, `other` or `mixed`.
+`opengeni_agent_tool_call_phase_seconds{family,phase}` splits each tool call into
+`wait`, `run`, the routed sandbox phases inside the run (`sandbox_route`,
+`sandbox_snapshot_wait`, `sandbox_admission`, `sandbox_provider`,
+`sandbox_settlement`, `sandbox_other`, each summed per operation, so
+overlapping operations can add up to more than the run; an operation run by
+another routed operation counts as part of it), `wrapper` (the run minus the
+time in which any of its routed operations was running), `sibling_wait` (its end
+to the step's last tool end) and `output_persistence`. One call carries one
+`family`, the same as `opengeni_agent_tool_calls_total`.
+`opengeni_sandbox_routed_operation_phase_seconds{backend,op,outcome,phase}`
+splits every routed sandbox operation the same way, including stdin and reads
+of a running process (`writeStdin`); `backend` and `op` use the closed sets of
+`opengeni_sandbox_operation_duration_seconds`, so the two join. None of these
+carries an identifier.
 
 `opengeni_workspace_capture_skipped_total{backend,reason}` counts warm
 checkpoint attempts that could not start, by a closed reason (the capture-claim
@@ -597,6 +639,23 @@ setup together and any of them is ours, the turn stays ours. A bounded setup
 retry caused by a customer's server counts as
 `opengeni_turn_recoveries_total{cause="customer_tool_server"}`, which
 `OpenGeniTurnRecoveryRatioHigh` excludes.
+
+A failed turn's `turn.failed.failureOrigin`, and the managed analytics export
+of it, use the same attribution as `opengeni_turns_total`, including
+`customer_tool_server`: the worker computes it once per settlement.
+
+`provider_stream_failed` is a turn whose model provider answered (HTTP
+success, a first event other than the start marker) and then ended its stream
+with an error, before its terminal response, that nothing more specific
+classified. It is `customer_provider` on a provider the customer connects and
+pays for and `platform` on a deployment-paid one. An error the provider itself
+labels a rejected request (`invalid_request`, `bad_request`, a context length)
+keeps its uncoded platform record, since our request's shape can cause it.
+Each such failure on the generic model route logs one content-free warning,
+`model stream failed after first byte`, with the attempt's `correlationId`,
+`provider`, `providerKind`, `model`, `durationMs`, `msAfterFirstByte`,
+`failureCode`, `providerErrorClass`, `providerErrorCode`, `providerErrorType`
+and `providerStatus` when present; never the message or the request.
 
 ### Tool catalog limits
 

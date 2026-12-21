@@ -75,6 +75,51 @@ describe("useSidebarLayout", () => {
     }
   });
 
+  test("queued changes go one at a time, each made from what the one before saved", async () => {
+    const answers = [deferred<SidebarLayoutResponse>(), deferred<SidebarLayoutResponse>()];
+    let call = 0;
+    const updateSidebarLayout = mock(() => answers[call++]!.promise);
+    context.client = {
+      getSidebarLayout: mock(async () => layout("start", 1, 0)),
+      updateSidebarLayout,
+    };
+    const hook = await renderHook(() => useSidebarLayout("w"), {});
+    try {
+      await flush();
+      const seen: (string | undefined)[] = [];
+      let pin!: Promise<unknown>;
+      let reset!: Promise<unknown>;
+      await actRun(() => {
+        // A slow change (the Meetings switch), then a Reset made while it saves.
+        pin = hook.result.current.updateFrom(() => ({
+          scope: "personal",
+          changes: [{ op: "options", navOrder: ["apps", "meetings"] }],
+        }));
+        reset = hook.result.current.updateFrom((_options, latest) => {
+          seen.push(latest?.items[0]?.label);
+          return { scope: "personal", changes: [{ op: "reset" }] };
+        });
+      });
+      await flush();
+      expect(updateSidebarLayout).toHaveBeenCalledTimes(1);
+      await actRun(async () => {
+        answers[0]!.resolve(layout("pinned", 2, 0));
+        await pin;
+      });
+      await flush();
+      // The Reset is sent only after the pin saved, so the pin can't land after it.
+      expect(updateSidebarLayout).toHaveBeenCalledTimes(2);
+      expect(seen).toEqual(["pinned"]);
+      await actRun(async () => {
+        answers[1]!.resolve(layout("reset", 3, 0));
+        await reset;
+      });
+      expect(labels(hook.result.current.layout)).toEqual(["reset"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("an update answer behind in the other scope reads again", async () => {
     let read = 0;
     const getSidebarLayout = mock(async () =>

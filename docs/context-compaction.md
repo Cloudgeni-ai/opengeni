@@ -76,7 +76,7 @@ The implementation lives in:
 
 - `packages/runtime/src/context-compaction.ts`: thresholds, portable rebuild,
   remote v2 retain/rebuild helpers, and the typed compaction signal.
-- `packages/runtime/src/prepared-compaction-request.ts`: retains the actual prepared request prefix at the model dispatch boundary. Responses and Claude pre-turn/operator and mid-turn compaction stop there before ordinary inference; no prefix is rebuilt from the original Agent. A missing prepared request fails closed. Remote v2 preserves all prepared model settings; portable Responses preserves the prepared tools and instructions while applying its summary-specific output limit and provider safety settings; Claude preserves every cache-relevant field (see below).
+- `packages/runtime/src/prepared-compaction-request.ts`: retains the actual prepared request prefix at the model dispatch boundary. Pre-turn/operator and mid-turn portable compaction on every wire API (Responses, Claude and Chat Completions) stops there before ordinary inference; no prefix is rebuilt from the original Agent. A missing prepared request fails closed. Remote v2 preserves all prepared model settings; portable Responses preserves the prepared tools and instructions while applying its summary-specific output limit and provider safety settings; Claude and Chat Completions preserve every cache-relevant field (see below).
 - `apps/worker/src/activities/run-input.ts`: operator compaction loads canonical history through ordinary input preparation without a synthetic message or required update batch.
 - `packages/runtime/src/index.ts`: portable summarizer + `requestRemoteCompactionV2`.
 - `apps/worker/src/activities/context-compaction.ts`: mode branch, summarizer
@@ -124,7 +124,14 @@ Provider usage anchors are still cleared after a checkpoint; a lowered threshold
 does not restore stale usage or cause an immediate compaction loop.
 
 The setting is `modelCompactionThresholds`, keyed by the exact product model ID
-(so API and subscription routes can differ). PATCH `/v1/workspaces/:workspaceId/settings`
+(so API and subscription routes can differ). A Claude subscription model has
+several IDs for the same model (`claude/<model>` and the older
+`workspace-claude-subscription/<model>` and `organization-claude-subscription/<model>`);
+a preference saved under any of them applies to all of them, because the catalog
+can list the model under one ID while a turn resolves it under another. If more
+than one of its IDs holds a value, the lower one applies. Saving or resetting the
+model removes the values under its other IDs, so one key remains.
+PATCH `/v1/workspaces/:workspaceId/settings`
 merges a workspace's model keys atomically, and PATCH
 `/v1/organizations/:organizationId/model-defaults` merges the organization's.
 The workspace's value wins, then the organization's, then the model default. Omission preserves a model; `null` removes only its
@@ -375,12 +382,32 @@ The compaction model receives:
    If the model still calls a tool, one retry sets `tool_choice:none` (tools
    and instructions stay cached); a reply with a tool call never becomes the
    checkpoint.
-   Chat providers still use a tool-less transcript request and composed
-   instructions because their protocol differs;
+   Chat Completions providers (Gemini through Antigravity, workspace and
+   organization endpoints and the other chat routes) do the same through the
+   route's own chat model: the checkpoint is the prepared request with the
+   withheld history, so the system message, tool declarations, reasoning
+   setting, tool choice and every history message serialize exactly as the
+   ordinary request did (for Gemini: the same `systemInstruction` holding only
+   the fixed leading instruction, the same `functionDeclarations`, no
+   `toolConfig`, and the same `contents`, thought signatures and native
+   function responses included). The settings are the ordinary request's,
+   output cap included: everything but the messages (Gemini: the contents) is
+   the body the chat's last request sent. Some chat routes derive a thinking
+   budget from `max_tokens` or share it between thinking and the answer, so a
+   different cap would miss the cache or end the summary early. The checkpoint
+   prompt and the same text-only instruction are appended as two user
+   messages. A tool call gets the same single retry with `tool_choice:none`
+   (Gemini: a `NONE` function-calling config). Only a `stop` finish is a
+   summary (`length`, `content_filter` and any other finish leave history
+   unchanged). Only a turn without a registry route keeps the standalone
+   tool-less transcript request with composed instructions;
 4. no provider-side context-management policy.
 
 Portable checkpoint output is capped at 20,000 tokens or one quarter of the
-model's configured context window, whichever is smaller. The input fitting
+model's configured context window, whichever is smaller. A Chat Completions
+checkpoint on the prepared prefix does not send that cap (it keeps the ordinary
+request's own); its stored summary is held to the cap instead, cut from the
+middle with the usual truncation marker. The input fitting
 budget reserves that same amount, and the retained user/system-message budget
 has the same cap. A Chat completion whose finish reason is
 not `stop` cannot replace active history, even if it contains partial text.
@@ -597,13 +624,23 @@ byte-prefix contract across consecutive requests: new turn, steer and
 recovery, a checkpoint after a tool disclosure, a lazy tool load, a resized
 image, a goal or governance update, and a file attachment.
 
-Responses providers use the Agents SDK's structured Responses conversion, so
-tool calls/results remain real protocol items on the wire. Chat providers use a
-request-local transcript adapter because Chat Completions has a different item
-protocol. It projects only record types the Chat converter cannot express,
-preserves their readable historical facts, and never mutates canonical history.
-The Chat transcript is text-only: historical image pixels are unavailable to
-that summarizer. Recent user images and references to omitted attachments are
+Pasted text is measured with the same per-occurrence choices as the send,
+including when measuring one message or a proposed retained suffix. Both
+portable and remote checkpoints carry those choices to the retained rows;
+the attachment catalog remains reference-only. Rebuilding a portable
+checkpoint from a remote model's full transcript combines multiple former
+histories, so it uses one bounded newest-first allocation for that new
+checkpoint without updating the archived rows.
+
+Responses and Chat Completions providers use the Agents SDK's structured
+conversion (through the route's own model and history projection on Chat), so
+tool calls/results remain real protocol items on the wire and historical images
+reach the summarizer exactly as the ordinary request sent them. The standalone
+request of a turn without a registry route uses a request-local transcript
+adapter instead. It projects only record types the Chat converter cannot
+express, preserves their readable historical facts, and never mutates canonical
+history. That transcript is text-only: historical image pixels are unavailable
+to that summarizer. Recent user images and references to omitted attachments are
 retained by the replacement-history policy, but their visual meaning is not
 inferred during the checkpoint.
 Historical `tool_search` calls and outputs are not rerun, compared with the
@@ -627,7 +664,7 @@ copy, preserving recent detail. If that remains too large, it removes whole
 oldest user-delimited work units and re-sanitizes the suffix so no tool result,
 call, or reasoning fragment is orphaned. The temporary history copy is kept
 beneath the effective input ceiling and raw window minus requested summary.
-For a prepared Responses call, Opengeni reserves the estimated instruction and
+For a prepared call on any wire API, Opengeni reserves the estimated instruction and
 tool-schema tokens before fitting history. If the provider still reports context
 overflow, it refits history to 40% of the remaining target and sends one final
 request. The provider may still count differently; on another overflow, active
@@ -771,6 +808,35 @@ request described under "Idle checkpoint after a turn at the threshold"). During
 filter raises `CompactionNeededError` when the threshold is reached. A provider
 context-window rejection enters the same path.
 
+### Automatic compaction only when it can help
+
+A checkpoint can only replace the history added since the newest checkpoint
+(or all history, when there is none). The rest of a request (instructions,
+tool schemas, the messages a checkpoint keeps, the current turn) stays. When
+that fixed part is near or above the automatic limit, a checkpoint cannot bring
+the request below it: compacting after every step would only replace the
+model's newest tool results with a summary, and once a summary repeated the
+last checkpoint the turn failed with `context_compaction_failed`.
+
+So an automatic token-threshold compaction (the per-request guard, the
+turn-start check and the idle checkpoint request) runs only when the estimated
+history since the newest checkpoint is at least the checkpoint's own summary
+budget (`compactionSummaryOutputTokens`, 20,000 tokens on ordinary windows).
+Below that, the request goes out unchanged. A session whose fixed part stays
+under the limit by more than that budget compacts exactly as before.
+
+An automatic checkpoint that ran but could not shrink the request (the
+replacement is unchanged, not smaller, or over the model's budget) no longer
+fails the turn while the request still fits the model's real input window:
+history stays as it is, the turn continues, and the guard waits for another
+summary budget of new history before asking again in that attempt. Over the
+real window the turn fails as before. An idle checkpoint request with too
+little new history is consumed with `session.context.compaction.skipped`
+(`reason="too_little_new_history"`), and a turn whose newest request at the
+threshold was sent without a checkpoint for that reason does not request one.
+Provider overflow, request-size recovery, stored-size and image triggers and
+`/compact` are unaffected.
+
 The successful summarizer response reports usage through the same durable,
 idempotency-keyed `agent.model.usage` and billing-ledger path as an ordinary
 model call, owned by the current execution attempt. Codex subscription
@@ -796,7 +862,9 @@ output cap (`max_tokens`, or `max_output_tokens` on the Responses API), since
 such endpoints often reject a cap above their own model's limit. A summary
 produced by that retry is then held to the cap it would have had, cut from the
 middle with the usual truncation marker, so it fits exactly as a capped summary
-would. Other providers are not retried this way. Only the provider call itself
+would. Other providers are not retried this way, and neither is a Chat
+Completions checkpoint on the prepared prefix, which sends no compaction cap of
+its own. Only the provider call itself
 is retried or classified as a provider failure: an error from recording the
 summary's usage (a lost credential lease, a database error) propagates
 unchanged to its own recovery.
@@ -943,10 +1011,14 @@ same logical turn after replacement. While idle, the request creates one
 born-running `source="compaction"` maintenance execution on the existing turn
 ledger. That execution is not conversational work and is never a prompt-queue
 row; it exists to own model allocation, attempt fencing, recovery, and
-settlement. Portable `/compact` still skips prepareTools/sandbox. `remote_v2`
-`/compact` prepares tools and builds the agent first so the compact request
-reuses the ordinary tools→instructions cache prefix, then settles without
-inference. A Steer accepted while that standalone maintenance attempt is live
+settlement. Only a turn without a registry route skips prepareTools/sandbox for
+portable `/compact`. Every other `/compact` (portable on Responses, Claude and
+Chat Completions, and `remote_v2`) prepares tools and builds the agent first so
+the compact request reuses the ordinary tools→instructions cache prefix, then
+settles without inference. Like an ordinary turn, that preparation records the
+turn's current context items (governance, skill catalog) in history before the
+checkpoint, so they stay ahead of the summary in the replacement history.
+A Steer accepted while that standalone maintenance attempt is live
 does not interrupt it; maintenance records its terminal compaction result and
 completes normally, then the already-admitted Steer is the next runnable work.
 

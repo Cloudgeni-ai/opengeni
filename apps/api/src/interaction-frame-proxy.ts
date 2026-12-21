@@ -34,22 +34,9 @@ export type InteractionFrameProxyAttachment = Readonly<{
 }>;
 
 /** Docker boxes cannot carry browserd's WebSocket subprotocol grant to the
- * viewer. Unsigned OpenSandbox Channel B still uses the lifecycle proxy, so
- * it needs the same hatch. Signed URI-mode ingress keeps native subprotocols;
- * `openSandboxInteractionFrameProxy` is an emergency override only. */
-export function placementUsesInteractionFrameProxy(
-  backend: string | null | undefined,
-  options?: {
-    openSandboxSignedEndpoints?: boolean;
-    openSandboxInteractionFrameProxy?: boolean;
-  },
-): boolean {
-  if (backend === "docker") return true;
-  if (backend !== "opensandbox") return false;
-  if (typeof options?.openSandboxInteractionFrameProxy === "boolean") {
-    return options.openSandboxInteractionFrameProxy;
-  }
-  return options?.openSandboxSignedEndpoints !== true;
+ * viewer, so their frames go through the API's frame proxy. */
+export function placementUsesInteractionFrameProxy(backend: string | null | undefined): boolean {
+  return backend === "docker";
 }
 
 /** Public origin the browser can open. TLS-terminating reverse proxies make
@@ -182,6 +169,7 @@ export class InteractionFrameProxyConnection implements ApiWebSocketConnection {
   private socket: ApiWebSocketLike | null = null;
   private upstream: UpstreamWebSocket | null = null;
   private upstreamOpen = false;
+  private upstreamPaused = false;
   private terminal = false;
   private queued: Uint8Array[] = [];
   private queuedBytes = 0;
@@ -218,8 +206,19 @@ export class InteractionFrameProxyConnection implements ApiWebSocketConnection {
     upstream.on("message", (data) => {
       if (this.terminal || !this.socket) return;
       const bytes = binaryMessage(data);
-      if (!bytes || this.socket.send(bytes, false) <= 0) {
+      const sent = bytes ? this.socket.send(bytes, false) : 0;
+      if (sent === 0) {
+        // Zero means the viewer socket dropped the frame (over its
+        // backpressure limit or closed): fail rather than show a gap.
         this.fail(1011, "stream unavailable");
+        return;
+      }
+      if (sent < 0 && !this.upstreamPaused) {
+        // The viewer accepted the frame but is behind. Stop reading the
+        // upstream so TCP backpressure reaches the producer, and read again
+        // when the viewer's socket drains, instead of closing a slow viewer.
+        this.upstreamPaused = true;
+        upstream.pause();
       }
     });
     upstream.on("error", () => this.fail(1011, "upstream unavailable"));
@@ -249,6 +248,12 @@ export class InteractionFrameProxyConnection implements ApiWebSocketConnection {
     }
     this.queued.push(bytes);
     this.queuedBytes += bytes.byteLength;
+  }
+
+  drain(): void {
+    if (this.terminal || !this.upstreamPaused) return;
+    this.upstreamPaused = false;
+    this.upstream?.resume();
   }
 
   transportClosed(): void {

@@ -21,7 +21,7 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
         <div class="-translate-x-1/2" id="transform-parent">
           <div id="transform-child"></div>
         </div>
-        <div class="shadow-lg" id="shadow"></div>
+        <div class="shadow-og-tw-lg" id="shadow"></div>
         <div class="ring-2 ring-og-accent" id="ring"></div>
         <div class="backdrop-blur" id="blur"></div>
         <div class="border border-og-border" id="border"></div>
@@ -82,8 +82,11 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
           <button class="og-realtime-primary rounded-og-md" id="wide-realtime-primary"></button>
           <button class="og-realtime-model-trigger" id="wide-realtime-trigger"></button>
         </div>
+        <div class="og-realtime-control" data-model-menu="context">
+          <button class="og-realtime-primary" data-ends-call id="wide-end-call">End call</button>
+        </div>
       </div>
-      <div class="border backdrop-blur shadow-lg" id="outside"></div>
+      <div class="border backdrop-blur shadow-og-tw-lg" id="outside"></div>
     `);
   });
 
@@ -120,6 +123,57 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
       }
     },
   );
+
+  // A Tailwind v4 host declares `properties` as its lowest layer and puts its
+  // utilities in `utilities`; host content rendered inside a root keeps them.
+  const layeredHostCss = `
+    @layer properties;
+    @layer theme, base, components, utilities;
+    @layer utilities {
+      .host-dot::before {
+        --tw-content: "·";
+        content: var(--tw-content);
+      }
+      .host-shadow {
+        --tw-shadow: 0 0 0 3px rgb(1, 2, 3);
+        box-shadow: var(--tw-shadow);
+      }
+    }
+  `;
+  test.each([
+    { order: "host stylesheet first", sheets: [layeredHostCss, compiledCss] },
+    { order: "package stylesheet first", sheets: [compiledCss, layeredHostCss] },
+  ])("host utilities on host content inside a root win with the $order", async ({ sheets }) => {
+    const hostPage = await browser.newPage();
+    try {
+      await hostPage.setContent(`
+        ${sheets.map((sheet) => `<style>${sheet}</style>`).join("\n")}
+        <div class="og-root">
+          <span class="host-dot" id="host-dot"></span>
+          <div class="host-shadow" id="host-shadow"></div>
+          <div class="shadow-og-tw-lg" id="package-shadow"></div>
+          <span id="plain"></span>
+        </div>
+      `);
+      const styles = await hostPage.evaluate(() => {
+        const element = (id: string) => document.getElementById(id)!;
+        return {
+          dot: getComputedStyle(element("host-dot"), "::before").content,
+          hostShadow: getComputedStyle(element("host-shadow")).boxShadow,
+          packageShadow: getComputedStyle(element("package-shadow")).boxShadow,
+          plainContent: getComputedStyle(element("plain"), "::before")
+            .getPropertyValue("--tw-content")
+            .trim(),
+        };
+      });
+      expect(styles.dot).toBe('"·"');
+      expect(styles.hostShadow).toBe("rgb(1, 2, 3) 0px 0px 0px 3px");
+      expect(styles.packageShadow).not.toBe("none");
+      expect(styles.plainContent).toBe('""');
+    } finally {
+      await hostPage.close();
+    }
+  });
 
   test("transform, shadow, ring, blur, and border utilities keep valid computed styles", async () => {
     const styles = await page.evaluate(() => {
@@ -256,5 +310,14 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
     expect(styles.compactPrimaryRightRadius).not.toBe("0px");
     expect(styles.wideTrigger).toBe("inline-flex");
     expect(styles.widePrimaryRightRadius).toBe("0px");
+  });
+
+  test("the labelled End call keeps its own width in a container composer", async () => {
+    const widths = await page.evaluate(() => ({
+      voice: document.getElementById("wide-realtime-primary")!.getBoundingClientRect().width,
+      endCall: getComputedStyle(document.getElementById("wide-end-call")!).width,
+    }));
+    expect(widths.voice).toBe(32);
+    expect(widths.endCall).not.toBe("32px");
   });
 });

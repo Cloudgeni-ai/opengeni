@@ -35,6 +35,24 @@ export { goalContinuationModelDecision, goalRunBudgetBlocked } from "@opengeni/c
 import { turnCredentialRestriction } from "./agent-turn/credential-restriction";
 
 export function createGoalActivities(services: () => Promise<ControlActivityServices>) {
+  const steps = goalSteps(services);
+  return {
+    enqueueGoalRetryWake: steps.enqueueGoalRetryWake,
+    // The activity result keeps its recorded shape: `action` only.
+    maybeContinueGoal: async (input: MaybeContinueGoalInput): Promise<MaybeContinueGoalResult> => ({
+      action: (await steps.continueGoal(input)).action,
+    }),
+  };
+}
+
+/** The workflow's goal step (`maybeContinueGoal`) run from a turn's end
+ * (`createTurnEndGoalContinuation`), with a deferred continuation's pacing
+ * deadline. Not an activity. */
+export function createTurnEndGoalStep(services: () => Promise<ControlActivityServices>) {
+  return goalSteps(services).continueGoal;
+}
+
+function goalSteps(services: () => Promise<ControlActivityServices>) {
   async function enqueueGoalRetryWake(input: MaybeContinueGoalInput): Promise<void> {
     const { db } = await services();
     await enqueueSessionWorkflowWakeIfRunnable(db, {
@@ -51,7 +69,7 @@ export function createGoalActivities(services: () => Promise<ControlActivityServ
 
   async function maybeContinueGoal(
     input: MaybeContinueGoalInput,
-  ): Promise<MaybeContinueGoalResult> {
+  ): Promise<MaybeContinueGoalResult & { notBefore?: Date }> {
     const service = await services();
     const { db, bus } = service;
     const catalogSourceSettings = service.catalogSourceSettings ?? service.settings;
@@ -204,29 +222,27 @@ export function createGoalActivities(services: () => Promise<ControlActivityServ
     if (decision.events.length > 0) {
       await bus.publish(input.workspaceId, input.sessionId, decision.events);
     }
-    return { action: decision.action };
+    return decision.action === "deferred"
+      ? { action: decision.action, notBefore: decision.notBefore }
+      : { action: decision.action };
   }
 
-  return {
-    enqueueGoalRetryWake,
-    maybeContinueGoal: async (input: MaybeContinueGoalInput): Promise<MaybeContinueGoalResult> => {
-      try {
-        return await maybeContinueGoal(input);
-      } catch (error) {
-        const { db } = await services();
-        if (
-          await isSessionDefinitivelyDeleted(
-            db,
-            input.workspaceId,
-            input.sessionId,
-            input.accountId,
-          )
-        )
-          return { action: "none" };
-        throw error;
-      }
-    },
-  };
+  async function continueGoalUnlessDeleted(
+    input: MaybeContinueGoalInput,
+  ): Promise<MaybeContinueGoalResult & { notBefore?: Date }> {
+    try {
+      return await maybeContinueGoal(input);
+    } catch (error) {
+      const { db } = await services();
+      if (
+        await isSessionDefinitivelyDeleted(db, input.workspaceId, input.sessionId, input.accountId)
+      )
+        return { action: "none" };
+      throw error;
+    }
+  }
+
+  return { enqueueGoalRetryWake, continueGoal: continueGoalUnlessDeleted };
 }
 
 export function goalContinuationFundedWithoutCredits(

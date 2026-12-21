@@ -106,15 +106,6 @@ serviceAccount:
   annotations: {}
   automountServiceAccountToken: false
 
-# Optional read-only, same-cluster Kubernetes inventory for the OpenSandbox
-# backend. These values are inert unless config.OPENGENI_SANDBOX_BACKEND is
-# exactly "opensandbox". The control worker receives one explicit projected
-# token; the ServiceAccount's global automount default remains false.
-opensandbox:
-  kubernetesInventory:
-    enabled: true
-    namespace: opensandbox
-
 # Optional release-local Pod priority tiers. They do not reserve or cap CPU or
 # memory. They tell the kubelet which Opengeni roles to evict first when the
 # node is under pressure. `Never` keeps priority from preempting a running pod
@@ -750,9 +741,12 @@ artifactMaterializer:
   renewMs: 30000
   pollMs: 1000
   maxAttempts: 20
-  childMemoryBytes: 536870912
+  childMemoryBytes: 1073741824
   childCpuMs: 60000
   childOpenFiles: 64
+  # Tasks (processes and threads) of each codec child, counted inside its own
+  # user namespace, so the materializer's threads and other children don't use
+  # it up. At least 20.
   childProcesses: 64
   childFileBytes: 536870912
   wallMs: 120000
@@ -1271,6 +1265,22 @@ postgres:
   #   shared_preload_libraries: pg_stat_statements
   # Raise postgres.resources.limits.memory with shared_buffers.
   parameters: {}
+
+# Which engine coordinates session loops, turn dispatch, background jobs and
+# user schedules (docs/postgres-orchestrator.md). `temporal` is today's
+# behaviour. `postgres` runs the Postgres-native orchestrator; Temporal is then
+# optional: a Postgres-only release keeps temporal.enabled false and sets no
+# OPENGENI_TEMPORAL_HOST (values.postgres-orchestrator.*.example.yaml).
+# Rendered as OPENGENI_ORCHESTRATOR / OPENGENI_ORCHESTRATOR_DRAIN only when they
+# differ from these defaults, so default releases render exactly as before.
+orchestrator:
+  # temporal | postgres
+  backend: temporal
+  # auto | "true" | "false". Whether processes also run the other engine so
+  # work it still owns can finish (cutover and rollback). auto: with postgres,
+  # drain Temporal while OPENGENI_TEMPORAL_HOST is set; with temporal, drain
+  # Postgres once it has been used on this database.
+  drain: auto
 
 # Embedded Temporal for disposable conformance stacks and the persistent non-HA
 # single-machine profile. Multi-node deployments should use Temporal Cloud, an
@@ -1974,9 +1984,12 @@ computeControl:
   # Terraform module's host_group output). Empty: hosts are added and
   # removed by hand, and a lost host is fenced only by its own guard.
   gcpGroup: ""
-  # How the service grows gcpGroup. hostMemoryMib, the memory a new host
+  # Alternatively, one Uniform VMSS resource ID, or REGION/ASG.
+  azureGroup: ""
+  awsGroup: ""
+  # How the service grows its group. hostMemoryMib, the memory a new host
   # offers sandboxes (the Terraform module's host_memory_mib output), is
-  # required with gcpGroup; min and max bound the group's size. Other
+  # required with any group; min and max bound the group's size.
   # shrinkAfterSeconds is how long the group must have more spare than it
   # needs, and since it last grew or lost a host, before the leader drains
   # a host to remove it (--scale-shrink-after-s; 0 never shrinks it). Unset,
@@ -1988,14 +2001,28 @@ computeControl:
   # only with a whole host's worth beyond that, which two hosts no larger
   # than a new one never have while any spare is kept (min: 2 keeps two
   # hosts whatever their sizes).
-  # rotateAfterSeconds is how long a host may run before the leader replaces
+  # GCP only: rotateAfterSeconds is how long a host may run before the leader replaces
   # it with a new one from the group's template, one at a time
   # (--scale-rotate-after-s; unset or 0 never). Other --scale-* flags go in
   # extraArgs.
   scaling:
     hostMemoryMib: 0
+    # Usable guaranteed CPU and disk after headroom. Omitted budgets are
+    # learned from one discovery host before parallel cold growth.
+    hostCpuMillis: null
+    hostDiskMib: null
+    # New host profile: nested (default, full guest size) or bare-metal (request).
+    memoryProfile: null
+    # AWS/Azure only. Simultaneous enrollments, default 8, limited by max.
+    enrollmentConcurrency: null
     min: 1
     max: 10
+    # Local time, weekdays when the window starts, start-end and minimum.
+    # Example: "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
+    workingHours: ""
+    sparePerMille: null
+    spareLargest: null
+    bootWithinSeconds: null
     shrinkAfterSeconds: null
     shrinkToTarget: false
     rotateAfterSeconds: null

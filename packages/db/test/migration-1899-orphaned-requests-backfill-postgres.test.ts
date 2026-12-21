@@ -140,6 +140,12 @@ beforeAll(async () => {
   await owned.admin`alter table sessions add column if not exists sandbox_size text`;
   await owned.admin`alter table session_event_cursors add column if not exists scheduled_task_id text`;
   await owned.admin`alter table session_history_items add column if not exists tool_call_id text`;
+  await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
+  // Today's session code counts only visible background commands, which
+  // 2075's purpose column marks.
+  await owned.admin`alter table session_background_commands add column if not exists purpose text`;
+  // Today's claim reads realtime owners, whose video_intervals 2053 adds.
+  await owned.admin`alter table session_realtime_modes add column if not exists video_intervals jsonb`;
   // Today's advanceWorkspaceGeneration reads the physical reader ID when
   // locking the lease. These pre-1899 requests have no archive in progress.
   await owned.admin`alter table sandbox_leases add column if not exists archive_tar_reader_id uuid`;

@@ -48,6 +48,12 @@ import { toolDescriptor, toolGroup, toolGroups } from "./tool-discovery-catalog"
 import { toolDisclosureItem } from "./provider-history-adapter";
 import { isProviderToolName, providerValidCallName } from "./provider-tool-names";
 import { restoreDeferredToolArgumentTypes } from "./deferred-tool-arguments";
+import { parseArgumentText, splitNameAndArgumentText } from "./tool-call-markup";
+import {
+  isArgumentSchemaFailure,
+  showsMisroutedCall,
+  withAppendedSentence,
+} from "./argument-schema-failure";
 import {
   firstPartyAliasModelToolName,
   isFormerMcpToolName,
@@ -66,6 +72,7 @@ import {
 } from "./model-request-capture";
 import { isRecord } from "@opengeni/contracts/values";
 import {
+  isRecordingMediaToolName,
   isRarelyUsedRuntimeToolName,
   TOOL_DISCOVERY_CARD_META_KEY,
   TOOL_RESULT_READ_TOOL_NAME,
@@ -82,6 +89,17 @@ import {
 
 /** Provider-contained progressive-disclosure strategy for one resolved turn. */
 export type LazyToolTransport = "codex_native" | "openai_native" | "generic_dispatch";
+
+/**
+ * Deferred tools that are never ranked, listed or grouped: a query, a tool
+ * list or a group never shows them. They are reached only by exact name,
+ * through tool_invoke or a names search, by an agent a turn notice told
+ * about them. The recording tools are these: nearly every chat never needs
+ * them, so they cost no request bytes and no search results.
+ */
+export function isUnlistedDeferredToolName(name: string): boolean {
+  return isRecordingMediaToolName(name);
+}
 
 export const TOOL_SEARCH_NAME = "tool_search";
 const TOOL_LIST_NAME = "tool_list";
@@ -137,6 +155,8 @@ function toolNameWords(name: string): string {
     .filter((word) => word && word !== "mcp" && !/^[0-9a-f]{6,}$/i.test(word))
     .join(" ");
 }
+/** The repository Skill reader; searchable in a chat whose epoch began without it. */
+export const REPOSITORY_SKILL_READ_TOOL_NAME = "repository_skill_read";
 /**
  * Base runtime tools that stay in the first request on every transport. These
  * have no MCP connection to prepare, so "eager" here means schema visibility
@@ -169,6 +189,19 @@ const ALWAYS_VISIBLE_BASE_TOOL_NAMES: ReadonlySet<string> = new Set([
 export function isAlwaysVisibleBaseToolName(name: string): boolean {
   return ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(name);
 }
+/**
+ * The attempt's own sandbox tools. They run in the attempt's sandbox and need
+ * nothing the deferred preparation (remote MCP connects and tool lists, and
+ * the attempt catalog) produces, so they dispatch without waiting for it. A
+ * command that calls Codemode before the attempt catalog is stored waits for
+ * it at the API (requireActiveCodemodeCatalog).
+ */
+export const PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES: readonly string[] = [
+  "exec_command",
+  "write_stdin",
+  "apply_patch",
+  "view_image",
+];
 const DISPATCH_MARKER_KEY = "opengeni.lazy_dispatch.v1";
 const SEARCH_MARKER_KEY = "opengeni.lazy_search.v1";
 /** Frozen companion schemas an entry-tool call disclosed, kept on the call itself. */
@@ -198,11 +231,19 @@ export function isOpeningToolLoadResponse(value: unknown): boolean {
 const INTERNAL_DISPATCH_REGISTRATION_CALL_PREFIX = "opengeni:lazy-dispatch:register:";
 
 const SEARCH_DESCRIPTION =
-  "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads the strongest few matches and returns compact alternatives; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. With schemasLoaded:true, only tools have loaded schemas; suggestions are unloaded alternatives. With schemasLoaded:false, load chosen exact names with query:'' before invoking. Known exact names bypass ranking and inference. Call loaded tools by name or through tool_invoke. Search is not exhaustive: tool_list view:'groups' shows available groups. Discovery never grants access.";
+  "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads the strongest few matches and returns compact alternatives; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. With schemasLoaded:true, only tools have loaded schemas; suggestions are unloaded alternatives. With schemasLoaded:false, load chosen exact names with query:'' before invoking. Known exact names bypass ranking and inference. Call loaded tools through tool_invoke, not by their own names. Search is not exhaustive: tool_list view:'groups' shows available groups. Discovery never grants access.";
 const NATIVE_SEARCH_DESCRIPTION =
   "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads complete schemas for the strongest matches; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. Call loaded functions directly. For compact alternatives or an empty result, use tool_list view:'groups' and browse a group, then load chosen exact names with query:''. Known exact names bypass ranking and inference. Discovery never grants access.";
 const INVOKE_DESCRIPTION =
-  "Invoke a tool whose complete schema was loaded by tool_search or an entry-tool disclosure. Pass its exact name and put its arguments in the nested arguments object.";
+  "Invoke a tool whose complete schema was loaded by tool_search or an entry-tool disclosure. Pass its exact name and put its arguments in the nested arguments object. Call such a tool only this way: a call by its own name may run a different tool.";
+
+/**
+ * Appended to a listed tool's argument-schema failure on a tool_invoke route:
+ * a provider that accepts only declared names can turn a call to a loaded
+ * tool into a listed one, which then fails its schema.
+ */
+export const LOADED_TOOL_CALL_HINT =
+  "If you meant a tool loaded by tool_search, call it through tool_invoke.";
 
 const SEARCH_PARAMETERS = {
   type: "object",
@@ -269,6 +310,12 @@ type GenericSearchMarker = {
    * person's other connected accounts.
    */
   notice?: string;
+  /**
+   * Generic routes: the disclosure tells the model to call these tools through
+   * tool_invoke only (see toolDisclosureItem). Absent on a search recorded
+   * before this existed, which keeps the text it was first sent with.
+   */
+  invokeOnly?: true;
 };
 
 /** A search decided but not yet recorded in the turn's search state. */
@@ -850,6 +897,8 @@ type FamilyDisclosureMarker = {
    * Preserve the originating route on replay, never rewrite an old receipt.
    */
   viaToolInvoke: boolean;
+  /** As GenericSearchMarker.invokeOnly. */
+  invokeOnly?: true;
 };
 
 type FunctionCallItem = {
@@ -894,8 +943,20 @@ function modelVisibleToolDefinition(tool: Tool): Record<string, unknown> | null 
 function unavailableToolResult(
   input: unknown,
   currentName?: (name: string) => string | undefined,
+  dispatchable?: (name: string) => boolean,
 ): string {
-  const name = isRecord(input) && typeof input.name === "string" ? input.name : null;
+  const requested = isRecord(input) && typeof input.name === "string" ? input.name : null;
+  // A name that carries its arguments is answered for the tool it names.
+  const name = requested ? (splitNameAndArgumentText(requested)?.base ?? requested) || null : null;
+  if (name && dispatchable?.(name)) {
+    return JSON.stringify({
+      ok: false,
+      error: {
+        code: "invalid_tool_invoke",
+        message: "tool_invoke requires an exact tool name and a nested arguments object.",
+      },
+    });
+  }
   const renamed = name ? currentName?.(name) : undefined;
   return JSON.stringify({
     ok: false,
@@ -959,6 +1020,10 @@ export class LazyToolRuntime {
     (runContext: unknown) => Promise<Tool[]>
   >();
   private preparationSettled = false;
+  /** The deferred preparation's rejection, once it rejected. */
+  private preparationFailure: { error: unknown } | null = null;
+  /** A response's function calls were dispatched while preparation was still pending. */
+  private dispatchedBeforePreparation = false;
   private preparedToolsLoaded = false;
   private activeAgent: object | null = null;
   private activeRunContext: unknown;
@@ -966,6 +1031,7 @@ export class LazyToolRuntime {
   private routerWasExposed: boolean;
   /** `list_models` and `privacy_facts` are searchable rather than in every request. */
   private readonly rarelyUsedToolsSearchable: boolean;
+  private readonly repositorySkillReaderSearchable: boolean;
   /** Whether a search this turn already named the person's connected accounts. */
   private connectedAccountsNamed = false;
   /**
@@ -1036,9 +1102,19 @@ export class LazyToolRuntime {
      * searchable, as earlier sessions' tool lists never carried it.
      */
     private readonly toolResultReaderListed = false,
+    /**
+     * `repository_skill_read` is found through search instead of being in
+     * every request: the chat's prompt epoch began without it (its first
+     * repository came mid-chat), so listing it would change the tool list.
+     * Only while the host expects the router for other tools, like the
+     * rarely used tools, so it never brings the router on its own.
+     */
+    repositorySkillReaderSearchable = false,
   ) {
     this.routerWasExposed = routerInHistory;
     this.rarelyUsedToolsSearchable = searchableRarelyUsedTools && pendingPreparationDefers;
+    this.repositorySkillReaderSearchable =
+      repositorySkillReaderSearchable && pendingPreparationDefers;
     this.controlTools =
       transport !== "generic_dispatch"
         ? [this.buildNativeSearchTool(), this.buildListTool()]
@@ -1053,8 +1129,10 @@ export class LazyToolRuntime {
         () => {
           this.preparationSettled = true;
         },
-        () => {
-          // The exact failure is rethrown at the model-response/tool boundary.
+        (error: unknown) => {
+          // The exact failure is rethrown at the model-response/tool boundary,
+          // and at the next model request after calls dispatched without it.
+          this.preparationFailure = { error };
         },
       );
     } else {
@@ -1064,6 +1142,28 @@ export class LazyToolRuntime {
 
   hasPendingPreparation(): boolean {
     return !this.preparationSettled;
+  }
+
+  /** Record a response whose function calls dispatch without the preparation fence. */
+  noteResponseDispatch(response: { output: ModelResponse["output"] }): void {
+    if (
+      !this.preparationSettled &&
+      response.output.some((item) => isRecord(item) && item.type === "function_call")
+    ) {
+      this.dispatchedBeforePreparation = true;
+    }
+  }
+
+  /**
+   * A call that needs no prepared tool (a sandbox command, say) dispatches
+   * while the remote tool lists are still loading. If that preparation then
+   * failed, the turn fails with its exact error at the next model request,
+   * as it did when every call joined the preparation.
+   */
+  throwIfPreparationFailedAfterEarlyDispatch(): void {
+    if (this.dispatchedBeforePreparation && this.preparationFailure) {
+      throw this.preparationFailure.error;
+    }
   }
 
   private discoveryCardSink: DiscoveryCardSink | undefined;
@@ -1287,10 +1387,15 @@ export class LazyToolRuntime {
     const searchableToolNames = new Set<string>();
     const modelServerIds = this.modelMcpServerIds();
     const firstRequestMcpToolNames = this.firstRequestMcpToolNames();
+    const repositorySkillReaderSearchable = this.repositorySkillReaderSearchable;
     for (const tool of tools) {
       if (!isFunctionTool(tool)) continue;
       functionTools.set(tool.name, tool);
-      if (ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(tool.name)) continue;
+      if (
+        ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(tool.name) &&
+        !(repositorySkillReaderSearchable && tool.name === REPOSITORY_SKILL_READ_TOOL_NAME)
+      )
+        continue;
       if (!this.rarelyUsedToolsSearchable && isRarelyUsedRuntimeToolName(tool.name)) continue;
       if (this.toolResultReaderListed && tool.name === TOOL_RESULT_READ_TOOL_NAME) continue;
       if (this.preparationIndependentToolNames.has(tool.name)) continue;
@@ -1396,10 +1501,11 @@ export class LazyToolRuntime {
     // schema-discovery dependency. Keep the stable always-visible base tool
     // schemas on the first request, but make every ordinary function call join
     // the exact shared promise before Runner can dispatch it. The only
-    // exceptions are exact attempt-local names supplied by the host. This
-    // prevents an eager tool such as exec_command from launching an
-    // out-of-process Codemode client before the attempt catalog has been
-    // persisted and activated.
+    // exceptions are exact attempt-local names supplied by the host, such as
+    // the sandbox tools (PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES). A
+    // Codemode client such a command starts waits at the API for the attempt
+    // catalog, and a preparation that failed meanwhile fails the turn at its
+    // next model request (throwIfPreparationFailedAfterEarlyDispatch).
     return (
       !this.preparationIndependentToolNames.has(name) &&
       this.toolPreparationReady !== undefined &&
@@ -1500,9 +1606,16 @@ export class LazyToolRuntime {
    * first listed wins, so a tie goes to the connector's default account
    * whatever order its accounts' servers were listed in.
    */
-  private searchableTools(tools: readonly Tool[], catalog: ToolCatalog = this.catalog): Tool[] {
+  private searchableTools(
+    tools: readonly Tool[],
+    catalog: ToolCatalog = this.catalog,
+    unlisted: "exclude" | "include" = "exclude",
+  ): Tool[] {
     const searchable = tools.filter(
-      (tool) => isFunctionTool(tool) && catalog.searchableToolNames.has(tool.name),
+      (tool) =>
+        isFunctionTool(tool) &&
+        catalog.searchableToolNames.has(tool.name) &&
+        (unlisted === "include" || !isUnlistedDeferredToolName(tool.name)),
     );
     const accounts = this.connectedAccounts?.();
     if (!accounts?.size) return searchable;
@@ -1570,7 +1683,12 @@ export class LazyToolRuntime {
   }
 
   search(rawArguments: unknown): Tool[] {
-    return searchToolPool(this.searchableTools(this.catalog.tools), rawArguments);
+    // Only an exact names search loads an unlisted tool.
+    const unlisted = parseSearchArgs(rawArguments).names === undefined ? "exclude" : "include";
+    return searchToolPool(
+      this.searchableTools(this.catalog.tools, this.catalog, unlisted),
+      rawArguments,
+    );
   }
 
   /** Compact discovery has no schema byte exclusions and discloses no companions. */
@@ -2768,7 +2886,11 @@ export class LazyToolRuntime {
         const tools = args.agent
           ? await this.preparedToolsForAgent(args.agent, args.runContext, args.availableTools ?? [])
           : (args.availableTools ?? []);
-        const pool = this.searchableTools(tools);
+        const pool = this.searchableTools(
+          tools,
+          this.catalog,
+          parseSearchArgs(args.toolCall?.arguments).names === undefined ? "exclude" : "include",
+        );
         const marker = args.toolCall?.providerData?.[SEARCH_MARKER_KEY] as
           | GenericSearchMarker
           | undefined;
@@ -2806,8 +2928,108 @@ export class LazyToolRuntime {
       // the dispatcher arguments were malformed; never bypass approval/guardrails
       // by invoking a real tool from inside this control tool.
       execute: (input: unknown) =>
-        unavailableToolResult(input, (name) => this.currentNameOfFormerTool(name)),
+        unavailableToolResult(
+          input,
+          (name) => this.currentNameOfFormerTool(name),
+          (name) => this.dispatchTarget(name) !== undefined,
+        ),
     }) as unknown as Tool;
+  }
+
+  /**
+   * The function tool a tool_invoke call naming `name` runs: an authorized
+   * tool by its name or a first-party tool by its former name. Never a
+   * control tool.
+   */
+  dispatchTarget(name: string): { name: string; tool: Tool } | undefined {
+    if (name === TOOL_INVOKE_NAME || name === TOOL_SEARCH_NAME || name === TOOL_LIST_NAME)
+      return undefined;
+    const direct = this.resolveFunctionTool(name);
+    if (direct) return { name, tool: direct };
+    const alias = firstPartyAliasModelToolName(name);
+    const aliased = alias ? this.resolveFunctionTool(alias) : undefined;
+    return alias && aliased ? { name: alias, tool: aliased } : undefined;
+  }
+
+  private readonly hintedTools = new WeakMap<object, Tool>();
+
+  /**
+   * A listed function tool whose argument-schema failure, on a tool_invoke
+   * route with searchable tools, ends with LOADED_TOOL_CALL_HINT when the
+   * arguments show the call was meant for another tool (showsMisroutedCall).
+   * The tool runs and validates as before; only that failure's text changes.
+   * Its name, description and schema are its own, so the request's tool block
+   * stays byte-identical. A call that tool_invoke dispatched keeps its result
+   * unchanged. An input guardrail's schema rejection (`request_human_input`,
+   * which the SDK returns without invoking the tool) gets the same hint.
+   * Stable per tool.
+   */
+  withLoadedToolCallHint(tool: Tool): Tool {
+    if (
+      this.transport !== "generic_dispatch" ||
+      tool.type !== "function" ||
+      this.isDeferredFunctionTool(tool.name)
+    )
+      return tool;
+    const existing = this.hintedTools.get(tool);
+    if (existing) return existing;
+    const invoke = tool.invoke.bind(tool);
+    const misrouted = (input: unknown, providerData: unknown) =>
+      this.catalog.searchableToolNames.size > 0 &&
+      !this.isDeferredFunctionTool(tool.name) &&
+      !(isRecord(providerData) && DISPATCH_MARKER_KEY in providerData) &&
+      showsMisroutedCall(input, tool.parameters, this.searchableToolParameters());
+    const inputGuardrails = (
+      tool as { inputGuardrails?: Array<{ run: (args: any) => Promise<unknown> }> }
+    ).inputGuardrails;
+    const next = {
+      ...tool,
+      ...(inputGuardrails?.length
+        ? {
+            inputGuardrails: inputGuardrails.map((guardrail) => ({
+              ...guardrail,
+              run: async (args: any) => {
+                const output = await guardrail.run(args);
+                const behavior = isRecord(output) ? output.behavior : undefined;
+                if (
+                  !isRecord(behavior) ||
+                  behavior.type !== "rejectContent" ||
+                  typeof behavior.message !== "string" ||
+                  !isArgumentSchemaFailure(behavior.message) ||
+                  !misrouted(args?.toolCall?.arguments, args?.toolCall?.providerData)
+                )
+                  return output;
+                return {
+                  ...(output as object),
+                  behavior: {
+                    ...behavior,
+                    message: withAppendedSentence(behavior.message, LOADED_TOOL_CALL_HINT),
+                  },
+                };
+              },
+            })),
+          }
+        : {}),
+      invoke: async (...args: Parameters<typeof invoke>) => {
+        const output = await invoke(...args);
+        if (
+          !isArgumentSchemaFailure(output) ||
+          !misrouted(args[1], args[2]?.toolCall?.providerData)
+        )
+          return output;
+        return withAppendedSentence(output, LOADED_TOOL_CALL_HINT) as typeof output;
+      },
+    } as Tool;
+    this.hintedTools.set(tool, next);
+    this.hintedTools.set(next, next);
+    return next;
+  }
+
+  private *searchableToolParameters(): Iterable<unknown> {
+    for (const name of this.catalog.searchableToolNames) {
+      const tool = this.catalog.functionTools.get(name);
+      if (tool && isFunctionTool(tool)) yield tool.parameters;
+    }
   }
 
   /**
@@ -2881,6 +3103,7 @@ export function installLazyToolRuntime(
   connectCardRequest?: ConnectCardRequest,
   searchableRarelyUsedTools = false,
   toolResultReaderListed = false,
+  repositorySkillReaderSearchable = false,
 ): LazyToolRuntime {
   const runtime = new LazyToolRuntime(
     transport,
@@ -2904,6 +3127,7 @@ export function installLazyToolRuntime(
     connectCardRequest,
     searchableRarelyUsedTools,
     toolResultReaderListed,
+    repositorySkillReaderSearchable,
   );
   installLazyToolRuntimeOnAgent(agent, runtime);
   return runtime;
@@ -2934,11 +3158,19 @@ function installLazyToolRuntimeOnAgent(agent: CloneCapableAgent, runtime: LazyTo
       // tools resolve normally through the policy-wrapped SDK path.
       const tools = await originalGetAllTools(runContext);
       runtime.refresh(tools);
-      return [...tools, ...runtime.visibleControlTools()];
+      return [
+        ...tools.map((tool) => runtime.withLoadedToolCallHint(tool)),
+        ...runtime.visibleControlTools(),
+      ];
     }
     const tools = await originalGetAllTools(runContext);
     runtime.refresh(tools);
-    return [...runtime.configuredExecutionTools(tools), ...runtime.visibleControlTools()];
+    return [
+      ...runtime
+        .configuredExecutionTools(tools)
+        .map((tool) => runtime.withLoadedToolCallHint(tool)),
+      ...runtime.visibleControlTools(),
+    ];
   }) as typeof agent.getAllTools;
 
   const originalClone = agent.clone?.bind(agent);
@@ -3081,13 +3313,15 @@ function transformGenericDispatchCall(
         ...candidate,
         providerData: {
           ...providerData,
-          [SEARCH_MARKER_KEY]:
-            preparedSearch ??
-            ({
-              version: 2,
-              output: runtime.genericSearchOutput(candidate.arguments),
-              tools: structuredClone(runtime.searchDisclosure(candidate.arguments)),
-            } satisfies GenericSearchMarker),
+          [SEARCH_MARKER_KEY]: {
+            ...(preparedSearch ??
+              ({
+                version: 2,
+                output: runtime.genericSearchOutput(candidate.arguments),
+                tools: structuredClone(runtime.searchDisclosure(candidate.arguments)),
+              } satisfies GenericSearchMarker)),
+            ...(runtime.transport === "generic_dispatch" ? { invokeOnly: true as const } : {}),
+          } satisfies GenericSearchMarker,
         },
       },
     ];
@@ -3105,9 +3339,11 @@ function transformGenericDispatchCall(
   const name = aliasName ?? requestedName;
   const args = dispatch?.arguments;
   const originalCallId = callId(candidate);
-  if (!name || !isRecord(args) || !runtime.resolveFunctionTool(name) || !originalCallId) {
-    return [candidate];
-  }
+  const target =
+    name && isRecord(args) && runtime.resolveFunctionTool(name)
+      ? { name, arguments: JSON.stringify(args) }
+      : recoveredDispatch(candidate.arguments, runtime);
+  if (!target || !originalCallId) return [candidate];
   const providerData = isRecord(candidate.providerData) ? candidate.providerData : {};
   if (DISPATCH_MARKER_KEY in providerData) {
     throw new Error("Provider function call collided with lazy-dispatch metadata");
@@ -3115,8 +3351,8 @@ function transformGenericDispatchCall(
   return [
     {
       ...candidate,
-      name,
-      arguments: JSON.stringify(args),
+      name: target.name,
+      arguments: target.arguments,
       providerData: {
         ...providerData,
         [DISPATCH_MARKER_KEY]: {
@@ -3126,6 +3362,60 @@ function transformGenericDispatchCall(
       },
     } as unknown as FunctionCallItem,
   ];
+}
+
+/**
+ * The call a malformed tool_invoke unambiguously means, or null. A provider
+ * parser can leave the model's own argument markup (GLM or Qwen pairs) or a
+ * JSON object in `name` after the tool name, send `arguments` as text, or
+ * send the whole call as markup. Recovered only when that text parses
+ * completely, nothing else contradicts it, and the name is one a well-formed
+ * tool_invoke could call; the stored marker still replays the model's exact
+ * call. Anything else reaches the tool_invoke executor's error.
+ */
+function recoveredDispatch(
+  argumentsText: string,
+  runtime: LazyToolRuntime,
+): { name: string; arguments: string } | null {
+  const dispatch = parseArgumentText(argumentsText);
+  if (!dispatch || typeof dispatch.name !== "string") return null;
+  if (Object.keys(dispatch).some((key) => key !== "name" && key !== "arguments")) return null;
+  // Every value the outer parse returned has a known end (a JSON string, or
+  // markup that closed it or ended with the call's closing tag), so a nested
+  // value may leave its own last closing tag out.
+  const nested = { bounded: true };
+  let args: unknown =
+    typeof dispatch.arguments === "string"
+      ? parseArgumentText(dispatch.arguments, nested)
+      : (dispatch.arguments ?? {});
+  if (!isRecord(args)) return null;
+  const split = splitNameAndArgumentText(dispatch.name);
+  const target = runtime.dispatchTarget(split ? split.base : dispatch.name.trim());
+  if (!target || !isFunctionTool(target.tool)) return null;
+  if (split) {
+    const carried = parseArgumentText(split.rest, nested);
+    if (!carried || Object.keys(args).length > 0) return null;
+    if (Object.hasOwn(carried, "arguments")) {
+      // The rest of a tool_invoke call, unless the tool has its own `arguments`.
+      const properties = isRecord(target.tool.parameters)
+        ? target.tool.parameters.properties
+        : undefined;
+      if (Object.keys(carried).length !== 1) return null;
+      if (isRecord(properties) && Object.hasOwn(properties, "arguments")) return null;
+      args =
+        typeof carried.arguments === "string"
+          ? parseArgumentText(carried.arguments, nested)
+          : carried.arguments;
+      if (!isRecord(args)) return null;
+    } else {
+      args = carried;
+    }
+  }
+  const text = JSON.stringify(args);
+  return {
+    name: target.name,
+    arguments: restoreDeferredToolArgumentTypes(text, target.tool.parameters) ?? text,
+  };
 }
 
 /**
@@ -3338,21 +3628,32 @@ async function withFamilyDisclosure(
         version: 1,
         tools,
         viaToolInvoke: runtime.transport === "generic_dispatch",
+        ...(runtime.transport === "generic_dispatch" ? { invokeOnly: true as const } : {}),
       } satisfies FamilyDisclosureMarker,
     },
   };
 }
 
-function familyDisclosure(
-  candidate: Record<string, unknown>,
-): { tools: Record<string, unknown>[]; viaToolInvoke: boolean } | null {
+type PendingDisclosure = {
+  tools: Record<string, unknown>[];
+  viaToolInvoke: boolean;
+  invokeOnly: boolean;
+};
+
+function familyDisclosure(candidate: Record<string, unknown>): PendingDisclosure | null {
   const providerData = isRecord(candidate.providerData) ? candidate.providerData : null;
   const marker = providerData?.[FAMILY_DISCLOSURE_MARKER_KEY];
   if (!isRecord(marker) || marker.version !== 1 || !Array.isArray(marker.tools)) return null;
   const tools = marker.tools.filter(
     (tool): tool is Record<string, unknown> => isRecord(tool) && typeof tool.name === "string",
   );
-  return tools.length > 0 ? { tools, viaToolInvoke: marker.viaToolInvoke === true } : null;
+  return tools.length > 0
+    ? {
+        tools,
+        viaToolInvoke: marker.viaToolInvoke === true,
+        invokeOnly: marker.viaToolInvoke === true && marker.invokeOnly === true,
+      }
+    : null;
 }
 
 function disclosedToolNames(tools: unknown): string[] {
@@ -3383,25 +3684,30 @@ const STEP_RESULT_ITEM_TYPES = new Set([
  * as one tool-disclosure item placed after that step's results, where a
  * developer message would go. Each provider projection renders it in its own
  * standard form (see projectHistoryForProvider). Tools the history already
- * disclosed are not repeated. The item depends only on earlier items, so every
- * later request reproduces the identical prefix.
+ * disclosed are not repeated, except once when a tool_invoke-only load follows
+ * a declaration under the earlier text. The item depends only on earlier
+ * items, so every later request reproduces the identical prefix.
  */
 export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
-  const pending = new Map<string, { tools: Record<string, unknown>[]; viaToolInvoke: boolean }>();
+  const pending = new Map<string, PendingDisclosure>();
   const disclosed = new Set<string>();
+  const disclosedInvokeOnly = new Set<string>();
   // Native search results cannot carry text, so a native search's notice (see
   // GenericSearchMarker.notice) follows that step's results as a developer message.
   const pendingNotices = new Map<string, string>();
   let ready: Record<string, unknown>[] = [];
   let readyNotices: string[] = [];
   let readyViaToolInvoke = false;
+  let readyInvokeOnly = false;
   let readyAfter: object | null = null;
   let noticeAfter: object | null = null;
   let expanded = null as T[] | null;
   const flush = (index: number) => {
     if (readyAfter && ready.length > 0) {
       expanded ??= input.slice(0, index);
-      expanded.push(cachedToolDisclosureItem(readyAfter, ready, readyViaToolInvoke) as T);
+      expanded.push(
+        cachedToolDisclosureItem(readyAfter, ready, readyViaToolInvoke, readyInvokeOnly) as T,
+      );
     }
     if (noticeAfter && readyNotices.length > 0) {
       expanded ??= input.slice(0, index);
@@ -3410,6 +3716,7 @@ export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
     ready = [];
     readyNotices = [];
     readyViaToolInvoke = false;
+    readyInvokeOnly = false;
     readyAfter = null;
     noticeAfter = null;
   };
@@ -3448,7 +3755,11 @@ export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
         } else if (searchMarker.version === 2 && Array.isArray(searchMarker.tools)) {
           const id = callId(candidate);
           if (id)
-            pending.set(id, { tools: searchMarker.tools.filter(isRecord), viaToolInvoke: true });
+            pending.set(id, {
+              tools: searchMarker.tools.filter(isRecord),
+              viaToolInvoke: true,
+              invokeOnly: searchMarker.invokeOnly === true,
+            });
         }
       }
       const id = callId(candidate);
@@ -3466,10 +3777,17 @@ export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
     pending.delete(id);
     for (const tool of disclosure.tools) {
       const name = String(tool.name);
-      if (disclosed.has(name)) continue;
+      // A tool first declared under the earlier text, which allowed a call by
+      // its own name, is declared once more by the first tool_invoke-only
+      // load. A chat whose prompt and tool descriptions predate that text
+      // then reads it when it loads the tool again. The earlier message stays
+      // as it was sent.
+      if (disclosure.invokeOnly ? disclosedInvokeOnly.has(name) : disclosed.has(name)) continue;
       disclosed.add(name);
+      if (disclosure.invokeOnly) disclosedInvokeOnly.add(name);
       ready.push(tool);
       readyViaToolInvoke ||= disclosure.viaToolInvoke;
+      readyInvokeOnly ||= disclosure.invokeOnly;
     }
     readyAfter = candidate;
   }
@@ -3491,11 +3809,12 @@ function cachedToolDisclosureItem(
   after: object,
   tools: Record<string, unknown>[],
   viaToolInvoke: boolean,
+  invokeOnly: boolean,
 ): Record<string, unknown> {
-  const key = `${viaToolInvoke}\u0000${tools.map((tool) => String(tool.name)).join("\u0000")}`;
+  const key = `${viaToolInvoke}\u0000${invokeOnly}\u0000${tools.map((tool) => String(tool.name)).join("\u0000")}`;
   const cached = toolDisclosureItemCache.get(after);
   if (cached?.key === key) return cached.item;
-  const item = toolDisclosureItem(tools, { viaToolInvoke });
+  const item = toolDisclosureItem(tools, { viaToolInvoke, invokeOnly });
   toolDisclosureItemCache.set(after, { key, item });
   return item;
 }
@@ -3552,6 +3871,7 @@ class LazyToolModel implements Model {
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
     this.runtime.beginModelResponse();
+    this.runtime.throwIfPreparationFailedAfterEarlyDispatch();
     const opening = await this.openingToolLoad(request);
     if (opening) return opening;
     await beforeModelRequest("model_entry");
@@ -3560,12 +3880,18 @@ class LazyToolModel implements Model {
       this.inner,
     );
     rememberPreparedModelRequest(prepared);
-    void notifyModelRequestCapture(prepared);
-    const response = await this.inner.getResponse(prepared);
+    const settleCapture = notifyModelRequestCapture(prepared);
+    let response: ModelResponse;
+    try {
+      response = await this.inner.getResponse(prepared);
+    } finally {
+      void settleCapture();
+    }
     this.runtime.startPreparation();
     if (responseRequiresToolPreparation(response, this.runtime)) {
       await this.runtime.ensurePrepared();
     }
+    this.runtime.noteResponseDispatch(response);
     return {
       ...response,
       output: await transformResponseOutput(response.output, this.runtime, request.signal),
@@ -3574,6 +3900,7 @@ class LazyToolModel implements Model {
 
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
     this.runtime.beginModelResponse();
+    this.runtime.throwIfPreparationFailedAfterEarlyDispatch();
     const opening = await this.openingToolLoad(request);
     if (opening) {
       yield {
@@ -3593,42 +3920,48 @@ class LazyToolModel implements Model {
       this.inner,
     );
     rememberPreparedModelRequest(prepared);
-    void notifyModelRequestCapture(prepared);
+    const settleCapture = notifyModelRequestCapture(prepared);
     let responseStartedPreparation = false;
     const decided = new EarlySearchDecisions(this.runtime, request.signal);
-    for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
-      this.inner.getStreamedResponse(preemptible),
-    )) {
-      // Some transports synthesize response_started before network I/O. A
-      // substantive response is the provider-neutral fallback, not that marker.
-      if (!responseStartedPreparation && event.type !== "response_started") {
-        responseStartedPreparation = true;
-        this.runtime.startPreparation();
-      }
-      decided.observe(event);
-      if (event.type === "response_done") {
-        if (responseRequiresToolPreparation(event.response, this.runtime)) {
-          await this.runtime.ensurePrepared();
+    try {
+      for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
+        this.inner.getStreamedResponse(preemptible),
+      )) {
+        // Some transports synthesize response_started before network I/O. A
+        // substantive response is the provider-neutral fallback, not that marker.
+        if (!responseStartedPreparation && event.type !== "response_started") {
+          responseStartedPreparation = true;
+          void settleCapture();
+          this.runtime.startPreparation();
         }
+        decided.observe(event);
+        if (event.type === "response_done") {
+          if (responseRequiresToolPreparation(event.response, this.runtime)) {
+            await this.runtime.ensurePrepared();
+          }
+          this.runtime.noteResponseDispatch(event.response);
+        }
+        const delivered =
+          event.type === "response_done"
+            ? ({
+                ...event,
+                response: {
+                  ...event.response,
+                  output: (await transformResponseOutput(
+                    event.response.output as ModelResponse["output"],
+                    this.runtime,
+                    request.signal,
+                    decided,
+                  )) as typeof event.response.output,
+                },
+              } as StreamEvent)
+            : event;
+        const settlement = modelResponseSettlement(delivered);
+        void settlement?.catch(() => undefined);
+        yield delivered;
       }
-      const delivered =
-        event.type === "response_done"
-          ? ({
-              ...event,
-              response: {
-                ...event.response,
-                output: (await transformResponseOutput(
-                  event.response.output as ModelResponse["output"],
-                  this.runtime,
-                  request.signal,
-                  decided,
-                )) as typeof event.response.output,
-              },
-            } as StreamEvent)
-          : event;
-      const settlement = modelResponseSettlement(delivered);
-      void settlement?.catch(() => undefined);
-      yield delivered;
+    } finally {
+      void settleCapture();
     }
   }
 

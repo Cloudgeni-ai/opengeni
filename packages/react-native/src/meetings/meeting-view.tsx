@@ -399,8 +399,10 @@ export function useMeetingView({
               : msg("native.meetings.meetingView.makePrivate"),
           systemImage: recording.visibility === "private" ? "person.2" : "lock",
         },
+        // Deleted audio is never coming back, so there is nothing to transcribe again.
         ...((phase?.kind === "ready" || phase?.kind === "failed") &&
         !imported &&
+        !recording.audioDeletedAt &&
         !meetingNeverArrived(phase)
           ? [
               {
@@ -628,7 +630,7 @@ export function useMeetingView({
         <>
           <TitleSheet
             open={sheet?.kind === "title"}
-            title={recording.title}
+            title={meetingTitle(recording, msg)}
             onClose={() => setSheet(null)}
             onSave={async (title) => {
               await meeting.update({ title });

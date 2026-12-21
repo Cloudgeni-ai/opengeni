@@ -37,7 +37,11 @@ import {
   sandboxShapeWarmRateFactor,
   sandboxSizeWarmRateFactor,
 } from "@opengeni/config";
-export type { WorkspaceArchiveSpool, VerifiedHostWorkspaceArchive } from "./archive-spool";
+export type {
+  StoredWorkspaceArchive,
+  WorkspaceArchiveSpool,
+  VerifiedHostWorkspaceArchive,
+} from "./archive-spool";
 export {
   sweepOrphanedHostArchiveTemporaryDirectoriesOnce,
   workspaceArchiveDownloadTemporaryDirectory,
@@ -304,14 +308,10 @@ export {
   type NativeFreshCreateCompilation,
 } from "./providers/modal-native-create-preparation";
 export {
-  OpenSandboxClient,
-  OpenSandboxSession,
-  setOpenSandboxApplyDiff,
-  type OpenSandboxApplyDiff,
-  type OpenSandboxClientOptions,
-  type OpenSandboxEditor,
-  type OpenSandboxSessionState,
-} from "./providers/opensandbox-adapter";
+  isRetiredSandboxBackendError,
+  RetiredSandboxBackendError,
+  RetiredSandboxClient,
+} from "./providers/retired";
 export {
   selectBackend,
   sdkBackendIdForSandboxBackend,
@@ -404,6 +404,7 @@ export {
   BROWSER_CONTROL_ADMIN_TOKEN_FILE,
   BrowserControlActionDeadlineError,
   BrowserControlClient,
+  BrowserControlDeadlineError,
   BrowserControlProtocolError,
   BrowserControlRequestError,
   BrowserControlSessionClient,
@@ -536,6 +537,17 @@ export {
   type CodemodeTokenOwner,
 } from "./codemode-token";
 
+// The Azure CLI sign-in of the `azure` preparation profile lives outside the
+// workspace; the agent's commands select it off-manifest.
+export {
+  SANDBOX_AZURE_CLI_CONFIG_DIR,
+  azureCliConfigEnvironmentLine,
+  azureCliLoginCommand,
+  withAzureCliConfigClient,
+  withAzureCliConfigEnvironment,
+  withAzureCliConfigSession,
+} from "./azure-cli-config";
+
 // Platform credential files (Git tokens, Codemode bearer) live outside the
 // workspace; commands on older boxes select that directory off-manifest.
 export {
@@ -574,17 +586,11 @@ export {
   buildStreamUrl,
   exposedPortAllowsHostFetch,
   exposedPortEndpointFromUrl,
-  isOpenSandboxLifecycleProxyPath,
   joinExposedPortPath,
-  parseOpenSandboxSignedUriPath,
-  redactOpenSandboxSignedUriPath,
-  signedEndpointExpiresAtMs,
-  signedEndpointNeedsRefresh,
   StreamPortUnavailableError,
   type ExposedPortEndpoint,
   type ExposeStreamPortInput,
   type ExposeStreamPortResult,
-  type OpenSandboxSignedUriPath,
 } from "./stream-port";
 
 // P4.3 recording loop — plain functions over a live session handle (no agent
@@ -615,6 +621,13 @@ export { SynchronousCommandOutcomeUnknownError } from "./synchronous-command";
 export {
   SandboxChannelAService,
   WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
+  WORKSPACE_TRANSFER_LOST_MESSAGE,
+  WORKSPACE_TRANSFER_STALL_SECONDS,
+  WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS,
+  workspaceTransferStalledMessage,
+  workspaceTransferUnreachableMessage,
+  workspaceFileChangedMessage,
+  WorkspaceTransferGoneError,
   ChannelAPartialMutationError,
   ChannelAValidationError,
   ChannelASymlinkPathError,
@@ -644,12 +657,29 @@ export {
   type SandboxChannelAServiceOptions,
   type SandboxFilePathOptions,
   type SandboxFilePathScope,
+  type WorkspaceTransferRunning,
+  type WorkspaceFileImportOptions,
+  type WorkspaceFileImportStep,
+  type WorkspaceFileExportStep,
+  type WorkspaceFileDigestStep,
   type FsWriteFilesRequest,
   type FsWriteFilesResponse,
   type RepositoryDiscoveryDegradedReason,
   type RepositoryDiscoveryResult,
   type NumstatEntry,
 } from "./channel-a";
+// Settling an internal file transfer job once its process is gone: the
+// reconciler sweeps the box and records any import's result from its receipt.
+export {
+  WORKSPACE_TRANSFER_RECEIPT_MARKER,
+  parseWorkspaceTransferReceipt,
+  parseWorkspaceTransferReceipts,
+  workspaceDestinationPathSha256,
+  workspaceTransferDirectory,
+  workspaceTransferRemoveScript,
+  workspaceTransferSettleScript,
+  type WorkspaceTransferReceipt,
+} from "./workspace-transfer-job";
 
 // The selfhosted (bring-your-own-compute) control surface (M3). The NATS-backed
 // `SelfhostedSession` presents the SAME structural exec/fs/git surface as Modal
@@ -781,6 +811,7 @@ export {
   ComputeControlError,
   isComputeSandboxNotFound,
   isComputeTemplateGone,
+  markComputeRefusedSize,
   type ComputeCreateRequest,
   type ComputeSandboxView,
   type ComputeTemplateView,
@@ -920,6 +951,12 @@ export {
   type RoutingSandboxSessionDeps,
   type RoutingTransitionEvent,
 } from "./routing/routing-session";
+export {
+  runToolCallWithSandboxTiming,
+  takeToolCallSandboxTiming,
+  type ToolCallSandboxPhase,
+  type ToolCallSandboxTiming,
+} from "./routing/tool-call-sandbox-timing";
 export {
   DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
   DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES,
@@ -1714,7 +1751,7 @@ export async function verifySandboxExecReadiness(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  if (established.backendId !== "modal" && established.backendId !== "opensandbox") return;
+  if (established.backendId !== "modal") return;
   const session = established.session as {
     verifyExecReadiness?: (signal: AbortSignal) => Promise<number>;
     exec?: (args: {

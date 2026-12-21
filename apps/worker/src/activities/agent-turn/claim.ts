@@ -1,5 +1,5 @@
 import type { FailureOrigin } from "@opengeni/observability";
-import { recordSettledTurnFailureOrigin, settledTurnFailureOrigin } from "./failure-attribution";
+import { recordSettledTurnFailureOrigin, settlingTurnFailureOrigin } from "./failure-attribution";
 import { assertTurnServingPolicyMatchesConfigV1 } from "@opengeni/config";
 import { claimServingAttempt, type ServingAttempt } from "./subscription-serving-claim";
 import { servingTurnProviders } from "./subscription-serving-providers";
@@ -19,9 +19,13 @@ import {
   getInteractionInterventionResumeForEvent,
   installOrReadTurnExecutionPolicyForAttempt,
   loadModelProviderExecutionInputs,
+  readCommittedTurnFinalAnswer,
+  recordUsageEvent,
   requestSessionTurnRecovery,
   requireSession,
   readCodexCapacityRecovery,
+  sandboxCapacityWaitFromMetadata,
+  subscriptionCapacityReleaseFromMetadata,
   type ApiIntegrationRuntime,
   type CanonicalTurnStartupMilestoneReceipt,
   type ClaimSessionWorkForAttemptInput,
@@ -36,6 +40,7 @@ import {
   environmentsEncryptionKeyBytes,
   settingsForAcceptedSubscriptionTurn,
   resolveTurnExecutionPolicyV1,
+  withCurrentSandboxBackend,
   type Settings,
 } from "@opengeni/config";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
@@ -49,7 +54,7 @@ import {
   settingsWithModelProviderCredentials,
 } from "@opengeni/core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
-import { currentActivityContext, startActivityHeartbeat } from "../streaming";
+import { currentActivityContext } from "../streaming";
 import { subscriptionTurnLeaseHolderId } from "./subscription-lease";
 import type {
   TurnActivityServices as ActivityServices,
@@ -71,7 +76,7 @@ import { createTurnMediaArtifacts } from "./media-artifacts";
 import { readTurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { readProviderRecoveryObservation } from "./provider-recovery-metrics";
-import { readProviderRecoveryStartedAt } from "./provider-recovery-policy";
+import { dependencyWaitStartedAt, readProviderRecoveryStartedAt } from "./provider-recovery-policy";
 
 import {
   credentialSubjectIdForTurnInitiator,
@@ -328,7 +333,10 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     control.activityStatus = "unclaimed";
     return { exit: { status: "unclaimed", reason: claim.reason } };
   }
-  const turn = claim.turn;
+  // A turn or session stored on a removed backend (OpenSandbox) continues on
+  // this deployment's backend. Its old box is gone; the lease path restores the
+  // saved /workspace into the new box.
+  const turn = withCurrentSandboxBackend(settings, claim.turn);
   attempt.turnId = turn.id;
   // A compaction runs without connection accounts when they could not be
   // resolved; its request then carries fewer tools and misses the cache.
@@ -353,8 +361,12 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       : undefined;
   attempt.providerRecoveryObservation = readProviderRecoveryObservation(turn.metadata ?? {});
   attempt.providerRecoveryStartedAt = readProviderRecoveryStartedAt(turn.metadata);
+  attempt.dependencyWaitStartedAt = dependencyWaitStartedAt(turn.metadata ?? {});
   attempt.triggerEventId = turn.triggerEventId;
   attempt.subscriptionLeaseBusy = readSubscriptionLeaseBusyChain(turn.metadata);
+  attempt.sandboxCapacityWait = sandboxCapacityWaitFromMetadata(turn.metadata) ?? undefined;
+  attempt.subscriptionCapacityRelease =
+    subscriptionCapacityReleaseFromMetadata(turn.metadata) ?? undefined;
   // The durable attempt UUID is stable for a Temporal retry of this activity
   // input and freshly generated for worker-death redispatch/continue-as-new.
   // Keep dispatchId separate: it remains the Temporal activity identity used
@@ -591,7 +603,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         early,
       ] as const;
     });
-  let session = loadedSession;
+  let session = withCurrentSandboxBackend(settings, loadedSession);
   if (providerSettingsRead.status === "rejected") throw providerSettingsRead.reason;
   // Started once the capability settings resolved and the session read had
   // not failed; both succeeded to reach here.
@@ -729,6 +741,8 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   billingState.isOwnSubscriptionTurn = funding.isOwnSubscriptionTurn;
   billingState.isCodexTurn = billingIdentity.codexSubscription;
   billingState.isXaiTurn = billingIdentity.xaiSubscription;
+  billingState.isAntigravityTurn =
+    verifiedExecutionPolicy.provider.kind === "antigravity-subscription";
   billingState.isClaudeTurn =
     verifiedExecutionPolicy.provider.kind === "claude-subscription-workspace" ||
     verifiedExecutionPolicy.provider.kind === "claude-subscription-organization" ||
@@ -817,15 +831,16 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // site spreads it + its own phase), so cross-site fields — the op-stream
   // settled roster in particular — survive last-write-wins instead of being
   // clobbered by whichever site heartbeated most recently.
-  const heartbeatDetails: TurnHeartbeatDetails = {
-    phase: "running",
-    sessionId: input.sessionId,
-    turnId: attempt.turnId,
-    opAcks: {},
-  };
+  // runClaimedTurn owns the heartbeat timer from the activity's start; this
+  // keeps its details object and only says the claim is done. A claim
+  // abandoned at shutdown can return after cleanup took the details over.
+  const heartbeatDetails: TurnHeartbeatDetails = Object.assign(
+    eventing.heartbeatDetails ?? { opAcks: {} },
+    { sessionId: input.sessionId, turnId: attempt.turnId },
+  );
+  if (heartbeatDetails.finalizationStage === undefined) heartbeatDetails.phase = "running";
   eventing.heartbeatDetails = heartbeatDetails;
   const opJournal = makeTurnOpJournal(activityContext, heartbeatDetails);
-  eventing.heartbeatTimer = startActivityHeartbeat(activityContext, heartbeatDetails);
   let producerSeq = 0;
   // One producer per scheduled turn attempt, not per turn. A turn can run
   // again after Pause/Steer/recovery, and each attempt restarts producerSeq at
@@ -900,11 +915,13 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     if (inputs.length > 0) {
       turnLifecycleMetricsFor(observability).progress({ attemptId: input.attemptId });
     }
-    activityContext?.heartbeat({
-      ...heartbeatDetails,
-      phase: "events_published",
-      producerSeq,
-    });
+    if (!eventing.heartbeatsReleased) {
+      activityContext?.heartbeat({
+        ...heartbeatDetails,
+        phase: "events_published",
+        producerSeq,
+      });
+    }
     // The durable append and fan-out above already yielded to I/O. Returning
     // their acknowledgement needs no additional event-loop timer.
     return appended;
@@ -930,14 +947,14 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       : undefined;
     // A failed turn records who its failure belongs to on its `turn.failed`
     // payload (per-turn failure analytics); settlement adds its `recoveryHint`.
-    const settledFailureOrigin =
-      inputSettlement.turnStatus === "failed"
-        ? settledTurnFailureOrigin(
-            turnExecutionPolicy.billing,
-            inputSettlement.turnStatus,
-            inputSettlement.events,
-          )
-        : null;
+    // The terminal turn metric keeps this same value once the settlement wins.
+    const origin = settlingTurnFailureOrigin(
+      control,
+      turnExecutionPolicy.billing,
+      inputSettlement.turnStatus,
+      inputSettlement.events,
+    );
+    const settledFailureOrigin = inputSettlement.turnStatus === "failed" ? origin : null;
     const inputs = inputSettlement.events.map((event) => ({
       ...event,
       payload:
@@ -984,6 +1001,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           ? { notStartedToolCallIds: inputSettlement.notStartedToolCallIds }
           : {}),
         ...(inputSettlement.requirePendingSteer ? { requirePendingSteer: true } : {}),
+        ...(inputSettlement.inputWaitReply
+          ? { inputWaitReply: inputSettlement.inputWaitReply }
+          : {}),
       },
       {
         onTiming: (timing) => {
@@ -1012,12 +1032,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       control.turnMetricOutcome = "cancelled";
       return false;
     }
-    const origin = recordSettledTurnFailureOrigin(
-      control,
-      turnExecutionPolicy.billing,
-      inputSettlement.turnStatus,
-      inputSettlement.events,
-    );
+    recordSettledTurnFailureOrigin(control, origin);
     recordCanonicalStartupMilestones(result.canonicalStartupMilestones, origin);
     turnLifecycleMetricsFor(observability).progress({ attemptId: input.attemptId });
     await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, result.events);
@@ -1032,11 +1047,13 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         { turnId: attempt.turnId!, turnGeneration: attempt.executionGeneration },
       );
     }
-    activityContext?.heartbeat({
-      ...heartbeatDetails,
-      phase: "events_published",
-      producerSeq,
-    });
+    if (!eventing.heartbeatsReleased) {
+      activityContext?.heartbeat({
+        ...heartbeatDetails,
+        phase: "events_published",
+        producerSeq,
+      });
+    }
     return true;
   };
   // The settlement's events follow the progress receipts issued before it.
@@ -1065,6 +1082,54 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     durationSeconds: (performance.now() - activityStarted) / 1_000,
   });
   const turnStartSettlementStartedAt = performance.now();
+  // A recovered turn whose answer is already committed settles with it. The
+  // interrupted attempt committed the reply (conversation history and the
+  // shown `agent.message.completed`) and lost the turn before it settled (a
+  // Pause, a lost lease, a worker death, a database restart). Running the
+  // model again from that history would answer the person a second time.
+  // A turn whose answer did not commit, or that has newer input, runs again.
+  const committedAnswer =
+    turn.executionGeneration > 1 &&
+    turn.source !== "compaction" &&
+    !humanInputResume &&
+    !interactionInterventionResume
+      ? await readCommittedTurnFinalAnswer(db, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: attempt.turnId!,
+        })
+      : null;
+  if (committedAnswer !== null) {
+    if (
+      !(await eventing.settle({
+        events: [
+          { type: "turn.completed", payload: { output: committedAnswer } },
+          { type: "session.status.changed", payload: { status: "idle" } },
+        ],
+        turnStatus: "completed",
+        sessionStatus: "idle",
+        activeTurnId: null,
+      }))
+    ) {
+      return { exit: claimedResult({ status: "cancelled" }) };
+    }
+    control.turnMetricOutcome = "completed";
+    control.activityStatus = "idle";
+    await recordUsageEvent(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      eventType: "agent_run.completed",
+      quantity: 1,
+      unit: "run",
+      sourceResourceType: "session_turn",
+      sourceResourceId: attempt.turnId!,
+      sessionId: input.sessionId,
+      turnId: attempt.turnId!,
+      turnAttemptId: input.attemptId,
+      idempotencyKey: `usage:agent_run.completed:${attempt.turnId!}`,
+    });
+    return { exit: claimedResult({ status: "idle" }) };
+  }
   if (sessionUsageLimitRefusal) {
     // The task's usage limit is reached before any provider or sandbox work:
     // a typed non-failure stop that leaves the session usable and pauses an

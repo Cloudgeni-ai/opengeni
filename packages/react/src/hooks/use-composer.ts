@@ -14,6 +14,7 @@ import {
   type SessionEvent,
   type SubmitComposerDraftResponse,
   isMaintenanceError,
+  stopNeedsConfirmation,
 } from "@opengeni/sdk";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useEmbeddedSession, type EmbeddedSessionClientOverride } from "../session-context";
@@ -47,10 +48,40 @@ export type ComposerPolicy = {
   latencyMode: LatencyMode;
 };
 
-export type ComposerSendExtras = Omit<
-  SendMessageInput,
-  "text" | "clientEventId" | "annotations" | "model" | "reasoningEffort" | "latencyMode"
->;
+type ComposerHostAttachment = {
+  /** Opaque, non-secret local snapshot ID. Retained with an unsent message, never sent. */
+  hostAttachmentId?: string | undefined;
+};
+
+export type ComposerSendExtras = ComposerHostAttachment &
+  Omit<
+    SendMessageInput,
+    "text" | "clientEventId" | "annotations" | "model" | "reasoningEffort" | "latencyMode"
+  >;
+
+/**
+ * Options for one Send. They apply to that message only and are frozen into
+ * it like the composer's extras: a retry sends the same bytes, and they never
+ * change the box, the host's `sendExtras` or any later message.
+ */
+export type ComposerSendOptions = {
+  /**
+   * Hidden context for the model with this message only, such as the rows a
+   * person picked in a card. Replaces `sendExtras.modelContext` for this Send.
+   * It also wins over `prepareModelContext`, which is not called for this Send.
+   */
+  modelContext?: string | undefined;
+};
+
+/** The host's extras for one Send, with that Send's own options applied. */
+function extrasForSend(
+  extras: ComposerSendExtras,
+  sendOptions: ComposerSendOptions | undefined,
+): ComposerSendExtras {
+  return sendOptions?.modelContext === undefined
+    ? extras
+    : { ...extras, modelContext: sendOptions.modelContext };
+}
 
 /** Unsent local content handed off from a new-conversation composer. */
 export type InitialComposerDraft = {
@@ -100,6 +131,25 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
      */
     sendExtras?: ComposerSendExtras | (() => ComposerSendExtras) | undefined;
     /**
+     * Native only. Start at local submission, not render or retry. Return the
+     * complete context for this message, or null to keep the submitted value.
+     * Honor cancellation and stop on backgrounding. Requires confirmItem.
+     * Not called for a Send that carries its own `modelContext`.
+     */
+    prepareModelContext?:
+      | ((request: {
+          clientEventId: string;
+          signal: AbortSignal;
+          modelContext: string | undefined;
+        }) => Promise<string | null>)
+      | undefined;
+    /**
+     * Edit a refused host attachment only if the host can synchronously put
+     * its original snapshot back in sendExtras. Return true once the getter
+     * reports the same hostAttachmentId and modelContext. Retry needs no hook.
+     */
+    restoreHostAttachment?: ((hostAttachmentId: string) => boolean) | undefined;
+    /**
      * Fail-closed delivery guard evaluated at send time. Attachment hosts use
      * this to preserve unresolved upload cards until the operator waits,
      * retries, or removes them; direct hook callers cannot bypass the UI gate.
@@ -128,6 +178,16 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
      * by default; under `busySend: "queue"` Steer is always offered.
      */
     offerQueue?: boolean | undefined;
+    /**
+     * Ask before a Stop that would end more than the chat's own reply. Off by
+     * default: Stop stops everything the chat started at once, which is what
+     * people who never see sub-chats or background commands expect. When on,
+     * Stop first asks the server to end only the reply; if sub-chats are
+     * working or background commands run, nothing stops and
+     * `stopConfirmation` says how many, for the person to confirm
+     * (`confirmStop`) or keep them (`cancelStopConfirmation`).
+     */
+    confirmStopBeyondReply?: boolean | undefined;
     /** `local` keeps the draft and pending sends in memory, without server or browser storage. Defaults to `durable`. */
     draftPersistence?: "durable" | "local" | "disabled" | undefined;
     /**
@@ -170,42 +230,49 @@ function initialComposerShadow(
   };
 }
 
-type PendingComposerOperation = {
-  delivery: "send" | "steer";
-  /**
-   * Sent as `steer_or_send` (Send under `busySend: "steer"`): the server
-   * decides, atomically with the turn state, whether it steers or sends.
-   * Kept with the operation so a retry repeats the exact request.
-   */
-  steerOrSend?: boolean | undefined;
-  input: SendMessageInput;
-  draftAtSend: string;
-  resourcesAtSend: ResourceRef[];
-  annotationsAtSend: DraftTimelineAnnotation[];
-  /** Latest local text/resources that must survive an uncertain delivery. */
-  newerShadow: ComposerDraftShadow;
-  /** The send takes the box's text (not an explicit `text` argument). */
-  clearDraftOnAccept: boolean;
-  /**
-   * The send took what it carries out of the box when it was sent (the
-   * text when `clearDraftOnAccept`, its files and annotations), so the box
-   * already shows what comes next. An answer later never clears the box;
-   * a definitive refusal gives the content back. Absent on operations kept
-   * from before this, which still hold their text in the box until accepted.
-   */
-  emptiedAtSend?: boolean | undefined;
-  /** The draft as sent, for a server that needs it saved first. */
-  draftPayload?: SaveComposerDraftRequest | null | undefined;
-  /** False after remount when the original input carried secret credentials. */
-  canRetry: boolean;
+type ContextSnapshot = {
+  // Even a fallback to the base input needs confirmation. Edit restores the
+  // original selection, not the completed context from an earlier submission.
+  contextSnapshot?: { selection?: string | undefined } | undefined;
 };
+
+type PendingComposerOperation = ComposerHostAttachment &
+  ContextSnapshot & {
+    delivery: "send" | "steer";
+    /**
+     * Sent as `steer_or_send` (Send under `busySend: "steer"`): the server
+     * decides, atomically with the turn state, whether it steers or sends.
+     * Kept with the operation so a retry repeats the exact request.
+     */
+    steerOrSend?: boolean | undefined;
+    input: SendMessageInput;
+    draftAtSend: string;
+    resourcesAtSend: ResourceRef[];
+    annotationsAtSend: DraftTimelineAnnotation[];
+    /** Latest local text/resources that must survive an uncertain delivery. */
+    newerShadow: ComposerDraftShadow;
+    /** The send takes the box's text (not an explicit `text` argument). */
+    clearDraftOnAccept: boolean;
+    /**
+     * The send took what it carries out of the box when it was sent (the
+     * text when `clearDraftOnAccept`, its files and annotations), so the box
+     * already shows what comes next. An answer later never clears the box;
+     * a definitive refusal gives the content back. Absent on operations kept
+     * from before this, which still hold their text in the box until accepted.
+     */
+    emptiedAtSend?: boolean | undefined;
+    /** The draft as sent, for a server that needs it saved first. */
+    draftPayload?: SaveComposerDraftRequest | null | undefined;
+    /** False after remount when the original input carried secret credentials. */
+    canRetry: boolean;
+  };
 
 type StoredPendingComposerOperation = Omit<PendingComposerOperation, "input" | "canRetry"> & {
   input: Omit<SendMessageInput, "mcpCredentialUpdates">;
   hasMcpCredentialUpdates: boolean;
 };
 
-export type ComposerOptimisticMessage = {
+export type ComposerOptimisticMessage = ComposerHostAttachment & {
   clientEventId: string;
   delivery: "send" | "steer";
   destination: "chat" | "queue";
@@ -222,6 +289,8 @@ export type ComposerOptimisticMessage = {
   correlationId?: string | undefined;
   /** False for a definitive refusal that requires changing payment or allowance settings. */
   retryable?: boolean | undefined;
+  /** False when this row cannot be returned to the box even if it is empty. */
+  canRestore?: boolean | undefined;
   outcomeUnknown?: boolean | undefined;
   /**
    * Under `offlineSendQueue`, why a message that is still sending waits:
@@ -231,39 +300,42 @@ export type ComposerOptimisticMessage = {
   waiting?: "connection" | "earlier" | undefined;
 };
 
-type OptimisticSendOperation = ComposerOptimisticMessage & {
-  input: SendMessageInput;
-  /** As on `PendingComposerOperation`. */
-  steerOrSend?: boolean | undefined;
-  draftPayload: SaveComposerDraftRequest | null;
-  /**
-   * The draft revision this send's first attempt went ahead from. A retry of
-   * the same `clientEventId` repeats it, so the server replays the accepted
-   * send instead of seeing a different request under the same key.
-   */
-  expectedDraftRevision?: number | undefined;
-  /** Latest unsent local draft that must survive this operation and remounts. */
-  newerShadow: ComposerDraftShadow;
-  canRetry: boolean;
-  /**
-   * Under `offlineSendQueue`, the last try found no connection. Kept with the
-   * message so a remount or restart says why it waits before its next try.
-   */
-  heldOffline?: true | undefined;
-  /**
-   * Under `offlineSendQueue`, no try of this message has started yet. Kept
-   * with the message, so after a restart one still waiting behind another
-   * can be removed: it cannot have reached the server.
-   */
-  untried?: true | undefined;
-  /**
-   * Under `offlineSendQueue`, a failed message the person took back into the
-   * box to edit: hidden, it keeps its place and holds the ones behind it
-   * until the edited version is sent (in its place) or the box is emptied.
-   * Never stored: after a remount it shows as failed again.
-   */
-  editing?: true | undefined;
-};
+type OptimisticSendOperation = ComposerOptimisticMessage &
+  ContextSnapshot & {
+    /** Only the submitting mount can be preparing. Restart uses the saved input as-is. */
+    preparing?: true | undefined;
+    input: SendMessageInput;
+    /** As on `PendingComposerOperation`. */
+    steerOrSend?: boolean | undefined;
+    draftPayload: SaveComposerDraftRequest | null;
+    /**
+     * The draft revision this send's first attempt went ahead from. A retry of
+     * the same `clientEventId` repeats it, so the server replays the accepted
+     * send instead of seeing a different request under the same key.
+     */
+    expectedDraftRevision?: number | undefined;
+    /** Latest unsent local draft that must survive this operation and remounts. */
+    newerShadow: ComposerDraftShadow;
+    canRetry: boolean;
+    /**
+     * Under `offlineSendQueue`, the last try found no connection. Kept with the
+     * message so a remount or restart says why it waits before its next try.
+     */
+    heldOffline?: true | undefined;
+    /**
+     * Under `offlineSendQueue`, no try of this message has started yet. Kept
+     * with the message, so after a restart one still waiting behind another
+     * can be removed: it cannot have reached the server.
+     */
+    untried?: true | undefined;
+    /**
+     * Under `offlineSendQueue`, a failed message the person took back into the
+     * box to edit: hidden, it keeps its place and holds the ones behind it
+     * until the edited version is sent (in its place) or the box is emptied.
+     * Never stored: after a remount it shows as failed again.
+     */
+    editing?: true | undefined;
+  };
 
 type StoredOptimisticSendOperation = Omit<OptimisticSendOperation, "input" | "canRetry"> & {
   input: Omit<SendMessageInput, "mcpCredentialUpdates">;
@@ -379,11 +451,64 @@ function pendingComposerOperationKey(
   return sessionId ? `${workspaceId}\u0000${sessionId}` : null;
 }
 
-function pendingComposerStorage(): Storage | null {
+type ComposerStorage = Storage & {
+  confirmItem?(key: string, value: string): Promise<boolean>;
+};
+
+function pendingComposerStorage(): ComposerStorage | null {
   try {
     return typeof window === "undefined" ? null : window.sessionStorage;
   } catch {
     return null;
+  }
+}
+
+// Only the initial foreground gesture may request optional context. The base
+// input already belongs to this message. A lost callback never needs replay.
+async function withOptionalContext(
+  prepare: NonNullable<UseComposerOptions["prepareModelContext"]>,
+  input: SendMessageInput,
+  owner: AbortSignal | undefined,
+): Promise<SendMessageInput> {
+  const page = typeof document === "undefined" ? null : document;
+  if (!owner || owner.aborted || !input.clientEventId || page?.visibilityState !== "visible") {
+    return input;
+  }
+  const controller = new AbortController();
+  let interrupt!: () => void;
+  const interrupted = new Promise<null>((resolve) => {
+    interrupt = () => {
+      resolve(null);
+      controller.abort();
+    };
+  });
+  const visibility = () => {
+    if (page.visibilityState !== "visible") interrupt();
+  };
+  owner.addEventListener("abort", interrupt);
+  page.addEventListener("visibilitychange", visibility);
+  try {
+    const modelContext = await Promise.race([
+      prepare({
+        clientEventId: input.clientEventId,
+        signal: controller.signal,
+        modelContext: input.modelContext,
+      }),
+      interrupted,
+    ]);
+    if (
+      controller.signal.aborted ||
+      typeof modelContext !== "string" ||
+      modelContext.length > 32768 ||
+      !modelContext.trim()
+    )
+      return input;
+    return { ...input, modelContext };
+  } catch {
+    return input;
+  } finally {
+    owner.removeEventListener("abort", interrupt);
+    page.removeEventListener("visibilitychange", visibility);
   }
 }
 
@@ -459,7 +584,8 @@ function restoreOptimisticSendOperations(
 ): OptimisticSendOperation[] {
   if (!key) return [];
   const stored = storedOptimisticSendOperations(key);
-  return stored.map(({ hasMcpCredentialUpdates, untried, ...operation }, index) => {
+  return stored.map((storedOperation, index) => {
+    const { hasMcpCredentialUpdates, untried, hostAttachmentId, ...operation } = storedOperation;
     // Never tried, and stored behind a message still unsent: the queue had
     // not reached it, so it cannot have arrived. Anything else (a message an
     // earlier version stored, too) may have been tried, and is checked first.
@@ -471,6 +597,7 @@ function restoreOptimisticSendOperations(
         .some((earlier) => earlier.state === "sending" || earlier.state === "failed");
     return {
       ...operation,
+      ...hostAttachment(hostAttachmentId),
       delivery: "send",
       steerOrSend: operation.steerOrSend === true,
       destination: operation.destination === "queue" ? "queue" : "chat",
@@ -570,7 +697,13 @@ function rememberOptimisticSendOperations(
   const stored = operations
     .filter((operation) => operation.state !== "queued")
     .map((operation) => {
-      const { canRetry: _canRetry, editing: _editing, input, ...rest } = operation;
+      const {
+        canRetry: _canRetry,
+        editing: _editing,
+        preparing: _preparing,
+        input,
+        ...rest
+      } = operation;
       const { mcpCredentialUpdates: _credentials, ...safeInput } = input;
       return {
         ...rest,
@@ -688,8 +821,10 @@ function readStoredPendingComposerOperation(
     ) {
       return null;
     }
+    const { hostAttachmentId, ...operation } = record as StoredPendingComposerOperation;
     return {
-      ...(record as StoredPendingComposerOperation),
+      ...operation,
+      ...hostAttachment(hostAttachmentId),
       steerOrSend: record.steerOrSend === true,
       annotationsAtSend: timelineAnnotationList(record.annotationsAtSend)
         ? record.annotationsAtSend
@@ -788,9 +923,23 @@ function updatePendingComposerShadow(
   return next;
 }
 
+/** What a Stop would end beyond the chat's own reply, waiting for the person to confirm. */
+export type ComposerStopConfirmation = {
+  /** Working sub-chats (agents) anywhere under this chat. */
+  agentCount: number;
+  /** Running background commands in this chat or its sub-chats. */
+  commandCount: number;
+};
+
 export type ComposerState = {
   value: string;
   setValue: (value: string) => void;
+  /**
+   * A dictation taken into this chat whose text is now in the box: the next
+   * Send of the box names it (`dictationRecordingIds`). Emptying the box
+   * forgets it.
+   */
+  addDictation?: ((recordingId: string) => void) | undefined;
   annotations?: DraftTimelineAnnotation[] | undefined;
   addAnnotation?: ((annotation: DraftTimelineAnnotation) => void) | undefined;
   updateAnnotation?: ((id: string, note: string) => void) | undefined;
@@ -804,11 +953,12 @@ export type ComposerState = {
   hasDraftContent: () => boolean;
   /**
    * The ordinary Send. While the agent is working it follows `busySend`:
-   * queue behind the current turn (default) or Steer.
+   * queue behind the current turn (default) or Steer. `options` apply to this
+   * message only (see {@link ComposerSendOptions}).
    */
-  send: (text?: string) => Promise<boolean>;
+  send: (text?: string, options?: ComposerSendOptions) => Promise<boolean>;
   /** Append the draft behind prompts already visible in the queue, whatever `busySend` says. */
-  sendToQueue?: ((text?: string) => Promise<boolean>) | undefined;
+  sendToQueue?: ((text?: string, options?: ComposerSendOptions) => Promise<boolean>) | undefined;
   /** What an ordinary Send does while the agent is working. */
   busySend?: ComposerBusySend | undefined;
   /**
@@ -833,7 +983,7 @@ export type ComposerState = {
    */
   working?: boolean | undefined;
   /** Send the draft the other way: Steer when Send queues, queue when Send steers. */
-  sendAlternate?: ((text?: string) => Promise<boolean>) | undefined;
+  sendAlternate?: ((text?: string, options?: ComposerSendOptions) => Promise<boolean>) | undefined;
   /** Locally acknowledged ordinary sends awaiting durable timeline reconciliation. */
   optimisticMessages?: ComposerOptimisticMessage[] | undefined;
   retryOptimisticMessage?: ((clientEventId: string) => void) | undefined;
@@ -841,7 +991,7 @@ export type ComposerState = {
   restoreOptimisticMessage?: ((clientEventId: string) => void) | undefined;
   removeOptimisticMessage?: ((clientEventId: string) => void) | undefined;
   /** Supersede current direction with the draft. */
-  steer: (text?: string) => Promise<boolean>;
+  steer: (text?: string, options?: ComposerSendOptions) => Promise<boolean>;
   /** Optimistic-to-durable projection for a Steer that has not started yet. */
   steering?: ComposerSteeringState | null | undefined;
   /** Immediate mutation-receipt projection while physical cancellation settles. */
@@ -866,6 +1016,18 @@ export type ComposerState = {
    */
   stop?: ((reason?: string) => Promise<boolean | void>) | undefined;
   stopping?: boolean | undefined;
+  /**
+   * Set when Stop would end more than the chat's own reply: how many working
+   * sub-chats (agents) and running background commands it would also end.
+   * Nothing has stopped yet; `confirmStop` stops them all and
+   * `cancelStopConfirmation` keeps them running. Absent from custom composer
+   * states, whose Stop stops at once.
+   */
+  stopConfirmation?: ComposerStopConfirmation | null | undefined;
+  /** Stop everything the waiting `stopConfirmation` names. */
+  confirmStop?: (() => Promise<boolean>) | undefined;
+  /** Dismiss the waiting `stopConfirmation` without stopping anything. */
+  cancelStopConfirmation?: (() => void) | undefined;
   resume: (reason?: string) => Promise<void>;
   resumeScope: (option: EffectiveControlResumeOption) => Promise<void>;
   resuming: boolean;
@@ -923,7 +1085,34 @@ export type ComposerState = {
    * of an error.
    */
   reconnecting?: boolean | undefined;
+  /**
+   * True while what the composer waits on answered with Opengeni's
+   * maintenance marker: an update is running. Without it, surfaces name the
+   * wait neutrally (reconnecting, or offline when the device says so).
+   */
+  serviceMaintenance?: boolean | undefined;
 };
+
+type ServiceHold = {
+  since: number;
+  attempts: number;
+  retryAt: number;
+  offline: boolean;
+  /** The last try was answered with the maintenance marker. */
+  maintenance: boolean;
+};
+
+/** What the held sends wait on: nothing, a plain reconnect, or an update. */
+function serviceWaitingState(
+  holds: ReadonlyMap<string, ServiceHold>,
+): false | "waiting" | "updating" {
+  let state: false | "waiting" = false;
+  for (const held of holds.values()) {
+    if (held.maintenance) return "updating";
+    state = "waiting";
+  }
+  return state;
+}
 
 /** Longest pause between automatic retries of a send held by an update. */
 const SERVICE_SEND_RETRY_MAX_DELAY_MS = 8_000;
@@ -1187,6 +1376,8 @@ export function useComposer(
   );
   const [pausing, setPausing] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [stopConfirmation, setStopConfirmation] = useState<ComposerStopConfirmation | null>(null);
+  const stopConfirmationReasonRef = useRef<string | undefined>(undefined);
   const [acceptedControl, setAcceptedControl] = useState<EffectiveSessionControl | null>(null);
   const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -1212,14 +1403,12 @@ export function useComposer(
   // the next retry time, keyed by client event ID. Never persisted: a
   // remount retries a restored send through its ordinary reconciliation.
   // `offline` marks a send held because the device has no connection.
-  const serviceWaitRef = useRef(
-    new Map<string, { since: number; attempts: number; retryAt: number; offline: boolean }>(),
-  );
+  const serviceWaitRef = useRef(new Map<string, ServiceHold>());
   const serviceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** When the device last said its connection is back (offline queue only). */
   const connectionBackAtRef = useRef(0);
   const processOptimisticSendsRef = useRef<() => void>(() => undefined);
-  const [serviceWaiting, setServiceWaiting] = useState(false);
+  const [serviceWaiting, setServiceWaiting] = useState<false | "waiting" | "updating">(false);
   // Bumped to re-run autosave once Opengeni answers again after an update.
   const [autosaveRetry, setAutosaveRetry] = useState(0);
   const optimisticCallbackIdsRef = useRef(new Set<string>());
@@ -1230,6 +1419,9 @@ export function useComposer(
     initialPendingOperation?.input.clientEventId ?? null,
   );
   const valueRef = useRef(initialShadow?.text ?? "");
+  // Dictations taken into this chat whose text is in the box: the next Send
+  // of the box's text names them. Emptying the box forgets them.
+  const dictationIdsRef = useRef<string[]>([]);
   const annotationsRef = useRef<DraftTimelineAnnotation[]>(initialShadow?.annotations ?? []);
   const policyRef = useRef<ComposerPolicy | null>(
     initialShadow?.policy ?? options.initialPolicy ?? null,
@@ -1320,6 +1512,17 @@ export function useComposer(
   // callers passing inline functions) does not invalidate `send`.
   const sendExtrasRef = useRef(options.sendExtras);
   sendExtrasRef.current = options.sendExtras;
+  const prepareContextRef = useRef(options.prepareModelContext);
+  prepareContextRef.current = options.prepareModelContext;
+  const dispatchingContext = useRef<string | undefined>(undefined);
+  const preparationOwner = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    preparationOwner.current = controller;
+    return () => controller.abort();
+  }, [targetKey]);
+  const restoreHostAttachmentRef = useRef(options.restoreHostAttachment);
+  restoreHostAttachmentRef.current = options.restoreHostAttachment;
   const sendDestinationRef = useRef(options.sendDestination);
   sendDestinationRef.current = options.sendDestination;
   const busySend: ComposerBusySend = options.busySend ?? "queue";
@@ -1360,6 +1563,49 @@ export function useComposer(
     (): boolean => pendingComposerStorage() === storageOwner,
     [storageOwner],
   );
+  const confirmContext = useCallback(
+    async (
+      kind: "queue" | "pending",
+      input: SendMessageInput,
+      generation: number,
+      revision?: number,
+    ) => {
+      const key = pendingOperationKey;
+      const live = () =>
+        ownsStorage() && !disposedRef.current && targetGeneration.current === generation;
+      if (key && storageOwner?.confirmItem && live()) {
+        const queued = kind === "queue";
+        const storageKey = queued ? optimisticSendStorageKey(key) : pendingComposerStorageKey(key);
+        try {
+          // Confirm the actual credential-free serialized record. A write can
+          // fail before reaching the adapter, leaving an older value here.
+          const serialized = storageOwner.getItem(storageKey);
+          const stored = serialized ? JSON.parse(serialized) : null;
+          const operation = queued
+            ? (stored as StoredOptimisticSendOperation[]).find(
+                (entry) => entry.clientEventId === input.clientEventId,
+              )
+            : (stored as StoredPendingComposerOperation);
+          if (
+            serialized &&
+            operation?.contextSnapshot &&
+            operation.input.clientEventId === input.clientEventId &&
+            operation.input.modelContext === input.modelContext &&
+            ("state" in operation
+              ? operation.expectedDraftRevision
+              : operation.input.expectedDraftRevision) === revision &&
+            (await storageOwner.confirmItem(storageKey, serialized)) &&
+            live()
+          )
+            return;
+        } catch {
+          // Storage failures are not network failures. Keep the row for Retry.
+        }
+      }
+      throw new ComposerStateError(t("interactiveAnswer.sendFailed"));
+    },
+    [ownsStorage, pendingOperationKey, storageOwner, t],
+  );
   const showPurchasePromptsRef = useRef(showPurchasePrompts);
   showPurchasePromptsRef.current = showPurchasePrompts;
   const effectiveControlRef = useRef<EffectiveSessionControl | null>(
@@ -1383,6 +1629,7 @@ export function useComposer(
     draftReadRetryRef.current = { targetKey, failures: 0, timer: null };
     targetKeyRef.current = targetKey;
     targetGeneration.current += 1;
+    setStopConfirmation(null);
     draftReadGeneration.current += 1;
     pendingOperationRef.current = restorePendingComposerOperation(pendingOperationKey);
     const restoredOptimisticSends = restoreOptimisticSendOperations(
@@ -2575,7 +2822,7 @@ export function useComposer(
         (offlineSendQueueRef.current && candidate.state === "failed"),
     );
     const operation = operationIndex < 0 ? undefined : currentOperations[operationIndex];
-    if (!operation || operation.state !== "sending") return;
+    if (!operation || operation.state !== "sending" || operation.preparing) return;
     // A durable send goes ahead from the chat's saved draft. One restored
     // before that draft has loaded waits for it (the draft arriving runs this
     // again) instead of failing; an unconfirmed one is reconciled first. Only
@@ -2685,9 +2932,10 @@ export function useComposer(
           attempts,
           retryAt: now + delayMs,
           offline,
+          maintenance: isMaintenanceError(cause),
         });
         holding = true;
-        setServiceWaiting(true);
+        setServiceWaiting(serviceWaitingState(serviceWaitRef.current));
         replaceOptimisticSends((current) =>
           current.map((candidate) =>
             candidate.clientEventId === operation.clientEventId
@@ -2912,8 +3160,10 @@ export function useComposer(
               sendPayload,
               { targetKey: ownedTargetKey, generation: ownedGeneration },
               { revision: expectedDraftRevision, saved: savedFirst },
-              (revision) =>
-                client
+              async (revision) => {
+                if (operation.contextSnapshot)
+                  await confirmContext("queue", wireInput, ownedGeneration, revision);
+                return client
                   .submitComposerDraft(workspaceId, sessionId, {
                     text: sendPayload.text,
                     annotations: sendPayload.annotations,
@@ -2931,6 +3181,9 @@ export function useComposer(
                     delivery: steerOrSend ? "steer_or_send" : "send",
                     ...(wireInput.controlEtag ? { controlEtag: wireInput.controlEtag } : {}),
                     ...(wireInput.modelContext ? { modelContext: wireInput.modelContext } : {}),
+                    ...(wireInput.dictationRecordingIds
+                      ? { dictationRecordingIds: wireInput.dictationRecordingIds }
+                      : {}),
                     ...(wireInput.mcpCredentialUpdates
                       ? { mcpCredentialUpdates: wireInput.mcpCredentialUpdates }
                       : {}),
@@ -2944,7 +3197,8 @@ export function useComposer(
                   .catch((cause: unknown) => {
                     mutationFailureObserved = true;
                     throw cause;
-                  }),
+                  });
+              },
               (revision) => {
                 // The send now goes ahead from the draft it saved; a retry
                 // repeats this revision.
@@ -2964,6 +3218,8 @@ export function useComposer(
             followAcceptedDraft(result.draft);
             releaseDraftSlot?.();
           } else if (steerOrSend) {
+            if (operation.contextSnapshot)
+              await confirmContext("queue", wireInput, ownedGeneration);
             acceptedResult = await client
               .steerMessage(workspaceId, sessionId, wireInput, { delivery: "steer_or_send" })
               .catch((cause: unknown) => {
@@ -2971,6 +3227,8 @@ export function useComposer(
                 throw cause;
               });
           } else {
+            if (operation.contextSnapshot)
+              await confirmContext("queue", wireInput, ownedGeneration);
             acceptedEvent = await client
               .sendMessage(workspaceId, sessionId, wireInput)
               .catch((cause: unknown) => {
@@ -3118,7 +3376,7 @@ export function useComposer(
               serviceWaitRef.current.delete(id);
             }
           }
-          setServiceWaiting(serviceWaitRef.current.size > 0);
+          setServiceWaiting(serviceWaitingState(serviceWaitRef.current));
         }
         if (targetKeyRef.current === ownedTargetKey) {
           setOptimisticSends([...optimisticSendsRef.current]);
@@ -3134,6 +3392,7 @@ export function useComposer(
     durableDrafts,
     formatError,
     markOptimisticAccepted,
+    confirmContext,
     loadDraft,
     onSent,
     options.events,
@@ -3210,7 +3469,7 @@ export function useComposer(
         serviceWaitRef.current.delete(id);
       }
     }
-    setServiceWaiting(serviceWaitRef.current.size > 0);
+    setServiceWaiting(serviceWaitingState(serviceWaitRef.current));
   }, [optimisticSends]);
 
   // Private durable autosave. A newer local edit is never replaced by an older
@@ -3358,12 +3617,15 @@ export function useComposer(
       delivery: "send" | "steer",
       explicit?: string,
       steerOrSend = false,
+      sendOptions?: ComposerSendOptions,
     ): Promise<boolean> => {
       const ownedTargetKey = targetKey;
       const ownedGeneration = targetGeneration.current;
       const owner = { targetKey: ownedTargetKey, generation: ownedGeneration };
       const operationKey = pendingOperationKey;
       const pending = pendingOperationRef.current ?? restorePendingComposerOperation(operationKey);
+      if (pending?.contextSnapshot && dispatchingContext.current === pending.input.clientEventId)
+        return false;
       if (pending && !pendingOperationRef.current) {
         pendingOperationRef.current = pending;
         pendingClientEventId.current = pending.input.clientEventId ?? null;
@@ -3381,7 +3643,10 @@ export function useComposer(
       );
       // Resolve the extras once: a file-only message (empty text + ≥1 ready
       // resource) is legitimate, so we must not bail on empty text alone.
-      const extras = pending ? {} : resolveSendExtras(sendExtrasRef.current);
+      // A retained uncertain operation keeps the input it was frozen with.
+      const extras = pending
+        ? {}
+        : extrasForSend(resolveSendExtras(sendExtrasRef.current), sendOptions);
       const hasResources = resourcesAtSend.length > 0 || (extras.resources?.length ?? 0) > 0;
       if (
         (!pending && (!annotationsComplete || (!hasText && !hasResources && !hasAnnotations))) ||
@@ -3458,11 +3723,15 @@ export function useComposer(
        */
       const giveBack = (operation: PendingComposerOperation, cause: unknown): boolean => {
         const textTaken = operation.clearDraftOnAccept;
+        // The box cannot recreate a host selection. Keep the original input
+        // for Retry, even when the host has already cleared the selection.
         const boxUntouched =
+          !operation.hostAttachmentId &&
+          !operation.contextSnapshot &&
           (!textTaken || valueRef.current === "") &&
           annotationsRef.current.length === 0 &&
           restoredResourcesRef.current.length === 0 &&
-          (resolveSendExtras(sendExtrasRef.current).resources?.length ?? 0) === 0;
+          !hasHostDraftContent(resolveSendExtras(sendExtrasRef.current));
         if (owned() && boxUntouched) {
           localEditRevision.current += 1;
           if (textTaken) {
@@ -3478,6 +3747,8 @@ export function useComposer(
         }
         const problem = asError(cause);
         const failed: OptimisticSendOperation = {
+          ...hostAttachment(operation.hostAttachmentId),
+          contextSnapshot: operation.contextSnapshot,
           clientEventId: operation.input.clientEventId ?? generateClientEventId(),
           delivery: operation.delivery,
           // Retried, it still goes to the running turn when there is one.
@@ -3562,8 +3833,10 @@ export function useComposer(
             operation.draftPayload ?? null,
             owner,
             { revision: input.expectedDraftRevision, saved: savedFirst },
-            async (revision) =>
-              await client.submitComposerDraft(workspaceId, sessionId, {
+            async (revision) => {
+              if (operation.contextSnapshot)
+                await confirmContext("pending", input, ownedGeneration, revision);
+              return await client.submitComposerDraft(workspaceId, sessionId, {
                 text: input.text,
                 annotations: input.annotations ?? [],
                 resources: input.resources ?? [],
@@ -3576,6 +3849,9 @@ export function useComposer(
                 delivery: wireDelivery,
                 ...(input.controlEtag ? { controlEtag: input.controlEtag } : {}),
                 ...(input.modelContext ? { modelContext: input.modelContext } : {}),
+                ...(input.dictationRecordingIds
+                  ? { dictationRecordingIds: input.dictationRecordingIds }
+                  : {}),
                 ...(input.mcpCredentialUpdates
                   ? { mcpCredentialUpdates: input.mcpCredentialUpdates }
                   : {}),
@@ -3585,7 +3861,8 @@ export function useComposer(
                 ...(input.personalResourceAttachment
                   ? { personalResourceAttachment: input.personalResourceAttachment }
                   : {}),
-              }),
+              });
+            },
             (revision) => {
               // A retry repeats the revision this send went ahead from.
               updatePending(operation, (current) => ({
@@ -3597,6 +3874,8 @@ export function useComposer(
           followAcceptedDraft(result.draft);
           return result;
         }
+        if (operation.contextSnapshot)
+          await confirmContext("pending", operation.input, ownedGeneration);
         if (operation.delivery === "steer") {
           return await client.steerMessage(
             workspaceId,
@@ -3664,6 +3943,9 @@ export function useComposer(
       // it as sending. The operation holds its exact content from here on, so
       // a refusal can give it back and a retry repeats it byte for byte.
       let fresh: PendingComposerOperation | null = null;
+      // A Send's own model context wins: nothing is prepared for it.
+      const prepare =
+        sendOptions?.modelContext === undefined ? prepareContextRef.current : undefined;
       if (!pending) {
         // Trimming is only an emptiness check. A non-blank prompt is
         // submitted byte-for-byte; the wire contract requires non-empty text
@@ -3679,10 +3961,13 @@ export function useComposer(
           ...(effectiveControl?.controlEtag ? { controlEtag: effectiveControl.controlEtag } : {}),
           resources: mergeResources(resourcesAtSend, extras.resources ?? []),
           annotations: cloneAnnotations(annotationsAtSend),
+          ...takeDictationsForSend(dictationIdsRef, explicit === undefined),
         });
         const takesText = explicit === undefined;
         const draftBase = draftRef.current;
         fresh = {
+          ...hostAttachment(extras.hostAttachmentId),
+          ...(prepare ? { contextSnapshot: { selection: input.modelContext } } : {}),
           delivery,
           ...(delivery === "steer" && steerOrSend && !steerOrSendUnsupportedRef.current
             ? { steerOrSend: true }
@@ -3727,6 +4012,7 @@ export function useComposer(
         setRestoredResources([]);
       }
       const shown = pending ?? fresh;
+      if (shown?.contextSnapshot) dispatchingContext.current = shown.input.clientEventId;
       if (delivery === "steer") {
         if (steeringRef.current?.clientEventId !== pending?.input.clientEventId) {
           steeringOccurredAtRef.current = new Date().toISOString();
@@ -3743,6 +4029,10 @@ export function useComposer(
       setError(null);
       // As for a queued Send: the host lets go of what this message carries
       // (its ready files) as the box empties.
+      const prepared =
+        fresh && prepare && ownsStorage()
+          ? withOptionalContext(prepare, fresh.input, preparationOwner.current?.signal)
+          : null;
       if (fresh) onSubmitted?.(fresh.input.text, fresh.input);
       try {
         if (pending) {
@@ -3835,8 +4125,12 @@ export function useComposer(
               keepSteering = false;
             }
           } catch (cause) {
+            if (retried.contextSnapshot && (!owned() || disposedRef.current || !ownsStorage()))
+              return false;
             const problem = asError(cause);
-            const outcomeUnknown = isOutcomeUnknownError(cause);
+            const outcomeUnknown =
+              isOutcomeUnknownError(cause) ||
+              (Boolean(retried.contextSnapshot) && cause instanceof ComposerStateError);
             notifyComposerObserver(
               onDeliveryErrorRef.current,
               problem,
@@ -3891,6 +4185,17 @@ export function useComposer(
 
         if (!fresh) return false;
         let operation: PendingComposerOperation = fresh;
+        if (prepared) {
+          const input = await prepared;
+          if (
+            !owned() ||
+            disposedRef.current ||
+            !ownsStorage() ||
+            pendingOperationRef.current?.input.clientEventId !== input.clientEventId
+          )
+            return false;
+          operation = updatePending(operation, (current) => ({ ...current, input }));
+        }
         let savedFirst = false;
         if (durableDrafts) {
           // The slot first: a save of this page's that is still under way
@@ -3923,6 +4228,8 @@ export function useComposer(
             });
           }
         } catch (cause) {
+          if (operation.contextSnapshot && (!owned() || disposedRef.current || !ownsStorage()))
+            return false;
           notifyComposerObserver(
             onDeliveryErrorRef.current,
             asError(cause),
@@ -3973,6 +4280,9 @@ export function useComposer(
         settleAccepted(operation);
         return true;
       } finally {
+        if (shown?.contextSnapshot && dispatchingContext.current === shown.input.clientEventId) {
+          dispatchingContext.current = undefined;
+        }
         releaseDraftSlot?.();
         if (
           targetKeyRef.current === ownedTargetKey &&
@@ -3986,6 +4296,7 @@ export function useComposer(
     [
       acquireDraftSlot,
       client,
+      confirmContext,
       durableDrafts,
       formatError,
       onSent,
@@ -4008,7 +4319,11 @@ export function useComposer(
   );
 
   const sendToQueue = useCallback(
-    async (explicit?: string, steerOrSend = false): Promise<boolean> => {
+    async (
+      explicit?: string,
+      steerOrSend = false,
+      sendOptions?: ComposerSendOptions,
+    ): Promise<boolean> => {
       if (pendingOperationRef.current?.delivery === "send") {
         return await dispatch("send", explicit);
       }
@@ -4020,7 +4335,7 @@ export function useComposer(
       const annotationsComplete = annotationsAtSend.every(
         (annotation) => annotation.note.trim().length > 0,
       );
-      const extras = resolveSendExtras(sendExtrasRef.current);
+      const extras = extrasForSend(resolveSendExtras(sendExtrasRef.current), sendOptions);
       const resources = mergeResources(restoredResourcesRef.current, extras.resources ?? []);
       if (
         !sessionId ||
@@ -4041,12 +4356,20 @@ export function useComposer(
         ...(effectiveControl?.controlEtag ? { controlEtag: effectiveControl.controlEtag } : {}),
         resources,
         annotations: annotationsAtSend,
+        ...takeDictationsForSend(dictationIdsRef, explicit === undefined),
       });
       const currentPayload = currentDraftPayload();
       const hasEarlierUnsettledSend = optimisticSendsRef.current.some(
         (candidate) => candidate.state !== "failed" || candidate.outcomeUnknown === true,
       );
+      // A Send's own model context wins: nothing is prepared for it.
+      const prepare =
+        sendOptions?.modelContext === undefined ? prepareContextRef.current : undefined;
       const operation: OptimisticSendOperation = {
+        ...hostAttachment(extras.hostAttachmentId),
+        ...(prepare
+          ? { contextSnapshot: { selection: input.modelContext }, preparing: true as const }
+          : {}),
         clientEventId,
         delivery: "send",
         ...(steerOrSend && !steerOrSendUnsupportedRef.current ? { steerOrSend: true } : {}),
@@ -4094,7 +4417,22 @@ export function useComposer(
         if (editingIndex < 0) return [...current, operation];
         return [...current.slice(0, editingIndex), operation, ...current.slice(editingIndex + 1)];
       });
-      queueMicrotask(processOptimisticSends);
+      if (prepare && ownsStorage()) {
+        const owner = preparationOwner.current?.signal;
+        void withOptionalContext(prepare, input, owner).then((prepared) => {
+          if (owner?.aborted || !ownsStorage() || disposedRef.current) return;
+          replaceOptimisticSends((current) =>
+            current.map((candidate) =>
+              candidate.clientEventId === clientEventId && candidate.preparing
+                ? { ...candidate, input: prepared, preparing: undefined }
+                : candidate,
+            ),
+          );
+          processOptimisticSendsRef.current();
+        });
+      } else {
+        queueMicrotask(processOptimisticSends);
+      }
       setError(null);
       onSubmitted?.(sendText, input);
       return true;
@@ -4104,6 +4442,7 @@ export function useComposer(
       dispatch,
       localDraft,
       onSubmitted,
+      ownsStorage,
       processOptimisticSends,
       replaceOptimisticSends,
       sending,
@@ -4112,7 +4451,11 @@ export function useComposer(
       t,
     ],
   );
-  const steer = useCallback(async (text?: string) => await dispatch("steer", text), [dispatch]);
+  const steer = useCallback(
+    async (text?: string, sendOptions?: ComposerSendOptions) =>
+      await dispatch("steer", text, false, sendOptions),
+    [dispatch],
+  );
   // Send takes its busy path while a turn runs or prompts wait, except in a
   // paused workstream, where it keeps ordinary queueing so a Send never
   // resumes it implicitly.
@@ -4122,7 +4465,7 @@ export function useComposer(
     [],
   );
   const send = useCallback(
-    async (explicit?: string): Promise<boolean> => {
+    async (explicit?: string, sendOptions?: ComposerSendOptions): Promise<boolean> => {
       // A retained uncertain Send keeps its own delivery; only fresh input
       // follows the busy-send preference. Under `steer` the server makes the
       // real choice (`steer_or_send`), atomically with the turn state: this
@@ -4131,17 +4474,32 @@ export function useComposer(
       if (
         busySendRef.current === "steer" &&
         pendingOperationRef.current?.delivery !== "send" &&
+        // A host attachment taken back to edit already has a place in
+        // the offline queue. Replace it there, still using steer_or_send.
+        !(
+          explicit === undefined &&
+          optimisticSendsRef.current.some(
+            (entry) => entry.editing && (entry.hostAttachmentId || entry.contextSnapshot),
+          )
+        ) &&
         takesBusyPath()
       ) {
-        return await dispatch("steer", explicit, true);
+        return await dispatch("steer", explicit, true, sendOptions);
       }
-      return await sendToQueue(explicit, busySendRef.current === "steer");
+      return await sendToQueue(explicit, busySendRef.current === "steer", sendOptions);
     },
     [dispatch, sendToQueue, takesBusyPath],
   );
+  const queueSend = useCallback(
+    async (explicit?: string, sendOptions?: ComposerSendOptions): Promise<boolean> =>
+      await sendToQueue(explicit, false, sendOptions),
+    [sendToQueue],
+  );
   const sendAlternate = useCallback(
-    async (explicit?: string): Promise<boolean> =>
-      busySendRef.current === "steer" ? await sendToQueue(explicit) : await steer(explicit),
+    async (explicit?: string, sendOptions?: ComposerSendOptions): Promise<boolean> =>
+      busySendRef.current === "steer"
+        ? await sendToQueue(explicit, false, sendOptions)
+        : await steer(explicit, sendOptions),
     [sendToQueue, steer],
   );
   const alternateSend: ComposerBusySend | null =
@@ -4315,13 +4673,14 @@ export function useComposer(
     [client, workspaceId, sessionId, pausing, targetKey],
   );
 
-  const stop = useCallback(
-    async (reason?: string): Promise<boolean> => {
+  const runStop = useCallback(
+    async (reason: string | undefined, expectOnlyReply: boolean): Promise<boolean> => {
       const ownedTargetKey = targetKey;
       const ownedGeneration = targetGeneration.current;
       if (!sessionId || stopping || targetKeyRef.current !== ownedTargetKey) return false;
       setStopping(true);
       setError(null);
+      setStopConfirmation(null);
       try {
         // Save the draft first: Stop puts queued messages back after it.
         await flushDraft().catch(() => undefined);
@@ -4330,14 +4689,19 @@ export function useComposer(
         const pauseInstead = () =>
           replayOutcomeUnknown(() => client.pauseSession(workspaceId, sessionId, request));
         const stopSession = client.stopSession?.bind(client);
+        // Stop ends the chat's own reply in one press. When it would also end
+        // working sub-chats or background commands, the server stops nothing
+        // and says how many, so the person can confirm. A server from before
+        // this ignores the flag and stops everything, as Stop always did.
+        const stopRequest = expectOnlyReply ? { ...request, expectOnlyReply: true } : request;
         // A client or server from before Stop pauses instead, which still ends the run.
         const result = stopSession
-          ? await replayOutcomeUnknown(() => stopSession(workspaceId, sessionId, request)).catch(
-              async (cause: unknown) => {
-                if (!rejectsStopAction(cause)) throw cause;
-                return await pauseInstead();
-              },
-            )
+          ? await replayOutcomeUnknown(() =>
+              stopSession(workspaceId, sessionId, stopRequest),
+            ).catch(async (cause: unknown) => {
+              if (!rejectsStopAction(cause)) throw cause;
+              return await pauseInstead();
+            })
           : await pauseInstead();
         if (
           targetKeyRef.current === ownedTargetKey &&
@@ -4347,11 +4711,20 @@ export function useComposer(
         }
         return true;
       } catch (cause) {
+        const beyondReply = stopNeedsConfirmation(cause);
         if (
           targetKeyRef.current === ownedTargetKey &&
           targetGeneration.current === ownedGeneration
         ) {
-          setError(markActionFailure(normalizeError(cause)));
+          if (beyondReply) {
+            stopConfirmationReasonRef.current = reason;
+            setStopConfirmation({
+              agentCount: beyondReply.subSessionCount,
+              commandCount: beyondReply.backgroundCommandCount,
+            });
+          } else {
+            setError(markActionFailure(normalizeError(cause)));
+          }
         }
         return false;
       } finally {
@@ -4365,6 +4738,16 @@ export function useComposer(
     },
     [client, workspaceId, sessionId, stopping, targetKey, flushDraft],
   );
+  const confirmStopBeyondReply = options.confirmStopBeyondReply === true;
+  const stop = useCallback(
+    async (reason?: string) => await runStop(reason, confirmStopBeyondReply),
+    [confirmStopBeyondReply, runStop],
+  );
+  const confirmStop = useCallback(
+    async () => await runStop(stopConfirmationReasonRef.current, false),
+    [runStop],
+  );
+  const cancelStopConfirmation = useCallback(() => setStopConfirmation(null), []);
 
   const resume = useCallback(
     async (reason?: string): Promise<void> => {
@@ -4490,6 +4873,8 @@ export function useComposer(
       if (targetKeyRef.current !== targetKey) return;
       localEditRevision.current += 1;
       valueRef.current = next;
+      // Text dictated and then cleared away is not what the next message says.
+      if (!next.trim()) dictationIdsRef.current = [];
       pendingOperationRef.current = updatePendingComposerShadow(
         pendingOperationKey,
         pendingOperationRef.current,
@@ -4680,7 +5065,7 @@ export function useComposer(
       valueRef.current.length > 0 ||
       annotationsRef.current.length > 0 ||
       restoredResourcesRef.current.length > 0 ||
-      (extras.resources?.length ?? 0) > 0 ||
+      hasHostDraftContent(extras) ||
       (current?.sourceTurnId !== null && current?.sourceTurnId !== undefined)
     );
   }, []);
@@ -4697,7 +5082,40 @@ export function useComposer(
       const operation = optimisticSendsRef.current.find(
         (candidate) => candidate.clientEventId === clientEventId,
       );
-      if (!operation || operation.state !== "failed" || operation.outcomeUnknown) return;
+      if (
+        !operation ||
+        operation.state !== "failed" ||
+        operation.outcomeUnknown ||
+        operation.editing
+      )
+        return;
+      if (operation.hostAttachmentId) {
+        if (disposedRef.current || !ownsStorage() || sendBlockedRef.current?.()) return;
+        const revision = localEditRevision.current;
+        try {
+          if (restoreHostAttachmentRef.current?.(operation.hostAttachmentId) !== true) return;
+          // A React state update alone isn't synchronous. Never detach the
+          // text from its row on a stale, missing or changed snapshot.
+          const restored = resolveSendExtras(sendExtrasRef.current);
+          if (
+            restored.hostAttachmentId !== operation.hostAttachmentId ||
+            restored.modelContext !==
+              (operation.contextSnapshot
+                ? operation.contextSnapshot.selection
+                : operation.input.modelContext) ||
+            targetKeyRef.current !== targetKey ||
+            disposedRef.current ||
+            !ownsStorage() ||
+            localEditRevision.current !== revision ||
+            pendingOperationRef.current ||
+            !optimisticSendsRef.current.includes(operation)
+          )
+            return;
+        } catch {
+          // Host couldn't reopen the selection. The failed row still owns it.
+          return;
+        }
+      }
       // Restoring is a new draft edit, not a retry. Keep the user's current model
       // selection and never copy credentials from the old rejected request.
       localEditRevision.current += 1;
@@ -4725,7 +5143,14 @@ export function useComposer(
           : current.filter((candidate) => candidate.clientEventId !== clientEventId),
       );
     },
-    [draftLoading, hasDraftContent, replaceOptimisticSends, setOptimisticDraftShadow, targetKey],
+    [
+      draftLoading,
+      hasDraftContent,
+      ownsStorage,
+      replaceOptimisticSends,
+      setOptimisticDraftShadow,
+      targetKey,
+    ],
   );
 
   // A message taken back to edit stops holding the ones behind it once the
@@ -4793,9 +5218,17 @@ export function useComposer(
               canRetry: _retry,
               heldOffline: _heldOffline,
               editing: _editing,
+              contextSnapshot: _snapshot,
+              preparing: _preparing,
               ...item
             }) => {
               const waiting = waitingFor?.get(item.clientEventId);
+              if (item.hostAttachmentId && item.state === "failed") {
+                item.canRestore =
+                  !item.outcomeUnknown &&
+                  Boolean(options.restoreHostAttachment) &&
+                  !sendBlockedRef.current?.();
+              }
               return waiting ? { ...item, waiting } : item;
             },
           ),
@@ -4803,6 +5236,7 @@ export function useComposer(
           ? [
               {
                 clientEventId: visibleSteering.clientEventId,
+                ...hostAttachment(pendingOperationRef.current?.hostAttachmentId),
                 delivery: "steer" as const,
                 destination: "chat" as const,
                 text: visibleSteering.text,
@@ -4847,10 +5281,25 @@ export function useComposer(
   // submitted message. Never let an incidental render outrank the latest
   // local lifecycle decision.
   const visibleValue = identityMatches ? valueRef.current : "";
+  /**
+   * A dictation taken into this chat (`useVoiceInput`'s `onTaken`) whose text
+   * is now in the box: the next Send of the box names it, so the chat's agent
+   * gets a reference to its audio with that message only.
+   */
+  const addDictation = useCallback(
+    (recordingId: string) => {
+      if (targetKeyRef.current !== targetKey) return;
+      const ids = dictationIdsRef.current;
+      if (ids.includes(recordingId) || ids.length >= COMPOSER_DICTATIONS_MAX) return;
+      dictationIdsRef.current = [...ids, recordingId];
+    },
+    [targetKey],
+  );
 
   return {
     value: visibleValue,
     setValue: updateValue,
+    addDictation,
     annotations: identityMatches ? annotations : [],
     addAnnotation,
     updateAnnotation,
@@ -4860,7 +5309,7 @@ export function useComposer(
     requestAnnotationReview,
     hasDraftContent,
     send,
-    sendToQueue,
+    sendToQueue: queueSend,
     busySend,
     singleSend,
     alternateSend: identityMatches ? alternateSend : null,
@@ -4908,6 +5357,9 @@ export function useComposer(
     pausing: identityMatches ? pausing : false,
     stop,
     stopping: identityMatches ? stopping : false,
+    stopConfirmation: identityMatches ? stopConfirmation : null,
+    confirmStop,
+    cancelStopConfirmation,
     resume,
     resumeScope,
     resuming: identityMatches ? resuming : false,
@@ -4943,7 +5395,8 @@ export function useComposer(
     error: identityMatches ? (error ?? draftReadError) : null,
     clearError,
     canBuyCredits: options.canBuyCredits ?? true,
-    reconnecting: identityMatches ? serviceWaiting : false,
+    reconnecting: identityMatches ? serviceWaiting !== false : false,
+    serviceMaintenance: identityMatches && serviceWaiting === "updating",
   };
 }
 
@@ -4966,11 +5419,36 @@ export function isComposerDraftEvent(event: Pick<SessionEvent, "type">): boolean
 export const FILE_ONLY_MESSAGE_TEXT = (t: OpenGeniText) =>
   t("hooks.useComposer.seeAttachedContext");
 
+function hasHostDraftContent(extras: ComposerSendExtras): boolean {
+  return Boolean(extras.hostAttachmentId) || (extras.resources?.length ?? 0) > 0;
+}
+
+function hostAttachment(id: unknown): ComposerHostAttachment {
+  return typeof id === "string" && id.trim() ? { hostAttachmentId: id } : {};
+}
+
 /** Resolve possibly-deferred extras to a concrete bag (function evaluated now). */
 export function resolveSendExtras(
   extras: ComposerSendExtras | (() => ComposerSendExtras) | undefined,
 ): ComposerSendExtras {
   return (typeof extras === "function" ? extras() : extras) ?? {};
+}
+
+/** The most dictations one message names (the server's `dictationRecordingIds` limit). */
+const COMPOSER_DICTATIONS_MAX = 8;
+
+/**
+ * The dictations a Send of the box's text names, taken out of the box's
+ * list so no later message names them too. A Send of other text names none.
+ */
+function takeDictationsForSend(
+  ids: { current: string[] },
+  fromBox: boolean,
+): Partial<SendMessageInput> {
+  if (!fromBox || ids.current.length === 0) return {};
+  const named = ids.current;
+  ids.current = [];
+  return { dictationRecordingIds: [...named] };
 }
 
 /**
@@ -4983,7 +5461,8 @@ export function composeSendInput(
   extras: ComposerSendExtras | (() => ComposerSendExtras) | undefined,
   bound: Partial<SendMessageInput> = {},
 ): SendMessageInput {
-  return { ...resolveSendExtras(extras), ...bound, text, clientEventId };
+  const { hostAttachmentId: _local, ...wire } = resolveSendExtras(extras);
+  return { ...wire, ...bound, text, clientEventId };
 }
 
 /** Submit on plain Enter; Shift+Enter inserts a newline. Exported for tests. */

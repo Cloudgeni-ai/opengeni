@@ -28,7 +28,7 @@ import * as realRegistry from "../../src/subscription-core-providers";
 import type { SubscriptionCoreProvider } from "../../src/subscription-core/provider";
 import { subscriptionCoreConnectionKind } from "../../src/subscription-core/provider";
 
-/** The provider list every migration so far has used; a new id is appended to it. */
+/** The last provider common to both shared and personal-only lists. */
 const LAST_LISTED_PROVIDER = "xai";
 
 const registeredForTests = new Map<string, SubscriptionCoreProvider>();
@@ -110,10 +110,12 @@ export async function admitTestSubscriptionCoreProvider(
   const provider = binding.adapter.provider;
   if (!/^[a-z][a-z0-9_]{1,31}$/.test(provider)) throw new Error("Test provider id is malformed");
   const listed = `'${LAST_LISTED_PROVIDER}'`;
-  const widenedList = `'${LAST_LISTED_PROVIDER}', '${provider}'`;
   // A provider list may continue after the last subscription provider with
   // ids that are not subscription providers (the capacity waiter's api_key).
-  const listedInArray = new RegExp(`${listed}::text(?=(?:, '[a-z_]+'::text)*\\])`, "g");
+  const listedInArray = new RegExp(
+    `${listed}::text(?:, 'antigravity'::text)?(?=(?:, '[a-z_]+'::text)*\\])`,
+    "g",
+  );
   const constraints: string[] = [];
   const routines: string[] = [];
   await admin.begin(async (tx) => {
@@ -131,7 +133,7 @@ export async function admitTestSubscriptionCoreProvider(
       if (check.definition.includes(`'${provider}'::text`)) continue;
       const definition = check.definition.replace(
         listedInArray,
-        `${listed}::text, '${provider}'::text`,
+        (prefix) => `${prefix}, '${provider}'::text`,
       );
       await tx.unsafe(
         `alter table ${check.relation} drop constraint ${check.name}, ` +
@@ -151,11 +153,12 @@ export async function admitTestSubscriptionCoreProvider(
       const [row] = await tx<{ definition: string }[]>`
         select pg_get_functiondef(${routine}::regprocedure) as definition`;
       if (row!.definition.includes(`'${provider}'`)) continue;
-      const anchor = `${listed})`;
+      const last = row!.definition.includes("'antigravity')") ? "'antigravity'" : listed;
+      const anchor = `${last})`;
       const occurrences = row!.definition.split(anchor).length - 1;
       if (occurrences === 0 && !required) continue;
       if (occurrences !== 1) throw new Error(`${routine} provider list changed`);
-      await tx.unsafe(row!.definition.replace(anchor, `${widenedList})`));
+      await tx.unsafe(row!.definition.replace(anchor, `${last}, '${provider}')`));
       routines.push(routine);
     }
     await tx`

@@ -151,6 +151,22 @@ never exit the shared process. The deadline resets only when cleanup advances
 to another stage and
 is disarmed when the finalizer exits, including exceptional exits. Publishing a
 quiescence receipt does not disable containment for later housekeeping.
+The `quiescence_receipt` stage is entered only after physical quiescence and
+only commits to the database, so exiting the process stops nothing there. At
+its deadline the activity stops heartbeating for good instead (logging
+`outcome: "released"`): the engine
+reports just that attempt lost after its heartbeat timeout and recovery
+replaces it, while the other turns on the worker keep running. If the stage
+is still stuck one more deadline later, the worker is contained as above.
+A turn activity heartbeats from the moment it starts, including while a new
+worker's services start, so a claim slowed by the database is not taken for a
+dead worker. A claim still unfinished after `TURN_CLAIM_STALL_MS` (10 minutes)
+is taken for stuck: it stops heartbeating and logs
+`turn claim stalled; releasing attempt to recovery` (`outcome: "released"`),
+so the engine recovers the attempt as for a dead worker. If that claim returns
+after all it heartbeats again, which is how the engine's cancellation reaches
+it. Cancellation is observed at the claim's admission wait and after its
+database steps, not inside them.
 Attempt-private secret-file deletion is best-effort work outside this join:
 after writers drain, deletion starts against every exact backend that received
 files, without resolving the current route or entering workspace capture
@@ -158,7 +174,9 @@ admission. A pending provider deletion cannot hold activity completion or cause
 worker containment; late failures are observed. These attempt-scoped paths live
 outside the workspace and are never read by a successor. Run-credential
 generation/pointer deletion is still mandatory, successor-safe workspace work
-and remains in `credential_cleanup`; it is not detached.
+and remains in `credential_cleanup`; it is not detached. Slow and containment
+logs distinguish handoff, clear admission, command execution and settlement
+without resetting this stage's deadline.
 Host containment intent survives a Temporal finalization exception that masks
 its force-timeout error. The lifecycle reports `force_stopped`, keeps the SDK
 exception as the cause, and the standalone entry point labels its nonzero exit
@@ -722,7 +740,8 @@ and a workspace's own Gateway key are paid by the workspace and are not.
 billing is active (`OPENGENI_BILLING_MODE=stripe` or
 `OPENGENI_USAGE_LIMITS_MODE=managed`) such a model is offered and startable only
 when configured, priced (`OPENGENI_AZURE_LIVE_PRICING_JSON`,
-`OPENGENI_AI_GATEWAY_REALTIME_PRICING_JSON`), and the account has spendable
+`OPENGENI_AI_GATEWAY_REALTIME_PRICING_JSON`, `OPENGENI_OPENAI_LIVE_PRICING_JSON`),
+and the account has spendable
 credits. Begin and every provider connection mint run the same admission and
 refusal codes as voice input (`insufficient_credits`, `allowance_exhausted`,
 `monthly_model_cost_limit`); an unpriced or unconfigured model is
@@ -738,6 +757,14 @@ client lapses within the remaining lease. A balance may end at most about one
 minute negative. The server cannot cut the provider media itself: a client that
 stops heartbeating keeps its provider connection open unbilled until the
 provider's own session limit.
+
+Live video is the one client-reported input. On a model that takes video, the
+heartbeat carries `videoActive`; the server stamps when it first heard video
+on and off (`video_intervals` on the connection) and adds one idempotent video
+uplift receipt (`voice.realtime_video:<connection>:<minute>`, the configured
+`videoMicrosPerMinute` minus the voice price) for each started minute that
+overlaps an interval. A client that hides its video avoids only the uplift,
+never the voice minute. See `docs/design/realtime-model-capabilities.md`.
 
 Codex persists provider `turn.done` events as complete role-bearing turns;
 its live transcript deltas remain non-authoritative. Azure GPT Live instead
@@ -756,9 +783,43 @@ that delegation, renders a bounded Codex-style XML tail, and submits it through
 the canonical ordinary `Steer` path. The associated
 `session_realtime_context_projections` row is idempotency/audit provenance for
 that durable tail turn; workers perform no hidden next-turn injection. An empty
-tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. A later voice call receives both bounded durable session
+tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. The tail's instruction says its assistant lines are what the
+voice already said aloud: the agent continues any work underway, handles only
+what the voice left undone (a request it said it would pass on, a question it
+left open) and never answers again what the voice answered. When nothing was
+underway and nothing is left, the agent ends with `NO_REPLY`, so the chat shows
+only the hand-off notice while the call stays in the agent's history. A later voice call receives both bounded durable session
 history and bounded prior finalized voice turns as inert, role-labeled startup
-context with an explicit silence instruction. Canonical:
+context with an explicit silence instruction. Startup history is conversation
+only: the user's own words and the assistant's replies from the live
+(post-compaction) history. The compaction checkpoint summary and the agent's
+developer context items (governance, Skill catalog, filesystem, instruction
+diffs, final-reply nudges) never reach the voice, and the voice instructions say
+any status, plan, result or approval in that history may be out of date and is
+never the current state. That chat reaches the voice as one developer item, a
+role-labeled transcript, never as user and assistant items: a voice provider
+treats a user item as speech it may act on, and Codex Live relayed the chat's
+newest typed request to the agent seconds into a call as if the person had
+just said it. The newest messages that fit the startup budget win.
+
+The bridge admits a delegation at once when the person was already heard on
+that provider connection: a non-empty user or streaming input transcript, or
+the provider's voice activity detection (`input_audio.speech_started`, which
+the WebSocket adapter forwards; Codex Live sends none). A new connection
+starts from earlier conversation only, so a delegation that arrives before
+that is held. It is admitted only when a later transcript of the person's
+words covers it: the same words ignoring case and punctuation, the request
+within the person's words, or at least half of it already transcribed while
+they speak. Voice activity after the delegation, or unrelated words such as
+"hello?", never admit it, since they cannot have caused it. After three
+seconds without a covering transcript, or when the connection is sealed, it
+starts no turn: the snapshot counts it (`unheardDelegationRefusals`,
+`lastIgnoredEventType` `delegation.created.unheard`), and the voice gets a
+commentary note that nothing was handed over and to ask the person to say it
+again if they did just ask for something. This is a guard, not a guarantee:
+a held request the person really made and whose transcript never covers it is
+refused, and the voice asks again. A rotation waits while a delegation is
+held. Canonical:
 `packages/sdk/src/codex-realtime-v3.ts`,
 `packages/db/src/session-realtime-context.ts`, and
 `apps/api/src/session-realtime-context.ts`.
@@ -771,6 +832,14 @@ Idle work queues normally; active work is superseded/interrupted; queued work is
 reordered by the existing Steer semantics. The call row links one-to-one to the
 turn for terminal result/error projection. Invalid calls receive a deterministic
 outbound error; transient admission failure rolls call and Steer back together.
+A delegation that repeats the conversation's latest delegation is not a new
+request: when that delegation's turn is still working, the relayed
+`inputTranscript` is byte-identical, the model context is the turn's own and no
+user transcript arrived between them (one a delegation already covers does not
+count), the call admits no Steer and creates no turn. The running turn's link
+moves to this newest call, so its progress and result answer the latest
+provider handoff, as a provider routes a handoff's output. Otherwise each
+repeat would supersede the work it repeats before it could answer.
 No separate realtime worker-claim exception or voice-only turn semantics exist.
 Completion, failure, and cancellation atomically append one turn-linked
 `delegation_result` or deterministic `error` while that exact realtime
@@ -781,7 +850,16 @@ synthetic stopped/error message. Progress uses commentary
 `delegation.context.append`. Work that predated voice, was sent by the
 human composer, or belongs to a prior voice call instead follows the active
 session-wide route: commentary progress and speakable terminal output use
-`session.context.append`. Accepted human Send/Steer is mirrored once through
+`session.context.append`. A completed turn's answer is its `output`, else the
+`reply` `turn.completed` recorded, else the verbatim `reply` of the
+`wait_for_input` call that ended it. That last one reaches only the voice, so
+a turn no person's message started (for example one that placed an agent call
+and waited with its brief as the reply) is heard, while `turn.completed` still
+records `reply` only for a turn that answers a person's message.
+Pending `agent_message` and `child_terminal_result` updates, which wait for the
+session agent while voice holds its turns, reach the voice without a channel in
+a typed `<session_agent_inbox>` envelope: input for the agent, never the
+voice's own status or result to say. Accepted human Send/Steer is mirrored once through
 that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
@@ -1342,6 +1420,8 @@ that legitimately run for a very long time. Budget/admission policy and
 explicit goal completion or pause bound execution; Opengeni does not infer
 "no progress" from tool/event shape. Do not reintroduce default count- or
 duration-based caps on legitimate run length; fix the pathology instead.
+A turn whose tool calls all fail is such a pathology; see "Failing tool-call
+loops" below. Any successful call resets that stop, so it never caps a working run.
 
 Recoverable conditions preserve context instead of failing the session, so a
 long run survives them. Retryable provider connectivity, 5xx failures, and typed
@@ -1539,6 +1619,22 @@ instructions and the live video-policy read still run unconditionally. Each
 required pair finishes before downstream catalog writes and each reader retains
 its own RLS scope. Required-read failures prevent downstream preparation without
 bypassing execution fences.
+
+Two more reads of tool-context preparation start with that metadata, after
+native-link authorization, instead of each waiting for the step before it: the
+agents whose Can use rules apply to the chat, and whether the chat's history
+holds a tool-search router. Neither reads anything the steps in between write.
+The metadata join waits for both, so neither outlives a failed preparation. Each
+is used, and its failure raised, where it was read before: the agent chain after
+the title operation, and the router fact before the session's first-request
+tools revision is recorded. An earlier step's failure therefore still wins, and
+the events, their order and the prepared tools are unchanged.
+
+The initiating human used for attribution is not started early. It is read under
+the turn's cancellation wait, after the `tools` phase starts and before any tool
+is prepared. Started with the metadata it could hold a pool connection that a
+joined read is waiting for, and the join cannot be cancelled, so Stop would wait
+behind it.
 
 An explicitly empty effective first-party permission ceiling is zero delegated
 authority. Before eager/deferred preparation, runtime omits only remote
@@ -2366,11 +2462,40 @@ inside a tool call, and `AggregateError` members. Capacity records
 not found, request mismatch) record `sandbox_service_refused`. Retry authority
 is the error's own `retryable` flag (its kind), and an uncertain mutation
 outcome anywhere in the same graph (the veto set used by every other same-turn
-recovery) keeps the turn terminal. Capacity retries wait the 60 s backpressure
-delay plus positive jitter; service failures use the connectivity backoff.
-Both use the ordinary five-retry budget, carry no model route or provider
-condition, and their live and exhausted copy name the sandbox, never the model
-or provider. Any other sandbox provider SDK failure wrapped as
+recovery) keeps the turn terminal. Service failures use the connectivity
+backoff and the ordinary five-retry budget. Both carry no model route or
+provider condition, and their live and exhausted copy name the sandbox, never
+the model or provider.
+
+**A full fleet is a wait, not a failure.** A capacity refusal is a dependency
+wait like Opengeni's own tool service being unavailable: it spends no retry
+budget (no `providerRecoveryCount`, so clients show "retrying automatically"
+with no attempt count), pauses the windowed provider clock, and never
+exhausts the turn. The turn parks as `recovering` in its backend's release
+line `sandbox:<backend>`, or `sandbox:<backend>:large` when the refused box
+was created large (see [paced release](#paced-release-of-parked-turns)),
+its ticket kept on the turn as `sandboxCapacityWaitV1` with the execution
+generation it parked in. The next refusal of the same wait (the turn's next
+generation) keeps that ticket while the line has not reached it (a person's
+message released the turn early); any other refusal takes a new one at the
+back.
+The recovery's backoff is the line's estimate of the ticket's admission,
+bounded to 2 s–5 min; once it passes, the admission peek asks the line and,
+until it admits the ticket, answers the same `admission-blocked` /
+`recovery_backoff` wire with the admission time as `notBefore`, which every
+workflow release already waits on. So when the fleet is full only a trickle
+of parked turns probes it, and when room returns they come back in order and
+paced, never all at once. A person's new message ends the wait at once, as
+for every recovery. The line only paces: if it cannot be read or written the
+turn still waits, at the 60 s backpressure delay plus positive jitter. Workers
+older than this rule treat the reason as an ordinary five-retry recovery and
+write no ticket, so their turns are paced by their own backoff alone. The
+compute client asks again after a `no_capacity` at most once, and only when
+the answer came quickly: a control service that waits for elastic capacity
+(a cloud group scaled to zero) already asked every host before answering, and
+one that does not answers at once, so one more ask rides out a placement
+race without repeating the fleet-wide fan-out four times. Other retryable
+kinds keep its bounded retries. Any other sandbox provider SDK failure wrapped as
 `SandboxProviderError` that the provider rules would label
 `provider_unavailable`, `provider_rate_limited` or `provider_quota_exhausted`
 is relabelled `sandbox_service_unavailable` with the same retry authority.
@@ -2519,6 +2644,96 @@ record its control receipt, and request a capacity recheck atomically. Ordinary
 lease claim reads that same revised selection; no new turn or automatic model
 retry is created by the switch itself.
 
+### Paced release of parked turns
+
+Turns parked on capacity come back through a release line
+(`capacity-release-line.ts`, table `capacity_release_lines`, migration 2056)
+so a large backlog drains at the pace the system shows it can take instead of
+all at once. A line hands each waiting turn the next ticket and admits tickets
+in order. An idle line admits a lone ticket at once and restarts at 0.5 per
+second in the statement that hands it out; tickets taken alongside it wait,
+so the credit an idle line builds up never lets a burst through. A pace holds
+for a 180 s probe window, long enough for a released turn to be checked
+(including a subscription waiter's wake spread of up to 60 s), claimed and,
+when there was no room after all, refused (the compute control service may
+wait up to 120 s for elastic capacity first). Only a window that passes with
+nothing refused doubles the pace, up to 20 per second; a pace that holds
+keeps doubling as capacity grows. Only a
+refusal that is news about the current pace slows the line: a released turn
+whose ticket that pace admitted found no room after all. It pauses the line
+for 15 s and halves its pace (never below 0.1 per second), once per burst.
+A turn's own refusals slow its line at most once per 15 minutes, doubling
+with each further slow of the same wait up to 2 hours (its place records when
+and how often): refused again within that time, it only rejoins at the back
+(restarting an idle line, so it never passes on credit) and backs off on its
+own, waiting at least a pause and at least as long as since it slowed the line
+(up to 5 minutes). When the current pace of a moving line admitted it, its
+refusal still pauses the line for 15 s, keeping the pace, so a fleet that
+stays full keeps holding every waiting turn back. One box that cannot be
+placed while others can (its disk grew, its team's reach) so never keeps the
+line at its floor, several such boxes slow it only while their cooldowns are
+short but, for their whole wait, pause it each time the line reaches them,
+holding off its doubling (with
+ten of them, the drain once room returns can take about twice as long), and a
+few turns waiting on a full fleet thin out their own tries instead of retrying
+every pause. A placement signal on the line (a released turn that got its
+sandbox) would tell those boxes from a full fleet; it is a follow-up.
+The refused turn takes a new ticket at the back; the line never moves back
+over tickets it already released. A refusal of a turn the line has not
+reached, or a brand-new turn behind a moving line, changes nothing, so new
+demand never stops the line. Each change is one statement: a ticket is an
+atomic upsert and a change of pace a compare-and-set on `revision`, so no
+worker holds the row. A refusal that slows the line takes its ticket in that
+same compare-and-set, so no other worker ever sees the refused ticket admitted
+before the pause it brings: turns refused together all wait out the pause.
+Times come from the database clock. The line only
+paces: a missing row admits everyone, a ticket newer than any the line has
+handed out (its row was lost and started over) is admitted, a turn released
+early (a person's new message) simply runs, and a line that cannot be reached
+paces nothing. There are two kinds of line:
+
+- `sandbox:<backend>`, one per deployment, and `sandbox:<backend>:large` for
+  boxes created large, which need more room: turns that could not get a sandbox
+  because every host was full ("A full fleet is a wait, not a failure" above).
+  The refused box decides the line (the compute client marks a large box's
+  wake or restart refusal): a large box refused while standard room is free
+  never holds standard turns back, and a large create that fell back to the
+  standard size, or a large session's standard box, was refused by the
+  standard fleet and waits with standard turns. A refusal while the line was
+  idle (the fleet filled) also pauses it.
+- `subscription:<provider>:<organization>`, one per provider and organization: a
+  parked waiter whose check finds capacity again takes a ticket (kept on the
+  turn as `subscriptionCapacityReleaseV1` with its blocked generation) and
+  resumes only once the line admits it. Until then it keeps waiting silently
+  (no event, nothing it was told changes) and checks again at its admission
+  time, at most 5 minutes out. A plain timer check is one read of the turn
+  and its line, before any usage refresh or placement evaluation; a wake
+  (capacity, goal or access news) or a waiter not evaluated in full for 15
+  minutes (an ordinary parked check's cadence) is evaluated in full and
+  keeps its place, so revocation, supersession and failover are never held
+  up by the line longer than an ordinary parked check. A waiter whose
+  turn holds no ticket reads its standing only once capacity is back. A
+  waiter whose retry is still held, or whose read failed, takes no ticket,
+  and a paused waiter gives its ticket up. When an admitted waiter's check
+  finds the pool exhausted again, when the attempt its release started parks
+  on its pool again (quota, a busy lease, API-key credits), or when that
+  attempt finds the sandbox fleet full, the line slows (pace only; the turn
+  drops its ticket and takes a new one at its next release), so the pool's
+  backlog follows what the pool and fleet can take. The workflow's existing
+  wake jitter still spreads each check.
+
+Both turn keys are server-only: the public turn reads (`GET
+.../sessions/:id/turns`) leave them out, since a sandbox ticket number is
+deployment-wide.
+
+Rollback: older workers ignore the table and the turn keys, so rolling the
+image back restores the previous release. An operator admits every ticket of a
+line with `update capacity_release_lines set admitted_through =
+issued_through, advance_from = now() - interval '1 day', revision = revision +
+1 where line = ...`; each parked turn then resumes at its next check: at most
+5 minutes later for a sandbox line, and about 5 minutes plus up to 60 s of
+wake spread for a subscription line.
+
 Claude's exact serialized-byte preflight and a first pre-stream HTTP 413 use
 the same activity-local checkpoint boundary. One durable logical-turn allowance
 survives attempt replacement; a byte-fitted earlier prefix becomes a checkpoint
@@ -2563,6 +2778,15 @@ Steer cooperatively settles the ordinary turn as `superseded` before another
 model request. A claimed standalone compaction instead completes its maintenance
 turn, then the waiting Steer is first to claim. Pause and Cancel remain immediate
 interruption fences.
+A message sent with `delivery: "add_or_send"` and marked for the running turn
+(architecture.md) never interrupts: at the next model-call admission the
+stream ends at the step boundary, the message is appended to the history and
+its own queued turn settles `superseded` with `targetTurnId` naming the running
+turn, which continues in the same attempt. A pending Steer wins at that
+boundary. If the running turn settles first (completed, failed or replaced by
+a Steer), the message's turn is still queued and runs next as an ordinary
+turn, so it is read exactly once; a Stop withdraws it with the rest of the
+queue, as it does a Send.
 A compaction cut short by its own attempt's cancellation (graceful worker
 shutdown during a deploy, or any other Temporal activity cancellation) is not a
 summarization failure. The worker classifies it structurally, from the attempt's
@@ -2664,8 +2888,14 @@ stays strict rather than silently changing arbitrary input.
 
 A tool call's pending receipt and structural created event commit together
 under one exact-attempt fence. Each completed result likewise commits its
-receipt and exact structural output event together; it does not wait for its
-parallel siblings. The batcher carries the database-only mutation with that
+receipt and exact structural output event together as the worker consumes it.
+If a function fails before the SDK can return its batch, the SDK passes the
+already finalized function outputs with the error in call order. The worker
+drains those outputs for the current batch through the same receipt path before
+handling the original failure. A fence or write failure during the drain takes
+precedence; without durable evidence a result can still be unknown. An
+interruption or cancellation is not evidence of completion. The batcher carries
+the database-only mutation with that
 structural event through its ordered drain. Internal SDK registration items
 without a timeline projection retain their standalone receipt path.
 Once the SDK's entire parallel batch is stable, its canonical history append
@@ -3266,6 +3496,24 @@ episode. The `session-normal-idle-no-grace-v1` patch preserves old recorded
 timer commands for replay. Held input-wait, goal backoff, cancellation,
 quiescence, and capacity timers are unchanged.
 
+A child may report idle before its turn-end workspace review. The early report
+commits with the parent input and durable wake; live notifications run after
+commit. A failed insert leaves the workflow to report after review. Pending
+keys stay fixed for older reapers that acknowledge by row ID. Capture advances
+the delivered outbox key in the same commit as the revision, so a worker restart
+cannot split those writes. A recovering control worker also recognizes a
+previous worker's obligation across review, metadata, background output and
+rejected callbacks, but not across new work or wait settlement. Recovery checks
+the highest numeric idle key against indexed work boundaries rather than replaying
+every chunk of background output. When an older worker left an obligation
+at a previous key, recovery also reserves the latest key with a delivered
+duplicate receipt (`lineage.duplicateOfIdleEpisode`) for rollback. Only the
+original carries the obligation, even when it is still pending. A delivered
+receipt follows subsequent capture events without moving the original. A held
+wait is not a completion. Build the concurrent idle-episode index before
+upgrading workers: large children otherwise sort their notification history.
+Leave the index in place on rollback; older workers ignore it.
+
 A workflow run closing during a current input wait or an active goal is parked,
 not completed work. Idle settlement preserves that projection and durable wake
 without creating a child terminal result. Goal completion, explicit goal pause,
@@ -3463,8 +3711,7 @@ so a quick command started while a Steer waits still returns its result
 inline. Lifecycle commands and commands without background adoption keep their
 wait; Pause and turn cancellation still cancel the operation at once. Connected
 Machine commands receive an empty, closed stdin, so an input prompt reads
-end-of-file instead of waiting out the window. OpenSandbox remote
-operations have no early yield yet.
+end-of-file instead of waiting out the window.
 Live output still streams to the command card while the call
 waits, and Pause/Steer cancellation is still checked between slices. The
 model-facing `exec_command` schema is non-strict and requires only `cmd` and
@@ -3528,15 +3775,6 @@ After durable output capture and settlement, routing awaits native namespace
 cleanup before releasing the route. Cleanup failure remains retryable; deletion
 or a missing session never substitutes for exit/EOF proof. Ordinary shell and PTY
 execution stay outside this collection scope.
-
-OpenSandbox validates original SSE/NDJSON framing, UTF-8, error data and execution
-identity in `sandbox/providers/opensandbox-command-stream.ts` before the SDK can
-project or discard events. The adapter retains the first execution ID and launch
-transport. Its control-only observer accepts matching terminal status and caches
-that physical proof across native alias retirement, without consuming output,
-advancing cursors, acknowledging pages or releasing routed output custody.
-Malformed output can therefore reject filesystem completion while independent
-physical cleanup still reconciles the exact command.
 
 An attempted command transport that loses its first execution ID remains
 outcome-unknown, including response-header loss and ambiguous HTTP failures.
@@ -3824,7 +4062,8 @@ bun scripts/operator/sandbox-recovery.ts decide-copy /private/decision.json
 
 Use the four private scope fields above (`accountId`, `workspaceId`, `sessionId`,
 `subjectId`). Preview returns `target`, ordered `members` including route and
-authority epochs, `loss`, `liveness` and `selectedOperationId`. It is a snapshot,
+authority epochs, `loss`, `liveness`, `selectedOperationId` and
+`pendingFreshWorkspace` (`{ operationId, source }` or null). It is a snapshot,
 not permission to proceed. The flat decision JSON contains the scope, exact
 preview `target` and `members`, a new `operationId` UUID, a nonempty `reason`
 without secrets, and one of:
@@ -3836,10 +4075,21 @@ without secrets, and one of:
   (lowercase SHA-256 of the exact opaque storage version token in UTF-8, quotes
   included if present). Use a unique upload UUID scoped to the same group.
   No reduced save, host projection, raw version token or credentials.
+  While an **automatic** empty-workspace decision is pending (no empty box
+  published yet), also pass its exact preview operation ID as
+  `supersedesFreshWorkspaceOperationId`. The selection replaces that decision
+  in the same transaction and records it in the selection audit. It is
+  required while one is pending and refused otherwise. A person's explicit
+  empty-workspace choice, or an empty workspace already published, is never
+  replaced. Members keep their earlier notice that the system chose an empty
+  workspace; tell the people relying on the session that the copy was
+  restored instead.
 - `action: "withdraw"`, the exact `selectedOperationId` and
   `acceptResumeNormalRecovery: true`. Use a **new preview** after a failure.
   Withdrawal makes ordinary recovery choices possible again, including empty
-  continuation if eligible. It is not a rollback of a published workspace.
+  continuation if eligible. It is not a rollback of a published workspace and
+  does not reinstate a replaced empty-workspace decision; a later one is a new
+  decision with new notices.
 
 The transaction checks the cold, idle group and original loss, rejects unresolved
 creates and competing decisions, and waits for any matching late publication
@@ -4383,8 +4633,7 @@ instance (`findRunningSessionBackgroundProcess`) and bind it to the routing
 session; it stays session-owned and that turn neither adopts nor finalizes it.
 Only handles nothing outside one worker can reach stay turn-scoped: the SDK's
 own small in-memory Local and Docker handles (a `runAs` user, a terminal without
-util-linux `script`, or a box without `mkfifo` and fractional `sleep`) and
-OpenSandbox handles. After the bounded foreground wait those return an
+util-linux `script`, or a box without `mkfifo` and fractional `sleep`). After the bounded foreground wait those return an
 explicitly turn-scoped handle, stay registered with the exact turn cancellation
 fence, and are stopped and settled by ordinary completion, Pause, Steer and
 cancellation before workspace capture. A supervised Docker or local command is
@@ -5159,12 +5408,12 @@ proportional to retained command output, not bounded by the API output-page size
 
 Connected Machine capture preserves stream identity. SDK native readers can
 return merged output; those retained chunks explicitly report merged stream
-fidelity rather than reconstructing stdout/stderr. Local, Docker, and
-OpenSandbox numeric process handles remain owning-context only: their process
+fidelity rather than reconstructing stdout/stderr. Local and Docker numeric
+process handles remain owning-context only: their process
 maps are not durable recovery locators. Recoverable managed handles and
 Connected Machine operations support background capture; missing or
 provider-truncated bytes remain unrecoverable. Connected Machine has no stdin
-transport, and OpenSandbox does not support arbitrary stdin.
+transport.
 The native `command_input` tool accepts the owning context's numeric
 `session_id` and nonempty `chars`; it uses the existing fenced stdin mutation
 path. It does not accept a durable command UUID or use history as input authority.
@@ -5206,6 +5455,40 @@ a session a worker-owned producer created (the `scheduler`, an
 settling activity completed last is the reply; an activity that resumed the
 turn after an approval, a human-input answer or a recovery and completed none
 reads the turn's newest current durable `agent.message.completed` instead.
+
+A turn answers once, however its attempts end. An attempt commits its answer
+(the assistant message in conversation history and the shown
+`agent.message.completed`) before it settles the turn, so a Pause, a lost
+lease, a worker death or a database restart in between leaves a recovering
+turn that has already answered. Its next attempt checks this at claim
+(`readCommittedTurnFinalAnswer`): when the turn's newest history item is a
+non-empty assistant message and the same text is the turn's newest current
+message, the attempt settles the turn `completed` with that text as `output`
+and does not call the model. A turn whose answer did not commit, whose
+conversation went on after it (a tool call, a steer), a compaction turn and an
+approval or human-input resume run as before. A shown answer is always in
+history: a response's `agent.message.completed` commits with its usage, and
+when the response is a reply its history items commit in that same
+transaction, although the SDK adds them to its own history only after it. A
+reply is a response of only messages, reasoning and calls the provider ran
+and settled in the response (web search, image generation): such a call
+carries its own result, so there is nothing to pair, and its
+`agent.toolCall.created` commits in the same transaction too. A generated
+image is retained when its call is read, before that transaction writes its
+history row. Until the SDK holds the items, every later checkpoint of the
+attempt reads history with them (`TurnHistorySink`), so the durable prefix and
+positions stay those the SDK reaches. A response with a call of ours commits
+its history as before, with the call's result; a hosted call still awaiting
+a response (an MCP approval request) commits at the next checkpoint. Every
+final-answer write is also
+deduplicated under the session lock that timeline appends take
+(`withoutRepeatedTurnFinalAnswersTx`, in turn-attempt appends and settlement):
+an `agent.message.completed` that is not commentary and repeats the text of the
+turn's newest current message, itself a final answer with no `user.message`
+after it, is dropped, so a write retried after its commit acknowledgement was
+lost or a settlement copy of a streamed answer is not shown twice. A worker
+without this check behaves as before, so old and new workers can run side by
+side.
 
 `wait_for_input` also takes an optional `reply` argument: the agent's complete
 message for the person, exactly as written. Text a model writes just before a
@@ -5345,6 +5628,12 @@ between two captures therefore still marks the box dirty, where checking only th
 currently attached holders missed it, and the warm-snapshot short circuit
 (`leaseMayHaveUntrackedWriters`) honours the same stamp.
 
+When a runnable successor can take the box, turn end defers the ordinary warm
+checkpoint. If release exhausts its retries, the worker attempts that checkpoint
+before propagating the release error. The same holder, epoch, interval and
+writer checks apply. A release that committed despite a lost acknowledgement
+does not authorize a new read by the former holder.
+
 The snapshot interval sets the retry cadence, not a guarantee: a blocking
 writer or a failed integrity check can delay a save. A turn owns it while it holds the box; the
 idle sweep owns it otherwise; a zero-holder box is captured by its drain within
@@ -5403,7 +5692,7 @@ may restart, because there is no mixed-version or down-migration path.
 rollout restart delivers SIGTERM) stops polling at once and lets in-flight
 turns finish naturally for its shutdown grace (default 90 seconds,
 `OPENGENI_TURN_WORKER_SHUTDOWN_GRACE_MS`); those turns complete normally. For a
-turn that outlasts the grace, Temporal cancels the activity with reason
+turn that outlasts the grace, Temporal or the Postgres turn runner cancels the activity with reason
 `WORKER_SHUTDOWN`; the activity checkpoints conversation truth and the sandbox
 envelope, closes the exact attempt as recoverable, and leaves the same logical
 turn in `recovering`. The handoff does not depend on the run noticing the
@@ -5427,6 +5716,12 @@ single in-flight model step is lost, the same bound as a crash. This is an
 explicit checkpoint/resume, not an automatic Temporal retry. A newer control
 revision, terminal state, or successor attempt wins instead of being
 overwritten.
+
+Polling can end at force time while cancellation is still committing. In that
+case the worker reports a force stop and keeps shared connections available
+for pending activities through the remainder of the original exit budget.
+The standalone host exits at its deadline even if those writes never return;
+only durable settlement or fenced recovery can resolve such a dispatch.
 
 The shared worker process owns its own fatality policy. The pinned Agents SDK
 is patched so its MCP lifecycle queue settles every submitted command even when
@@ -5697,6 +5992,59 @@ continues. A changed result restarts the count, so calls whose results change
 are never affected; polling slower than 30 seconds always runs. The notice is
 the call's ordinary tool result, so it is recorded with the turn's other
 results; there is no separate event.
+
+### Failing tool-call loops
+
+A model can also keep calling a tool that fails every time, for example when a
+provider rewrites its tool calls into arguments written for another schema (one
+production turn made 371 failing calls to one tool before ending). The model
+does not recover on its own and every call resends the conversation.
+`installToolFailureLoopGuard` (`packages/runtime/src/tool-failure-loop-guard.ts`)
+wraps the same tools right outside the repeat guard and counts model responses
+with failed calls since the last successful call. A count grows at most once
+per model response (the SDK lists the agent's tools once per model step), so a
+response of many parallel failing calls counts once and the model sees their
+results. A failure is structural only: an error result (`isError`, an MCP error
+result, the SDK's thrown-tool error, rejected arguments, including an input
+guardrail's schema rejection such as `request_human_input`'s), the repeat guard's notice, a `tool_invoke` that ran nothing
+(counted for the tool it named), or a call to a tool that does not exist. A
+shell command that exits non-zero, a read of a failed command and an approval
+refusal are results, not failures. A polling tool's failure (`command_read`,
+`command_wait`, `session_wait`, `wait_for_input`, `write_stdin`: a timeout or
+"still running") never counts. Any successful call resets every count, so
+retries that succeed, polling and exploration never reach a limit. The counts
+belong to the turn, not the attempt: before its first model request an attempt
+replays the turn's newest durable tool calls and results
+(`seedToolFailureLoopGuard`, read with `getSessionTurnHistoryTail`; a call after
+a result starts a new response), so a
+retried or resumed attempt keeps them. A failed read of that history only
+loses the earlier counts; it never fails the turn.
+
+A response is counted once all its calls settled (when the gate finishes
+the response's tools, or at the latest when the next model step lists its
+tools): any successful call in it resets every count, whichever call finished
+first. At 10 responses in a row with a failed call of one tool, or 20 responses in a
+row with only failed calls across tools, the
+guard ends the turn through the attempt's input-wait gate
+(`InputWaitYield.stopTurn`): the turn ends at that tool boundary and the model
+gets no further request, so it cannot answer over the notice. The limits sit
+above the repeat guard's 8, so an identical call gets that notice first. The
+worker settles the turn as completed with the harness's notice as its final
+answer (`agent.message.completed` with message id `tool_failure_stop:<attemptId>`,
+phase `final_answer`, and the same `turn.completed` output), for example "Opengeni
+stopped this turn because the model kept calling the sandbox file publish tool
+and it failed 10 times in a row.". On a model the workspace brings itself (its own key
+or provider) the notice adds "Try another model for this chat.". An active goal
+keeps running: its next continuation is paced like any no-input continuation
+(`OPENGENI_GOAL_IDLE_BACKOFF_MS`), so a short outage of one tool does not stop
+a long-running goal. Only the third stopped turn in a row
+(`TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS`, counted from the newest finished turns'
+`tool_failure_stop:` messages) pauses it in the same commit, with reason
+`continuation_failed` and the notice as rationale; directed input resumes it as
+for a failed continuation, and a prompt already waiting skips the pause. Before settling, the worker appends the notice to the turn's history as
+an assistant message, once, so the next turn's model sees how this one ended.
+Tools, `tool_choice`, the system prompt and every earlier request byte stay
+unchanged. No event type, field or migration is added.
 
 ## Goals — what makes long runs continue
 
@@ -6002,6 +6350,31 @@ history keeps their markers, and user attachments and native
 `interaction__browser_*` and `interaction__computer_*` screenshots are function
 results and are omitted like any other
 (`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots.ts`).
+
+Recording excerpts (`recording_audio` and `recording_frames`, see
+[recordings](recordings.md#recordings-for-the-chats-agent)) use the same
+lifecycle with their own kinds: `recording_audio` (MP3) and
+`recording_frame` (JPEG; one tool result may hold up to eight). Their rows
+have no expiry: they stay until their chat is deleted, which queues them for
+the same reaper (screenshots keep their 30 days). They never appear in the
+person's files. Canonical history stores only the receipts; each request
+inlines the same stored bytes, so the projection is byte-identical on every
+request, after compaction, and after the full call recording has expired.
+Older frames are omitted like other tool-result images, with a note that
+gives the exact `recording_frames` arguments to fetch them again. Audio is
+never omitted, and it is inlined (as `input_audio`) only on a request whose
+model and route take audio input; elsewhere it projects as a short note
+saying this model cannot take audio input, so switching a chat's model
+never sends audio a route would reject.
+
+A message that has a recording behind it (a voice call's hand-off, or a
+dictated message) gets one reference line naming the recording and, the
+first time in the chat, a one-line notice naming the recording tools the
+turn offers. Both join the turn's operational notice, a new item after
+history; whether the notice is needed is decided from history items before
+the turn, so a retried attempt adds the same text, and earlier items never
+change. A hand-off steered into a turn that is already running carries
+neither.
 
 Generated images have a separate permanent workspace-file lifecycle. Adapter
 provider calls first cross a durable prepared/provider-started fence; after the
@@ -6335,10 +6708,17 @@ queue-hold evidence before attributing these samples to platform saturation.
 The per-request pre-dispatch metric has a different boundary and does not
 include that earlier work. Histogram quantiles cannot be subtracted to recover
 a per-turn preparation duration. Initial session creation adds content-free
-`api.session_create.authorization|body_read|site_origin|core_create|response_projection`
+`api.session_create.authorization|body_read|site_origin|connection_prewarm|core_create|response_projection`
 child spans within the existing HTTP span. Authorization still precedes body
 handling and creation; response policy projection remains outside the create
-rejection envelope, after committed creation. Core children
+rejection envelope, after committed creation. `connection_prewarm` runs after
+every route check and before creation: it asks the API's pool to have open the
+connections the response reads will use together (12 for a full Session
+response, 7 for the compact one, never past the pool maximum), so the missing
+ones open while the create runs instead of each response read waiting for its
+own connection after the commit. It sends only `select 1`, waits at most
+25 ms for the idle connections it touches, never fails the request, and does
+nothing on a pool that already has enough. Core children
 `workspace_read|model_catalog_initial|default_model|model_catalog_effective|capability_settings|initiator_freeze|allowance|shell_insert`
 attribute existing pre-initialization reads and admission work, including both
 keyed and unkeyed shell insertion. Conditional work emits a child only when it
@@ -6419,6 +6799,25 @@ entry, not provider network dispatch. Background MCP connection/catalog work
 starts immediately but does not gate the first request; its measurements use
 `opengeni_tool_background_preparation_duration_seconds` instead of startup
 phases. Required and best-effort connections can also run concurrently.
+A model call to one of the attempt's own sandbox tools (`exec_command`,
+`write_stdin`, `apply_patch`, `view_image`) dispatches without waiting for that
+background work; every other function call, and tool search, still joins it.
+A Codemode request from such a command waits at the API (up to 25 seconds, while
+its attempt is still active, under both clients' 30-second request timeout) for
+the attempt catalog instead of answering not-ready, and the TypeScript client
+asks again on a not-ready answer within 30 seconds in all (not after a request
+the API already held for its wait); a background
+preparation that failed meanwhile fails the turn with its error at the next
+model request. Each worker also keeps remote MCP
+servers' tool lists across turns, keyed by workspace, credential subject, server
+configuration and URL, resolved connection and a digest of the exact request
+headers the live setup sent; every turn still connects live, so a revoked or
+changed credential never reaches a cached list. An entry is refreshed in the
+background after a minute and dropped after ten, or at once when a call to one
+of its tools fails (thrown or as an error result).
+`opengeni_mcp_tool_list_cache_lookups_total{outcome}` counts hits and misses;
+`OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` lists every server live on every
+turn.
 The database returns a milestone receipt only when the current transaction
 inserted the first canonical current-association checkpoint, so ordinary
 attempt recovery and callback replay cannot deterministically double-count it.
@@ -6539,6 +6938,13 @@ inference. Oversized/unsupported bodies produce an explicit unavailable receipt;
 historical SDK-prefix captures and non-HTTP transports are labeled incomplete.
 Capture ordinals are reserved before reading, so a slower older upload cannot
 replace a newer request. The existing 16 MiB snapshot storage limit still applies.
+A model request's SDK-prefix capture is recorded only when its transport does
+not capture the wire body: the transport supersedes it at dispatch, and
+otherwise it is delivered once the request is dispatched (its response or
+first substantive stream event) or fails. Recording both only wrote a
+snapshot the wire capture replaced at once, and the content only it named
+(the SDK's instructions and tools) was collected and written again on later
+requests.
 
 Section and item token counts are character-based estimates, not provider usage.
 Instructions display as the captured string without reconstructed sub-sections. Media, encrypted state and provider overhead have no exact local count.
@@ -6617,6 +7023,26 @@ directory. Resolving or renaming live file metadata does not rewrite that text,
 and losing it does so only as described below. Active image bytes still require
 current authorized metadata and checksum-valid content; compacted attachment
 catalogs remain receipt-only.
+
+Only uploads marked as pasted text qualify for inline text. At first projection
+the worker allocates half the effective input threshold at three bytes per
+token per message, subject to the inline limit. New pastes use the remaining
+history allowance (four such budgets) in message and attachment order. A
+paste that does not fit gets the existing read-from-file receipt. Neither a
+newer paste nor a changed threshold can displace or promote a prior choice.
+After verifying bytes and before returning model input, the worker pins just
+`inline`, `receipt` or `file` (ordinary file fallback) by attachment index in
+`session_history_items.pasted_text_projection` under the live attempt fence.
+Pins are not grants. Replay checks access and integrity again; a failed read of
+previously inlined bytes must not silently substitute a different message.
+
+New attachment rows start with an empty map. Rows with null metadata predate
+pinning: the worker adopts the old newest-first allocation over those rows
+alone, before admitting new pastes. This retains the previous rendering under
+unchanged settings and access; the old worker stored no decision from which to
+recover a different historical threshold. Old workers do not honor pins during
+a mixed rollout. Revision 1's wire formats are unchanged; only admission for
+new occurrences changes. See [prompt epochs](prompt-epochs.md).
 
 Per-turn file attachments never change the system instructions. The modular
 contract has no attachment module, and the SDK renders nothing from the

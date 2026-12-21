@@ -6,7 +6,12 @@ import { UsageMeter, UsageReadout } from "@opengeni/react/ui/usage-meter";
 import { useSharedQuery } from "@opengeni/react/app/lib/shared-query";
 
 export const SUBSCRIPTION_USAGE_POOL_QUERY_PREFIX = ["subscription-usage-pools"] as const;
-const PROVIDER_LABELS = { codex: "Codex", claude: "Claude", xai: "SuperGrok" };
+const PROVIDER_LABELS = {
+  codex: "Codex",
+  claude: "Claude",
+  xai: "SuperGrok",
+  antigravity: "Google Antigravity (Gemini)",
+};
 
 /** The pooled accounts whose paid usage credits are on, and those that haven't said. */
 export function poolUsageCredits(pool: SubscriptionUsagePool | null | undefined): {

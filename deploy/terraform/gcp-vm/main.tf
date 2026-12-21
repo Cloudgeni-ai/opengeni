@@ -75,6 +75,8 @@ locals {
     # the huge pages.
     shared = name == local.vm_host ? "1" : ""
   } }
+  # Further host agent flags (sandbox-host.sh appends HOST_ARGS).
+  host_extra    = var.host_args == "" ? "" : "export HOST_ARGS='${var.host_args}'\n"
   object_prefix = "projects/_/buckets/${google_storage_bucket.main.name}/objects"
 }
 
@@ -230,7 +232,7 @@ resource "google_storage_bucket_object" "host_env" {
   count   = var.host_count
   bucket  = google_storage_bucket.main.name
   name    = "hosts/${local.host_names[count.index]}.env"
-  content = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.host_names[count.index]], { secret = google_secret_manager_secret.host[count.index].id }))
+  content = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.host_names[count.index]], { secret = google_secret_manager_secret.host[count.index].id }))}${local.host_extra}"
 }
 
 resource "google_storage_bucket_object" "sandbox_host_script" {

@@ -74,6 +74,133 @@ Stop, tool approvals, attachments, human-input forms, live voice, optimistic del
 `ChatComposer` alone is only the input surface. Hosts with deliberately custom
 flows can still compose the individual hooks and components.
 
+### Public text choices
+
+If the product offers its own choices rather than a model picker, mount a
+dedicated `createSessionProxyHandler` with `createSession` and `textChoices`
+instead of `modelSelection`. This is a **text conversation** endpoint, not a
+filter on a general-purpose API. It serves `/v1/text-choices/…` only. Point
+both the SDK and `createTextChoiceFetch` from `@opengeni/sdk/browser` at the
+same base URL (the mount, without `/v1`), passing the adapter as the SDK's
+`fetch`. Supply the resolved workspace ID or read it from client config.
+Do not expose a second unrestricted relay to the same client. A client on an
+older handler gets a refusal, not a retry against the unrestricted route.
+
+The three required `textChoices` hooks can be async. They run on the server, in the
+resolved actor's `SessionProxyContext`:
+
+- `catalog(context)` returns `{ choices: [{ id, label, available }], defaultChoiceId }`.
+  Use distinct stable public IDs and display labels, not deployment names.
+  Keep a retired choice with `available: false` for history. Use an empty
+  array and null default to offer no choice. The default shown must match
+  what `createSession` uses when no choice was made.
+- `resolve(input, context)` authorizes `create`, `send`, `steer`, `save`,
+  `submit` and `retry`. `choiceId` is null for omission: return `"inherit"`
+  to leave the request unset, including a draft following its session.
+  For an available explicit choice return the complete `{model, reasoningEffort,
+  latencyMode}`. Return null to refuse. This replaces only the selection;
+  message text, server context, credential refresh and API revision checks
+  still follow the ordinary relay path.
+- `identify(input, context)` maps a session, exact turn, or draft revision
+  back to its **original** choice ID, or null when unknown. Only catalog IDs
+  are returned. Two choices may resolve to identical settings. Don't infer
+  a choice from the most recent turn or guess at ambiguous historical data.
+
+The host owns durable identity. At resolution, bind the scoped actor,
+workspace, action, session, operation ID and public request (including omission)
+to the frozen selection before forwarding. Reject changed input under the same
+key. For a matching retry return `{ replay: true, policy }` with that exact
+policy, even after retiring the choice. A save uses `expectedRevision`, not
+an operation key; keep its choice with the committed revision. A submit must
+use the policy for `expectedDraftRevision`, not the newest draft. Use the
+native response in `afterForward` to associate accepted IDs and revisions.
+The SDK doesn't store receipts or guarantee idempotency for unkeyed requests.
+
+The public response contains choices, conversation fields, files and action
+reviews, not inference policy, telemetry or raw failures. The adapter uses the
+public ID as the local model key with one inert effort (`low`) and speed
+(`standard`); configure any custom picker levels with these display values.
+It does not change event data. Unshown events keep their sequence with empty
+payloads. Even forensic replay is a projection, not an exact audit export.
+This protects **service metadata**, not words in titles, user/agent messages,
+files, tool display values, or labels supplied by your product. Message and
+tool IDs remain opaque correlation keys; approval IDs must round-trip. Use
+product-facing tool names and reviews. A client cannot recover raw tool
+arguments or output here. Configure a review loader for approvals; access
+upgrades, secret and Skill questions, and MCP elicitation are outside this
+contract. Don't enable tools that require those flows on a text-only client.
+
+Optional `textChoices` settings:
+
+- `admissionCodes` lists public refusal codes from `beforeForwardMessage`.
+  Only the code survives, never a private explanation. An upstream failure
+  cannot claim one of these additional product codes.
+- `approvalServerIds` lists public server IDs. The existing approval controls
+  read their policy on the session, PATCH `mcp-servers/:id/approval-policy`,
+  and refresh on a policy event. Selective tool names are public too. This
+  does not enable tool-policy changes or return connection details.
+- `toolPresentation.connections(context)` returns the product's trusted
+  `{serverId, connectionId}` pairs (canonical server, native connection) for
+  this viewer and session. Never accept a browser-supplied pair. The product
+  server checks events in batches with the matching API **as that user**.
+  It needs session event read access. Use this only after updating the API.
+  The read compares the original turn's frozen account and verified attempt
+  catalog; an approval or resumed result must match the action ledger too.
+  An ambiguous, unbound or historical event without proof gets no effects.
+  A binding identifies the selected route, not proof a write succeeded.
+- `toolPresentation.project(input, context)` receives `kind` (`created`,
+  `approval`, `output`), the verified `connection` and `toolName`, `sessionId`,
+  `turnId`, `eventId`, `callId`, `failed`, `output`, and `await input.readArguments()`
+  for the call (including an output-only page). Treat tool data as untrusted.
+  Arguments or output may be absent or partial on bounded reads. Return null
+  or a public `presentation` with optional `title`, `action` and `target`
+  strings. Resolve any labels and targets under the current viewer's rights.
+  The result goes on the projected call/result payload or the individual
+  approval. The hook must be read-only: live delivery and replay both run it.
+- For `approval`, return `review` as a public `ToolActionReview` with `id`
+  equal to `input.callId`. The web and native `loadReview` hooks can read it
+  from the individual `PendingApproval.raw.presentation.review`. Use the
+  normal review loader where you don't supply a card. The relay keeps your
+  wording, consequences, labeled previews and subjects, never account labels,
+  private policy or links into the original argument details. It reads the
+  current user's saved review once per distinct card per event page, scoped
+  to the originating turn (`expectedTurnId`). The server owns status and
+  decision rights: your actions may only narrow the available buttons.
+  A mismatched or missing review or an access upgrade gets no host card.
+  Use the normal pending fold, not historical requests as a list of decisions.
+- Results can also supply `refresh: {all, records, jobs}` (boolean, string
+  list, target list), `highlights` (target list), and `open` (one target).
+  A target is `{kind, id, domain?, parentKind?, parentId?, related?}` with
+  public string values and an optional list of `{kind, id}` references for
+  additional context, such as a collection and a focused item. For a known
+  write with incomplete change details, refresh broadly. Preserve invalidation
+  after a partial write even if it failed. Only return highlights or navigation
+  for a confirmed success. The relay drops both on error, and drops `open`
+  unless `toolPresentation.initiatedHere({sessionId, turnId, eventId, callId},
+  context)` confirms the initiating device using host records.
+- When only a particular screen should open a link, return `show: {link,
+  forMessage, onCall?}` **instead of** `open`. Supply a public link your app
+  validates and the originating message's `clientEventId` from a trusted
+  result. This is inert data on both event pages and streams, not a command.
+  In the client, mark initial history as seen and deduplicate later results by
+  event ID, including on reconnect. Only act if this tab remembers sending
+  `forMessage` in memory, or, for `onCall: true`, if this screen is on the
+  call for this chat. Resolve links through the app's own allowed routes;
+  never send an arbitrary tool string to a URL opener. A failed call gets
+  no link, and `show` never falls back to device-wide `open`.
+
+Use this mount for client config and catalog, session creation/list/detail,
+attention, pins, archive, existing-chat drafts, queue, turns, control, retry,
+approvals and review details, ordinary questions, goal and lineage reads,
+message events, SSE, replay and file transfers. Workspace bootstrap and live
+invalidation hints support the existing-session provider. The full sessions
+index's new-chat draft storage, admin, connections and voice are outside this
+mount. Use `compact=1` for coalesced event pages; `resultMode=compact`
+(also `result=compact`) is a separate, unsupported audit read.
+A direct media connection is
+not hidden by projecting HTTP responses. Existing relays without `textChoices`
+are unchanged.
+
 **Automations in the host.** `AutomationsPanel` from
 `@opengeni/react/automations` lists, creates and edits automations inside the
 host's own dialog or page, so people can have the agent pick a chat up again
@@ -189,6 +316,7 @@ A preset decides which features show and single keys switch them:
 | `shareLinks`: Share in the chat header, a read-only link anyone holding it can open | on | on | off |
 | `addCredits`: the new-chat page's "Add credits" button for people who manage billing (card billing only); the credits notice still shows when a model's credits run out | on | off | on |
 | `workbench`: the calm chat header (Share, panel and "…"; model, machine and Find in "…"; no status), the panel opening one tool at a time from a short list (with the chat's Details), and chats side by side on wide screens | on | on | off |
+| `messageRepositories`: a chip above each of the person's messages for every repository that message attached (`showMessageRepositories` on `MessageTimeline` and `SessionConversation`, default off); an override only, `SESSION_UI_PRESETS` doesn't list it | on | on | off |
 
 Everything else (model and effort, capabilities, repositories, runs on,
 secrets, usage limit, approvals and questions, goals, attachments, voice, find
@@ -290,6 +418,11 @@ import "@opengeni/react/this-computer.css";
   }}
 />
 ```
+
+If a download opens a local app store, set `shareUrl` on that download to the
+store's HTTPS listing. The install button still opens `url`. The note for a
+colleague and the link shown if copying fails use the first download's
+`shareUrl`, falling back to its `url`.
 
 For a product using the desktop kit, build `yourConnectUrl` with
 `computerConnectUrl({ scheme: "acme", webUrl, subjectId })` from
@@ -467,10 +600,17 @@ button styles do not replace those defaults; avoid targeting SDK descendants
 with higher-specificity host selectors. `packages/react/demo/standalone-controls.html`
 exercises this standalone path with deliberately conflicting host button CSS.
 Tailwind runtime variables are initialized only within those
-roots; independent defaults inherit without replacing host `--og-*` values,
-while scoped effective values keep derived tokens live. The additive
-`@opengeni/react/styles.css` bridge remains available when a Tailwind v4 host
-intentionally wants to compile the package utilities itself. Import one styling
+roots, in Tailwind's lowest `properties` cascade layer, so host content
+rendered inside a root keeps what its own layered utilities set; independent
+defaults inherit without replacing host `--og-*` values,
+while scoped effective values keep derived tokens live. `compiled.css` is for
+hosts that don't use Tailwind v4. A Tailwind v4 host must use the
+`@opengeni/react/styles.css` bridge instead (the setup is in
+[packages/react/README.md](../packages/react/README.md#tailwind-v4-hosts-use-the-bridge)):
+`compiled.css` is a separate Tailwind build with the same utility names, so on
+the host's own markup inside a root its unlayered copy of a utility such as
+`inline-flex` beats the host's layered `hidden` or `content-[…]`, while the
+bridge compiles both in one build. Import one styling
 path, not both. Theme, density, and brand overrides remain runtime `--og-*`
 tokens; portalled surfaces copy the effective tokens from their trigger onto
 their own standalone `.og-root`.
@@ -678,6 +818,35 @@ date or time in `modelContext`. Initial
 `modelContext` requires `initialMessage`; a realtime shell attaches context to a
 later delegation or finalized transcript entry instead. Values are trimmed,
 non-empty, and capped at 32768 characters.
+
+For the stock `useSessionConversation` and `useOpenGeniNativeSession` composers,
+return the current selection's `modelContext` and an opaque, non-empty
+`hostAttachmentId` together from `composerOptions.sendExtras`. Keep this getter
+pure: it also runs during render. `composerOptions.onSubmitted` gets the message
+input and its `clientEventId` at local submission, before delivery, without the
+local ID. Clear the submitted selection here, not when a network reply arrives.
+
+- The ID identifies an immutable snapshot in the host's own account-scoped
+  store. Read it on `composer.optimisticMessages` to identify pending or failed
+  messages. It follows the existing local queue's lifetime, including restarts
+  with persistent storage. It is not sent to the server, included in shared
+  drafts or available from history. `draftPersistence: "local"` is memory only.
+- A refused marked message stays on its failed row instead of returning text
+  alone. Retry uses the original context, even with a different selection in
+  the box. An uncertain retry keeps the same request ID; retry after a known
+  refusal gets a new one. Neither is another local submission.
+- For Edit, implement `composerOptions.restoreHostAttachment(id)`. Return true
+  only after synchronously restoring the same ID **and** original context to the
+  getter. If unavailable, explain this in the host and return false without
+  changing the selection. The row stays put. Editing starts a new draft; the
+  host owns its selection from then on. See the [native selection example](../packages/react-native/README.md#attach-the-current-selection-to-a-message).
+
+Omit the ID for ambient context that should not follow a refused message back
+to the composer. This keeps the ordinary draft and refusal behavior.
+
+For [optional native context collected on Send](../packages/react-native/README.md#optional-context-collected-on-send),
+use `prepareModelContext` with acknowledged persistence. Enrich the original
+operation before delivery, never the transport on each retry.
 
 ## Ports
 
@@ -1508,8 +1677,9 @@ Migration `1748_turn_failure_analytics_sidecars.sql` adds
 on the same pattern: one row per leased cursor with `failure_code`,
 `failure_origin` and `failure_recovery`, non-null only on `turn.failed` rows and
 only when the payload's `code`, `failureOrigin` and `recoveryHint` match their
-fixed formats (see [`goals.md`](goals.md)). Pump sinks already receive these
-fields in the `turn.failed` payload.
+fixed formats (see [`goals.md`](goals.md)); migration 2055 adds
+`customer_tool_server` to the origins it exports. Pump sinks already receive
+these fields in the `turn.failed` payload.
 
 
 An embedded host can project Opengeni's bounded durable session events and exact usage facts into

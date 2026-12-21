@@ -37,8 +37,10 @@ import {
   connectedSubscriptionsRefusedForOrigin,
   resolveCallerWorkspaceModelSelections,
   resolveDefaultSessionModelForSelections,
+  resolveCatalogSettings,
   resolveWorkspaceCatalogSettings,
   recordSessionUsageLimitEvent,
+  recordUnreportedModelCall,
   requireSessionUsageLimitAllows,
   type SessionUsageLimitMetricsSink,
   sessionUsageLimitRefusalFromError,
@@ -196,8 +198,8 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         } | null;
       }>;
       mapError: (error: unknown) => unknown;
-      /** Stateless caller provenance recorded with the usage. */
-      provenance?: Pick<ModelUsageSettlementInput, "initiator" | "initiatorContext">;
+      kind: "chat" | "embedding";
+      tenantLabel: string | undefined;
     },
   ): Promise<{ value: T; creditsChargedMicros: number | null }> {
     const chargesOpenGeniCredits = model.billing.metering === "opengeni_credits";
@@ -338,28 +340,36 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
     // plus any bring-your-own-key platform fee. Unknown (null) without a
     // usage report or when settlement failed, never a false 0.
     let creditsChargedMicros: number | null = null;
+    const attribution = {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      model: model.id,
+      sourceId,
+      statelessKind: hooks.kind,
+      initiator: {
+        kind:
+          input.grant.principalKind === "api_key" || input.grant.principalKind === "service"
+            ? ("service" as const)
+            : ("subject" as const),
+        subjectId: input.subjectId,
+      },
+      initiatorContext: {
+        modelCallId: input.requestId,
+        model: model.id,
+        ...(hooks.tenantLabel !== undefined ? { tenantLabel: hooks.tenantLabel } : {}),
+      },
+      ...(servedResidency ? { processingResidency: servedResidency } : {}),
+    } satisfies Partial<ModelUsageSettlementInput>;
     if (usage) {
       await withCreditDebitAttribution(creditDebitAttributionForGrant(input.grant), () =>
         // Execution settings carry the workspace catalog the price resolves from.
         settleModelUsage(settings, deps.db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          ...(hooks.provenance?.initiator
-            ? {
-                initiator: hooks.provenance.initiator,
-                ...(hooks.provenance.initiatorContext
-                  ? { initiatorContext: hooks.provenance.initiatorContext }
-                  : {}),
-              }
-            : {}),
-          model: model.id,
+          ...attribution,
           chargesOpenGeniCredits,
           countsTowardTokenCap,
           creditPolicyRevision: admission.creditPolicyRevision,
           ...(usage.gatewayBilling ? { gatewayBilling: usage.gatewayBilling } : {}),
           normalizedUsage: usage.normalizedUsage,
-          sourceId,
-          ...(servedResidency ? { processingResidency: servedResidency } : {}),
           ...(usageLimitSessionId ? { usageLimitSessionId } : {}),
           usageLimitMetrics: deps.usageLimitMetrics ?? null,
           // A failed task-usage receipt never suppresses the credit
@@ -422,6 +432,11 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         logSettlementFailure(error);
       });
     }
+    if (!usage) {
+      // Count a completed response even if it had no usage frame. Never run
+      // pricing, a fallback platform fee or a second task receipt for it.
+      await recordUnreportedModelCall(deps.db, attribution).catch(logSettlementFailure);
+    }
     const owed = owedReceipt as HeldSessionUsageReceipt | null;
     if (owed) {
       // Whatever the failure class, this task's known usage is still owed.
@@ -480,6 +495,8 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         ...(input.signal ? { signal: input.signal } : {}),
       };
       const { value: result, creditsChargedMicros } = await metered(input, model, {
+        kind: "chat",
+        tenantLabel: input.tenantLabel,
         prepare: async () => {
           const settings = await settingsWithModelProviderCredentials(deps.db, {
             accountId: input.accountId,
@@ -541,8 +558,12 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
       if (!providerKind) throw notAnEmbeddingModel(modelId);
       const upstreamModelId = modelId.slice(organizationDirectModelIdPrefix(providerKind).length);
       const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
-      // Four reads, no catalog build: the model row, the workspace's model
-      // policy, its EU setting and the connection's credential.
+      // Five reads, no workspace catalog build: the model row, the workspace's
+      // model policy, the deployment catalog, its EU setting and the
+      // connection's credential. The route is added to the deployment
+      // catalog, never to the process environment: with a database catalog
+      // the environment's model registry only supplies host transports and
+      // doesn't read as a catalog.
       const { row, policy, residencySettings, credential } = await withAccessGrantSessionRlsContext(
         deps,
         input.grant,
@@ -554,7 +575,9 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
               upstreamModelId,
             }),
             getWorkspaceModelPolicy(deps.db, input.workspaceId),
-            settingsWithInferenceResidency(deps.db, { ...scope, settings: deps.settings }),
+            resolveCatalogSettings(deps.db, catalogSource).then(({ settings }) =>
+              settingsWithInferenceResidency(deps.db, { ...scope, settings }),
+            ),
           ]);
           const active = found && found.retiredAt === null ? found : null;
           return {
@@ -597,8 +620,9 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         }).allowed
       )
         throw modelNotFound(modelId);
-      const tenantLabel = input.request.tenantLabel;
       const { value: result } = await metered(input, model, {
+        kind: "embedding",
+        tenantLabel: input.request.tenantLabel,
         prepare: async () => settings,
         dispatch: async (prepared) => {
           const value = await withInferenceResidency(prepared, () =>
@@ -633,20 +657,6 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
           };
         },
         mapError: publicEmbeddingsError,
-        provenance: {
-          initiator: {
-            kind:
-              input.grant.principalKind === "api_key" || input.grant.principalKind === "service"
-                ? "service"
-                : "subject",
-            subjectId: input.subjectId,
-          },
-          initiatorContext: {
-            modelCallId: input.requestId,
-            model: model.id,
-            ...(tenantLabel !== undefined ? { tenantLabel } : {}),
-          },
-        },
       });
       return { model: model.id, body: result.body };
     },
@@ -789,7 +799,10 @@ function reasoningEffortFor(
  */
 export function servedBySingleModelCalls(selection: WorkspaceModelSelection): boolean {
   const source = selection.model.credentialSource;
-  return !(source.kind === "connected_subscription" && source.provider === "xai");
+  return !(
+    source.kind === "connected_subscription" &&
+    (source.provider === "xai" || source.provider === "antigravity")
+  );
 }
 
 /**

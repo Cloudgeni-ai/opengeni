@@ -1,21 +1,5 @@
 [
   {
-    "file": "test/e2e/timeline-exchange-fold.browser.e2e.ts",
-    "test": "expanding live work pulls its progress notes into the row at 1280px",
-    "issue": "https://github.com/Cloudgeni-ai/opengeni/issues/7550",
-    "reason": "The prompt above the notes sometimes jumps about 580px when the work row opens at 1280px.",
-    "added": "2026-11-11",
-    "expires": "2026-12-11"
-  },
-  {
-    "file": "scripts/build-publishable-packages.test.ts",
-    "test": "keeps active B authoritative against stale A and interposing C",
-    "issue": "https://github.com/Cloudgeni-ai/opengeni/issues/7551",
-    "reason": "One of three concurrent builders sometimes exits 1 without output; a suspected race in the build cache lock.",
-    "added": "2026-11-11",
-    "expires": "2026-12-11"
-  },
-  {
     "file": "test/e2e/session-pins.browser.e2e.ts",
     "test": "normalizes search-only creators and counts hierarchical browse roots",
     "issue": "https://github.com/Cloudgeni-ai/opengeni/issues/7552",

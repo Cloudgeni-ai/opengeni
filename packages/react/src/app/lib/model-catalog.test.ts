@@ -41,6 +41,18 @@ describe("workspace model catalog projection", () => {
     expect(rows.map((row) => row.id)).toEqual(["gpt-5.6-sol"]);
   });
 
+  test("a redirected model id finds the row of the model it now runs on", () => {
+    const successor = {
+      ...catalogModel("azure-sol/gpt-6.2-sol"),
+      aliases: ["azure-sol/gpt-6.1-sol"],
+    };
+    const rows = projectPickerRows(t, [successor, catalogModel("azure-sol/gpt-6.1-sol-other")]);
+    expect(findPickerRow(rows, "azure-sol/gpt-6.1-sol")?.id).toBe("azure-sol/gpt-6.2-sol");
+    expect(findPickerRow(rows, "azure-sol/gpt-6.1-sol-other")?.id).toBe(
+      "azure-sol/gpt-6.1-sol-other",
+    );
+  });
+
   test("Amazon Bedrock (deployment IAM) rows from the catalog are selectable", () => {
     // The row the API returns for a Bedrock model with only IAM credentials.
     const bedrock: WorkspaceModelCatalogModel = {

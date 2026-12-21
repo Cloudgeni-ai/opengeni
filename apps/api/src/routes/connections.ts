@@ -52,6 +52,8 @@ import {
   WORKSPACE_OPENROUTER_CONNECTION_ROLE,
   WORKSPACE_ELEVENLABS_CONNECTION_DOMAIN,
   WORKSPACE_ELEVENLABS_CONNECTION_ROLE,
+  WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN,
+  WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_ROLE,
   opperCredentialProblem,
@@ -89,6 +91,7 @@ import {
   UpdateConnectionRequest,
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY,
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_ID_METADATA_KEY,
+  directModelConnectionSpec,
   stableJson,
 } from "@opengeni/contracts";
 import {
@@ -199,6 +202,7 @@ import {
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { parseRequestBody, parseRequestJson, requestValidationError } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
+import { listPriceSettings } from "./organization-model-providers";
 import { prepareOAuthGrantDisconnect } from "../integrations/oauth-grant-revocation";
 import { parsePathParam } from "../http/path-identifier";
 
@@ -234,19 +238,28 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       await listConnectionsMetadata(db, workspaceId, grant.subjectId),
       await nangoBackendsFor(db, settings),
     );
+    // The personal setup permission sees only the caller's own accounts.
+    const visible =
+      reach === "all"
+        ? connections
+        : connections.filter((connection) => connection.subjectId === grant.subjectId);
+    // A workspace model key says whether its usage gets a cost estimate,
+    // judged against the deployment's model catalog.
+    const priceSettings =
+      reach === "all" && visible.some((connection) => directModelConnectionSpec(connection))
+        ? await listPriceSettings(deps)
+        : null;
     return c.json(
       ListConnectionsResponse.parse({
-        // The personal setup permission sees only the caller's own accounts.
         connections: withAccountIdentityState(
-          reach === "all"
-            ? connections.map((connection) => {
-                // A workspace model key says whether its usage gets a cost estimate.
-                const listPriceKnown = workspaceModelKeyListPriceKnown(settings, connection);
+          priceSettings
+            ? visible.map((connection) => {
+                const listPriceKnown = workspaceModelKeyListPriceKnown(priceSettings, connection);
                 return listPriceKnown === undefined
                   ? connection
                   : { ...connection, listPriceKnown };
               })
-            : connections.filter((connection) => connection.subjectId === grant.subjectId),
+            : visible,
         ),
       }),
     );
@@ -387,7 +400,12 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
         // doesn't set them, come from the endpoint's own model listing.
         if (config.data.provider === "openai_compatible" && config.data.reasoning === undefined) {
           const reasoning = await discoverCompatibleModelReasoning(
-            { baseUrl: directModelBaseUrl(config.data), model: config.data.model },
+            {
+              baseUrl: directModelBaseUrl(config.data),
+              model: config.data.model,
+              authHeader: config.data.authHeader,
+              apiVersion: config.data.apiVersion,
+            },
             payload.credential.apiKey as string,
             modelFetch,
           );
@@ -2064,6 +2082,12 @@ function workspaceProviderApiKeyConnectionKind(input: {
     return "elevenlabs";
   }
   if (
+    providerDomain === WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN &&
+    input.metadata?.credentialRole === WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE
+  ) {
+    return "openai_live";
+  }
+  if (
     providerDomain === WORKSPACE_OPPER_CONNECTION_DOMAIN &&
     input.metadata?.credentialRole === WORKSPACE_OPPER_CONNECTION_ROLE
   ) {
@@ -2217,9 +2241,17 @@ function workspaceProviderCredentialMetadata(
     [OPPER_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY]: _opperOperationDigest,
     ...effectiveMetadata
   } = metadata ?? {};
-  for (const role of ["anthropic", "claude_subscription", "elevenlabs"]) {
+  for (const role of ["anthropic", "claude_subscription", "elevenlabs", "openai_live"]) {
     delete effectiveMetadata[`${role}CredentialOperationId`];
     delete effectiveMetadata[`${role}CredentialOperationDigest`];
+  }
+  if (providerKind === "openai_live") {
+    // The region picks the API host the key is sent to; nothing else may.
+    const region = effectiveMetadata.region ?? "us";
+    if (region !== "us" && region !== "eu") {
+      throw new HTTPException(422, { message: 'OpenAI live voice region must be "us" or "eu"' });
+    }
+    effectiveMetadata.region = region;
   }
   return {
     ...effectiveMetadata,

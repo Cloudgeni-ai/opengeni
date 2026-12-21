@@ -174,7 +174,8 @@ always works.
 - It meters the calendar-month counters every workspace keeps, so turning it
   on mid-month counts what the month has already spent.
 - Work paid by the person's own model plans or keys spends no credits, so
-  it never counts and never stops.
+  by default it never counts and never stops. Set
+  `personalWorkspaceUnbilledUsage: "list_price"` to count it too (see below).
 - It applies to the running month only. A past month reads without a limit:
   the organization keeps no history of the setting.
 - There are no threshold notifications for it; the person sees it on their
@@ -184,7 +185,9 @@ always works.
 
 `unbilledUsage` decides how model calls that debit no Opengeni credits count:
 calls on a connected subscription, workspace- or organization-owned provider
-keys, and deployments that run without credit billing.
+keys, and models the deployment pays for (for example Amazon Bedrock) on
+deployments that run without credit billing. The same rule applies whatever
+pays for the call.
 
 - `"ignore"` (the default) keeps the allowance credit-only, as described above.
 - `"list_price"` counts each such call at its configured list-price estimate,
@@ -195,8 +198,30 @@ keys, and deployments that run without credit billing.
 
 A call without a configured list price for its model is not counted; check
 that every model your workspace can select has list pricing before relying on
-the ceiling. Credit-funded calls are always counted from their actual debit,
+the ceiling. An organization owner or admin can price a model the deployment
+runs but leaves unpriced; see
+[What the deployment's own unpriced models cost](model-providers.md#what-the-deployments-own-unpriced-models-cost). Credit-funded calls are always counted from their actual debit,
 so one call is never counted twice.
+
+A shared workspace sets `unbilledUsage` on its budget. A Personal workspace
+without a budget of its own follows its organization:
+
+```ts
+await og.updateOrganizationPrivacySettings(organizationId, {
+  personalWorkspaceUnbilledUsage: "list_price", // "ignore", the default, counts only credits
+});
+```
+
+With `"list_price"`, Personal workspaces count that usage toward the per-person
+limit, and their usage reads (`/usage`, `/usage/me`, the console's Usage page
+and the composer's notice) include it. Usage reads report the rule in effect as
+`unbilledUsage`. The same people and keys as the limit change it, agents never
+do, and `OPENGENI_USAGE_ALLOWANCES_ENABLED=false` refuses turning it on. A
+change does not recount calls already counted. Unlike a budget's own switch, it
+also applies to calls still waiting to be counted when it is made, normally the
+last second or so of usage. In the console, both switches are labeled "Count usage
+not paid with credits": on a shared workspace's budget page, and for Personal
+workspaces under Organization settings → Billing.
 
 | Operation | Required authority |
 | --- | --- |

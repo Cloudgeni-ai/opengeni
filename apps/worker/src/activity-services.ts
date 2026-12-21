@@ -57,6 +57,7 @@ export function createSharedActivityServices(
       const dbClient = dependencies.db
         ? null
         : createDb(settings.databaseUrl, {
+            serviceName: "worker",
             ...(searchPath ? { searchPath } : {}),
             rlsStrategy: settings.rlsStrategy,
             ...databasePoolOptions(settings),

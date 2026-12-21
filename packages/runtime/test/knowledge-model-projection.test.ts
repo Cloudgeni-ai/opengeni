@@ -426,7 +426,12 @@ describe("Knowledge discovery model projection", () => {
       expect(card).not.toHaveProperty("revision");
       expect(card).not.toHaveProperty("version");
       expect(card).not.toHaveProperty("excerpts");
+      // The searched revision travels with an offset, and only with one.
+      const positional = "at" in card || "more" in card;
+      expect(card.revisionId).toBe(positional ? entry.revision.id : undefined);
     });
+    expect(compact.entries.some((card: Json) => "revisionId" in card)).toBe(true);
+    expect(compact.entries.some((card: Json) => !("revisionId" in card))).toBe(true);
     expect(JSON.stringify(original)).toBe(stored);
   });
 
@@ -515,7 +520,127 @@ describe("Knowledge discovery model projection", () => {
     const passage = entry.excerpts.find((excerpt: Json) => excerpt.field === "content");
     expect(passage.start).toBe(1_040);
     expect(compact.entries[0].snippet).toBe(passage.text.slice(0, 200).trimEnd());
+    // Where the passage starts, so knowledge_get can open the entry there.
+    expect(compact.entries[0].at).toBe(1_040);
+    expect(compact.entries[0]).not.toHaveProperty("more");
     expect(compact.readWith).toBe("knowledge_get");
+  });
+
+  test("a card with an offset names the revision the offset was measured in", () => {
+    // The entry can be republished between the search and the read; the same
+    // offset in a newer revision is other text.
+    const published = entrySummary({
+      label: "offset-published",
+      title: "Published long note",
+      contentLength: 3_000,
+      view: "published",
+      chunk: 1,
+      newerPending: true,
+    });
+    const pending = entrySummary({
+      label: "offset-pending",
+      title: "Pending long note",
+      contentLength: 3_000,
+      view: "needs_review",
+      chunk: 1,
+      correction: true,
+    });
+    const [first, second] = compactOf(SEARCH, {
+      entries: [published, pending],
+      nextCursor: null,
+    }).entries;
+    // The revision that was searched: not the newer proposal above a published
+    // match, and the proposal itself for a pending match.
+    expect(first).toMatchObject({ at: 1_040, revisionId: published.revision.id });
+    expect(first.revisionId).toBe(published.publishedRevisionId);
+    expect(first.revisionId).not.toBe(published.latestRevisionId);
+    expect(second).toMatchObject({
+      at: 1_040,
+      outcome: "pending",
+      revisionId: pending.revision.id,
+    });
+    expect(second.revisionId).toBe(pending.latestRevisionId);
+    // The same card on the Docs server.
+    const docs = projectKnowledgeToolResultForModel(
+      DOCS_SEARCH,
+      textResult({ entries: [published], nextCursor: null }),
+    );
+    expect(JSON.parse(textOf(docs)).entries[0].revisionId).toBe(published.revision.id);
+  });
+
+  test("a snippet from the start of the entry or from the preview carries no offset", () => {
+    const first = entrySummary({
+      label: "first-chunk",
+      title: "First chunk note",
+      contentLength: 3_000,
+      view: "published",
+      chunk: 0,
+    });
+    const unindexed = entrySummary({
+      label: "no-chunk",
+      title: "Unindexed long note",
+      contentLength: 3_000,
+      view: "published",
+      chunk: null,
+    });
+    const compact = compactOf(SEARCH, { entries: [first, unindexed], nextCursor: null });
+    expect(first.excerpts.find((excerpt: Json) => excerpt.field === "content").start).toBe(0);
+    for (const card of compact.entries) {
+      expect(card.snippet).toBeTruthy();
+      expect(card).not.toHaveProperty("at");
+      expect(card).not.toHaveProperty("more");
+      // No offset, so no revision: the card stays as small as it was.
+      expect(card).not.toHaveProperty("revisionId");
+    }
+    // A further passage is an offset too, even when the snippet has none.
+    first.excerpts.push({
+      field: "content",
+      start: 2_080,
+      end: 3_000,
+      text: prose(21, 920),
+    });
+    const withMore = compactOf(SEARCH, { entries: [first], nextCursor: null }).entries[0];
+    expect(withMore).not.toHaveProperty("at");
+    expect(withMore.more.map((passage: Json) => passage.at)).toEqual([2_080]);
+    expect(withMore.revisionId).toBe(first.revision.id);
+  });
+
+  test("further passages of a long source are listed with their offsets", () => {
+    const entry = entrySummary({
+      label: "many-passages",
+      title: "Supplier agreement",
+      contentLength: 60_000,
+      view: "published",
+      chunk: 2,
+      kind: "source",
+      sourceKind: "file",
+    });
+    const best = entry.excerpts.find((excerpt: Json) => excerpt.field === "content");
+    const passage = (start: number, seed: number): Json => ({
+      field: "content",
+      start,
+      end: start + 1_200,
+      text: prose(seed, 1_200),
+    });
+    // The second overlaps the best passage (a neighbouring index chunk), the
+    // title match is not a passage, and the fifth is past the card's limit.
+    entry.excerpts = [
+      best,
+      passage(best.end - 160, 11),
+      { field: "title", start: 0, end: 8, text: "Supplier" },
+      passage(31_200, 12),
+      passage(0, 13),
+      passage(48_000, 14),
+    ];
+    KnowledgeEntryListResponse.parse({ entries: [entry], nextCursor: null });
+    const card = compactOf(SEARCH, { entries: [entry], nextCursor: null }).entries[0];
+    expect(card.at).toBe(best.start);
+    expect(card.revisionId).toBe(entry.revision.id);
+    expect(card.more).toEqual([
+      { at: 31_200, snippet: prose(12, 1_200).slice(0, 120).trimEnd() },
+      { at: 0, snippet: prose(13, 1_200).slice(0, 120).trimEnd() },
+    ]);
+    expect(card).not.toHaveProperty("excerpts");
   });
 
   test("state that differs from the defaults is kept", () => {

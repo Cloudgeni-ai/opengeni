@@ -12,12 +12,22 @@ export type FailureOrigin =
   | "customer_plan"
   | "customer_tool_server";
 
+/**
+ * `provider_stream_failed`: the provider started answering (HTTP success)
+ * and then ended its stream with an error nothing more specific classified.
+ * On a provider the customer connects and pays for (their endpoint, key or
+ * subscription) that is their provider failing; on a deployment-paid
+ * provider it stays ours (the `customerManaged` check comes first). The
+ * worker records no such code when the provider itself labels the error a
+ * rejected request, which can be our request's shape (as REQUEST_SHAPE_STATUSES).
+ */
 const CUSTOMER_PROVIDER_CODES = new Set([
   "provider_quota_exhausted",
   "provider_rate_limited",
   "provider_billing_error",
   "codex_usage_limit_reached",
   "codex_plan_entitlement",
+  "provider_stream_failed",
 ]);
 /**
  * The organization's own plan refused a sandbox: no paid plan or credit, a
@@ -151,6 +161,7 @@ const CUSTOMER_PROVIDER_IDS = new Set([
   "organization-claude-subscription",
   "codex-subscription",
   "supergrok-subscription",
+  "antigravity-subscription",
   "claude-subscription",
 ]);
 export function isCustomerManagedMetricProvider(provider: string): boolean {

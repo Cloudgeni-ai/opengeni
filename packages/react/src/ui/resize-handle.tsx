@@ -240,8 +240,8 @@ export function ResizeHandle({
           className={cn(
             "absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-[width,background-color] duration-150 motion-reduce:transition-none",
             dragging
-              ? "w-0.5 bg-brand/70"
-              : "bg-transparent group-hover:w-0.5 group-hover:bg-border-strong group-focus-visible:w-0.5 group-focus-visible:bg-og-accent",
+              ? "w-0.5 bg-og-accent/70"
+              : "bg-transparent group-hover:w-0.5 group-hover:bg-og-border-strong group-focus-visible:w-0.5 group-focus-visible:bg-og-accent",
           )}
         />
       </div>

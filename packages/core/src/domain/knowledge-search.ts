@@ -15,11 +15,13 @@ import {
   withKnowledgeQueryAccountLock,
   type Database,
   type KnowledgeContext,
+  type KnowledgeEntryListOptions,
   type CreditDebitAttribution,
 } from "@opengeni/db";
 import type { DocumentEmbedder } from "@opengeni/documents";
 import type { z } from "zod";
 import { documentEmbeddingCostMicros, paidDocumentEmbedding } from "../billing/limits";
+import { withInternalEmbeddingUsage } from "../billing/internal-embedding-usage";
 import { sideFeatureRegionRestrictedError } from "@opengeni/runtime";
 import { knowledgeEmbeddingTarget, sideFeatureAllowedForWorkspace } from "../side-feature-routes";
 import { workspaceCreditsDisabled } from "./workspace-credits";
@@ -75,6 +77,8 @@ export async function searchKnowledgeEntries(
    * but still needs the declarations.
    */
   residencySettings: SideFeatureResidencySettings | undefined = settings,
+  /** Passed to every read of this search; see `KnowledgeEntryListOptions`. */
+  options: KnowledgeEntryListOptions = {},
 ): Promise<KnowledgeEntryListResponse> {
   const request = KnowledgeEntryListRequest.parse(input);
   // Copy trusted actor fields before any provider/lock await. Request lifetime
@@ -88,13 +92,15 @@ export async function searchKnowledgeEntries(
         : { kind: "unknown" };
   if (!request.query || request.mode === "keyword") {
     return {
-      ...(await listKnowledgeEntries(db, context, request)),
+      ...(await listKnowledgeEntries(db, context, request, undefined, options)),
       searchMode: "keyword" as const,
     };
   }
   // Hybrid queries are natural language, not a conjunction of every synonym.
   // Keep lexical recall useful when embeddings or vector indexing are unavailable.
-  // Explicit keyword syntax and keyword-mode queries retain their exact semantics.
+  // Explicit keyword syntax and keyword-mode queries pass through unchanged; the
+  // keyword reader itself matches any meaningful word and ranks entries holding
+  // more, and rarer, query words first.
   const lexicalQuery =
     /^[\p{L}\p{N}\s]+$/u.test(request.query) && !/\bOR\b/i.test(request.query)
       ? [...new Set(request.query.trim().split(/\s+/u))].map((term) => `"${term}"`).join(" OR ")
@@ -109,7 +115,13 @@ export async function searchKnowledgeEntries(
   ) => {
     if (request.mode === "vector") throw error;
     return {
-      ...(await listKnowledgeEntries(queryDb, context, { ...retrievalRequest, mode: "keyword" })),
+      ...(await listKnowledgeEntries(
+        queryDb,
+        context,
+        { ...retrievalRequest, mode: "keyword" },
+        undefined,
+        options,
+      )),
       searchMode: "keyword" as const,
       fallbackReason,
     };
@@ -183,7 +195,23 @@ export async function searchKnowledgeEntries(
         : undefined;
     try {
       if (!provider) throw resolveError;
-      const values = await provider.embedQuery(request.query!);
+      const queryEmbedder = provider;
+      const embed = () => queryEmbedder.embedQuery(request.query!);
+      // Each provider request gets its own usage record, written off this
+      // path on the root handle so a rolled-back search keeps it.
+      const values = settings
+        ? await withInternalEmbeddingUsage(
+            {
+              db,
+              settings,
+              accountId: context.accountId,
+              workspaceId: context.workspaceId,
+              purpose: "knowledge_search",
+              ...(processingResidency ? { processingResidency } : {}),
+            },
+            embed,
+          )
+        : await embed();
       if (
         values.length !== provider.dimensions ||
         values.some((value) => !Number.isFinite(value)) ||
@@ -198,7 +226,13 @@ export async function searchKnowledgeEntries(
     }
     // Read before billing, in the same transaction for the paid mode. Failure
     // here leaves no customer charge and no vector result to return.
-    const found = await listKnowledgeEntries(queryDb, context, retrievalRequest, embedding);
+    const found = await listKnowledgeEntries(
+      queryDb,
+      context,
+      retrievalRequest,
+      embedding,
+      options,
+    );
     if (settings) {
       const usageId = crypto.randomUUID();
       await recordUsageEvent(queryDb, {

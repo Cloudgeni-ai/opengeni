@@ -1,14 +1,13 @@
 /* ----------------------------------------------------------------------------
    @opengeni/react — Tailwind v4 theme bridge + component keyframes
 
-   Consumers import this once inside their Tailwind entry CSS, with the
-   stylesheets the README's source-bridge section explains (responsive.css
-   for container-measured composers, app.css for the session app):
+   Consumers import this once inside their Tailwind entry CSS, with
+   responsive.css for container-measured composers (the README's
+   source-bridge section explains both):
 
      @import "tailwindcss";
      @import "@opengeni/react/styles.css";
      @import "@opengeni/react/responsive.css";
-     @import "@opengeni/react/app.css";
      @source "../node_modules/@opengeni/react/src";
 
    The @source directive makes Tailwind compile the utility classes used by
@@ -16,11 +15,30 @@
    (plain CSS variables) — override those to rebrand; this file only maps them
    into Tailwind utility names (`bg-og-surface-1`, `text-og-fg-muted`,
    `rounded-og-md`, `shadow-og-glow`, `font-og-mono`, ...).
+
+   Every theme name the components read carries `og`, so a host theme that
+   defines `rounded-md`, `border-border`, `chart-1` or `shadow-sm` for its own
+   markup never restyles Opengeni, and this file defines no generic theme
+   name of its own for the host's markup to pick up. The session app's rules
+   come scoped to `.og-root` (session-app.css): nothing here styles the host's
+   page outside a root.
    -------------------------------------------------------------------------- */
 
 @import "./tokens.css";
 @import "./effective-tokens.css";
 @import "./session-capability.css";
+@import "./session-app.css";
+
+/* The session app's dark variant: the same `.dark` ancestor class compiled.css
+   uses, owned by Opengeni so it never follows (or redefines) the host's own
+   `dark` variant. */
+@custom-variant og-dark (&:where(.dark, .dark *));
+
+/* The hover wash on something that has its own fill: the same hover token,
+   layered over the fill instead of replacing it. */
+@utility og-hover-layer {
+  background-image: linear-gradient(var(--og-color-hover), var(--og-color-hover));
+}
 
 /* Fade only the dimming, not the panel nested inside it. Radix's portal and
    overlay use a CSS animation (not a transition) to hold the node on close.
@@ -222,11 +240,7 @@
 @theme inline {
   --font-og-sans: var(--og-font-sans);
   --font-og-mono: var(--og-font-mono);
-  /* Compatibility aliases still used by published components and the exact
-     dropdown primitives shared with the web app. Keep the public stylesheet
-     self-contained instead of requiring consumers to copy the app theme. */
-  --font-sans: var(--og-font-sans);
-  --font-mono: var(--og-font-mono);
+  --font-og-display: "DM Sans Variable", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
 
   /* Type ramp. Runtime values live in tokens.css so an embedder can tune the
      complete SDK subtree without rebuilding Tailwind. The control/menu tokens
@@ -248,8 +262,9 @@
   --text-og-composer--line-height: var(--og-line-height-composer);
   --text-og-composer-wide: var(--og-font-size-composer-wide);
   --text-og-composer-wide--line-height: var(--og-line-height-composer-wide);
-  --text-2xs: 0.6875rem;
-  --text-2xs--line-height: 1rem;
+  /* A fixed 11px caption, unlike text-og-xs, which follows the density. */
+  --text-og-2xs: 0.6875rem;
+  --text-og-2xs--line-height: 1rem;
 
   --color-og-bg: var(--og-color-bg);
   --color-og-canvas: var(--og-color-canvas);
@@ -289,61 +304,16 @@
   --color-og-danger: var(--og-color-danger);
   --color-og-danger-fill: var(--og-color-danger-fill);
   --color-og-danger-fg: var(--og-color-danger-fg);
-
-  --color-bg: var(--og-color-bg);
-  --color-canvas: var(--og-color-canvas);
-  --color-selection: var(--og-color-selection);
-  --color-hover: var(--og-color-hover);
-  --color-surface: var(--og-color-surface-1);
-  --color-surface-2: var(--og-color-surface-2);
-  --color-surface-3: var(--og-color-surface-3);
-  --color-border: var(--og-color-border);
-  --color-border-strong: var(--og-color-border-strong);
-  --color-fg: var(--og-color-fg);
-  --color-fg-label: var(--og-color-fg-label);
-  --color-fg-muted: var(--og-color-fg-muted);
-  --color-fg-subtle: var(--og-color-fg-subtle);
-  --color-brand: var(--og-color-accent);
-  --color-brand-strong: var(--og-color-accent-deep);
-  --color-brand-fg: var(--og-color-accent-fg);
-  --color-status-queued: var(--og-color-status-queued);
-  --color-status-running: var(--og-color-status-running);
-  --color-status-idle: var(--og-color-status-idle);
-  --color-status-waiting: var(--og-color-status-waiting);
-  --color-status-success: var(--og-color-status-idle);
-  --color-status-failed: var(--og-color-status-failed);
-  --color-status-cancelled: var(--og-color-status-cancelled);
-  --color-danger: var(--og-color-danger);
-
-  --color-background: var(--color-bg);
-  --color-foreground: var(--color-fg);
-  --color-card: var(--color-surface);
-  --color-card-foreground: var(--color-fg);
-  --color-popover: var(--color-surface);
-  --color-popover-foreground: var(--color-fg);
-  --color-primary: var(--og-color-primary);
-  --color-primary-foreground: var(--og-color-primary-fg);
-  --color-primary-border: var(--og-color-primary-border);
-  --color-primary-hover: var(--og-color-primary-hover);
-  --color-secondary: var(--og-color-selection);
-  --color-secondary-foreground: var(--og-color-fg-muted);
-  --color-muted: var(--color-surface-2);
-  --color-muted-foreground: var(--color-fg-muted);
-  --color-accent: var(--color-surface-2);
-  --color-accent-foreground: var(--color-fg);
-  --color-destructive: var(--og-color-danger);
-  --color-destructive-filled: var(--og-color-danger-fill);
-  --color-destructive-foreground: var(--og-color-danger-fg);
-  --color-input: var(--color-surface-2);
-  --color-ring: var(--color-brand);
-  --color-sidebar: var(--color-surface);
-  --color-sidebar-foreground: var(--color-fg);
-  --color-sidebar-primary: var(--og-color-primary);
-  --color-sidebar-primary-foreground: var(--og-color-primary-fg);
-  --color-sidebar-accent: var(--color-surface-2);
-  --color-sidebar-accent-foreground: var(--color-fg);
-  --color-sidebar-border: var(--color-border);
-  --color-sidebar-ring: var(--color-brand);
+  /* Chats with an update (unread, following up): teal in either scheme. */
+  --color-og-session-update: light-dark(#0f766e, #5ad4c5);
+  /* Data series in fixed order (speakers, Insights); session-app.css holds
+     the palette per theme. */
+  --color-og-chart-1: var(--og-chart-1);
+  --color-og-chart-2: var(--og-chart-2);
+  --color-og-chart-3: var(--og-chart-3);
+  --color-og-chart-4: var(--og-chart-4);
+  --color-og-chart-5: var(--og-chart-5);
+  --color-og-chart-6: var(--og-chart-6);
 
   --radius-og-xs: var(--og-radius-xs);
   --radius-og-sm: var(--og-radius-sm);
@@ -351,15 +321,23 @@
   --radius-og-lg: var(--og-radius-lg);
   --radius-og-xl: var(--og-radius-xl);
   --radius-og-composer: var(--og-radius-composer);
-  --radius-sm: var(--og-radius-sm);
-  --radius-md: var(--og-radius-md);
-  --radius-lg: var(--og-radius-lg);
-  --radius-xl: var(--og-radius-xl);
 
   --shadow-og-sm: var(--og-shadow-sm);
   --shadow-og-md: var(--og-shadow-md);
   --shadow-og-lg: var(--og-shadow-lg);
   --shadow-og-glow: var(--og-shadow-glow);
+
+  /* Tailwind's stock radius and shadow steps the components use, pinned under
+     og names (`og-tw-*`), so a host theme that redefines `rounded-2xl` or
+     `shadow-sm` can't change them. */
+  --radius-og-tw-xs: 0.125rem;
+  --radius-og-tw-2xl: 1rem;
+  --shadow-og-tw-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-og-tw-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  --shadow-og-tw-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --shadow-og-tw-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --shadow-og-tw-xl: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
+  --shadow-og-tw-2xl: 0 25px 50px -12px rgb(0 0 0 / 0.25);
 
   --ease-og-out: var(--og-ease-out);
   --ease-og-in-out: var(--og-ease-in-out);
@@ -370,14 +348,15 @@
   --animate-og-blink: og-blink 1s steps(2, start) infinite;
   --animate-og-shimmer: og-shimmer 2.2s linear infinite;
   --animate-og-spin: og-spin 0.9s linear infinite;
-  --animate-spin: og-spin 1s linear infinite;
-  --animate-pulse: og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  /* Tailwind's stock spin, pulse and ping timings on Opengeni's keyframes. */
+  --animate-og-tw-spin: og-spin 1s linear infinite;
+  --animate-og-tw-pulse: og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  --animate-og-tw-ping: og-ping 1s cubic-bezier(0, 0, 0.2, 1) infinite;
   /* Loading placeholders: invisible for the first 250ms so fast loads never
      blink a skeleton, then a short fade into the usual pulse. */
   --animate-og-skeleton:
     og-skeleton-reveal 160ms var(--og-ease-out) 250ms backwards,
     og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 410ms infinite;
-  --animate-ping: og-ping 1s cubic-bezier(0, 0, 0.2, 1) infinite;
   --animate-og-waveform: og-waveform 1.15s var(--og-ease-in-out) infinite;
   /* Manual disclose — snappy. Auto settle-collapse is the slow path below. */
   --animate-og-expand: og-expand var(--og-duration-disclose) var(--og-ease-in-out);
@@ -790,23 +769,29 @@
   }
 }
 
-/* A phone footer cannot fit capture chrome beside model, realtime, Pause, and
-   Send controls. While voice input owns the microphone, reserve the row for its
-   Cancel/Stop actions so unrelated Pause chrome cannot masquerade as Stop.
-   Dictation sits with the trailing actions, so that group stays for it alone. */
+/* While dictation records or transcribes it owns the whole footer row, at
+   every width: its × , waveform and Done fill the row, and nothing else
+   (attach, model, live voice, Queue, Stop, Send) sits beside them to be
+   mistaken for one of its buttons. The normal row comes back when it
+   finishes. Dictation sits with the trailing actions, so that group takes
+   the row and keeps only it. */
+.og-composer-footer[data-footer-transcription-capturing] > :not(.og-composer-actions) {
+  display: none;
+}
+
+.og-composer-footer[data-footer-transcription-capturing] .og-composer-actions {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 0;
+}
+
+.og-composer-footer[data-footer-transcription-capturing]
+  .og-composer-actions
+  > :not([data-transcription-capturing]) {
+  display: none;
+}
+
 @media (max-width: 39.999rem) {
-  .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-controls
-    > :not([data-transcription-capturing]) {
-    display: none;
-  }
-
-  .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-actions
-    > :not([data-transcription-capturing]) {
-    display: none;
-  }
-
   /* A saved recording or voice error needs its explanation to be readable:
      give it the controls row (Send stays) instead of an ellipsis. */
   .og-composer-footer[data-footer-transcription-attention]

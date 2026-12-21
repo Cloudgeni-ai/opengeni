@@ -9,6 +9,8 @@ import { normalizeProtocolJsonValue } from "./protocol-json";
 
 export const OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY = "__opengeniMcpResultV1" as const;
 export const OPENGENI_INNER_MCP_CUSTOM_DATA_KEY = "__opengeniInnerMcpCustomData" as const;
+/** The first block the model sees of an MCP result marked as an error. */
+export const MCP_ERROR_RESULT_MARKER = "The tool reported an error.";
 
 const SDK_RESULT_PROJECTION = Symbol("opengeni.sdkMcpResultProjection");
 const MCP_RESULT_BRIDGE_EXTRACTORS = new WeakSet<McpCustomDataExtractor>();
@@ -41,10 +43,37 @@ export function sdkModelOutputForServer(
 
 /** Image types every supported model provider accepts as inline input. */
 const MODEL_IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** Audio types a recording excerpt is cut as. */
+const MODEL_AUDIO_MEDIA_TYPES = new Set(["audio/mpeg", "audio/wav"]);
+/**
+ * `_meta` key of an audio block that Opengeni cut from a recording for a
+ * model that takes audio input. It counts only on a result of the built-in
+ * `recording_audio` tool (see `withRecordingExcerptAudioForSdk`); any other
+ * tool's audio, external MCP servers' included, stays a short text note.
+ */
+export const RECORDING_EXCERPT_AUDIO_META_KEY = "opengeni/recording-excerpt" as const;
+
+/** The built-in tool whose results may carry recording audio for the model. */
+export const RECORDING_AUDIO_TOOL_IDENTITY = {
+  serverId: "opengeni",
+  toolName: "recording_audio",
+} as const;
+
+/** Whether a catalog identity is the built-in recording audio tool. */
+export function isRecordingAudioToolIdentity(
+  catalog: { identity: { serverId: string; toolName: string }; source?: string } | undefined,
+): boolean {
+  return (
+    catalog?.source === "opengeni" &&
+    catalog.identity.serverId === RECORDING_AUDIO_TOOL_IDENTITY.serverId &&
+    catalog.identity.toolName === RECORDING_AUDIO_TOOL_IDENTITY.toolName
+  );
+}
 
 export type McpModelContentBlock =
   | { type: "text"; text: string }
-  | { type: "image"; data: string; mimeType: string };
+  | { type: "image"; data: string; mimeType: string }
+  | { type: "file"; file: { data: string; mediaType: string; filename: string } };
 
 function base64ByteLength(data: string): number {
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
@@ -61,6 +90,73 @@ function withheldBlockText(kind: string, mimeType: unknown, data: unknown, uri?:
   return `[The tool returned ${kind}${source}${detail}. It cannot be shown to the model.]`;
 }
 
+type RecordingExcerptAudioFileBlock = Extract<McpModelContentBlock, { type: "file" }>;
+
+/**
+ * The model's block for audio Opengeni cut from a recording, or null for any
+ * other audio. The SDK sends a file block as `input_file`; the Responses
+ * request projection turns an audio file into `input_audio`.
+ */
+function recordingExcerptAudioFileBlock(
+  entry: Record<string, unknown>,
+): RecordingExcerptAudioFileBlock | null {
+  const mimeType = typeof entry.mimeType === "string" ? entry.mimeType.toLowerCase() : "";
+  const meta = isPlainRecord(entry._meta) ? entry._meta : null;
+  if (
+    entry.type !== "audio" ||
+    meta?.[RECORDING_EXCERPT_AUDIO_META_KEY] !== true ||
+    !MODEL_AUDIO_MEDIA_TYPES.has(mimeType) ||
+    typeof entry.data !== "string" ||
+    entry.data.length === 0
+  ) {
+    return null;
+  }
+  return {
+    type: "file",
+    file: {
+      data: entry.data,
+      mediaType: mimeType,
+      filename: `recording-excerpt.${mimeType === "audio/wav" ? "wav" : "mp3"}`,
+    },
+  };
+}
+
+/**
+ * One in-process tool result as the SDK takes it. From the built-in
+ * `recording_audio` tool (`fromRecordingAudioTool`, decided by the caller
+ * from the tool's catalog identity), a recording excerpt's audio becomes a
+ * file block: the SDK knows text, image and file blocks only, and an output
+ * with any other block is sent to the model as its JSON text, base64 and
+ * all. From any other tool the excerpt mark is removed and nothing is
+ * converted. Every other block is left as it is.
+ */
+export function withRecordingExcerptAudioForSdk<T>(result: T, fromRecordingAudioTool: boolean): T {
+  if (!isPlainRecord(result) || !Array.isArray(result.content)) return result;
+  let changed = false;
+  const content = result.content.map((entry: unknown) => {
+    if (!isPlainRecord(entry)) return entry;
+    if (!fromRecordingAudioTool) {
+      const unmarked = withoutRecordingExcerptMark(entry);
+      if (unmarked !== entry) changed = true;
+      return unmarked;
+    }
+    const block = recordingExcerptAudioFileBlock(entry);
+    if (!block) return entry;
+    changed = true;
+    return block;
+  });
+  return changed ? ({ ...result, content } as T) : result;
+}
+
+/** A content block without the recording-excerpt mark, or the block itself when it has none. */
+function withoutRecordingExcerptMark(entry: Record<string, unknown>): Record<string, unknown> {
+  const meta = isPlainRecord(entry._meta) ? entry._meta : null;
+  if (!meta || !(RECORDING_EXCERPT_AUDIO_META_KEY in meta)) return entry;
+  const { [RECORDING_EXCERPT_AUDIO_META_KEY]: _mark, ...rest } = meta;
+  const { _meta: _old, ...block } = entry;
+  return Object.keys(rest).length > 0 ? { ...block, _meta: rest } : block;
+}
+
 function modelBlockFromMcpContent(entry: unknown): McpModelContentBlock {
   if (!isPlainRecord(entry)) return { type: "text", text: JSON.stringify(entry) };
   if (entry.type === "text" && typeof entry.text === "string") {
@@ -73,6 +169,9 @@ function modelBlockFromMcpContent(entry: unknown): McpModelContentBlock {
       : { type: "text", text: withheldBlockText("an image", entry.mimeType, entry.data) };
   }
   if (entry.type === "audio") {
+    // An MCP server's audio never reaches the model as audio, whatever its
+    // `_meta` says: only the built-in recording tool's does, and that one is
+    // converted on its own path (withRecordingExcerptAudioForSdk).
     return { type: "text", text: withheldBlockText("audio", entry.mimeType, entry.data) };
   }
   if (entry.type === "resource" && isPlainRecord(entry.resource)) {
@@ -107,7 +206,7 @@ function modelBlockFromMcpContent(entry: unknown): McpModelContentBlock {
 export function mcpResultModelContent(result: AttemptToolResultValue): McpModelContentBlock[] {
   const deduplicated = omitStructuredContentTextDuplicates(result);
   const blocks: McpModelContentBlock[] = [];
-  if (result.isError === true) blocks.push({ type: "text", text: "The tool reported an error." });
+  if (result.isError === true) blocks.push({ type: "text", text: MCP_ERROR_RESULT_MARKER });
   for (const entry of deduplicated.content) blocks.push(modelBlockFromMcpContent(entry));
   if (result.structuredContent !== undefined) {
     blocks.push({

@@ -425,9 +425,12 @@ test("the aggregate fallback and the summarizer call sites keep their purpose", 
     readFileSync(new URL(path, import.meta.url), "utf8").replace(/\s+/g, " ");
   const stream = source("../src/activities/agent-turn/stream-attempt.ts");
   const compaction = source("../src/activities/agent-turn/compaction-prep.ts");
-  // The aggregate fallback is emitted inline and bills the turn's own model as a main call.
+  // The aggregate fallback is emitted inline and bills the model of the route
+  // that served the turn (the turn's own model unless a route fallback served
+  // it) as a main call.
+  expect(stream).toContain("const aggregateModel = servingProductModelId();");
   expect(stream).toContain(
-    'model: turnExecutionPolicy.productModelId, purpose: "main", sourceKey: aggregateSourceKey,',
+    'model: aggregateModel, purpose: "main", sourceKey: aggregateSourceKey,',
   );
   // Title usage goes through the session-title processor.
   expect(stream).toContain("await processSessionTitleModelUsageEvent({");

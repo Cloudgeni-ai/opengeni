@@ -2,6 +2,13 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "orchestrator": {
+      "type": "object",
+      "properties": {
+        "backend": { "type": "string", "enum": ["temporal", "postgres"] },
+        "drain": { "enum": ["auto", "true", "false", true, false] }
+      }
+    },
     "worker": {
       "type": "object",
       "properties": {

@@ -63,3 +63,37 @@ test("independent atomic model edits, reset and unrelated nested patches compose
     (await requireWorkspace(client.db, workspaceId)).settings.modelCompactionThresholds,
   ).toEqual({ "native/deep": 250_000 });
 }, 30_000);
+
+test("a model with several ids keeps one stored preference; a reset clears every id", async () => {
+  const id = crypto.randomUUID();
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: id,
+    accountName: "Synthetic account",
+    workspaceExternalSource: "test",
+    workspaceExternalId: id,
+    workspaceName: "Synthetic workspace",
+    subjectId: `subject-${id}`,
+  });
+  const workspaceId = access.workspaceGrants[0]!.workspaceId!;
+  const thresholds = async () =>
+    (await requireWorkspace(client.db, workspaceId)).settings.modelCompactionThresholds;
+  await updateWorkspaceSettings(client.db, workspaceId, {
+    modelCompactionThresholds: {
+      "organization-claude-subscription/claude-haiku-5-5": 120_000,
+      "native/deep": 250_000,
+    },
+  });
+  // The same model saved under another of its ids replaces the older key.
+  await updateWorkspaceSettings(client.db, workspaceId, {
+    modelCompactionThresholds: { "workspace-claude-subscription/claude-haiku-5-5": 200_000 },
+  });
+  expect(await thresholds()).toEqual({
+    "workspace-claude-subscription/claude-haiku-5-5": 200_000,
+    "native/deep": 250_000,
+  });
+  await updateWorkspaceSettings(client.db, workspaceId, {
+    modelCompactionThresholds: { "claude/claude-haiku-5-5": null },
+  });
+  expect(await thresholds()).toEqual({ "native/deep": 250_000 });
+}, 30_000);

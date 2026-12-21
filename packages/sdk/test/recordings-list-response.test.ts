@@ -85,3 +85,48 @@ describe("listRecordings answers", () => {
     expect((refused as OpenGeniApiError).status).toBe(404);
   });
 });
+
+describe("createRecordingLiveSession", () => {
+  test("names the live protocols the caller speaks in the query, and nothing without them", async () => {
+    const urls: string[] = [];
+    const fetch: FetchLike = async (url) => {
+      urls.push(String(url));
+      return new Response("{}", { status: 201, headers: json });
+    };
+    const recordings = new OpenGeniRecordingsClient(
+      new OpenGeniClient({ baseUrl: "https://host.example.test/api/opengeni", fetch }),
+    );
+    await recordings.createRecordingLiveSession(WORKSPACE, "r", { trackNumber: 0 });
+    await recordings.createRecordingLiveSession(
+      WORKSPACE,
+      "r",
+      { trackNumber: 0 },
+      { protocols: ["openai.realtime", "aws.transcribe_streaming"] },
+    );
+    expect(new URL(urls[0]!).searchParams.has("protocols")).toBe(false);
+    expect(new URL(urls[1]!).searchParams.get("protocols")).toBe(
+      "openai.realtime,aws.transcribe_streaming",
+    );
+  });
+});
+
+describe("deleteRecordingAudio", () => {
+  test("deletes the meeting's audio and returns the meeting the server answers", async () => {
+    const requests: { method: string; url: string }[] = [];
+    const meeting = { id: "r 1", audioDeletedAt: "2026-12-16T12:00:00.000Z" };
+    const fetch: FetchLike = async (url, init) => {
+      requests.push({ method: String(init?.method), url: String(url) });
+      return new Response(JSON.stringify(meeting), { status: 200, headers: json });
+    };
+    const recordings = new OpenGeniRecordingsClient(
+      new OpenGeniClient({ baseUrl: "https://host.example.test/api/opengeni", fetch }),
+    );
+    expect(await recordings.deleteRecordingAudio(WORKSPACE, "r 1")).toEqual(meeting as never);
+    expect(requests).toEqual([
+      {
+        method: "DELETE",
+        url: `https://host.example.test/api/opengeni/v1/workspaces/${WORKSPACE}/recordings/r%201/audio`,
+      },
+    ]);
+  });
+});

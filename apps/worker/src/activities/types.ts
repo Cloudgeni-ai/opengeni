@@ -205,6 +205,8 @@ export type TurnActivityServices = SharedActivityServices & {
   requestWorkerDrain: () => void | (() => void);
   /** Deterministic test clock for the cleanup-only monitor. */
   turnFinalizationTimeoutMs?: number | undefined;
+  /** Test clock for how long a claim may heartbeat (TURN_CLAIM_STALL_MS). */
+  turnClaimStallMs?: number | undefined;
   runtime: OpenGeniRuntime;
   /** Provider-free test/profiling seam; production injects the real runtime summarizer. */
   summarizeContextForCompaction: typeof import("@opengeni/runtime").summarizeForCompaction;
@@ -218,7 +220,7 @@ export type ActivityServices = ControlActivityServices &
 
 export type CodexCapacityWaitRef = {
   /** Absent only for Temporal histories written before provider-tagged waits. */
-  provider?: "codex" | "xai" | "claude" | "api_key";
+  provider?: "codex" | "xai" | "claude" | "antigravity" | "api_key";
   waiterId: string;
   generation: number;
   nextCheckAt: string;
@@ -555,6 +557,7 @@ export type DispatchScheduledTaskRunInput = {
 } & (
   | {
       triggerType: Extract<ScheduledTaskTriggerType, "scheduled">;
+      clockRevision?: number;
       agentRunUsageIdempotencyKey?: never;
       initiator?: never;
       credentialRestriction?: never;
@@ -601,6 +604,7 @@ export type DispatchScheduledTaskRunResult =
         | "scheduled_task_paused"
         /** A clock fire merged into a catch-up run or into the same local time's fire. */
         | "scheduled_fire_merged"
+        | "scheduled_fire_obsolete"
         | "scheduled_authority_exhausted"
         | "scheduled_run_terminal"
         | "scheduled_execution_unrepresentable"

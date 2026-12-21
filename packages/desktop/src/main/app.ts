@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
@@ -69,6 +70,9 @@ import {
 } from "./accounts";
 import { AppShots, AppShotSettingsStore, MacAppShots } from "./app-shots";
 import { meetingImageNotice } from "./app-shots/meeting-notice";
+import { ScreenPicker, stepAside as stepAsideWindows } from "./app-shots/screen-picker";
+import { handleScreenPickerIpc } from "./app-shots/screen-picker-ipc";
+import { appWindows } from "./screen-picker";
 import type { Dictation } from "./dictation";
 import { createDesktopDictation } from "./dictation/electron";
 import { handleDictationIpc } from "./dictation/ipc";
@@ -188,6 +192,8 @@ export class DesktopShell {
   private readonly inbox: InboxNotifier;
   /** The shortcut that sends the window in front into the composer. */
   private readonly appShots: AppShots;
+  /** The page's list of windows and screens to take a picture of. */
+  private readonly screenPicker: ScreenPicker;
   /** Dictation from anywhere: shortcuts that type speech where the person types. */
   private readonly dictation: Dictation;
   /** Other apps' audio for the web app's meeting recorder. */
@@ -386,6 +392,8 @@ export class DesktopShell {
       dataDir: app.getPath("userData"),
       logDir: app.getPath("logs"),
       iconPath: config.appIconPath,
+      // The other participants' audio, for telling a meeting tab left open after its meeting.
+      audioQuietSince: () => this.systemAudio.quietSince(),
       reveal: () => {
         app.focus({ steal: true });
         this.reveal();
@@ -435,22 +443,40 @@ export class DesktopShell {
       recordingChanged: () => this.broadcast(DESKTOP_IPC.accountsChanged, this.accountsSnapshot()),
       log: (message, caught) => console.warn(message, caught ?? ""),
     });
+    const macAppShots =
+      process.platform === "darwin"
+        ? new MacAppShots({
+            ownPid: process.pid,
+            openSystemSettings: (url) => void shell.openExternal(url),
+            guide: (id, granted) => {
+              if (id && granted) this.permissionGuide.granted();
+              else if (id) this.permissionGuide.show(id);
+              else this.permissionGuide.hide();
+            },
+            requested: () => appShotStore.requested(),
+            markRequested: (id) => appShotStore.markRequested(id),
+            onPermissionsChange: () => {
+              this.broadcast(DESKTOP_IPC.appShotsChanged);
+              this.screenPicker.changed();
+            },
+          })
+        : null;
+    const pickerPlatform =
+      process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
+    this.screenPicker = new ScreenPicker({
+      platform: pickerPlatform,
+      getSources: (options) => desktopCapturer.getSources(options),
+      displays: () => screen.getAllDisplays(),
+      // The main window is a BaseWindow, which BrowserWindow.getAllWindows() leaves out.
+      ownSourceIds: () => appWindows().map((window) => window.getMediaSourceId()),
+      stepAside: () => stepAsideWindows(appWindows(), pickerPlatform),
+      mac: macAppShots,
+      // Through the app-shots, so the permission guide shows beside System Settings.
+      requestPermission: () => this.appShots.requestPermission("screenRecording"),
+      log: (message, caught) => console.warn(message, caught ?? ""),
+    });
     this.appShots = new AppShots({
-      platform:
-        process.platform === "darwin"
-          ? new MacAppShots({
-              ownPid: process.pid,
-              openSystemSettings: (url) => void shell.openExternal(url),
-              guide: (id, granted) => {
-                if (id && granted) this.permissionGuide.granted();
-                else if (id) this.permissionGuide.show(id);
-                else this.permissionGuide.hide();
-              },
-              requested: () => appShotStore.requested(),
-              markRequested: (id) => appShotStore.markRequested(id),
-              onPermissionsChange: () => this.broadcast(DESKTOP_IPC.appShotsChanged),
-            })
-          : null,
+      platform: macAppShots,
       store: appShotStore,
       globalShortcut,
       reveal: () => {
@@ -465,7 +491,10 @@ export class DesktopShell {
       },
       deliver: (result, meeting) =>
         this.deliverAppShot(result, meeting as MeetingRecording | undefined),
-      onChange: () => this.broadcast(DESKTOP_IPC.appShotsChanged),
+      onChange: () => {
+        this.broadcast(DESKTOP_IPC.appShotsChanged);
+        this.screenPicker.changed();
+      },
       log: (message, caught) => console.warn(message, caught),
     });
     this.dictation = createDesktopDictation({
@@ -1496,6 +1525,11 @@ export class DesktopShell {
       if (id === "screenRecording" || id === "accessibility") {
         await this.appShots.requestPermission(id as DesktopAppShotPermissionId);
       }
+    });
+    handleScreenPickerIpc({
+      ipcMain,
+      picker: this.screenPicker,
+      allow: (event) => void this.senderAccount(event),
     });
     handleSystemAudioIpc({
       ipcMain,

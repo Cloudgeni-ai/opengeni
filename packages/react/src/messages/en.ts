@@ -87,6 +87,7 @@ export const englishMessages = {
   "artifacts.artifactChrome.itMayHaveBeenRemoved":
     "It may have been removed, or you may not have access.",
   "artifacts.artifactChrome.live": "Live",
+  "artifacts.artifactChrome.liveOffline": "Offline",
   "artifacts.artifactChrome.liveReconnecting": "Reconnecting",
   "artifacts.artifactChrome.liveUpdating": "Updating",
   "artifacts.artifactChrome.loadingSite": "Loading app…",
@@ -1252,12 +1253,17 @@ export const englishMessages = {
   "composerMessages.addToQueueEnterSteer": "Add to queue (Enter); steer now with Cmd/Ctrl+Enter",
   "composerMessages.alsoPausedBy": "Also paused by",
   "composerMessages.aNarrowerPause": "a narrower pause",
+  "composerMessages.agentCount_one": "{count} agent",
+  "composerMessages.agentCount_other": "{count} agents",
   "composerMessages.attachFiles": "Attach files",
   "composerMessages.attachmentPreview": "Attachment preview",
   "composerMessages.cancel": "Cancel",
   "composerMessages.close": "Close",
+  "composerMessages.commandCount_one": "{count} command",
+  "composerMessages.commandCount_other": "{count} commands",
   "composerMessages.commands": "Commands",
   "composerMessages.confirmName": "Confirm /{name}",
+  "composerMessages.confirmStop": "Confirm stop",
   "composerMessages.downloadName": "Download {name}",
   "composerMessages.dropFilesToAttach": "Drop files to attach",
   "composerMessages.fileSlice": "File {slice}",
@@ -1323,7 +1329,9 @@ export const englishMessages = {
     "Steer: the agent reads it as soon as it can, usually within seconds. Running tools aren't cut off.",
   "composerMessages.stillPausedByDisplayname": "Still paused by {displayName}",
   "composerMessages.stop": "Stop",
-  "composerMessages.stopEsc": "Stop (Esc)",
+  "composerMessages.stopThisChatAgentsAndCommands": "Stop this chat, {agents} and {commands}?",
+  "composerMessages.stopThisChatAnd": "Stop this chat and {what}?",
+  "composerMessages.stopThisChatAndEverythingIt": "Stop this chat and everything it started?",
   "composerMessages.thatSASlashCommand":
     "That's a slash command — press Enter in the command list to run it, or edit the line to send a message.",
   "composerMessages.thisDraftChangedInAnother":
@@ -1339,6 +1347,7 @@ export const englishMessages = {
   "composerTranscriptionControl.discardDictation": "Discard dictation",
   "composerTranscriptionControl.discardSavedRecording": "Discard saved recording",
   "composerTranscriptionControl.dismissErrormessage": "Dismiss: {errorMessage}",
+  "composerTranscriptionControl.done": "Done",
   "composerTranscriptionControl.insertSavedTranscript": "Insert saved transcript",
   "composerTranscriptionControl.microphoneAccessIsBlockedAllow":
     "Microphone access is blocked. Allow it in site settings, then try again.",
@@ -1360,9 +1369,11 @@ export const englishMessages = {
   "composerTranscriptionControl.speechServiceOutOfCredit":
     "The speech-to-text service is out of credit. Recording saved; retry once it's topped up.",
   "composerTranscriptionControl.startVoiceInput": "Start voice input",
-  "composerTranscriptionControl.stopAndTranscribe": "Stop and transcribe",
-  "composerTranscriptionControl.stopsAndTranscribesInSeconds":
-    "Stops and transcribes in {seconds}s",
+  "composerTranscriptionControl.stopAndTranscribe": "Done, add to message",
+  "composerTranscriptionControl.stopsAndTranscribesInSeconds": "Finishes in {seconds}s",
+  "composerTranscriptionControl.storageUnreachable": "Can't reach file storage",
+  "composerTranscriptionControl.storageUnreachableKept":
+    "Can't reach file storage. Your dictation is kept on this device and will be sent when storage is back.",
   "composerTranscriptionControl.theRecordingCouldNotBe":
     "The recording could not be read. Try again.",
   "composerTranscriptionControl.transcribeSavedRecording": "Transcribe saved recording",
@@ -1702,6 +1713,8 @@ export const englishMessages = {
   "counts.timelineAnnotations_other": "{count} timeline annotations",
   "counts.tools_one": "{count} tool",
   "counts.tools_other": "{count} tools",
+  "desktopDictation.host.cancelledKeptInRecent":
+    "Cancelled. Your speech is kept in Recent dictations.",
   "desktopDictation.host.cantRecord": "This computer can't record audio.",
   "desktopDictation.host.couldNotStart": "Dictation couldn't start. Try again.",
   "desktopDictation.host.microphoneBlocked": "{product} isn't allowed to use the microphone.",
@@ -1724,6 +1737,7 @@ export const englishMessages = {
   "desktopDictation.host.serviceOutOfCredit":
     "The speech service is out of credit. Your speech is saved.",
   "desktopDictation.host.stopped": "Dictation stopped. Try again.",
+  "desktopDictation.host.storageUnreachable": "Can't reach file storage. Kept on this computer.",
   "desktopDictation.host.tooLong": "Too long to transcribe. Try a shorter one.",
   "desktopDictation.host.transcriptionFailed": "Transcription failed. Your speech is saved.",
   "desktopDictation.host.unreadable": "The audio couldn't be read. Try again.",
@@ -1956,6 +1970,59 @@ export const englishMessages = {
   "enrollmentDeviceFlow.theOneLinerPrintsA": "The one-liner prints a short code. Open",
   "enrollmentDeviceFlow.theOnePrintedByThe": "— the one printed by the one-liner — at",
   "enrollmentDeviceFlow.waitingForApproval": "Waiting for approval",
+  /**
+   * Generic error copy (`formatErrorMessage` in the SDK) for a failed request, chosen by
+   * what failed. `{plan}` is the plan that adds a seat. An unexpected failure adds its
+   * support reference with `lib.format.messageReferenceCorrelationid`.
+   */
+  "errorMessage.requestNotCompleted": "The request could not be completed.",
+  "errorMessage.notConfirmed":
+    "The request could not be confirmed. Check its status before retrying.",
+  "errorMessage.serviceUpdating": "The service is updating. Try again in a moment.",
+  "errorMessage.privateConversationsUnavailable":
+    "Private conversations are unavailable. Ask an administrator to enable them.",
+  "errorMessage.siteNotAvailableForViewer":
+    "This app's assistant is not available for this viewer.",
+  "errorMessage.siteUsageLimitReached": "This app's assistant has reached its usage limit for now.",
+  "errorMessage.siteBusy": "This app's assistant is busy. Try again in a moment.",
+  "errorMessage.sitePausedForVisitors": "This app's assistant is paused for visitors right now.",
+  "errorMessage.usageLimitReached":
+    "Usage limit reached. Wait for the reset or ask an administrator for more usage.",
+  "errorMessage.organizationFullAskOwner":
+    "This organization is full. Ask an organization owner to upgrade.",
+  "errorMessage.askOwnerAboutPlan": "Ask an organization owner about {plan}.",
+  "errorMessage.askOwnerToUpgradeToPlan": "Ask an organization owner to upgrade to {plan}.",
+  "errorMessage.seatLimitReached":
+    "Your organization has reached its seat limit. Upgrade the plan to add people.",
+  "errorMessage.talkToUsAboutPlan": "Talk to us about {plan} to add more people.",
+  "errorMessage.upgradeToPlanForSeats": "Upgrade to {plan} to add more people.",
+  "errorMessage.conversationListChanged": "The conversation list changed. Refresh and try again.",
+  "errorMessage.signIn": "Sign in to continue.",
+  "errorMessage.subscriptionsAppsOnly":
+    "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.",
+  "errorMessage.noPermission": "You don’t have permission to do that.",
+  "errorMessage.itemUnavailable": "The requested item is unavailable.",
+  "errorMessage.apiCreditsRequired":
+    "API usage uses credits, not your plan credit. Add credits to continue.",
+  "errorMessage.upgradeForOwnKey": "Upgrade to Pro to use your own key.",
+  "errorMessage.addCreditsForOwnKey": "Add credits to use your own key.",
+  "errorMessage.upgradeForOwnSubscription": "Upgrade to Pro to use your own subscription.",
+  "errorMessage.notEnoughCredits": "There are not enough credits to continue.",
+  "errorMessage.tooManyRequests": "Too many requests. Wait a moment and try again.",
+  "errorMessage.requestUnavailable": "This request is unavailable. Ask an administrator for help.",
+  "errorMessage.conflict": "The request conflicts with the current state. Refresh and try again.",
+  "errorMessage.notAccepted": "The request could not be accepted. Check your input and try again.",
+  "errorMessage.connectionFailed": "The connection could not be completed. Try again later.",
+  "errorMessage.serviceTemporarilyUnavailable":
+    "The service is temporarily unavailable. Try again later.",
+  "errorMessage.serviceUnavailable": "The service is unavailable. Ask an administrator for help.",
+  "errorMessage.attachmentsRequireHttps":
+    "Attachments require HTTPS. Open this page over a secure connection.",
+  "errorMessage.attachmentsRequireSecureCrypto":
+    "Attachments require secure browser cryptography. Use a supported browser over HTTPS.",
+  "errorMessage.pageOutOfDate": "This page is out of date. Reload it before trying again.",
+  "errorMessage.liveConnectionLost":
+    "The live connection could not be restored. Refresh to check the latest state.",
   "field.optional": "Optional",
   "fileBrowser.actionsForName": "Actions for {name}",
   "fileBrowser.cancel": "Cancel",
@@ -2295,6 +2362,12 @@ export const englishMessages = {
   "lib.format.modelUnavailable":
     "This chat's model is no longer available. Choose another model to continue.",
   "lib.format.newChatModelUnavailable": "This model isn't available to you. Choose another model.",
+  "lib.format.newChatMachineOffline":
+    "{machine} is offline. Reconnect it, or choose another place to run this chat.",
+  "lib.format.newChatSomeMachineOffline":
+    "The machine this chat runs on is offline. Reconnect it, or choose another place to run this chat.",
+  "lib.format.newChatMachineUnavailable":
+    "The machine this chat runs on is no longer available. Choose another place to run this chat.",
   "lib.format.modelPolicyCredits":
     "This model uses credits, which are off in this workspace. Choose a model paid by a subscription or API key.",
   "lib.format.modelPolicyRefused":
@@ -2341,6 +2414,7 @@ export const englishMessages = {
     "A file from earlier in this conversation can't be read from storage",
   "lib.providerRecovery.opengeniToolServiceUnavailable":
     "Opengeni’s tool service is temporarily unavailable",
+  "lib.providerRecovery.opengeniFileStorageUnavailable": "File storage can’t be reached",
   "lib.providerRecovery.aRequiredMcpServerIs": "A required MCP server is unreachable",
   "lib.providerRecovery.aRequiredMcpServerIsn": "A required MCP server isn't responding",
   "lib.providerRecovery.aServiceThisTurnDepends":
@@ -2393,12 +2467,18 @@ export const englishMessages = {
     "The account serving this session can’t use this model on its current plan. Choose another model or account, then send a new message.",
   "lib.subscriptionFailure.accountRefusedRequest":
     "The account serving this session refused this request. Check the account’s access or choose another account, then send a new message.",
+  "lib.subscriptionFailure.accountUnavailable":
+    "The account serving this session can’t continue this turn. Check the account or choose another one, then send a new message.",
+  "lib.subscriptionFailure.apiKeyCreditsExhausted":
+    "The model provider is out of API credits. This chat continues automatically when credits are available again or when you change its model.",
+  "lib.subscriptionFailure.capacityUnavailable":
+    "No account can serve this turn right now. Send a new message once one is available, or switch to another model.",
   "lib.subscriptionFailure.codexPlanNoCapacity":
     "The ChatGPT plans available to this chat don’t provide Codex capacity for this model. Connect an account with access or switch to another model.",
-  "lib.subscriptionFailure.codexReloginRequired":
-    "The Codex account needs a new sign-in. It must be reconnected.",
   "lib.subscriptionFailure.codexRateLimited":
     "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
+  "lib.subscriptionFailure.codexReloginRequired":
+    "The Codex account needs a new sign-in. It must be reconnected.",
   "lib.subscriptionFailure.coreUnsupported":
     "This isn’t available for subscriptions on this server yet.",
   "lib.subscriptionFailure.failoverExhausted":
@@ -2407,6 +2487,8 @@ export const englishMessages = {
     "This account’s included Codex usage is used up. Extra credits are protected.",
   "lib.subscriptionFailure.leaseBusyExhausted":
     "A previous attempt of this turn kept holding its account, so the turn stopped. Send a new message to try again.",
+  "lib.subscriptionFailure.leaseBusyRetrying":
+    "This turn couldn’t start on its account yet. It tries again by itself.",
   "lib.subscriptionFailure.modelAccountFailoverExhausted":
     "Model accounts reached this turn’s failover limit. Send a new message after checking the accounts’ health or capacity.",
   "lib.subscriptionFailure.modelNotAllowed":
@@ -2429,8 +2511,16 @@ export const englishMessages = {
     "The ChatGPT/Codex subscription usage limit has been reached. Access resets at {time}. You can switch this session to a different model in the meantime, or wait for the limit to reset.",
   "lib.subscriptionFailure.waitAcceptedAuthorityUnavailable":
     "This work was accepted before the account move and its account access couldn’t be carried. Send it again to continue.",
+  "lib.subscriptionFailure.waitAccountNeedsSignIn":
+    "The account serving this chat needs a new sign-in. This turn continues once it is reconnected or another account can serve it.",
+  "lib.subscriptionFailure.waitAccountRefusedRequest":
+    "The account serving this chat refused this request. This turn continues once another account can serve it.",
+  "lib.subscriptionFailure.waitAccountsTurnedOff":
+    "The accounts that can serve this chat are turned off. This turn continues once one is turned back on or another account is chosen.",
   "lib.subscriptionFailure.waitModelNotAllowed":
     "This model isn’t allowed for the subscriptions available here. This turn continues if that changes.",
+  "lib.subscriptionFailure.waitNeedsAttention":
+    "This turn is waiting on an account that needs attention. Check the chat’s accounts, or switch to another model.",
   "lib.subscriptionFailure.waitNoEligibleCapacity":
     "No subscription has capacity for this turn right now. It continues automatically when an account is available.",
   "lib.subscriptionFailure.waitPinnedAccountIneligible":
@@ -2441,8 +2531,14 @@ export const englishMessages = {
     "This session is tied to a provider that has no capacity right now. It continues automatically when an account is available.",
   "lib.transientRetry.actionMayNotHaveGoneThrough":
     "{product} is updating, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.actionOffline":
+    "You're offline, so that may not have gone through. Try again once you're back online.",
+  "lib.transientRetry.actionUnreachable":
+    "Couldn't reach {product}, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.offline": "You're offline. We'll reconnect when you're back online.",
   "lib.transientRetry.opengeniIsUpdatingWeLl":
     "{product} is updating. We'll reconnect automatically.",
+  "lib.transientRetry.reconnecting": "Reconnecting…",
   "list.loading": "Loading {label}",
   "loadFailure.didNotLoad": "This didn't load. Check your connection, then reload.",
   "loadFailure.partDidNotLoad": "This part didn't load.",
@@ -2903,7 +2999,7 @@ export const englishMessages = {
   "meetings.detailPage.theAudioIsOnThe":
     "The rest of the audio is on the device that recorded it. If it's still recording, the transcript starts when it stops. If not, open Opengeni on that device to finish the upload.",
   "meetings.detailPage.theAudioWasDeletedOn":
-    "The audio was deleted on {formatAbsoluteTime}, as this workspace's retention setting says. The transcript stays.",
+    "The audio was deleted on {formatAbsoluteTime}. The transcript stays.",
   "meetings.detailPage.their": "their",
   "meetings.detailPage.theNewVersionReplacesThis":
     "The new version replaces this one when it's ready.",
@@ -3313,6 +3409,23 @@ export const englishMessages = {
   "meetings.recordings.unknownSpeaker": "Unknown speaker",
   /** A new recording's title until someone names it: "Meeting, Oct 23, 14:05". */
   "meetings.recordings.defaultTitle": "Meeting, {date}, {time}",
+  /** The window or screen's label: "Add a screenshot of Safari: Pricing". */
+  "meetings.screenPicker.addScreenshotOf": "Add a screenshot of {name}",
+  /** {product} is the app's name. */
+  "meetings.screenPicker.allowScreenRecording":
+    "Allow Screen Recording so {product} can show your windows and screens.",
+  "meetings.screenPicker.cancel": "Cancel",
+  "meetings.screenPicker.chooseFile": "Choose a file…",
+  "meetings.screenPicker.couldntList": "Couldn't list your windows and screens.",
+  "meetings.screenPicker.description":
+    "Click a window or screen to add a screenshot of it to the meeting at this moment.",
+  "meetings.screenPicker.gone": "That window or screen is gone. Pick another one.",
+  "meetings.screenPicker.loading": "Finding your windows and screens…",
+  "meetings.screenPicker.noWindows": "No other app's windows are open.",
+  "meetings.screenPicker.screens": "Screens",
+  "meetings.screenPicker.title": "Add an image",
+  "meetings.screenPicker.tryAgain": "Try again",
+  "meetings.screenPicker.windows": "Windows",
   "meetings.screenshots.addedAt": "Screenshot added to the meeting at {time}",
   "meetings.screenshots.allow": "Allow",
   "meetings.screenshots.allowAccessibility":
@@ -3595,6 +3708,7 @@ export const englishMessages = {
     "Conversation history compacted · ~{before} → ~{after} estimated history tokens",
   "messageTimeline.copyAnswer": "Copy answer",
   "messageTimeline.copyMessage": "Copy message",
+  "messageTimeline.attachedRepository": "Attached {repository}",
   "messageTimeline.couldnTLoadLaterActivity": "Couldn’t load later activity. {message}",
   "messageTimeline.couldnTStart": "Couldn't start",
   "messageTimeline.details": "Details",
@@ -3716,6 +3830,7 @@ export const englishMessages = {
   "modelPickerModel.billedToTheOrganizationProvider": "Billed to the organization provider account",
   "modelPickerModel.billedToTheWorkspaceProvider": "Billed to the workspace provider account",
   "modelPickerModel.chatgptCodexPlan": "ChatGPT / Codex plan",
+  "modelPickerModel.antigravityPlan": "Google Antigravity plan",
   "modelPickerModel.claudePlan": "Claude plan",
   "modelPickerModel.codexOnlySession": "Codex-only session",
   "modelPickerModel.connectAModel": "Connect a model",
@@ -3755,10 +3870,13 @@ export const englishMessages = {
   "modelPolicy.billedToTheWorkspaceProvider": "Billed to the workspace provider account",
   "modelPolicy.billedToTheWorkspaceVercel": "Billed to the workspace Vercel account",
   "modelPolicy.blockedByWorkspacePolicy": "Blocked by workspace policy",
+  "modelPolicy.antigravitySubscriptionExternalBilling":
+    "Google Antigravity subscription · external billing",
   "modelPolicy.claudeSubscription": "Claude",
   "modelPolicy.claudeSubscriptionExternalBilling": "Claude subscription · external billing",
   "modelPolicy.codex": "Codex",
   "modelPolicy.codexSubscriptionExternalBilling": "Codex subscription · external billing",
+  "modelPolicy.connectedAntigravitySubscription": "Your Google Antigravity subscription",
   "modelPolicy.connectedClaudeSubscription": "Connected Claude subscription",
   "modelPolicy.connectedCodexSubscription": "Connected Codex subscription",
   "modelPolicy.connectedSupergrokSubscription": "Connected SuperGrok subscription",
@@ -4048,6 +4166,11 @@ export const englishMessages = {
   "native.realtime.agentCall.onCall": "On call",
   "native.realtime.agentCall.statusTitleReturnToCall": "{status}: {title}. Return to call",
   "native.realtime.callView.backToChat": "Back to chat",
+  "native.realtime.callView.camera": "Camera",
+  "native.realtime.callView.cameraNotAllowed": "Camera not allowed. The call continues by voice.",
+  "native.realtime.callView.cameraPreview": "Your camera, as shared on the call",
+  "native.realtime.callView.stopCamera": "Stop sharing camera",
+  "native.realtime.callView.switchCamera": "Switch camera",
   "native.realtime.callView.close": "Close",
   "native.realtime.callView.connecting": "Connecting…",
   "native.realtime.callView.end": "End",
@@ -4058,6 +4181,10 @@ export const englishMessages = {
   "native.realtime.callView.muted": "Muted",
   "native.realtime.callView.openSettings": "Open settings",
   "native.realtime.callView.reconnecting": "Reconnecting…",
+  /** The call is recorded so the chat's agent can hear or see parts of it later. */
+  "native.realtime.callView.recording": "Recording",
+  /** Recording uploads keep failing; parts of the call may be missing from it. */
+  "native.realtime.callView.recordingInterrupted": "Recording interrupted",
   "native.realtime.callView.speaker": "Speaker",
   "native.realtime.callView.unmute": "Unmute",
   /** Android 14+: asking the person to let agents' calls ring over the lock screen. */
@@ -4105,7 +4232,7 @@ export const englishMessages = {
   "native.timeline.composer.errorDismiss": "{error} Dismiss",
   "native.timeline.composer.fast": "Fast",
   "native.timeline.composer.ultrafast": "Ultrafast",
-  "native.timeline.composer.stopAndTranscribe": "Stop and transcribe",
+  "native.timeline.composer.stopAndTranscribe": "Done, add to message",
   "native.timeline.decisions.approve": "Approve",
   "native.timeline.decisions.approved": "Approved",
   "native.timeline.decisions.hideRequest": "Hide request",
@@ -4699,6 +4826,7 @@ export const englishMessages = {
   "realtime.realtimeControl.audioOutputBlocked": "Audio output blocked",
   "realtime.realtimeControl.billedToYourAiGateway": "Billed to your AI Gateway",
   "realtime.realtimeControl.billedToYourElevenlabs": "Billed to your ElevenLabs account",
+  "realtime.realtimeControl.billedToYourOpenai": "Billed to your OpenAI account",
   "realtime.realtimeControl.bridgeError": "bridge error",
   "realtime.realtimeControl.chatgptCodexPlan": "ChatGPT / Codex plan",
   "realtime.realtimeControl.checkingVoice": "Checking voice",
@@ -4714,7 +4842,7 @@ export const englishMessages = {
   "realtime.realtimeControl.dismiss": "Dismiss",
   "realtime.realtimeControl.dismissFailuretext": "Dismiss: {failureText}",
   "realtime.realtimeControl.endingVoice": "Ending voice…",
-  "realtime.realtimeControl.endVoiceConversation": "End voice conversation",
+  "realtime.realtimeControl.endVoiceConversation": "End call",
   "realtime.realtimeControl.findingTheVoiceModelsYou": "Finding the voice models you can use.",
   "realtime.realtimeControl.ignoredProviderEvents": "ignored provider events",
   "realtime.realtimeControl.interruptNaturallyWheneverYouWant":
@@ -4759,6 +4887,22 @@ export const englishMessages = {
   "realtime.realtimeControl.savingTheRemainingConversationContext":
     "Saving the remaining conversation context.",
   "realtime.realtimeControl.speaking": "Speaking",
+  "realtime.realtimeControl.shareCamera": "Share your camera",
+  "realtime.realtimeControl.shareScreen": "Share your screen",
+  "realtime.realtimeControl.stopSharingCamera": "Stop sharing your camera",
+  "realtime.realtimeControl.stopSharingScreen": "Stop sharing your screen",
+  "realtime.realtimeControl.switchCamera": "Switch camera",
+  "realtime.realtimeControl.yourCamera": "Your camera, as shared on the call",
+  "realtime.realtimeControl.yourScreen": "Your screen, as shared on the call",
+  "realtime.realtimeControl.cameraNotAllowed": "Camera not allowed. The call continues by voice.",
+  "realtime.realtimeControl.recording": "Recording",
+  "realtime.realtimeControl.recordingHint":
+    "This call is recorded so the chat's agent can hear or see parts of it.",
+  "realtime.realtimeControl.recordingInterrupted": "Recording interrupted",
+  "realtime.realtimeControl.recordingInterruptedHint":
+    "The recording can't upload right now, so parts of this call may be missing from it. The call itself is fine.",
+  "realtime.realtimeControl.videoCouldNotStart":
+    "Your camera or screen couldn't be shared. The call continues by voice.",
   "realtime.realtimeControl.startVoice": "Start voice",
   "realtime.realtimeControl.supergrokXaiPlan": "SuperGrok / xAI plan",
   "realtime.realtimeControl.talkLiveWithTheAgent": "Talk live with the agent.",
@@ -4792,6 +4936,7 @@ export const englishMessages = {
   "realtime.realtimeControl.voiceUnavailable": "Voice unavailable",
   "realtime.realtimeControl.yourGateway": "Your Gateway",
   "realtime.realtimeControl.yourElevenlabs": "Your ElevenLabs",
+  "realtime.realtimeControl.yourOpenai": "Your OpenAI",
   "realtime.sessionRealtime.codexLive": "Codex Live",
   "realtime.sessionRealtime.codexRealtimeControllerFailedTo":
     "Codex realtime controller failed to load",
@@ -4893,12 +5038,15 @@ export const englishMessages = {
   "sandboxLabelModel.mac": "Mac",
   "sandboxLabelModel.noScreen": "No screen",
   "sandboxLabelModel.noSandbox": "No sandbox",
+  "sandboxLabelModel.offline": "Offline",
   "sandboxLabelModel.onlyMe": "Only me",
   "sandboxLabelModel.organization": "Organization",
+  "sandboxLabelModel.reconnecting": "Reconnecting",
   "sandboxLabelModel.screenNotShared": "Screen not shared",
   "sandboxLabelModel.screenShared": "Agents can use its screen",
   "sandboxLabelModel.thisComputer": "this computer",
   "sandboxLabelModel.thisComputerName": "This computer",
+  "sandboxLabelModel.unavailable": "Unavailable",
   "sandboxLabelModel.windows": "Windows",
   "sandboxLabelModel.workspace": "Workspace",
   "sandboxTerminal.clear": "Clear",
@@ -5226,6 +5374,10 @@ export const englishMessages = {
   "sessionChrome.moveQueuedPromptIndexUp": "Move queued prompt {index} up",
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
+  "sessionChrome.needsYouAnswer": "Needs your answer",
+  "sessionChrome.needsYouApproval": "Needs your approval",
+  "sessionChrome.needsYouMore": "{title} (+{count} more)",
+  "sessionChrome.needsYouLabel": "{label}: {title}",
   "sessionChrome.noAgentDetails": "No agent details.",
   "sessionChrome.noConnectedPlanIncludesThisGoalModel":
     "No connected account's plan includes this goal's model. Choose another model or account, then resume.",

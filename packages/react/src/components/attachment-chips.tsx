@@ -108,7 +108,7 @@ export function AttachmentChips({
   editPastedText?: ((id: string) => (() => void) | undefined) | undefined;
   onRetainPreview?: UseFileAttachmentsResult["retainPreview"] | undefined;
   onLoadPreview: UseFileAttachmentsResult["loadPreview"];
-  /** How a read-only chip that is not a previewable image opens; nothing leaves it inert. */
+  /** A read-only file action. Previewable images use it only with openImageAttachments. */
   openFile?:
     | ((attachment: FileAttachment) => OpenGeniLinkResolution | null | undefined)
     | undefined;
@@ -259,8 +259,9 @@ export function AttachmentChips({
           attachment.contentType.startsWith("image/"),
         );
         const previewable = Boolean(lightbox && (thumb || canLoadPreview));
-        // A read-only chip is one control: an image opens larger, a file opens.
-        const resolution = readOnly && !previewable ? openFile?.(attachment) : undefined;
+        // The thumbnail and the action are independent. Existing file resolvers
+        // keep the lightbox unless they explicitly handle image attachments.
+        const resolution = readOnly ? openFile?.(attachment) : undefined;
         const fileOpening = opening?.id === attachment.id && !opening.failed;
         const openFailed = opening?.id === attachment.id && opening.failed;
         // A sent file that can no longer be read (deleted, or not shared with this reader).
@@ -321,7 +322,7 @@ export function AttachmentChips({
               "h-full w-full object-cover",
               !readOnly && "transition-opacity hover:opacity-80",
               appShot && "object-top",
-              compact && "rounded",
+              compact && "rounded-og-md",
             )}
           />
         );
@@ -333,7 +334,7 @@ export function AttachmentChips({
             <span
               className={cn(
                 thumbSize,
-                "shrink-0 overflow-hidden rounded",
+                "shrink-0 overflow-hidden rounded-og-md",
                 appShot && "border border-og-border bg-og-surface-1",
                 !thumb && "flex items-center justify-center",
               )}
@@ -351,7 +352,7 @@ export function AttachmentChips({
               type="button"
               className={cn(
                 thumbSize,
-                "shrink-0 overflow-hidden rounded outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent",
+                "shrink-0 overflow-hidden rounded-og-md outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent",
                 // The slim chip's 24px preview keeps a 44px touch target; the
                 // hit area grows over the name, never the remove button.
                 // z-[1] keeps it above the message box below, whose fade mask
@@ -379,7 +380,11 @@ export function AttachmentChips({
               src={thumb}
               alt=""
               onError={onThumbError}
-              className={cn(thumbSize, "shrink-0 rounded object-cover", appShot && "object-top")}
+              className={cn(
+                thumbSize,
+                "shrink-0 rounded-og-md object-cover",
+                appShot && "object-top",
+              )}
             />
           ) : fileOpening ? (
             <LoaderCircleIcon className="size-4 shrink-0 animate-og-spin text-og-fg-muted" />
@@ -420,7 +425,11 @@ export function AttachmentChips({
                     {displayName}
                   </span>
                 </span>
-                {appShot && !failed && !previewFailed && attachment.status !== "uploading" ? (
+                {appShot &&
+                !failed &&
+                !previewFailed &&
+                !openFailed &&
+                attachment.status !== "uploading" ? (
                   <ComposerTip
                     tip={
                       appShot.text?.trim()
@@ -469,7 +478,7 @@ export function AttachmentChips({
             ) : (
               body
             )}
-            {attachment.status === "uploading" ? (
+            {attachment.status === "uploading" || (previewable && fileOpening) ? (
               <LoaderCircleIcon className="size-3.5 shrink-0 animate-og-spin" />
             ) : null}
             {retryable && onRetry ? (
@@ -505,7 +514,7 @@ export function AttachmentChips({
             ) : null}
           </>
         );
-        if (readOnly && previewable) {
+        if (readOnly && previewable && resolution?.openImageAttachments !== true) {
           return (
             <button
               key={attachment.id}
@@ -527,6 +536,7 @@ export function AttachmentChips({
             <a
               key={attachment.id}
               href={resolution.href}
+              data-app-shot={appShot ? "" : undefined}
               target="_blank"
               rel="noopener noreferrer"
               className={cn(chipClass, interactiveClass)}
@@ -558,6 +568,7 @@ export function AttachmentChips({
             <button
               key={attachment.id}
               type="button"
+              data-app-shot={appShot ? "" : undefined}
               className={cn(chipClass, interactiveClass)}
               aria-label={t("composerMessages.openName", { name: displayName })}
               aria-busy={fileOpening || undefined}

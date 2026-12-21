@@ -16,6 +16,7 @@ import {
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
   WORKSPACE_WEBHOOK_EVENT_TYPES,
 } from "./workspace-integration-wire";
+import { NotificationOrigin } from "./notification-origin-schema";
 import {
   UsageAllowancePeriod,
   UsageAllowanceStatus,
@@ -309,6 +310,17 @@ export const SessionWorkspaceWebhookEvent = /* @__PURE__ */ defineSchema(() =>
         sender: z.object({ subjectId: primitives.string, label: primitives.string }).optional(),
         /** Present when Opengeni notified no one, so the receiver may deliver it. */
         undeliveredReason: z.lazy(() => NotificationUndeliveredReason).optional(),
+        /**
+         * `session.notification.posted` and `.withdrawn`: who wrote the
+         * notification. `{ kind: "agent" }` is an agent's own notice;
+         * `{ kind: "platform", type, facts }` is one Opengeni wrote about its
+         * own workings, in English, built from `facts`. Relay a platform
+         * notice only for a `type` in NOTIFICATION_PLATFORM_ORIGIN_TYPES (in
+         * your own words, from its facts) and treat any other type as not
+         * relayable. A withdrawal carries the origin of what it withdraws.
+         * Absent on deliveries from before it existed.
+         */
+        origin: NotificationOrigin.optional(),
         /** `session.agentCall.*`: the call, so a product can ring its own app. */
         callId: z.string().optional(),
         calleeSubjectId: z.string().optional(),
@@ -986,21 +998,20 @@ export const OrganizationCredentialProvider = /* @__PURE__ */ defineSchema(() =>
 );
 export type OrganizationCredentialProvider = z.infer<typeof OrganizationCredentialProvider>;
 
-export const PutOrganizationCredentialProviderRequest =
-  /* @__PURE__ */ defineSchema(() =>
-    PutWorkspaceCredentialProviderRequest.extend({
-      /** Required; null explicitly covers all non-personal workspaces. PUT replaces configuration. */
-      workspaceFilter: IntegrationWorkspaceFilter.nullable(),
-      /** Also cover members' Personal workspaces. Defaults to false; PUT replaces configuration. */
-      allowPersonalWorkspaces: primitives.optionalBoolean,
-      /**
-       * Shared workspaces it serves; null is every one. Unlike the other
-       * fields, omitting it keeps the stored list (every one on create), so
-       * an older client never widens where the provider works.
-       */
-      allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
-    }),
-  );
+export const PutOrganizationCredentialProviderRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCredentialProviderRequest.extend({
+    /** Required; null explicitly covers all non-personal workspaces. PUT replaces configuration. */
+    workspaceFilter: IntegrationWorkspaceFilter.nullable(),
+    /** Also cover members' Personal workspaces. Defaults to false; PUT replaces configuration. */
+    allowPersonalWorkspaces: primitives.optionalBoolean,
+    /**
+     * Shared workspaces it serves; null is every one. Unlike the other
+     * fields, omitting it keeps the stored list (every one on create), so
+     * an older client never widens where the provider works.
+     */
+    allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
+  }),
+);
 export type PutOrganizationCredentialProviderRequest = z.input<
   typeof PutOrganizationCredentialProviderRequest
 >;

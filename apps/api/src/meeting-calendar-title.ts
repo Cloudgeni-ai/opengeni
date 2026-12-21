@@ -61,6 +61,8 @@ export type MeetingCalendarEvent = {
   joinUrl?: string;
   /** The service that link joins, e.g. "Google Meet". */
   service?: string;
+  /** The calendar (connection id) it was read from. */
+  source?: string;
   /**
    * Every service its links join, when it has several: a calendar may add a
    * Google Meet or Teams link to an event whose organizer pasted a Zoom one.
@@ -361,10 +363,10 @@ export type MeetingCalendarLookup = {
 };
 
 const GOOGLE_FIELDS =
-  "items(id,summary,status,visibility,eventType,start,end,attendees(self,responseStatus))";
+  "nextPageToken,items(id,summary,status,visibility,eventType,start,end,attendees(self,responseStatus))";
 /** With what joining needs: the call's link, wherever the event keeps it. */
 const GOOGLE_JOIN_FIELDS =
-  "items(id,summary,status,visibility,eventType,start,end,attendees(self,responseStatus)," +
+  "nextPageToken,items(id,summary,status,visibility,eventType,start,end,attendees(self,responseStatus)," +
   "hangoutLink,conferenceData(entryPoints(entryPointType,uri)),location,description)";
 const GRAPH_SELECT = "id,subject,isAllDay,isCancelled,sensitivity,showAs,start,end,responseStatus";
 const GRAPH_JOIN_SELECT = `${GRAPH_SELECT},onlineMeeting,onlineMeetingUrl,location,body`;
@@ -385,7 +387,13 @@ function eventsRequest(
     url.searchParams.set("singleEvents", "true");
     url.searchParams.set("maxResults", "25");
     url.searchParams.set("fields", window.join ? GOOGLE_JOIN_FIELDS : GOOGLE_FIELDS);
-    return { url: url.toString(), headers: {}, parse: googleCalendarEvents };
+    return {
+      url: url.toString(),
+      headers: {},
+      parse: googleCalendarEvents,
+      more: (body: unknown) =>
+        typeof (body as { nextPageToken?: unknown } | null)?.nextPageToken === "string",
+    };
   }
   const url = new URL(GRAPH_CALENDAR_VIEW_URL);
   url.searchParams.set("startDateTime", from);
@@ -401,6 +409,8 @@ function eventsRequest(
         : 'outlook.timezone="UTC"',
     },
     parse: graphCalendarEvents,
+    more: (body: unknown) =>
+      typeof (body as { "@odata.nextLink"?: unknown } | null)?.["@odata.nextLink"] === "string",
   };
 }
 
@@ -408,12 +418,19 @@ function eventsRequest(
  * The events between `from` and `to` on every calendar of the owner's this
  * deployment can read, and whether they have one at all. A calendar that
  * fails or answers too late adds no events and makes the read incomplete;
- * `null` once the time is up.
+ * once the time is up, `null` unless `partial`, when the calendars read by
+ * then count and the others are `unread`.
  */
 async function readMeetingCalendars(
   lookup: MeetingCalendarLookup,
-  input: { subjectId: string; from: Date; to: Date; join: boolean },
-): Promise<{ connected: boolean; complete: boolean; events: MeetingCalendarEvent[] } | null> {
+  input: { subjectId: string; from: Date; to: Date; join: boolean; partial?: boolean },
+): Promise<{
+  connected: boolean;
+  complete: boolean;
+  /** The calendars (connection ids, each event's `source`) that weren't read in time. */
+  unread: string[];
+  events: MeetingCalendarEvent[];
+} | null> {
   const timeout = AbortSignal.timeout(lookup.timeoutMs ?? MEETING_CALENDAR_LOOKUP_TIMEOUT_MS);
   let settled = false;
   const problem = (providerDomain: string, reason: string) => {
@@ -424,56 +441,76 @@ async function readMeetingCalendars(
       // Reporting never changes the outcome.
     }
   };
+  // Each calendar's events once read; what was read by the time limit counts.
+  // A calendar with more pages than the one read counts its events, but is
+  // still unread: its other events may be missing.
+  let connections: ConnectionMetadataWithVerification[] | null = null;
+  const found = new Map<string, MeetingCalendarEvent[]>();
+  const truncated = new Set<string>();
+  const outcome = () => {
+    const read = connections ?? [];
+    const unread = read
+      .filter((connection) => !found.has(connection.id) || truncated.has(connection.id))
+      .map(({ id }) => id);
+    return {
+      connected: read.length > 0,
+      complete: unread.length === 0,
+      unread,
+      events: read.flatMap((connection) => found.get(connection.id) ?? []),
+    };
+  };
+  const readOne = async (connection: ConnectionMetadataWithVerification): Promise<void> => {
+    try {
+      const request = eventsRequest(connection, input);
+      const credential = await lookup.credentialHeaders(connection, request.url);
+      if (!credential) {
+        problem(connection.providerDomain, "credential unavailable");
+        return;
+      }
+      if (timeout.aborted) return;
+      const response = await lookup.fetch(request.url, {
+        headers: { ...credential, ...request.headers, Accept: "application/json" },
+        redirect: "error",
+        signal: timeout,
+      });
+      if (!response.ok) {
+        problem(connection.providerDomain, `HTTP ${response.status}`);
+        return;
+      }
+      const body: unknown = await response.json();
+      const events = request.parse(body);
+      if (!timeout.aborted) {
+        if (request.more(body)) {
+          truncated.add(connection.id);
+          problem(connection.providerDomain, "more events than one page");
+        }
+        found.set(
+          connection.id,
+          events.map((event) => ({ ...event, source: connection.id })),
+        );
+      }
+    } catch (error) {
+      // A lookup cut off by the time limit is reported once, below.
+      if (!timeout.aborted) {
+        problem(connection.providerDomain, error instanceof Error ? error.name : "failed");
+      }
+    }
+  };
   const read = async () => {
-    const connections = meetingCalendarConnections(await lookup.listConnections(), {
+    connections = meetingCalendarConnections(await lookup.listConnections(), {
       subjectId: input.subjectId,
       googleCalendarEnabled: lookup.googleCalendarEnabled,
     });
-    if (connections.length === 0) return { connected: false, complete: true, events: [] };
-    let complete = true;
-    const found = await Promise.all(
-      connections.map(async (connection) => {
-        try {
-          const request = eventsRequest(connection, input);
-          const credential = await lookup.credentialHeaders(connection, request.url);
-          if (!credential) {
-            complete = false;
-            problem(connection.providerDomain, "credential unavailable");
-            return [];
-          }
-          if (timeout.aborted) {
-            complete = false;
-            return [];
-          }
-          const response = await lookup.fetch(request.url, {
-            headers: { ...credential, ...request.headers, Accept: "application/json" },
-            redirect: "error",
-            signal: timeout,
-          });
-          if (!response.ok) {
-            complete = false;
-            problem(connection.providerDomain, `HTTP ${response.status}`);
-            return [];
-          }
-          return request.parse(await response.json());
-        } catch (error) {
-          complete = false;
-          // A lookup cut off by the time limit is reported once, below.
-          if (!timeout.aborted) {
-            problem(connection.providerDomain, error instanceof Error ? error.name : "failed");
-          }
-          return [];
-        }
-      }),
-    );
-    return { connected: true, complete, events: found.flat() };
+    await Promise.all(connections.map(readOne));
+    return outcome();
   };
-  const expired = new Promise<null>((resolve) => {
+  const expired = new Promise<ReturnType<typeof outcome> | null>((resolve) => {
     timeout.addEventListener(
       "abort",
       () => {
         problem("*", "timed out");
-        resolve(null);
+        // With `partial`, the calendars read in time count; the others are unread.
+        resolve(input.partial && connections !== null ? outcome() : null);
       },
       { once: true },
     );
@@ -537,8 +574,12 @@ export async function meetingCalendarTitle(
 
 /** How far ahead the upcoming meetings are read. */
 export const UPCOMING_MEETINGS_AHEAD_MS = 20 * 60_000;
-/** A meeting that started at most this long ago may still be joined. */
-export const UPCOMING_MEETINGS_STARTED_MS = 5 * 60_000;
+/**
+ * A meeting that started at most this long ago may still be joined: the
+ * desktop app's reminder waits this long for a person who joins a few
+ * minutes in (its `JOIN_LATE_MS`).
+ */
+export const UPCOMING_MEETINGS_STARTED_MS = 15 * 60_000;
 
 /** A meeting about to start, with the link that joins it. */
 export type UpcomingMeeting = {
@@ -553,6 +594,8 @@ export type UpcomingMeeting = {
   service: string;
   /** The owner hasn't answered the invitation. */
   unanswered: boolean;
+  /** The calendar (connection id) it was read from; matches `unread`. */
+  source?: string;
 };
 
 /**
@@ -601,6 +644,7 @@ export function upcomingMeetingsAt(
           joinUrl: event.joinUrl!,
           service: event.service ?? "Meeting",
           unanswered: event.unanswered === true,
+          ...(event.source ? { source: event.source } : {}),
         },
       ];
     });
@@ -616,17 +660,26 @@ export function upcomingMeetingsAt(
 export async function upcomingMeetings(
   lookup: MeetingCalendarLookup,
   input: { subjectId: string; now: Date },
-): Promise<{ calendar: "connected" | "none"; complete: boolean; meetings: UpcomingMeeting[] }> {
+): Promise<{
+  calendar: "connected" | "none";
+  complete: boolean;
+  unread?: string[];
+  meetings: UpcomingMeeting[];
+}> {
   const read = await readMeetingCalendars(lookup, {
     subjectId: input.subjectId,
     from: input.now,
     to: new Date(input.now.getTime() + UPCOMING_MEETINGS_AHEAD_MS),
     join: true,
+    // A list that misses a slow calendar's meetings says so; a recording's
+    // name is read whole or not at all, so it is never another event's.
+    partial: true,
   });
   if (read === null) return { calendar: "connected", complete: false, meetings: [] };
   return {
     calendar: read.connected ? "connected" : "none",
     complete: read.complete,
+    ...(read.complete ? {} : { unread: read.unread }),
     meetings: upcomingMeetingsAt(read.events, input.now),
   };
 }

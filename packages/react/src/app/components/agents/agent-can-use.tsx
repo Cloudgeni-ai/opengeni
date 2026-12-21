@@ -198,7 +198,7 @@ function CanUseRuleRow({
       description={
         <button
           type="button"
-          className="text-xs text-fg-muted underline decoration-fg/25 underline-offset-2 hover:decoration-fg"
+          className="text-xs text-og-fg-muted underline decoration-og-fg/25 underline-offset-2 hover:decoration-og-fg"
           aria-expanded={open}
           aria-controls={toolsId}
           onClick={() => setOpen((value) => !value)}
@@ -616,7 +616,7 @@ export function AgentCanUse({
       {ruled?.length === 0 &&
       !adding &&
       cloudsToChoose(cloudIdentities, agent.cloudIdentities ?? {}).length === 0 ? (
-        <p className="m-0 text-sm text-fg-muted">Each connection uses its own approvals.</p>
+        <p className="m-0 text-sm text-og-fg-muted">Each connection uses its own approvals.</p>
       ) : null}
       {ruled?.map((connection) => (
         <CanUseRuleRow

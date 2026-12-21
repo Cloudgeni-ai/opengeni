@@ -133,7 +133,7 @@ export function SearchMarkdown({
   if (!supported)
     return (
       <>
-        <p className="mb-3 text-xs text-fg-muted">
+        <p className="mb-3 text-xs text-og-fg-muted">
           Match in message source: <SearchText text={snippet} query={query} />
         </p>
         <MarkdownText text={text} compact softLineBreaks suppressImages />
@@ -143,7 +143,7 @@ export function SearchMarkdown({
     <>
       <style>{`::highlight(${name.current}) { background: var(--og-color-accent-deep); color: var(--og-color-accent-fg); text-decoration: underline; }`}</style>
       {sourceOnly ? (
-        <p className="mb-3 text-xs text-fg-muted">
+        <p className="mb-3 text-xs text-og-fg-muted">
           Match in message source: <SearchText text={snippet} query={query} />
         </p>
       ) : null}

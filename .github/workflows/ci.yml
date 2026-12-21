@@ -334,6 +334,7 @@ jobs:
       browser_lane_count: ${{ steps.plan.outputs.browser_lane_count }}
       browserd_real_e2e: ${{ steps.plan.outputs.browserd_real_e2e }}
       artifact_runtime_required: ${{ steps.plan.outputs.artifact_runtime_required }}
+      fault_injection: ${{ steps.plan.outputs.fault_injection }}
       bake_images: ${{ steps.plan.outputs.bake_images }}
       build_count: ${{ steps.plan.outputs.build_count }}
       unit_matrix: ${{ steps.plan.outputs.unit_matrix }}
@@ -466,14 +467,20 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ]; then
             bun scripts/ci/impact.ts --base "$BASE_SHA" --head "$HEAD_SHA" --output impact-plan.json
           elif [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF" == refs/heads/batch/* ]]; then
             # A batch lands only after everything main gates on passed on its
-            # exact tree (docs/merge-batcher.md "What a batch runs").
-            bun scripts/ci/impact.ts --full --output impact-plan.json
+            # exact tree (docs/merge-batcher.md "What a batch runs"). Its
+            # changed files (against main) select only the fault-injection lane.
+            bun scripts/ci/impact.ts --full --base refs/remotes/origin/main --head "$GITHUB_SHA" --output impact-plan.json
+          elif [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ] &&
+               [ -n "$PUSH_BEFORE_SHA" ] && ! [[ "$PUSH_BEFORE_SHA" =~ ^0+$ ]] &&
+               git cat-file -e "$PUSH_BEFORE_SHA^{commit}" 2>/dev/null; then
+            bun scripts/ci/impact.ts --full --base "$PUSH_BEFORE_SHA" --head "$GITHUB_SHA" --output impact-plan.json
           elif [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ] ||
                { [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; }; then
             bun scripts/ci/impact.ts --full --output impact-plan.json
@@ -494,6 +501,7 @@ jobs:
           echo "browser_lane_count=$(jq '.browserAcceptanceLanes | length' impact-plan.json)" >> "$GITHUB_OUTPUT"
           echo "browserd_real_e2e=$(jq -r '(.mode == "full") or any(.changedFiles[]; test("^(packages/(browserd|interaction)/|packages/contracts/src/interaction\\.ts$|packages/runtime/src/(interaction-tools|browser-action-json-schema)\\.ts$|packages/runtime/src/sandbox/browser-control-client\\.ts$|apps/api/src/routes/browser-sessions\\.ts$|packages/sdk/src/(interaction|client)\\.ts$)"))' impact-plan.json)" >> "$GITHUB_OUTPUT"
           artifact_runtime_required="$(jq -r .artifactRuntimeRequired impact-plan.json)"
+          echo "fault_injection=$(jq -r .faultInjectionRequired impact-plan.json)" >> "$GITHUB_OUTPUT"
           bake_images=false
           if [ "$EVENT_NAME" = "push" ] &&
              { [ "$GITHUB_REF" = "refs/heads/main" ] || [[ "$GITHUB_REF" == refs/heads/batch/* ]]; }; then
@@ -974,6 +982,66 @@ jobs:
           path: |
             ci-profile/integration-${{ matrix.number }}.json
             ci-profile/integration-${{ matrix.number }}-files.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The same real-service shards on the Postgres orchestrator
+  # (docs/postgres-orchestrator.md): OPENGENI_ORCHESTRATOR=postgres, so the
+  # session scenarios run on the Postgres engine instead of Temporal. A
+  # reusable workflow, so PR CI (pr-ci.yml) runs the same job for a PR's
+  # impacted set; both aggregates (test, release-image-validation) require it.
+  integration-shards-postgres-orchestrator:
+    name: Real-service shards (Postgres orchestrator)
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.integration_count != '0' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
+    uses: ./.github/workflows/ci-integration-shards-postgres-orchestrator.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event.pull_request.head.sha || github.sha }}
+      plan_artifact: ci-impact-plan
+      matrix: ${{ needs.plan.outputs.integration_matrix }}
+
+  # Short randomized fault injection of the Postgres orchestrator
+  # (test/fault-injection/README.md): real API, control and turn worker
+  # processes on the Postgres engine and the integration suites' service
+  # containers, under process kills, pauses past the leases, lost NOTIFYs and
+  # database latency, partitions, resets and outages, checking no lost turn,
+  # no double execution and no stuck work. It runs only for a change to the
+  # orchestrator, its migrations or the harness (impact.ts
+  # faultInjectionRequired), with a fixed seed so a failure replays and blames
+  # the change. The final aggregate requires it then; the image gate does not
+  # wait for it. Random seeds run nightly, report-only
+  # (orchestrator-fault-injection-nightly.yml).
+  orchestrator-fault-injection:
+    name: Postgres orchestrator fault injection
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.fault_injection == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run the short fault-injection profile
+        timeout-minutes: 25
+        run: bun test/fault-injection/run.ts --profile short --services compose --seed 1 --run-dir fault-runs
+
+      - name: Upload fault-injection timeline and violations
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestrator-fault-injection
+          path: fault-runs
           if-no-files-found: ignore
           retention-days: 14
 
@@ -1496,7 +1564,7 @@ jobs:
     name: Typecheck and unit tests
     # An intermediate batch member runs no lanes and is never red; with no
     # result here canary admission refuses it (docs/merge-batcher.md).
-    needs: [plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, images, batch-receipt]
+    needs: [plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection, images, batch-receipt]
     if: ${{ always() && !(needs.batch-receipt.result == 'success' && needs.batch-receipt.outputs.kind == 'intermediate') && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1523,6 +1591,7 @@ jobs:
           BROWSER_LANE_COUNT: ${{ needs.plan.outputs.browser_lane_count }}
           BROWSERD_REAL_E2E: ${{ needs.plan.outputs.browserd_real_e2e }}
           ARTIFACT_RUNTIME_REQUIRED: ${{ needs.plan.outputs.artifact_runtime_required }}
+          FAULT_INJECTION_REQUIRED: ${{ needs.plan.outputs.fault_injection }}
           BAKE_IMAGES: ${{ needs.plan.outputs.bake_images }}
           BUILD_COUNT: ${{ needs.plan.outputs.build_count }}
           ATTESTED: ${{ needs.plan.outputs.attested == 'true' }}
@@ -1542,6 +1611,7 @@ jobs:
             --argjson browser "$BROWSER_LANE_COUNT" \
             --argjson browserdRealE2e "$BROWSERD_REAL_E2E" \
             --argjson artifactRuntime "$ARTIFACT_RUNTIME_REQUIRED" \
+            --argjson faultInjection "$FAULT_INJECTION_REQUIRED" \
             --argjson bakeImages "$BAKE_IMAGES" \
             --argjson build "$BUILD_COUNT" \
             --argjson preImage false \
@@ -1845,7 +1915,7 @@ jobs:
     # skipped lane fails this job. A batch candidate has no approval to order,
     # so it skips this gate and builds the API image alongside the lanes; the
     # final aggregates still require every lane and image.
-    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime]
+    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && !startsWith(github.ref, 'refs/heads/batch/') && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1869,6 +1939,7 @@ jobs:
           BROWSER_LANE_COUNT: ${{ needs.plan.outputs.browser_lane_count }}
           BROWSERD_REAL_E2E: ${{ needs.plan.outputs.browserd_real_e2e }}
           ARTIFACT_RUNTIME_REQUIRED: ${{ needs.plan.outputs.artifact_runtime_required }}
+          FAULT_INJECTION_REQUIRED: ${{ needs.plan.outputs.fault_injection }}
           BAKE_IMAGES: ${{ needs.plan.outputs.bake_images }}
           BUILD_COUNT: ${{ needs.plan.outputs.build_count }}
           ATTESTED: ${{ needs.plan.outputs.attested == 'true' }}
@@ -1888,6 +1959,7 @@ jobs:
             --argjson browser "$BROWSER_LANE_COUNT" \
             --argjson browserdRealE2e "$BROWSERD_REAL_E2E" \
             --argjson artifactRuntime "$ARTIFACT_RUNTIME_REQUIRED" \
+            --argjson faultInjection "$FAULT_INJECTION_REQUIRED" \
             --argjson bakeImages "$BAKE_IMAGES" \
             --argjson build "$BUILD_COUNT" \
             --argjson preImage true \
@@ -2463,6 +2535,8 @@ jobs:
           target: artifact-materializer
           platforms: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
           push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Build-only runs load the image so the next step can start it.
+          outputs: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && 'type=docker' || '' }}
           tags: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-artifact-materializer:canary-sha-{0}', github.sha) || 'opengeni-artifact-materializer:ci' }}
           labels: |
             org.opencontainers.image.revision=${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
@@ -2472,6 +2546,40 @@ jobs:
           build-args: |
             OPENGENI_SERVER_VERSION=sha-${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
             OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}
+
+      # The image build starts the codec child under the production limits but
+      # cannot run bubblewrap. Start it here through the full production
+      # launcher (bubblewrap, prlimit, the behavioral probe and the identity
+      # probe) 200 times per memory budget, 8 at a time (four times the default
+      # concurrency) while the user runs as many other tasks as the child's
+      # process limit, on one CPU and on all of them, under the image's own
+      # entrypoint, so its PID 1 reaps as in production. It also measures the
+      # tasks the child needs on one, two and all CPUs and enforces the same
+      # startup task budget on each CPU set.
+      - name: Start the codec child through the production launcher
+        env:
+          IMAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-artifact-materializer:canary-sha-{0}', github.sha) || 'opengeni-artifact-materializer:ci' }}
+        run: |
+          set -euo pipefail
+          # Ubuntu's AppArmor default denies unprivileged user namespaces, which
+          # bubblewrap needs; production nodes allow them.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if [[ "$IMAGE" == ghcr.io/* ]]; then
+            docker pull --platform linux/amd64 "$IMAGE"
+          fi
+          last_cpu=$(( $(nproc) - 1 ))
+          for cpus in 0 "0-${last_cpu}"; do
+            echo "cpuset ${cpus}"
+            docker run --rm --cpuset-cpus "$cpus" \
+              --security-opt seccomp=unconfined \
+              --security-opt apparmor=unconfined \
+              --security-opt systempaths=unconfined \
+              "$IMAGE" \
+              bun apps/worker/dist/process/artifact-materializer/artifact-materializer-startup-check-entry.js \
+              --isolation=sandbox --runs=200 --parallelism=8
+          done
 
   artifact-outbox-dispatcher-image:
     name: Build artifact outbox dispatcher workload image

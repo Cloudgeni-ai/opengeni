@@ -13,13 +13,23 @@ import {
 describe("managed session-group backend", () => {
   test("uses the deployment provider only for an explicit machine-home fallback", () => {
     expect(managedSessionGroupBackend("modal", "selfhosted")).toBe("modal");
-    expect(managedSessionGroupBackend("opensandbox", "selfhosted")).toBe("opensandbox");
     expect(managedSessionGroupBackend("local", "modal")).toBe("modal");
     expect(managedSessionGroupBackend("modal", "none")).toBeNull();
     expect(managedSessionGroupBackend("none", "selfhosted")).toBeNull();
     expect(managedSessionGroupBackend("selfhosted", "selfhosted")).toBeNull();
     expect(managedSessionGroupOs("selfhosted", "macos")).toBe("linux");
     expect(managedSessionGroupOs("modal", "windows")).toBe("windows");
+  });
+
+  test("a session stored on the removed OpenSandbox backend continues on the deployment's backend", () => {
+    expect(managedSessionGroupBackend("compute", "opensandbox")).toBe("compute");
+    expect(managedSessionGroupBackend("docker", "opensandbox")).toBe("docker");
+    // A deployment without a managed backend has no box for it, as for a
+    // machine-home session.
+    expect(managedSessionGroupBackend("selfhosted", "opensandbox")).toBeNull();
+    expect(managedSessionGroupBackend("none", "opensandbox")).toBeNull();
+    // Never a removed backend, whatever a hand-built caller passes.
+    expect(managedSessionGroupBackend("opensandbox", "selfhosted")).toBeNull();
   });
 
   test("names the session box after its real provider", () => {
@@ -39,13 +49,16 @@ describe("managed session-group backend", () => {
 });
 
 describe("API-direct retained-process route identity", () => {
-  test("keeps inline synchronous filesystem processes out of session background commands", () => {
+  test("keeps inline filesystem processes and transfer jobs out of session background commands", () => {
     expect(
       directRetainedProcessBackgroundCommand(
         { id: "inline-process" },
         "exec",
         "synchronous_filesystem",
       ),
+    ).toBeUndefined();
+    expect(
+      directRetainedProcessBackgroundCommand({ id: "transfer-job" }, "exec", "workspace_transfer"),
     ).toBeUndefined();
 
     expect(directRetainedProcessBackgroundCommand({ id: "visible-process" }, "exec")).toEqual({

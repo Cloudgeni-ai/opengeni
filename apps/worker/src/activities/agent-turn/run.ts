@@ -29,6 +29,7 @@ import {
   setSessionLastInputTokensForTurnAttempt,
   getMaterializedSandboxFileResources,
   markSandboxFileResourcesMaterialized,
+  getSessionResourcesForAuthority,
 } from "@opengeni/db";
 import {
   sandboxOperationMetricObserver,
@@ -76,8 +77,10 @@ import {
   type XaiSubscriptionRequestContext,
 } from "@opengeni/xai-subscription";
 import { xaiTurnRequestContext, type XaiTurnRequestContextOptions } from "../xai-auth";
+import { antigravitySubscriptionRequestStorage } from "@opengeni/antigravity-subscription";
+import { antigravityRequestContexts, selectAntigravityTurnCapacity } from "./antigravity-core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
-import { currentActivityContext } from "../streaming";
+import { currentActivityContext, startActivityHeartbeat } from "../streaming";
 import type {
   TurnActivityServices as ActivityServices,
   RunAgentTurnInput,
@@ -99,7 +102,13 @@ import {
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { ToolResultStore } from "./tool-result-store";
 import { attendanceChangeNote } from "./unattended";
-import { createEagerOwnedSandboxSetup, hasEagerOwnedSandboxSetup } from "./owned-sandbox-setup";
+import {
+  createEagerOwnedSandboxSetup,
+  deliveredSandboxDirectories,
+  eagerSandboxIdentity,
+  hasEagerOwnedSandboxSetup,
+  type DeliveredSandboxDirectories,
+} from "./owned-sandbox-setup";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { createTurnHistorySink } from "./history-sink";
@@ -131,6 +140,7 @@ import {
 import { waitForTurnOperation } from "./sandbox-provision";
 import { createTurnContext, type EventingState } from "./turn-context";
 import { finalizeTurnAttempt } from "./finalization";
+import { createTurnEndGoalStep } from "../goals";
 import { settleTurnFailure } from "./failure-settlement";
 import { runTurnStreamAttempt } from "./stream-attempt";
 import { claimTurnAttempt } from "./claim";
@@ -174,7 +184,8 @@ import { prepareRunCredentials } from "./run-credentials";
 import { prepareTurnToolPolicy, prepareTurnToolRuntime } from "./tool-environment";
 import { applyTurnGitHubRepositoryBindings } from "./github-repository-bindings";
 import { dropUnavailableOptionalRepositories } from "./optional-repositories";
-import { buildTurnAgent } from "./agent-build";
+import { buildTurnAgent, type BuildTurnAgentOk } from "./agent-build";
+import { createSameTurnRepositoryAttach } from "./same-turn-repository-attach";
 import { createPromptEpochBinding, promptEpochSkillVersions } from "./prompt-epoch";
 import { assertTurnSandboxBackendServed, shouldDeferRepositorySkillIndex } from "./sandbox-route";
 import { runAuxiliaryProviderDispatch } from "../auxiliary-provider-dispatch";
@@ -282,9 +293,17 @@ export function sessionTitleXaiRequestContext(
   };
 }
 
+/** How long a claim may heartbeat before it is taken for stuck. Claims took
+ * about two minutes on a saturated database (staging, 2026-12-19); this is
+ * the bound the two-minute heartbeat timeout gave claims before they
+ * heartbeated, made generous. */
+export const TURN_CLAIM_STALL_MS = 10 * 60_000;
+
 /** Lifecycle orchestrator: claim → capacity → governance → sandbox → tools → stream. */
 export function createRunAgentTurnActivity(services: () => Promise<ActivityServices>) {
   const modelCheckpointMemoryCollector = createModelCheckpointMemoryCollector();
+  // The session workflow's goal step, run at a turn's end (finalization).
+  const turnEndGoalStep = createTurnEndGoalStep(services);
   // Keep a distinct cooldown for terminal collection. A collection at the
   // final model checkpoint happens while the activity still owns its complete
   // turn graph and must not suppress collection after that graph is released.
@@ -293,6 +312,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     input: RunAgentTurnInput,
     resolvedServices: ActivityServices,
     activitySpan: ReturnType<ActivityServices["observability"]["startSpan"]>,
+    /** Time this activity already spent before the claim (services start). */
+    startupMs = 0,
   ): Promise<RunAgentTurnResult> => {
     const {
       settings,
@@ -303,6 +324,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       summarizeContextForCompaction,
       requestWorkerDrain,
       turnFinalizationTimeoutMs,
+      turnClaimStallMs = TURN_CLAIM_STALL_MS,
       objectStorage,
       observability,
       wakeSessionWorkflow,
@@ -319,6 +341,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     const activityContext = currentActivityContext();
     const cancellationSignal = activityContext?.cancellationSignal;
     let codexEntitlementPreparation: Promise<number> | undefined;
+    // Set once cleanup owns the attempt: a claim abandoned at shutdown that
+    // returns later must not start heartbeating again.
+    let finalizationStarted = false;
     // Temporal cancellation is not the only way an activity loses ownership:
     // a database attempt fence or workflow abandonment can finalize the logical
     // turn while the SDK cancellation signal remains open. Bind sandbox
@@ -535,6 +560,46 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     };
 
     const runClaimedTurn = async (): Promise<RunAgentTurnResult> => {
+      // A heartbeat timeout tells the engine this worker is gone. The claim
+      // reads and writes the database many times, so under a saturated
+      // database it can outlast that timeout on a healthy worker, which then
+      // lost the attempt and spent a worker-death redispatch. Heartbeat from
+      // the start, as every later phase does; finalization stops it.
+      const claimDetails = (eventing.heartbeatDetails ??= {
+        phase: "claiming",
+        sessionId: input.sessionId,
+        opAcks: {},
+      });
+      eventing.heartbeatTimer ??= startActivityHeartbeat(activityContext, claimDetails);
+      // A claim blocked in the database (behind a held row lock, say) would
+      // otherwise heartbeat for the activity's whole lifetime. Past a deadline
+      // far above slow claims it stops heartbeating, so the engine recovers the
+      // attempt as it did before; a claim that still returns heartbeats again,
+      // which is how the engine's cancellation reaches it.
+      let claimStalled = false;
+      const claimStall = setTimeout(
+        () => {
+          if (finalizationStarted) return;
+          claimStalled = true;
+          if (eventing.heartbeatTimer) clearInterval(eventing.heartbeatTimer);
+          eventing.heartbeatTimer = undefined;
+          try {
+            observability.error("turn claim stalled; releasing attempt to recovery", {
+              surface: "turn_claim",
+              outcome: "released",
+              correlationId: turnExecutionTelemetryKey(
+                input.workspaceId,
+                input.sessionId,
+                input.attemptId,
+              ),
+            });
+          } catch {
+            // Diagnostics never affect the release.
+          }
+        },
+        Math.max(0, turnClaimStallMs - startupMs),
+      );
+      claimStall.unref?.();
       const claimed = await claimTurnAttempt({
         input,
         settings,
@@ -571,6 +636,13 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           // authority and retries if this preparation could not finish.
           void codexEntitlementPreparation.catch(() => undefined);
         },
+      }).finally(() => {
+        clearTimeout(claimStall);
+        // Returned or threw after the deadline: heartbeat again, through
+        // failure settlement too, until cleanup takes the timer over.
+        if (claimStalled && !finalizationStarted) {
+          eventing.heartbeatTimer ??= startActivityHeartbeat(activityContext, claimDetails);
+        }
       });
       if ("exit" in claimed) return claimed.exit;
       if (!eventing.publish || !eventing.settle) {
@@ -745,6 +817,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               if ("exit" in codexCapacity) return codexCapacity.exit;
               const xaiCapacity = await selectXaiTurnCapacity(capacityDeps);
               if ("exit" in xaiCapacity) return xaiCapacity.exit;
+              const antigravityCapacity = await selectAntigravityTurnCapacity(capacityDeps);
+              if ("exit" in antigravityCapacity) return antigravityCapacity.exit;
               const claudeCapacity = await selectClaudeTurnCapacity(capacityDeps);
               if ("exit" in claudeCapacity) return claudeCapacity.exit;
             }
@@ -821,12 +895,14 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             structuredWorkspacePolicyActive,
             workspaceCreditModelsAllowed,
             hostedToolsBillCredits,
+            recordingMediaRetention,
             workspaceMemory,
             buildCompanyBrainContributionReceiptFor,
             logicalSandboxSettings,
             verifiedRigProviderImageId,
             runSettings,
             resolvedModel,
+            modelRouteFallback,
             providerApi,
             nativeImageProviderBinding,
             lazyToolTransport,
@@ -1208,6 +1284,24 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               ),
             );
           }
+          if (
+            billingState.isAntigravityTurn !==
+            (resolvedModel?.provider.kind === "antigravity-subscription")
+          )
+            throw new Error("Antigravity subscription route does not match the accepted turn");
+          const antigravity = billingState.isAntigravityTurn
+            ? antigravityRequestContexts({
+                db,
+                settings: runSettings,
+                core: providerTurn.antigravitySubscriptionCore,
+                lease: leases.antigravity,
+                execution: {
+                  attemptId: input.attemptId,
+                  executionGeneration: attempt.executionGeneration!,
+                },
+                requestIdPrefix,
+              })
+            : null;
           let xaiCoreAuthorization: XaiCoreRequestAuthorization | null = null;
           if (resolvedModel?.provider.kind === "xai-subscription") {
             const xaiCore = providerTurn.xaiSubscriptionCore;
@@ -1481,7 +1575,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               withClaudeUsage(() =>
                 providerTurn.xaiRequestContext
                   ? xaiSubscriptionRequestStorage.run(providerTurn.xaiRequestContext, fn)
-                  : withCodex(fn),
+                  : antigravity
+                    ? antigravitySubscriptionRequestStorage.run(antigravity.main, fn)
+                    : withCodex(fn),
               ),
             );
           let codexSessionTitleRequestSequence = 0;
@@ -1507,7 +1603,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   ? xaiSubscriptionRequestStorage.run(xaiSessionTitleContext, fn)
                   : codexSessionTitleContext
                     ? codexRequestStorage.run(codexSessionTitleContext, fn)
-                    : fn(),
+                    : antigravity
+                      ? antigravitySubscriptionRequestStorage.run(antigravity.title, fn)
+                      : fn(),
               ),
             );
           const withCodexRemoteCompaction = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -1578,6 +1676,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             turnExecutionPolicy,
             portableModelSwitchPending,
             resolvedModel,
+            modelRouteFallback,
             workspaceAgentInstructions,
             workspaceAgentIdentity,
             structuredWorkspacePolicyActive,
@@ -1802,6 +1901,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             initialGitCredentials,
             startRunGitCredentialsMint,
             attachGitCredentialRenewal,
+            mintGitCredentialsForAttachedRepository,
             prepareCodemodeTokenSeed,
             attachCodemodeTokenRenewal,
             attachRunCredentialRenewal,
@@ -1989,6 +2089,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             lazyToolTransport,
             workspaceCreditModelsAllowed,
             hostedToolsBillCredits,
+            recordingMediaRetention,
             turnTools,
             unavailableMcpConnectors,
             connectionScope,
@@ -2014,7 +2115,34 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             mcpAvailabilityNote,
           } = toolRuntime;
 
+          // A repository a person approves attaching mid-turn is cloned into
+          // this turn's sandbox once the attach tool returns.
+          let sameTurnAttachAgent: BuildTurnAgentOk["agent"] | null = null;
+          const sameTurnRepositoryAttach = createSameTurnRepositoryAttach({
+            sessionId: input.sessionId,
+            liveResources: () =>
+              getSessionResourcesForAuthority(db, input.workspaceId, input.sessionId),
+            agent: () => sameTurnAttachAgent,
+            sandbox: () => sandboxState.resolvedSandbox,
+            startingSandbox: () => {
+              const provisioner = sandboxState.turnSandboxProvisioner;
+              return provisioner?.hasStarted() ? provisioner.get().catch(() => null) : null;
+            },
+            setupSession: (sandbox) =>
+              (!sandboxState.lazyOwnedSandbox && sandboxState.setupBoxSession) ||
+              sandbox.established.session,
+            sandboxEnvironment,
+            commandFence: () => eventing.toolCancellationFenceRef.current,
+            mintGitCredentials: mintGitCredentialsForAttachedRepository,
+            attachGitCredentialRenewal,
+            runWorkspaceMutationForSandbox,
+            publish: async (event) => {
+              await eventing.publish?.([{ type: event.type, payload: event.payload }], true);
+            },
+            warn: (message, fields) => observability.warn(message, fields),
+          });
           const builtAgent = await buildTurnAgent({
+            toolResultFollowUp: sameTurnRepositoryAttach,
             vaultAccess,
             skillCatalog: toolRuntime.skillCatalog,
             mcpServers: toolRuntime.mcpServers,
@@ -2087,6 +2215,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolRouterInHistory: toolRuntime.toolRouterInHistory,
             toolRouterExpected: toolRuntime.toolRouterExpected,
             firstRequestToolsRevision: toolRuntime.firstRequestToolsRevision,
+            repositorySkillReader: toolRuntime.repositorySkillReader,
             videoGenerationAcceptancesByCallId,
             activeSandboxBackend,
             groupBoxBackend,
@@ -2103,6 +2232,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolsStepStartedAt: toolRuntime.toolsStepStartedAt,
           });
           const { agent, modelVisibleSkillCatalogText, postAgentPreparationStartedAt } = builtAgent;
+          sameTurnAttachAgent = agent;
           // Every model request of this attempt sends the session's prompt
           // epoch: the system prompt and tool texts its live history started
           // with (docs/prompt-epochs.md).
@@ -2228,6 +2358,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             agentPrompt,
             turnExecutionPolicy,
             resolvedModel,
+            modelRouteFallback,
             workspaceAgentInstructions,
             workspaceAgentIdentity,
             structuredWorkspacePolicyActive,
@@ -2303,6 +2434,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           try {
             let fileMaterializationFailures: SandboxFileDownloadFailure[] = [];
             let fileDownloadsMaterializedForRun = false;
+            let deliveredFileDirectories: DeliveredSandboxDirectories | undefined;
             if (
               sandboxState.resolvedSandbox &&
               sandboxState.setupBoxSession &&
@@ -2313,6 +2445,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               let fileMaterializationCache: "hit" | "miss" = "miss";
               try {
                 const boxInstanceId = sandboxState.resolvedSandbox.established.instanceId;
+                const deliveryBox = eagerSandboxIdentity(sandboxState);
                 // A successful transfer is durable for this exact filesystem instance.
                 // Do not turn later model startup into an integrity scan. If an owner or
                 // agent removes the file, it can be restored explicitly through the
@@ -2368,6 +2501,11 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   const succeededFileIds = downloadsToMaterialize
                     .map((download) => download.fileId)
                     .filter((fileId) => !failedFileIds.has(fileId));
+                  deliveredFileDirectories = deliveredSandboxDirectories(
+                    deliveryBox,
+                    downloadsToMaterialize,
+                    failedFileIds,
+                  );
                   if (succeededFileIds.length > 0) {
                     await markSandboxFileResourcesMaterialized(db, {
                       accountId: input.accountId,
@@ -2470,6 +2608,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               modelUsageDispatchId,
               workerPreparationStartedAt,
               fileDownloadsMaterializedForRun,
+              ...(deliveredFileDirectories ? { deliveredFileDirectories } : {}),
               eagerOwnedSandboxSetup,
               unavailableSandboxFilesNote,
               runCredentialsNote,
@@ -2490,6 +2629,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               agent,
               promptEpoch,
               resolvedModel,
+              modelRouteFallback,
               providerApi,
               runSettings,
               turnTools,
@@ -2511,6 +2651,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               fileResourceDownloads,
               runCredentialResolver,
               videoGenerationAcceptancesByCallId,
+              ...(toolRuntime.recordingMediaContext
+                ? { recordingMediaContext: toolRuntime.recordingMediaContext }
+                : {}),
             });
           } finally {
             // Never leave a started setup's workspace admission running past
@@ -2555,10 +2698,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         acknowledgeRecoveryQuiescence,
       });
     } finally {
+      finalizationStarted = true;
       if (codexEntitlementPreparation) await Promise.allSettled([codexEntitlementPreparation]);
       await finalizeTurnAttempt({
         turnFinalizationTimeoutMs,
         requestWorkerDrain,
+        continueGoal: turnEndGoalStep,
         input,
         settings,
         db,
@@ -2594,7 +2739,26 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
   };
   return async (input: RunAgentTurnInput): Promise<RunAgentTurnResult> => {
     const servicesStartedAt = performance.now();
-    const resolvedServices = await services();
+    // A new worker's first turns wait here while its services start against
+    // the database, and the engine's heartbeat timeout already runs.
+    const startupHeartbeat = startActivityHeartbeat(currentActivityContext(), {
+      phase: "starting",
+      sessionId: input.sessionId,
+      opAcks: {},
+    });
+    // The claim's deadline counts from here. Services that never come up stop
+    // heartbeating at it too, and the engine recovers the attempt elsewhere.
+    const startupStall = setTimeout(() => {
+      if (startupHeartbeat) clearInterval(startupHeartbeat);
+    }, TURN_CLAIM_STALL_MS);
+    startupStall.unref?.();
+    let resolvedServices: ActivityServices;
+    try {
+      resolvedServices = await services();
+    } finally {
+      clearTimeout(startupStall);
+      if (startupHeartbeat) clearInterval(startupHeartbeat);
+    }
     const servicesDurationSeconds = (performance.now() - servicesStartedAt) / 1_000;
     const correlationId = turnExecutionTelemetryKey(
       input.workspaceId,
@@ -2635,7 +2799,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           }
           // EU-only inference: model requests are refused until the claim
           // binds this context to the turn's settings.
-          return withInferenceResidency(null, () => runAgentTurn(input, resolvedServices, span));
+          return withInferenceResidency(null, () =>
+            runAgentTurn(input, resolvedServices, span, servicesDurationSeconds * 1_000),
+          );
         }),
       );
     } catch (error) {

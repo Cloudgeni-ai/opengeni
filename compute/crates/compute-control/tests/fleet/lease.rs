@@ -13,6 +13,52 @@ use super::support::{
     Act, FakeHost, Fleet, OPERATOR_KEY, counted, declare_gone, given_up, id, roomy, until,
 };
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixed_host_placement_tracks_cpu_recovery_and_reduction_without_reregistration() {
+    let fleet = Fleet::start().await;
+    let report = |cpu_millis, cpu_free_millis| Capacity {
+        cpu_millis,
+        cpu_free_millis,
+        ..roomy()
+    };
+    let name = "fixed.example";
+    let host = FakeHost::start(&fleet, name, report(4000, 4000)).await;
+    host.restarts_in_place_as(|info| info.cpu_millis = 4000);
+    let view = fleet.running.service.view();
+    let seen = |total, free| {
+        view.group(|n| n == name).get(name).is_some_and(|h| {
+            (h.registered_cpu_millis, h.cpu_millis, h.free_cpu_millis) == (4000, total, free)
+        })
+    };
+    until(Duration::from_secs(5), "initial CPU budget", async || {
+        seen(4000, 4000)
+    })
+    .await;
+    for (total, free, ask, expected) in [
+        (7500, 7500, 6000, 201),
+        (4000, 4000, 6000, 503),
+        (4000, 4000, 2000, 201),
+    ] {
+        host.set_capacity(report(total, free));
+        until(Duration::from_secs(5), "renewed CPU budget", async || {
+            seen(total, free)
+        })
+        .await;
+        let creates = || host.ops().iter().filter(|op| **op == "create").count();
+        let before = creates();
+        let (status, body) = fleet
+            .post(
+                "/v1/sandboxes",
+                json!({
+                    "vcpus": 8, "cpu_request_millis": ask, "memory_mib": 4096
+                }),
+            )
+            .await;
+        assert_eq!(status, expected, "{total}/{free} asked {ask}: {body}");
+        assert_eq!(creates(), before + usize::from(expected == 201));
+    }
+}
+
 /// Waits until the replica sees `sandbox`'s host given up on, so the
 /// sandbox waits for it, and answers the sandbox's view.
 async fn waiting(fleet: &Fleet, sandbox: &str) -> serde_json::Value {

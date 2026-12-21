@@ -8,7 +8,7 @@ import { ArtifactLinkScopeContext, type ArtifactLinkScope } from "./artifact-lin
 export type { OpenGeniLinkTarget };
 
 /**
- * How the host opens one Opengeni object an agent linked in chat Markdown.
+ * How the host opens an Opengeni object in chat Markdown or a sent attachment.
  *
  * - `{ href }` renders a real link (new tab) — use it for a host page URL.
  * - `{ href, open }` renders a real link to an in-app page: a plain click runs
@@ -21,9 +21,13 @@ export type { OpenGeniLinkTarget };
  *   and when none handles it the text renders as an unavailable reference —
  *   never as a navigation that would 404 inside the host.
  */
-export type OpenGeniLinkResolution =
+export type OpenGeniLinkResolution = {
+  /** For a sent image, use this file action instead of the lightbox. Keeps the thumbnail. */
+  openImageAttachments?: boolean | undefined;
+} & (
   | { href: string; open?: (() => void) | undefined }
-  | { open: () => void | Promise<void>; href?: undefined };
+  | { open: () => void | Promise<void>; href?: undefined }
+);
 
 export type OpenGeniLinkResolver = (
   target: OpenGeniLinkTarget,

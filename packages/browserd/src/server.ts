@@ -30,6 +30,7 @@ import {
   BrowserRecordingSummary,
   BrowserRecordingUploadRequest,
   BrowserRecordingUploadStatus,
+  BrowserDiagnosticKind,
   BrowserDownloadListResponse,
   BrowserDomReadRequest,
   BrowserExternalAuthCommand,
@@ -39,6 +40,7 @@ import {
   type BrowserExternalAuthCommand as BrowserExternalAuthCommandValue,
   BrowserTargetListResponse,
   BrowserWorkspaceFileStageRequest,
+  BrowserWorkspaceFileStagingRequest,
   ComputerActionCommand,
   COMPUTER_RFB_WEBSOCKET_PROTOCOL,
   type ComputerActionCommand as ComputerActionCommandValue,
@@ -749,6 +751,39 @@ export class BrowserControlServer {
       });
     }
     if (
+      segments.length === 7 &&
+      segments[3] === "operations" &&
+      segments[5] === "workspace-files" &&
+      segments[6] === "stagings"
+    ) {
+      if (request.method !== "POST") {
+        throw new ProtocolError("invalid_action", "method not allowed", 405);
+      }
+      const operationId = requireUuid(segments[4], "operation id");
+      const staging = BrowserWorkspaceFileStagingRequest.safeParse(await readJson(request));
+      if (!staging.success) {
+        throw new ProtocolError(
+          "invalid_action",
+          "workspace-file staging authority is invalid",
+          400,
+        );
+      }
+      if (staging.data.stage.operationId !== operationId) {
+        throw new ProtocolError(
+          "operation_conflict",
+          "workspace-file staging authority targets another operation",
+          409,
+        );
+      }
+      return success(
+        await this.supervisor.stagingWorkspaceFiles(
+          reference,
+          staging.data.stage,
+          staging.data.waitMs,
+        ),
+      );
+    }
+    if (
       segments.length === 6 &&
       segments[3] === "operations" &&
       segments[5] === "workspace-files"
@@ -920,6 +955,11 @@ export class BrowserControlServer {
         requireUuid(segments[4], "download id"),
       );
       if (!download) throw new ProtocolError("resource_not_found", "download not found", 404);
+      // An API that can plan signed part uploads asks; older APIs strictly
+      // parse the download, so their wire shape stays unchanged.
+      if (url.searchParams.get("uploadParts") === "1") {
+        return success({ ...download, uploadParts: true });
+      }
       return success(download);
     }
     if (segments.length === 6 && segments[3] === "downloads" && segments[5] === "exports") {
@@ -956,9 +996,13 @@ export class BrowserControlServer {
           409,
         );
       }
+      const status = await this.supervisor.uploadDownload(reference, uploading.data);
+      // An API that follows progress asks for it; older APIs strictly parse
+      // the status, so their wire shape stays unchanged.
+      const { uploadedBytes, ...rest } = status;
       return success(
         BrowserDownloadUploadStatus.parse(
-          await this.supervisor.uploadDownload(reference, uploading.data),
+          url.searchParams.get("progress") === "1" && uploadedBytes !== undefined ? status : rest,
         ),
       );
     }
@@ -3424,15 +3468,17 @@ function parseImageFormat(value: string | null): "jpeg" | "png" {
   throw new ProtocolError("invalid_action", "image format is invalid", 400);
 }
 
-function parseDiagnosticKinds(
-  value: string,
-): Array<"console" | "page_error" | "failed_request" | "download"> {
+function parseDiagnosticKinds(value: string): BrowserDiagnosticKind[] {
   const kinds = value.split(",").filter(Boolean);
-  const allowed = new Set(["console", "page_error", "failed_request", "download"]);
-  if (kinds.length === 0 || kinds.length > 4 || kinds.some((kind) => !allowed.has(kind))) {
+  const allowed = new Set<string>(BrowserDiagnosticKind.options);
+  if (
+    kinds.length === 0 ||
+    kinds.length > allowed.size ||
+    kinds.some((kind) => !allowed.has(kind))
+  ) {
     throw new ProtocolError("invalid_action", "diagnostic kinds are invalid", 400);
   }
-  return [...new Set(kinds)] as Array<"console" | "page_error" | "failed_request" | "download">;
+  return [...new Set(kinds)] as BrowserDiagnosticKind[];
 }
 
 function assertOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): void {

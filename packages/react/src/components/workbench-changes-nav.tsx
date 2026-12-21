@@ -270,7 +270,7 @@ export const ChangesTree = memo(function ChangesTree({
           style={{ paddingLeft: 10 + depth * 12 + 16 }}
           className={cn(
             "group/row relative flex min-h-[26px] w-full items-center gap-2 pr-3 text-left transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent motion-reduce:transition-none pointer-coarse:min-h-11",
-            "before:absolute before:inset-y-px before:left-1.5 before:right-1.5 before:-z-0 before:rounded-lg before:transition-colors before:duration-150",
+            "before:absolute before:inset-y-px before:left-1.5 before:right-1.5 before:-z-0 before:rounded-og-lg before:transition-colors before:duration-150",
             active
               ? "text-og-fg before:bg-og-surface-2 before:shadow-[inset_0_1px_0_color-mix(in_oklch,var(--og-color-fg)_7%,transparent),0_0_0_1px_color-mix(in_oklch,var(--og-color-fg)_6%,transparent)]"
               : "text-og-fg-muted hover:text-og-fg hover:before:bg-og-surface-2/50",

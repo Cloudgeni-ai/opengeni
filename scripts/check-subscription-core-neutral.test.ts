@@ -22,8 +22,9 @@ describe("subscription-core neutrality guard", () => {
     expect(files).toContain("packages/subscriptions/src/eligibility.ts");
     expect(files).toContain("packages/subscriptions/src/adapter.ts");
     expect(files.some((path) => path.includes("codex"))).toBe(false);
-    expect(sqlRegistryProviders(root)).toEqual(["claude", "codex", "xai"]);
+    expect(sqlRegistryProviders(root)).toEqual(["antigravity", "claude", "codex", "xai"]);
     expect(sqlRegistryConnectionKinds(root)).toEqual({
+      antigravity: "subscription",
       claude: "subscription",
       codex: "subscription",
       xai: "subscription",
@@ -73,6 +74,9 @@ describe("subscription-core neutrality guard", () => {
       "the xAI realtime API",
       "XAI_API_KEY",
       "OpenRouter spend budget",
+      "AntigravitySubscription",
+      "// Gemini reports model-specific limits",
+      "google_primary_connection_id",
     ]) {
       expect(findViolations("x.ts", line)).toHaveLength(1);
     }

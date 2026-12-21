@@ -19,6 +19,7 @@ import libnpmpublish from "libnpmpublish";
 import { admitCanarySource, canaryGit, verifyCanaryController } from "./canary-source-admission";
 import { signCanarySource, type SuppliedCanaryProvenance } from "./canary-source-provenance";
 import { isNpmDefinitiveRefusalText, isNpmVersionConflictText } from "./npm-publish-outcome";
+import { NpmTrustedPublishingSession } from "./npm-trusted-publishing";
 
 import {
   boundedCanaryBody,
@@ -161,6 +162,9 @@ export const CANARY_WRITE_RESEND_WINDOW_MS = 15 * 60_000;
 // npm tags a brand-new package `latest: 0.0.0-stage` while its first version
 // waits in the staged-publishing queue for a maintainer's 2FA approval.
 const NPM_STAGED_PLACEHOLDER_VERSION = "0.0.0-stage";
+// A dist-tags read that npm answered 401; readRegistryPackage decides whether
+// the package is absent.
+const UNAUTHORIZED_TAGS = Symbol("unauthorized dist-tags");
 // Poll each still-invisible version after 5s, 10s, 20s, 40s, then every minute.
 const CANARY_RECEIPT_FIRST_POLL_MS = 5_000;
 const CANARY_RECEIPT_MAX_POLL_MS = 60_000;
@@ -296,7 +300,8 @@ export function verifyCanarySourceBinding(
     !env.GITHUB_RUN_ATTEMPT ||
     !env.ACTIONS_ID_TOKEN_REQUEST_URL ||
     !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ||
-    !env.NODE_AUTH_TOKEN ||
+    // npm writes use trusted publishing (GitHub OIDC); no long-lived token may be present.
+    env.NODE_AUTH_TOKEN !== undefined ||
     !env.GITHUB_OUTPUT
   ) {
     throw new Error("Canary source, workflow, registry auth, and provenance identity must agree");
@@ -309,6 +314,7 @@ async function readRegistryDocument(
   url: string,
   request: RegistryRequest,
   options: RegistryReadOptions,
+  unauthorizedMayBeAbsent = false,
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -339,6 +345,7 @@ async function readRegistryDocument(
     ? await options.custody.capture(name, response, options.signal)
     : await boundedCanaryBody(response, options.signal);
   if (response.status === 404) return undefined;
+  if (response.status === 401 && unauthorizedMayBeAbsent) return UNAUTHORIZED_TAGS;
   if (response.status === 429 || response.status >= 500) {
     throw new CanaryRegistryUnavailable(`Registry metadata for ${name} failed: ${response.status}`);
   }
@@ -370,7 +377,26 @@ export async function readRegistryPackage(
       `${base}/-/package/${encodeURIComponent(name)}/dist-tags${suffix}`,
       request,
       options,
+      true,
     );
+    if (tagsDocument === UNAUTHORIZED_TAGS) {
+      // npm answers 401, not 404, for the dist-tags of a package it has never
+      // published (a brand-new workspace package's first canary). Only a 404
+      // for the package itself proves that; anything else keeps the 401.
+      options.signal?.throwIfAborted();
+      options.beforeAdditionalRequest?.();
+      options.custody?.record("READ_SELECTION", { package: name, selection: "package" });
+      const packageDocument = await readRegistryDocument(
+        name,
+        `${base}/${encodeURIComponent(name)}${suffix}`,
+        request,
+        options,
+      );
+      if (packageDocument !== undefined) {
+        throw new Error(`Registry metadata for ${name} failed: 401`);
+      }
+      return { "dist-tags": {}, versions: {} };
+    }
     const tags = tagsDocument === undefined ? {} : tagsDocument;
     if (
       !tags ||
@@ -782,10 +808,13 @@ export type CanaryWriteRetryOptions = {
   log?: (line: string) => void;
 };
 
+/** A registry write credential, or a source of short-lived per-package credentials. */
+export type CanaryWriteToken = string | ((packageName: string) => Promise<string>);
+
 export async function publishPreparedCanaries(
   packages: readonly FrozenCanaryArtifact[],
   custody: CanaryCustody,
-  token: string,
+  token: CanaryWriteToken,
   read: typeof readRegistryPackage = readRegistryPackage,
   publish: typeof libnpmpublish.publish = libnpmpublish.publish,
   timeoutMs = 120_000,
@@ -872,7 +901,7 @@ async function writeCanary(
   intent: unknown,
   context: {
     custody: CanaryCustody;
-    token: string;
+    token: CanaryWriteToken;
     read: typeof readRegistryPackage;
     publish: typeof libnpmpublish.publish;
     timeoutMs: number;
@@ -931,12 +960,21 @@ async function writeCanary(
       custody.record("WRITE_RETRY", { ...binding, intent, attempt });
     }
     let acknowledgement: Awaited<ReturnType<typeof publishCanaryArtifact>>;
+    let token: string;
+    try {
+      token = typeof context.token === "string" ? context.token : await context.token(pkg.name);
+    } catch (error) {
+      // Nothing of this attempt was sent, but an earlier attempt may have reached npm.
+      // eslint-disable-next-line preserve-caught-error
+      if (writes > 0) throw unknown("its registry credential could not be renewed for a resend");
+      throw error;
+    }
     writes++;
     try {
       acknowledgement = await publishCanaryArtifact(
         pkg.manifest,
         pkg.packed,
-        context.token,
+        token,
         context.publish,
         registry,
         context.timeoutMs,
@@ -1467,11 +1505,15 @@ export async function main(): Promise<void> {
     }
     const frozen = freezeCanaryCohort(prepared, custody);
     canarySitePins(frozen);
+    // Every package must accept this workflow as a trusted publisher before
+    // the first write; a partial cohort is worse than none.
+    const npmCredentials = new NpmTrustedPublishingSession();
+    await npmCredentials.verify(frozen.map((pkg) => pkg.name));
     phase = "publication";
     await publishPreparedCanaries(
       frozen,
       custody,
-      process.env.NODE_AUTH_TOKEN!,
+      (name) => npmCredentials.token(name),
       readRegistryPackage,
       libnpmpublish.publish,
       undefined,

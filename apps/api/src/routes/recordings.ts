@@ -5,6 +5,8 @@ import {
   CreateRecordingLiveSessionRequest,
   CreateRecordingPersonRequest,
   CreateRecordingRequest,
+  CreateCallRecordingRequest,
+  TakeDictationRequest,
   UpcomingMeetingsResponse,
   CreateRecordingTranscriptRequest,
   CreateRecordingUploadsRequest,
@@ -19,6 +21,9 @@ import {
   RememberRecordingPersonVoiceRequest,
   resolveWorkspaceVoiceInputEnabled,
   recordingMicrophoneIsOwner,
+  recordingMediaRetention,
+  callRecordingFrameProblem,
+  CALL_RECORDING_FRAMES_TRACK,
   resolveWorkspaceRecordingSettings,
   SaveRecordingNoteRequest,
   UpdateRecordingRequest,
@@ -40,8 +45,10 @@ import {
   findRecordingTranscriptionModel,
   RecordingTranscriptionError,
   requireAccessGrant,
+  requireSessionAuthorization,
   TranscriptionBillingRefusedError,
   TranscriptionServiceError,
+  withResolvedSessionAuthorization,
   type ApiRouteDeps,
   type TranscriptionBilling,
   type TranscriptionSettlement,
@@ -49,6 +56,7 @@ import {
 import {
   appendRecordingLiveSegments,
   checkWorkspaceAllowance,
+  createCallRecording,
   createRecording,
   createRecordingPerson,
   createRecordingTranscriptVersion,
@@ -62,6 +70,8 @@ import {
   getWorkspace,
   importRecordingTranscript,
   importedRecordingNoAudioError,
+  recordingAudioDeletedError,
+  takeDictation,
   workspaceMemberDisplayName,
   listRecordingChunks,
   listRecordingImages,
@@ -79,6 +89,8 @@ import {
   markRecordingChunksUploaded,
   markRecordingImageUploaded,
   markRecordingDeleting,
+  beginRecordingAudioExpiry,
+  completeRecordingAudioExpiry,
   recordAuditEvent,
   RecordingConflictError,
   rememberRecordingPersonVoice,
@@ -126,6 +138,7 @@ import {
   type SpeechToTextDeployment,
 } from "@opengeni/core/transcription-service";
 import { creditDebitAttributionForGrant } from "../access-grant-rls";
+import { sessionAuthorizationHttpError } from "./sessions";
 import {
   meetingCalendarLookup,
   meetingCalendarTitle,
@@ -135,6 +148,8 @@ import { errorMessage } from "@opengeni/contracts/values";
 
 const UPLOAD_URL_SECONDS = 15 * 60;
 const PLAYBACK_URL_SECONDS = 60 * 60;
+/** How many of a meeting's audio objects are deleted at once when its owner deletes the audio. */
+const AUDIO_DELETE_CONCURRENCY = 16;
 /** The longest a transcript list waits for a version to finish, under proxy timeouts. */
 const TRANSCRIPT_WAIT_MAX_SECONDS = 25;
 /** How often a waiting list looks at the version again: often at first, when a dictation finishes. */
@@ -1157,6 +1172,116 @@ export function registerRecordingRoutes(
   });
 
   /**
+   * The recording of one voice call: what its caller says and shows, on the
+   * call's clock, for the chat's agent to fetch exact stretches of. Only the
+   * call's owner creates it; it is theirs only, never listed or transcribed,
+   * and deleted a day after the call. A workspace that keeps no recording
+   * audio (`retention.audioDays` 0) records no calls: this refuses, and the
+   * caller's client stops recording quietly. Chunks go up through `uploads`
+   * and `chunks/complete`; it needs no finalize.
+   */
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/recording",
+    async (c) => {
+      const actor = await actorFor(c, "sessions:create");
+      const sessionId = c.req.param("sessionId") ?? "";
+      const realtimeId = c.req.param("realtimeId") ?? "";
+      if (!z.string().uuid().safeParse(sessionId).success) throw notFound("Session not found");
+      if (!z.string().uuid().safeParse(realtimeId).success) throw notFound("Voice call not found");
+      const body = await parseRequestJson(c, CreateCallRecordingRequest);
+      // This route is registered outside the session module, so it calls the
+      // session authorization seam itself (the chat's ACL, its owner fence
+      // and agent-attempt scopes), before anything else answers.
+      const grant = await requireAccessGrant(c, deps, actor.workspaceId, "sessions:create");
+      const authorization = await requireSessionAuthorization(deps, grant, {
+        sessionId,
+        operation: "session.realtime.control",
+        surface: "http",
+      }).catch((error: unknown) => {
+        throw sessionAuthorizationHttpError(error);
+      });
+      const workspace = await getWorkspace(db, actor.workspaceId);
+      if (!recordingMediaRetention(workspace?.settings).record) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "This workspace keeps no recording audio, so voice calls are not recorded.",
+          retryable: false,
+          details: { code: "call_recording_off" },
+        });
+      }
+      const create = () =>
+        guard(() =>
+          guardHidden(() =>
+            createCallRecording(db, {
+              ...actor,
+              sessionId,
+              realtimeId,
+              recordingId: body.recordingId,
+              audioMimeType: body.audioMimeType,
+              startedMillisecondsAgo: body.startedMillisecondsAgo,
+            }),
+          ),
+        );
+      const result = authorization
+        ? await withResolvedSessionAuthorization(authorization, create)
+        : await create();
+      return c.json(
+        {
+          recording: result.recording,
+          elapsedMilliseconds: result.elapsedMilliseconds,
+          created: result.created,
+        },
+        result.created ? 201 : 200,
+      );
+    },
+  );
+
+  /**
+   * Take a transcribed dictation into a chat, once. The message its owner
+   * then sends there names it (`dictationRecordingIds`) and carries a
+   * reference to its audio for the chat's agent. A workspace that keeps no
+   * recording audio takes none: the dictation is deleted now, as inserting
+   * its text always did, and the answer is `taken: false` (the message is
+   * its text alone). A second take answers 409 `already_taken`.
+   */
+  app.post(`${base}/:recordingId/take`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const body = await parseRequestJson(c, TakeDictationRequest);
+    // The chat the dictation is taken into goes through the session seam.
+    const grant = await requireAccessGrant(c, deps, actor.workspaceId, "sessions:create");
+    const authorization = await requireSessionAuthorization(deps, grant, {
+      sessionId: body.sessionId,
+      operation: "session.composer.write",
+      surface: "http",
+    }).catch((error: unknown) => {
+      throw sessionAuthorizationHttpError(error);
+    });
+    const workspace = await getWorkspace(db, actor.workspaceId);
+    const keepAudio = recordingMediaRetention(workspace?.settings).record;
+    const take = () =>
+      guard(() =>
+        guardHidden(() =>
+          takeDictation(db, { ...actor, recordingId, sessionId: body.sessionId, keepAudio }),
+        ),
+      );
+    const result = authorization
+      ? await withResolvedSessionAuthorization(authorization, take)
+      : await take();
+    if (!result.taken) {
+      await deps.workflowClient.startRecordingWorkflow?.({
+        kind: "deletion",
+        accountId: actor.accountId,
+        workspaceId: actor.workspaceId,
+        recordingId,
+        versionId: null,
+        ownerSubjectId: result.ownerSubjectId,
+      });
+    }
+    return c.json({ taken: result.taken });
+  });
+
+  /**
    * A meeting from a transcript that already exists, such as one exported
    * from another meeting tool, or a fixture for tests: ready at once, with
    * no audio and nothing to pay for. Its notes are written as a recorded
@@ -1324,6 +1449,34 @@ export function registerRecordingRoutes(
     return c.body(null, 204);
   });
 
+  /**
+   * Delete a meeting's stored audio now and keep its transcripts, speakers,
+   * notes and images: the same deletion as the workspace's audio retention,
+   * for one meeting. Only the person who recorded it can. Repeating it
+   * returns the meeting unchanged; after a failure part way, repeating it
+   * finishes the deletion.
+   */
+  app.delete(`${base}/:recordingId/audio`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const objects = storage();
+    const keys = await guard(() =>
+      beginRecordingAudioExpiry(db, { ...actor, recordingId, requested: true }),
+    );
+    // Only this meeting's own objects, as the retention sweep deletes them.
+    const prefix = `workspaces/${actor.workspaceId}/recordings/${recordingId}/`;
+    const owned = (keys ?? []).filter((key) => key.startsWith(prefix));
+    for (let start = 0; start < owned.length; start += AUDIO_DELETE_CONCURRENCY) {
+      await Promise.all(
+        owned
+          .slice(start, start + AUDIO_DELETE_CONCURRENCY)
+          .map((key) => objects.deleteObject(key)),
+      );
+    }
+    await completeRecordingAudioExpiry(db, { ...actor, recordingId });
+    return c.json(shownHere(await guard(() => getRecording(db, { ...actor, recordingId })), actor));
+  });
+
   app.post(`${base}/:recordingId/uploads`, async (c) => {
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
@@ -1383,6 +1536,8 @@ export function registerRecordingRoutes(
           trackNumber: body.trackNumber,
           chunkNumbers: issued.map((upload) => upload.chunkNumber),
           expiresAt: issued[0]!.expiresAt,
+          // Why this device's earlier uploads to storage failed, as it saw them.
+          ...(body.lastStorageFailure ? { lastStorageFailure: body.lastStorageFailure } : {}),
         },
       });
     }
@@ -1403,8 +1558,19 @@ export function registerRecordingRoutes(
       }),
     );
     const missing: number[] = [];
+    const refused: number[] = [];
     const present: number[] = [];
     let newlyStoredBytes = 0;
+    // A call's frames are checked before they count: a complete JPEG, small
+    // enough, and no larger than 720p's long side. A call's chunk the server
+    // will never take (such a frame, or stored bytes of the wrong size) is
+    // deleted and refused, so its client gives it up instead of sending it
+    // again. Other recordings keep reporting a wrong size as missing.
+    let purpose: string | undefined;
+    const isCall = async () =>
+      (purpose ??= (await guard(() => getRecording(db, { ...actor, recordingId }))).purpose) ===
+      "call";
+    const callFrames = body.trackNumber === CALL_RECORDING_FRAMES_TRACK && (await isCall());
     for (const chunkNumber of new Set(body.chunkNumbers)) {
       const row = rows.find((item) => item.chunkNumber === chunkNumber);
       if (!row) {
@@ -1415,10 +1581,28 @@ export function registerRecordingRoutes(
         present.push(chunkNumber);
         continue;
       }
+      if (callFrames) {
+        const stored = await objects.getObjectBytes(row.objectKey);
+        if (!stored) missing.push(chunkNumber);
+        else if (
+          stored.bytes.byteLength === row.byteLength &&
+          callRecordingFrameProblem(stored.bytes) === null
+        ) {
+          present.push(chunkNumber);
+          newlyStoredBytes += row.byteLength;
+        } else {
+          await objects.deleteObject(row.objectKey).catch(() => undefined);
+          refused.push(chunkNumber);
+        }
+        continue;
+      }
       const size = await storedSize(objects, row.objectKey);
       if (size === row.byteLength) {
         present.push(chunkNumber);
         newlyStoredBytes += row.byteLength;
+      } else if (size !== null && (await isCall())) {
+        await objects.deleteObject(row.objectKey).catch(() => undefined);
+        refused.push(chunkNumber);
       } else missing.push(chunkNumber);
     }
     const updated = await guard(() =>
@@ -1460,6 +1644,7 @@ export function registerRecordingRoutes(
     return c.json({
       uploaded: updated.filter((row) => row.state === "uploaded").map((row) => row.chunkNumber),
       missing: missing.sort((left, right) => left - right),
+      refused: refused.sort((left, right) => left - right),
     });
   });
 
@@ -1468,6 +1653,16 @@ export function registerRecordingRoutes(
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, FinalizeRecordingRequest);
     const current = await guard(() => getRecording(db, { ...actor, recordingId }));
+    if (current.purpose === "call") {
+      // A call recording is never transcribed: it ends with its call and is
+      // deleted a day later.
+      throw new ApiHttpError(409, {
+        code: "conflict",
+        message: "A call recording needs no finalize.",
+        retryable: false,
+        details: { code: "call_recording" },
+      });
+    }
     const end = startRecordingTiming(
       observability,
       recordingTimingContext(
@@ -1640,10 +1835,16 @@ export function registerRecordingRoutes(
     if (recording.purpose === "dictation" && body.transcription) {
       throw invalid("A dictation uses the workspace's voice input model");
     }
-    // Said before choosing a model, which a meeting without audio never needs.
+    // Said before choosing a model or checking credits, which a meeting
+    // without audio never needs.
     if (recordingTranscriptImported(recording.transcript)) {
       await guard(async () => {
         throw importedRecordingNoAudioError();
+      });
+    }
+    if (recording.audioDeletedAt) {
+      await guard(async () => {
+        throw recordingAudioDeletedError();
       });
     }
     // Dictations are paid for with credits, which their ledger debit counts.
@@ -1906,6 +2107,15 @@ export function registerRecordingRoutes(
       getRecordingTrackPreparedObject(db, { ...actor, recordingId, trackNumber }),
     );
     if (!prepared) {
+      // Deleted audio is never coming back; anything else is still being prepared.
+      if ((await guard(() => getRecording(db, { ...actor, recordingId }))).audioDeletedAt) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "This meeting's audio was deleted.",
+          retryable: false,
+          details: { code: "audio_deleted" },
+        });
+      }
       throw new ApiHttpError(409, {
         code: "conflict",
         message: "This track's audio is still being prepared.",
@@ -2160,7 +2370,8 @@ export function registerRecordingRoutes(
   /**
    * A grant to stream one track of a recording being captured to a live
    * model. The client connects to the provider itself; the grant carries a
-   * single-use credential, never the workspace's key.
+   * short-lived credential (single-use for ElevenLabs, a URL presigned for
+   * a minute for Amazon Transcribe), never the workspace's key.
    */
   app.post(`${base}/:recordingId/live-session`, async (c) => {
     await requireAiProcessingConsent(c, deps);
@@ -2168,6 +2379,20 @@ export function registerRecordingRoutes(
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, CreateRecordingLiveSessionRequest);
     const { provider, spec } = liveModelChoice(body);
+    // A client says which live protocols it speaks; one that says nothing
+    // predates the choice and speaks only the first two.
+    const spoken = c.req.query("protocols")?.split(",") ?? [
+      "elevenlabs.scribe_realtime",
+      "openai.realtime",
+    ];
+    if (provider.liveProtocol && !spoken.includes(provider.liveProtocol)) {
+      throw new ApiHttpError(409, {
+        code: "conflict",
+        message: `Update the app to see a live transcript from ${provider.name}.`,
+        retryable: false,
+        details: { code: "not_supported", providerId: provider.id },
+      });
+    }
     // EU-only: the client takes the minted secret straight to the provider,
     // past the server's transport guard, so the secret itself is refused.
     await deployment.assertRegion(provider.id, actor, "live_transcription");
@@ -2247,10 +2472,14 @@ export function registerRecordingRoutes(
       throw new ApiHttpError(rejected ? 409 : 502, {
         code: rejected ? "conflict" : "upstream_unavailable",
         message: rejected
-          ? `${provider.name} rejected this workspace's API key.`
+          ? provider.funding === "deployment"
+            ? `${provider.name} rejected this deployment's credentials.`
+            : `${provider.name} rejected this workspace's API key.`
           : error.code === "quota_exceeded"
             ? `${provider.name} has no credit left for a live transcript.`
-            : `${provider.name} could not start a live transcript. Try again.`,
+            : error.code === "not_supported"
+              ? `${provider.name} can't start a live transcript for this recording.`
+              : `${provider.name} could not start a live transcript. Try again.`,
         retryable: error.retryable,
         details: { code: error.code, providerId: provider.id },
       });
@@ -2386,6 +2615,20 @@ function invalid(message: string): ApiHttpError {
 }
 
 /** Map the data layer's errors to public API errors. */
+/**
+ * `guard` for the call and dictation routes: a recording the requester may
+ * not see is not found (404), so another participant of a shared chat learns
+ * nothing about a call recording or dictation that is not theirs.
+ */
+async function guardHidden<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof RecordingForbiddenError) throw notFound("Recording not found");
+    throw error;
+  }
+}
+
 async function guard<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();

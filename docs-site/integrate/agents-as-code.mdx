@@ -4,7 +4,7 @@ description: "Define an organization's agents once, in Console or as YAML in Git
 icon: "robot"
 ---
 
-A Console agent belongs to your organization. You set it up once (Instructions, model, built-ins, tool servers, which tools are on and which ask first) and every chat that names it runs it, in any workspace your organization manages. Settings are saved as numbered versions; one is published, and each chat stays on the version it started on until you publish with **Move running chats**.
+A Console agent belongs to your organization. You set it up once (Instructions, model, built-ins, tool servers, which tools are on and which ask first) and every chat that names it runs it, in any workspace your product manages and in the team workspaces you add (see [Where agents run](#where-agents-run)). Settings are saved as numbered versions; one is published, and each chat stays on the version it started on until you publish with **Move running chats**.
 
 Console agents are turned on per organization. Ask Opengeni to enable them for yours.
 
@@ -16,7 +16,9 @@ Console agents are turned on per organization. Ask Opengeni to enable them for y
 | Code agent    | `agents/<key>.yaml` in your repository        | `npx opengeni agents deploy`, the GitHub Action, or the API |
 | No agent      | Nothing changes                               | Chats work exactly as before                                |
 
-A code agent is read-only in Console ("Managed by code"). An organization owner can move it to Console; code deploys are then refused. **Export as YAML** in Console gives you a Console agent's file to move it into Git.
+A code agent is read-only in Console ("Managed by code"), except **Available in**. An organization owner can move it to Console; code deploys are then refused. **Export as YAML** in Console gives you a Console agent's file to move it into Git.
+
+Console agents are separate from a workspace's own agents (the ones made in the app). `client.listAgents(workspaceId)` and `agentId` on session create are for workspace agents; list Console agents with `organizationAgents(client, organizationId).list()` and name one with `agent`.
 
 ## Name the agent when a chat starts
 
@@ -42,6 +44,21 @@ agent: {
 What a chat changed is shown in Console as **Changed by this chat**. Send `agentOverrides: "reject"` to refuse any change instead (422 `agent_override_rejected`). With the session proxy, name the agent in your `createSession` hook; an agent sent by the browser is dropped.
 
 Chats read back which agent and version they run in `session.orgAgent`.
+
+## Where agents run
+
+A Console agent runs in every workspace your product manages: workspaces made with an organization key, and workspaces marked as managed in Console. Team workspaces, the ones people make in the app, have it only after you add them under the agent's **Available in** in Console (owners and admins, also for code agents), or from code:
+
+```ts
+const agents = organizationAgents(client, organizationId);
+const { agent } = await agents.get("support");
+await agents.update(agent.id, {
+  expectedVersion: agent.rowVersion,
+  workspaceIds: [...agent.workspaceIds, workspaceId],
+});
+```
+
+Starting a chat with an agent that isn't available in the workspace fails with 404 `agent_not_available_in_workspace`. Naming a version other than the published one outside Console's test chats fails with 404 `agent_version_not_published`. Callers without organization-level `agents:read` or `agents:manage` (owners and admins have both) get `agent_not_found` for both, as for an agent that doesn't exist or is archived.
 
 ## Agent files
 
@@ -101,11 +118,13 @@ The machine or Sandbox Environment must be your organization's and available in 
 ## Deploy
 
 ```sh
-export OPENGENI_API_KEY=...            # an organization key with agents:manage
+export OPENGENI_API_KEY=...            # an organization key with agents:read and agents:manage
 export OPENGENI_ORGANIZATION_ID=...
 npx opengeni agents deploy agents --dry-run
 npx opengeni agents deploy agents --publish
 ```
+
+The key needs `agents:manage` to deploy and publish, and `agents:read` for `--dry-run` (it reads the published version to show the diff) and `agents export`. `--move-running-chats` needs a key for all workspaces.
 
 Every file is checked first; nothing is deployed while one has a problem. Each agent prints one line: key, `created`, `updated` or `unchanged`, the version, whether it is published, and its config hash. Deploying unchanged files is a no-op. `--dry-run` writes nothing, says `would create vN` or `unchanged` for each agent and prints its diff against its published version; an `instructions` file that doesn't exist is an error. Add `--move-running-chats` with `--publish` to move running chats to the new version too, and `--json` for machine-readable output. `npx opengeni agents export <key> --out agents` writes an existing agent's file.
 

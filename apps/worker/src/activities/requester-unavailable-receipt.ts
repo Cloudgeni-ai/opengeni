@@ -5,7 +5,10 @@
  * indistinguishable, and there is no fetch instruction that would fail and
  * lead the model to report the file as deleted.
  */
-export function requesterUnavailableReceiptText(subject: string, noun: "file" | "image"): string {
+export function requesterUnavailableReceiptText(
+  subject: string,
+  noun: "file" | "image" | "audio",
+): string {
   return (
     `[${subject}. This ${noun} is not available to the current requester: ` +
     `it may belong to another participant, or it may no longer be available. ` +

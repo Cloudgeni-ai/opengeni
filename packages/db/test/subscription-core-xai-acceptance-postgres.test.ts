@@ -197,8 +197,13 @@ describe.skipIf(!realDb)("SuperGrok on the shared core's writers (M4 X2b)", () =
     expect(role).toEqual({ currentUser: "opengeni_app", superuser: false, bypassRls: false });
   });
 
-  test("production registers Claude, Codex and SuperGrok", () => {
-    expect(realRegistry.subscriptionCoreProviderIds()).toEqual(["claude", "codex", "xai"]);
+  test("production registers Antigravity, Claude, Codex and SuperGrok", () => {
+    expect(realRegistry.subscriptionCoreProviderIds()).toEqual([
+      "antigravity",
+      "claude",
+      "codex",
+      "xai",
+    ]);
   });
 
   test("acceptance writes xai's v1 carrier default, never live state", () => {

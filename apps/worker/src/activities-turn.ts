@@ -26,6 +26,7 @@ function createTurnActivityServices(
           }),
         requestWorkerDrain: dependencies.requestWorkerDrain,
         turnFinalizationTimeoutMs: dependencies.turnFinalizationTimeoutMs,
+        turnClaimStallMs: dependencies.turnClaimStallMs,
         summarizeContextForCompaction:
           dependencies.summarizeContextForCompaction ?? summarizeForCompaction,
       };

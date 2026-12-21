@@ -49,6 +49,7 @@ import type { NativeVoiceInput } from "../voice-input";
 import { textScale } from "../text-scale";
 import type { NativePickedFile } from "../adapters";
 import { useNativeTimelineMessages, type NativeTimelineMessages } from "./messages";
+import { useNativeAgentCall } from "../realtime/agent-call-context";
 import { useComposerImagePaste } from "./paste";
 import { composerFieldSize } from "./composer-field-size";
 import { composerAlternateSend, composerTrailingMode } from "./composer-state";
@@ -159,8 +160,21 @@ export interface SessionComposerProps {
 
 export interface ComposerCall {
   onPress: () => void;
+  /**
+   * The session this button calls (and its workspace when not the call
+   * provider's current one). While the composer shows it, that call is
+   * prepared in advance where the voice model's route can, so pressing call
+   * connects faster (see `NativeAgentCallProvider`'s `prepareCalls`).
+   */
+  sessionId?: string | undefined;
+  workspaceId?: string | undefined;
   /** This conversation is on a call; the button returns to it. */
   active?: boolean | undefined;
+  /**
+   * The call is live or reconnecting. Stop is not offered meanwhile (the call
+   * owns the trailing button); it comes back when the call ends or fails.
+   */
+  live?: boolean | undefined;
   /** Starting the call (creating its conversation, connecting). */
   busy?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -249,6 +263,13 @@ export function composerDockRoom(aboveEmpty: boolean) {
 }
 
 export function SessionComposer(props: SessionComposerProps) {
+  const { prepareCall } = useNativeAgentCall();
+  const callSessionId = props.call?.sessionId;
+  const callWorkspaceId = props.call?.workspaceId;
+  useEffect(
+    () => (callSessionId ? prepareCall(callSessionId, callWorkspaceId) : undefined),
+    [callSessionId, callWorkspaceId, prepareCall],
+  );
   const theme = useNativeTimelineTheme();
   const textFieldColors = useTextFieldSelectionColors();
   const m = useNativeTimelineMessages();
@@ -862,7 +883,8 @@ function SavedRecordingStrip({ voice }: { voice: NativeVoiceInput }) {
 
 /**
  * Dictation in progress, in place of the field: cancel, a live level meter with
- * the elapsed time, and stop (which transcribes into the draft).
+ * the elapsed time, and Done (a check: it transcribes into the draft and sends
+ * nothing).
  */
 function VoiceStrip({ voice }: { voice: NativeVoiceInput }) {
   const t = useOpenGeniText();
@@ -1020,6 +1042,7 @@ function AlternateSendAction(props: SessionComposerProps & { messages: ChatCompo
       canPause: Boolean(props.onPause),
       canStop: Boolean(props.onStop),
       canCall: Boolean(props.call),
+      callLive: props.call?.live === true,
     }),
     alternateSend: props.alternateSend,
     available: props.onAlternateSend !== undefined,
@@ -1090,6 +1113,7 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
     canPause: Boolean(props.onPause),
     canStop: Boolean(props.onStop),
     canCall: Boolean(props.call),
+    callLive: props.call?.live === true,
   });
   if (mode === "call" && props.call) return <CallAction call={props.call} messages={m} />;
   const active = mode !== "idle";

@@ -15,9 +15,9 @@ import {
 
 /**
  * The files sent with a user message, shown the way they looked in the
- * composer before sending: an image as a thumbnail that opens larger, any
- * other file as a named chip that opens it like an `artifact:` link in a
- * reply would (the host's link resolver first, otherwise a download). Files
+ * composer before sending: images as thumbnails and other files as named
+ * chips. The host can open a file like an `artifact:` link in a reply. Images
+ * use the lightbox unless the host opts in; other files default to download. Files
  * are read through the timeline's `artifactScope`; one that can't be read
  * stays as a chip saying it is unavailable, so the message never looks as if
  * nothing was attached.
@@ -80,7 +80,7 @@ export function MessageAttachments({
         {files.map((file) => (
           <span
             key={file.id}
-            className="h-8 w-36 animate-pulse rounded-og-md border border-og-border bg-og-surface-2"
+            className="h-8 w-36 animate-og-tw-pulse rounded-og-md border border-og-border bg-og-surface-2"
           />
         ))}
       </div>

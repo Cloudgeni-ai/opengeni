@@ -62,6 +62,24 @@ async function pauseWorkstream(apiBaseUrl: string, workspaceId: string, sessionI
   );
   if (!response.ok) throw new Error(`Pause failed: ${response.status} ${await response.text()}`);
 }
+/**
+ * Choose what the composer's Send does while the agent works. Steer is the
+ * default, so tests about the queue surface switch the workspace to Queue.
+ */
+async function setWorkspaceBusySend(
+  apiBaseUrl: string,
+  workspaceId: string,
+  busySend: "queue" | "steer",
+) {
+  const response = await fetch(`${apiBaseUrl}/v1/workspaces/${workspaceId}/settings`, {
+    method: "PATCH",
+    headers: { ...ownerHeaders, "content-type": "application/json" },
+    body: JSON.stringify({ busySend }),
+  });
+  if (!response.ok) {
+    throw new Error(`busySend update failed: ${response.status} ${await response.text()}`);
+  }
+}
 const otherMemberHeaders = { "x-opengeni-subject": "sessionpin-other-member" };
 const ACKNOWLEDGEMENT_TIMEOUT_MS = 30_000;
 const workflowClient: SessionWorkflowClient = {
@@ -710,7 +728,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     }
   }, 120_000);
 
-  test("keeps rail shortcuts and the More group usable at every viewport height", async () => {
+  test("keeps rail shortcuts usable at every viewport height", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 1280, height: 900 },
       extraHTTPHeaders: ownerHeaders,
@@ -722,17 +740,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await page.getByRole("link", { name: "Agents", exact: true }).waitFor();
       expect(await page.getByRole("button", { name: "Less", exact: true }).count()).toBe(0);
       expect(await page.getByRole("button", { name: "Setup", exact: true }).count()).toBe(0);
-      // More is closed by default and opens only when asked.
-      const more = page
-        .locator("[data-rail-scroll-viewport]")
-        .getByRole("button", { name: "More", exact: true });
-      expect(await more.getAttribute("aria-expanded")).toBe("false");
-      expect(await page.getByRole("link", { name: "Capabilities", exact: true }).count()).toBe(0);
-      await page.setViewportSize({ width: 1280, height: 600 });
-      await more.click();
-      await page.getByRole("link", { name: "Capabilities", exact: true }).waitFor();
-      await more.click();
-      expect(await page.getByRole("link", { name: "Capabilities", exact: true }).count()).toBe(0);
+      // No folded group: Capabilities sits in the rail itself.
+      const rail = page.locator("[data-rail-scroll-viewport]");
+      await rail.getByRole("link", { name: "Capabilities", exact: true }).waitFor();
+      expect(await rail.getByRole("button", { name: "More", exact: true }).count()).toBe(0);
       for (const height of [400, 300]) {
         await page.setViewportSize({ width: 1280, height });
         const viewport = page.locator("[data-rail-scroll-viewport]");
@@ -774,13 +785,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       }
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.getByRole("link", { name: "Agents", exact: true }).waitFor();
-      // The rail's one More is the group: no overflow More/Less toggle.
-      expect(
-        await page
-          .locator("[data-rail-scroll-viewport]")
-          .getByRole("button", { name: "More", exact: true })
-          .count(),
-      ).toBe(1);
+      // No overflow More/Less toggle at any height.
+      expect(await rail.getByRole("button", { name: "More", exact: true }).count()).toBe(0);
       expect(await page.getByRole("button", { name: "Less", exact: true }).count()).toBe(0);
     } finally {
       await context.close();
@@ -3383,10 +3389,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       extraHTTPHeaders: ownerHeaders,
     });
     let mobile: BrowserContext | null = null;
+    let queueWorkspaceId: string | null = null;
     try {
       const desktopPage = await desktop.newPage();
       await desktopPage.goto(webBaseUrl);
       const workspaceId = await workspaceFromPage(desktopPage);
+      // This test covers the queue surface, so Send queues here.
+      await setWorkspaceBusySend(apiBaseUrl, workspaceId, "queue");
+      queueWorkspaceId = workspaceId;
       const manager = await createSessionThroughApi(
         desktopPage,
         apiBaseUrl,
@@ -3817,6 +3827,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         fullPage: true,
       });
     } finally {
+      if (queueWorkspaceId) {
+        await setWorkspaceBusySend(apiBaseUrl, queueWorkspaceId, "steer").catch(() => undefined);
+      }
       await mobile?.close().catch(() => undefined);
       await desktop.close().catch(() => undefined);
     }
@@ -4281,9 +4294,13 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     };
     const shapes: Shape[] = [
       ...[320, 375, 390].flatMap((width) =>
-        ["Site parent", longParent].map(
-          (parent): Shape => ({ width, parent, title: "Site child", site: true, back: "icon" }),
-        ),
+        ["Site parent", longParent].map((parent): Shape => ({
+          width,
+          parent,
+          title: "Site child",
+          site: true,
+          back: "icon",
+        })),
       ),
       // A title shorter than the icon's floor: the Site link goes to "…".
       // (A title this short is itself a tap target narrower than 44px, in

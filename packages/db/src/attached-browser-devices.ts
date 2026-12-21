@@ -271,10 +271,12 @@ function profileCopies(
   for (const device of devices) {
     const machine =
       visibility.machineKeys.get(device.enrollmentId) ?? `enrollment:${device.enrollmentId}`;
-    byMachine.set(machine, [...(byMachine.get(machine) ?? []), device]);
+    const group = byMachine.get(machine);
+    if (group) group.push(device);
+    else byMachine.set(machine, [device]);
   }
-  const listed = [...byMachine.values()].map(
-    (copies) => preferredDevice(copies, visibility, viewerWorkspaceId)!,
+  const listed = [...byMachine.values()].map((copies) =>
+    preferredDevice(copies, visibility, viewerWorkspaceId)!,
   );
   if (listed.length <= 1) return { listed, addressed: listed[0] ?? null };
   const own = listed.filter((device) => visibility.own.has(device.enrollmentId));
@@ -1105,7 +1107,9 @@ export async function listAttachedBrowserDevices(
       // machines are each listed.
       const copiesById = new Map<string, AttachedBrowserDeviceValue[]>();
       for (const device of visibleDevices) {
-        copiesById.set(device.id, [...(copiesById.get(device.id) ?? []), device]);
+        const group = copiesById.get(device.id);
+        if (group) group.push(device);
+        else copiesById.set(device.id, [device]);
       }
       const listed = new Set(
         [...copiesById.values()].flatMap(

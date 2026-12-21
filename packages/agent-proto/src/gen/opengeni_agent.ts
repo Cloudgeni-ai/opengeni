@@ -1081,6 +1081,11 @@ export interface Capabilities {
    * GitHub. False (absent) runners ignore the field; callers SHOULD NOT send it.
    */
   githubGatewayProxy: boolean;
+  /**
+   * The executable is part of an installed app package. Only that app can
+   * update it. Absent on older agents and ordinary standalone installs.
+   */
+  appManagedUpdate?: boolean | undefined;
 }
 
 /** The three macOS Privacy & Security grants desktop capture and input need. */
@@ -3198,6 +3203,7 @@ function createBaseCapabilities(): Capabilities {
     runAs: false,
     opRelease: false,
     githubGatewayProxy: false,
+    appManagedUpdate: undefined,
   };
 }
 
@@ -3265,6 +3271,9 @@ export const Capabilities: MessageFns<Capabilities> = {
     }
     if (message.githubGatewayProxy !== false) {
       writer.uint32(168).bool(message.githubGatewayProxy);
+    }
+    if (message.appManagedUpdate !== undefined) {
+      writer.uint32(176).bool(message.appManagedUpdate);
     }
     return writer;
   },
@@ -3444,6 +3453,14 @@ export const Capabilities: MessageFns<Capabilities> = {
           message.githubGatewayProxy = reader.bool();
           continue;
         }
+        case 22: {
+          if (tag !== 176) {
+            break;
+          }
+
+          message.appManagedUpdate = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -3536,6 +3553,11 @@ export const Capabilities: MessageFns<Capabilities> = {
         : isSet(object.github_gateway_proxy)
         ? globalThis.Boolean(object.github_gateway_proxy)
         : false,
+      appManagedUpdate: isSet(object.appManagedUpdate)
+        ? globalThis.Boolean(object.appManagedUpdate)
+        : isSet(object.app_managed_update)
+        ? globalThis.Boolean(object.app_managed_update)
+        : undefined,
     };
   },
 
@@ -3604,6 +3626,9 @@ export const Capabilities: MessageFns<Capabilities> = {
     if (message.githubGatewayProxy !== false) {
       obj.githubGatewayProxy = message.githubGatewayProxy;
     }
+    if (message.appManagedUpdate !== undefined) {
+      obj.appManagedUpdate = message.appManagedUpdate;
+    }
     return obj;
   },
 
@@ -3637,6 +3662,7 @@ export const Capabilities: MessageFns<Capabilities> = {
     message.runAs = object.runAs ?? false;
     message.opRelease = object.opRelease ?? false;
     message.githubGatewayProxy = object.githubGatewayProxy ?? false;
+    message.appManagedUpdate = object.appManagedUpdate ?? undefined;
     return message;
   },
 };

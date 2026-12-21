@@ -33,7 +33,7 @@ import {
   type WorkspaceInsightsModelBundle,
   type WorkspaceInsightsModelBundleInput,
 } from "../src";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
 import { reconcileModelCallFactPage } from "../src/model-call-fact-reconciliation";
 
@@ -370,7 +370,7 @@ function instrumentedDb(statements: CapturedStatement[]): {
   const raw = postgres(shared.appUrl, {
     max: 8,
     prepare: false,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
     debug: (_connection, query, parameters) =>
       statements.push({ query, parameters: parameters.map(capturedParameter) }),
   });
@@ -859,7 +859,7 @@ describe("Workspace Insights model bundle", () => {
     await shared.admin`analyze model_call_facts`;
     const app = postgres(shared.appUrl, {
       max: 1,
-      connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+      connection: { application_name: writerApplicationName("test") },
     });
     try {
       await app.begin(async (tx) => {
@@ -1996,7 +1996,7 @@ describe("Workspace Insights model bundle", () => {
       max: 1,
       prepare: false,
       connection: {
-        application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
+        application_name: writerApplicationName("test"),
       },
     });
     try {

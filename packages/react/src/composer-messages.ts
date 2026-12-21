@@ -21,6 +21,14 @@ export type ChatComposerMessages = {
   /** Stop control shown while the conversation works (`runControl="stop"`). */
   stopAriaLabel?: string | undefined;
   stopTitle?: string | undefined;
+  /** Accessible name of the inline confirmation a Stop shows when it would also end agents or commands. */
+  stopConfirmLabel?: string | undefined;
+  /** The confirmation's question, from what the Stop would also end. */
+  stopConfirmDescription?:
+    | ((confirmation: { agentCount: number; commandCount: number }) => string)
+    | undefined;
+  /** The confirmation's button that stops everything. */
+  stopConfirmAction?: string | undefined;
   sendMessageAriaLabel: string;
   sendAndResumeAriaLabel: string;
   sendTitle: string;
@@ -94,6 +102,30 @@ export type ChatComposerMessages = {
   formatRelativeTime: (changedAt: string) => string;
 };
 
+/**
+ * "Stop this chat, 6 agents and 2 commands?": what a Stop would also end,
+ * asked before it ends more than the chat's own reply.
+ */
+export function defaultStopConfirmDescription(
+  t: OpenGeniText,
+  confirmation: { agentCount: number; commandCount: number },
+): string {
+  const agents =
+    confirmation.agentCount > 0
+      ? t("composerMessages.agentCount", { count: confirmation.agentCount })
+      : null;
+  const commands =
+    confirmation.commandCount > 0
+      ? t("composerMessages.commandCount", { count: confirmation.commandCount })
+      : null;
+  if (agents && commands) {
+    return t("composerMessages.stopThisChatAgentsAndCommands", { agents, commands });
+  }
+  const what = agents ?? commands;
+  if (what) return t("composerMessages.stopThisChatAnd", { what });
+  return t("composerMessages.stopThisChatAndEverythingIt");
+}
+
 export const defaultChatComposerMessages = (t: OpenGeniText): ChatComposerMessages => ({
   messagePlaceholder: t("composerMessages.messageTheAgent"),
   pausedPlaceholder: t("composerMessages.messageTheAgentItWill"),
@@ -109,7 +141,10 @@ export const defaultChatComposerMessages = (t: OpenGeniText): ChatComposerMessag
   pauseAriaLabel: t("composerMessages.pauseThisWorkstream"),
   pauseTitle: t("composerMessages.pauseThisWorkstreamQueuedPrompts"),
   stopAriaLabel: t("composerMessages.stop"),
-  stopTitle: t("composerMessages.stopEsc"),
+  stopTitle: t("composerMessages.stop"),
+  stopConfirmLabel: t("composerMessages.confirmStop"),
+  stopConfirmDescription: (confirmation) => defaultStopConfirmDescription(t, confirmation),
+  stopConfirmAction: t("composerMessages.stop"),
   sendMessageAriaLabel: t("composerMessages.sendMessage"),
   sendAndResumeAriaLabel: t("composerMessages.addMessageToQueue"),
   sendTitle: t("composerMessages.queueMessageEnterSteerWith"),

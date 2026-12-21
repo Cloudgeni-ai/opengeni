@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/worker-bundle",
-  "version": "6.56.1",
+  "version": "6.60.0",
   "description": "Opengeni worker entry and reusable embedded lifecycle, shipped with a release-coherent pre-bundled Temporal workflow artifact.",
   "license": "Apache-2.0",
   "repository": {
@@ -57,6 +57,7 @@
     "@keeper-security/secrets-manager-core": "17.6.0",
     "@llamaindex/liteparse": "2.14.2",
     "@opengeni/agent-proto": "workspace:*",
+    "@opengeni/antigravity-subscription": "workspace:*",
     "@opengeni/capabilities": "workspace:*",
     "@opengeni/codemode": "workspace:*",
     "@opengeni/codex": "workspace:*",
@@ -72,6 +73,7 @@
     "@opengeni/jev": "workspace:*",
     "@opengeni/network": "workspace:*",
     "@opengeni/observability": "workspace:*",
+    "@opengeni/orchestrator": "workspace:*",
     "@opengeni/runtime": "workspace:*",
     "@opengeni/sdk": "workspace:*",
     "@opengeni/storage": "workspace:*",

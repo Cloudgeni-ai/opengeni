@@ -149,10 +149,11 @@ describe("compiled CSS contract", () => {
     });
     expect(hidden).toBe(true);
   });
-  test("phone dictation never hides its own controls in the trailing actions", () => {
+  test("dictation never hides its own controls while it takes the footer row", () => {
     // Dictation sits with the trailing actions beside Send. While it records
-    // or needs attention on a phone, the rules that clear that group for it
-    // must spare the dictation control itself.
+    // it takes the whole row, and while it needs attention on a phone it takes
+    // the actions group; every rule that clears room for it must spare the
+    // dictation control itself (or the actions group that holds it).
     const hidingRules: string[] = [];
     parsed.walkRules((rule) => {
       if (!/data-footer-transcription-(capturing|attention)/.test(rule.selector)) return;
@@ -164,10 +165,12 @@ describe("compiled CSS contract", () => {
     expect(hidingRules.length).toBeGreaterThan(0);
     for (const selector of hidingRules) {
       for (const part of selector.split(/,(?![^(]*\))/)) {
-        const spared = part.includes("capturing]")
-          ? "[data-transcription-capturing]"
-          : "[data-transcription-attention]";
-        expect(part, part).toContain(spared);
+        const capturing = part.includes("capturing]");
+        const sparesControl = part.includes(
+          capturing ? ":not([data-transcription-capturing])" : "[data-transcription-attention]",
+        );
+        const sparesActionsGroup = capturing && part.includes("> :not(.og-composer-actions)");
+        expect(sparesControl || sparesActionsGroup, part).toBe(true);
       }
     }
   });
@@ -237,6 +240,10 @@ describe("compiled CSS contract", () => {
     ]);
     const foundDirectives = new Set<string>();
     parsed.walkAtRules((atRule) => {
+      // The one allowed layer holds the Tailwind initializers (below).
+      if (atRule.name === "layer" && atRule.params === "properties" && atRule.parent === parsed) {
+        return;
+      }
       if (forbiddenDirectives.has(atRule.name)) foundDirectives.add(atRule.name);
       if (atRule.name === "property" && atRule.params.startsWith("--tw-")) {
         foundDirectives.add(`property ${atRule.params}`);
@@ -343,8 +350,16 @@ describe("compiled CSS contract", () => {
     ).toBe(true);
   });
 
-  test("initializes Tailwind runtime variables only inside component roots", () => {
+  test("initializes Tailwind runtime variables only inside component roots, in the lowest layer", () => {
+    const layers: AtRule[] = [];
+    parsed.walkAtRules("layer", (atRule) => {
+      layers.push(atRule);
+    });
+    expect(layers.map((layer) => layer.params)).toEqual(["properties"]);
+    const [initializers] = layers;
+    expect(initializers!.nodes?.length).toBe(1);
     for (const property of [
+      "--tw-content",
       "--tw-translate-x",
       "--tw-border-style",
       "--tw-shadow",
@@ -354,7 +369,10 @@ describe("compiled CSS contract", () => {
       let found = false;
       parsed.walkRules((rule) => {
         if (!rule.selector.includes(":where(.og-root) *")) return;
-        if (rule.nodes.some((node) => node.type === "decl" && node.prop === property)) found = true;
+        if (!rule.nodes.some((node) => node.type === "decl" && node.prop === property)) return;
+        // Unlayered, it would beat a host's layered utilities on host content.
+        expect(rule.parent === initializers).toBe(true);
+        found = true;
       });
       expect(found).toBe(true);
     }

@@ -27,7 +27,7 @@ export function CountBadge({
       <span
         aria-hidden="true"
         className={cn(
-          "absolute right-1 top-1 size-2 rounded-full bg-status-waiting ring-2 ring-surface",
+          "absolute right-1 top-1 size-2 rounded-full bg-og-status-waiting ring-2 ring-og-surface-1",
           className,
         )}
       />
@@ -37,7 +37,7 @@ export function CountBadge({
       <span
         aria-hidden="true"
         data-count-badge="dot"
-        className={cn("ml-auto size-2 shrink-0 rounded-full bg-status-waiting", className)}
+        className={cn("ml-auto size-2 shrink-0 rounded-full bg-og-status-waiting", className)}
       />
     );
   return (
@@ -45,7 +45,7 @@ export function CountBadge({
       aria-hidden="true"
       data-count-badge="count"
       className={cn(
-        "ml-auto min-w-5 shrink-0 rounded-full bg-status-waiting/15 px-1.5 text-center text-xs font-medium leading-5 tabular-nums text-fg",
+        "ml-auto min-w-5 shrink-0 rounded-full bg-og-status-waiting/15 px-1.5 text-center text-xs font-medium leading-5 tabular-nums text-og-fg",
         className,
       )}
     >

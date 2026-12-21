@@ -241,7 +241,7 @@ describe("SettingDangerRow", () => {
     try {
       const button = view.container.querySelector("button")!;
       expect(button.textContent).toBe("Turn off Codex");
-      expect(button.className).toContain("text-danger");
+      expect(button.className).toContain("text-og-danger");
       expect(textOf(button.getAttribute("aria-describedby"))).toEqual(["Accounts stay connected."]);
       await act(async () => button.click());
       expect(clicked).toBe(1);

@@ -18,6 +18,7 @@ import {
 import {
   BrowserControlActionDeadlineError,
   BrowserControlClient,
+  BrowserControlDeadlineError,
   BrowserControlProtocolError,
   BrowserControlRequestError,
   BrowserControlTransportError,
@@ -986,6 +987,175 @@ describe("BrowserControlClient", () => {
     }
   });
 
+  test("exports a download by joining its upload until it finishes, or through an older controller's export route", async () => {
+    const reference = { browserSessionId: randomUUID(), controllerGeneration: "controller-1" };
+    const downloadId = randomUUID(),
+      operationId = randomUUID();
+    const receipt = {
+      operationId,
+      downloadId,
+      sizeBytes: 7 * 1024 ** 3,
+      sha256: "b".repeat(64),
+      replayed: false,
+    };
+    const paths: string[] = [];
+    let uploadingReplies = 2;
+    let legacy = false;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        paths.push(path.slice(path.lastIndexOf("/") + 1));
+        await request.json();
+        if (path.endsWith("/uploads")) {
+          if (legacy) return failure(404, "resource_not_found", "route not found");
+          if (uploadingReplies > 0) {
+            uploadingReplies -= 1;
+            return success({ operationId, downloadId, receipt: null });
+          }
+          return success({ operationId, downloadId, receipt });
+        }
+        return success(receipt);
+      },
+    });
+    const client = new BrowserControlClient(
+      {
+        resolveExposedPort: async () => ({ host: "127.0.0.1", port: server.port, tls: false }),
+      },
+      { adminToken },
+    );
+    const browser = client.sessionClient({ reference, controlToken, viewToken });
+    const request = {
+      downloadId,
+      operationId,
+      upload: {
+        url: "https://storage.example/file?signature=synthetic",
+        requiredHeaders: {},
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    };
+    try {
+      expect(await browser.exportDownload(downloadId, request)).toEqual(receipt);
+      expect(paths).toEqual(["uploads", "uploads", "uploads"]);
+      paths.length = 0;
+      legacy = true;
+      expect(await browser.exportDownload(downloadId, request)).toEqual(receipt);
+      expect(paths).toEqual(["uploads", "exports"]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("asks whether the controller uploads parts, and treats an older one as single-PUT", async () => {
+    const reference = { browserSessionId: randomUUID(), controllerGeneration: "controller-1" };
+    const downloadId = randomUUID();
+    const download = {
+      id: downloadId,
+      browserSessionId: reference.browserSessionId,
+      controllerGeneration: reference.controllerGeneration,
+      targetId: "target-1",
+      filename: "big.bin",
+      status: "completed",
+      receivedBytes: 2 * 1024 ** 3,
+      totalBytes: 2 * 1024 ** 3,
+      sha256: "a".repeat(64),
+      version: 2,
+      startedAt: "2026-12-20T00:00:00.000Z",
+      settledAt: "2026-12-20T00:01:00.000Z",
+      failureCode: null,
+    };
+    let current = true;
+    let reply: unknown = null;
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        expect(url.pathname).toBe(
+          `/v1/browser-sessions/${reference.browserSessionId}/downloads/${downloadId}`,
+        );
+        expect(url.searchParams.get("uploadParts")).toBe("1");
+        // An older controller ignores the question.
+        return success(reply ?? (current ? { ...download, uploadParts: true } : download));
+      },
+    });
+    const client = new BrowserControlClient(
+      {
+        resolveExposedPort: async () => ({ host: "127.0.0.1", port: server.port, tls: false }),
+      },
+      { adminToken },
+    );
+    const browser = client.sessionClient({ reference, controlToken, viewToken });
+    try {
+      expect(await browser.downloadForUpload(downloadId)).toEqual({
+        download: download as never,
+        uploadParts: true,
+      });
+      current = false;
+      expect(await browser.downloadForUpload(downloadId)).toEqual({
+        download: download as never,
+        uploadParts: false,
+      });
+      reply = { ...download, uploadParts: "yes" };
+      await expect(browser.downloadForUpload(downloadId)).rejects.toBeInstanceOf(
+        BrowserControlProtocolError,
+      );
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("keeps joining an export while its bytes move, and stops on a stall or the deadline", async () => {
+    const reference = { browserSessionId: randomUUID(), controllerGeneration: "controller-1" };
+    const downloadId = randomUUID(),
+      operationId = randomUUID();
+    let uploaded = 0;
+    let moving = true;
+    const asked: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        asked.push(url.searchParams.get("progress") ?? "");
+        await request.json();
+        if (moving) uploaded += 1024;
+        return success({ operationId, downloadId, receipt: null, uploadedBytes: uploaded });
+      },
+    });
+    const client = new BrowserControlClient(
+      {
+        resolveExposedPort: async () => ({ host: "127.0.0.1", port: server.port, tls: false }),
+      },
+      { adminToken },
+    );
+    const browser = client.sessionClient({ reference, controlToken, viewToken });
+    const request = {
+      downloadId,
+      operationId,
+      upload: {
+        url: "https://storage.example/file?signature=synthetic",
+        requiredHeaders: {},
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    };
+    try {
+      // Moving bytes keep it going until the deadline, which ends it with a
+      // deadline error (the export keeps its operation for a later join).
+      const started = Date.now();
+      await expect(
+        browser.exportDownload(downloadId, request, { deadlineAt: started + 300, stallMs: 50 }),
+      ).rejects.toBeInstanceOf(BrowserControlDeadlineError);
+      expect(asked.length).toBeGreaterThan(1);
+      expect(asked.every((value) => value === "1")).toBe(true);
+      // Bytes that stop moving end it as a stalled upload.
+      moving = false;
+      await expect(browser.exportDownload(downloadId, request, { stallMs: 50 })).rejects.toThrow(
+        "the download stopped uploading from the browser",
+      );
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("asks for a bounded recording upload and reports a controller without it", async () => {
     const reference = { browserSessionId: randomUUID(), controllerGeneration: "controller-1" };
     const recordingId = randomUUID();
@@ -1481,85 +1651,6 @@ describe("BrowserControlClient", () => {
     }
   });
 
-  test("host-fetches JSON through an OSEP-0011 signed URI with the browserd Bearer", async () => {
-    const prefix = "/sbx-1/7682/s6ph0/sigsigsig";
-    let hostFetches = 0;
-    let authorization: string | null = null;
-    const server = Bun.serve({
-      port: 0,
-      fetch(request) {
-        hostFetches += 1;
-        authorization = request.headers.get("authorization");
-        expect(new URL(request.url).pathname).toBe(`${prefix}/v1/origins`);
-        return success({ origins: ["https://app.opengeni.test"] });
-      },
-    });
-    const session: BrowserControlPlacementSession = {
-      resolveExposedPort: async () => ({
-        host: "127.0.0.1",
-        port: server.port,
-        tls: false,
-        path: prefix,
-        query: "",
-      }),
-      exec: async () => {
-        throw new Error("must not fall back to in-box curl");
-      },
-    };
-    try {
-      const client = new BrowserControlClient(session, { adminToken });
-      expect(await client.addAllowedOrigins(["https://app.opengeni.test"])).toEqual([
-        "https://app.opengeni.test",
-      ]);
-      expect(hostFetches).toBe(1);
-      expect(authorization).toBe(`Bearer ${adminToken}`);
-    } finally {
-      server.stop(true);
-    }
-  });
-
-  test("signed Channel B never falls back to in-box curl when mint fails", async () => {
-    let execCalls = 0;
-    const session: BrowserControlPlacementSession = {
-      requireHostFetchController: true,
-      resolveExposedPort: async () => {
-        throw new Error("getSignedEndpoint failed");
-      },
-      exec: async () => {
-        execCalls += 1;
-        throw new Error("must not fall back to in-box curl");
-      },
-    };
-    const client = new BrowserControlClient(session, { adminToken });
-    await expect(client.addAllowedOrigins(["https://app.opengeni.test"])).rejects.toBeInstanceOf(
-      BrowserControlTransportError,
-    );
-    expect(execCalls).toBe(0);
-  });
-
-  test("signed Channel B never curls a lifecycle proxy URL", async () => {
-    let execCalls = 0;
-    const session: BrowserControlPlacementSession = {
-      requireHostFetchController: true,
-      resolveExposedPort: async () => ({
-        host: "127.0.0.1",
-        port: 18090,
-        tls: false,
-        path: `/v1/sandboxes/${randomUUID()}/proxy/7682`,
-        query: "",
-      }),
-      exec: async () => {
-        execCalls += 1;
-        throw new Error("must not fall back to in-box curl");
-      },
-    };
-    const client = new BrowserControlClient(session, { adminToken });
-    await expect(client.addAllowedOrigins(["https://app.opengeni.test"])).rejects.toThrow(
-      "signed Channel B cannot use the lifecycle proxy",
-    );
-    expect(execCalls).toBe(0);
-  });
-
   test("serializes bounded remote-provider launch authority without returning it", async () => {
     const browserSessionId = randomUUID();
     const controllerGeneration = "provider-controller-1";
@@ -1791,6 +1882,23 @@ describe("BrowserControlClient", () => {
             interactiveUrl: null,
             failureCode: null,
             profileLoaded: false,
+          });
+        }
+        if (url.pathname.endsWith("/workspace-files/stagings") && request.method === "POST") {
+          const { stage } = (await request.json()) as {
+            stage: { operationId: string; files: Array<{ fileId: string; sizeBytes: number }> };
+          };
+          const totalBytes = stage.files.reduce((sum, file) => sum + file.sizeBytes, 0);
+          return success({
+            operationId: stage.operationId,
+            state: "staged",
+            receivedBytes: totalBytes,
+            totalBytes,
+            response: {
+              operationId: stage.operationId,
+              fileIds: stage.files.map((file) => file.fileId),
+              replayed: false,
+            },
           });
         }
         if (url.pathname.endsWith("/workspace-files") && request.method === "POST") {
@@ -3823,6 +3931,23 @@ describe("action request deadlines", () => {
       action: { type: "press", key: "Enter" },
     });
     expect(calls[0]!.timeoutMs).toBe(60_000);
+  });
+
+  test("a known upload size sets the request deadline from its bytes", async () => {
+    const { client, calls } = slowController(1_000, receipt);
+    const browser = client.sessionClient({ reference, controlToken, viewToken });
+    const uploadBytes = 256 * 1024 * 1024;
+    const upload = {
+      type: "upload" as const,
+      locator: { kind: "label" as const, text: "Attachment" },
+      workspaceFileIds: [randomUUID()],
+    };
+    await browser.action({ ...command(), action: upload }, {}, { uploadBytes });
+    expect(calls[0]!.timeoutMs).toBe(browserActionDeadlineMs(upload, { uploadBytes }));
+    // Shorter than the deadline for files of unknown size, so a stuck small
+    // upload is reported well before the controller request maximum.
+    expect(calls[0]!.timeoutMs).toBeLessThan(browserActionDeadlineMs(upload));
+    expect(browserActionDeadlineMs(upload)).toBe(20 * 60_000);
   });
 
   test("a batch that outlives its deadline reports the deadline and is sent once", async () => {

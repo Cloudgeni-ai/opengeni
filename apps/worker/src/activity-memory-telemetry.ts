@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context as ActivityContext } from "@temporalio/activity";
 import type { Observability } from "@opengeni/observability";
 import type { ActivityInterceptorsFactory } from "@temporalio/worker";
@@ -21,7 +22,30 @@ type Running = {
   startedAt: number;
   startRss: number;
   peakRss: number;
+  /** The step the activity last named with markActivityPhase. */
+  phase?: string;
+  /** The step that was running when the peak was sampled. */
+  peakPhase?: string | undefined;
+  sample: () => void;
 };
+
+const ACTIVITY_PHASE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+const runningActivity = new AsyncLocalStorage<Running>();
+
+/**
+ * Names the step the calling activity is in, so a memory spike logged for a
+ * long multi-step activity (such as the sandbox lease sweep) also says which
+ * step was running when the peak was sampled. The current level is sampled
+ * first, so a spike that ends with the previous step stays attributed to it.
+ * A code-registered snake_case name; anything else is ignored. A no-op outside
+ * an instrumented activity.
+ */
+export function markActivityPhase(phase: string): void {
+  const entry = runningActivity.getStore();
+  if (!entry || !ACTIVITY_PHASE_PATTERN.test(phase)) return;
+  entry.sample();
+  entry.phase = phase;
+}
 
 /**
  * Per-activity process memory: how far the worker's resident memory rose
@@ -60,7 +84,12 @@ export function createActivityMemoryTelemetry(input: {
   const sample = () => {
     const value = rss();
     if (value === null) return;
-    for (const entry of running) if (value > entry.peakRss) entry.peakRss = value;
+    for (const entry of running) {
+      if (value > entry.peakRss) {
+        entry.peakRss = value;
+        entry.peakPhase = entry.phase;
+      }
+    }
   };
   const finish = (entry: Running, outcome: "completed" | "failed") => {
     sample();
@@ -92,6 +121,7 @@ export function createActivityMemoryTelemetry(input: {
           peakRssBytes: entry.peakRss,
           peakRssGrowthBytes: growth,
           concurrentActivities: running.size,
+          ...(entry.peakPhase ? { activityPhase: entry.peakPhase } : {}),
         });
       }
     } catch {
@@ -112,12 +142,13 @@ export function createActivityMemoryTelemetry(input: {
           startedAt: now(),
           startRss: start,
           peakRss: start,
+          sample,
         };
         running.add(entry);
         stopSampler ??= scheduler.interval(sample, intervalMs);
         let outcome: "completed" | "failed" = "failed";
         try {
-          const result = await next(activityInput);
+          const result = await runningActivity.run(entry, () => next(activityInput));
           outcome = "completed";
           return result;
         } finally {

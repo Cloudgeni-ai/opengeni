@@ -4,6 +4,7 @@ import { AnthropicMessagesModel } from "./anthropic-messages";
 import { TOOL_CALL_RESULT_TYPE_BY_CALL_TYPE } from "./history-sanitizer";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
 import type { CompactionItem } from "./context-compaction";
+import { PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION } from "./prepared-compaction-request";
 
 export type AnthropicCompactionOptions = {
   maxOutputTokens: number;
@@ -31,8 +32,7 @@ export type AnthropicCompactionOptions = {
  * tools for cache reuse. A separate trailing user message merges into the same
  * Claude user turn, so the shared Codex checkpoint prompt stays verbatim.
  */
-export const ANTHROPIC_COMPACTION_TEXT_ONLY_INSTRUCTION =
-  "Respond with the summary as plain text only. Do not call any tools.";
+export const ANTHROPIC_COMPACTION_TEXT_ONLY_INSTRUCTION = PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION;
 
 /**
  * Thinking shares `max_tokens` with the summary. The checkpoint keeps the

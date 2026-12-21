@@ -70,7 +70,7 @@ export function SubscriptionUsageWindows({
     return empty ? (
       <span
         data-slot="subscription-usage"
-        className={cn("text-2xs leading-4 text-fg-subtle", className)}
+        className={cn("text-og-2xs leading-4 text-og-fg-subtle", className)}
       >
         {empty}
       </span>
@@ -82,7 +82,7 @@ export function SubscriptionUsageWindows({
     <span
       data-slot="subscription-usage"
       className={cn(
-        "min-w-0 text-2xs leading-4",
+        "min-w-0 text-og-2xs leading-4",
         stack
           ? "inline-grid max-w-full grid-cols-[auto_auto_auto_auto] items-center gap-x-1.5 gap-y-0.5 text-left align-top"
           : "flex flex-wrap gap-x-3 gap-y-0.5",
@@ -114,7 +114,9 @@ export function SubscriptionUsageWindows({
               stack ? "col-span-4 grid grid-cols-subgrid" : "inline-flex gap-1.5",
             )}
           >
-            <span className={cn("text-fg-muted", stack && "justify-self-end")}>{window.label}</span>
+            <span className={cn("text-og-fg-muted", stack && "justify-self-end")}>
+              {window.label}
+            </span>
             {known || window.limitReached ? (
               <UsageTrack
                 level={level}
@@ -126,14 +128,16 @@ export function SubscriptionUsageWindows({
             ) : null}
             <span
               className={cn(
-                level === "exhausted" || level === "low" ? "font-medium text-danger" : "text-fg",
-                !known && !window.limitReached && "text-fg-subtle",
+                level === "exhausted" || level === "low"
+                  ? "font-medium text-og-danger"
+                  : "text-og-fg",
+                !known && !window.limitReached && "text-og-fg-subtle",
               )}
             >
               {subscriptionWindowValue(window)}
             </span>
             {window.resetsAt !== null ? (
-              <span className="text-fg-subtle">
+              <span className="text-og-fg-subtle">
                 {window.limitReached && !terse ? "until " : ""}
                 {formatShortTime(window.resetsAt, { now })}
               </span>
@@ -208,7 +212,10 @@ export function SubscriptionUsageCell({
   return (
     <span className="inline-flex flex-col items-end">
       {reading}
-      <span data-slot="subscription-usage-checked" className="text-2xs leading-4 text-fg-subtle">
+      <span
+        data-slot="subscription-usage-checked"
+        className="text-og-2xs leading-4 text-og-fg-subtle"
+      >
         <RelativeTime date={checked} prefix="Checked" now={now} />
       </span>
     </span>
