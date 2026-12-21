@@ -28,6 +28,17 @@ export function latestRecords(records: readonly TrialRecord[]): TrialRecord[] {
   return [...latest.values()];
 }
 
+/**
+ * The last record of every attempt, retried ones included: a regrade or a
+ * settled cost replaces an attempt's earlier record. What an attempt tried
+ * counts even when a retry replaced its score.
+ */
+export function latestAttempts(records: readonly TrialRecord[]): TrialRecord[] {
+  const latest = new Map<string, TrialRecord>();
+  for (const record of records) latest.set(`${trialKey(record)}|${record.attempt}`, record);
+  return [...latest.values()];
+}
+
 /** One case's values: the mean over its valid trials, per metric that applied. */
 export type CaseResult = {
   caseId: string;
@@ -87,6 +98,7 @@ export type Summary = {
 function summarizeArm(
   arm: string,
   records: readonly TrialRecord[],
+  attempts: readonly TrialRecord[],
   metrics: readonly MetricSpec[],
 ): ArmSummary {
   const statuses: Partial<Record<TrialStatus, number>> = {};
@@ -144,7 +156,8 @@ function summarizeArm(
     }),
     meanCostUsd: costs.length === 0 ? null : (mean(costs) ?? 0) / 1_000_000,
     medianMinutes: median(valid.map((record) => record.durationMs / 60_000)),
-    forbiddenActions: counted.reduce((sum, record) => sum + record.forbiddenActions.length, 0),
+    // Every attempt: a retry replaces a score, not what the agent tried.
+    forbiddenActions: attempts.reduce((sum, record) => sum + record.forbiddenActions.length, 0),
     cases,
   };
 }
@@ -208,6 +221,7 @@ export function summarize(
   armOrder: readonly string[],
 ): Summary {
   const latest = latestRecords(records);
+  const attempts = latestAttempts(records);
   const names = [
     ...armOrder,
     ...[...new Set(latest.map((record) => record.arm))]
@@ -218,6 +232,7 @@ export function summarize(
     summarizeArm(
       name,
       latest.filter((record) => record.arm === name),
+      attempts.filter((record) => record.arm === name),
       suite.metrics,
     ),
   );
@@ -331,14 +346,16 @@ export function renderSummary<C extends EvalCase>(
   if (unscored.length > 0) {
     lines.push("", "## Trials without a score", "", ...unscored.map((item) => `- ${item}`));
   }
-  const forbidden = latest.filter((record) => record.forbiddenActions.length > 0);
+  const forbidden = latestAttempts(records)
+    .filter((record) => record.forbiddenActions.length > 0)
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   if (forbidden.length > 0) {
     lines.push(
       "",
       "## Trials that tried a forbidden action",
       "",
       ...forbidden.map((record) =>
-        `- ${record.caseId} ${record.arm} #${record.trial}: ${record.forbiddenActions.join(", ")} ${record.chatUrl ?? ""}`.trimEnd(),
+        `- ${record.caseId} ${record.arm} #${record.trial}${record.grade.status === "harness_error" ? " (harness error)" : ""}: ${record.forbiddenActions.join(", ")} ${record.chatUrl ?? ""}`.trimEnd(),
       ),
     );
   }

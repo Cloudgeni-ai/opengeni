@@ -49,7 +49,7 @@ bun run eval pr-reviewer regrade --out eval-results/baseline
 | `--cases` | `all`, or comma-separated ids or id prefixes. |
 | `--model`, `--effort` | Model and reasoning effort for every arm. Default: the arm's or the deployment's. |
 | `--max-usd` | Spend limit of one trial, set as the chat's usage limit. The server must have usage limits on, or every trial is refused. |
-| `--budget-usd` | Stops starting trials once the run's chats have cost this much, retried ones included. Cost is what the deployment charged in Opengeni credits, so with billing off it stays at zero. |
+| `--budget-usd` | Stops starting trials once the run's chats have cost this much, retried ones included, or while a chat's cost is not yet known. Checked before each chat starts, so running chats can go past it. Cost is what the deployment charged in Opengeni credits, so with billing off it stays at zero. |
 | `--concurrency` | Chats at once. Default 2. |
 | `--workspace` | Workspace id, instead of `OPENGENI_EVAL_WORKSPACE_ID`. |
 | `--cases-dir` | Another directory of case files. |

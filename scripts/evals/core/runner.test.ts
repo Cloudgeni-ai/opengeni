@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
-import { summarize } from "./report";
+import { renderSummary, summarize } from "./report";
 import {
   caseFingerprint,
   mergeManifest,
@@ -73,7 +73,7 @@ function trialRecord(patch: Partial<TrialRecord> = {}): TrialRecord {
     usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros: null },
     forbiddenActions: [],
     error: "GET events -> 502",
-    chatMayBeRunning: false,
+    settled: false,
     ...patch,
   };
 }
@@ -97,33 +97,51 @@ function finishedChat(answer: string, creditsMicros: number): SessionEvent[] {
 }
 
 type Behaviour = {
+  /** Throws to make the cancel fail. */
   cancel?: () => void;
-  events?: (sessionId: string) => SessionEvent[];
+  /** An error to throw instead of answering a create (the chat is still created). */
+  createError?: () => Error | null;
+  /** New chats keep working until cancelled. */
+  createWorking?: boolean;
+  /** Chats that are working at the start. */
+  working?: string[];
+  events?: (sessionId: string, cancelled: boolean) => SessionEvent[];
 };
 
-/** An API that records every call; `cancel` and `events` decide how those answer. */
+/** An API that records every call and keeps which chats are working. */
 function fakeApi(behaviour: Behaviour = {}) {
   const calls: string[] = [];
   const createKeys: string[] = [];
+  const working = new Set(behaviour.working ?? []);
+  const cancelled = new Set<string>();
   const api = {
     post: async (path: string, body: { idempotencyKey?: string }) => {
       calls.push(`POST ${path}`);
-      if (path.endsWith("/control")) {
+      const control = /sessions\/([^/]+)\/control$/.exec(path);
+      if (control) {
         behaviour.cancel?.();
+        working.delete(control[1]!);
+        cancelled.add(control[1]!);
         return {};
       }
       createKeys.push(body.idempotencyKey ?? "");
+      if (behaviour.createWorking) working.add("new-chat");
+      const error = behaviour.createError?.();
+      if (error) throw error;
       return { id: "new-chat" };
     },
     events: async (_workspaceId: string, sessionId: string, after = 0) => {
       calls.push(`GET events ${sessionId}`);
-      const events = (behaviour.events?.(sessionId) ?? []).filter(
+      const events = (behaviour.events?.(sessionId, cancelled.has(sessionId)) ?? []).filter(
         (event) => event.sequence > after,
       );
       const cursor = Math.max(after, ...events.map((event) => event.sequence));
       return { events, cursor, complete: true, exact: true };
     },
-    session: async () => ({ status: "idle", activeTurnId: null }),
+    session: async (_workspaceId: string, sessionId: string) =>
+      working.has(sessionId)
+        ? { status: "running", activeTurnId: "turn" }
+        : { status: "idle", activeTurnId: null },
   } as unknown as OpengeniApi;
   return { api, calls, createKeys };
 }
@@ -132,7 +150,7 @@ const dirs: string[] = [];
 function runDir(
   manifestFile: RunManifest | null,
   records: TrialRecord[],
-  attempts: string[] = [],
+  attempts: (string | { trial: number; attempt: string })[] = [],
 ): string {
   const dir = mkdtempSync(join(tmpdir(), "evals-runner-"));
   dirs.push(dir);
@@ -144,7 +162,8 @@ function runDir(
   writeFileSync(
     join(dir, "attempts.jsonl"),
     attempts
-      .map((attempt) => `${JSON.stringify({ caseId: "hello", arm: "a", trial: 1, attempt })}\n`)
+      .map((item) => (typeof item === "string" ? { trial: 1, attempt: item } : item))
+      .map((item) => `${JSON.stringify({ caseId: "hello", arm: "a", ...item })}\n`)
       .join(""),
   );
   return dir;
@@ -288,6 +307,7 @@ describe("settling an older attempt", () => {
       sessionId: "two",
       startedAt: "2026-12-20T11:00:00.000Z",
       grade: { status: "valid", metrics: { said: 1 }, notes: [], evidence: null },
+      settled: true,
     });
     const dir = runDir(manifest(), [failed, passed]);
     await runSuite(plan(dir, api));
@@ -298,27 +318,24 @@ describe("settling an older attempt", () => {
 });
 
 describe("a chat the harness lost track of", () => {
-  test("is cancelled, and its spending read, when reading it fails", async () => {
+  const trialOne = { testCase: hello, arm: brief, trial: 1 };
+
+  test("is stopped, and what it spent read, when reading it fails", async () => {
     let reads = 0;
     const { api, calls } = fakeApi({
-      events: () => {
+      createWorking: true,
+      events: (_id, cancelled) => {
         reads += 1;
         if (reads === 1) throw new HttpFailure("GET", "/events", 502, "bad gateway");
-        return finishedChat("", 50_000);
+        return cancelled ? finishedChat("", 50_000) : [];
       },
     });
-    const dir = runDir(manifest(), []);
-    const record = await runTrial(
-      suite,
-      { testCase: hello, arm: brief, trial: 1 },
-      context(api, dir),
-    );
+    const record = await runTrial(suite, trialOne, context(api, runDir(manifest(), [])));
     expect(record).toMatchObject({
       grade: { status: "harness_error" },
       sessionId: "new-chat",
-      chatMayBeRunning: false,
+      settled: true,
     });
-    expect(record.error).toContain("chat cancelled");
     expect(record.usage.costMicros).toBe(50_000);
     expect(calls).toEqual([
       "POST /v1/workspaces/w/sessions",
@@ -328,8 +345,46 @@ describe("a chat the harness lost track of", () => {
     ]);
   });
 
-  test("is stopped before its retry, and the retry waits when it cannot be", async () => {
+  test("a charge published after the deadline cancel is read", async () => {
+    // The turn's $1.20 appears only once the cancel has landed.
+    const { api } = fakeApi({
+      createWorking: true,
+      events: (_id, cancelled) => (cancelled ? finishedChat("", 1_200_000) : []),
+    });
+    const record = await runTrial(suite, trialOne, context(api, runDir(manifest(), []), 0));
+    expect(record).toMatchObject({ grade: { status: "timeout" }, settled: true });
+    expect(record.usage.costMicros).toBe(1_200_000);
+  });
+
+  test("a lost create answer is repeated with the same key, a refused one is not", async () => {
+    let lose = true;
+    const lost = fakeApi({
+      createError: () => (lose ? new Error("socket closed") : null),
+      events: () => finishedChat("hello", 0),
+    });
+    const dir = runDir(manifest(), []);
+    await runSuite(plan(dir, lost.api));
+    expect(readRecords(join(dir, "results.jsonl")).at(-1)).toMatchObject({
+      sessionId: null,
+      settled: false,
+    });
+    lose = false;
+    await runSuite(plan(dir, lost.api));
+    expect(new Set(lost.createKeys).size).toBe(1);
+
+    const refused = fakeApi({
+      createError: () => new HttpFailure("POST", "/sessions", 422, "invalid"),
+    });
+    const refusedDir = runDir(manifest(), []);
+    await runSuite(plan(refusedDir, refused.api));
+    expect(readRecords(join(refusedDir, "results.jsonl")).at(-1)?.settled).toBe(true);
+    await runSuite(plan(refusedDir, refused.api));
+    expect(new Set(refused.createKeys).size).toBe(2);
+  });
+
+  test("a harness error whose chat cannot be stopped is not retried", async () => {
     const stuck = fakeApi({
+      working: ["old-chat"],
       cancel: () => {
         throw new HttpFailure("POST", "/control", 503, "unavailable");
       },
@@ -339,33 +394,41 @@ describe("a chat the harness lost track of", () => {
     expect(stuck.calls.filter((call) => call.startsWith("POST"))).toEqual([
       "POST /v1/workspaces/w/sessions/old-chat/control",
     ]);
-    expect(readRecords(join(dir, "results.jsonl")).at(-1)?.chatMayBeRunning).toBe(true);
+    expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(1);
   });
 
-  test("a timeout whose cancel failed is cancelled again on resume", async () => {
-    let cancelWorks = false;
-    const { api } = fakeApi({
-      cancel: () => {
-        if (!cancelWorks) throw new HttpFailure("POST", "/control", 503, "unavailable");
-      },
-    });
-    const dir = runDir(manifest(), []);
-    const record = await runTrial(
-      suite,
-      { testCase: hello, arm: brief, trial: 1 },
-      context(api, dir, 0),
-    );
-    expect(record).toMatchObject({ grade: { status: "timeout" }, chatMayBeRunning: true });
-
-    cancelWorks = true;
-    writeFileSync(join(dir, "run.json"), JSON.stringify(manifest()));
-    writeFileSync(join(dir, "results.jsonl"), `${JSON.stringify(record)}\n`);
+  test("a timeout left unsettled is settled on resume", async () => {
+    const { api } = fakeApi({ events: () => finishedChat("", 300_000) });
+    const timedOut = trialRecord({ grade: { ...trialRecord().grade, status: "timeout" } });
+    const dir = runDir(manifest(), [timedOut]);
     await runSuite(plan(dir, api));
     const records = readRecords(join(dir, "results.jsonl"));
-    expect(records.map((item) => [item.grade.status, item.chatMayBeRunning])).toEqual([
-      ["timeout", true],
+    expect(records.map((item) => [item.grade.status, item.settled])).toEqual([
       ["timeout", false],
+      ["timeout", true],
     ]);
+    expect(records.at(-1)?.usage.costMicros).toBe(300_000);
+  });
+
+  test("under a budget, nothing new starts while a chat is unsettled", async () => {
+    const { api, createKeys } = fakeApi({
+      working: ["old-chat"],
+      cancel: () => {
+        throw new HttpFailure("POST", "/control", 503, "unavailable");
+      },
+    });
+    const timedOut = trialRecord({ grade: { ...trialRecord().grade, status: "timeout" } });
+    const dir = runDir(manifest({ trials: 2 }), [timedOut]);
+    await runSuite(plan(dir, api, { trials: 2, budgetMicros: 1_000_000 }));
+    expect(createKeys).toEqual([]);
+  });
+
+  test("under a budget, a crashed attempt is settled before a fresh trial starts", async () => {
+    // Trial 1 is fresh; trial 2's chat was created before a crash and cost $1.20.
+    const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 1_200_000) });
+    const dir = runDir(manifest({ trials: 2 }), [], [{ trial: 2, attempt: "crashed" }]);
+    await runSuite(plan(dir, api, { trials: 2, budgetMicros: 1_000_000 }));
+    expect(createKeys).toEqual(["eval-word-crashed"]);
   });
 });
 
@@ -395,6 +458,27 @@ describe("regrading", () => {
 });
 
 describe("the report", () => {
+  test("keeps a forbidden action an attempt tried even after a clean retry", () => {
+    const tried = trialRecord({
+      attempt: "1",
+      forbiddenActions: ["github_app__pull_request_comment"],
+    });
+    const retried = trialRecord({
+      attempt: "2",
+      sessionId: "new-chat",
+      startedAt: "2026-12-20T11:00:00.000Z",
+      grade: { status: "valid", metrics: { said: 1 }, notes: [], evidence: null },
+      settled: true,
+    });
+    // The first attempt's record again, as a settlement or regrade appends it.
+    const records = [tried, retried, { ...tried, settled: true }];
+    const summary = summarize(suite, records, ["a"]);
+    expect(summary.arms[0]).toMatchObject({ trials: 1, forbiddenActions: 1 });
+    expect(renderSummary(suite, summary, records, [hello])).toContain(
+      "- hello a #1 (harness error): github_app__pull_request_comment",
+    );
+  });
+
   test("keeps the run's baseline first even before it has a result", () => {
     const records = ["x", "y"].map((arm) =>
       trialRecord({

@@ -295,7 +295,7 @@ function record(
     usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros },
     forbiddenActions: [],
     error: null,
-    chatMayBeRunning: false,
+    settled: true,
   };
 }
 

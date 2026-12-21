@@ -144,6 +144,11 @@ export type TrialRecord = {
   usage: TrialUsage;
   forbiddenActions: string[];
   error: string | null;
-  /** A cancel could not be confirmed; resume cancels the chat again. */
-  chatMayBeRunning: boolean;
+  /**
+   * The attempt is over and its cost is known: its chat stopped and was read
+   * afterwards, or no chat was created. False when the chat may still be
+   * working, its last charge may be unread, or a create may have gone
+   * through unseen; resume settles it before anything else.
+   */
+  settled: boolean;
 };

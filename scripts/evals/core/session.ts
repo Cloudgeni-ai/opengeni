@@ -4,7 +4,7 @@
  */
 import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
 import { parseReceipts } from "../../integration-eval/receipts";
-import type { Arm, CaseSetup, Transcript } from "./types";
+import type { Arm, CaseSetup, Transcript, TrialUsage } from "./types";
 
 const POLL_MS = 5_000;
 
@@ -95,8 +95,7 @@ export function transcriptOf(
  * Watches the chat until it rests or the deadline passes. Nothing a trial
  * does may wait for a person: every approval is refused and every question
  * is skipped, so the agent decides alone. At the deadline the chat is
- * cancelled so it stops spending; `stopped` is false when that cancel could
- * not be confirmed and the chat may still be running.
+ * cancelled so it stops spending; `settleChat` then waits for it to stop.
  */
 export async function driveChat(
   api: OpengeniApi,
@@ -104,7 +103,7 @@ export async function driveChat(
   sessionId: string,
   timeoutMs: number,
   pollMs = POLL_MS,
-): Promise<{ events: SessionEvent[]; timedOut: boolean; complete: boolean; stopped: boolean }> {
+): Promise<{ events: SessionEvent[]; timedOut: boolean; complete: boolean }> {
   const events: SessionEvent[] = [];
   const decided = new Set<string>();
   let cursor = 0;
@@ -147,16 +146,59 @@ export async function driveChat(
       }
     }
     const ended = events.some((event) => /^turn\.(completed|failed|cancelled)$/.test(event.type));
-    const resting =
-      !snapshot.activeTurnId &&
-      !["running", "queued", "requires_action", "recovering"].includes(snapshot.status);
-    if (ended && resting && page.events.length === 0) {
+    if (ended && isResting(snapshot) && page.events.length === 0) {
       stablePolls += 1;
-      if (stablePolls >= 2) return { events, timedOut: false, complete, stopped: true };
+      if (stablePolls >= 2) return { events, timedOut: false, complete };
     } else stablePolls = 0;
   }
-  const stopped = await cancelChat(api, workspaceId, sessionId, "eval trial deadline");
-  return { events, timedOut: true, complete, stopped };
+  await cancelChat(api, workspaceId, sessionId, "eval trial deadline");
+  return { events, timedOut: true, complete };
+}
+
+function isResting(snapshot: { status: string; activeTurnId?: string | null }): boolean {
+  return (
+    !snapshot.activeTurnId &&
+    !["running", "queued", "requires_action", "recovering"].includes(snapshot.status)
+  );
+}
+
+/**
+ * Stops a chat if it is still working, waits until it has stopped, and reads
+ * everything it spent: a turn's charge is published on its terminal event,
+ * which can come after a cancel is accepted. Null when that cannot be
+ * confirmed in a few polls; the chat may still be working or its last charge
+ * still unread.
+ */
+export async function settleChat(
+  api: OpengeniApi,
+  workspaceId: string,
+  sessionId: string,
+  pollMs = POLL_MS,
+  polls = 6,
+): Promise<TrialUsage | null> {
+  let cancelled = false;
+  for (let poll = 0; poll < polls; poll += 1) {
+    if (poll > 0) await sleep(pollMs);
+    try {
+      const snapshot = await api.session(workspaceId, sessionId);
+      if (!isResting(snapshot)) {
+        if (!cancelled && !(await cancelChat(api, workspaceId, sessionId, "eval settle"))) {
+          return null;
+        }
+        cancelled = true;
+        continue;
+      }
+      const { events, complete } = await api.events(workspaceId, sessionId);
+      if (complete) return parseReceipts(events).usage;
+    } catch (error) {
+      // A deleted chat spends nothing more; what it spent can no longer be read.
+      if (error instanceof HttpFailure && error.status === 404) {
+        return { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros: null };
+      }
+      console.warn(`settling chat ${sessionId}: ${String(error)}`);
+    }
+  }
+  return null;
 }
 
 /**

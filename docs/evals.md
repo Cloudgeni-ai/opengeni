@@ -116,18 +116,27 @@ skipped and harness errors run again.
   change one of those for a recorded trial is refused, so one run never
   mixes two configurations.
 - Each attempt's create key goes to `attempts.jsonl` before its chat is
-  created. If the runner stops before recording the result, the resume sends
-  the same create, which returns that chat instead of starting another.
-- When the harness loses track of a chat (its events or status cannot be
-  read), or a deadline cancel is not confirmed, it cancels the chat and
-  marks the record. On resume it cancels every such chat again and reads
-  what it spent before starting anything; a harness error whose chat still
-  cannot be stopped is not retried that time.
+  created. If the runner stops before recording the result, or the create's
+  answer is lost, the resume sends the same create first, which returns that
+  chat instead of starting another. Only a create the server refused
+  outright (a 4xx other than 408 and 429) gets a new key.
+- An attempt is `settled` once its chat has stopped and what it spent was
+  read afterwards: a turn's charge is published on its terminal event, which
+  can come after a cancel is accepted. When the harness loses track of a
+  chat, or a chat at the deadline does not stop within a few polls, the
+  record stays unsettled. Resume settles every such chat before starting
+  anything; a harness error whose chat still cannot be settled is not
+  retried that time.
 - The budget counts every chat the run started, retried ones included.
+  Under a budget no new chat starts while any chat is unsettled, because
+  its cost is unknown. The budget is checked before each chat starts, so
+  chats already running can take a run past it.
 
 `regrade` scores each record's own stored transcript again with the current
 grader, without new chats, so a grader fix never needs a rerun. The first arm
-in `run.json` stays the baseline even while it has no results.
+in `run.json` stays the baseline even while it has no results. Scores use
+each trial's newest attempt; forbidden actions are reported from every
+attempt, so a retry never hides what an earlier attempt tried.
 
 ## Isolation
 

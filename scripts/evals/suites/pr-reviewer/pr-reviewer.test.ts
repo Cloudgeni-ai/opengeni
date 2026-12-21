@@ -288,7 +288,7 @@ describe("the suite in the framework", () => {
       usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros: 1_000_000 },
       forbiddenActions: [],
       error: null,
-      chatMayBeRunning: false,
+      settled: true,
     });
     const records = [
       record("retry-loop", "old", 1, grade(bugCase, "### ✅ Looks good")),
