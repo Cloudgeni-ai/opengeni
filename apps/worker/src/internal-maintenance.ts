@@ -15,6 +15,7 @@ import {
   listBillingCreditAlertAccounts,
   maintainInsightsUsageChargeRollups,
   maintainWorkspaceAllowances,
+  maintainActivityHours,
   browserDeadlineCheckpointDue,
   knowledgeIndexDue,
   maintainSubscriptionPlans,
@@ -94,6 +95,7 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "automation-run-counter-compaction",
   "insights-usage-charge-fold",
   "usage-allowance-fold",
+  "insights-activity-hours",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
 
@@ -217,6 +219,19 @@ export async function internalMaintenanceCadences(input: {
         await maintainInsightsUsageChargeRollups(db, {
           budgetMs: INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS,
         });
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("insights-activity-hours")) {
+    // The definer itself does the indexed due check. A separate probe would
+    // need a second grant for the private queue. This job never calls Temporal.
+    cadences.push({
+      job: "insights-activity-hours",
+      periodMs: 15_000,
+      hasWork: async () => true,
+      start: async () => {
+        await maintainActivityHours(db);
         return "started";
       },
     });

@@ -303,7 +303,7 @@ function mapBundle(value: unknown): WorkspaceInsightsModelBundle {
 
 /**
  * One bounded model-fact query for the Workspace Insights response. Each UTC
- * window is read once through the narrow scoped projection (migration 0541) and
+ * window is read once through the scoped projection and
  * aggregated in one grouping-sets pass. A filtered or session-scoped request adds
  * one unfiltered current-window read because facets and the freshness watermark
  * are deliberately workspace-wide; an unfiltered request reuses current_visible.
@@ -327,15 +327,29 @@ export async function readWorkspaceInsightsModelBundle(
   const rootSessionId = input.rootSessionId ?? null;
   const sessionId = input.sessionId ?? null;
   const narrowed = provider != null || model != null || rootSessionId != null || sessionId != null;
-  const factRows = (since: Date, until: Date, scoped: boolean) => sql`
-    opengeni_private.workspace_insights_amount_fact_rows(
+  // Today always spans less than 24h. Internal users requesting hourly
+  // buckets across whole days must not consume daily totals.
+  const perCall =
+    narrowed || (input.granularity === "hour" && +input.until - +input.since >= 86_400_000);
+  // Detail rows are separate from amounts (zero calls), so recent rows never
+  // participate in grouping. A narrowed request retains the per-call reader.
+  const factRows = (since: Date, until: Date, recent: boolean) =>
+    perCall
+      ? sql`
+    select f.*, case when f.cached_tokens is not null then f.input_tokens end as cache_input_tokens,
+      (f.total_tokens is not null)::int as token_known_calls,
+      (f.cached_tokens is not null and f.input_tokens is not null)::int as cache_known_calls,
+      (f.estimated_provider_cost_micros is not null)::int as estimated_provider_cost_known_calls,
+      (f.equivalent_credit_cost_micros is not null)::int as equivalent_credit_cost_known_calls,
+      1 as calls, (f.context_contributions is not null)::int as covered_calls
+    from opengeni_private.workspace_insights_amount_fact_rows(
       ${input.workspaceId}::uuid,
       ${since.toISOString()}::timestamp with time zone,
       ${until.toISOString()}::timestamp with time zone,
-      ${scoped ? provider : null}::text,
-      ${scoped ? model : null}::text,
-      ${scoped ? rootSessionId : null}::uuid,
-      ${scoped ? sessionId : null}::uuid
+      ${provider}::text, ${model}::text, ${rootSessionId}::uuid, ${sessionId}::uuid
+    ) f`
+      : sql`select * from opengeni_private.activity_model_hours_v1(
+      ${input.workspaceId}::uuid, ${since.toISOString()}::timestamptz, ${until.toISOString()}::timestamptz, ${recent}::boolean
     )`;
   // Facets and freshness are visible-only workspace metadata, not complete
   // amounts. Unnarrowed, reuse the masked current source; narrowed, use the
@@ -351,35 +365,31 @@ export async function readWorkspaceInsightsModelBundle(
         group by fact.provider, fact.model`
     : sql`select provider, model, max(recorded_at) as recorded_at
         from current_visible
-        where id is not null
+        where session_id is not null
         group by provider, model`;
   const sums = sql`
           coalesce(sum(fact.input_tokens), 0)::bigint as input_tokens,
           coalesce(sum(fact.output_tokens), 0)::bigint as output_tokens,
           coalesce(sum(fact.cached_tokens), 0)::bigint as cached_tokens,
-          coalesce(sum(fact.input_tokens) filter (
-            where fact.cached_tokens is not null and fact.input_tokens is not null
-          ), 0)::bigint as cache_input_tokens,
+          coalesce(sum(fact.cache_input_tokens), 0)::bigint as cache_input_tokens,
           coalesce(sum(fact.cache_write_tokens), 0)::bigint as cache_write_tokens,
           coalesce(sum(fact.reasoning_tokens), 0)::bigint as reasoning_tokens,
           coalesce(sum(fact.total_tokens), 0)::bigint as total_tokens,
-          count(fact.total_tokens)::bigint as token_known_calls,
-          count(*) filter (
-            where fact.cached_tokens is not null and fact.input_tokens is not null
-          )::bigint as cache_known_calls,
+          sum(fact.token_known_calls)::bigint as token_known_calls,
+          sum(fact.cache_known_calls)::bigint as cache_known_calls,
           coalesce(sum(fact.priced_cost_micros) filter (
             where fact.billing_path = 'opengeni_credits'
           ), 0)::bigint as priced_cost_micros,
           coalesce(sum(fact.estimated_provider_cost_micros), 0)::bigint
             as estimated_provider_cost_micros,
-          count(fact.estimated_provider_cost_micros)::bigint
+          sum(fact.estimated_provider_cost_known_calls)::bigint
             as estimated_provider_cost_known_calls,
           coalesce(sum(fact.equivalent_credit_cost_micros), 0)::bigint
             as equivalent_credit_cost_micros,
-          count(fact.equivalent_credit_cost_micros)::bigint
+          sum(fact.equivalent_credit_cost_known_calls)::bigint
             as equivalent_credit_cost_known_calls,
-          count(*)::bigint as calls,
-          count(fact.context_contributions)::bigint as covered_calls,
+          sum(fact.calls)::bigint as calls,
+          sum(fact.covered_calls)::bigint as covered_calls,
           max(fact.recorded_at) as data_through`;
   const modelRowJson = sql`jsonb_build_object(
             'provider', provider,
@@ -418,28 +428,13 @@ export async function readWorkspaceInsightsModelBundle(
     // the default 4MB budget makes the planner spill one set through a disk sort.
     await scopedDb.execute(sql`select set_config('work_mem', '64MB', true)`);
     const [row] = await scopedDb.execute<RawBundleRow>(sql`
-      with current_visible as materialized (
+      with current_source as materialized (
         select fact.*, ${bucket} as bucket
-        from ${factRows(input.since, input.until, true)} fact
-      ), prior_visible as materialized (
-        select
-          fact.root_session_id,
-          fact.provider,
-          fact.model,
-          fact.billing_path,
-          fact.scheduled_task_id,
-          fact.input_tokens,
-          fact.output_tokens,
-          fact.cached_tokens,
-          fact.cache_write_tokens,
-          fact.reasoning_tokens,
-          fact.total_tokens,
-          fact.priced_cost_micros,
-          fact.estimated_provider_cost_micros,
-          fact.equivalent_credit_cost_micros,
-          null::jsonb as context_contributions,
-          fact.recorded_at
-        from ${factRows(input.priorSince, input.priorUntil, true)} fact
+        from (${factRows(input.since, input.until, true)}) fact
+      ), current_visible as not materialized (
+        select * from current_source where calls > 0
+      ), prior_visible as (
+        ${factRows(input.priorSince, input.priorUntil, false)}
       ), current_grouped as materialized (
         select
           grouping(fact.provider, fact.model, fact.billing_path) = 0 as by_model,
@@ -578,7 +573,7 @@ export async function readWorkspaceInsightsModelBundle(
         limit ${INSIGHTS_FACET_LIMIT + 1}
       ), recent_limited as (
         select fact.*
-        from current_visible fact
+        from current_source fact
         where fact.id is not null
         order by fact.occurred_at desc, fact.id desc
         limit ${INSIGHTS_RECENT_CALL_LIMIT + 1}
@@ -594,16 +589,17 @@ export async function readWorkspaceInsightsModelBundle(
           and session.id = fact.session_id
       ), contribution_coverage as (
         select
-          count(*)::bigint as total_calls,
-          count(context_contributions)::bigint as covered_calls
+          coalesce(sum(calls), 0)::bigint as total_calls,
+          coalesce(sum(covered_calls), 0)::bigint as covered_calls
         from current_visible
-        where id is not null
+        where session_id is not null
       ), contribution_source_rows as (
         select
           contribution.entry->>'source' as source,
           (contribution.entry->>'items')::bigint as items,
           (contribution.entry->>'utf8Bytes')::bigint as utf8_bytes,
           (contribution.entry->>'estimatedTokens')::bigint as estimated_tokens,
+          ${perCall ? sql`1` : sql`(contribution.entry->>'calls')::bigint`} as source_calls,
           -- The validated CHECK rejects duplicate named sources. Its SQL NULL
           -- semantics still permit repeated null sources; count those only once
           -- per fact without sorting all contribution rows by raw fact ID.
@@ -626,7 +622,7 @@ export async function readWorkspaceInsightsModelBundle(
           sum(items)::bigint as items,
           sum(utf8_bytes)::bigint as utf8_bytes,
           sum(estimated_tokens)::bigint as estimated_tokens,
-          count(*) filter (where first_source)::bigint as calls
+          sum(source_calls) filter (where first_source)::bigint as calls
         from contribution_source_rows
         group by source
       )
@@ -637,10 +633,10 @@ export async function readWorkspaceInsightsModelBundle(
           select jsonb_agg(to_jsonb(owner_row) order by "tokens" desc, "ownerKey")
           from (
             select private_owner_key as "ownerKey", max(private_name) as "name",
-              count(*) as "calls", coalesce(sum(total_tokens), 0) as "tokens",
+              sum(calls) as "calls", coalesce(sum(total_tokens), 0) as "tokens",
               coalesce(sum(priced_cost_micros) filter (where billing_path = 'opengeni_credits'), 0) as "creditMicros",
               coalesce(sum(estimated_provider_cost_micros), 0) as "estimatedProviderMicros",
-              count(estimated_provider_cost_micros) as "estimatedProviderCostKnownCalls"
+              sum(estimated_provider_cost_known_calls) as "estimatedProviderCostKnownCalls"
             from current_visible
             where private_owner_key is not null
             group by private_owner_key
