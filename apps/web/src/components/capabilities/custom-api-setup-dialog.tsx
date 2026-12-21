@@ -6,7 +6,6 @@ import {
   KeyRoundIcon,
   LogInIcon,
   Loader2Icon,
-  SettingsIcon,
   SearchIcon,
   ShieldCheckIcon,
 } from "lucide-react";
@@ -544,7 +543,7 @@ function SignInPanel({
                 disabled={busy}
                 onClick={() => setConfiguring(true)}
               >
-                <SettingsIcon />
+                <KeyRoundIcon />
                 Sign-in app settings
               </Button>
             ) : null}
@@ -564,7 +563,7 @@ function SignInPanel({
             disabled={busy}
             onClick={() => setConfiguring(true)}
           >
-            <SettingsIcon />
+            <KeyRoundIcon />
             Set up sign-in
           </Button>
         </div>
