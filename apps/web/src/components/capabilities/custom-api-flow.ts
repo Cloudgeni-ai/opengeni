@@ -62,11 +62,12 @@ export type CustomApiFlowState = {
   /** The Connection the current preview, review and Install use. */
   connection: ConnectionMetadata | null;
   /**
-   * A Connection the wizard created or signed in, with the source it was made
-   * for. Kept apart from `connection`: previewing another API never forgets
-   * it, and returning to its source uses it again (`customApiPreviewConnection`).
+   * Connections the wizard created or signed in, by the source each was made
+   * for, for the life of the wizard. Kept apart from `connection`: previewing
+   * or signing in to another API never forgets one, and returning to its
+   * source uses it again (`customApiPreviewConnection`).
    */
-  remembered: { connection: ConnectionMetadata; source: string } | null;
+  remembered: Readonly<Record<string, ConnectionMetadata>>;
   editingInstance: ApiIntegrationInstallationSummary | null;
   error: string | null;
 };
@@ -122,7 +123,7 @@ export function initialCustomApiFlowState(): CustomApiFlowState {
     selectedTools: [],
     toolChoices: {},
     connection: null,
-    remembered: null,
+    remembered: {},
     editingInstance: null,
     error: null,
   };
@@ -143,12 +144,15 @@ function customApiDraftSource(draft: CustomApiDraft): string | null {
  * account would be refused); it stays saved and selectable.
  */
 export function customApiPreviewConnection(state: CustomApiFlowState): ConnectionMetadata | null {
-  const remembered = state.remembered;
-  if (remembered) {
-    if (customApiDraftSource(state.draft) === remembered.source) return remembered.connection;
-    if (state.connection?.id === remembered.connection.id) return null;
+  const source = customApiDraftSource(state.draft);
+  if (source !== null && Object.hasOwn(state.remembered, source)) {
+    return state.remembered[source]!;
   }
-  return state.connection;
+  // A Connection made for another source would be refused for this one.
+  const madeForAnother = Object.values(state.remembered).some(
+    (connection) => connection.id === state.connection?.id,
+  );
+  return madeForAnother ? null : state.connection;
 }
 
 /** Identifies the API a preview read, so a tool choice follows it across previews. */
@@ -243,7 +247,9 @@ export function customApiFlowReducer(
         connection: action.connection,
         remembered: (() => {
           const source = customApiDraftSource(state.draft);
-          return source === null ? state.remembered : { connection: action.connection, source };
+          return source === null
+            ? state.remembered
+            : { ...state.remembered, [source]: action.connection };
         })(),
         draft: {
           ...state.draft,

@@ -776,6 +776,48 @@ describe("custom API sign-in app form", () => {
     expect(state.selectedTools).toEqual(["read"]);
   });
 
+  test("signing in to a second API keeps the first API's Connection", () => {
+    const signIn = (
+      state: CustomApiFlowState,
+      url: string,
+      connectionId: string,
+      domain: string,
+    ) => {
+      let next = customApiFlowReducer(state, { type: "draft", patch: { url } });
+      for (const action of customApiPreviewActions(
+        { kind: "error", error: "timed out" },
+        {
+          connection: connection(connectionId, domain, null, "oauth2"),
+          adopt: true,
+          previewError: () => ({
+            type: "preview_error",
+            message: "timed out",
+            authenticationMayBeRequired: false,
+          }),
+        },
+      )) {
+        next = customApiFlowReducer(next, action);
+      }
+      return next;
+    };
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, { type: "draft", patch: { protocol: "openapi" } });
+    state = signIn(state, "https://a.example.test/openapi.json", "ca", "a.example.test");
+    state = signIn(state, "https://b.example.test/openapi.json", "cb", "b.example.test");
+    expect(customApiPreviewConnection(state)?.id).toBe("cb");
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { url: "https://a.example.test/openapi.json" },
+    });
+    expect(customApiPreviewConnection(state)?.id).toBe("ca");
+    // A third API with no sign-in previews without either.
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { url: "https://c.example.test/openapi.json" },
+    });
+    expect(customApiPreviewConnection(state)).toBeNull();
+  });
+
   test("coming back from another API keeps the first API's unchecked tools", () => {
     const read = { ...basePreview.tools[0]!, id: "read", safety: "read" as const };
     const write = { ...basePreview.tools[0]!, id: "write", safety: "write" as const };
