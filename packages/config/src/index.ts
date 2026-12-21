@@ -6742,7 +6742,7 @@ function opperCapabilities(input: {
  */
 /**
  * Default automatic-compaction threshold for Claude Opus 5.5 on every route,
- * also used for Claude Fable 5.2. Workspaces can still choose another
+ * also used for Claude Opus 5.6 and Claude Fable 5.2. Workspaces can still choose another
  * threshold per model.
  */
 export const OPUS_5_5_AUTO_COMPACT_TOKEN_LIMIT = 300_000;
@@ -7389,7 +7389,7 @@ export const reviewedModelListPricing: Record<string, ModelPricingScheduleV1> = 
   // Every reviewed native Claude profile. Standard/global prices include
   // 5-minute cache writes; 1-hour native routes are projected separately.
   // https://platform.claude.com/docs/en/about-claude/pricing (2026-10-08).
-  // Opus/Sonnet 5.5 cache reads are 5%, unlike the older models' 10%; none of these
+  // Opus/Sonnet 5.6 and 5.5 cache reads are 5%, unlike the older models' 10%; none of these
   // models has a long-context premium.
   // Fable 5.2: https://platform.claude.com/docs/en/models/fable-5-2/overview
   // (2026-11-09); its cache reads are 2.5% of input.
@@ -7397,6 +7397,8 @@ export const reviewedModelListPricing: Record<string, ModelPricingScheduleV1> = 
     (
       [
         ["claude-fable-5-2", 8_000_000, 200_000, 10_000_000, 40_000_000],
+        ["claude-opus-5-6", 4_000_000, 200_000, 5_000_000, 20_000_000],
+        ["claude-sonnet-5-6", 2_000_000, 100_000, 2_500_000, 10_000_000],
         ["claude-opus-5-5", 4_000_000, 200_000, 5_000_000, 20_000_000],
         ["claude-sonnet-5-5", 2_000_000, 100_000, 2_500_000, 10_000_000],
         ["claude-opus-5", 5_000_000, 500_000, 6_250_000, 25_000_000],
@@ -19016,6 +19018,8 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
 > = Object.fromEntries([
   ...[
     ["claude-fable-5-2", "high"],
+    ["claude-opus-5-6", "medium"],
+    ["claude-sonnet-5-6", "medium"],
     ["claude-opus-5-5", "medium"],
     ["claude-sonnet-5-5", "medium"],
     ["claude-haiku-5-5", "medium"],
@@ -19033,12 +19037,21 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
       // Fable 5.2 binds its thinking to the exact earlier prefix on every
       // account and writes progress updates between tool calls.
       // https://platform.claude.com/docs/en/models/fable-5-2/migration-guide
+      // Opus and Sonnet 5.6 keep Opus 5.5's thinking, progress-update and
+      // system-message behaviour.
+      // https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
       prefixBoundThinking:
         id === "claude-fable-5-2" ||
+        id === "claude-opus-5-6" ||
+        id === "claude-sonnet-5-6" ||
         id === "claude-opus-5-5" ||
         id === "claude-sonnet-5-5" ||
         id === "claude-haiku-5-5",
-      ...(id === "claude-fable-5-2" || id === "claude-opus-5-5" || id === "claude-sonnet-5-5"
+      ...(id === "claude-fable-5-2" ||
+      id === "claude-opus-5-6" ||
+      id === "claude-sonnet-5-6" ||
+      id === "claude-opus-5-5" ||
+      id === "claude-sonnet-5-5"
         ? { progressUpdates: true }
         : {}),
       // Every model in this group except Sonnet 5 and Opus 4.7.
@@ -19047,7 +19060,7 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
         : { conversationSystemMessages: true }),
       ...(id === "claude-haiku-5-5"
         ? { autoCompactTokenLimit: 95_000 }
-        : id === "claude-opus-5-5" || id === "claude-fable-5-2"
+        : id === "claude-opus-5-6" || id === "claude-opus-5-5" || id === "claude-fable-5-2"
           ? { autoCompactTokenLimit: OPUS_5_5_AUTO_COMPACT_TOKEN_LIMIT }
           : {}),
     },
@@ -19081,16 +19094,18 @@ export function claudeNativeModelProfile(upstreamModelId: string) {
     : undefined;
 }
 
+const CLAUDE_MODEL_LABELS: Readonly<Record<string, string>> = {
+  "claude-fable-5-2": "Claude Fable 5.2",
+  "claude-opus-5-6": "Claude Opus 5.6",
+  "claude-sonnet-5-6": "Claude Sonnet 5.6",
+  "claude-opus-5-5": "Claude Opus 5.5",
+  "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "claude-haiku-5-5": "Claude Haiku 5.5",
+};
 function claudeModelLabel(upstreamModelId: string): string {
-  return upstreamModelId === "claude-fable-5-2"
-    ? "Claude Fable 5.2"
-    : upstreamModelId === "claude-opus-5-5"
-      ? "Claude Opus 5.5"
-      : upstreamModelId === "claude-sonnet-5-5"
-        ? "Claude Sonnet 5.5"
-        : upstreamModelId === "claude-haiku-5-5"
-          ? "Claude Haiku 5.5"
-          : upstreamModelId;
+  return Object.hasOwn(CLAUDE_MODEL_LABELS, upstreamModelId)
+    ? CLAUDE_MODEL_LABELS[upstreamModelId]!
+    : upstreamModelId;
 }
 
 /** A native Claude Messages model: limits, thinking and caching from its profile. */
@@ -19149,8 +19164,8 @@ function nativeClaudeModelDefinition(
  * Claude models; a removed model stays removed.
  */
 export const CLAUDE_DEFAULT_CONNECTION_MODEL_IDS = [
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
   "claude-haiku-5-5",
 ] as const;
 export function claudeProviderId(
