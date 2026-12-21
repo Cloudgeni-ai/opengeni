@@ -524,8 +524,13 @@ section 5.1 reads; it wins over the API document's declared scopes on the
 install's reference and never asks for more than was granted) and, when
 enabled, its `resource`. A reconnect whose token response carries no new
 refresh token keeps the earlier one only for the same app generation, client
-ID and token URL and the same ID-token account; otherwise the Connection is
-saved without one. HTTP Basic client authentication
+ID and token URL, the same ID-token account, and an earlier `refresh_scope`
+that covers every scope granted now (RFC 6749 section 6 refuses a refresh that
+asks for more); otherwise the Connection is saved without one, and the callback
+returns `renewal=unavailable` so the web app tells the member they will sign in
+again when the access token expires. Scope values split on spaces only, at
+sign-in, in the app form and on refresh, since RFC 6749 section 3.3 allows a
+comma inside a scope name. HTTP Basic client authentication
 form-encodes the client ID and secret first (RFC 6749 section 2.3.1). Only
 this flow writes the `custom_api_oauth` role: the generic connection APIs
 refuse it on create and refuse to change such a Connection other than a

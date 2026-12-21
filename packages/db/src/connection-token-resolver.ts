@@ -2036,7 +2036,11 @@ export async function refreshOAuthConnectionCredential(
   }
   const expiresAt = expiresAtFromTokenResponse(payload, cred.expiresAt);
   const scopeText = stringValue(payload.scope);
-  const returnedScopes = scopeText?.split(/[\s,]+/).filter(Boolean) ?? [];
+  // RFC 6749 section 3.3 separates scopes with spaces and allows a comma in a
+  // name. A custom API sign-in follows it exactly; other providers keep the
+  // comma splitting some of them rely on.
+  const returnedScopes =
+    scopeText?.split(customApiSignIn ? /\s+/u : /[\s,]+/).filter(Boolean) ?? [];
   // A successful Microsoft refresh proves offline access, although Microsoft
   // reports only access-token permissions in the response's scope field.
   if (

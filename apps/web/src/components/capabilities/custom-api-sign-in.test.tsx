@@ -99,8 +99,8 @@ function dialog(signIn: Partial<CustomApiSignIn>) {
   return { element, signedIn, draftChanges };
 }
 
-const buttonNamed = (name: string) =>
-  Array.from(document.body.querySelectorAll("button")).find(
+const buttonNamed = (name: string, within: ParentNode = document.body) =>
+  Array.from(within.querySelectorAll("button")).find(
     (button) => button.textContent?.trim() === name,
   );
 
@@ -359,7 +359,7 @@ describe("custom API sign-in", () => {
         declaredScopes={[]}
         busy={false}
         onSave={(request) => saved.push(request)}
-        onDelete={() => {}}
+        onDelete={async () => true}
         onCancel={() => {}}
       />
     );
@@ -386,6 +386,48 @@ describe("custom API sign-in", () => {
         authorizationUrl: newer.authorizationUrl,
         expectedVersion: 2,
       });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      document.body.replaceChildren();
+    }
+  });
+
+  test("removing a sign-in app asks first, naming the API and what members lose", async () => {
+    const deleted: CustomApiOAuthApp[] = [];
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <CustomApiOAuthAppForm
+            providerDomain={app.providerDomain}
+            app={app}
+            redirectUri={app.redirectUri}
+            declaredScopes={[]}
+            busy={false}
+            onSave={() => {}}
+            onDelete={async (removed) => {
+              deleted.push(removed);
+              return true;
+            }}
+            onCancel={() => {}}
+          />,
+        ),
+      );
+      await act(async () => buttonNamed("Remove sign-in app")!.click());
+      expect(deleted).toEqual([]);
+      const confirmation = document.body.querySelector("[data-dialog]");
+      expect(confirmation?.textContent).toContain(app.providerDomain);
+      expect(confirmation?.textContent).toContain("signs in again");
+      // Cancel removes nothing.
+      await act(async () => buttonNamed("Cancel", confirmation!)!.click());
+      expect(deleted).toEqual([]);
+      await act(async () => buttonNamed("Remove sign-in app")!.click());
+      const again = document.body.querySelector("[data-dialog]")!;
+      await act(async () => buttonNamed("Remove sign-in app", again)!.click());
+      expect(deleted).toEqual([app]);
     } finally {
       await act(async () => root.unmount());
       container.remove();

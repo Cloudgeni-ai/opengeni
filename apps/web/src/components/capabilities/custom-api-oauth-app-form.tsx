@@ -8,6 +8,7 @@ import {
   type CustomApiOAuthAppDraft,
 } from "@/components/capabilities/custom-api-flow";
 import { Button } from "@opengeni/react/ui/button";
+import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
 import { Input } from "@opengeni/react/ui/input";
 import { Label } from "@opengeni/react/ui/label";
 import type { CustomApiOAuthApp, SaveCustomApiOAuthAppRequest } from "@opengeni/react/app/types";
@@ -33,9 +34,11 @@ export function CustomApiOAuthAppForm({
   declaredScopes: readonly string[];
   busy: boolean;
   onSave: (request: SaveCustomApiOAuthAppRequest) => void;
-  onDelete: (app: CustomApiOAuthApp) => void;
+  /** Resolves whether the app was removed; false keeps the confirmation open. */
+  onDelete: (app: CustomApiOAuthApp) => Promise<boolean>;
   onCancel: () => void;
 }) {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   // The draft, the kept-secret check and the expected version all come from
   // the app as it was when the editor opened. A newer revision arriving later
   // (another administrator's change, or a fresh list after a cached one) is
@@ -218,11 +221,22 @@ export function CustomApiOAuthAppForm({
               variant="ghost"
               size="sm"
               disabled={busy || changedElsewhere}
-              onClick={() => onDelete(base)}
+              onClick={() => setConfirmingDelete(true)}
             >
               <Trash2Icon />
               Remove sign-in app
             </Button>
+          ) : null}
+          {base ? (
+            <ConfirmDialog
+              open={confirmingDelete}
+              onOpenChange={setConfirmingDelete}
+              title={`Remove the sign-in app for ${providerDomain}?`}
+              description="Every Connection signed in with it stops renewing, and setting the app up again doesn't bring them back: each member signs in again."
+              confirmLabel="Remove sign-in app"
+              pendingLabel="Removing…"
+              onConfirm={() => onDelete(base)}
+            />
           ) : null}
         </div>
         <div className="flex gap-2">

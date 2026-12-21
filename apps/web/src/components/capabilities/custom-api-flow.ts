@@ -672,9 +672,12 @@ export function customApiOAuthAppDraft(
   };
 }
 
-/** Scopes as typed: separated by spaces, commas or new lines, duplicates dropped. */
+/**
+ * Scopes as typed: separated by spaces or new lines, duplicates dropped. Never
+ * by commas: RFC 6749 section 3.3 allows a comma inside a scope name.
+ */
 export function parseCustomApiOAuthScopes(value: string): string[] {
-  return [...new Set(value.split(/[\s,]+/u).filter(Boolean))];
+  return [...new Set(value.split(/\s+/u).filter(Boolean))];
 }
 
 /**
@@ -883,12 +886,23 @@ export const CUSTOM_API_SIGN_IN_RESULT_PARAMS = [
   "connectionId",
   "providerDomain",
   "ownership",
+  "renewal",
   CUSTOM_API_SIGN_IN_ATTEMPT_PARAM,
 ] as const;
 
+/** Said when a sign-in returns no refresh token, so access can't renew itself. */
+export const CUSTOM_API_NO_RENEWAL_TEXT =
+  "The API didn't grant renewed access, so you'll sign in again when this access expires.";
+
 /** What one sign-in window reports for its attempt. */
 export type CustomApiSignInResult =
-  | { attempt: string; outcome: "success"; connectionId: string }
+  | {
+      attempt: string;
+      outcome: "success";
+      connectionId: string;
+      /** The provider granted no refresh token: access ends when this token expires. */
+      renewalUnavailable?: true;
+    }
   | { attempt: string; outcome: "error"; reason: string | null };
 
 /**
@@ -914,7 +928,13 @@ export function customApiSignInResultFromSearch(search: string): CustomApiSignIn
   if (!attempt || !outcome) return null;
   if (outcome === "success") {
     const connectionId = params.get("connectionId");
-    return connectionId ? { attempt, outcome: "success", connectionId } : null;
+    if (!connectionId) return null;
+    return {
+      attempt,
+      outcome: "success",
+      connectionId,
+      ...(params.get("renewal") === "unavailable" ? { renewalUnavailable: true as const } : {}),
+    };
   }
   return { attempt, outcome: "error", reason: params.get("reason") };
 }
@@ -928,7 +948,12 @@ export function customApiSignInResultFor(
   const value = data as Record<string, unknown>;
   if (value.attempt !== attempt) return null;
   if (value.outcome === "success" && typeof value.connectionId === "string" && value.connectionId)
-    return { attempt, outcome: "success", connectionId: value.connectionId };
+    return {
+      attempt,
+      outcome: "success",
+      connectionId: value.connectionId,
+      ...(value.renewalUnavailable === true ? { renewalUnavailable: true as const } : {}),
+    };
   if (value.outcome === "error")
     return {
       attempt,
@@ -958,7 +983,7 @@ export type CustomApiSignInAttemptOutcome<C> =
   | { kind: "superseded" }
   /** The window reported an error, or waiting ended without a result. */
   | { kind: "failed"; result: Extract<CustomApiSignInResult, { outcome: "error" }> | null }
-  | { kind: "connected"; connection: C };
+  | { kind: "connected"; connection: C; renewalUnavailable?: true };
 
 /**
  * Reads an API's preview for one sign-in attempt. The read can outlive the
@@ -1079,7 +1104,11 @@ export async function runCustomApiSignInAttempt<C>(input: {
     const connection = await input.findConnection(reported.connectionId);
     if (input.signal.aborted) return superseded();
     if (!connection) throw new Error("The new Connection isn't available.");
-    return { kind: "connected", connection };
+    return {
+      kind: "connected",
+      connection,
+      ...(reported.renewalUnavailable ? { renewalUnavailable: true as const } : {}),
+    };
   } catch (error) {
     if (input.signal.aborted) return superseded();
     closeWindow();

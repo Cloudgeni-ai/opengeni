@@ -130,6 +130,7 @@ import {
   previewForCustomApiAttempt,
   runCustomApiSignInAttempt,
   CustomApiOAuthAppReads,
+  CUSTOM_API_NO_RENEWAL_TEXT,
   customApiPreviewActions,
   customApiPreviewStartActions,
   customApiPreviewConnection,
@@ -1328,7 +1329,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     window.history.replaceState(null, "", `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
     if (outcome === "success") {
       toast.success("Signed in", {
-        description: "The account is connected. Close this window and finish setup in the other.",
+        description: `The account is connected.${
+          params.get("renewal") === "unavailable" ? ` ${CUSTOM_API_NO_RENEWAL_TEXT}` : ""
+        } Close this window and finish setup in the other.`,
       });
     } else {
       toast.error("Sign-in didn't finish", { description: customApiOAuthFailureMessage(reason) });
@@ -1491,6 +1494,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         }
         await refresh();
         if (abort.signal.aborted) return;
+        if (outcome.renewalUnavailable) {
+          toast.warning("Signed in without renewal", { description: CUSTOM_API_NO_RENEWAL_TEXT });
+        }
         // Kept to this attempt until its preview settles, so Cancel meanwhile
         // leaves the fallback draft (a pasted token and its ownership) intact.
         await previewCustomApi(outcome.connection, abort.signal, true);

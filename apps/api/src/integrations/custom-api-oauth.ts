@@ -617,11 +617,15 @@ export async function completeCustomApiOAuth(
       clientId: app.clientId,
       tokenEndpoint: app.tokenUrl,
     });
+    // RFC 6749 section 5.1: a response without `scope` granted what was asked.
+    const grantedScopes = token.scopes.length > 0 ? token.scopes : [...app.scopes];
     // A provider may omit a new refresh token on a repeated sign-in. The
     // reconnected Connection keeps its earlier one only when that token
     // belongs to the same client (same app generation, client ID and token
-    // endpoint) and the same verified account; otherwise it is saved without
-    // one, and the member signs in again when the access token expires.
+    // endpoint) and the same verified account, and its grant covers every
+    // scope granted now (a refresh asks for them, and RFC 6749 section 6
+    // refuses more than the refresh token was granted). Otherwise it is saved
+    // without one, and the member signs in again when the access token expires.
     let refreshToken = token.refreshToken;
     if (!refreshToken && existing) {
       const previous = await loadConnectionCredentialForBroker(deps.db, deps.settings, {
@@ -633,6 +637,10 @@ export async function completeCustomApiOAuth(
       });
       const stored = previous?.credential.refresh_token;
       const previousPrincipal = previous?.metadata.providerPrincipalId;
+      const previousGrant = previous?.credential.refresh_scope;
+      const previousScopes = new Set(
+        typeof previousGrant === "string" ? customApiScopeNames(previousGrant) : [],
+      );
       if (
         previous &&
         typeof stored === "string" &&
@@ -643,13 +651,12 @@ export async function completeCustomApiOAuth(
         ) &&
         typeof previousPrincipal === "string" &&
         previousPrincipal !== "" &&
-        identity?.principalId === previousPrincipal
+        identity?.principalId === previousPrincipal &&
+        grantedScopes.every((scope) => previousScopes.has(scope))
       ) {
         refreshToken = stored;
       }
     }
-    // RFC 6749 section 5.1: a response without `scope` granted what was asked.
-    const grantedScopes = token.scopes.length > 0 ? token.scopes : [...app.scopes];
     const credentialEncrypted = encryptEnvironmentValue(
       key,
       JSON.stringify(customApiCredentialBundle(app, token, refreshToken)),
@@ -734,6 +741,8 @@ export async function completeCustomApiOAuth(
         connectionId: connection.id,
         providerDomain: connection.providerDomain,
         ownership: state.ownership,
+        // No refresh token: access ends when this access token expires.
+        ...(refreshToken ? {} : { renewal: "unavailable" }),
       }),
     };
   } catch (error) {
@@ -790,6 +799,14 @@ export function customApiCredentialBundle(
       ? { resource: app.resource, resource_parameter_supported: true }
       : { resource_parameter_supported: false }),
   };
+}
+
+/**
+ * The scope names in an OAuth `scope` value: separated by spaces only, since
+ * RFC 6749 section 3.3 allows a comma inside a name.
+ */
+function customApiScopeNames(text: string): string[] {
+  return [...new Set(text.split(/\s+/u).filter(Boolean))];
 }
 
 export type CustomApiToken = {
@@ -878,7 +895,7 @@ async function exchangeCode(
       : optionalString(payload.token_type)!,
     expiresAt:
       Number.isFinite(expiresIn) && expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000) : null,
-    scopes: scopeText ? [...new Set(scopeText.split(/\s+/u).filter(Boolean))] : [],
+    scopes: scopeText ? customApiScopeNames(scopeText) : [],
   };
 }
 

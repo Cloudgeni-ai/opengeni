@@ -541,8 +541,10 @@ describe("custom API sign-in app form", () => {
     expect(customApiOAuthAppDraft(stored).clientSecret).toBe("");
   });
 
-  test("scopes split on spaces, commas and new lines without duplicates", () => {
-    expect(parseCustomApiOAuthScopes(" a, b\nc  a ")).toEqual(["a", "b", "c"]);
+  test("scopes split on spaces and new lines without duplicates, never on commas", () => {
+    expect(parseCustomApiOAuthScopes(" a b\nc  a ")).toEqual(["a", "b", "c"]);
+    // RFC 6749 section 3.3: a comma belongs to the scope name.
+    expect(parseCustomApiOAuthScopes("read,write\nadmin")).toEqual(["read,write", "admin"]);
   });
 
   test("a new confidential app needs its secret; an edit with the same client keeps it", () => {
@@ -1107,6 +1109,18 @@ describe("custom API sign-in attempts", () => {
         "?custom_api_oauth=success&connectionId=c1&custom_api_attempt=a1",
       ),
     ).toEqual({ attempt: "a1", outcome: "success", connectionId: "c1" });
+    // A sign-in without a refresh token says so.
+    expect(
+      customApiSignInResultFromSearch(
+        "?custom_api_oauth=success&connectionId=c1&renewal=unavailable&custom_api_attempt=a1",
+      ),
+    ).toEqual({ attempt: "a1", outcome: "success", connectionId: "c1", renewalUnavailable: true });
+    expect(
+      customApiSignInResultFor(
+        { attempt: "a1", outcome: "success", connectionId: "c1", renewalUnavailable: true },
+        "a1",
+      ),
+    ).toEqual({ attempt: "a1", outcome: "success", connectionId: "c1", renewalUnavailable: true });
     expect(
       customApiSignInResultFromSearch(
         "?custom_api_oauth=error&reason=provider_denied&custom_api_attempt=a1",
@@ -1261,6 +1275,21 @@ describe("one custom API sign-in attempt", () => {
       }),
     ).toEqual({ kind: "connected", connection: { id: "c1" } });
     expect(popup.location.href).toBe("https://login.example/a");
+    // A sign-in without a refresh token carries that to the wizard.
+    expect(
+      await runCustomApiSignInAttempt({
+        signal: new AbortController().signal,
+        popup: fakeWindow(),
+        start: async () => ({ authorizationUrl: "https://login.example/a" }),
+        result: Promise.resolve({
+          attempt: "a",
+          outcome: "success",
+          connectionId: "c1",
+          renewalUnavailable: true,
+        }),
+        findConnection: async (id) => ({ id }),
+      }),
+    ).toEqual({ kind: "connected", connection: { id: "c1" }, renewalUnavailable: true });
 
     const failing = fakeWindow();
     await expect(

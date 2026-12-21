@@ -503,11 +503,11 @@ function SignInPanel({
             if (saved) setConfiguring(false);
           })
         }
-        onDelete={(stored) =>
-          void signIn.onDeleteApp(stored).then((deleted) => {
-            if (deleted) setConfiguring(false);
-          })
-        }
+        onDelete={async (stored) => {
+          const deleted = await signIn.onDeleteApp(stored);
+          if (deleted) setConfiguring(false);
+          return deleted;
+        }}
         onCancel={() => setConfiguring(false)}
       />
     );

@@ -690,9 +690,9 @@ describe("custom API sign-in", () => {
           fixture,
           new URL(again.authorizationUrl).searchParams.get("state")!,
         );
-        expect(new URL(settled.headers.get("location")!).searchParams.get("custom_api_oauth")).toBe(
-          "success",
-        );
+        const location = new URL(settled.headers.get("location")!);
+        expect(location.searchParams.get("custom_api_oauth")).toBe("success");
+        return location.searchParams.get("renewal");
       };
       expect(await storedRefreshToken()).toBe("refresh-1");
       return { workspace, fixture, storedRefreshToken, reconnect };
@@ -702,8 +702,27 @@ describe("custom API sign-in", () => {
     // client as the same account: the earlier one stays.
     const proven = await signedIn(true);
     proven.fixture.setIssueRefreshToken(false);
-    await proven.reconnect();
+    expect(await proven.reconnect()).toBeNull();
     expect(await proven.storedRefreshToken()).toBe("refresh-1");
+
+    // An administrator adds a scope to the same client, and the same account
+    // signs in again with it. The earlier refresh token was granted without
+    // it and cannot renew it, so the reconnect drops it and says so.
+    const expanded = await signedIn(true);
+    const { clientSecret: _secret, ...unchangedClient } = appBody();
+    expect(
+      (
+        await putApp(expanded.workspace, {
+          ...unchangedClient,
+          scopes: [...unchangedClient.scopes, "write"],
+          expectedVersion: 1,
+        })
+      ).status,
+    ).toBe(200);
+    expanded.fixture.setIssueRefreshToken(false);
+    expanded.fixture.setScope("api://example-api/access_as_user write");
+    expect(await expanded.reconnect()).toBe("unavailable");
+    expect(await expanded.storedRefreshToken()).toBeUndefined();
 
     // An administrator moves the app to another token endpoint. The earlier
     // refresh token belongs to the old one, so the reconnect drops it.
@@ -834,6 +853,35 @@ describe("custom API sign-in", () => {
       );
       expect(refreshes.requests[0]!.body.get("scope")).toBe(expected);
     }
+  });
+
+  test("a scope name with a comma stays one scope through sign-in and refresh", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    // RFC 6749 section 3.3 separates scopes with spaces; a comma is part of a name.
+    const scopes = [...DECLARED_SCOPES, "api://example-api/read,write", "offline_access"];
+    const workspace = await freshWorkspace();
+    expect((await putApp(workspace, appBody({ scopes }))).status).toBe(201);
+    const started = await start(workspace, {
+      providerDomain: PROVIDER_DOMAIN,
+      ownership: "personal",
+    });
+    const fixture = tokenFixture();
+    fixture.setScope(scopes.join(" "));
+    await callback(fixture, new URL(started.authorizationUrl).searchParams.get("state")!);
+    const [connection] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+    expect(connection!.grantedScopes).toEqual(scopes);
+    const refreshes = tokenFixture();
+    refreshes.setScope(scopes.join(" "));
+    expect((await resolveForTools(workspace, refreshes, connection!.id, "subject")).status).toBe(
+      "ok",
+    );
+    expect(refreshes.requests[0]!.body.get("scope")).toBe(scopes.join(" "));
+    const [after] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.id === connection!.id);
+    expect(after!.grantedScopes).toEqual(scopes);
   });
 
   test("removing the app stops every refresh; the member signs in again", async () => {
