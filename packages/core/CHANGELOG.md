@@ -1,5 +1,26 @@
 # @opengeni/core
 
+## 6.61.1
+
+### Patch Changes
+
+- Updated dependencies [e4c9e6f]
+  - @opengeni/db@6.61.1
+  - @opengeni/documents@6.61.1
+  - @opengeni/events@6.61.1
+  - @opengeni/capabilities@6.61.1
+  - @opengeni/codex@6.61.1
+  - @opengeni/config@6.61.1
+  - @opengeni/contracts@6.61.1
+  - @opengeni/github@6.61.1
+  - @opengeni/network@6.61.1
+  - @opengeni/observability@6.61.1
+  - @opengeni/runtime@6.61.1
+  - @opengeni/storage@6.61.1
+  - @opengeni/tool-gateway@6.61.1
+  - @opengeni/vaults@6.61.1
+  - @opengeni/xai-subscription@6.61.1
+
 ## 6.61.0
 
 ### Minor Changes

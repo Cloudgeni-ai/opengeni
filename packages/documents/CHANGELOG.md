@@ -1,5 +1,16 @@
 # @opengeni/documents
 
+## 6.61.1
+
+### Patch Changes
+
+- Updated dependencies [e4c9e6f]
+  - @opengeni/db@6.61.1
+  - @opengeni/config@6.61.1
+  - @opengeni/contracts@6.61.1
+  - @opengeni/network@6.61.1
+  - @opengeni/storage@6.61.1
+
 ## 6.61.0
 
 ### Patch Changes
