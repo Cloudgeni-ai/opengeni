@@ -2,6 +2,7 @@ import { WorkspaceArtifactRequestedTools } from "@opengeni/contracts";
 import type { SessionProxyContext } from "./session-proxy";
 import type { TextChoiceRoute } from "./text-choice-routes";
 import { pick, records, row, strings } from "./text-choices";
+import { readResponse } from "./text-choice-response";
 
 function record(value: unknown) {
   return {
@@ -46,7 +47,7 @@ export function projectApp(route: TextChoiceRoute, value: unknown, context: Sess
       throw new Error("Unexpected app version");
     return {
       ...pick(v, "id", "artifactId", "workspaceId", "revision", "contentType", "createdAt"),
-      requestedTools: WorkspaceArtifactRequestedTools.parse(v.requestedTools),
+      requestedTools: readResponse(WorkspaceArtifactRequestedTools, v.requestedTools),
     };
   };
   switch (route) {
@@ -86,7 +87,7 @@ export function projectApp(route: TextChoiceRoute, value: unknown, context: Sess
         throw new Error("Unexpected app content");
       return {
         ...pick(r, "artifactId", "versionId", "html", "assetBaseUrl", "contentType"),
-        requestedTools: WorkspaceArtifactRequestedTools.parse(r.requestedTools),
+        requestedTools: readResponse(WorkspaceArtifactRequestedTools, r.requestedTools),
       };
     case "app-syncs":
       return {

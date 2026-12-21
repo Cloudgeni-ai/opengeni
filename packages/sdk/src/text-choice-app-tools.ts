@@ -13,6 +13,7 @@ import {
 } from "@opengeni/contracts";
 import type { SessionProxyContext } from "./session-proxy";
 import type { ToolGatewayIdentity, ToolGatewayResult } from "./types";
+import { readResponse } from "./text-choice-response";
 
 type MaybePromise<T> = T | Promise<T>;
 export type AppTools = {
@@ -64,7 +65,11 @@ export async function prepareAppTool(
     case "catalog":
       return {
         project(value) {
-          const { accountId: _account, entries, ...catalog } = ToolGatewayCatalog.parse(value);
+          const {
+            accountId: _account,
+            entries,
+            ...catalog
+          } = readResponse(ToolGatewayCatalog, value);
           if (catalog.workspaceId !== context.workspaceId) throw new Error("Unexpected workspace");
           return { ...catalog, entries: entries.filter((entry) => allowed(entry.identity)) };
         },
@@ -75,7 +80,7 @@ export async function prepareAppTool(
       return {
         body,
         project(value) {
-          const manifest = ToolGatewayManifestResponse.parse(value);
+          const manifest = readResponse(ToolGatewayManifestResponse, value);
           manifest.tools.forEach(check);
           return manifest;
         },
@@ -84,7 +89,7 @@ export async function prepareAppTool(
     case "resolve": {
       const body = ToolGatewayResolveRequest.safeParse(input).data;
       if (!body || ("identity" in body.target && !allowed(body.target.identity))) return;
-      return { body, project: (value) => check(ToolGatewayResolvedTool.parse(value)) };
+      return { body, project: (value) => check(readResponse(ToolGatewayResolvedTool, value)) };
     }
     case "readiness": {
       const body = ToolGatewaySiteReadinessRequest.safeParse(input).data;
@@ -92,7 +97,7 @@ export async function prepareAppTool(
       return {
         body,
         project(value) {
-          const response = ToolGatewaySiteReadinessResponse.parse(value);
+          const response = readResponse(ToolGatewaySiteReadinessResponse, value);
           if (!response.tools.every((t) => "identity" in t.target && allowed(t.target.identity)))
             throw new Error("Unexpected readiness");
           return response;
@@ -105,7 +110,7 @@ export async function prepareAppTool(
       return {
         body,
         async project(value) {
-          const call = ToolGatewayCallResponse.parse(value);
+          const call = readResponse(ToolGatewayCallResponse, value);
           if (
             (body.operationId && call.operationId !== body.operationId) ||
             call.catalogDigest !== body.catalogDigest
@@ -124,7 +129,8 @@ export async function prepareAppTool(
       )
         return;
       const { target, siteArtifactId, siteVersionId } = body;
-      const tool = ToolGatewayResolvedTool.parse(
+      const tool = readResponse(
+        ToolGatewayResolvedTool,
         await context.client.requestJson(
           "POST",
           `/v1/workspaces/${encodeURIComponent(context.workspaceId)}/tools/resolve`,
@@ -145,7 +151,7 @@ export async function prepareAppTool(
       return {
         body,
         async project(value) {
-          const call = ToolGatewayInvokeResponse.parse(value);
+          const call = readResponse(ToolGatewayInvokeResponse, value);
           if (
             call.operationId !== body.operationId ||
             call.tool.definitionDigest !== tool.definitionDigest ||

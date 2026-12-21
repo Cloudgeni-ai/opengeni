@@ -216,7 +216,7 @@ describe("text choices relay", () => {
       id: SESSION_ID,
       workspaceId: WORKSPACE_ID,
       artifactId: turnId,
-      requestedTools: [],
+      requestedTools: [{ serverId: "public", toolName: "lookup", future: hidden }],
       revision: 3,
     };
     let wrong = false;
@@ -255,6 +255,9 @@ describe("text choices relay", () => {
     );
     const detail = await f.browser.getWorkspaceArtifact(WORKSPACE_ID, turnId);
     expect(detail.artifact.currentVersion?.id).toBe(SESSION_ID);
+    expect(detail.artifact.currentVersion?.requestedTools).toEqual([
+      { serverId: "public", toolName: "lookup" },
+    ]);
     expect(detail.events).toEqual([]);
     expect(
       await f.browser.getWorkspaceArtifactHtml(WORKSPACE_ID, turnId, { versionId: SESSION_ID }),
@@ -382,6 +385,11 @@ describe("text choices relay", () => {
     };
     const digest = "a".repeat(64);
     const tool = { version: 1, definitionDigest: digest, entry };
+    const newerTool = {
+      ...tool,
+      future: hidden,
+      entry: { ...entry, identity: { ...identity, future: hidden } },
+    };
     const invoked: string[] = [];
     const toolResult = {
       content: [{ type: "text", text: hidden }],
@@ -405,17 +413,27 @@ describe("text choices relay", () => {
               { ...entry, identity: other, codemodePath: ["private", "other"], modelName: "other" },
             ],
           });
-        if (end === "manifest") return Response.json({ version: 1, digest, tools: [tool] });
+        if (end === "manifest") return Response.json({ version: 1, digest, tools: [newerTool] });
         if (end === "resolve")
           return Response.json(
             JSON.stringify(body).includes("private")
               ? { ...tool, entry: { ...entry, identity: other } }
-              : tool,
+              : newerTool,
           );
         if (end === "calls")
-          return Response.json({ operationId: turnId, catalogDigest: digest, result: toolResult });
+          return Response.json({
+            operationId: turnId,
+            catalogDigest: digest,
+            result: toolResult,
+            future: hidden,
+          });
         if (end !== "invoke") throw new Error("unexpected tool route");
-        return Response.json({ operationId: body.operationId, tool, result: toolResult });
+        return Response.json({
+          operationId: body.operationId,
+          tool: newerTool,
+          result: toolResult,
+          future: hidden,
+        });
       },
       {
         features: textChoiceFeatures("apps"),
@@ -429,7 +447,13 @@ describe("text choices relay", () => {
       },
     );
     const api = `${root}/tools`;
-    const req = { target: { path: ["public", "lookup"] }, arguments: {}, operationId: turnId };
+    const req = {
+      target: { path: ["public", "lookup"] },
+      arguments: {},
+      operationId: turnId,
+      siteArtifactId: turnId,
+      siteVersionId: SESSION_ID,
+    };
     const tools = f.browser.tools.forWorkspace(WORKSPACE_ID);
     const catalog = await tools.$catalog();
     expect(catalog.entries).toEqual([entry]);
@@ -444,7 +468,13 @@ describe("text choices relay", () => {
       ).tools,
     ).toEqual([tool]);
     const answer = await tools.$invoke!(req);
+    expect(answer.tool).toEqual(tool);
     expect(answer.result).toEqual({ content: [], structuredContent: { quantity: 2 } });
+    expect(f.upstream.at(-2)).toEqual({
+      target: req.target,
+      siteArtifactId: req.siteArtifactId,
+      siteVersionId: req.siteVersionId,
+    });
     expect(f.upstream.at(-1)).toEqual({ ...req, expectedDefinitionDigest: digest });
     expect(invoked).toEqual(["catalog", "manifest", "resolve", "invoke"]);
     const call = await f.call(`${api}/calls`, {
@@ -453,7 +483,9 @@ describe("text choices relay", () => {
       identity,
       arguments: {},
     });
+    expect(call.status).toBe(200);
     checkPublic(await call.text());
+    expect((await f.call(`${api}/invoke`, { ...req, future: true })).status).toBe(404);
     expect(
       (await f.call(`${api}/invoke`, { ...req, expectedDefinitionDigest: "b".repeat(64) })).status,
     ).toBe(409);
@@ -529,6 +561,7 @@ describe("text choices relay", () => {
       originatingAttemptId: null,
       originatingToolOperationId: null,
       responseActorSubjectId: hidden,
+      future: hidden,
       version: 1,
       operationId: turnId,
       expiresAt: now,
@@ -600,7 +633,7 @@ describe("text choices relay", () => {
       workspaceId: WORKSPACE_ID,
       name: "Review",
       lifecycle: "active",
-      placement: { kind: "sandbox_group", sandboxGroupId: SESSION_ID },
+      placement: { kind: "sandbox_group", sandboxGroupId: SESSION_ID, future: hidden },
       controller: null,
       driverId: "chromium",
       engine: "chromium",
@@ -824,10 +857,12 @@ describe("text choices relay", () => {
     };
     const f = setup(
       (path, body, query) => {
-        if (path.endsWith("/catalog")) return Response.json([provider]);
-        if (path.endsWith("/accounts")) return Response.json([account]);
+        if (path.endsWith("/catalog")) return Response.json([{ ...provider, iconUrl: hidden }]);
+        if (path.endsWith("/accounts")) return Response.json([{ ...account, future: hidden }]);
         if ((path.endsWith("/attempts") && !body.providerId) || path.endsWith("/finish"))
-          return Response.json([attempt]);
+          return Response.json([
+            { ...attempt, future: hidden, nextAction: { ...attempt.nextAction, future: hidden } },
+          ]);
         if (path.endsWith("/cancel"))
           return Response.json({ ...attempt, state: "cancelled", nextAction: { type: "none" } });
         if (path.endsWith("/advance"))
@@ -845,6 +880,13 @@ describe("text choices relay", () => {
     );
     const c = f.browser.connectTransport();
     expect(await c.catalog(WORKSPACE_ID)).toEqual([provider]);
+    const malformed = setup(() => Response.json([{ ...provider, label: 42, iconUrl: hidden }]), {
+      features: textChoiceFeatures("connections"),
+    });
+    await expect(malformed.browser.connectTransport().catalog(WORKSPACE_ID)).rejects.toMatchObject({
+      status: 502,
+    });
+    checkPublic(malformed.wire.join("\n"));
     expect(await c.accounts(WORKSPACE_ID)).toEqual([account]);
     expect(await c.pending(WORKSPACE_ID)).toEqual([attempt]);
     const start = {
@@ -863,10 +905,16 @@ describe("text choices relay", () => {
         .state,
     ).toBe("cancelled");
     await c.disconnect(WORKSPACE_ID, turnId, { expectedVersion: 4 });
+    const newer = setup(() => Response.json({ ...attempt, ...internal }), {
+      features: textChoiceFeatures("connections"),
+    });
+    const projected = await newer.call(`${root}/connect/attempts/${SESSION_ID}`);
+    expect(projected.status).toBe(200);
+    expect(await projected.json()).toEqual(attempt);
     for (const bad of [
       { ...attempt, id: turnId },
       { ...attempt, workspaceId: turnId },
-      { ...attempt, ...internal },
+      { ...attempt, ...internal, nextAction: { type: "future", url: hidden } },
     ]) {
       const invalid = setup(() => Response.json(bad), {
         features: textChoiceFeatures("connections"),

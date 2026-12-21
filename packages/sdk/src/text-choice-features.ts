@@ -17,6 +17,7 @@ import type { ChatFeature, TextChoiceRoute } from "./text-choice-routes";
 import type { SessionProxyContext } from "./session-proxy";
 import { prepareAppTool } from "./text-choice-app-tools";
 import { projectApp } from "./text-choice-apps";
+import { readResponse } from "./text-choice-response";
 
 /** Opt into individual companion APIs on the product server. Loading their
  * validators here keeps them out of the general SDK and browser graphs. */
@@ -28,7 +29,8 @@ async function browserInterventionOrigin(
   { client, workspaceId, request }: SessionProxyContext,
   id: string,
 ) {
-  const pending = InteractionIntervention.parse(
+  const pending = readResponse(
+    InteractionIntervention,
     await client.requestJson(
       "GET",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/interaction-interventions/${encodeURIComponent(id)}`,
@@ -45,7 +47,7 @@ async function browserInterventionOrigin(
 }
 
 function attempt(value: unknown, workspaceId: string) {
-  const result = ConnectAttempt.parse(value);
+  const result = readResponse(ConnectAttempt, value);
   if (result.workspaceId !== workspaceId) throw new Error("Unexpected workspace");
   if (result.error) result.error = { ...result.error, message: "Could not connect this account." };
   return result;
@@ -102,9 +104,9 @@ async function projectChatCompanion(
   };
   switch (route) {
     case "connect-catalog":
-      return ConnectProvider.array().parse(value);
+      return readResponse(ConnectProvider.array(), value);
     case "connect-accounts":
-      return ConnectAccount.array().parse(value);
+      return readResponse(ConnectAccount.array(), value);
     case "connect-pending": {
       if (!Array.isArray(value)) throw new Error("Expected attempts");
       return value.map((v) => attempt(v, workspaceId));
@@ -118,26 +120,26 @@ async function projectChatCompanion(
     case "disconnect":
       return {};
     case "browsers": {
-      const { revision, sessions } = BrowserSessionListResponse.parse(value);
+      const { revision, sessions } = readResponse(BrowserSessionListResponse, value);
       return { revision, sessions: await Promise.all(sessions.map(browser)) };
     }
     case "browser":
-      return browser(BrowserSession.parse(value));
+      return browser(readResponse(BrowserSession, value));
     case "browser-clipboard":
-      return bound(BrowserClipboard.parse(value));
+      return bound(readResponse(BrowserClipboard, value));
     case "browser-targets": {
-      const inventory = bound(BrowserTargetListResponse.parse(value));
+      const inventory = bound(readResponse(BrowserTargetListResponse, value));
       inventory.targets.forEach(bound);
       return inventory;
     }
     case "browser-observation":
-      return observation(BrowserObservation.parse(value));
+      return observation(readResponse(BrowserObservation, value));
     case "browser-attach":
-      return bound(BrowserSessionAttachment.parse(value));
+      return bound(readResponse(BrowserSessionAttachment, value));
     case "browser-heartbeat":
-      return bound(BrowserSessionHeartbeatResponse.parse(value));
+      return bound(readResponse(BrowserSessionHeartbeatResponse, value));
     case "browser-act": {
-      const result = bound(BrowserActionReceipt.parse(value));
+      const result = bound(readResponse(BrowserActionReceipt, value));
       if (result.observation) result.observation = observation(result.observation);
       if (result.error)
         result.error = {
@@ -148,13 +150,13 @@ async function projectChatCompanion(
       return result;
     }
     case "interventions": {
-      const { interventions } = InteractionInterventionListResponse.parse(value);
+      const { interventions } = readResponse(InteractionInterventionListResponse, value);
       return {
         interventions: (await Promise.all(interventions.map(intervention))).filter(Boolean),
       };
     }
     case "intervention-resolve": {
-      const result = InteractionInterventionMutationResponse.parse(value);
+      const result = readResponse(InteractionInterventionMutationResponse, value);
       if (
         result.intervention.id !== id ||
         result.intervention.originatingSessionId !== context.route?.sessionId
