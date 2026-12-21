@@ -155,7 +155,9 @@ before the gateway ran its code adds nothing, though its own duration still
 records the whole time), `server_host_calls` (its calls back to Opengeni,
 refused ones included) and `server_outbound_bytes` (what its fetches sent and
 received). The run is metered once, when it ends; a fetch still running then
-is metered when it finishes.
+is metered when it finishes. Recording the run's end never depends on its
+metering: if the usage write fails, the run is ended again with its usage
+written apart, so it never stays `running` and is never metered twice.
 
 These meters are recorded and shown only (in the `recorded` list of
 `GET /v1/workspaces/:workspaceId/site-platform-usage`, apart from the

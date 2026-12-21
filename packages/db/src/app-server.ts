@@ -142,13 +142,41 @@ export async function startAppServerRun(
  * time, its calls back to Opengeni and its fetch bytes so far), once: only
  * the call that moves the run off `running` meters it. Rows past the
  * retention window in this workspace are pruned on the way. Returns the
- * workspace's platform usage after, or null when the run had already ended.
+ * workspace's platform usage after, or null when the run had already ended
+ * or used nothing to meter (a run refused before its code ran writes no usage).
+ *
+ * The run's end never depends on its metering: when the one transaction that
+ * ends, meters and prunes fails, the run is ended again with its metering in
+ * a savepoint and no prune (the next run prunes). The `running` guard makes
+ * that safe after a first attempt that did commit (its COMMIT reply lost):
+ * the run is no longer `running`, so it is neither ended nor metered twice.
+ * Usage goes unrecorded only when its write fails in both attempts, and that
+ * is logged with the amounts.
  */
 export async function finishAppServerRun(
   db: Database,
   scope: Scope,
   run: AppServerRunFinish,
   keptDays: number,
+): Promise<SitePlatformUsageRecord | null> {
+  try {
+    return await endAppServerRun(db, scope, run, keptDays);
+  } catch (error) {
+    console.warn("[app-server] ending a run again, its metering kept apart", {
+      runId: run.id,
+      siteId: run.siteId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return await endAppServerRun(db, scope, run, null);
+  }
+}
+
+/** One attempt: `keptDays` null is the retry, metering in a savepoint and pruning nothing. */
+async function endAppServerRun(
+  db: Database,
+  scope: Scope,
+  run: AppServerRunFinish,
+  keptDays: number | null,
 ): Promise<SitePlatformUsageRecord | null> {
   return await withRlsContext(db, scope, async (tx) => {
     const [ended] = await rawRows<{
@@ -166,13 +194,36 @@ export async function finishAppServerRun(
           and status = 'running'
         returning duration_ms, host_calls, outbound_bytes`,
     );
-    const usage = ended
-      ? await recordSitePlatformUsageInTransaction(tx, scope, {
+    const metered = ended
+      ? {
           serverRunMs: Math.min(Number(ended.duration_ms), Math.max(0, Math.round(run.ranMs))),
           serverHostCalls: Number(ended.host_calls),
           serverOutboundBytes: Number(ended.outbound_bytes),
-        })
+        }
       : null;
+    const change = metered && Object.values(metered).some((amount) => amount > 0) ? metered : null;
+    if (keptDays === null) {
+      if (!change) return null;
+      try {
+        return await tx.transaction(
+          async (savepoint) =>
+            await recordSitePlatformUsageInTransaction(
+              savepoint as unknown as Database,
+              scope,
+              change,
+            ),
+        );
+      } catch (error) {
+        console.error("[app-server] a run ended without its usage recorded", {
+          runId: run.id,
+          siteId: run.siteId,
+          ...change,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      }
+    }
+    const usage = change ? await recordSitePlatformUsageInTransaction(tx, scope, change) : null;
     // Bounded: a few old rows per run at most, using the (workspace, created_at) index.
     await rawRows(
       tx,
