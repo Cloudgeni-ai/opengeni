@@ -21,6 +21,7 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
+  connectionAccountIdentityKey,
   consumeIntegrationOAuthStateNonce,
   createConnection,
   customApiAppConnectionOAuthClient,
@@ -31,6 +32,7 @@ import {
   getConnectionMetadata,
   getCustomApiOAuthApp,
   isConnectionAccountIdentityConflict,
+  listConnectionsMetadata,
   loadConnectionCredentialForBroker,
   lockCustomApiOAuthAppForSignIn,
   sameCustomApiAppClient,
@@ -594,9 +596,15 @@ export async function completeCustomApiOAuth(
     ) {
       throw new CustomApiOAuthCallbackError("account_mismatch");
     }
+    // A reconnect names its Connection. A new sign-in to an account this
+    // owner already connected continues on that Connection, as a reconnect,
+    // instead of adding a second one (which, from a provider that grants a
+    // refresh token only on first consent, could never renew).
     const existing = state.connectionId
       ? await getConnectionMetadata(deps.db, state.workspaceId, state.connectionId, state.subjectId)
-      : null;
+      : identity
+        ? await sameAccountCustomApiConnection(deps.db, state, identity.principalId)
+        : null;
     if (state.connectionId && (!existing || existing.version !== state.connectionVersion)) {
       throw new CustomApiOAuthCallbackError("connection_conflict");
     }
@@ -686,6 +694,12 @@ export async function completeCustomApiOAuth(
     };
     const ownerSubjectId = state.ownership === "personal" ? state.subjectId : null;
     const owner = state;
+    // One live Connection per owner and verified account (migration 1481);
+    // an unverified account is never deduplicated on a guess.
+    const accountIdentityKey = identity
+      ? customApiAccountIdentityKey(state, identity.principalId)
+      : null;
+    const previousPrincipalId = existing?.metadata.providerPrincipalId;
     const connection = await deps.db.transaction(async (tx) => {
       const scoped = tx as unknown as Database;
       // The owner's live authority, in the transaction that writes the credential.
@@ -708,12 +722,22 @@ export async function completeCustomApiOAuth(
       ) {
         throw new CustomApiOAuthCallbackError("client_unavailable");
       }
-      const write = owner.connectionId
+      const write = existing
         ? updateConnection(scoped, {
             workspaceId: owner.workspaceId,
-            connectionId: owner.connectionId,
+            connectionId: existing.id,
             visibleToSubjectId: owner.subjectId,
-            expectedVersion: owner.connectionVersion,
+            expectedVersion: existing.version,
+            accountIdentityKey,
+            // A row saved before keys existed: its own verified account.
+            ...(typeof previousPrincipalId === "string" && previousPrincipalId
+              ? {
+                  previousAccountIdentityKey: customApiAccountIdentityKey(
+                    owner,
+                    previousPrincipalId,
+                  ),
+                }
+              : {}),
             subjectId: ownerSubjectId,
             providerDomain: owner.providerDomain,
             kind: "oauth2",
@@ -737,6 +761,7 @@ export async function completeCustomApiOAuth(
             grantedScopes,
             expiresAt: token.expiresAt,
             metadata,
+            ...(accountIdentityKey ? { accountIdentityKey } : {}),
             createdBySubjectId: owner.subjectId,
           });
       return await write.catch((error: unknown) => {
@@ -809,6 +834,48 @@ export function customApiCredentialBundle(
       ? { resource: app.resource, resource_parameter_supported: true }
       : { resource_parameter_supported: false }),
   };
+}
+
+/** The live-account key of a custom API sign-in (see connectionAccountIdentityKey). */
+function customApiAccountIdentityKey(
+  owner: { workspaceId: string; providerDomain: string },
+  providerPrincipalId: string,
+): string {
+  return connectionAccountIdentityKey([
+    CUSTOM_API_OAUTH_CREDENTIAL_ROLE,
+    owner.workspaceId,
+    owner.providerDomain,
+    providerPrincipalId,
+  ]);
+}
+
+/**
+ * The owner's live custom API sign-in Connection for this verified account,
+ * the newest when several exist.
+ */
+async function sameAccountCustomApiConnection(
+  db: Database,
+  owner: {
+    workspaceId: string;
+    subjectId: string;
+    ownership: ConnectionOwnership;
+    providerDomain: string;
+  },
+  providerPrincipalId: string,
+) {
+  const ownerSubjectId = owner.ownership === "personal" ? owner.subjectId : null;
+  const connections = await listConnectionsMetadata(db, owner.workspaceId, owner.subjectId);
+  return (
+    connections.find(
+      (connection) =>
+        connection.subjectId === ownerSubjectId &&
+        connection.providerDomain === owner.providerDomain &&
+        connection.kind === "oauth2" &&
+        connection.status !== "revoked" &&
+        connection.metadata.credentialRole === CUSTOM_API_OAUTH_CREDENTIAL_ROLE &&
+        connection.metadata.providerPrincipalId === providerPrincipalId,
+    ) ?? null
+  );
 }
 
 /**

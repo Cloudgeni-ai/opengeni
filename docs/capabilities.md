@@ -529,7 +529,11 @@ that covers every scope granted now (RFC 6749 section 6 refuses a refresh that
 asks for more), and the same `resource` sent on refresh (RFC 8707 section 2.2
 lets a server limit a refresh to the resources first granted); otherwise the Connection is saved without one, and the callback
 returns `renewal=unavailable` so the web app tells the member they will sign in
-again when the access token expires. Scope values split on spaces only, at
+again when the access token expires. A new sign-in to an account the same
+owner already connected (same ID-token account) continues on that Connection as
+a reconnect, under the same rules, instead of adding a second one; such
+Connections carry the live-account identity key, so the owner holds at most one
+per verified account. Scope values split on spaces only, at
 sign-in, in the app form and on refresh, since RFC 6749 section 3.3 allows a
 comma inside a scope name. HTTP Basic client authentication
 form-encodes the client ID and secret first (RFC 6749 section 2.3.1). Only

@@ -766,6 +766,58 @@ describe("custom API sign-in", () => {
     expect(await unproven.storedRefreshToken()).toBeUndefined();
   });
 
+  test("signing in again to an account already connected continues on that Connection", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const workspace = await freshWorkspace();
+    expect((await putApp(workspace, appBody())).status).toBe(201);
+    const fixture = tokenFixture();
+    const signIn = async () => {
+      const started = await start(workspace, {
+        providerDomain: PROVIDER_DOMAIN,
+        ownership: "personal",
+      });
+      const settled = await callback(
+        fixture,
+        new URL(started.authorizationUrl).searchParams.get("state")!,
+      );
+      return new URL(settled.headers.get("location")!).searchParams;
+    };
+    const first = await signIn();
+    expect(first.get("custom_api_oauth")).toBe("success");
+    // The provider grants a refresh token only on the first consent. A new
+    // sign-in (not a reconnect) to the same account reuses the Connection
+    // and its refresh token instead of adding one that cannot renew.
+    fixture.setIssueRefreshToken(false);
+    const second = await signIn();
+    expect(second.get("custom_api_oauth")).toBe("success");
+    expect(second.get("connectionId")).toBe(first.get("connectionId"));
+    expect(second.get("renewal")).toBeNull();
+    const connections = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN && item.status !== "revoked");
+    expect(connections.map((item) => item.id)).toEqual([first.get("connectionId")!]);
+    const stored = await loadConnectionCredentialForBroker(client.db, settings, {
+      workspaceId: workspace.workspaceId,
+      connectionId: first.get("connectionId")!,
+      providerDomain: PROVIDER_DOMAIN,
+      kind: "oauth2",
+      subjectId: workspace.subjectId,
+      allowSubjectOwned: true,
+    });
+    expect(stored?.credential.refresh_token).toBe("refresh-1");
+
+    // Another account is another Connection.
+    fixture.setIssueRefreshToken(true);
+    fixture.setIdTokenClaims({
+      iss: "https://login.microsoftonline.com/tenant-1/v2.0",
+      tid: "tenant-1",
+      oid: "someone-else",
+    });
+    const other = await signIn();
+    expect(other.get("custom_api_oauth")).toBe("success");
+    expect(other.get("connectionId")).not.toBe(first.get("connectionId"));
+  });
+
   test("an app removed and set up again never refreshes an earlier sign-in", async () => {
     if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
     const workspace = await freshWorkspace();
