@@ -178,6 +178,7 @@ export function registerAppPackageRoutes(app: Hono, deps: ApiRouteDeps): void {
         return await upgradeAppFromPackage(deps, grant, parsedId.data, {
           package: source.package,
           snapshotId: source.snapshotId,
+          serverAccountRoutes: source.serverAccountRoutes,
           restoreKey,
           skillWriter: personSkillWriter(authorization),
           dryRun: request.dryRun,

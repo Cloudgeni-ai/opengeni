@@ -8,8 +8,8 @@ keeps the app and its data and applies only what changed.
 
 Code: `packages/contracts/src/app-package.ts` (format and lenient parser),
 `apps/api/src/app-packages/` (export, install, `upgrade.ts`, `skills.ts`,
-`automations.ts`, `status.ts`, `exports.ts` for export file cleanup, and the
-syncs hook), `apps/api/src/routes/app-packages.ts`,
+`automations.ts`, `status.ts`, `exports.ts` for export file cleanup,
+`server.ts` for server code, and the syncs hook), `apps/api/src/routes/app-packages.ts`,
 `apps/api/src/mcp/app-package-tools.ts`, `packages/db/src/app-package-installs.ts`,
 `packages/react/src/app/routes/apps.tsx` (the Apps page) and
 `packages/react/src/app/components/artifacts/app-package.tsx` (dialogs).
@@ -24,7 +24,7 @@ One JSON file, named `<title>.opengeni-app.json`:
 | `packageId` | The app's id across its packages (see [Provenance](#provenance)) |
 | `packageVersion` | Optional version label, numbers only (`1.2.0`); compared number by number to offer [updates](#updates-and-going-back) |
 | `exportedAt` | ISO time of the export |
-| `app` | `title`, `description`, `html` of the current version, its retained editable `source` when it has one, and a [multi-file](published-sites.md) build's `assets` (`{ files: [{ path, base64 }] }`, the same shape as an asset upload) |
+| `app` | `title`, `description`, `html` of the current version, its retained editable `source` when it has one, a [multi-file](published-sites.md) build's `assets` (`{ files: [{ path, base64 }] }`, the same shape as an asset upload), and its [server code](#server-code) as `server` |
 | `tools` | The tools the version requests ([requested tools](published-sites.md)), as connector-level entries: the author's account routes become their connector (`connectorToolIdentities` in `apps/api/src/site-tool-routing.ts`) |
 | `data.collections` | Site Data collection definitions (name, access mode, schema), no records |
 | `sql.migrations` | Site SQL migrations in applied order (`name`, `sql`) |
@@ -41,8 +41,9 @@ base64 size); 50 syncs; 10 sidebar links. Parts over a limit are left
 out and listed in the export's `notExported`, not a failed export.
 
 Every addition since the first release is optional (`packageId`,
-`packageVersion`, `skills`, `automations`, `app.assets`, `demoData.files`,
-blob values), so older version 1 packages stay readable and the version stays 1.
+`packageVersion`, `skills`, `automations`, `app.assets`, `app.server`,
+`demoData.files`, blob values), so older version 1 packages stay readable and
+the version stays 1.
 
 Install validates leniently: unknown fields are ignored, a newer `version` is
 read as far as version 1 goes, and an invalid collection, migration, query,
@@ -135,7 +136,7 @@ title, sharing and publication stay), and runs only what is new. The plan:
 
 | Part | Lists |
 | --- | --- |
-| `version` | Whether the HTML, source, tools or asset files differ (`changed` when any does) |
+| `version` | Whether the HTML, source, tools, asset files or server code differ (`changed` when any does) |
 | `package` | `id` (the package's `packageId`) and `current` (the one the app came from), null when unknown |
 | `tools` | Tools `added` and `removed`, compared as connector-level entries |
 | `collections` | `added`, `changed`, `unchanged`, and `kept`: the app's collections the package doesn't have |
@@ -184,6 +185,96 @@ Rules:
 - **Agents** may only declare tools their chat has: added tools it lacks are
   left out and reported; when it lacks a tool the app already uses, the
   upgrade is refused (upgrade from the console instead).
+
+## Server code
+
+A package carries the version's [server code](app-server-code.md) as
+`app.server`, in the shape of a server upload: `{ main, files: [{ path,
+content }], tools?, egress?, secrets?, toolResults }`. `secrets` are vault
+references (the names of vault items), never their values; the code never
+holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
+
+- **Export** writes it when the version has code. It counts toward the 24 MiB
+  limit (the code is at most 1 MiB). Code that can't be read (a missing or
+  changed module, or a storage read that fails) is left out and listed in
+  `notExported`; the rest of the app still exports. A tool the code names by
+  an account route (`account-<hex>`, one workspace's own connection) gets
+  the connector behind that route declared beside it, so another workspace
+  routes the code's unchanged call to its own shared account of that
+  connector. A route whose connection the exporter can't see, or whose tool
+  name the code also declares for another connector, is never paired by
+  name: it is listed in `notExported`, and dropped from the bundle's tools
+  when the destination would otherwise route it to that other connector.
+  The connector behind a route of the workspace an app was installed from
+  is the one its version's `accountRoutes` names (below), so an app
+  installed from another workspace exports again with the same code and
+  tools, and the next workspace routes it the same way (A to B to C).
+- **Install** keeps the code and its declared tools exactly as the package
+  has them; the code is never rewritten. A declared account route that
+  isn't one of the installer's accounts here (one from the workspace the
+  package came from) is bound to the one connector the code declares the
+  same tool for (`appServerAccountRouteBindings` in
+  `apps/api/src/app-server/service.ts`), and the binding is stored on the
+  version's server manifest as `accountRoutes` (`{ "account-<hex>":
+  "<connector>" }`; the digest still covers only the code). Runs route the
+  route's calls through that connector's shared account
+  (`routeAppServerTool`, also when the code builds the tool name at run
+  time), and export uses it to name the connector. A route the installer
+  has runs as itself; one whose tools don't pair with one connector gets no
+  binding and the check reports it, including a route whose tools would each
+  pair with a different connector (the code is refused rather than installed
+  with each tool paired on its own, which an export couldn't name). A
+  package can't supply `accountRoutes`: they are derived here, and a
+  bundle's other fields are ignored. Versions published from an upload carry
+  no binding and keep pairing by name; one that keeps a version's code (a
+  page-only publish) keeps its binding.
+  It then publishes the code with the new app after the same checks as a
+  publish (`requireAppServerPublishable`), as the installer: the installer
+  is a live workspace member (each run acts with the authority of the
+  person who published it, so a workspace API key, or an agent turn without
+  a person, installs the app without its code, tools or not), the
+  deployment runs server code, the tools exist here, and vault secrets, or tools with
+  outside hosts, need a workspace integration admin whose secrets resolve
+  here; every tool must route here, including one named by an account route
+  and one whose connector has no shared account here (an ordinary publish
+  lets a route the publisher can't see go ahead). When a check fails the
+  app installs without its code and `notInstalled` lists `{ part: "version",
+  name: "server" }` with the reason (`app_server_unavailable` when the
+  deployment can't run server code). A check that couldn't run (the vault
+  didn't answer or is rate limited, or the installer's tools couldn't be
+  read) fails the install with a retryable 503 instead.
+  `installed.server` says whether the installed version has code: a replay
+  with the same idempotency key reports what the first attempt installed,
+  and once that attempt has created the app it runs no checks (so a vault or
+  tool outage doesn't stop it).
+  Install again where it can run, or publish the code to the app.
+- **Upgrade** compares it with the app's code (by digest and
+  `toolResults`, without reading anything else) as `plan.version.server`,
+  and publishes changed code, with the account routes bound as an install
+  binds them, with the new version. Unchanged code keeps the bindings
+  checked when it was installed, so a retry of an upgrade that already
+  published the code finds it unchanged and completes its remaining steps
+  even while the tools can't be read. Changed code that fails a check is a
+  conflict when the app has code, so nothing runs; an app without code (say an install left it
+  out where server code can't run) upgrades without it, with the reason in
+  `plan.problems`, as an install would. Unchanged code needs no check. A
+  package without `app.server` (older ones, and apps without code) keeps the
+  app's code; `{ "files": [] }` removes it. Only an absent field keeps it:
+  `"server": null`, like any other value that isn't a bundle, is invalid.
+  Going back restores the saved version's code, or removes code added since,
+  and checks it against that version's own `accountRoutes` (deriving only
+  routes they don't bind), so a route stays on the connector it ran on even
+  where deriving it again would now be ambiguous. Code the same as the app's
+  is compared with those bindings too, and published again when they differ.
+  Saved code that fails its check is a conflict even when the app has no code
+  now, so going back never restores the page without its code, and the saved
+  state stays to go back to later.
+- An invalid bundle (including files over the 1 MiB combined limit) is left
+  out and reported, and the app installs; an upgrade stops with a conflict
+  instead, even of an app without code, since it isn't an older package
+  without code. Fields the bundle has that this Opengeni doesn't know are
+  ignored. The API parses the bundle (`parseAppPackageWithServer`); the
+  shared lenient `parseAppPackage`, which the browser also runs, leaves it out.
 
 ## Provenance
 
@@ -387,6 +478,8 @@ adds them.
 
 - Site SQL needs the Cloudflare Sites gateway. Without it, exports have no SQL
   demo rows and installs skip migrations and queries, reported in `notInstalled`.
+- Server code needs [its runtime](app-server-code.md#setup). Without it,
+  installs skip the code and report it in `notInstalled`.
 - `app_export` needs object storage to hand the file to the agent; the API
   sweeps those files after 24 hours. The HTTP export returns the package
   directly. Upgrades need object storage to read the app's current version.
