@@ -5,8 +5,10 @@
 - Refresh compatible UI, fonts, document processing, storage, and MCP
   dependencies from Dependabot #9187. Regenerate the API's embedded GitHub
   page fonts from the updated web fonts.
-- Drizzle ORM 0.45.4 fixes explicitly prepared queries on the Postgres.js
-  adapter. The Postgres.js patch and version remain unchanged.
+- Keep Drizzle ORM 0.45.2: on PostgreSQL 17, 0.45.4 stopped using named prepared
+  statements for ordinary parameterized queries on the direct pool despite
+  preparation being enabled. The Postgres.js patch and version also remain
+  unchanged.
 - Keep React and React DOM aligned at their existing versions. Defer the
   TanStack Router family (the error callback now accepts `unknown`), Chrome
   types (new required `Tab.lastAccessed`), and PostCSS (its `important` type

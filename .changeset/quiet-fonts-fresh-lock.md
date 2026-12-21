@@ -3,10 +3,7 @@
 "@opengeni/api-router": patch
 "@opengeni/artifact-tool": patch
 "@opengeni/contracts": patch
-"@opengeni/db": patch
-"@opengeni/documents": patch
 "@opengeni/github": patch
-"@opengeni/orchestrator": patch
 "@opengeni/react": patch
 "@opengeni/runtime": patch
 "@opengeni/sdk": patch
