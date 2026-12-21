@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { deepStrictEqual } from "node:assert/strict";
+import type { ConnectAccount, ConnectAttempt, ConnectProvider } from "@opengeni/connect";
 import {
   SaveComposerDraftRequest,
   SessionEvent,
@@ -380,11 +382,11 @@ describe("text choices relay", () => {
       modelName: "public__lookup",
       codemodePath: ["public", "lookup"],
       inputSchema: { type: "object" },
-      source: "mcp",
-      approval: "none",
+      source: "mcp" as const,
+      approval: "none" as const,
     };
     const digest = "a".repeat(64);
-    const tool = { version: 1, definitionDigest: digest, entry };
+    const tool = { version: 1 as const, definitionDigest: digest, entry };
     const newerTool = {
       ...tool,
       future: hidden,
@@ -672,7 +674,7 @@ describe("text choices relay", () => {
       id: "tab",
       targetGeneration: "one",
       documentGeneration: "one",
-      kind: "page",
+      kind: "page" as const,
       title: "Test",
       url: "https://example.test/",
       selected: true,
@@ -716,7 +718,7 @@ describe("text choices relay", () => {
       targetId: "tab",
       expiresAt: now,
       stream: {
-        kind: "direct_websocket",
+        kind: "direct_websocket" as const,
         url: "wss://example.test/view",
         protocols: ["binary", "ticket"],
       },
@@ -795,7 +797,7 @@ describe("text choices relay", () => {
 
   test("interaction invalidations keep the SDK cursor and discard unrelated frames", async () => {
     const event = {
-      type: "workspace.interaction.changed",
+      type: "workspace.interaction.changed" as const,
       workspaceId: WORKSPACE_ID,
       sequence: 8,
       revision: 8,
@@ -826,7 +828,7 @@ describe("text choices relay", () => {
   });
 
   test("Connect keeps revision, request identity and ordinary setup steps, not raw errors or disconnect metadata", async () => {
-    const provider = {
+    const provider: ConnectProvider = {
       id: "gmail",
       label: "Mail",
       family: "email",
@@ -834,7 +836,7 @@ describe("text choices relay", () => {
       ownership: ["personal"],
       setup: ["oauth"],
     };
-    const account = {
+    const account: ConnectAccount = {
       id: turnId,
       providerId: provider.id,
       ownership: "personal",
@@ -854,7 +856,7 @@ describe("text choices relay", () => {
       completionRequirement: "connection",
       nextAction: { type: "authorize", url: "https://example.test/login" },
       expiresAt: "2026-01-01T00:00:00Z",
-    };
+    } satisfies ConnectAttempt;
     const f = setup(
       (path, body, query) => {
         if (path.endsWith("/catalog")) return Response.json([{ ...provider, iconUrl: hidden }]);
@@ -973,7 +975,7 @@ describe("text choices relay", () => {
     const file = {
       path: "note",
       content: "YWJj",
-      encoding: "base64",
+      encoding: "base64" as const,
       revision: 4,
       sizeBytes: 3,
       isBinary: false,
@@ -1012,19 +1014,21 @@ describe("text choices relay", () => {
       },
       { features: textChoiceFeatures("machines", "fileReads") },
     );
-    expect(await f.browser.listMachines(WORKSPACE_ID, { sessionId: SESSION_ID })).toEqual({
+    // Compare the exact public subsets, not a full dashboard MachineView or grant.
+    deepStrictEqual(await f.browser.listMachines(WORKSPACE_ID, { sessionId: SESSION_ID }), {
       activeSandboxId: SESSION_ID,
       machines: [machine],
     });
-    expect(
+    deepStrictEqual(
       await f.browser.listUserResourceAuthorities(WORKSPACE_ID, {
         resourceKind: "connected_machine",
       }),
-    ).toEqual({
-      scope: "user",
-      nextCursor: "next",
-      authorities: [{ resourceId: "desk", resourceKind: "connected_machine", grants: [grant] }],
-    });
+      {
+        scope: "user",
+        nextCursor: "next",
+        authorities: [{ resourceId: "desk", resourceKind: "connected_machine", grants: [grant] }],
+      },
+    );
     for (const workspaceOnly of [true, false])
       expect(
         await f.browser.fsRead(WORKSPACE_ID, SESSION_ID, {
@@ -1038,7 +1042,7 @@ describe("text choices relay", () => {
 
   test("sharing keeps the exact operation and conflict reason without private details", async () => {
     const tenancy = {
-      visibility: "private",
+      visibility: "private" as const,
       authorityEpoch: 3,
       ownedByCurrentUser: true,
       fork: null,
@@ -1048,6 +1052,15 @@ describe("text choices relay", () => {
       expectedAuthorityEpoch: 3,
       idempotencyKey: "share",
     } as const;
+    const shared = {
+      operationId: turnId,
+      eventId: SESSION_ID,
+      eventSequence: 8,
+      authorityEpoch: 4,
+      visibility: change.visibility,
+      changed: true,
+      revokedGrantCount: 0,
+    };
     let calls = 0;
     const f = setup(
       (path) => {
@@ -1066,8 +1079,7 @@ describe("text choices relay", () => {
           );
         return Response.json({
           ...internal,
-          authorityEpoch: 4,
-          visibility: "workspace",
+          ...shared,
           replay: calls > 2,
         });
       },
@@ -1081,8 +1093,8 @@ describe("text choices relay", () => {
       code: "conflict",
       details: { reason: "not_quiescent" },
     });
-    expect(await send()).toEqual({ authorityEpoch: 4, visibility: "workspace", replay: false });
-    expect(await send()).toEqual({ authorityEpoch: 4, visibility: "workspace", replay: true });
+    expect(await send()).toEqual({ ...shared, replay: false });
+    expect(await send()).toEqual({ ...shared, replay: true });
     expect(f.upstream.slice(1)).toEqual([change, change, change]);
     checkPublic(f.wire.join("\n"));
   });
