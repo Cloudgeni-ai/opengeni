@@ -7,6 +7,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -149,7 +150,9 @@ export const preferenceRegistrySnapshots = pgTable(
     attemptId: uuid("attempt_id").notNull(),
     executionGeneration: integer("execution_generation").notNull(),
     initiatingHumanSubjectId: text("initiating_human_subject_id").notNull(),
-    descriptors: jsonb("descriptors").$type<PreferenceRegistryDescriptor[]>().notNull(),
+    // Null when the list is stored once in preferenceRegistryDescriptorSets
+    // under (accountId, workspaceId, initiatingHumanSubjectId, descriptorHash).
+    descriptors: jsonb("descriptors").$type<PreferenceRegistryDescriptor[]>(),
     descriptorHash: text("descriptor_hash").notNull(),
     truncated: boolean("truncated").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -165,9 +168,43 @@ export const preferenceRegistrySnapshots = pgTable(
       table.initiatingHumanSubjectId,
       table.createdAt,
     ),
+    descriptorSet: index("preference_registry_snapshots_descriptor_set_idx").on(
+      table.accountId,
+      table.workspaceId,
+      table.initiatingHumanSubjectId,
+      table.descriptorHash,
+    ),
     descriptorBytes: check(
       "preference_registry_snapshots_descriptor_bytes_chk",
       sql`octet_length(convert_to(${table.descriptors}::text, 'UTF8')) <= 16384`,
     ),
+  }),
+);
+
+// One frozen descriptor list per account, workspace, initiating human and
+// SHA-256 of its canonical jsonb text. Written only by
+// preference_registry_get_or_create_snapshot; readable like the snapshots that
+// name it.
+export const preferenceRegistryDescriptorSets = pgTable(
+  "preference_registry_descriptor_sets",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    initiatingHumanSubjectId: text("initiating_human_subject_id").notNull(),
+    descriptorHash: text("descriptor_hash").notNull(),
+    descriptors: jsonb("descriptors").$type<PreferenceRegistryDescriptor[]>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "preference_registry_descriptor_sets_pkey",
+      columns: [
+        table.accountId,
+        table.workspaceId,
+        table.initiatingHumanSubjectId,
+        table.descriptorHash,
+      ],
+    }),
+    workspace: index("preference_registry_descriptor_sets_workspace_idx").on(table.workspaceId),
   }),
 );

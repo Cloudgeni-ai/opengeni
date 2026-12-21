@@ -35,6 +35,7 @@ import {
   withWorkspaceSubjectRls,
 } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { preferenceSnapshotDescriptors } from "./preference-descriptor-sets";
 import * as schema from "./schema";
 
 type DraftRequestInput = WorkspaceInstructionPolicyTarget & {
@@ -415,6 +416,9 @@ export async function getWorkspaceStateAcceptedAttemptGovernance(
     ]);
     const policyRow = policyRows[0] ?? null;
     const preferenceRow = preferenceRows[0] ?? null;
+    const preferenceDescriptors = preferenceRow
+      ? await preferenceSnapshotDescriptors(scopedDb, preferenceRow)
+      : null;
     return {
       attemptId: attempt.attemptId,
       executionGeneration: attempt.executionGeneration,
@@ -445,7 +449,7 @@ export async function getWorkspaceStateAcceptedAttemptGovernance(
               executionGeneration: preferenceRow.executionGeneration,
               initiatingHumanSubjectId: preferenceRow.initiatingHumanSubjectId,
               descriptorHash: preferenceRow.descriptorHash,
-              descriptors: preferenceRow.descriptors,
+              descriptors: preferenceDescriptors,
               truncated: preferenceRow.truncated,
               createdAt: iso(preferenceRow.createdAt),
             });

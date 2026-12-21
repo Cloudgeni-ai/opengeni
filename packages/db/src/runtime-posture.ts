@@ -2656,6 +2656,8 @@ export const FORCE_RLS_TABLES = [
   "pr_review_app_registrations",
   "pr_review_managed_github_authority_nonces",
   "pr_review_repository_bindings",
+  // 2082_preference_registry_descriptor_sets: frozen descriptor lists stored once per human.
+  "preference_registry_descriptor_sets",
   "preference_registry_events",
   "preference_registry_preferences",
   "preference_registry_revisions",
@@ -3448,6 +3450,8 @@ export const RUNTIME_READ_ONLY_TABLES = [
   "organization_integration_policy_operations",
   "organization_plans",
   "plan_credit_periods",
+  // 2082_preference_registry_descriptor_sets: frozen descriptor lists stored once per human.
+  "preference_registry_descriptor_sets",
   "preference_registry_events",
   "preference_registry_snapshots",
   "promotion_decisions",

@@ -29,6 +29,7 @@ import {
   withWorkspaceSubjectRls,
 } from "./database";
 import { nestedPostgresSqlState, safeDatabaseErrorFacts } from "./persistence-errors";
+import { preferenceSnapshotDescriptors } from "./preference-descriptor-sets";
 import * as schema from "./schema";
 
 type PreferenceRow = typeof schema.preferenceRegistryPreferences.$inferSelect;
@@ -1368,9 +1369,8 @@ export async function getPreferenceRegistryFullContent(
         "Preference summary must be snapshotted before full-content retrieval",
       );
     }
-    const descriptor = snapshot.descriptors.find(
-      (candidate) => candidate.retrievalHandle === handle,
-    );
+    const descriptors = await preferenceSnapshotDescriptors(scopedDb, snapshot);
+    const descriptor = descriptors.find((candidate) => candidate.retrievalHandle === handle);
     if (!descriptor)
       throw new PreferenceRegistryNotFoundError(
         "Preference retrieval handle is not in this attempt snapshot",
