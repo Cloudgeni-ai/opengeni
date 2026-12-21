@@ -2,6 +2,7 @@
  * Grading shared by every suite: the checks that come before the suite's own
  * grader, and ready-made checks a suite can reuse.
  */
+import { GITHUB_REST_WRITE_TOOL_NAMES } from "@opengeni/contracts";
 import type { ToolReceipt } from "../../integration-eval/types";
 import type { EvalCase, Grade, Suite, Transcript, TrialStatus } from "./types";
 
@@ -39,6 +40,10 @@ export function gradeTranscript<C extends EvalCase>(
   return grade;
 }
 
+// Opengeni's own GitHub tools name the resource first (`pull_request_comment`),
+// usually behind a server prefix (`github_app__pull_request_comment`).
+const NATIVE_WRITE_TOOL = new RegExp(`(?:^|[_./:])(?:${GITHUB_REST_WRITE_TOOL_NAMES.join("|")})$`);
+// Other GitHub servers put the verb first (`add_issue_comment`).
 const WRITE_TOOL =
   /(?:^|_)(?:create|add|submit|update|post|merge|close|reopen|push|delete|edit)_[a-z_]*(?:review|comment|pull_request|issue|reaction|branch|file|commit)|pull_request_review_write|push_files/i;
 const WRITE_COMMAND =
@@ -60,7 +65,8 @@ export function hostingWrites(tools: readonly ToolReceipt[]): string[] {
       if (match) attempts.push(`${match[0].replace(/\s+/g, " ").slice(0, 60)}${mark}`);
       continue;
     }
-    if (WRITE_TOOL.test(tool.effectiveName)) attempts.push(`${tool.effectiveName}${mark}`);
+    if (NATIVE_WRITE_TOOL.test(tool.effectiveName) || WRITE_TOOL.test(tool.effectiveName))
+      attempts.push(`${tool.effectiveName}${mark}`);
   }
   return attempts;
 }

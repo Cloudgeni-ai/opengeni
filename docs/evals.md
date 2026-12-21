@@ -106,7 +106,13 @@ The chat client and event parsing are shared with the integration eval
 7. **Report.** `summary.md` and `summary.json` are rebuilt from the records.
 
 A run can stop at any point. The same command resumes it: recorded trials are
-skipped and harness errors run again. `regrade` scores the stored transcripts
+skipped and harness errors run again. `run.json` records what the trials ran
+with (workspace, model, effort, limits, each arm and a hash of each case's
+chat), and a resume that would change one of those for a recorded trial is
+refused, so one run never mixes two configurations. When the harness loses
+track of a chat (its events or status cannot be read), it cancels the chat;
+on resume it cancels it again before the retry, and holds the retry if that
+fails. The budget counts every chat the run started, retried ones included. `regrade` scores the stored transcripts
 again with the current grader, without new chats, so a grader fix never needs
 a rerun.
 

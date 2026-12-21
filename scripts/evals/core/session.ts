@@ -102,6 +102,7 @@ export async function driveChat(
   workspaceId: string,
   sessionId: string,
   timeoutMs: number,
+  pollMs = POLL_MS,
 ): Promise<{ events: SessionEvent[]; timedOut: boolean; complete: boolean }> {
   const events: SessionEvent[] = [];
   const decided = new Set<string>();
@@ -110,7 +111,7 @@ export async function driveChat(
   let stablePolls = 0;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    await sleep(POLL_MS);
+    await sleep(pollMs);
     const page = await api.events(workspaceId, sessionId, cursor);
     events.push(...page.events);
     cursor = page.cursor;
@@ -153,14 +154,30 @@ export async function driveChat(
       if (stablePolls >= 2) return { events, timedOut: false, complete };
     } else stablePolls = 0;
   }
+  await cancelChat(api, workspaceId, sessionId, "eval trial deadline");
+  return { events, timedOut: true, complete };
+}
+
+/**
+ * Asks the chat to stop. True when it stopped or was not running (cancel
+ * accepted, conflict, or gone); false when that could not be confirmed.
+ */
+export async function cancelChat(
+  api: OpengeniApi,
+  workspaceId: string,
+  sessionId: string,
+  reason: string,
+): Promise<boolean> {
   try {
     await api.post(`/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`, {
       action: "cancel",
       clientEventId: `eval-cancel-${sessionId}`,
-      reason: "eval trial deadline",
+      reason,
     });
+    return true;
   } catch (error) {
+    if (error instanceof HttpFailure && (error.status === 404 || error.status === 409)) return true;
     console.warn(`cancel ${sessionId} failed: ${String(error)}`);
+    return false;
   }
-  return { events, timedOut: true, complete };
 }

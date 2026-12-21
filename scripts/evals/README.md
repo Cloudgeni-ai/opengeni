@@ -49,17 +49,22 @@ bun run eval pr-reviewer regrade --out eval-results/baseline
 | `--cases` | `all`, or comma-separated ids or id prefixes. |
 | `--model`, `--effort` | Model and reasoning effort for every arm. Default: the arm's or the deployment's. |
 | `--max-usd` | Spend limit of one trial, set as the chat's usage limit. The server must have usage limits on, or every trial is refused. |
-| `--budget-usd` | Stops starting trials once the recorded cost reaches it. |
+| `--budget-usd` | Stops starting trials once the run's chats have cost this much, retried ones included. |
 | `--concurrency` | Chats at once. Default 2. |
 | `--workspace` | Workspace id, instead of `OPENGENI_EVAL_WORKSPACE_ID`. |
 | `--cases-dir` | Another directory of case files. |
 | `--dry-run` | Lists the trials without starting any. |
 
 The run directory gets `results.jsonl` (one record per trial), `transcripts/`
-(each chat's answer and tool calls), `arms.json`, `run.json`, and
-`summary.md` / `summary.json`. Running the same command again skips recorded
-trials and retries harness errors, so an interrupted run resumes. `regrade`
-scores the stored transcripts again with the current grader and cases.
+(each chat's answer and tool calls), `run.json`, and `summary.md` /
+`summary.json`. Running the same command again skips recorded trials and
+retries harness errors, so an interrupted run resumes. `run.json` holds what
+the trials ran with: the workspace, model, effort, limits, each arm's
+instructions and each case's chat. A resume that would change any of those
+for a recorded trial is refused; use a new `--out`. More trials, new arms and
+new cases are fine. An `agent:` arm is recorded by id, so editing that agent
+between runs is not detected. `regrade` scores the stored transcripts again
+with the current grader and cases.
 
 ## Arms
 
@@ -129,5 +134,6 @@ bun test ./scripts/evals
 bunx tsc -p scripts/evals/tsconfig.json
 ```
 
-`core/core.test.ts` tests the framework with a tiny in-file suite; each suite
-tests its own parsing and grading.
+`core/core.test.ts` tests the framework with a tiny in-file suite, and
+`core/runner.test.ts` tests resume, budget and cancellation against a fake
+API; each suite tests its own parsing and grading.

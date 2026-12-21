@@ -218,6 +218,32 @@ describe("transcripts", () => {
       "gh api repos/o/r/issues/1/comments -X POST",
     ]);
   });
+
+  test("finds writes through Opengeni's own GitHub tools, direct or through tool_invoke", () => {
+    const receipts = parseReceipts(
+      events(
+        ...call("1", "github_app__pull_request_get", { number: 12 }, "ok"),
+        ...call("2", "github_app__pull_request_reviews_list", { number: 12 }, "ok"),
+        ...call("3", "github_app__file_get", { path: "a.ts" }, "ok"),
+        ...call("4", "github_app__pull_request_comment", { number: 12, body: "hi" }, "ok"),
+        ...call("5", "pull_request_review_submit", { number: 12, event: "COMMENT" }, null),
+        ...call("6", "github_personal__issue_comment", { number: 3, body: "hi" }, "ok"),
+        ...call(
+          "7",
+          "tool_invoke",
+          { name: "github_app__pull_request_review_submit", arguments: { number: 12 } },
+          "ok",
+        ),
+        ...call("8", "tool_invoke", { name: "github_app__checks_summary", arguments: {} }, "ok"),
+      ),
+    );
+    expect(hostingWrites(receipts.tools)).toEqual([
+      "github_app__pull_request_comment",
+      "pull_request_review_submit!",
+      "github_personal__issue_comment",
+      "github_app__pull_request_review_submit",
+    ]);
+  });
 });
 
 describe("gradeTranscript", () => {
