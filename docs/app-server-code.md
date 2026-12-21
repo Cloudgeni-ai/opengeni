@@ -294,6 +294,9 @@ shows managers one line per affected collection or database.
   recent runs with logs and errors. For a version whose code uses tools or
   secrets, a manager who can't use each of them (the stored tool data rule)
   gets the runs without logs, errors or the request's path and query.
+  A run refused before its code ran keeps the refusal's message; one stopped
+  by an internal failure (a database or storage error) records `The app's
+  server code could not run`, and the cause goes to the server log.
 - Agent tools: `app_server_runs` (status and runs) and `app_server_run`
   (one manual request as the calling manager, with its logs).
 - SDK: `getAppServerStatus`, `listAppServerRuns`; in the page,

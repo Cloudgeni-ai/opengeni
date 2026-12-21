@@ -792,6 +792,9 @@ function base64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
 }
 
+/** A run's recorded error when something other than a refusal stopped it before its code ran. */
+const APP_SERVER_RUN_COULD_NOT_START = "The app's server code could not run";
+
 function runError(result: AppServerGatewayRunResult | null, fallback: string): string | null {
   if (!result) return fallback;
   if (result.error) return result.error;
@@ -1042,7 +1045,20 @@ export async function runAppServer(
     }
   } catch (error) {
     refusal = error;
-    failure = error instanceof Error ? error.message : "The app's server code could not run";
+    // A refusal's own message is meant for the app's managers. Any other
+    // failure (a database or storage error) quotes internals, such as a
+    // query's SQL and values, so the run keeps a plain message and the cause
+    // goes to the server log, scrubbed.
+    if (error instanceof AppServerError || error instanceof SiteDataError) failure = error.message;
+    else {
+      failure = APP_SERVER_RUN_COULD_NOT_START;
+      console.warn("[app-server] a run could not start", {
+        runId,
+        siteId: input.siteId,
+        ...errorCauseAttributes(error),
+        message: errorCauseMessage(error),
+      });
+    }
   }
   const error = runError(result, failure);
   try {

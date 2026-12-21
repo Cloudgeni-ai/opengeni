@@ -85,6 +85,7 @@ import {
   type SiteDataWriteOp,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
+import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
 import { writeSiteDataWithAccess } from "../site-data/operations";
 import {
   resolveSiteDataAccess,
@@ -155,6 +156,27 @@ const forbidden = (message: string) => new SiteDataError("forbidden", message);
 const invalid = (message: string, details?: Record<string, unknown>) =>
   new SiteDataError("validation", message, details);
 
+/** A run's error when the database failed it. */
+const SYNC_DATABASE_FAILURE = "The sync stopped on a database error. Try again later.";
+
+/**
+ * A database error, whose message quotes its SQL and values (the records
+ * being written: tool data), so it is never stored or shown as a run's error.
+ */
+function isDatabaseFailure(error: unknown): boolean {
+  const name = errorCauseAttributes(error).causeName;
+  return name === "DrizzleQueryError" || name === "PostgresError";
+}
+
+/** What the server log keeps of a failure: its class and scrubbed cause, never SQL or values. */
+function failureFacts(error: unknown): Record<string, string | number | undefined> {
+  return {
+    error: errorText(error),
+    ...errorCauseAttributes(error),
+    cause: errorCauseMessage(error),
+  };
+}
+
 function errorText(error: unknown): string {
   if (error instanceof SiteDataError) return error.message;
   if (error instanceof HTTPException) {
@@ -166,6 +188,7 @@ function errorText(error: unknown): string {
     if (error.status === 404) return "The tool is no longer available on this connection.";
     return message || `The tool call failed (HTTP ${error.status}).`;
   }
+  if (isDatabaseFailure(error)) return SYNC_DATABASE_FAILURE;
   if (error instanceof Error) return error.message || error.name;
   return String(error);
 }
@@ -1112,6 +1135,12 @@ async function runForPerson(
     return { summary, error: null };
   } catch (error) {
     if (error instanceof AppSyncLeaseLost) throw error;
+    if (isDatabaseFailure(error))
+      deps.observability?.warn?.("App data sync run failed on the database", {
+        taskId: task.id,
+        runId: context.runId,
+        ...failureFacts(error),
+      });
     return { summary, error: clip(errorText(error)) };
   }
 }
@@ -1300,7 +1329,7 @@ export async function drainAppSyncRuns(
     } catch (error) {
       deps.observability?.warn?.("App data sync run failed to settle", {
         runId: run.runId,
-        error: errorText(error),
+        ...failureFacts(error),
       });
     }
   }
@@ -1330,7 +1359,7 @@ export function startAppSyncPump(
       try {
         return (await drainAppSyncRuns(deps)).due >= APP_SYNC_DRAIN_PAGE;
       } catch (error) {
-        deps.observability?.warn?.("App data sync pass failed", { error: errorText(error) });
+        deps.observability?.warn?.("App data sync pass failed", failureFacts(error));
         return "failed";
       }
     },
