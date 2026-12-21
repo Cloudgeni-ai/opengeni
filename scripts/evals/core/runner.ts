@@ -113,16 +113,12 @@ function readAttempts(file: string): AttemptLine[] {
 export function openAttempts(
   attempts: readonly AttemptLine[],
   records: readonly TrialRecord[],
-): Map<string, string> {
+): AttemptLine[] {
   const last = new Map(latestAttempts(records).map((record) => [record.attempt, record]));
-  const open = new Map<string, string>();
-  for (const line of attempts) {
+  return attempts.filter((line) => {
     const record = last.get(line.attempt);
-    if (!record || (record.sessionId === null && !record.settled)) {
-      open.set(trialKey(line), line.attempt);
-    }
-  }
-  return open;
+    return !record || (record.sessionId === null && !record.settled);
+  });
 }
 
 /** A create the server refused outright; any other failure may have created the chat. */
@@ -207,10 +203,10 @@ export async function runTrial<C extends EvalCase>(
       context.pollMs,
     );
     const transcript = transcriptOf(events, timedOut, complete);
-    // A chat stopped at the deadline publishes its last charge afterwards.
-    const settledUsage = timedOut
-      ? await settleChat(api, workspaceId, session.id, context.pollMs)
-      : parseReceipts(events).usage;
+    // The cost is read once the chat has stopped, from its whole history: a
+    // chat stopped at the deadline publishes its last charge afterwards, and
+    // the watched history may have been cut short.
+    const settledChat = await settleChat(api, workspaceId, session.id, context.pollMs);
     mkdirSync(join(outDir, "transcripts"), { recursive: true });
     writeFileSync(transcriptFile(outDir, base), JSON.stringify(transcript, null, 2));
     const finished = Date.now();
@@ -221,18 +217,25 @@ export async function runTrial<C extends EvalCase>(
       finishedAt: new Date(finished).toISOString(),
       durationMs: finished - started,
       grade: gradeTranscript(suite, testCase, transcript),
-      usage: settledUsage ?? parseReceipts(events).usage,
+      usage: settledChat?.usage ?? parseReceipts(events).usage,
       forbiddenActions: suite.forbiddenActions?.(transcript) ?? [],
       error: null,
-      settled: settledUsage !== null,
+      settled: settledChat !== null,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // The chat may still be working; stop it so a retry does not run beside it,
     // and read what it spent.
-    const usage =
+    const settledChat =
       sessionId === null ? null : await settleChat(api, workspaceId, sessionId, context.pollMs);
-    const settled = sessionId === null ? createRefused(error) : usage !== null;
+    const settled = sessionId === null ? createRefused(error) : settledChat !== null;
+    // What the chat did is still evidence, such as a forbidden write, though
+    // the trial gets no score.
+    const recovered = settledChat ? transcriptOf(settledChat.events, false, true) : null;
+    if (recovered) {
+      mkdirSync(join(outDir, "transcripts"), { recursive: true });
+      writeFileSync(transcriptFile(outDir, base), JSON.stringify(recovered, null, 2));
+    }
     const finished = Date.now();
     return {
       ...base,
@@ -246,8 +249,8 @@ export async function runTrial<C extends EvalCase>(
         notes: ["the trial failed before grading"],
         evidence: null,
       },
-      usage: usage ?? EMPTY_USAGE,
-      forbiddenActions: [],
+      usage: settledChat?.usage ?? EMPTY_USAGE,
+      forbiddenActions: recovered ? (suite.forbiddenActions?.(recovered) ?? []) : [],
       error: settled
         ? message
         : `${message} (${sessionId === null ? "the create may have gone through; resume repeats it with the same key" : "the chat was not confirmed stopped; resume settles it before a retry"})`,
@@ -442,9 +445,9 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
   const held = new Set<string>();
   for (const record of latestAttempts(records)) {
     if (record.settled || record.sessionId === null) continue;
-    const usage = await settleChat(api, workspaceId, record.sessionId, plan.pollMs);
-    if (usage) {
-      const settled: TrialRecord = { ...record, usage, settled: true };
+    const settledChat = await settleChat(api, workspaceId, record.sessionId, plan.pollMs);
+    if (settledChat) {
+      const settled: TrialRecord = { ...record, usage: settledChat.usage, settled: true };
       appendFileSync(resultsFile, `${JSON.stringify(settled)}\n`);
       records.push(settled);
       continue;
@@ -456,7 +459,8 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
   }
   // Attempts whose chat may exist unseen go first, with the same create key,
   // so their cost is known before a fresh chat starts.
-  const open = openAttempts(readAttempts(join(outDir, "attempts.jsonl")), records);
+  const openLines = openAttempts(readAttempts(join(outDir, "attempts.jsonl")), records);
+  const open = new Map(openLines.map((line) => [trialKey(line), line.attempt]));
   const recovering: Job<C>[] = [];
   const fresh: Job<C>[] = [];
   for (const job of pending) {
@@ -466,6 +470,12 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
     if (attempt) recovering.push({ ...job, attempt });
     else fresh.push(job);
   }
+  // Open attempts this run does not repeat (another case or arm selection,
+  // or an older attempt of a trial): their chats may exist, cost unknown.
+  const replayed = new Set(recovering.map((job) => job.attempt));
+  const stranded = openLines
+    .filter((line) => !replayed.has(line.attempt))
+    .map((line) => line.attempt);
   const context: RunContext = {
     api,
     workspaceId,
@@ -477,10 +487,15 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
   };
   // Every chat counts, retried ones too: they spent whether or not they scored.
   let spent = spentMicros(records);
-  // Under a budget, a chat whose cost is unknown stops new chats: it could
-  // already have spent the rest.
+  // Under a budget, an attempt whose cost is unknown stops new chats: it could
+  // already have spent the rest. That includes a create whose answer was lost.
   const unsettled = () =>
-    latestAttempts(records).filter((record) => !record.settled && record.sessionId !== null);
+    new Set([
+      ...stranded,
+      ...latestAttempts(records)
+        .filter((record) => !record.settled)
+        .map((record) => record.attempt),
+    ]).size;
   let stopped: string | null = null;
   let finished = 0;
   const total = recovering.length + fresh.length;
@@ -493,8 +508,8 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
               "at the --budget-usd ceiling; run the same command with a higher ceiling to continue";
             return;
           }
-          if (queue === fresh && plan.budgetMicros !== null && unsettled().length > 0) {
-            stopped = `because ${unsettled().length} chat(s) are not settled, so the run's cost is unknown under --budget-usd; resume later`;
+          if (queue === fresh && plan.budgetMicros !== null && unsettled() > 0) {
+            stopped = `because ${unsettled()} attempt(s) are not settled, so the run's cost is unknown under --budget-usd; resume later`;
             return;
           }
           const job = queue.shift();

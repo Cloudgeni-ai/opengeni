@@ -120,16 +120,21 @@ skipped and harness errors run again.
   answer is lost, the resume sends the same create first, which returns that
   chat instead of starting another. Only a create the server refused
   outright (a 4xx other than 408 and 429) gets a new key.
-- An attempt is `settled` once its chat has stopped and what it spent was
-  read afterwards: a turn's charge is published on its terminal event, which
-  can come after a cancel is accepted. When the harness loses track of a
-  chat, or a chat at the deadline does not stop within a few polls, the
-  record stays unsettled. Resume settles every such chat before starting
-  anything; a harness error whose chat still cannot be settled is not
-  retried that time.
+- An attempt is `settled` once its chat has stopped and its whole history
+  was read afterwards: a turn's charge is published on its terminal event,
+  which can come after a cancel is accepted. A chat that does not stop
+  within a few polls, a history that cannot be read in full, a deleted chat
+  and a create whose answer was lost all leave the attempt unsettled; an
+  unread charge is never counted as zero. Resume settles every such chat
+  before starting anything; a harness error whose chat still cannot be
+  settled is not retried that time. A trial that failed while being watched
+  still keeps the history read when its chat was settled, so its transcript
+  and forbidden actions are reported though it has no score.
 - The budget counts every chat the run started, retried ones included.
-  Under a budget no new chat starts while any chat is unsettled, because
-  its cost is unknown. The budget is checked before each chat starts, so
+  Under a budget no new chat starts while any attempt is unsettled,
+  including open attempts outside the current `--cases` or `--arms`,
+  because their cost is unknown; a run left with a chat that can never be
+  settled (one that was deleted) needs a new `--out`. The budget is checked before each chat starts, so
   chats already running can take a run past it.
 
 `regrade` scores each record's own stored transcript again with the current

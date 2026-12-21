@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
+import { hostingWrites } from "./grading";
 import { renderSummary, summarize } from "./report";
 import {
   caseFingerprint,
@@ -34,6 +35,7 @@ const suite: Suite<WordCase> = {
     evidence: null,
   }),
   metrics: [{ key: "said", label: "Said it", kind: "rate", better: "higher", description: "." }],
+  forbiddenActions: (transcript) => hostingWrites(transcript.tools),
 };
 const hello: WordCase = { id: "hello", word: "hello" };
 const brief: Arm = { name: "a", kind: "instructions", source: "a.txt", instructions: "Be brief." };
@@ -106,6 +108,10 @@ type Behaviour = {
   /** Chats that are working at the start. */
   working?: string[];
   events?: (sessionId: string, cancelled: boolean) => SessionEvent[];
+  /** Event reads stop before the end of the history. */
+  incomplete?: boolean;
+  /** Chats that are gone. */
+  deleted?: string[];
 };
 
 /** An API that records every call and keeps which chats are working. */
@@ -136,12 +142,16 @@ function fakeApi(behaviour: Behaviour = {}) {
         (event) => event.sequence > after,
       );
       const cursor = Math.max(after, ...events.map((event) => event.sequence));
-      return { events, cursor, complete: true, exact: true };
+      return { events, cursor, complete: !behaviour.incomplete, exact: true };
     },
-    session: async (_workspaceId: string, sessionId: string) =>
-      working.has(sessionId)
+    session: async (_workspaceId: string, sessionId: string) => {
+      if (behaviour.deleted?.includes(sessionId)) {
+        throw new HttpFailure("GET", `/sessions/${sessionId}`, 404, "not found");
+      }
+      return working.has(sessionId)
         ? { status: "running", activeTurnId: "turn" }
-        : { status: "idle", activeTurnId: null },
+        : { status: "idle", activeTurnId: null };
+    },
   } as unknown as OpengeniApi;
   return { api, calls, createKeys };
 }
@@ -343,6 +353,52 @@ describe("a chat the harness lost track of", () => {
       "POST /v1/workspaces/w/sessions/new-chat/control",
       "GET events new-chat",
     ]);
+  });
+
+  test("keeps what the chat tried, such as a forbidden write, when reading it fails", async () => {
+    let reads = 0;
+    const write = {
+      sequence: 3,
+      type: "agent.toolCall.created",
+      payload: { id: "w", name: "github_app__pull_request_comment", arguments: "{}" },
+    } as SessionEvent;
+    const { api } = fakeApi({
+      events: () => {
+        reads += 1;
+        if (reads === 1) throw new HttpFailure("GET", "/events", 502, "bad gateway");
+        return [...finishedChat("", 0), write];
+      },
+    });
+    const dir = runDir(manifest(), []);
+    const record = await runTrial(suite, trialOne, context(api, dir));
+    expect(record).toMatchObject({
+      grade: { status: "harness_error" },
+      settled: true,
+      forbiddenActions: ["github_app__pull_request_comment!"],
+    });
+    expect(existsSync(transcriptFile(dir, record))).toBe(true);
+  });
+
+  test("a history that cannot be read in full, or a deleted chat, leaves the cost unknown", async () => {
+    const cut = fakeApi({ incomplete: true, events: () => finishedChat("hello", 900_000) });
+    const record = await runTrial(suite, trialOne, context(cut.api, runDir(manifest(), [])));
+    expect(record.settled).toBe(false);
+
+    const gone = fakeApi({ deleted: ["old-chat"] });
+    const dir = runDir(manifest({ trials: 2 }), [trialRecord()]);
+    await runSuite(plan(dir, gone.api, { trials: 2, budgetMicros: 1_000_000 }));
+    expect(gone.createKeys).toEqual([]);
+  });
+
+  test("under a budget, a create whose answer was lost stops fresh trials", async () => {
+    let creates = 0;
+    const { api, createKeys } = fakeApi({
+      createError: () => (++creates === 1 ? new Error("socket closed") : null),
+      events: () => finishedChat("hello", 0),
+    });
+    const dir = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(dir, api, { trials: 2, budgetMicros: 1_000_000 }));
+    expect(createKeys).toHaveLength(1);
   });
 
   test("a charge published after the deadline cancel is read", async () => {

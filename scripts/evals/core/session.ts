@@ -6,6 +6,9 @@ import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integrat
 import { parseReceipts } from "../../integration-eval/receipts";
 import type { Arm, CaseSetup, Transcript, TrialUsage } from "./types";
 
+/** A stopped chat's whole history, read after it stopped, and what it spent. */
+export type SettledChat = { events: SessionEvent[]; usage: TrialUsage };
+
 const POLL_MS = 5_000;
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -164,10 +167,11 @@ function isResting(snapshot: { status: string; activeTurnId?: string | null }): 
 
 /**
  * Stops a chat if it is still working, waits until it has stopped, and reads
- * everything it spent: a turn's charge is published on its terminal event,
+ * its whole history: a turn's charge is published on its terminal event,
  * which can come after a cancel is accepted. Null when that cannot be
- * confirmed in a few polls; the chat may still be working or its last charge
- * still unread.
+ * confirmed in a few polls (the chat may still be working, or its history
+ * could not be read in full) or when the chat is gone, since what it spent
+ * can no longer be read. An incomplete read is never taken as the cost.
  */
 export async function settleChat(
   api: OpengeniApi,
@@ -175,7 +179,7 @@ export async function settleChat(
   sessionId: string,
   pollMs = POLL_MS,
   polls = 6,
-): Promise<TrialUsage | null> {
+): Promise<SettledChat | null> {
   let cancelled = false;
   for (let poll = 0; poll < polls; poll += 1) {
     if (poll > 0) await sleep(pollMs);
@@ -189,12 +193,9 @@ export async function settleChat(
         continue;
       }
       const { events, complete } = await api.events(workspaceId, sessionId);
-      if (complete) return parseReceipts(events).usage;
+      if (complete) return { events, usage: parseReceipts(events).usage };
     } catch (error) {
-      // A deleted chat spends nothing more; what it spent can no longer be read.
-      if (error instanceof HttpFailure && error.status === 404) {
-        return { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros: null };
-      }
+      if (error instanceof HttpFailure && error.status === 404) return null;
       console.warn(`settling chat ${sessionId}: ${String(error)}`);
     }
   }
