@@ -1,6 +1,7 @@
 import {
   ArrowLeftIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   CircleAlertIcon,
   CircleSlashIcon,
@@ -152,8 +153,21 @@ export function ApprovalStackChromeProvider({
   return <ApprovalStack.Provider value={value}>{children}</ApprovalStack.Provider>;
 }
 
-/** Only the bounded approval stack scrolls. Watch the contents too: expanding
- * a value can change the scroll range without resizing the viewport. */
+/**
+ * Only the bounded approval stack scrolls. Watch the contents too: expanding
+ * a value can change the scroll range without resizing the viewport.
+ *
+ * Each edge with more to read says so outside the scrolling area, so nothing
+ * covers or fades the review's own text and controls, and the cue shows even
+ * where the edge falls on a gap or scrollbars are hidden: a line under the
+ * title while some of the review is above, and a line with "More below" before
+ * the buttons while some is below. While the review scrolls, both keep their
+ * room at either end, so reaching the top or the end moves nothing.
+ *
+ * The cues take their room from the review, so whether it scrolls is decided
+ * against the room it would have without them. Otherwise a review that fits
+ * only without them would keep scrolling, and keep them, once they showed.
+ */
 function ReviewScroller({
   children,
   className,
@@ -163,14 +177,26 @@ function ReviewScroller({
   className: string;
   titleId: string | undefined;
 }) {
+  const t = useOpenGeniText();
   const ref = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ above: false, below: false });
+  const aboveRef = useRef<HTMLDivElement>(null);
+  const belowRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ scrolls: false, above: false, below: false });
   useLayoutEffect(() => {
     const body = ref.current!;
     const measure = () => {
-      const above = body.scrollTop > 1;
-      const below = body.scrollHeight - body.clientHeight - body.scrollTop > 1;
-      setEdges((prev) => (prev.above === above && prev.below === below ? prev : { above, below }));
+      const overflow = body.scrollHeight - body.clientHeight;
+      const cues =
+        (aboveRef.current?.getBoundingClientRect().height ?? 0) +
+        (belowRef.current?.getBoundingClientRect().height ?? 0);
+      const scrolls = overflow - cues > 1;
+      const above = scrolls && body.scrollTop > 1;
+      const below = scrolls && overflow - body.scrollTop > 1;
+      setEdges((prev) =>
+        prev.scrolls === scrolls && prev.above === above && prev.below === below
+          ? prev
+          : { scrolls, above, below },
+      );
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
@@ -182,24 +208,52 @@ function ReviewScroller({
       body.removeEventListener("scroll", measure);
     };
   }, []);
-  const scrollable = edges.above || edges.below;
-  const mask = scrollable
-    ? `linear-gradient(to bottom, ${edges.above ? "transparent, black min(24px, 25%)" : "black"}, ${edges.below ? "black max(75%, 100% - 24px), transparent" : "black"})`
-    : undefined;
+  const scrollable = edges.scrolls;
   return (
-    <div className="og-review-scroll-frame flex min-h-0 min-w-0 flex-col">
-      <div
-        ref={ref}
-        data-og-review-body=""
-        className={cn("min-h-0 min-w-0 overflow-y-auto overscroll-contain", className)}
-        role={scrollable ? "group" : undefined}
-        aria-labelledby={scrollable ? titleId : undefined}
-        tabIndex={scrollable ? 0 : undefined}
-        style={{ maskImage: mask, WebkitMaskImage: mask, scrollPaddingBlock: "min(24px, 25%)" }}
-      >
-        <div>{children}</div>
+    <>
+      {scrollable ? (
+        <div
+          ref={aboveRef}
+          aria-hidden="true"
+          data-og-review-edge="above"
+          data-og-more={edges.above ? "" : undefined}
+          className={cn("h-px shrink-0", edges.above ? "bg-og-border" : "bg-transparent")}
+        />
+      ) : null}
+      <div className="og-review-scroll-frame flex min-h-0 min-w-0 flex-col">
+        <div
+          ref={ref}
+          data-og-review-body=""
+          className={cn(
+            "min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-hidden",
+            className,
+          )}
+          role={scrollable ? "group" : undefined}
+          aria-labelledby={scrollable ? titleId : undefined}
+          tabIndex={scrollable ? 0 : undefined}
+          style={{ scrollPaddingBlock: "min(24px, 25%)" }}
+        >
+          <div>{children}</div>
+        </div>
       </div>
-    </div>
+      {scrollable ? (
+        // What is below is read in place by assistive technology; the cue is visual.
+        <div
+          ref={belowRef}
+          aria-hidden="true"
+          data-og-review-edge="below"
+          data-og-more={edges.below ? "" : undefined}
+          className={cn(
+            "flex min-w-0 shrink-0 items-center gap-1 border-t pt-2 text-og-xs leading-5 text-og-fg-muted",
+            decisionCardPad,
+            edges.below ? "border-og-border" : "invisible border-transparent",
+          )}
+        >
+          <span className="min-w-0 truncate">{t("humanInputModel.moreBelow")}</span>
+          <ChevronDownIcon className="size-3.5 shrink-0" />
+        </div>
+      ) : null}
+    </>
   );
 }
 

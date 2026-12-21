@@ -5,6 +5,9 @@
    pending approvals whose saved reviews have `rows` fields. `count` sets how
    many approvals wait; `long=1` gives every field a long value. The browser
    test reads the layout through `window.approvalRoom.metrics()`.
+   `longAt=N` gives only field N a long value, `frame=WxH` puts the conversation
+   in a floating chat panel of that size at the window's bottom right (as a
+   host's chat bubble does), and `theme=dark` or `theme=light` sets the theme.
    -------------------------------------------------------------------------- */
 import { createRoot } from "react-dom/client";
 import type { SessionEvent, SessionQueueSnapshot, ToolActionReview } from "@opengeni/sdk";
@@ -36,6 +39,10 @@ const COUNT = Number(params.get("count") ?? 1);
 const ROWS = Number(params.get("rows") ?? 5);
 const LONG = params.get("long") === "1";
 const EXPAND = params.get("expand") === "1";
+const LONG_AT = Number(params.get("longAt") ?? 0);
+const FRAME = /^(\d+)x(\d+)$/.exec(params.get("frame") ?? "");
+const THEME = params.get("theme");
+if (THEME === "dark" || THEME === "light") document.documentElement.dataset.ogTheme = THEME;
 const TURN_ID = "turn-1";
 const HEADER_HEIGHT = 56;
 
@@ -90,9 +97,10 @@ const events: SessionEvent[] = [
 ] as SessionEvent[];
 
 function review(id: string): ToolActionReview {
-  const value = LONG
-    ? "A message body long enough to wrap over several lines of the card. ".repeat(5).trim()
-    : "A short value";
+  const long = "A message body long enough to wrap over several lines of the card. "
+    .repeat(5)
+    .trim();
+  const value = LONG ? long : "A short value";
   return {
     version: 1,
     id,
@@ -120,7 +128,9 @@ function review(id: string): ToolActionReview {
               .slice(0, 1222),
             "+1 202 555 0141",
           ][index] ?? value)
-        : value,
+        : index + 1 === LONG_AT
+          ? long.repeat(3)
+          : value,
       truncated: false,
     })),
     moreFields: 0,
@@ -207,15 +217,45 @@ window.approvalRoom = {
 };
 
 function App() {
+  const conversation = (
+    <SessionConversation sessionId={SESSION_ID} client={client} workspaceId={WORKSPACE_ID} />
+  );
+  if (FRAME) {
+    // A host page with its chat in a floating panel, as a chat bubble opens it.
+    return (
+      <main style={{ height: "100vh", background: "#f4f4f5" }}>
+        <div
+          style={{
+            position: "fixed",
+            right: 24,
+            bottom: 24,
+            width: Number(FRAME[1]),
+            height: Number(FRAME[2]),
+            maxWidth: "calc(100vw - 16px)",
+            maxHeight: "calc(100vh - 16px)",
+            display: "flex",
+            flexDirection: "column",
+            borderRadius: 16,
+            overflow: "hidden",
+            boxShadow: "0 12px 40px rgb(0 0 0 / 0.18)",
+          }}
+        >
+          <header
+            data-harness-header=""
+            style={{ height: HEADER_HEIGHT, flexShrink: 0, borderBottom: "1px solid #e5e1d8" }}
+          />
+          <div style={{ flex: 1, minHeight: 0 }}>{conversation}</div>
+        </div>
+      </main>
+    );
+  }
   return (
     <main style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
       <header
         data-harness-header=""
         style={{ height: HEADER_HEIGHT, flexShrink: 0, borderBottom: "1px solid #e5e1d8" }}
       />
-      <div style={{ flex: 1, minHeight: 0 }}>
-        <SessionConversation sessionId={SESSION_ID} client={client} workspaceId={WORKSPACE_ID} />
-      </div>
+      <div style={{ flex: 1, minHeight: 0 }}>{conversation}</div>
     </main>
   );
 }
