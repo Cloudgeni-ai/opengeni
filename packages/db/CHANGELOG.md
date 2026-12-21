@@ -1,5 +1,37 @@
 # @opengeni/db
 
+## 6.60.0
+
+### Minor Changes
+
+- fce46ac: Let an organization owner or admin price the models a deployment configures itself when the deployment gives them no price, such as Azure OpenAI deployments a self-hosted deployment serves by deployment name. `GET /v1/organizations/:id/deployment-models` lists them with `listPrice`, `listPriceKnown` and `deploymentPriced`, and `PUT /v1/organizations/:id/deployment-models/:modelId/list-price` with `{ expectedVersion, listPrice }` sets a base model (with an Azure deployment type) or the organization's own rate, the same shape as connected models. The price feeds usage estimates, Insights, task limits and allowances counting unbilled usage for that organization only. An operator `OPENGENI_MODEL_PRICING_JSON` entry, a registry or catalogue rate always comes first; the price never becomes debit authority or part of a model's definition, and usage already recorded keeps its cost. New SDK methods `listOrganizationDeploymentModels` and `setOrganizationDeploymentModelListPrice`. The console's price dialog also gains an optional cache-write rate, so every rate the price accepts can be set.
+- 2d6cc67: Add organization instructions: one versioned instruction text that organization owners and admins set for every agent in every workspace of the organization. It is composed after the platform core prompt and before each workspace's own instructions, frozen per accepted turn like workspace governance, and given its own allowance on top of the composed governance size limit. New `GET`/`PUT /v1/organizations/:organizationId/instruction-policy`, `GET .../revisions/:revisionId` and `POST .../rollback` routes with matching SDK methods; agents can read it but never change it, and PostgreSQL refuses a write by anyone but the organization's owners and admins. Saves and rollbacks stay off until `OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED=true`, which an operator sets once every turn worker composes organization instructions.
+
+### Patch Changes
+
+- 2d6de27: Turns refused together by a full sandbox fleet now all wait out their release line's pause. A refusal that slows its line used to take its ticket in one statement and slow the line in a second. In between, the line briefly admitted the refused ticket (at once on a new line, on credit on an idle one), so a refusal recorded at that moment saw a line moving with room ahead and came back after a few seconds instead of after the pause. Usually it then found its ticket still waiting and held again; if the slowing worker was held up longer, it could be released into the full fleet before the pause. A refusal that slows the line now takes its ticket in the same statement, whenever the line's pace has not changed since the refusal read it; otherwise it takes its ticket and decides again on the line as it stands, as before.
+- 9e517c7: Knowledge keyword search finds entries that hold any meaningful word of the query, not only entries that hold every word. Entries holding more of the query's words, and rarer ones, rank first, and an entry matching the whole query or a quoted phrase always ranks above a partial match. Excluded words and phrases (`-staging`, `-"staging environment"`) exclude exactly what they name. Words that a thousand or more of the entries you may read hold still count for ranking but no longer pull every such entry into the search; that count includes only entries you may read, so entries you cannot see never change your results. Keyword search now finds its candidates through the full-text index instead of checking every keyword row, and the excerpt it returns is the passage holding the most, and rarest, query words. Paging through keyword results keeps the first page's word weights, so an entry nobody changed never repeats or goes missing when others add or remove entries between pages. At most the 32 longest words of a query are used, so even the longest query a search accepts pages with cursors it accepts. A keyword-search cursor from before this change asks you to refresh the results instead of continuing. Access rules, review views, evidence filtering and result fields are unchanged.
+- 14ef71d: Concurrent retries of the same browser profile creation now return the same profile instead of sometimes reporting that its name is already in use.
+- e8e86af: An organization or personal Sandbox Environment's provider image is refreshed again when a chat in another workspace uses it. The refresh now reads the version in the workspace its rows live in, which the turn's materialized environment names (`homeWorkspaceId`). Before, it looked in the chat's workspace, never found the version, and asked again on the next turn every day. A verification whose version or change is not in its workspace now fails as `RigVerificationTargetNotFoundError`, whose wording the logs keep.
+
+  A scheduled run whose turn failed keeps the turn's failure code, its `recoveryHint`, a capacity wait's reason and, for a subscription refusal, its refusal class and model, in the new `scheduled_task_runs.turn_failure` column; `error` stays `scheduled_turn_failed`. A schedule whose turn found no subscription whose plan includes its model now pauses itself and tells its owner to choose another model or connect a subscription that includes it, since every later run fails the same way. Failures that clear by themselves, such as usage limits, keep the schedule running as before.
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [e8e86af]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/config@6.60.0
+  - @opengeni/observability@6.60.0
+  - @opengeni/codemode@6.60.0
+  - @opengeni/codex@6.60.0
+  - @opengeni/vaults@6.60.0
+  - @opengeni/antigravity-subscription@6.60.0
+  - @opengeni/network@6.60.0
+  - @opengeni/subscriptions@6.60.0
+  - @opengeni/xai-subscription@6.60.0
+
 ## 6.59.1
 
 ### Patch Changes
