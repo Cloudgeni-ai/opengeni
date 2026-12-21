@@ -23,7 +23,7 @@ import {
 import { MoreMenu } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { useAgent } from "@opengeni/react/app/lib/agents";
+import { useAgent, useAgents } from "@opengeni/react/app/lib/agents";
 import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
 import {
   canContributeWorkspaceContent,
@@ -33,6 +33,7 @@ import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import { useListSearch } from "@opengeni/react/app/lib/list-search";
 import { useLocation } from "@opengeni/react/app/lib/navigation";
 
+import { agentForSetup } from "../get-started/guided-setups";
 import { errorText, useArchiveKnowledge } from "./knowledge-data";
 import { AddKnowledgePage, EntryEditPage, EntryPage, NewCollectionDialog } from "./knowledge-entry";
 import {
@@ -521,17 +522,7 @@ export function KnowledgePage({
                 ) : null}
                 {canEdit ? <DropdownMenuSeparator /> : null}
                 {hasWorkspacePermission(context.accessContext, workspaceId, "sessions:create") ? (
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      void navigate({
-                        to: "/workspaces/$workspaceId/agents/ready-made/$templateKey",
-                        params: { workspaceId, templateKey: "knowledge-curator" },
-                      })
-                    }
-                  >
-                    <BookOpenIcon />
-                    Preview Knowledge curator
-                  </DropdownMenuItem>
+                  <CuratorMenuItem workspaceId={workspaceId} />
                 ) : null}
                 <DropdownMenuItem onSelect={openLearning}>
                   <GraduationCapIcon />
@@ -671,5 +662,42 @@ export function KnowledgePage({
         />
       ) : null}
     </ContentPage>
+  );
+}
+
+// The menu mounts on open. Recheck visible agents then, using Enable's choice
+// when more than one copy of the template exists.
+function CuratorMenuItem({ workspaceId }: { workspaceId: string }) {
+  const navigate = useNavigate();
+  const { agents, error, supported } = useAgents(workspaceId);
+  const templateKey = "knowledge-curator";
+  if (error || !supported || !agents) {
+    return (
+      <DropdownMenuItem disabled>
+        <BookOpenIcon />
+        {error || !supported ? "Knowledge curator unavailable" : "Checking for Knowledge curator…"}
+      </DropdownMenuItem>
+    );
+  }
+  const curator = agentForSetup(agents, { agentTemplateKey: templateKey });
+  return (
+    <DropdownMenuItem
+      onSelect={() => {
+        if (curator) {
+          void navigate({
+            to: "/workspaces/$workspaceId/agents/$agentId",
+            params: { workspaceId, agentId: curator.id },
+          });
+        } else {
+          void navigate({
+            to: "/workspaces/$workspaceId/agents/ready-made/$templateKey",
+            params: { workspaceId, templateKey },
+          });
+        }
+      }}
+    >
+      <BookOpenIcon />
+      {curator ? "Open Knowledge curator" : "Preview Knowledge curator"}
+    </DropdownMenuItem>
   );
 }

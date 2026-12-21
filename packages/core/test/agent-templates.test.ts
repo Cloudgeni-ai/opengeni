@@ -510,6 +510,7 @@ test("Knowledge curator needs no connector and its optional review is report-onl
   ]);
   expect(agent.setup?.connections.every((c) => !c.required)).toBe(true);
   expect(agent.instructions).toContain("Wait for explicit confirmation");
+  expect(agent.instructions).toContain("Capabilities → Connections");
   expect(agent.suggestedTriggers[0]?.oneClick).toBe(false);
   expect(agent.suggestedTriggers[0]?.instructions).toContain(
     "Do not read external sources or make changes",

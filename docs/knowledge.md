@@ -15,7 +15,9 @@ for scope, mixed requests, and truthful save confirmations.
 ## Drafting Knowledge from selected sources
 
 Open **Knowledge → ⋯ → Preview Knowledge curator** to inspect the ready-made
-agent before adding it. In its chat, name the pages or files and the audience.
+agent before adding it. Once a curator is available, **Open Knowledge curator**
+in the same menu takes you to that agent. Connect missing sources in
+**Capabilities → Connections**. In its chat, name the pages or files and the audience.
 For example, ask it to draft onboarding notes for your team from two specific
 Confluence pages. The template asks for a sourced draft and confirmation before
 saving. It also offers an optional weekly report about possible duplicates and
