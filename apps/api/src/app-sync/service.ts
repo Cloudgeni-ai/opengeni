@@ -52,6 +52,7 @@ import {
   appSyncRunEventSources,
   claimAppSyncRun,
   clearAppSyncKeys,
+  DatabaseTransactionError,
   deleteAppSyncKeys,
   eventSourceVisibleTo,
   getEventSource,
@@ -161,19 +162,23 @@ const SYNC_DATABASE_FAILURE = "The sync stopped on a database error. Try again l
 
 /**
  * A database error, whose message quotes its SQL and values (the records
- * being written: tool data), so it is never stored or shown as a run's error.
+ * being written: tool data), so it is never stored or shown as a run's error;
+ * also one a transaction failed with (getting a connection or committing).
  */
 function isDatabaseFailure(error: unknown): boolean {
+  if (error instanceof DatabaseTransactionError) return true;
   const name = errorCauseAttributes(error).causeName;
   return name === "DrizzleQueryError" || name === "PostgresError";
 }
 
 /** What the server log keeps of a failure: its class and scrubbed cause, never SQL or values. */
 function failureFacts(error: unknown): Record<string, string | number | undefined> {
+  // A transaction's own error says only which stage failed; its cause says why.
+  const cause = error instanceof DatabaseTransactionError ? error.cause : error;
   return {
     error: errorText(error),
-    ...errorCauseAttributes(error),
-    cause: errorCauseMessage(error),
+    ...errorCauseAttributes(cause),
+    cause: errorCauseMessage(cause),
   };
 }
 

@@ -16,6 +16,7 @@ import {
   createEventSource,
   createOrganizationApiKey,
   createScheduledTask,
+  DatabaseTransactionError,
   createScheduledTaskRun,
   createSession,
   EVENT_AUTOMATION_MAX_CHAIN_DEPTH,
@@ -465,6 +466,21 @@ test("a run the database fails records a plain error, never the SQL or the recor
   }
   expect(JSON.stringify(logged)).toContain("injected record write failure");
   expect(JSON.stringify(logged)).not.toContain(marker);
+
+  // A transaction that failed to get a connection or commit reads the same.
+  const lost = fakeTool(
+    () =>
+      new DatabaseTransactionError(
+        "settlement",
+        Object.assign(new Error("terminating connection due to administrator command"), {
+          name: "PostgresError",
+          code: "57P01",
+        }),
+      ),
+  );
+  const again = await runAppSyncNow(deps, f.owner.grant, f.siteId, syncId, lost.callTool);
+  expect(again.lastRun.error).toBe("The sync stopped on a database error. Try again later.");
+  expect(JSON.stringify(logged.at(-1))).toContain("terminating connection");
 });
 
 test("a personal sync fills only the opted-in person's own records", async () => {
