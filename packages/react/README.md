@@ -1968,6 +1968,16 @@ A host may also return its own `ToolActionReview` (a plain title and consequence
 for a tool whose arguments are only identifiers), or `null` to keep the standard
 card for that approval. The React Native `ApprovalStrip` and
 `NativeSessionScreen` take the same `loadReview`.
+`availableActions` decides which answers the card offers. A review that offers
+only Decline (`["reject"]`) says why from what it states: with
+`approvedBy: "account_owner"` it names who may approve; otherwise a plain
+`reason` with no `reasonCode` stands alone beside Decline. A `reasonCode`, which
+every server review carries, marks a policy reason (why the action asks first,
+not why it can't be approved): the card then adds a neutral line that the
+action can't be approved here, as it does when `reason` is empty. So when you
+spread a server review to offer only Decline, drop its `reasonCode` and write
+your own `reason`. The card never guesses why, for example that the
+action is old. Approve all leaves such an action out; Decline all includes it.
 
 The card reads top to bottom: a quiet status line, the action as its heading
 (`title`), up to three named records it acts on (`samples`, with "and N more"
