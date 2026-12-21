@@ -16,6 +16,7 @@
     "bench-knowledge-scale-shape.ts",
     "bench-knowledge-scale-shape.test.ts",
     "bench-knowledge-scale-seed.ts",
+    "bench-knowledge-scale-seed.test.ts",
     "bench-knowledge-scale-target.ts",
     "bench-knowledge-scale-target.test.ts",
     "credit-promotion-policy.ts",

@@ -476,28 +476,20 @@ async function main() {
     tokens: 0,
     estimateUsd: 0,
     spentUsd: 0,
+    withinBudget: true,
   };
-  const passageSpend = !needsVectors
+  // Passages and queries in one fill: one budget check, under one lock, covers
+  // both, and `--estimate-only` prices them together.
+  const embeddingSpend = !needsVectors
     ? nothing
     : await fillCache({
-        label: `${options.dataset} passages`,
+        label: `${options.dataset} passages and queries`,
         texts: (async function* () {
           for await (const batch of passagesAt(
             corpusPath,
             (position) => largestMarks[position] === 1,
           ))
             yield batch.flatMap(embeddingInputs);
-        })(),
-        cache,
-        options: fillOptions,
-        ledger,
-        embedder: lazyEmbedder,
-      });
-  const querySpend = !needsVectors
-    ? nothing
-    : await fillCache({
-        label: `${options.dataset} queries`,
-        texts: (async function* () {
           yield askedIds.map((id) => queryTexts.get(id)!);
         })(),
         cache,
@@ -768,8 +760,7 @@ async function main() {
     embeddingModel: cache.model,
     embeddings: options.embeddings,
     spend: {
-      passages: passageSpend,
-      queries: querySpend,
+      passagesAndQueries: embeddingSpend,
       ledgerTotalUsd: Number(ledger.total().toFixed(4)),
       budgetUsd: options.budgetUsd,
     },

@@ -86,13 +86,21 @@ function scopeCase(layout: VisibilityLayout): string {
   return arms.length === 0 ? String(fallback) : `CASE ${arms.join(" ")} ELSE ${fallback} END`;
 }
 
+/**
+ * Every topic searched needs entries, or its queries match nothing and the
+ * match rate drifts. Indexing (`queueOnly`) runs no topic queries, so any
+ * topic count is fine there.
+ */
+export function checkTopicsFit(options: Pick<SeedOptions, "shape" | "topics" | "queueOnly">): void {
+  if (!options.queueOnly && options.topics > options.shape.entries)
+    throw new Error(
+      `--topics ${options.topics} is more than the ${options.shape.entries} entries of this tier: some topics would have none`,
+    );
+}
+
 export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promise<SeededTier> {
   const { shape, layout, topics, dimensions } = options;
-  // Every topic needs entries, or its queries match nothing and the match rate drifts.
-  if (topics > shape.entries)
-    throw new Error(
-      `--topics ${topics} is more than the ${shape.entries} entries of this tier: some topics would have none`,
-    );
+  checkTopicsFit(options);
   const accountId = options.accountId ?? crypto.randomUUID();
   const workspaceIds = layout.workspaces.map(() => crypto.randomUUID());
   const span = shape.documentChunks.max - shape.documentChunks.min + 1;

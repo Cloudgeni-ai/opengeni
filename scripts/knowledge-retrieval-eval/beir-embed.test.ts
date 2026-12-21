@@ -406,6 +406,93 @@ describe("filling the cache against a shared budget", () => {
     }
   });
 
+  test("batches finishing together are all in the reported spend, as in the ledger", async () => {
+    const root = scratch();
+    const cache = new EmbeddingCache(root, "model-a", 4);
+    const ledger = new SpendLedger(join(root, "spend-ledger.jsonl"));
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    let inFlight = 0;
+    let bothSent!: () => void;
+    const sent = new Promise<void>((resolve) => (bothSent = resolve));
+    try {
+      const running = fillCache({
+        // Two batches of 64, sent at once and answered together.
+        texts: texts(Array.from({ length: 128 }, (_, index) => `text ${index}`)),
+        cache,
+        options: options(1_000_000),
+        ledger,
+        label: "a",
+        embedder: () =>
+          provider("model-a", gate, () => {
+            inFlight += 1;
+            if (inFlight === 2) bothSent();
+          }),
+      });
+      await sent;
+      open();
+      const result = await running;
+      expect(result.spentUsd).toBeGreaterThan(0);
+      expect(result.spentUsd).toBe(ledger.total());
+      expect(result.spentUsd).toBe(result.estimateUsd);
+    } finally {
+      cache.close();
+    }
+  });
+
+  test("passages and queries in one fill are checked together against the budget", async () => {
+    const root = scratch();
+    const cache = new EmbeddingCache(root, "model-a", 4);
+    const ledger = new SpendLedger(join(root, "spend-ledger.jsonl"));
+    // At a dollar a token: passages of $5, queries of $6, a $7 budget.
+    const passages = ["one", "two", "three", "four", "five"];
+    const queries = ["six", "seven", "eight", "nine", "ten", "zero"];
+    expect([...passages, ...queries].map(tokensOf)).toEqual(new Array(11).fill(1));
+    const both = () =>
+      (async function* () {
+        yield passages;
+        yield queries;
+      })();
+    let calls = 0;
+    const counting = (): DocumentEmbedder => {
+      const inner = provider("model-a");
+      return {
+        ...inner,
+        async embedMany(inputs, sendOptions) {
+          calls += 1;
+          return inner.embedMany(inputs, sendOptions);
+        },
+      };
+    };
+    try {
+      const estimate = await fillCache({
+        texts: both(),
+        cache,
+        options: { ...options(7), estimateOnly: true },
+        ledger,
+        label: "passages and queries",
+        embedder: counting,
+      });
+      expect(estimate.estimateUsd).toBe(11);
+      expect(estimate.withinBudget).toBe(false);
+      // The paid run is refused before it sends either.
+      await expect(
+        fillCache({
+          texts: both(),
+          cache,
+          options: options(7),
+          ledger,
+          label: "passages and queries",
+          embedder: counting,
+        }),
+      ).rejects.toThrow(/^Refused/);
+      expect(calls).toBe(0);
+      expect(ledger.total()).toBe(0);
+    } finally {
+      cache.close();
+    }
+  });
+
   test("a run with nothing to embed takes no lock", async () => {
     const root = mkdtempSync(join(tmpdir(), "beir-fill-test-"));
     directories.push(root);

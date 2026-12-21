@@ -198,6 +198,8 @@ export type FillResult = {
   tokens: number;
   estimateUsd: number;
   spentUsd: number;
+  /** Whether the estimate, with what the ledger already holds, fits the budget. */
+  withinBudget: boolean;
 };
 
 /** Embeds every text not in the cache, within the budget. */
@@ -248,7 +250,14 @@ export async function fillCache(input: {
       `${input.label}: ${texts} texts, ${missing.size} not cached, ${tokens.toLocaleString("en-US")} tokens at $${price}/M. ${decision.message}`,
     );
     if (missing.size === 0 || options.estimateOnly)
-      return { texts, uncached: missing.size, tokens, estimateUsd, spentUsd: 0 };
+      return {
+        texts,
+        uncached: missing.size,
+        tokens,
+        estimateUsd,
+        spentUsd: 0,
+        withinBudget: decision.allowed,
+      };
     if (!decision.allowed) throw new Error(decision.message);
     const embedder = input.embedder();
     if (embedder.model !== cache.model)
@@ -265,7 +274,7 @@ export async function fillCache(input: {
     const reserve = tokenPacer(local ? 0 : options.maxTokensPerMinute);
     await pool(batches, options.embedConcurrency, async (batch, stopped) => {
       const estimateTokens = local ? 0 : batch.reduce((sum, [, text]) => sum + tokensOf(text), 0);
-      spentUsd += await embedBatch({
+      const batchUsd = await embedBatch({
         batch,
         embedder,
         store: (items) => cache.putMany(items),
@@ -275,13 +284,16 @@ export async function fillCache(input: {
         stopped,
         ...(input.sleep ? { sleep: input.sleep } : {}),
       });
+      // Added after the await: `spentUsd += await ...` reads the total before
+      // waiting, and a batch finishing meanwhile would be overwritten.
+      spentUsd += batchUsd;
       done += batch.length;
       if (done % 6_400 < batch.length || done === pending.length)
         console.error(
           `${input.label}: embedded ${done} of ${pending.length} (${((performance.now() - started) / 1_000).toFixed(0)} s, $${spentUsd.toFixed(2)})`,
         );
     });
-    return { texts, uncached: missing.size, tokens, estimateUsd, spentUsd };
+    return { texts, uncached: missing.size, tokens, estimateUsd, spentUsd, withinBudget: true };
   } finally {
     spending?.release();
   }
