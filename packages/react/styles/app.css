@@ -330,8 +330,8 @@
   }
 }
 
-/* The scroll mask clips the body's own outline. Keep its keyboard ring on
-   the unmasked frame, inside the card, and leave nested controls their own. */
+/* The scrolling review keeps its keyboard ring on its frame, inside the card
+   and clear of its edge cues, and leaves nested controls their own. */
 .og-review-scroll-frame:has(> [data-og-review-body]:focus-visible) {
   margin-block: -4px;
   padding-block: 4px;

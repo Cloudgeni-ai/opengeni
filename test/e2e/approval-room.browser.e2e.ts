@@ -134,53 +134,165 @@ describe("approval card room", () => {
     }
   }, 60_000);
 
+  /** The darkest and lightest luminance in a region of the page, as painted. */
+  async function ink(page: Page, clip: { x: number; y: number; width: number; height: number }) {
+    const png = (await page.screenshot({ clip })).toString("base64");
+    return page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const { data: pixels } = context.getImageData(0, 0, image.width, image.height);
+      let min = 255;
+      let max = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        const value =
+          0.2126 * pixels[index]! + 0.7152 * pixels[index + 1]! + 0.0722 * pixels[index + 2]!;
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+      }
+      return { min, max };
+    }, png);
+  }
+
+  /** What the card shows at the review's edges, as painted on screen. */
+  async function edges(page: Page) {
+    const metrics = (await page.evaluate(() => window.approvalRoom!.metrics()))!;
+    const card = (await page.locator("article[data-og-tool-review]").boundingBox())!;
+    // The gap between the title and the review holds nothing but the edge cue.
+    const gap = { x: card.x + 2, y: metrics.title.bottom + 2, width: card.width - 4 };
+    const above = await ink(page, { ...gap, height: Math.max(1, metrics.body.top - gap.y) });
+    const cue = page.getByText("More below", { exact: true });
+    const below =
+      (await cue.count()) > 0 && (await cue.isVisible()) ? await cue.boundingBox() : null;
+    return { metrics, lineAbove: above.max - above.min > 12, below };
+  }
+
+  test("a long review in a floating chat says what is below without fading it, and what is above once scrolled", async () => {
+    // A host's floating chat: eleven fields, the third long and clamped.
+    const { page, metrics } = await open(
+      { width: 1440, height: 900 },
+      "rows=11&longAt=3&frame=680x576&theme=light",
+    );
+    try {
+      expect(metrics.body.scrollHeight).toBeGreaterThan(metrics.body.clientHeight + 100);
+      expectInView(metrics);
+      const top = await edges(page);
+      expect(top.lineAbove).toBe(false);
+      // More is below: the card says so between the review and its buttons,
+      // over neither, and it is not a stop on the way to the decision.
+      expect(top.below).not.toBeNull();
+      expect(top.below!.y).toBeGreaterThanOrEqual(metrics.body.bottom - 0.5);
+      for (const button of metrics.buttons)
+        expect(top.below!.y + top.below!.height).toBeLessThanOrEqual(button.top + 0.5);
+      expect(
+        await page
+          .getByText("More below", { exact: true })
+          .evaluate((node) => node.closest("[tabindex], button, a, input") === null),
+      ).toBe(true);
+
+      // Nothing in the review fades at its edge: a control at the bottom edge
+      // is painted as dark as the same control in the middle.
+      const body = page.locator("[data-og-review-body]");
+      const showAll = page.getByRole("button", { name: "Show all" });
+      const place = async (offsetFromBottom: number) => {
+        await body.evaluate((node, offset) => {
+          const link = [...node.querySelectorAll("button")].find(
+            (b) => b.textContent === "Show all",
+          )!;
+          const viewport = node.getBoundingClientRect();
+          const target = link.getBoundingClientRect();
+          node.scrollTop += Math.round(target.bottom - (viewport.bottom - offset));
+        }, offsetFromBottom);
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        );
+        const box = (await showAll.boundingBox())!;
+        return ink(page, box);
+      };
+      const middle = await place(Math.round(metrics.body.height / 2));
+      const edge = await place(2);
+      expect(edge.min).toBeLessThanOrEqual(middle.min + 10);
+
+      // Scrolled into the middle: both edges have more.
+      const both = await edges(page);
+      expect(both.lineAbove).toBe(true);
+      expect(both.below).not.toBeNull();
+
+      // At the end nothing is below; the cue's room stays, so nothing moves.
+      await body.evaluate((node) => {
+        node.scrollTop = node.scrollHeight;
+      });
+      await page.getByText("More below", { exact: true }).waitFor({ state: "hidden" });
+      const end = await edges(page);
+      expect(end.below).toBeNull();
+      expect(end.lineAbove).toBe(true);
+      expect(end.metrics.buttons.map((button) => button.top)).toEqual(
+        metrics.buttons.map((button) => button.top),
+      );
+      expect(end.metrics.body.top).toBe(both.metrics.body.top);
+      const last = (await page.locator("[data-og-review-field]").last().boundingBox())!;
+      expect(last.y + last.height).toBeLessThanOrEqual(end.metrics.body.bottom + 1);
+      expectInView(end.metrics);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   test("an expanded review keeps its title gap and indicates which edges have more to read", async () => {
     const { page } = await open({ width: 390, height: 844 }, "rows=4&expand=1");
     try {
       const body = page.locator("[data-og-review-body]");
-      const mask = () => body.evaluate((node) => getComputedStyle(node).maskImage);
-      expect(await mask()).toBe("none");
+      // It fits: no cue at either edge.
+      const fits = await edges(page);
+      expect(fits.lineAbove).toBe(false);
+      expect(fits.below).toBeNull();
       await page.getByRole("button", { name: "Show all" }).click();
       await page.waitForFunction(
         () => document.querySelector("[data-og-review-body]")?.getAttribute("tabindex") === "0",
       );
-      const first = await mask();
-      expect(first).not.toBe("none");
-      // Tab backwards from the expanded field. The scroller's own mask clips
-      // external outlines, so its visible ring must be on the unmasked frame.
-      const ring = () =>
-        body.evaluate((node) => {
-          const frame = getComputedStyle(node.parentElement!);
-          return [frame.maskImage, frame.outlineStyle, frame.outlineWidth, frame.outlineOffset];
-        });
-      await page.getByRole("button", { name: "Show less" }).press("Shift+Tab");
-      expect(await body.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
-      expect(await ring()).toEqual(["none", "solid", "2px", "-3px"]);
-      expect(await mask()).toBe(first);
+      const first = await edges(page);
+      expect(first.lineAbove).toBe(false);
+      expect(first.below).not.toBeNull();
       await body.evaluate((node) => {
         node.scrollTop = 20;
       });
       await page.waitForFunction(
-        (before) =>
-          getComputedStyle(document.querySelector("[data-og-review-body]")!).maskImage !== before,
-        first,
+        () => document.querySelector("[data-og-review-body]")!.scrollTop >= 20,
       );
-      const middle = await mask();
-      const metrics = (await page.evaluate(() => window.approvalRoom!.metrics()))!;
-      expect(metrics.body.top - metrics.title.bottom).toBeGreaterThanOrEqual(8);
-      expectInView(metrics);
+      const middle = await edges(page);
+      expect(middle.lineAbove).toBe(true);
+      expect(middle.below).not.toBeNull();
+      expect(middle.metrics.body.top - middle.metrics.title.bottom).toBeGreaterThanOrEqual(8);
+      expectInView(middle.metrics);
+      // Tab backwards from the expanded field: the review itself takes focus
+      // and shows a ring inside the card.
+      const ring = () =>
+        body.evaluate((node) => {
+          const frame = getComputedStyle(node.parentElement!);
+          return [frame.outlineStyle, frame.outlineWidth, frame.outlineOffset];
+        });
+      await page.getByRole("button", { name: "Show less" }).press("Shift+Tab");
+      expect(await body.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
+      expect(await ring()).toEqual(["solid", "2px", "-3px"]);
       await page.keyboard.press("End");
-      await page.waitForFunction(
-        (before) =>
-          getComputedStyle(document.querySelector("[data-og-review-body]")!).maskImage !== before,
-        middle,
-      );
-      expect(await mask()).not.toBe(first);
+      await page.waitForFunction(() => {
+        const node = document.querySelector<HTMLElement>("[data-og-review-body]")!;
+        return node.scrollHeight - node.clientHeight - node.scrollTop <= 1;
+      });
+      await page.getByText("More below", { exact: true }).waitFor({ state: "hidden" });
+      const end = await edges(page);
+      expect(end.below).toBeNull();
       const last = (await page.locator("[data-og-review-field]").last().boundingBox())!;
-      expect(last.y + last.height).toBeLessThanOrEqual(metrics.body.bottom + 1);
-      expect(last.y).toBeGreaterThan(metrics.body.top);
+      expect(last.y + last.height).toBeLessThanOrEqual(end.metrics.body.bottom + 1);
+      expect(last.y).toBeGreaterThan(end.metrics.body.top);
       await page.keyboard.press("Tab");
-      expect((await ring())[1]).toBe("none");
+      expect((await ring())[0]).toBe("none");
       expect(
         await page
           .getByRole("button", { name: "Show less" })
@@ -190,8 +302,10 @@ describe("approval card room", () => {
       await page.waitForFunction(
         () => !document.querySelector("[data-og-review-body]")?.hasAttribute("tabindex"),
       );
-      expect(await mask()).toBe("none");
-      expectInView((await page.evaluate(() => window.approvalRoom!.metrics()))!);
+      const collapsed = await edges(page);
+      expect(collapsed.lineAbove).toBe(false);
+      expect(collapsed.below).toBeNull();
+      expectInView(collapsed.metrics);
     } finally {
       await page.close();
     }
