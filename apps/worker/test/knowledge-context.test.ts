@@ -82,26 +82,28 @@ test("use the verified eager first-party tool alone, skip approval and frozen at
     callTool: call,
     callToolResult: call,
   } as unknown as ConstructorParameters<typeof PrefixedMcpServer>[0];
-  const server = new PrefixedMcpServer(
-    inner,
-    "opengeni",
-    undefined,
-    false,
-    undefined,
-    "opengeni",
-    false,
-    undefined,
-    false,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    true,
-    ["knowledge_search"],
-  );
+  const makeServer = (eager: true | string[], bestEffort = false) =>
+    new PrefixedMcpServer(
+      inner,
+      "opengeni",
+      undefined,
+      bestEffort,
+      undefined,
+      "opengeni",
+      false,
+      undefined,
+      eager !== true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      eager === true ? undefined : eager,
+    );
+  const server = makeServer(["knowledge_search"]);
   const input = {
     turn: {
       source: "user",
@@ -128,7 +130,24 @@ test("use the verified eager first-party tool alone, skip approval and frozen at
   expect(
     await lookupKnowledge({ ...input, turn: { ...input.turn, source: "compaction" } }),
   ).toEqual([]);
+  // Listing the catalog alone must not opt deferred or best-effort tools in.
+  for (const skipped of [
+    makeServer([]),
+    makeServer(["knowledge_get"]),
+    makeServer(true, true),
+    makeServer(["knowledge_search"], true),
+  ]) {
+    await skipped.listTools();
+    expect(await lookupKnowledge({ ...input, servers: [skipped] })).toEqual([]);
+  }
   expect(call).not.toHaveBeenCalled();
   expect(await lookupKnowledge(input)).toEqual([`workspace decision ${id}`]);
   expect(call).toHaveBeenCalledTimes(1);
+
+  const fullyEager = makeServer(true);
+  await fullyEager.listTools();
+  expect(await lookupKnowledge({ ...input, servers: [fullyEager] })).toEqual([
+    `workspace decision ${id}`,
+  ]);
+  expect(call).toHaveBeenCalledTimes(2);
 });

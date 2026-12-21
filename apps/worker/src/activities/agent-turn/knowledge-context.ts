@@ -103,6 +103,7 @@ export async function lookupKnowledge(input: {
   const config = input.configs.find((candidate) => candidate.id === "opengeni");
   if (
     !server ||
+    server.preparesBestEffort() ||
     !config ||
     config.connectionRef ||
     config.requireApproval === true ||
@@ -115,7 +116,13 @@ export async function lookupKnowledge(input: {
       .map((name) => [server.unprefixedToolName(name), name]),
   );
   const search = names.get("knowledge_search");
-  if (!search || !names.has("knowledge_get") || !server.firstRequestModelToolNames().has(search))
+  // The named first-request set holds exceptions to schema deferral.
+  // A fully eager server already exposes every listed tool.
+  if (
+    !search ||
+    !names.has("knowledge_get") ||
+    (server.modelToolSchemasAreDeferred() && !server.firstRequestModelToolNames().has(search))
+  )
     return [];
   const timeout = AbortSignal.timeout(350);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
