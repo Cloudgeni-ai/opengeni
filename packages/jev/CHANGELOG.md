@@ -1,5 +1,11 @@
 # @opengeni/jev
 
+## 6.61.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.61.1
+
 ## 6.61.0
 
 ### Patch Changes

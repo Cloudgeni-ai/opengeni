@@ -1,5 +1,12 @@
 # @opengeni/capabilities
 
+## 6.61.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.61.1
+- @opengeni/network@6.61.1
+
 ## 6.61.0
 
 ### Patch Changes

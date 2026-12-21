@@ -1,5 +1,11 @@
 # @opengeni/agent-host
 
+## 6.61.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.61.1
+
 ## 6.61.0
 
 ### Patch Changes
