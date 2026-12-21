@@ -38,6 +38,7 @@ import {
   ApiIntegrationConnectionReferenceError,
   ApiIntegrationInstallationVersionConflictError,
   buildConnectionTokenResolver,
+  connectionScopeKey,
   getApiIntegrationUninstallPreview,
   getConnectionMetadata,
   getApiIntegrationReconciliationSnapshot,
@@ -367,10 +368,20 @@ export function registerApiIntegrationRoutes(
       grant.subjectId,
       resolved.preview,
     );
+    const scopeWarnings = await connectionScopeWarnings(
+      deps,
+      workspaceId,
+      grant.subjectId,
+      resolved.preview,
+      resolved.requiredScopes,
+    );
     return c.json(
       ApiIntegrationPreview.parse({
         ...resolved.preview,
-        warnings: [...resolved.preview.warnings, ...credentialWarnings].slice(0, 32),
+        warnings: [...resolved.preview.warnings, ...scopeWarnings, ...credentialWarnings].slice(
+          0,
+          32,
+        ),
       }),
     );
   });
@@ -674,6 +685,49 @@ async function storedReconciliationPreview(
  * unchanged: descriptions are often imprecise, so a mismatch warns instead of
  * refusing a Connection the provider may actually accept.
  */
+/**
+ * Install refuses a sign-in that lacks a scope the API requires. Say so on the
+ * preview too, before the person picks tools: the usual cause is a custom
+ * API sign-in app whose scopes leave one out, which only an admin can change.
+ * Same comparison as the install check in `@opengeni/db`.
+ */
+async function connectionScopeWarnings(
+  deps: ApiRouteDeps,
+  workspaceId: string,
+  subjectId: string,
+  preview: ApiIntegrationPreview,
+  requiredScopes: readonly string[],
+): Promise<string[]> {
+  if (!preview.connectionId || preview.auth.kind !== "oauth2" || requiredScopes.length === 0) {
+    return [];
+  }
+  const connection = await getConnectionMetadata(
+    deps.db,
+    workspaceId,
+    preview.connectionId,
+    subjectId,
+  );
+  if (!connection || connection.kind !== "oauth2") return [];
+  const granted = new Set(
+    connection.grantedScopes.map((scope) => connectionScopeKey(connection.providerDomain, scope)),
+  );
+  const missing = requiredScopes.filter(
+    (scope) => !granted.has(connectionScopeKey(connection.providerDomain, scope)),
+  );
+  if (missing.length === 0) return [];
+  const named = missing
+    .slice(0, 5)
+    .map((scope) => `"${scope.slice(0, 64)}"`)
+    .join(", ");
+  const more = missing.length > 5 ? ` and ${missing.length - 5} more` : "";
+  return [
+    `The signed-in account was not granted ${named}${more}, which this API requires, so it can't be installed with this account. Sign in again and allow them; if the sign-in never asks for them, an admin needs to add them to the sign-in app.`.slice(
+      0,
+      500,
+    ),
+  ];
+}
+
 async function connectionCredentialPlacementWarnings(
   deps: ApiRouteDeps,
   workspaceId: string,

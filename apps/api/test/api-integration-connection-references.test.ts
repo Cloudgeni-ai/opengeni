@@ -425,6 +425,31 @@ describe("API Integration connection reference rejection (real PostgreSQL)", () 
     });
   }
 
+  test("preview warns when the selected sign-in lacks a scope the API requires", async () => {
+    const preview = async (grantedScopes: string[]) => {
+      const selected = await connection({ subjectId, kind: "oauth2", grantedScopes });
+      const response = await request("preview", {
+        source: oauthSource,
+        connectionId: selected.id,
+      });
+      if (response.status === 500) throw unexpectedErrors.at(-1);
+      expect(response.status).toBe(200);
+      return { selected, preview: ApiIntegrationPreview.parse(await response.json()) };
+    };
+
+    const narrow = await preview(["profile"]);
+    expect(narrow.preview.warnings).toHaveLength(1);
+    expect(narrow.preview.warnings[0]).toContain('was not granted "items.read"');
+    // Install refuses the same Connection, so the warning describes a real block.
+    const refused = await request("install", {
+      ...(await installBody(narrow.selected.id, oauthSource)),
+      instanceKey: "reference-preview-scope-warning",
+    });
+    expect(refused.status).toBe(422);
+
+    expect((await preview(["items.read"])).preview.warnings).toEqual([]);
+  });
+
   for (const [change, status, message] of [
     ["inactive", 422, "API Integration connection is not active"],
     ["provider", 422, "API Integration connection provider does not match the destination"],
