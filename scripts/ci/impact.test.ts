@@ -35,6 +35,7 @@ const CLAUDE_SUBSCRIPTION_E2E = "test/e2e/claude-subscription.browser.e2e.ts";
 const IOS_PURCHASE_PRESENTATION_E2E = "test/e2e/ios-purchase-presentation.browser.e2e.ts";
 const COMPACT_SESSION_VIEW_E2E = "test/e2e/compact-session-view.browser.e2e.ts";
 const FAILED_SESSION_RECOVERY_E2E = "test/e2e/failed-session-recovery.browser.e2e.ts";
+const FIRST_SEND_REVEAL_E2E = "test/e2e/first-send-reveal.browser.e2e.ts";
 const SESSION_LOADING_STARTUP_E2E = "test/e2e/session-loading-startup.browser.e2e.ts";
 const COMPOSER_MENUS_E2E = "test/e2e/composer-menus.browser.e2e.ts";
 const MODAL_LAYER_E2E = "test/e2e/modal-layer.browser.e2e.ts";
@@ -452,6 +453,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/error-branding.browser.e2e.ts",
       "test/e2e/external-vaults.e2e.ts",
       FAILED_SESSION_RECOVERY_E2E,
+      FIRST_SEND_REVEAL_E2E,
       "test/e2e/form-page-footer.browser.e2e.ts",
       IOS_PURCHASE_PRESENTATION_E2E,
       "test/e2e/lossless-message.browser.e2e.ts",
@@ -972,6 +974,34 @@ describe("fail-closed change impact", () => {
     ]);
   });
 
+  test("first-send reveal follows the React timeline, its demo harness and test helpers without widening leaf plans", () => {
+    expect(discoverTestFiles().e2e).toContain(FIRST_SEND_REVEAL_E2E);
+    expect(usesBrowserRunner(FIRST_SEND_REVEAL_E2E)).toBe(true);
+    expect(readFileSync("scripts/run-browser-e2e.ts", "utf8")).toContain(
+      `"./${FIRST_SEND_REVEAL_E2E}"`,
+    );
+    expect(OPT_IN_TESTS[FIRST_SEND_REVEAL_E2E]).toBeUndefined();
+    for (const path of [
+      FIRST_SEND_REVEAL_E2E,
+      "packages/react/demo/first-send-test.html",
+      "packages/react/demo/first-send-test-harness.tsx",
+      "packages/react/src/components/message-timeline.tsx",
+      "packages/react/src/components/copy-button.tsx",
+      "packages/react/src/timeline/own-send.ts",
+      "packages/sdk/src/client.ts",
+      "packages/testing/src/process.ts",
+    ]) {
+      const plan = createImpactPlan([path]);
+      expect(plan.mode, path).toBe("focused");
+      expect(plan.e2eTests, path).toContain(FIRST_SEND_REVEAL_E2E);
+      expect(plan.unitTests, path).not.toContain(FIRST_SEND_REVEAL_E2E);
+      expect(plan.integrationTests, path).not.toContain(FIRST_SEND_REVEAL_E2E);
+    }
+    for (const path of ["packages/browserd/src/index.ts", "apps/api/src/index.ts"]) {
+      expect(createImpactPlan([path]).e2eTests, path).not.toContain(FIRST_SEND_REVEAL_E2E);
+    }
+  });
+
   test("connector account controls follow web dependencies without widening leaf plans", () => {
     for (const path of [
       CONNECTOR_ACCOUNTS_E2E,
@@ -1126,6 +1156,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/error-branding.browser.e2e.ts",
       "test/e2e/external-vaults.e2e.ts",
       FAILED_SESSION_RECOVERY_E2E,
+      FIRST_SEND_REVEAL_E2E,
       "test/e2e/form-page-footer.browser.e2e.ts",
       IOS_PURCHASE_PRESENTATION_E2E,
       "test/e2e/lossless-message.browser.e2e.ts",
