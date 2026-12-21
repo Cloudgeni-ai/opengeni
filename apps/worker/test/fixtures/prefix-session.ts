@@ -731,8 +731,9 @@ export function prefixChat(
                 );
                 if (personal !== contracts.PERSONAL_INSTRUCTIONS_NONE || channels.has("personal"))
                   channelWrites.set("personal", personal);
-                if (input.knowledgeHints) channelWrites.set("hints", input.knowledgeHints);
                 if (input.layout) channelWrites.set("filesystem", input.layout);
+                if (input.knowledgeHints || channels.has("hints"))
+                  channelWrites.set("hints", input.knowledgeHints ?? "No current workspace hints.");
                 if (promptEpochs && input.promptEpoch) {
                   // The database's channel: the current instructions against
                   // the epoch's, written when the text differs from what the
@@ -1349,7 +1350,7 @@ const COMPACTION_SUMMARY = "Summary of the conversation so far: the team is migr
 /** A session context channel's stored history item, as the database writes it. */
 function channelItem(channel: string, value: string): AgentInputItem {
   if (channel === "hints") {
-    return {type: "message", role: "developer", content: `<opengeni_knowledge_hints>\n${value}\n</opengeni_knowledge_hints>`} as AgentInputItem;
+    return contracts.knowledgeHintsContextItem(value) as unknown as AgentInputItem;
   }
   const filesystemItem = (contracts as Record<string, unknown>).workspaceFilesystemContextItem as
     | ((text: string) => Record<string, unknown>)

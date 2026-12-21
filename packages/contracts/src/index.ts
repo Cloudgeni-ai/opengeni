@@ -26219,6 +26219,7 @@ export * from "./session-mcp-tool-permissions";
 export * from "./mcp-catalog-limits";
 export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
+export * from "./knowledge-hints-context";
 export * from "./workspace-governance-context";
 export * from "./personal-instructions";
 export * from "./personal-instructions-context";

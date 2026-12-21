@@ -626,6 +626,9 @@ import {
   WORKSPACE_GOVERNANCE_NONE,
   readWorkspaceGovernanceContext,
   workspaceGovernanceContextItem,
+  KNOWLEDGE_HINTS_CONTEXT_PREFIX,
+  readKnowledgeHintsContext,
+  knowledgeHintsContextItem,
   WORKSPACE_FILESYSTEM_CONTEXT_PREFIX,
   readWorkspaceFilesystemContext,
   PERSONAL_INSTRUCTIONS_CONTEXT_PREFIX,
@@ -48406,23 +48409,12 @@ const WORKSPACE_GOVERNANCE_CHANNEL: SessionContextChannel = {
   item: workspaceGovernanceContextItem,
 };
 
-const HINTS_PREFIX = "<opengeni_knowledge_hints>\n";
-const HINTS_SUFFIX = "\n</opengeni_knowledge_hints>";
 const KNOWLEDGE_HINTS_CHANNEL: SessionContextChannel = {
   label: "Knowledge hints",
   metadataKey: "opengeniKnowledgeHintsHistoryId",
-  contentPrefix: HINTS_PREFIX,
-  item: (text) => ({
-    type: "message",
-    role: "developer",
-    content: HINTS_PREFIX + text + HINTS_SUFFIX,
-  }),
-  read: (item) =>
-    typeof item.content === "string" &&
-    item.content.startsWith(HINTS_PREFIX) &&
-    item.content.endsWith(HINTS_SUFFIX)
-      ? item.content.slice(HINTS_PREFIX.length, -HINTS_SUFFIX.length)
-      : null,
+  contentPrefix: KNOWLEDGE_HINTS_CONTEXT_PREFIX,
+  item: knowledgeHintsContextItem,
+  read: readKnowledgeHintsContext,
 };
 
 const WORKSPACE_FILESYSTEM_CHANNEL: SessionContextChannel = {

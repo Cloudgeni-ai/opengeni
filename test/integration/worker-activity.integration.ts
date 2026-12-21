@@ -11,7 +11,11 @@ import {
   codemodeDispatchSubject,
   encodeCodemodeDispatchRequest,
 } from "@opengeni/codemode";
-import { readSkillCatalogContext, readWorkspaceGovernanceContext } from "@opengeni/contracts";
+import {
+  readKnowledgeHintsContext,
+  readSkillCatalogContext,
+  readWorkspaceGovernanceContext,
+} from "@opengeni/contracts";
 import { generateKeyPairSync } from "node:crypto";
 import {
   addDocumentToBase,
@@ -3254,10 +3258,12 @@ describe("worker activities integration", () => {
       grant.workspaceId,
       session.id,
     );
-    // Turn-frozen context (the Skill catalog and workspace governance) sits at
+    // Turn-frozen context (Skills, Knowledge hints and workspace governance) sits at
     // fractional positions before the conversation it first reached.
     const isTurnContext = (item: Record<string, unknown>) =>
-      readSkillCatalogContext(item) !== null || readWorkspaceGovernanceContext(item) !== null;
+      readSkillCatalogContext(item) !== null ||
+      readKnowledgeHintsContext(item) !== null ||
+      readWorkspaceGovernanceContext(item) !== null;
     expect(itemsAfterTurn1.length).toBeGreaterThanOrEqual(2);
     expect(isTurnContext(itemsAfterTurn1[0]!.item)).toBe(true);
     expect(
