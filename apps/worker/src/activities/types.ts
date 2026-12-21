@@ -340,6 +340,12 @@ export type FailSessionAttemptInput = {
    * durable admission branch before terminally settling a permanent failure. */
   trigger?: RunAgentTurnInput["trigger"];
   error?: string;
+  /** Added in v5. The stable code of a typed refusal that ended the turn
+   * before it started (`model_unavailable`, an admission refusal); older
+   * histories omit it and record the failure uncoded, as before. */
+  failureCode?: string;
+  /** Added in v5, with `failureCode`: who that failure belongs to. */
+  failureOrigin?: "platform" | "customer_provider" | "customer_plan" | "customer_tool_server";
 };
 
 export type FailSessionAttemptResult =

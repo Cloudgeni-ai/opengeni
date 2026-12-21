@@ -4177,6 +4177,12 @@ export type VoiceInputPricingIssue = {
   env: string;
   reason: "malformed" | "unpriced";
   message: string;
+  /**
+   * True when no voice setting of this provider is set and it only inherited
+   * the turn model's deployment: voice input was never configured, which is
+   * not an operator error.
+   */
+  inherited: boolean;
 };
 
 /**
@@ -4196,6 +4202,7 @@ function voiceInputProviderPricing(
   env: string,
   raw: string | undefined,
   model: string,
+  inherited = false,
 ): { usable: true; pricing: VoiceInputPricing | null } | { usable: false } {
   const resolved = safeResolveVoiceInputPricing(raw, model, env);
   if (!resolved.ok) {
@@ -4204,6 +4211,7 @@ function voiceInputProviderPricing(
       env,
       reason: "malformed",
       message: resolved.error,
+      inherited,
     });
     return { usable: false };
   }
@@ -4214,6 +4222,7 @@ function voiceInputProviderPricing(
       env,
       reason: "unpriced",
       message: `${env} is required: credit billing is active and model "${model}" has no built-in voice price`,
+      inherited,
     });
     return { usable: false };
   }
@@ -4353,6 +4362,13 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
         "OPENGENI_VOICE_INPUT_AZURE_PRICING_JSON",
         settings.voiceInputAzurePricingJson,
         model,
+        // Only the turn model's Azure settings: voice was never set up here.
+        !settings.voiceInputAzureEndpoint &&
+          !settings.voiceInputAzureDeployment &&
+          !settings.voiceInputAzureModel &&
+          !settings.voiceInputAzureApiKey &&
+          !settings.voiceInputAzureAdToken &&
+          !settings.voiceInputAzurePricingJson,
       );
       if (!priced.usable) continue;
       const pricing = priced.pricing;
@@ -13676,9 +13692,17 @@ export function resolveModelProviderForTurn(
  * The requested model cannot start new work: it is retired from new selection
  * or absent from the configured catalog. Callers that own a durable refusal
  * (for example a scheduled occurrence) record it instead of failing blindly.
+ * `code` is the stable `turn.failed` code for a turn refused this way; the
+ * message text is unchanged, as clients still recognise it.
  */
 export class TurnExecutionPolicyModelUnavailableError extends Error {
-  constructor(message: string) {
+  readonly code = "model_unavailable";
+
+  constructor(
+    message: string,
+    /** The refused model, for attribution only (never shown). */
+    readonly modelId?: string,
+  ) {
     super(message);
     this.name = "TurnExecutionPolicyModelUnavailableError";
   }
@@ -13698,12 +13722,14 @@ export function resolveTurnExecutionPolicyV1(
   if (!isModelAvailableForNewSelection(catalogSettings, productModelId)) {
     throw new TurnExecutionPolicyModelUnavailableError(
       "Turn execution policy model is retired from new selection",
+      input.modelId,
     );
   }
   const resolved = resolveModelProvider(catalogSettings, productModelId);
   if (!resolved) {
     throw new TurnExecutionPolicyModelUnavailableError(
       "Turn execution policy model is not present in the configured catalog",
+      input.modelId,
     );
   }
   if (

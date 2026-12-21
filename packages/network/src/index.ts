@@ -891,9 +891,10 @@ export async function pinnedFetch(
   options: PinnedFetchOptions = {},
 ): Promise<Response> {
   const rawUrl = input instanceof Request ? input.url : input;
+  const signal = options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : null);
   const destination = await resolvePinnedDestination(rawUrl, settings, {
     ...options,
-    signal: options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : null),
+    signal,
   });
   const fetchImpl = options.fetchImpl ?? pinnedRequestFetch;
   const send = async (
@@ -902,8 +903,18 @@ export async function pinnedFetch(
     dialPinnedAddress: boolean,
     body?: BodyInit,
   ): Promise<[Response, DispatcherLifecycle]> => {
+    signal?.throwIfAborted();
     const dispatcher =
       options.agentFactory?.(addresses) ?? createPinnedAgent(addresses, dialPinnedAddress);
+    // Undici's request() acts on an abort only once its socket has connected,
+    // so a connect that hangs (an unreachable host) would outlive the abort
+    // until undici's own connect timeout. This one-shot dispatcher is ours:
+    // destroying it ends the connect, and the request fails with the reason.
+    let abandoned: Promise<void> | undefined;
+    const abandon = () => {
+      abandoned = destroyDispatcher(dispatcher, signal?.reason);
+    };
+    signal?.addEventListener("abort", abandon, { once: true });
     try {
       const response = await fetchImpl(request, {
         ...init,
@@ -913,8 +924,12 @@ export async function pinnedFetch(
       } as RequestInit & { dispatcher: DispatcherLifecycle });
       return [response, dispatcher];
     } catch (error) {
-      await destroyDispatcher(dispatcher, error);
+      await (abandoned ?? destroyDispatcher(dispatcher, error));
       throw error;
+    } finally {
+      // Once headers arrived the response body owns the dispatcher, and an
+      // abort reaches it through the request as before.
+      signal?.removeEventListener("abort", abandon);
     }
   };
   const [response, dispatcher] = await sendPinned(

@@ -78,6 +78,7 @@ import type {
   SettleSessionInputWaitResult,
 } from "./types";
 import { SESSION_READ_ONLY_FAILURE_MESSAGE, SESSION_READ_ONLY_FAILURE_TYPE } from "./types";
+import { isTurnFailureCode, isTurnFailureOrigin } from "../turn-failure-detail";
 
 export type SessionStateActivityOverrides = Partial<{
   settleSessionAttemptInterruptions: typeof settleSessionAttemptInterruptions;
@@ -509,6 +510,15 @@ export function createSessionStateActivities(
             triggerEventId: turn.triggerEventId,
             trigger: trigger?.payload ?? null,
             error: input.error ?? "Agent activity failed before it could report a terminal state.",
+            // Validated again here: activity input is workflow history.
+            ...(isTurnFailureCode(input.failureCode)
+              ? {
+                  code: input.failureCode,
+                  ...(isTurnFailureOrigin(input.failureOrigin)
+                    ? { failureOrigin: input.failureOrigin }
+                    : {}),
+                }
+              : {}),
           },
         },
         { type: "session.status.changed", payload: { status: "failed" } },

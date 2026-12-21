@@ -1,5 +1,6 @@
 export {
   failureOrigin,
+  isConnectionOwnedModelId,
   isCustomerEndpointMetricProvider,
   isCustomerManagedMetricProvider,
   isProviderAccountRefusal,

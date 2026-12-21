@@ -663,6 +663,32 @@ function signedStateSecret(
   return resolved.previous ? [resolved.secret, resolved.previous] : resolved.secret;
 }
 
+/**
+ * Voice pricing problems never fail boot (workers share this config); the
+ * affected provider is withheld and the operator sees exactly why, once. A
+ * provider that only inherited the turn model's deployment was never set up
+ * for voice, so that is reported as unconfigured rather than as an error.
+ */
+export function reportVoiceInputPricingIssues(
+  settings: AppDependencies["settings"],
+  observability: Pick<ReturnType<typeof createObservability>, "error" | "info">,
+): void {
+  for (const issue of voiceInputPricingIssues(settings)) {
+    const attributes = { providerId: issue.providerId, env: issue.env, reason: issue.reason };
+    if (issue.inherited) {
+      observability.info(
+        `Voice input provider ${issue.providerId} is not configured: no voice deployment is set, and the turn model's deployment has no voice price`,
+        attributes,
+      );
+      continue;
+    }
+    observability.error(
+      `Voice input provider ${issue.providerId} is unavailable: ${issue.message}`,
+      attributes,
+    );
+  }
+}
+
 export function createAppComposition(
   deps: AppDependencies,
   lifecycle: {
@@ -832,18 +858,7 @@ export function createAppComposition(
     (timer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
   }
   if (deps.transcription === undefined) {
-    // Voice pricing problems never fail boot (workers share this config); the
-    // affected provider is withheld and the operator sees exactly why, once.
-    for (const issue of voiceInputPricingIssues(deps.settings)) {
-      observability.error(
-        `Voice input provider ${issue.providerId} is unavailable: ${issue.message}`,
-        {
-          providerId: issue.providerId,
-          env: issue.env,
-          reason: issue.reason,
-        },
-      );
-    }
+    reportVoiceInputPricingIssues(deps.settings, observability);
   }
   const speechToText =
     deps.speechToText ??
