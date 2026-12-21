@@ -196,8 +196,10 @@ as the restricted application role. It is how a search redesign is measured: it 
   (`--concurrency-reader`, which must be one of `--readers`);
 - with `indexing`, how fast the real worker pass indexes queued jobs (below).
 
-A search that runs longer than `--timeout-seconds` (default 120) is cancelled by a
-watchdog and reported as timed out; that cell stops sampling, because every later
+A search that runs longer than `--timeout-seconds` (default 120) is cancelled by
+PostgreSQL and reported as timed out: the search connections open with that
+`statement_timeout`, so a statement past it fails with SQLSTATE 57014. This needs no
+privilege and never touches another connection; that cell stops sampling, because every later
 search would time out too. A cell also stops early when `--cell-budget-seconds` is
 spent, keeping at least `--min-samples`. Concurrency runs are skipped for a mode
 whose single-search p50 is above `--concurrency-max-p50-ms` (default 15 s): sixteen
@@ -247,10 +249,14 @@ back to the operating system only when nothing was written after them (see
 must be able to insert into the Knowledge tables under row-level security (the seeder sets the
 organization and workspace settings for each batch; the vector count after seeding and each
 delete batch set the organization too, so a table owner without `BYPASSRLS` sees its rows,
-and the delete stops if the batches left any entries or jobs behind), and to cancel the application
-role's backends for the timeout watchdog (superuser, a member of the application
-role, or `pg_signal_backend`). The watchdog cancels only this run's searches, found
-by the `application_name` the run gives its connections, never product traffic. Other organizations' Knowledge is in the same tables,
+and the delete stops if the batches left any entries or jobs behind). The application URL
+must be the restricted application role (`opengeni_app` in the product): before seeding,
+the run connects as it and refuses a superuser, a `BYPASSRLS` role, an owner of a Knowledge
+table, a role for which `row_security_active` is false on any Knowledge table, or a role
+that cannot find them on its search path, because such a role's searches would skip the
+row-level security every product search pays for. It also refuses search connections whose
+`statement_timeout` is not the timeout asked for, which happens behind a connection pooler
+that drops startup settings: connect to PostgreSQL directly. Other organizations' Knowledge is in the same tables,
 so on staging the table sizes are the difference the tier made, and the searches
 compete with real traffic. Never point it at production.
 

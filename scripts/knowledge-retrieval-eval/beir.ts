@@ -39,11 +39,10 @@ import type { ControlActivityServices } from "../../apps/worker/src/activities/t
 import {
   isCancelledSearch,
   openTarget,
-  startSearchWatchdog,
   type BenchTarget,
 } from "../operator/bench-knowledge-scale-target";
 import { parseTierSizes, summarizeLatencies } from "../operator/bench-knowledge-scale-shape";
-import { DEFAULT_BUDGET_USD, pricePerMillion, SpendLedger } from "./beir-budget";
+import { DEFAULT_BUDGET_USD, pricePerMillion, RunRefused, SpendLedger } from "./beir-budget";
 import {
   DATASETS,
   ensureDataset,
@@ -511,12 +510,16 @@ async function main() {
   for await (const batch of passagesAt(corpusPath, (position) => relevantSet.has(position)))
     for (const passage of batch) relevantContent.set(passage.id, passage.text);
 
-  const target = await openTarget(`knowledge-beir-${options.dataset}`, {});
+  const target = await openTarget(`knowledge-beir-${options.dataset}`, {}, options.timeoutMs);
+  // Saves and indexing; searches use their own connections, which stop at the timeout.
   const client = createDb(target.appUrl, {
     serviceName: target.serviceName,
-    max: Math.max(options.parallel, options.saveParallel, options.indexPasses * 2) + 2,
+    max: Math.max(options.saveParallel, options.indexPasses * 2) + 2,
   });
-  const stopWatchdog = startSearchWatchdog(target, options.timeoutMs);
+  const searchClient = createDb(target.searchUrl, {
+    serviceName: target.serviceName,
+    max: options.parallel + 1,
+  });
   const runs: ModeRun[] = [];
   const loads: Record<string, unknown>[] = [];
   try {
@@ -667,7 +670,7 @@ async function main() {
             let response: KnowledgeEntryListResponse | null = null;
             try {
               response = await searchKnowledgeEntries(
-                client.db,
+                searchClient.db,
                 reader,
                 KnowledgeSearchToolRequest.parse({
                   query: queryTexts.get(id)!,
@@ -743,7 +746,7 @@ async function main() {
       }
     }
   } finally {
-    await stopWatchdog();
+    await searchClient.close();
     await client.close();
     await target.release();
     cache.close();
@@ -835,4 +838,10 @@ function beirReport(
   return out.join("\n");
 }
 
-await main();
+try {
+  await main();
+} catch (error) {
+  if (!(error instanceof RunRefused)) throw error;
+  console.error(error.message);
+  process.exitCode = 1;
+}

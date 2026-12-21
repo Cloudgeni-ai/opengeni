@@ -3,21 +3,26 @@
  * database from the shared test harness (the default), or a database the
  * operator names, such as staging. Never production.
  */
-import { databaseServiceName, writerApplicationName } from "@opengeni/db";
+import { databaseServiceName } from "@opengeni/db";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 
 export type BenchTarget = {
   /** Privileged connection: seeds rows and reads sizes. */
   admin: postgres.Sql;
-  /** The restricted application role's URL: every search runs as it. */
+  /** The restricted application role's URL: saves and indexing run as it. */
   appUrl: string;
-  /** The application role's name, for the timeout watchdog. */
-  appRole: string;
   /**
-   * The service name this run's application connections must use
-   * (`createDb(appUrl, { serviceName })`): unique to the run, so the timeout
-   * watchdog cancels this run's searches and nothing else on a shared database.
+   * `appUrl` with the search timeout as each connection's `statement_timeout`
+   * (see searchUrl): every search runs as it, so a search running longer is
+   * cancelled by PostgreSQL itself with SQLSTATE 57014. `appUrl` when no
+   * timeout was asked for.
+   */
+  searchUrl: string;
+  /**
+   * The service name this run's application connections use
+   * (`createDb(appUrl, { serviceName })`): unique to the run, so its
+   * connections are easy to tell apart in `pg_stat_activity`.
    */
   serviceName: string;
   /** A disposable database of its own, dropped by `release`. */
@@ -40,7 +45,10 @@ export const TARGET_USAGE = `Database (default: a new disposable database from t
                               staging: it seeds rows into a new organization. Never production.
   --app-database-url <url>    The same database as the restricted application role. Required
                               with --database-url: searches run as this role, so row-level
-                              security and the visibility helpers run as in the product.
+                              security and the visibility helpers run as in the product. A
+                              superuser, BYPASSRLS role or Knowledge table owner is refused
+                              before anything is seeded. Connect directly, not through a
+                              pooler: the search timeout is each connection's statement_timeout.
   --confirm-write <name>      Required with --database-url: the database name, repeated.
   --search-path <schema>      The schema the tables are in, when it is not the role's default.`;
 
@@ -73,18 +81,109 @@ function databaseName(url: string): string {
   return decodeURIComponent(new URL(url).pathname.replace(/^\//, ""));
 }
 
-function userName(url: string): string {
-  return decodeURIComponent(new URL(url).username);
-}
-
 /** A service name unique to this run; PGAPPNAME would replace it, so it is refused. */
 function runServiceName(): string {
   const name = `knowledge-bench-${crypto.randomUUID().slice(0, 8)}`;
   if (databaseServiceName(name) !== name)
     throw new Error(
-      "PGAPPNAME is set: it would replace this run's application_name, which the timeout watchdog uses to find only this run's searches. Unset it.",
+      "PGAPPNAME is set: it would replace this run's application_name, which tells its connections apart from the product's. Unset it.",
     );
   return name;
+}
+
+/**
+ * `url` with `statement_timeout` set on every connection it opens: postgres.js
+ * sends a URL parameter it does not know as a startup setting. A statement
+ * running longer is cancelled by the server with SQLSTATE 57014, which needs
+ * no privilege and touches no other connection.
+ */
+export function searchUrl(url: string, timeoutMs: number): string {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+    throw new Error(
+      `the search timeout must be a positive number of milliseconds, not ${timeoutMs}`,
+    );
+  const parsed = new URL(url);
+  parsed.searchParams.set("statement_timeout", String(timeoutMs));
+  return parsed.toString();
+}
+
+/** What the search connection's role is, as that connection sees itself. */
+export type SearchRoleFacts = {
+  role: string;
+  superuser: boolean;
+  bypassRls: boolean;
+  /** Knowledge tables this connection cannot find on its search path. */
+  missing: string[];
+  /** Knowledge tables whose row security does not apply to this role. */
+  inactive: string[];
+  /** Knowledge tables this role owns, or is a member of the owner of. */
+  owned: string[];
+  /** `statement_timeout` in milliseconds. */
+  statementTimeoutMs: number;
+};
+
+/**
+ * Why the search connection would not measure what the product runs, or
+ * nothing. A superuser, a BYPASSRLS role or a table owner skips (or can turn
+ * off) the row-level security every product search pays for, so its timings
+ * would look like RLS searches and not be.
+ */
+export function searchRoleProblems(facts: SearchRoleFacts, timeoutMs: number | null): string[] {
+  const problems: string[] = [];
+  if (facts.superuser) problems.push(`${facts.role} is a superuser`);
+  if (facts.bypassRls) problems.push(`${facts.role} has BYPASSRLS`);
+  if (facts.missing.length)
+    problems.push(`${facts.role} cannot find ${facts.missing.join(", ")} (check --search-path)`);
+  if (facts.inactive.length)
+    problems.push(`row security is not active for ${facts.role} on ${facts.inactive.join(", ")}`);
+  if (facts.owned.length) problems.push(`${facts.role} owns ${facts.owned.join(", ")}`);
+  if (timeoutMs !== null && facts.statementTimeoutMs !== timeoutMs)
+    problems.push(
+      `the search connections' statement_timeout is ${facts.statementTimeoutMs} ms, not the ${timeoutMs} ms asked for (a connection pooler may drop startup settings: connect to PostgreSQL directly)`,
+    );
+  return problems;
+}
+
+/**
+ * Connects as the search role and refuses it when its searches would not run
+ * under row-level security as the product's do, or would not stop at the
+ * timeout. Runs before anything is seeded.
+ */
+export async function verifySearchRole(
+  url: string,
+  timeoutMs: number | null,
+  searchPath?: string,
+): Promise<SearchRoleFacts> {
+  const sql = postgres(url, {
+    max: 1,
+    onnotice: () => undefined,
+    connection: {
+      application_name: "knowledge-bench-role-check",
+      ...(searchPath ? { search_path: searchPath } : {}),
+    },
+  });
+  try {
+    const [facts] = await sql<SearchRoleFacts[]>`
+      WITH tables AS (
+        SELECT t AS name, to_regclass(t) AS id FROM unnest(${[...KNOWLEDGE_TABLES]}::text[]) t)
+      SELECT current_user AS role, r.rolsuper AS superuser, r.rolbypassrls AS "bypassRls",
+        coalesce(array_agg(name) FILTER (WHERE id IS NULL), '{}') AS missing,
+        coalesce(array_agg(name) FILTER (WHERE id IS NOT NULL AND NOT row_security_active(id)), '{}')
+          AS inactive,
+        coalesce(array_agg(name) FILTER (WHERE id IS NOT NULL AND pg_has_role(current_user,
+          (SELECT relowner FROM pg_class WHERE oid = id), 'MEMBER')), '{}') AS owned,
+        (SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout') AS "statementTimeoutMs"
+      FROM tables, pg_roles r WHERE r.rolname = current_user
+      GROUP BY r.rolsuper, r.rolbypassrls`;
+    const problems = searchRoleProblems(facts!, timeoutMs);
+    if (problems.length)
+      throw new Error(
+        `The search role would not measure product searches: ${problems.join("; ")}. Pass the restricted application role (opengeni_app) as --app-database-url.`,
+      );
+    return facts!;
+  } finally {
+    await sql.end();
+  }
 }
 
 /**
@@ -129,7 +228,33 @@ export async function verifySameDatabase(
   }
 }
 
-export async function openTarget(label: string, options: TargetOptions): Promise<BenchTarget> {
+/**
+ * Opens the target and checks its search role before anything is written.
+ * `searchTimeoutMs`: the statement timeout of the search connections (none
+ * when the run does not search).
+ */
+export async function openTarget(
+  label: string,
+  options: TargetOptions,
+  searchTimeoutMs: number | null = null,
+): Promise<BenchTarget> {
+  const target = await openUncheckedTarget(label, options, searchTimeoutMs);
+  try {
+    await verifySearchRole(target.searchUrl, searchTimeoutMs, target.searchPath);
+  } catch (error) {
+    await target.release();
+    throw error;
+  }
+  return target;
+}
+
+async function openUncheckedTarget(
+  label: string,
+  options: TargetOptions,
+  searchTimeoutMs: number | null,
+): Promise<BenchTarget> {
+  const forSearch = (url: string) =>
+    searchTimeoutMs === null ? url : searchUrl(url, searchTimeoutMs);
   if (options.databaseUrl) {
     if (!options.appDatabaseUrl)
       throw new Error("--database-url needs --app-database-url, the application role's URL");
@@ -155,7 +280,7 @@ export async function openTarget(label: string, options: TargetOptions): Promise
     return {
       admin,
       appUrl: options.appDatabaseUrl,
-      appRole: userName(options.appDatabaseUrl),
+      searchUrl: forSearch(options.appDatabaseUrl),
       serviceName,
       disposable: false,
       searchPath: options.searchPath,
@@ -175,7 +300,7 @@ export async function openTarget(label: string, options: TargetOptions): Promise
   return {
     admin: shared.admin,
     appUrl: shared.appUrl,
-    appRole: userName(shared.appUrl),
+    searchUrl: forSearch(shared.appUrl),
     serviceName,
     disposable: true,
     searchPath: undefined,
@@ -183,43 +308,7 @@ export async function openTarget(label: string, options: TargetOptions): Promise
   };
 }
 
-/**
- * Cancels a search of this run that has run longer than `timeoutMs`, so one
- * slow search cannot hold a benchmark for an hour. The driver then rejects
- * that search with SQLSTATE 57014, which `isCancelledSearch` recognizes. Only
- * this run's connections are candidates: they carry its `application_name`
- * (from `target.serviceName`), so product searches on a shared database are
- * never cancelled. Cancelling needs the privileged connection to be a
- * superuser, a member of the application role or of `pg_signal_backend`;
- * without that a timeout is only noticed when the search returns.
- */
-export function startSearchWatchdog(
-  target: Pick<BenchTarget, "admin" | "appRole" | "serviceName">,
-  timeoutMs: number,
-): () => Promise<void> {
-  const applicationName = writerApplicationName(target.serviceName);
-  const state = { running: true };
-  const loop = (async () => {
-    while (state.running) {
-      await Bun.sleep(500);
-      if (!state.running) break;
-      try {
-        await target.admin`SELECT pg_cancel_backend(pid) FROM pg_stat_activity
-          WHERE datname=current_database() AND usename=${target.appRole} AND state='active'
-            AND application_name=${applicationName}
-            AND query_start < clock_timestamp() - make_interval(secs => ${timeoutMs / 1_000})
-            AND query ILIKE '%knowledge_entry_read%'`;
-      } catch {
-        // A watchdog that cannot cancel leaves searches to finish on their own.
-      }
-    }
-  })();
-  return async () => {
-    state.running = false;
-    await loop;
-  };
-}
-
+/** A search the server cancelled at its statement timeout (SQLSTATE 57014). */
 export function isCancelledSearch(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {

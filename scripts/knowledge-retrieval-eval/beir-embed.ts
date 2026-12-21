@@ -23,6 +23,7 @@ import { withEmbeddingUsageSink } from "../../packages/documents/src/embedding-u
 import {
   checkBudget,
   costUsd,
+  RunRefused,
   SpendGuard,
   tokenPacer,
   tokensOf,
@@ -201,7 +202,7 @@ export function packBatches<T extends [string, string]>(
   for (const item of items) {
     const size = maxTokens > 0 ? tokens(item[1]) : 0;
     if (maxTokens > 0 && size > maxTokens)
-      throw new Error(
+      throw new RunRefused(
         `a text of about ${size} tokens is over --max-tokens-per-minute ${maxTokens}: raise the limit, or leave it at 0 for no pacing`,
       );
     if (current.length === BATCH_TEXTS || (maxTokens > 0 && currentTokens + size > maxTokens)) {
@@ -299,7 +300,7 @@ export async function fillCache(input: {
         spentUsd: 0,
         withinBudget: decision.allowed,
       };
-    if (!decision.allowed) throw new Error(decision.message);
+    if (!decision.allowed) throw new RunRefused(decision.message);
     const embedder = input.embedder();
     if (embedder.model !== cache.model)
       throw new Error(

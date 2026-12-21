@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reportEmbeddingUsage } from "../../packages/documents/src/embedding-usage";
 import type { DocumentEmbedder } from "../../packages/documents/src/index";
-import { SpendGuard, SpendLedger, tokensOf } from "./beir-budget";
+import { RunRefused, SpendGuard, SpendLedger, tokensOf } from "./beir-budget";
 import {
   bandedEmbedding,
   BandedDeterministicEmbedder,
@@ -619,6 +619,7 @@ describe("packing requests", () => {
   });
 
   test("refuses a single text over the limit", () => {
+    expect(() => packBatches(items(1), 10, () => 11)).toThrow(RunRefused);
     expect(() => packBatches(items(3), 1_000, (text) => (text === "text 1" ? 1_001 : 1))).toThrow(
       /about 1001 tokens is over --max-tokens-per-minute 1000/,
     );

@@ -54,7 +54,6 @@ import {
   knowledgeTableSizes,
   openTarget,
   sizeDelta,
-  startSearchWatchdog,
   takeTargetFlags,
   type BenchTarget,
 } from "./bench-knowledge-scale-target";
@@ -358,12 +357,12 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
         sharedBuffers: server?.sharedBuffers,
       });
 
-      const client = createDb(target.appUrl, {
+      // Each connection's statement_timeout stops a search at --timeout-seconds.
+      const client = createDb(target.searchUrl, {
         serviceName: target.serviceName,
         max: Math.max(4, ...options.concurrency),
         ...(target.searchPath ? { searchPath: target.searchPath } : {}),
       });
-      const stopWatchdog = startSearchWatchdog(target, options.timeoutMs);
       try {
         const shares = visibleShares(options.layout);
         const readers = options.layout.workspaces
@@ -515,7 +514,6 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
           }
         }
       } finally {
-        await stopWatchdog();
         await client.close();
       }
     } finally {
@@ -760,7 +758,11 @@ if (command !== "search" && command !== "indexing")
 const searchOptions = command === "search" ? parseSearch(rest) : null;
 const indexingOptions = command === "indexing" ? parseIndexing(rest) : null;
 const out = searchOptions?.out ?? indexingOptions?.out ?? null;
-const target = await openTarget(`knowledge-scale-${command}`, targetOptions);
+const target = await openTarget(
+  `knowledge-scale-${command}`,
+  targetOptions,
+  searchOptions?.timeoutMs ?? null,
+);
 try {
   if (searchOptions) await runSearchTiers(target, searchOptions);
   else await runIndexing(target, indexingOptions!);

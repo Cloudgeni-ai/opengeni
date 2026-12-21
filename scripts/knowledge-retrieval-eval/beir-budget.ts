@@ -139,6 +139,14 @@ export function checkBudget(input: {
   };
 }
 
+/**
+ * A run refused before it sent anything, for a reason the operator can fix:
+ * the command line prints its message alone, without a stack trace.
+ */
+export class RunRefused extends Error {
+  override name = "RunRefused";
+}
+
 export class SpendLedger {
   constructor(readonly path: string) {}
 
