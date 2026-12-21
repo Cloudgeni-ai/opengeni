@@ -27,6 +27,7 @@ import {
   SpendGuard,
   tokenPacer,
   tokensOf,
+  type BudgetDecision,
   type SpendLedger,
 } from "./beir-budget";
 import { cacheKey, type EmbeddingCache } from "./beir-embedding-cache";
@@ -234,7 +235,10 @@ export type FillResult = {
   tokens: number;
   estimateUsd: number;
   spentUsd: number;
-  /** Whether the estimate, with what the ledger already holds, fits the budget. */
+  /**
+   * Whether the estimate, with what the ledger already holds, fits the budget.
+   * Always true for a run that pays nothing (local, or nothing to embed).
+   */
   withinBudget: boolean;
 };
 
@@ -283,11 +287,13 @@ export async function fillCache(input: {
           note: input.label,
         })
       : null;
-    const decision = checkBudget({
-      spentUsd: guard?.committedUsd ?? ledger.total(),
-      estimateUsd,
-      budgetUsd: options.budgetUsd,
-    });
+    const spentSoFar = guard?.committedUsd ?? ledger.total();
+    // The budget limits paid requests only: local embeddings, or nothing
+    // left to embed, cost nothing, so earlier paid spend cannot refuse them.
+    const decision =
+      local || missing.size === 0
+        ? freeRun(spentSoFar, options.budgetUsd, local)
+        : checkBudget({ spentUsd: spentSoFar, estimateUsd, budgetUsd: options.budgetUsd });
     console.error(
       `${input.label}: ${texts} texts, ${missing.size} not cached, ${tokens.toLocaleString("en-US")} tokens at $${price}/M. ${decision.message}`,
     );
@@ -335,4 +341,16 @@ export async function fillCache(input: {
   } finally {
     spending?.release();
   }
+}
+
+/** The budget line of a run that pays for nothing: always allowed, spend reported as it stands. */
+function freeRun(spentUsd: number, budgetUsd: number, local: boolean): BudgetDecision {
+  const money = (value: number) => `$${value.toFixed(2)}`;
+  return {
+    allowed: true,
+    spentUsd,
+    estimateUsd: 0,
+    budgetUsd,
+    message: `${local ? "Local embeddings" : "Nothing to embed"}, nothing to pay; spent so far ${money(spentUsd)} of the ${money(budgetUsd)} budget.`,
+  };
 }

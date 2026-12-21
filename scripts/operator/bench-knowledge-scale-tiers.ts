@@ -4,6 +4,7 @@
  *
  *   bun scripts/operator/bench-knowledge-scale-tiers.ts search [options]
  *   bun scripts/operator/bench-knowledge-scale-tiers.ts indexing [options]
+ *   bun scripts/operator/bench-knowledge-scale-tiers.ts cleanup --organization <id> [target]
  *
  * `search` seeds each tier (long documents of about 40 chunks plus short
  * notes, spread over an organization's workspaces and its organization-wide
@@ -17,10 +18,13 @@
  * embedder with a set latency, to find what limits indexing apart from the
  * provider.
  *
+ * `cleanup` deletes a benchmark organization a failed run left in a named
+ * database, the way a finished tier deletes its own.
+ *
  * Results and how to read them: docs/benchmarks/knowledge-search-scale.md.
  * Never point this at production.
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Settings } from "@opengeni/config";
 import { searchKnowledgeEntries } from "@opengeni/core";
@@ -66,6 +70,7 @@ const USAGE = `Knowledge scale tiers.
 
   bun scripts/operator/bench-knowledge-scale-tiers.ts search [options]
   bun scripts/operator/bench-knowledge-scale-tiers.ts indexing [options]
+  bun scripts/operator/bench-knowledge-scale-tiers.ts cleanup --organization <id> [target options]
 
 search:
   --tiers 100k,1m,4m          Chunk counts to seed, one tier at a time (default 100k).
@@ -94,7 +99,10 @@ search:
   --concurrency-max-p50-ms 15000  Skip a mode's concurrency runs when its alone p50 is above this.
   --batch-entries 500         Entries per seed transaction.
   --keep                      Keep the organization (only with --database-url).
-  --out <dir>                 Also write results.json and summary.md here.
+  --out <dir>                 Also write results.json and summary.md here. A run that
+                              stops early writes what it measured to results.incomplete.json
+                              and summary.incomplete.md, and one that measured nothing
+                              writes nothing, so earlier results stay.
 
 indexing (disposable database only: the worker's claim takes every organization's jobs):
   --jobs 400                  Entries to queue per run (default 400).
@@ -104,7 +112,11 @@ indexing (disposable database only: the worker's claim takes every organization'
   --max-chunks-per-minute 0   The pass's rate cap (default 0, none; production default is 256).
   --jobs-per-round 4          Claimed per round (default 4, the production default).
   --chunks-per-request 32     Chunks per embedding request (default 32, the production default).
-  --out <dir>
+  --out <dir>                 As for search.
+
+cleanup (a named database only):
+  --organization <id>         A benchmark organization a failed run left behind (its id is in
+                              the run's error). Refused for an organization of any other name.
 
 ${TARGET_USAGE}
 `;
@@ -324,6 +336,7 @@ async function runSearchTier(target: BenchTarget, tier: number, options: SearchO
     );
   const model = options.embeddingModel ?? `bench-synthetic-${options.dimensions}`;
   const accountId = crypto.randomUUID();
+  let failure: unknown = null;
   try {
     const shape = tierShape(tier, {
       documentChunks: options.documentChunks,
@@ -552,13 +565,24 @@ async function runSearchTier(target: BenchTarget, tier: number, options: SearchO
     } finally {
       await client.close();
     }
-  } finally {
-    // Also when seeding or a search failed partway.
-    if (!target.disposable && !options.keep) {
-      console.error(`tier ${tier}: removing the benchmark organization ${accountId}`);
+  } catch (error) {
+    failure = error;
+  }
+  // Also when seeding or a search failed partway.
+  if (!target.disposable && !options.keep) {
+    console.error(`tier ${tier}: removing the benchmark organization ${accountId}`);
+    try {
       await deleteBenchmarkOrganization(target.admin, accountId, BENCHMARK_ORGANIZATION_NAME);
+    } catch (removal) {
+      // Neither error hides the other: the tier's failure, then the organization left behind.
+      if (failure) console.error(`tier ${tier} failed:`, failure);
+      throw new Error(
+        `tier ${tier}: the benchmark organization ${accountId} was not removed. Remove it with: bun scripts/operator/bench-knowledge-scale-tiers.ts cleanup --organization ${accountId} and the same target options`,
+        { cause: removal },
+      );
     }
   }
+  if (failure) throw failure;
 }
 
 /** A stand-in embedder: a fixed pool of unit vectors, after a set wait. */
@@ -580,150 +604,194 @@ function standInEmbedder(dimensions: number, latencyMs: number): DocumentService
   };
 }
 
-async function runIndexing(target: BenchTarget, options: IndexingOptions) {
-  if (!target.disposable)
+async function cleanup(targetOptions: TargetOptions, argv: string[]) {
+  const [flag, organization, ...extra] = argv;
+  if (flag !== "--organization" || !organization || extra.length)
+    throw new Error("cleanup takes --organization <id> and the target options (see --help)");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(organization))
+    throw new Error(`--organization takes an organization id, not "${organization}"`);
+  if (!targetOptions.databaseUrl)
+    throw new Error("cleanup needs --database-url: a disposable database is removed whole");
+  const target = await openTarget("knowledge-scale-cleanup", targetOptions);
+  try {
+    console.error(`removing the benchmark organization ${organization}`);
+    await deleteBenchmarkOrganization(target.admin, organization, BENCHMARK_ORGANIZATION_NAME);
+    console.error(`removed ${organization}`);
+  } finally {
+    await target.release();
+  }
+}
+
+/** Each run in a fresh disposable database, so no run indexes, or shares tables with, another's. */
+async function runIndexingRuns(targetOptions: TargetOptions, options: IndexingOptions) {
+  // Refused before connecting anywhere.
+  if (targetOptions.databaseUrl)
     throw new Error(
       "The indexing benchmark runs only on a disposable database: the worker's claim takes due jobs of every organization, so on a shared database it would index other organizations' entries with stand-in vectors.",
     );
+  for (const latencyMs of options.latencies)
+    for (const passes of options.passes) {
+      const target = await openTarget(
+        `knowledge-scale-indexing-${latencyMs}-${passes}`,
+        targetOptions,
+      );
+      try {
+        await runIndexing(target, options, latencyMs, passes);
+      } finally {
+        await target.release();
+      }
+    }
+}
+
+async function runIndexing(
+  target: BenchTarget,
+  options: IndexingOptions,
+  latencyMs: number,
+  passes: number,
+) {
+  if (!target.disposable) throw new Error("the indexing benchmark needs a disposable database");
   const dimensions = 3072;
   const client = createDb(target.appUrl, {
     serviceName: target.serviceName,
-    max: Math.max(...options.passes) * 2 + 2,
+    max: passes * 2 + 2,
   });
   try {
-    for (const latencyMs of options.latencies) {
-      for (const passes of options.passes) {
-        const documentChunks = 40;
-        const shape =
-          options.entry === "documents"
-            ? {
-                targetChunks: options.jobs * documentChunks,
-                documents: options.jobs,
-                notes: 0,
-                entries: options.jobs,
-                documentChunks: { min: documentChunks, max: documentChunks },
-              }
-            : {
-                targetChunks: options.jobs,
-                documents: 0,
-                notes: options.jobs,
-                entries: options.jobs,
-                documentChunks: { min: documentChunks, max: documentChunks },
-              };
-        const seeded = await seedTier(target.admin, {
-          shape,
-          layout: SINGLE_WORKSPACE_LAYOUT,
-          topics: 16,
-          dimensions,
-          model: "unused",
-          batchEntries: 500,
-          queueOnly: true,
-        });
-        const embedder = standInEmbedder(dimensions, latencyMs);
-        let embedWaitMs = 0;
-        let requests = 0;
-        const timed: DocumentServices["embedder"] = {
-          ...embedder,
-          embedMany: async (texts, sent) => {
-            const started = performance.now();
-            try {
-              return await embedder.embedMany(texts, sent);
-            } finally {
-              embedWaitMs += performance.now() - started;
-              requests += 1;
-            }
-          },
-        };
-        const settings = {
-          billingMode: "none",
-          usageLimitsMode: "none",
-          documentEmbeddingProvider: "openai",
-          documentEmbeddingBillingMode: "usage_only",
-          knowledgeIndexMaxChunksPerMinute: options.maxChunksPerMinute,
-          knowledgeIndexJobsPerRound: options.jobsPerRound,
-          knowledgeIndexChunksPerRequest: options.chunksPerRequest,
-        } as unknown as Settings;
-        const warnings: string[] = [];
-        const worker = createKnowledgeIndexingActivities(
-          async () =>
-            ({
-              db: client.db,
-              settings,
-              observability: {
-                warn: (message: string) => warnings.push(message),
-                incrementCounter: () => undefined,
-                setGauge: () => undefined,
-              },
-            }) as unknown as ControlActivityServices,
-          async () => ({ embedder: timed }) as DocumentServices,
-          // No Temporal activity here: no heartbeat context.
-          { liveness: { context: null } },
-        );
-        const totals = {
-          completed: 0,
-          advanced: 0,
-          deferred: 0,
-          unavailable: 0,
-          passes: 0,
-        };
+    const documentChunks = 40;
+    const shape =
+      options.entry === "documents"
+        ? {
+            targetChunks: options.jobs * documentChunks,
+            documents: options.jobs,
+            notes: 0,
+            entries: options.jobs,
+            documentChunks: { min: documentChunks, max: documentChunks },
+          }
+        : {
+            targetChunks: options.jobs,
+            documents: 0,
+            notes: options.jobs,
+            entries: options.jobs,
+            documentChunks: { min: documentChunks, max: documentChunks },
+          };
+    const seeded = await seedTier(target.admin, {
+      shape,
+      layout: SINGLE_WORKSPACE_LAYOUT,
+      topics: 16,
+      dimensions,
+      model: "unused",
+      batchEntries: 500,
+      queueOnly: true,
+    });
+    const embedder = standInEmbedder(dimensions, latencyMs);
+    let embedWaitMs = 0;
+    let requests = 0;
+    const timed: DocumentServices["embedder"] = {
+      ...embedder,
+      embedMany: async (texts, sent) => {
         const started = performance.now();
-        await Promise.all(
-          Array.from({ length: passes }, async () => {
-            for (;;) {
-              const result = await worker.indexKnowledge();
-              totals.passes += 1;
-              totals.completed += result.completed;
-              totals.advanced += result.advanced;
-              totals.deferred += result.deferred;
-              totals.unavailable += result.unavailable;
-              if (result.completed + result.advanced + result.deferred + result.unavailable === 0)
-                return;
-            }
-          }),
-        );
-        const elapsedMs = performance.now() - started;
-        const [state] = await asBenchmarkAccount(
-          target.admin,
-          seeded.accountId,
-          (tx) => tx<{ ready: number; unfinished: number; chunks: number }[]>`
+        try {
+          return await embedder.embedMany(texts, sent);
+        } finally {
+          embedWaitMs += performance.now() - started;
+          requests += 1;
+        }
+      },
+    };
+    const settings = {
+      billingMode: "none",
+      usageLimitsMode: "none",
+      documentEmbeddingProvider: "openai",
+      documentEmbeddingBillingMode: "usage_only",
+      knowledgeIndexMaxChunksPerMinute: options.maxChunksPerMinute,
+      knowledgeIndexJobsPerRound: options.jobsPerRound,
+      knowledgeIndexChunksPerRequest: options.chunksPerRequest,
+    } as unknown as Settings;
+    const warnings: string[] = [];
+    const worker = createKnowledgeIndexingActivities(
+      async () =>
+        ({
+          db: client.db,
+          settings,
+          observability: {
+            warn: (message: string) => warnings.push(message),
+            incrementCounter: () => undefined,
+            setGauge: () => undefined,
+          },
+        }) as unknown as ControlActivityServices,
+      async () => ({ embedder: timed }) as DocumentServices,
+      // No Temporal activity here: no heartbeat context.
+      { liveness: { context: null } },
+    );
+    const totals = {
+      completed: 0,
+      advanced: 0,
+      deferred: 0,
+      unavailable: 0,
+      passes: 0,
+    };
+    const started = performance.now();
+    await Promise.all(
+      Array.from({ length: passes }, async () => {
+        for (;;) {
+          const result = await worker.indexKnowledge();
+          totals.passes += 1;
+          totals.completed += result.completed;
+          totals.advanced += result.advanced;
+          totals.deferred += result.deferred;
+          totals.unavailable += result.unavailable;
+          if (result.completed + result.advanced + result.deferred + result.unavailable === 0)
+            return;
+        }
+      }),
+    );
+    const elapsedMs = performance.now() - started;
+    const [state] = await asBenchmarkAccount(
+      target.admin,
+      seeded.accountId,
+      (tx) => tx<{ ready: number; unfinished: number; chunks: number }[]>`
             SELECT count(*) FILTER (WHERE state='ready')::int AS ready,
               count(*) FILTER (WHERE state NOT IN ('ready','obsolete'))::int AS unfinished,
               (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${seeded.accountId}) AS chunks
             FROM knowledge_index_jobs WHERE account_id=${seeded.accountId}`,
-        );
-        emit({
-          kind: "indexing",
-          entry: options.entry,
-          jobs: options.jobs,
-          latencyMs,
-          passes,
-          maxChunksPerMinute: options.maxChunksPerMinute,
-          jobsPerRound: options.jobsPerRound,
-          chunksPerRequest: options.chunksPerRequest,
-          elapsedSeconds: Number((elapsedMs / 1_000).toFixed(1)),
-          readyJobs: state?.ready,
-          unfinishedJobs: state?.unfinished,
-          chunks: state?.chunks,
-          chunksPerSecond: Number(((state?.chunks ?? 0) / (elapsedMs / 1_000)).toFixed(1)),
-          jobsPerSecond: Number(((state?.ready ?? 0) / (elapsedMs / 1_000)).toFixed(2)),
-          embeddingRequests: requests,
-          // Summed over passes: with several passes it can exceed the elapsed time.
-          embeddingWaitSeconds: Number((embedWaitMs / 1_000).toFixed(1)),
-          // Elapsed time not spent waiting on the stand-in provider, per pass.
-          otherSecondsPerPass: Number(
-            ((elapsedMs * passes - embedWaitMs) / passes / 1_000).toFixed(1),
-          ),
-          warnings: [...new Set(warnings)],
-        });
-      }
-    }
+    );
+    // The pass claims every organization's due jobs: the database must hold this run's alone.
+    const [others] = await target.admin<{ jobs: number }[]>`
+      SELECT count(*)::int AS jobs FROM knowledge_index_jobs WHERE account_id <> ${seeded.accountId}`;
+    if ((others?.jobs ?? 0) > 0)
+      throw new Error(
+        `the disposable database holds ${others?.jobs} index jobs of other organizations`,
+      );
+    emit({
+      kind: "indexing",
+      entry: options.entry,
+      jobs: options.jobs,
+      latencyMs,
+      passes,
+      maxChunksPerMinute: options.maxChunksPerMinute,
+      jobsPerRound: options.jobsPerRound,
+      chunksPerRequest: options.chunksPerRequest,
+      elapsedSeconds: Number((elapsedMs / 1_000).toFixed(1)),
+      readyJobs: state?.ready,
+      unfinishedJobs: state?.unfinished,
+      chunks: state?.chunks,
+      chunksPerSecond: Number(((state?.chunks ?? 0) / (elapsedMs / 1_000)).toFixed(1)),
+      jobsPerSecond: Number(((state?.ready ?? 0) / (elapsedMs / 1_000)).toFixed(2)),
+      embeddingRequests: requests,
+      // Summed over passes: with several passes it can exceed the elapsed time.
+      embeddingWaitSeconds: Number((embedWaitMs / 1_000).toFixed(1)),
+      // Elapsed time not spent waiting on the stand-in provider, per pass.
+      otherSecondsPerPass: Number(((elapsedMs * passes - embedWaitMs) / passes / 1_000).toFixed(1)),
+      warnings: [...new Set(warnings)],
+    });
   } finally {
     await client.close();
   }
 }
 
-function markdownSummary(lines: Record<string, unknown>[]): string {
+function markdownSummary(lines: Record<string, unknown>[], finished: boolean): string {
   const out: string[] = ["# Knowledge scale tiers", ""];
+  if (!finished)
+    out.push("The run stopped early: these are the measurements it made before it stopped.", "");
   const loads = lines.filter((line) => line.kind === "load");
   if (loads.length) {
     out.push(
@@ -788,30 +856,44 @@ if (argv.includes("--help") || argv.includes("-h") || argv.length === 0) {
 }
 const [command, ...flags] = argv;
 const { target: targetOptions, rest } = takeTargetFlags(flags);
-if (command !== "search" && command !== "indexing")
-  throw new Error(`unknown command "${command}": use search or indexing (see --help)`);
+if (command !== "search" && command !== "indexing" && command !== "cleanup")
+  throw new Error(`unknown command "${command}": use search, indexing or cleanup (see --help)`);
 const searchOptions = command === "search" ? parseSearch(rest) : null;
 const indexingOptions = command === "indexing" ? parseIndexing(rest) : null;
 const out = searchOptions?.out ?? indexingOptions?.out ?? null;
+let complete = false;
 try {
   if (searchOptions) await runSearchTiers(targetOptions, searchOptions);
-  else {
-    const target = await openTarget("knowledge-scale-indexing", targetOptions);
-    try {
-      await runIndexing(target, indexingOptions!);
-    } finally {
-      await target.release();
-    }
-  }
+  else if (indexingOptions) await runIndexingRuns(targetOptions, indexingOptions);
+  else await cleanup(targetOptions, rest);
+  complete = true;
 } finally {
-  if (out) {
-    await mkdir(out, { recursive: true });
-    const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();
-    await writeFile(
-      join(out, "results.json"),
-      JSON.stringify({ command, commit, ranAt: new Date().toISOString(), lines: output }, null, 2),
-    );
-    await writeFile(join(out, "summary.md"), markdownSummary(output));
-    console.error(`Wrote ${join(out, "results.json")} and summary.md`);
-  }
+  // A run refused before it measured anything writes nothing, and one that
+  // stopped early writes beside the results, so neither replaces a saved run.
+  if (out && output.length > 0) await writeResults(out, complete);
+}
+
+async function writeResults(directory: string, finished: boolean): Promise<void> {
+  const suffix = finished ? "" : ".incomplete";
+  const results = join(directory, `results${suffix}.json`);
+  const summary = join(directory, `summary${suffix}.md`);
+  await mkdir(directory, { recursive: true });
+  const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();
+  await writeAtomically(
+    results,
+    JSON.stringify(
+      { command, commit, ranAt: new Date().toISOString(), complete: finished, lines: output },
+      null,
+      2,
+    ),
+  );
+  await writeAtomically(summary, markdownSummary(output, finished));
+  console.error(`Wrote ${results} and ${summary}`);
+}
+
+/** Writes beside the file and renames it into place, so a stopped run never leaves half a file. */
+async function writeAtomically(path: string, content: string): Promise<void> {
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, content);
+  await rename(temporary, path);
 }

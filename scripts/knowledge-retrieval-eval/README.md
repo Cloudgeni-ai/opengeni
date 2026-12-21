@@ -277,7 +277,9 @@ product's read path.
   client does not retry on its own, and rate limits, server errors and dropped
   connections are retried by the eval. A ledger line cut off by a crash stops later
   runs with its line number, because its amount is unknown. `--estimate-only`
-  prints the count and the price and calls nothing.
+  prints the count and the price and calls nothing. The budget limits paid requests
+  only: `--embeddings deterministic`, or a run with every text cached, is never
+  refused for earlier spend, which it still reports.
 
 Estimates for text-embedding-3-large, counted on 2026-12-19: FiQA 11.5 million tokens
 ($1.50); Natural Questions with 300 queries up to 1 million passages 111 million tokens

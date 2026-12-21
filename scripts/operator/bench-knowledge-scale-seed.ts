@@ -375,6 +375,15 @@ export async function deleteBenchmarkOrganization(
   name: string,
 ): Promise<void> {
   const label = `deleting ${accountId}`;
+  // Nothing is deleted from an organization that is not the benchmark's. An
+  // id with no organization has no rows (every row references it): done.
+  const [organization] = await admin<{ name: string }[]>`
+    SELECT name FROM managed_accounts WHERE id=${accountId}`;
+  if (!organization) return;
+  if (organization.name !== name)
+    throw new Error(
+      `organization ${accountId} is named "${organization.name}", not "${name}": it is not a benchmark organization, so nothing was deleted`,
+    );
   // Every step sets the organization: see asBenchmarkAccount.
   await retryingLocks(label, () =>
     asBenchmarkAccount(

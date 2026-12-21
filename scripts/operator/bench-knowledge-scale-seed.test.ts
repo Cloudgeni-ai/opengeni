@@ -44,6 +44,7 @@ let owner: postgres.Sql | null = null;
 const benchmark = crypto.randomUUID();
 const other = crypto.randomUUID();
 const unfenced = crypto.randomUUID();
+const customer = crypto.randomUUID();
 
 beforeAll(async () => {
   database = await acquireOwnerMigratedTestDatabase("bench_seed_rls");
@@ -90,12 +91,13 @@ beforeAll(async () => {
       ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;
       CREATE POLICY knowledge_tenant ON ${table} USING
         (account_id = (NULLIF(current_setting('opengeni.account_id', true), ''))::uuid);`);
-  for (const [accountId, entries] of [
-    [benchmark, 650],
-    [other, 5],
-    [unfenced, 0],
+  for (const [accountId, entries, name] of [
+    [benchmark, 650, BENCHMARK_ORGANIZATION_NAME],
+    [other, 5, BENCHMARK_ORGANIZATION_NAME],
+    [unfenced, 0, BENCHMARK_ORGANIZATION_NAME],
+    [customer, 3, "A customer"],
   ] as const) {
-    await owner`INSERT INTO managed_accounts VALUES (${accountId}, ${BENCHMARK_ORGANIZATION_NAME})`;
+    await owner`INSERT INTO managed_accounts VALUES (${accountId}, ${name})`;
     // Five workspaces, as the search tiers' layout has, each with a session.
     await owner`INSERT INTO workspaces(account_id) SELECT ${accountId}::uuid FROM generate_series(1, 5)`;
     await owner`INSERT INTO sessions SELECT id FROM workspaces WHERE account_id=${accountId}`;
@@ -150,5 +152,22 @@ describe("a seed role without BYPASSRLS", () => {
         (SELECT count(*)::int FROM knowledge_index_jobs WHERE account_id=${benchmark}) AS jobs`;
     expect(left).toEqual({ accounts: 0, workspaces: 0, entries: 0, vectors: 0, jobs: 0 });
     expect(await countSeededVectors(owner, other)).toBe(10);
+  });
+
+  test("deletes nothing of an organization with another name", async () => {
+    if (!owner || !database) return;
+    await expect(
+      deleteBenchmarkOrganization(owner, customer, BENCHMARK_ORGANIZATION_NAME),
+    ).rejects.toThrow(/is not a benchmark organization, so nothing was deleted/);
+    const [left] = await database.admin<{ accounts: number; entries: number; jobs: number }[]>`
+      SELECT (SELECT count(*)::int FROM managed_accounts WHERE id=${customer}) AS accounts,
+        (SELECT count(*)::int FROM knowledge_entries WHERE account_id=${customer}) AS entries,
+        (SELECT count(*)::int FROM knowledge_index_jobs WHERE account_id=${customer}) AS jobs`;
+    expect(left).toEqual({ accounts: 1, entries: 3, jobs: 3 });
+  });
+
+  test("an organization that was never created is already gone", async () => {
+    if (!owner) return;
+    await deleteBenchmarkOrganization(owner, crypto.randomUUID(), BENCHMARK_ORGANIZATION_NAME);
   });
 });

@@ -16,7 +16,7 @@ import {
   type BatchInput,
   type FillOptions,
 } from "./beir-embed";
-import { EmbeddingCache, truncateAndNormalize } from "./beir-embedding-cache";
+import { cacheKey, EmbeddingCache, truncateAndNormalize } from "./beir-embedding-cache";
 
 const directories: string[] = [];
 afterAll(() => {
@@ -570,6 +570,64 @@ describe("filling the cache against a shared budget", () => {
       ledger.lockSpending().release();
     } finally {
       cache.close();
+    }
+  });
+
+  test("paid spend over the budget does not refuse a run that pays nothing", async () => {
+    const root = mkdtempSync(join(tmpdir(), "beir-fill-test-"));
+    directories.push(root);
+    const ledger = new SpendLedger(join(root, "spend-ledger.jsonl"));
+    ledger.record({
+      model: "paid-model",
+      tokens: 104,
+      counted: "provider",
+      usd: 1.04,
+      note: "earlier paid run",
+    });
+    const local = new EmbeddingCache(root, "local-model", 4);
+    const paid = new EmbeddingCache(root, "model-a", 4);
+    try {
+      // Local embeddings: a fill and an estimate both go ahead and record nothing.
+      for (const estimateOnly of [false, true]) {
+        const result = await fillCache({
+          texts: texts(["alpha", "beta"]),
+          cache: local,
+          options: { ...options(1), local: true, estimateOnly },
+          ledger,
+          label: "local",
+          embedder: () => provider("local-model"),
+        });
+        expect(result.withinBudget).toBe(true);
+        expect(result.spentUsd).toBe(0);
+      }
+      expect(local.has(cacheKey("local-model", "alpha"))).toBe(true);
+      // A paid model with everything cached sends nothing, so it is not refused either.
+      paid.putMany([{ key: cacheKey("model-a", "alpha"), vector: [1, 0, 0, 0] }]);
+      const cached = await fillCache({
+        texts: texts(["alpha"]),
+        cache: paid,
+        options: options(1),
+        ledger,
+        label: "cached",
+        embedder: () => provider("model-a"),
+      });
+      expect(cached.withinBudget).toBe(true);
+      expect(ledger.total()).toBeCloseTo(1.04, 9);
+      // A paid request is still refused once the budget is spent.
+      await expect(
+        fillCache({
+          texts: texts(["gamma"]),
+          cache: paid,
+          options: options(1),
+          ledger,
+          label: "paid",
+          embedder: () => provider("model-a"),
+        }),
+      ).rejects.toBeInstanceOf(RunRefused);
+      expect(ledger.total()).toBeCloseTo(1.04, 9);
+    } finally {
+      local.close();
+      paid.close();
     }
   });
 
