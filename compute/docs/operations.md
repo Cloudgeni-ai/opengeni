@@ -423,7 +423,9 @@ installs three units:
 - `compute-host.service`, the agent, which checks before every start that
   the mounted state volume is the recorded one and that its certificate,
   Firecracker and kernel are there (`check-host`), and runs
-  with `KillMode=process` so a restart leaves its VMs running. Each start
+  with `KillMode=process` so a restart leaves its VMs running (but see
+  [A machine going down](#a-machine-going-down) for a power-off or
+  restart of the machine, and its `TimeoutStopSec=90s`). Each start
   records what it uses (`agent-inputs`: the release, `installed.env`,
   `host.env`, `ca.pem`, the base image and the unit as systemd loaded it)
   under `/run`, with the start's invocation id, and `install.sh` restarts
@@ -436,6 +438,49 @@ installs three units:
   short the wakes it began. Files `host.env` names (such as credentials)
   and `systemctl set-environment` are not part of what is recorded: after
   changing only those, restart the agent yourself.
+
+#### A machine going down
+
+A planned power-off or restart of the machine (a `systemctl reboot`, an
+OS upgrade's reboot, a cloud's planned maintenance that shuts the machine
+down cleanly) stops the agent before the guard. An agent stopped as its
+machine goes down first puts every sandbox that has a VM (Running,
+Paused, Compressed) to Saved, its memory on the state volume, through the
+ordinary sleep request
+([ADR 50](adr/0050-a-machine-going-down-saves-its-vms-first.md)). After
+the boot each wakes from its memory image with its programs, instead of
+booting afresh with what its guest had written to its disk. An agent
+restarted or upgraded while the machine stays up leaves its VMs running,
+as always.
+
+- It spends at most `COMPUTE_GOING_DOWN_SAVE_SECS` in `host.env` (or
+  `--going-down-save-secs N` in `COMPUTE_HOST_ARGS`; empty means 60, and
+  `0` saves none). The smallest saves go first, at most `--limit save=N`
+  (16) at once. What is not saved by then (the budget ran out, no room on
+  the state volume, a save failed) keeps its VM, which ends with the
+  machine as before.
+- `compute-host.service` sets `TimeoutStopSec=90s`: the budget and about
+  30 s for the rest of the stop. To raise the budget, raise it to the
+  budget plus 30 s in a drop-in, or systemd kills the agent mid-save.
+- The agent's journal says `the machine is going down: saving every
+  sandbox's VM first`, then `saved before the machine went down` with
+  `saved`, `left`, `failed` and `took_ms`, and warns about each sandbox
+  it did not save, with why. Each save's steps are the usual events.
+- New wakes are refused while it saves, and holds are let go. A held
+  sandbox keeps its hold on disk and wakes after the boot.
+- The lease is renewed meanwhile, so the save does not count toward
+  `OpenGeniComputeHostUnreachable`, but the machine goes down that much
+  later.
+- A save writes its sandbox's memory to the state volume, so it needs the
+  room any save needs. A sandbox whose sleep rules keep no memory
+  (`keep_memory` off) has no room booked for a save ahead, so on a full
+  volume its save is refused; drain such a host first when its sandboxes
+  matter.
+- An OS upgrade that changes the host kernel or Firecracker can make
+  images unreadable (Upgrades, The host kernel; Firecracker): keep the
+  previous Firecracker with `--retained-firecracker` when its snapshot
+  format changes. An image refused a few times in a row is given up, and
+  the sandbox boots from its disk, as it would have without the save.
 
 #### A host that shares its machine
 
@@ -454,7 +499,9 @@ leave the machine's other work room outside the share. Then:
   (`compute-host guard-stopped`) kills every VM, as a reset would, and
   restarts the agent if it runs, which starts a new guard. An upgrade
   hands the guard over instead (`compute-host hand-over-guard`), and the
-  VMs stay. The hook says in the guard's journal what it did;
+  VMs stay. The hook says in the guard's journal what it did. As the
+  machine goes down, the agent has saved the VMs it could first (A
+  machine going down), so the hook finds only those left;
 - `host-setup` loads no watchdog, leaves transparent huge pages as the
   machine has them unless they are `always` (then `madvise`), and sizes
   the swap file and zswap's pool from the share;
@@ -1398,7 +1445,11 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     `OpenGeniComputeHostGivenUp`, but fires this too if fencing it is
     slow or keeps failing (`OpenGeniComputeHostGiveUpFailing`). A
     planned reboot that keeps a host holding sandboxes away for over about
-    80 seconds fires it too; silence it for planned maintenance.
+    80 seconds fires it too; silence it for planned maintenance. Such a
+    reboot loses nothing the agent saved first (see
+    [A machine going down](#a-machine-going-down)): the lease is renewed
+    while it saves, so the 80 seconds count from after the save, and the
+    host registers again only once its old lease has lapsed.
   - `OpenGeniComputeFleetFull`: the host group is at its maximum size
     (`compute_fleet_group_size` against `compute_fleet_group_max_size`)
     and no live host can promise `computeControl.alerts.spareMemoryMib`
@@ -1739,8 +1790,9 @@ just filesystem space, for a disk refusal.
   guard's stop hook leaves the VMs to the new guard, and restarts the
   service.
   A dedicated host going down (a power-off or restart, from the machine
-  or its cloud) stops its guard too, after the agent: the guard stops the
-  VMs, then lengthens the watchdog to 10 minutes as it ends (its log says
+  or its cloud) stops its guard too, after the agent, which has saved
+  the VMs it could first (Hosts, A machine going down): the guard stops
+  the VMs left, then lengthens the watchdog to 10 minutes as it ends (its log says
   `the machine is going down`), so the machine powers off or restarts
   once, as asked, and is reset only if it hangs on its way down. Before,
   the watchdog reset the machine 3 s after the guard ended: a power-off

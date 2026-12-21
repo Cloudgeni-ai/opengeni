@@ -34,8 +34,8 @@ use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 use crate::bench::{BenchArgs, bench, exec};
 use crate::policy::{
-    guarantee_vm_processors, host_policy, limit_vm_memory, memory_total_mib, processor_share,
-    vm_oom_score_adj,
+    GOING_DOWN_SAVE_SECS, going_down_save_secs, guarantee_vm_processors, host_policy,
+    limit_vm_memory, memory_total_mib, processor_share, vm_oom_score_adj,
 };
 
 /// How long a template's freshly booted guest may take to become ready.
@@ -285,6 +285,18 @@ struct ServeArgs {
     /// not empty (a fleet host's `host.env`), else the default.
     #[arg(long, value_parser = policy::parse_vm_oom_score_adj, allow_negative_numbers = true)]
     vm_oom_score_adj: Option<i32>,
+    /// How many seconds the agent may spend, when it is asked to stop as
+    /// its machine shuts down or restarts, putting every sandbox that has
+    /// a VM to saved, its memory on this host's disk, so that each wakes
+    /// after the boot with its programs instead of booting afresh (ADR
+    /// 50). What is not saved by then ends with the machine, as before; 0
+    /// saves none. An agent asked to stop at any other time, as for a
+    /// restart or an upgrade, leaves its VMs running for the next, as
+    /// always. The service's stop timeout must allow this and some 30
+    /// seconds more. Defaults to `COMPUTE_GOING_DOWN_SAVE_SECS` where that
+    /// is set and not empty (a fleet host's `host.env`), else 60.
+    #[arg(long)]
+    going_down_save_secs: Option<u64>,
     /// Push idle sandboxes deeper when available memory drops below this,
     /// then ask sandboxes in use above their request to give memory back.
     /// Given with `--memory-high-mib` or not at all. Defaults on 4 KiB
@@ -460,7 +472,8 @@ struct ServeArgs {
 impl ServeArgs {
     /// Takes what a fleet host's `host.env` sets for the flags that were
     /// not given: the sandboxes' share of memory and the VMs'
-    /// out-of-memory score (ADR 26).
+    /// out-of-memory score (ADR 26), and how long saving before the
+    /// machine goes down may take (ADR 50).
     fn read_host_env(&mut self) -> anyhow::Result<()> {
         let env = |name| std::env::var(name).ok();
         self.memory_total_mib = memory_total_mib(
@@ -471,6 +484,10 @@ impl ServeArgs {
             self.vm_oom_score_adj,
             env("COMPUTE_VM_OOM_SCORE_ADJ").as_deref(),
         )?;
+        self.going_down_save_secs = Some(going_down_save_secs(
+            self.going_down_save_secs,
+            env("COMPUTE_GOING_DOWN_SAVE_SECS").as_deref(),
+        )?);
         Ok(())
     }
 
@@ -662,13 +679,7 @@ async fn guard(config: GuardConfig, log: Option<&Lossy>) -> anyhow::Result<()> {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
         }
-        let going_down = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            tokio::task::spawn_blocking(compute_host::fleet::machine_going_down),
-        )
-        .await
-        .is_ok_and(|asked| asked.unwrap_or(false));
-        asked.ask(going_down);
+        asked.ask(machine_going_down().await);
     });
     let guarded =
         tokio::task::spawn_blocking(move || compute_host::fleet::run_guard(&config, &stop)).await?;
@@ -678,6 +689,19 @@ async fn guard(config: GuardConfig, log: Option<&Lossy>) -> anyhow::Result<()> {
         let _ = log.flush_within(compute_host::fleet::GUARD_STEP);
     }
     guarded
+}
+
+/// Whether the machine is going down, as systemd says (see
+/// [`compute_host::fleet::machine_going_down`]): asked on a blocking
+/// thread and not for long, so a stop never waits on systemd. One that
+/// does not say in time is taken as not going down.
+async fn machine_going_down() -> bool {
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(compute_host::fleet::machine_going_down),
+    )
+    .await
+    .is_ok_and(|asked| asked.unwrap_or(false))
 }
 
 async fn agent_main(cli: Cli) -> anyhow::Result<()> {
@@ -867,6 +891,7 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
     let memory_profile = args.memory_profile.map_or_else(chosen_memory_profile, Ok)?;
     let sample_every = Duration::from_secs(1);
     args.read_host_env()?;
+    let serving = Serving::new(socket, &args);
     let mut policy = host_policy(&args, memory_profile, sample_every)?;
     let share = processor_share(&args, &policy);
     let engine = Firecracker::new(FirecrackerConfig {
@@ -957,7 +982,7 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
         engine,
         args.store,
         threads,
-        socket,
+        serving,
         canary,
         fleet.zip(prepared),
     ))
@@ -1008,7 +1033,7 @@ async fn run_with_store(
     engine: Firecracker,
     store: Option<String>,
     threads: Threads,
-    socket: PathBuf,
+    serving: Serving,
     canary: Option<CanaryConfig>,
     fleet: Option<(FleetConfig, Prepared)>,
 ) -> anyhow::Result<()> {
@@ -1017,7 +1042,7 @@ async fn run_with_store(
             fleet.is_none(),
             "a host in a fleet needs a store in object storage"
         );
-        return run_agent(config, engine, NoStore, socket, canary, None).await;
+        return run_agent(config, engine, NoStore, serving, canary, None).await;
     };
     if let Some(chunked) = Chunked::from_url(&store)? {
         let chunked = chunked
@@ -1032,21 +1057,22 @@ async fn run_with_store(
                 chunked.with_pointers(Arc::new(pointers)).with_clock(clock),
                 prepared.gate.clone(),
             );
-            return run_agent(
+            // Boxed: the agent and everything it was given are large.
+            return Box::pin(run_agent(
                 config,
                 engine,
                 leased,
-                socket,
+                serving,
                 canary,
                 Some((fleet, prepared)),
-            )
+            ))
             .await;
         }
         chunked
             .check_pointers()
             .await
             .with_context(|| format!("{store} cannot keep this host's pointers"))?;
-        return run_agent(config, engine, chunked, socket, canary, None).await;
+        return Box::pin(run_agent(config, engine, chunked, serving, canary, None)).await;
     }
     anyhow::ensure!(
         fleet.is_none(),
@@ -1055,14 +1081,35 @@ async fn run_with_store(
     // Fine for tests and a single machine, but an archive there does not
     // survive losing this host.
     tracing::warn!(%store, "archives go to a directory on this host, not off it");
-    run_agent(config, engine, Directory::new(store), socket, canary, None).await
+    run_agent(config, engine, Directory::new(store), serving, canary, None).await
+}
+
+/// Where the agent serves its tools, and what it does as it stops.
+#[derive(Debug)]
+struct Serving {
+    /// The agent's socket.
+    socket: PathBuf,
+    /// How long it may spend saving VMs when it is asked to stop as its
+    /// machine goes down; zero for none (`--going-down-save-secs`).
+    going_down_save: Duration,
+}
+
+impl Serving {
+    /// Serving on `socket` as `args` ask, once their `host.env` is read.
+    fn new(socket: PathBuf, args: &ServeArgs) -> Self {
+        let secs = args.going_down_save_secs.unwrap_or(GOING_DOWN_SAVE_SECS);
+        Self {
+            socket,
+            going_down_save: Duration::from_secs(secs),
+        }
+    }
 }
 
 async fn run_agent<S: Store>(
     config: HostConfig,
     engine: Firecracker,
     store: S,
-    socket: PathBuf,
+    serving: Serving,
     canary: Option<CanaryConfig>,
     fleet: Option<(FleetConfig, Prepared)>,
 ) -> anyhow::Result<()> {
@@ -1098,13 +1145,22 @@ async fn run_agent<S: Store>(
     let mut terminate = tokio::signal::unix::signal(SignalKind::terminate())?;
     // `asked`: the agent stops because it was asked to, by a signal.
     let (result, asked) = tokio::select! {
-        result = serve(local, &socket) => (result.context("serving"), false),
+        result = serve(local, &serving.socket) => (result.context("serving"), false),
         result = tokio::signal::ctrl_c() => (result.map_err(Into::into), true),
         _ = terminate.recv() => (Ok(()), true),
         result = agent => (result.map_err(Into::into), false),
         result = in_fleet => (result.context("in the fleet"), false),
     };
+    // Asked to stop as its machine goes down, the agent saves its VMs
+    // first, which the machine's going down would otherwise end (ADR 50);
+    // asked to stop at any other time, it leaves them running for the
+    // next agent to take back.
+    let budget = serving.going_down_save;
+    let save_first = saves_first(asked && result.is_ok(), budget, machine_going_down()).await;
     let stopping = async {
+        if save_first {
+            save_before_going_down(&handle, budget).await;
+        }
         // Stopped by a signal, the agent did not get to it: the agent
         // links' sessions are on disk before the next agent reads them.
         if let Some(links) = links {
@@ -1131,6 +1187,36 @@ async fn run_agent<S: Store>(
         compute_host::fleet::stopped::leave_mark(&root);
     }
     result
+}
+
+/// Whether an agent that stops saves its VMs first: only one `asked` to
+/// stop that stops cleanly, with a `budget`, as its machine is `going_down`,
+/// which is asked last and only then.
+async fn saves_first(
+    asked: bool,
+    budget: Duration,
+    going_down: impl Future<Output = bool>,
+) -> bool {
+    asked && !budget.is_zero() && going_down.await
+}
+
+/// Puts every sandbox with a VM to saved within `budget`, as the machine
+/// goes down, and says how that went. While it runs the lease is still
+/// renewed, and the service's requests are refused, as they are as any
+/// agent stops.
+async fn save_before_going_down(handle: &compute_host::Handle, budget: Duration) {
+    tracing::info!(
+        budget_secs = budget.as_secs(),
+        "the machine is going down: saving every sandbox's VM first"
+    );
+    let saves = handle.save_before_going_down(budget).await;
+    tracing::info!(
+        saved = saves.saved,
+        left = saves.left,
+        failed = saves.failed,
+        took_ms = u64::try_from(saves.took.as_millis()).unwrap_or(u64::MAX),
+        "saved before the machine went down"
+    );
 }
 
 /// How long a stopping agent waits for its last events to be exported,
@@ -1189,6 +1275,56 @@ mod tests {
             Command::Serve(args) => Ok(*args),
             _ => unreachable!("parsed serve"),
         }
+    }
+
+    /// `--going-down-save-secs` takes whole seconds, 0 included, and is
+    /// absent unless given, so that `host.env` or the default decides.
+    #[test]
+    fn the_going_down_save_secs_flag() {
+        assert_eq!(serve_args(&[]).unwrap().going_down_save_secs, None);
+        for (flag, secs) in [
+            (&["--going-down-save-secs", "120"][..], 120),
+            (&["--going-down-save-secs=30"], 30),
+            (&["--going-down-save-secs", "0"], 0),
+        ] {
+            let args = serve_args(flag).unwrap_or_else(|error| panic!("{flag:?}: {error}"));
+            assert_eq!(args.going_down_save_secs, Some(secs), "{flag:?}");
+        }
+        for wrong in ["-1", "1.5", "60s", ""] {
+            assert!(
+                serve_args(&["--going-down-save-secs", wrong]).is_err(),
+                "{wrong}"
+            );
+        }
+    }
+
+    /// The flag wins over `host.env`, and the budget it gives is what the
+    /// stop is given.
+    #[test]
+    fn the_going_down_budget_is_the_flag_then_host_env_then_a_minute() {
+        let mut args = serve_args(&["--going-down-save-secs", "7"]).unwrap();
+        args.going_down_save_secs =
+            Some(going_down_save_secs(args.going_down_save_secs, Some("120")).unwrap());
+        let serving = Serving::new(PathBuf::from("/s"), &args);
+        assert_eq!(serving.going_down_save, Duration::from_secs(7));
+        let mut args = serve_args(&[]).unwrap();
+        args.going_down_save_secs =
+            Some(going_down_save_secs(args.going_down_save_secs, Some("")).unwrap());
+        let serving = Serving::new(PathBuf::from("/s"), &args);
+        assert_eq!(serving.going_down_save, Duration::from_mins(1));
+    }
+
+    /// Saving first needs all three: asked to stop, a budget, and the
+    /// machine going down; systemd is not asked unless the first two hold,
+    /// so a restart or an upgrade never waits on it.
+    #[tokio::test]
+    async fn only_an_agent_asked_to_stop_as_its_machine_goes_down_saves_first() {
+        let minute = Duration::from_mins(1);
+        let never_asked = || async { panic!("asked whether the machine goes down") };
+        assert!(!saves_first(false, minute, never_asked()).await);
+        assert!(!saves_first(true, Duration::ZERO, never_asked()).await);
+        assert!(!saves_first(true, minute, async { false }).await);
+        assert!(saves_first(true, minute, async { true }).await);
     }
 
     /// `--vm-oom-score-adj` takes the kernel's range but the unkillable

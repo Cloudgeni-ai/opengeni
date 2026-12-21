@@ -157,6 +157,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                         .map(|view| (view.state.level, view.step)),
                 );
             }
+            Command::GoingDown(ask) => self.on_going_down(ask),
         }
     }
 
