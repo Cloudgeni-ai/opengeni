@@ -279,6 +279,111 @@ due jobs), and needs disk for the cache plus about 13 GB of database per million
 `--dimensions`, `--modes`, `--parallel` (searches at once, default 8) and
 `--timeout-seconds` (default 300; a cancelled search scores as returning nothing).
 
+- **Pacing.** `--max-tokens-per-minute` keeps the embedding requests under a token rate
+  in any 60 seconds; a refused request counts too. Set it below the deployment's limit,
+  and use a deployment of its own: a 429 slows everyone on a shared deployment. A 429
+  or 5xx is retried up to 8 times with backoff (2 s doubling, at most 60 s).
+- **Fill the cache first.** `--embed-only` embeds and stops, so a long paid fill can run
+  on its own and every later run reads the cache. Runs that only search
+  (`--modes keyword`) skip the indexing pass; the exact reference reads the cache.
+- **In a Kubernetes pod**, set `enableServiceLinks: false`: service links inject
+  variables such as `OPENGENI_API_PORT=tcp://...` that make `getSettings()` fail. The
+  dataset download needs `curl` and `unzip`. A pgvector sidecar listening on
+  `127.0.0.1:61440` (the harness's `postgres` login, password `x`) with
+  `OPENGENI_TEST_PG_NATIVE=1` is a disposable database, and the cache belongs on a
+  volume (6.5 GB for Natural Questions at 1 million).
+
+### Results: staging run with text-embedding-3-large
+
+These numbers come from a run on Opengeni **staging** infrastructure, 2026-12-20 to
+2026-12-21. The harness ran at commit `a86352491a`, in a pod of the staging cluster. It
+used a disposable pgvector sidecar database in the same pod (PostgreSQL 16, pgvector
+0.8.7, 3 CPUs, 9 GB, `shared_buffers` 3 GB); staging's own database was not used.
+Embeddings came from **text-embedding-3-large** at 3,072 dimensions, on an Azure OpenAI
+deployment created for this run alone. The 1,536 and 1,024 dimension rows are cut from
+those same cached vectors.
+
+**Spend: $15.94** (122.6 million tokens, every request counted by the provider): FiQA
+$1.50, Natural Questions up to 1 million passages $14.44, queries under a cent. The
+estimates printed before the paid calls matched the provider's token counts exactly.
+Paced at 750,000 tokens a minute, the fill took 15 minutes for FiQA and 2.5 hours for
+Natural Questions.
+
+Latencies are of this small sidecar, often with two runs sharing its 3 CPUs; they show
+relative cost, not product latency. For product latency at scale, see
+[the staging tiers](../../docs/benchmarks/knowledge-search-scale.md#staging-run-1-million-and-4-million-chunks).
+
+**FiQA**, the whole corpus (57,638 passages, 71,337 chunks), every test query (648),
+8 searches at once:
+
+| Dims | Search | recall@5 | recall@10 | nDCG@10 | MRR@10 | Relevant in model copy | Model copy shows half | p50 | p95 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3,072 | exact | 52.2% | 61.1% | 0.532 | 0.614 | | | | |
+| 1,536 | exact | 51.5% | 61.2% | 0.529 | 0.608 | | | | |
+| 1,024 | exact | 51.5% | 60.4% | 0.523 | 0.600 | | | | |
+| - | keyword | 1.5% | 1.7% | 0.016 | 0.024 | 3.4% | 0.2% | 7.0 s | 12.1 s |
+| 3,072 | vector | 52.2% | 61.1% | 0.532 | 0.614 | 80.7% | 18.2% | 35.5 s | 41.5 s |
+| 3,072 | hybrid | 49.4% | 57.6% | 0.501 | 0.580 | 77.3% | 16.7% | 38.9 s | 43.2 s |
+| 1,536 | vector | 51.5% | 61.2% | 0.529 | 0.608 | 80.4% | 18.7% | 31.9 s | 35.7 s |
+| 1,536 | hybrid | 49.0% | 57.6% | 0.497 | 0.574 | 77.2% | 16.8% | 36.9 s | 43.0 s |
+| 1,024 | vector | 51.5% | 60.4% | 0.523 | 0.600 | 80.1% | 18.8% | 36.7 s | 41.2 s |
+| 1,024 | hybrid | 49.0% | 56.8% | 0.491 | 0.567 | 76.5% | 17.0% | 42.0 s | 78.9 s |
+
+For a relevant passage found by vector search, the model copy showed 29% of its
+characters on average and the complete tool response 76%.
+
+**Natural Questions**, 300 sampled test queries (377 judged passages), corpora of
+100,000, 300,000 and 1,000,000 passages (104,465 and 313,157 chunks at the first two).
+Keyword and the exact reference ran at every size, 8 searches at once. Vector and
+hybrid ran at 3,072 dimensions, 4 searches at once:
+
+| Passages | Dims | Search | recall@5 | recall@10 | nDCG@10 | MRR@10 | Relevant in model copy | Model copy shows half | p50 | p95 |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 3,072 | exact | 98.3% | 99.2% | 0.949 | 0.939 | | | | |
+| 100,000 | 1,536 | exact | 98.3% | 99.2% | 0.953 | 0.946 | | | | |
+| 100,000 | 1,024 | exact | 98.3% | 99.2% | 0.948 | 0.938 | | | | |
+| 100,000 | - | keyword | 2.8% | 2.8% | 0.027 | 0.028 | 3.0% | 0.3% | 13.2 s | 23.9 s |
+| 100,000 | 3,072 | vector | 98.3% | 99.2% | 0.949 | 0.939 | 99.7% | 33.7% | 24.7 s | 27.2 s |
+| 100,000 | 3,072 | hybrid | 96.0% | 98.4% | 0.923 | 0.908 | 99.0% | 33.0% | 30.6 s | 33.5 s |
+| 300,000 | 3,072 | exact | 96.3% | 97.8% | 0.889 | 0.869 | | | | |
+| 300,000 | 1,536 | exact | 96.9% | 97.8% | 0.894 | 0.877 | | | | |
+| 300,000 | 1,024 | exact | 96.3% | 97.7% | 0.894 | 0.877 | | | | |
+| 300,000 | - | keyword | 2.8% | 2.8% | 0.027 | 0.028 | 3.0% | 0.3% | 39.3 s | 74.5 s |
+| 300,000 | 3,072 | vector | 96.3% | 97.8% | 0.889 | 0.869 | 98.3% | 33.0% | 92.6 s | 99.8 s |
+| 300,000 | 3,072 | hybrid | 92.4% | 96.6% | 0.855 | 0.828 | 97.3% | 31.3% | 109.2 s | 114.5 s |
+| 1,000,000 | 3,072 | exact | 88.8% | 93.4% | 0.781 | 0.750 | | | | |
+| 1,000,000 | 1,536 | exact | 88.3% | 93.6% | 0.786 | 0.756 | | | | |
+| 1,000,000 | 1,024 | exact | 88.1% | 94.3% | 0.780 | 0.747 | | | | |
+| 1,000,000 | - | keyword | 2.5% | 2.8% | 0.025 | 0.025 | 3.0% | 0.3% | 113.0 s | 148.3 s |
+
+No search timed out and no hybrid search fell back to keyword.
+
+What the run shows:
+
+- **Vector search scores exactly what the exact reference scores**, at every size and
+  dimension measured: today's read path compares every visible chunk, with no
+  approximate index. So the exact rows are also what the product's vector mode would
+  score, and the 1 million rows stand in for the vector search that was not run there
+  (vector and hybrid at 1 million would have taken days on this sidecar).
+- **Hybrid scores a little below vector**: about 3.5 points of recall@10 on FiQA, and
+  0.8 and 1.2 on Natural Questions at 100,000 and 300,000 passages. The keyword half
+  adds poor candidates more often than it rescues a passage the vectors missed.
+- **Keyword mode finds almost nothing on natural-language questions** (under 3% recall),
+  because it requires every word of the query. This is the mode as it is, not a
+  judgement of keyword retrieval (BEIR reports nDCG@10 of 0.236 for BM25 on FiQA).
+- **1,536 and 1,024 dimensions lose almost nothing.** On FiQA recall@10 moves by under
+  a point; on Natural Questions the three sizes are within 1 point at every corpus
+  size, and 1,024 is not worse at 1 million passages. A third of the vector storage
+  would keep the quality.
+- **Distractors cost recall.** Natural Questions recall@10 falls from 99.2% at 100,000
+  passages to 97.8% at 300,000 and 93.4% at 1 million; nDCG@10 falls from 0.949 to
+  0.781, so relevant passages also rank lower. A company corpus grows the same way.
+- **The model copy is the bottleneck after retrieval.** A relevant passage is among the
+  model copy's cards for 77% to 81% of FiQA queries and 97% to 99.7% of Natural
+  Questions queries, but that copy shows at least half of the passage for only about
+  17% to 34% of queries. On average the model copy shows 27% to 46% of a relevant passage's
+  characters, and the complete tool response 71% to 99%.
+
 ### First results: one laptop run, keyword only
 
 One run on 2026-12-19, on top of commit `5804897352`, on the laptop and database
@@ -288,9 +393,8 @@ described in [the scale benchmark](../../docs/benchmarks/knowledge-search-scale.
 resource whose only deployment is a chat model, so the first embedding request failed
 with `DeploymentNotFound`. Per the rules above the run stopped there; no other
 credential was used. Embedding spend: $0, and the spend ledger is empty. So there are
-no vector or hybrid quality numbers yet, and no 3,072 / 1,536 / 1,024 comparison.
-Rerun with a configured embedding deployment (text-embedding-3-large: about $16 for
-FiQA plus Natural Questions up to a million passages).
+no vector or hybrid quality numbers in this run, and no 3,072 / 1,536 / 1,024
+comparison; the staging run above has them.
 
 FiQA, the whole corpus, every test query, keyword mode, 10 results, 8 searches at once:
 

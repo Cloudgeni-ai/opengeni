@@ -218,14 +218,28 @@ role's URL to search with, and the database name again:
 
 ```sh
 bun scripts/operator/bench-knowledge-scale-tiers.ts search --tiers 1m \
+  --embedding-model text-embedding-3-large \
   --database-url "$STAGING_OWNER_URL" \
   --app-database-url "$STAGING_APP_URL" \
   --confirm-write opengeni --search-path <schema> --out /tmp/knowledge-scale-staging
 ```
 
-It creates a new organization with five workspaces, seeds it, measures, and deletes
-the organization at the end (`--keep` keeps it). The privileged role must be able to
-insert into the Knowledge tables under row-level security (the seeder sets the
+`--embedding-model` is required with `--database-url`: give the deployment's embedding
+model (`OPENGENI_DOCUMENT_EMBEDDING_MODEL`, default `text-embedding-3-large`), with
+`--dimensions` at its size (3,072 by default). The deployment's worker re-indexes any
+ready job whose vectors were made with another model or size, so seeded vectors labelled
+anything else would be re-embedded, for real money, by the deployment's provider.
+
+It creates a new organization named `Knowledge scale benchmark` with five workspaces,
+seeds it, measures, and deletes the organization at the end, also when a step fails
+(`--keep` keeps it). The delete removes the index jobs, then the entries 300 at a time,
+each batch its own short transaction, and then the organization row: one cascading
+delete of a million-chunk organization holds that row for minutes, and staging requests
+that touch it queue behind it. Each step retries a deadlock or lock timeout. Removing
+the 4 million tier took about 50 minutes on staging. The space the rows took is given
+back to the operating system only when nothing was written after them (see
+[the staging run](#staging-run-1-million-and-4-million-chunks)). The privileged role
+must be able to insert into the Knowledge tables under row-level security (the seeder sets the
 organization and workspace settings for each batch), and to cancel the application
 role's backends for the timeout watchdog (superuser, a member of the application
 role, or `pg_signal_backend`). Other organizations' Knowledge is in the same tables,
@@ -360,3 +374,117 @@ dimensions, 4 jobs per round and 32 chunks per request:
   designed: 1 million chunks take about 65 hours and 4 million about 260 hours (11 days).
   Without the cap, a provider that answers a 32-chunk request in 250 ms allows about 68
   chunks a second for one workspace: about 16 hours for 4 million.
+
+### Staging run: 1 million and 4 million chunks
+
+These are numbers from a run on Opengeni **staging** on 2026-12-20, not production numbers.
+Staging's PostgreSQL is Azure Database for PostgreSQL Flexible Server: Standard_E4ds_v5
+(4 vCores, 32 GB), PostgreSQL 16.15, pgvector 0.8.2, `shared_buffers` 8 GB, 512 GB
+Premium SSD (P20, 2,300 IOPS). Its schema was staging's deployed release, with
+`knowledge_entry_read` and the other search functions as deployed there. The client
+was a pod in the staging cluster running this branch's harness (1 million at
+`76425d2d3a`, 4 million at `ba931ea77c`). The database also served staging's own traffic
+and its other organizations' Knowledge during the run, which is part of the result.
+
+Each tier was its own `Knowledge scale benchmark` organization, removed after the run,
+with seeded vectors labelled `text-embedding-3-large` at 3,072 dimensions so the staging
+worker left them alone. Options: `--samples 5 --warmups 1 --min-samples 2
+--cell-budget-seconds 300 --timeout-seconds 120`, concurrency 1, 4 and 16 at 1 million
+and 1 and 4 at 4 million, 2 rounds each.
+
+| Tier | Entries | Chunks | Load | Chunks/s | Vector table | Keyword projection | All Knowledge tables |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 37,037 | 999,953 | 1,095 s | 913 | 15.25 GB | 2.15 GB | 18.21 GB |
+| 4,000,000 | 148,148 | 3,999,976 | 4,078 s | 981 | 60.87 GB | 8.12 GB | 72.17 GB |
+
+Searches, milliseconds for one whole search call, 5 results and 3 passages per entry,
+one search at a time. "Timed out" means a search passed 120 s and was cancelled; that
+cell then stopped, so its p50 and p95 are of the searches that finished before it.
+
+| Tier | Reader | Visible | Keyword p50 / p95 | Vector p50 / p95 | Hybrid p50 / p95 |
+| ---: | --- | ---: | --- | --- | --- |
+| 1,000,000 | large | 70% | 3,024 / 3,950 | timed out | timed out |
+| 1,000,000 | medium | 30% | 2,008 / 2,277 | 60,609 / 68,763 | 53,708 / 103,636 |
+| 1,000,000 | small | 19% | 1,015 / 1,176 | 34,359 / 63,642 | 33,893 / 35,719 |
+| 1,000,000 | tiny | 11% | 710 / 768 | 25,333 / 37,110 | 37,398 / 42,508 |
+| 1,000,000 | empty (organization only) | 10% | 1,089 / 1,129 | 17,129 / 26,796 | 35,109 / 48,282 |
+| 4,000,000 | large | 70% | 18,141 / 51,555 | timed out | timed out |
+| 4,000,000 | medium | 30% | 11,582 / 12,570 | timed out | timed out |
+| 4,000,000 | small | 19% | 10,641 / 12,913 | timed out | timed out |
+| 4,000,000 | tiny | 11% | 9,224 / 20,079 | 83,367 / 88,536 (2 searches, then a time-out) | 96,281 (1 search, then a time-out) |
+| 4,000,000 | empty (organization only) | 10% | 3,633 / 11,270 | 74,278 / 101,685 (4 searches) | 93,053 / 107,900 (3 searches, then a time-out) |
+
+Every keyword search finished, 5 samples a cell. At 4 million the vector and hybrid cells
+of the large, medium and small readers timed out on their first search.
+
+At once, large reader, 1 million chunks:
+
+| Mode | At once | Searches/s | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| keyword | 1 | 0.16 | 3,034 | 9,155 |
+| keyword | 4 | 0.66 | 5,932 | 6,195 |
+| keyword | 16 | 0.49 | 31,956 | 33,599 |
+
+Vector and hybrid were skipped at 1 million because a single search timed out. At
+4 million every mode was skipped: the large reader's single keyword search took 18.1 s
+at the median, above the 15 s limit (`--concurrency-max-p50-ms`).
+
+What this run shows:
+
+- **Keyword search does not hold up past a million chunks.** About 1 to 3 s at a million
+  chunks, 4 to 18 s at 4 million. With 16 at once on staging the large reader's keyword
+  search served fewer searches a second than with 4 at once.
+- **Vector and hybrid search do not work at this scale.** At a million chunks they take
+  17 to 61 s for readers who see 10% to 30%, and time out for the reader who sees 70%.
+  At 4 million only the readers who see 10% to 11% (about 400,000 chunks) finish at
+  all, in 74 to 108 s. As on the laptop, the time follows the chunks the reader can
+  see, not the matches.
+- **Loading is not the problem.** Set-based seeding wrote about 950 chunks a second on
+  staging, so the 4 million tier took 68 minutes, and it needs about 18 GB of database
+  per million chunks at 3,072 dimensions, before any vector index.
+
+#### Indexing throughput at a realistic provider latency
+
+The indexing mode refuses a shared database, so this ran on 2026-12-21 in a pod of the
+staging cluster against its own disposable pgvector sidecar (PostgreSQL 16, pgvector
+0.8.7, 2 CPUs), at `ba931ea77c`. It used 200 queued documents of 40 chunks each
+(8,000 chunks) at 3,072 dimensions, with 4 jobs per round, 32 chunks per request, and
+no rate cap. The stand-in provider waited 300 ms or 800 ms per request, about the range
+of a real embedding request of 32 chunks.
+
+| Stand-in provider latency | Passes at once | Seconds | Chunks/s | Waiting on the provider | Other seconds per pass |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 300 ms | 1 | 139.3 | 57.4 | 120.5 s | 18.8 |
+| 300 ms | 4 | 138.9 | 57.6 | 120.5 s | 108.7 |
+| 800 ms | 1 | 339.4 | 23.6 | 320.7 s | 18.7 |
+| 800 ms | 4 | 340.1 | 23.5 | 320.8 s | 259.9 |
+
+- **The provider is almost all of the time.** The 400 requests wait 120 s at 300 ms and
+  321 s at 800 ms, one after another. The worker and the database add about 19 s for
+  8,000 chunks.
+- **More passes do not help**, for the reason found on the laptop: a workspace's jobs
+  are indexed one request at a time inside its usage lock. Four passes spent the extra
+  time waiting for that lock.
+- **At these rates one workspace's 4 million chunks take 19 hours (300 ms) to 47 hours
+  (800 ms)** without a cap. With the production cap of 256 chunks a minute it is about
+  260 hours, whatever the provider's speed.
+
+**Cleanup.** Both organizations and every row they owned are gone (no organization
+named `Knowledge scale benchmark` remains). Staging database size, `pg_database_size`:
+
+| When | Size |
+| --- | ---: |
+| Before the runs | 136.3 GB |
+| After the 1 million tier was removed (autovacuum gave the space back) | 137.0 GB |
+| After the 4 million tier was removed, autovacuum and a manual `VACUUM` | 209.8 GB |
+
+The 1 million tier's space went back to the operating system because it sat at the end
+of the table files. The 4 million tier's did not. While it was loaded, staging wrote new
+Knowledge rows of its own organizations after it, at the end of
+`knowledge_entry_vectors` and its TOAST table. `VACUUM` only gives back trailing empty
+pages, so it removed none. About 72 GB is now free space inside the Knowledge tables:
+PostgreSQL reuses it for new rows, but the files stay that size. Returning it to the
+operating system needs `VACUUM FULL` or `pg_repack` on those tables, which lock or
+rewrite them and were deliberately not run. When a staging run's footprint must go back
+to the operating system, run the largest tier while staging writes little Knowledge,
+or plan that rewrite.
