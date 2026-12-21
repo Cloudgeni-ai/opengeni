@@ -18,12 +18,14 @@ import {
   getLatestSessionModelContext,
   hydrateModelContextSnapshotFromValues,
   initializeSessionStartAtomically,
+  ModelContextSnapshotContentCache,
   persistAttemptToolCatalog,
   persistModelContextSnapshot,
   writeSessionContentBlobs,
   withRlsContext,
 } from "../src";
 import { rawRows } from "../src/database";
+import { redactJsonValue, secretRedactionMarker } from "../src/session-secret-redaction-text";
 import * as schema from "../src/schema";
 
 describe("session content codec", () => {
@@ -223,7 +225,234 @@ chunk blob body item store write update build test check change error path type 
       "Invalid snapshot content refs",
     );
   });
+
+  test("an Anthropic snapshot stores where its body holds the instructions and tools", () => {
+    const { snapshot } = anthropicSnapshot(1, "hi");
+    const encoded = encodeModelContextSnapshotContent(snapshot);
+    expect(encoded.refs.bodyFields).toEqual(["instructions", "tools"]);
+    expect(encoded.blobs.get(encoded.refs.instructions)).toEqual({
+      concat: [
+        ["system", 0, "text"],
+        ["system", 1, "text"],
+      ],
+    });
+    // The tool template keeps everything but the text the body holds.
+    const tools = encoded.blobs.get(encoded.refs.tools) as {
+      value: Array<Record<string, unknown>>;
+    };
+    expect(tools.value.map((tool) => [tool.name, tool.description, tool.schema])).toEqual([
+      ["search", null, null],
+      ["fetch", null, null],
+    ]);
+    // The instructions and tools are stored once (in the body), not twice.
+    const fieldBytes = (refs: typeof encoded.refs, blobs: ReadonlyMap<string, unknown>) =>
+      Buffer.byteLength(
+        JSON.stringify([blobs.get(refs.instructions), blobs.get(refs.tools)]),
+        "utf8",
+      );
+    const asValues = encodeModelContextSnapshotContent({
+      ...snapshot,
+      providerRequest: { ...snapshot.providerRequest!, body: "{}" },
+    });
+    expect(fieldBytes(encoded.refs, encoded.blobs) * 20).toBeLessThan(
+      fieldBytes(asValues.refs, asValues.blobs),
+    );
+    const hydrated = hydrateModelContextSnapshotFromValues(
+      encoded.stored,
+      encoded.refs,
+      encoded.blobs,
+    );
+    expect(hydrated).toEqual(snapshot);
+    expect(canonicalJsonForContentDigest(hydrated)).toBe(canonicalJsonForContentDigest(snapshot));
+  });
+
+  test("a field the body does not hold exactly keeps storing its value", () => {
+    const { snapshot, body } = anthropicSnapshot(1, "hi");
+    const parsed = JSON.parse(body) as {
+      system: Array<{ text: string }>;
+      tools: Array<Record<string, unknown>>;
+    };
+    const encode = (
+      change: (copy: typeof parsed) => void,
+      edit?: Partial<ModelContextSnapshot>,
+    ) => {
+      const copy = structuredClone(parsed);
+      change(copy);
+      const changed: ModelContextSnapshot = {
+        ...snapshot,
+        ...edit,
+        providerRequest: { ...snapshot.providerRequest!, body: JSON.stringify(copy) },
+      };
+      return { ...encodeModelContextSnapshotContent(changed), changed };
+    };
+    // Different instructions text: only the tools are located.
+    const instructions = encode((copy) => {
+      copy.system[1]!.text = "Another tail.";
+    });
+    expect(instructions.refs.bodyFields).toEqual(["tools"]);
+    expect(instructions.blobs.get(instructions.refs.instructions)).toBe(snapshot.instructions);
+    // A renamed or missing tool: the tools are stored as values.
+    const renamed = encode((copy) => {
+      copy.tools[1]!.name = "other";
+    });
+    expect(renamed.refs.bodyFields).toEqual(["instructions"]);
+    expect(renamed.blobs.get(renamed.refs.tools)).toEqual(snapshot.tools);
+    const missing = encode((copy) => {
+      copy.tools.pop();
+    });
+    expect(missing.refs.bodyFields).toEqual(["instructions"]);
+    // Only what matches is spliced; a different description stays in the template.
+    const description = encode((copy) => {
+      copy.tools[0]!.description = "Changed";
+    });
+    const template = description.blobs.get(description.refs.tools) as {
+      value: Array<Record<string, unknown>>;
+    };
+    expect(template.value[0]!.description).toBe(snapshot.tools[0]!.description);
+    expect(template.value[0]!.schema).toBeNull();
+    expect(
+      hydrateModelContextSnapshotFromValues(
+        description.stored,
+        description.refs,
+        description.blobs,
+      ),
+    ).toEqual(description.changed);
+    // A body that is not an object, and a body that owns its instructions
+    // (Responses: empty snapshot fields), store every field as before.
+    const notJson = encodeModelContextSnapshotContent({
+      ...snapshot,
+      providerRequest: { ...snapshot.providerRequest!, body: "not json" },
+    });
+    expect(notJson.refs.bodyFields).toBeUndefined();
+    const responses = encode(() => undefined, { instructions: "", tools: [] });
+    expect(responses.refs.bodyFields).toBeUndefined();
+  });
+
+  test("only a body that JSON.parse reads as an object gets body fields, cached or not", () => {
+    const { snapshot: original, body } = anthropicSnapshot(1, "token 123456789012 ok");
+    // The released reader parses the whole body; this is exactly what it does.
+    const releasedReaderParses = (text: string) => {
+      try {
+        JSON.parse(text);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const marker = secretRedactionMarker("secret");
+    const withNumber = body.replace('"max_tokens":1024', '"max_tokens":123456789012');
+    // A scrub rewrites the number in the body text to a bare marker.
+    const scrubbed = redactJsonValue(
+      { ...original, providerRequest: { ...original.providerRequest!, body: withNumber } },
+      [{ marker, redact: (text) => text.replaceAll("123456789012", marker) }],
+    );
+    expect(scrubbed.matches).toBeGreaterThan(0);
+    expect(scrubbed.value.providerRequest!.body).toContain(`"max_tokens":${marker}`);
+    const cases: Array<[string, ModelContextSnapshot, boolean]> = [
+      ["valid", original, true],
+      ["trailing whitespace", withBody(original, `${body}\n `), true],
+      ["truncated", withBody(original, body.slice(0, -1)), false],
+      ["trailing bytes", withBody(original, `${body}x`), false],
+      ["a second value", withBody(original, `${body}{}`), false],
+      ["garbage in a message", withBody(original, body.replace('ok"}]', 'ok"},]')), false],
+      ["bare redaction marker", scrubbed.value, false],
+      // Before the arrays the next body could otherwise be checked from.
+      [
+        "garbage before the arrays",
+        withBody(original, body.replace('1024,"system"', '1024x,"system"')),
+        false,
+      ],
+      [
+        "a changed number before the arrays",
+        withBody(original, body.replace('1024,"system"', '2048,"system"')),
+        true,
+      ],
+    ];
+    for (const [name, snapshot, located] of cases) {
+      const text = snapshot.providerRequest!.body!;
+      expect([name, releasedReaderParses(text)]).toEqual([name, located]);
+      const uncached = encodeModelContextSnapshotContent(snapshot);
+      // A cache that just encoded the valid body checks this one from it.
+      const cache = new ModelContextSnapshotContentCache();
+      encodeModelContextSnapshotContent(original, cache);
+      const cached = encodeModelContextSnapshotContent(snapshot, cache);
+      expect([name, cached.refs]).toEqual([name, uncached.refs]);
+      expect([name, uncached.refs.bodyFields]).toEqual([
+        name,
+        located ? ["instructions", "tools"] : undefined,
+      ]);
+      expect(
+        hydrateModelContextSnapshotFromValues(uncached.stored, uncached.refs, uncached.blobs),
+      ).toEqual(snapshot);
+    }
+  });
+
+  test("body members are read as JSON.parse reads them: escaped and repeated keys", () => {
+    const { snapshot, body } = anthropicSnapshot(1, "hi");
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    const system = JSON.stringify(parsed.system);
+    const tools = JSON.stringify(parsed.tools);
+    const encode = (text: string) => {
+      const value = withBody(snapshot, text);
+      const uncached = encodeModelContextSnapshotContent(value);
+      const cache = new ModelContextSnapshotContentCache();
+      encodeModelContextSnapshotContent(snapshot, cache);
+      expect(encodeModelContextSnapshotContent(value, cache).refs).toEqual(uncached.refs);
+      expect(
+        hydrateModelContextSnapshotFromValues(uncached.stored, uncached.refs, uncached.blobs),
+      ).toEqual(value);
+      return uncached.refs.bodyFields;
+    };
+    // An escaped key is the same key; the last of a repeated key is the value.
+    expect(
+      encode(
+        `{"model":"m","\\u0073ystem":${system},"tools":"stale","tools":${tools},"messages":[]}`,
+      ),
+    ).toEqual(["instructions", "tools"]);
+    expect(encode(`{"system":${system},"tools":${tools},"system":"Other.","messages":[]}`)).toEqual(
+      ["tools"],
+    );
+    // A nested `system` is not the body's.
+    expect(encode(`{"messages":[{"system":${system}}],"tools":${tools}}`)).toEqual(["tools"]);
+  });
+
+  test("a cached body that drops items after a shared separator is refused", () => {
+    const { snapshot, body } = anthropicSnapshot(1, "hi");
+    // Many short items, so a sealed chunk of the body ends right after a `,`.
+    // The runtime's member order: the history first, then `system` and `tools`.
+    const items = Array.from({ length: 40_000 }, (_, index) => String(index % 10)).join(",");
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    const previous = `{"model":"claude","max_tokens":1024,"messages":[${items}],"stream":true,"system":${JSON.stringify(parsed.system)},"tools":${JSON.stringify(parsed.tools)}}`;
+    expect(previous).not.toBe(body);
+    const chunks = chunkTextByContent(previous);
+    let offset = 0;
+    let cut = -1;
+    for (const chunk of chunks.slice(0, -1)) {
+      offset += chunk.length;
+      if (previous[offset - 1] === "," && previous.indexOf("]", offset) > offset + 10) {
+        cut = offset;
+        break;
+      }
+    }
+    expect(cut).toBeGreaterThan(0);
+    // Keep that `,` and drop every item after it: `[..., ]` is not JSON.
+    const dangling = `${previous.slice(0, cut)}${previous.slice(previous.indexOf("]", cut))}`;
+    expect(() => JSON.parse(dangling)).toThrow();
+    const cache = new ModelContextSnapshotContentCache();
+    expect(
+      encodeModelContextSnapshotContent(withBody(snapshot, previous), cache).refs.bodyFields,
+    ).toEqual(["instructions", "tools"]);
+    const refused = encodeModelContextSnapshotContent(withBody(snapshot, dangling), cache);
+    expect(refused.refs.bodyFields).toBeUndefined();
+    expect(refused.refs).toEqual(
+      encodeModelContextSnapshotContent(withBody(snapshot, dangling)).refs,
+    );
+  });
 });
+
+function withBody(snapshot: ModelContextSnapshot, body: string): ModelContextSnapshot {
+  return { ...snapshot, providerRequest: { ...snapshot.providerRequest!, body } };
+}
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -332,6 +561,63 @@ function snapshotFixture(requestIndex: number, body: string): ModelContextSnapsh
   };
 }
 
+/** Bytes of the session's stored blob values (their JSON text). */
+async function blobBytes(scope: Awaited<ReturnType<typeof fixture>>): Promise<number> {
+  const [row] = await shared!.admin<{ bytes: string }[]>`
+    select coalesce(sum(octet_length(value::text)), 0)::text as bytes
+    from session_content_blobs
+    where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}`;
+  return Number(row!.bytes);
+}
+
+/**
+ * A native Anthropic Messages request as the runtime captures it: the
+ * instructions split into a cached prefix and a tail, and each tool's
+ * description and schema in the body.
+ */
+function anthropicSnapshot(
+  requestIndex: number,
+  conversation: string,
+): { snapshot: ModelContextSnapshot; body: string } {
+  const prefix = "You are a careful assistant who reads the docs first. ".repeat(300);
+  const tail = "Today is a weekday.";
+  const tools = ["search", "fetch"].map((name) => ({
+    name,
+    description: `Use ${name} to look things up in the documentation. `.repeat(80),
+    input_schema: {
+      type: "object",
+      properties: { query: { type: "string", description: `What to ${name}. `.repeat(40) } },
+      required: ["query"],
+    },
+  }));
+  const body = JSON.stringify({
+    model: "claude",
+    max_tokens: 1024,
+    system: [
+      { type: "text", text: prefix, cache_control: { type: "ephemeral" } },
+      { type: "text", text: tail },
+    ],
+    messages: [{ role: "user", content: conversation }],
+    tools,
+  });
+  const snapshot: ModelContextSnapshot = {
+    ...snapshotFixture(requestIndex, body),
+    instructions: `${prefix}${tail}`,
+    layers: [],
+    tools: tools.map((tool) => ({
+      name: tool.name,
+      type: "function",
+      visibility: "eager",
+      description: tool.description,
+      schema: tool.input_schema,
+      utf8Bytes: Buffer.byteLength(JSON.stringify(tool), "utf8"),
+      estimatedTokens: 300,
+    })),
+  };
+  snapshot.providerRequest = { ...snapshot.providerRequest!, provider: "anthropic" };
+  return { snapshot, body };
+}
+
 async function blobCount(scope: Awaited<ReturnType<typeof fixture>>): Promise<number> {
   return await withRlsContext(
     client.db,
@@ -388,6 +674,55 @@ describe("session content blobs in PostgreSQL", () => {
     expect(stored!.contentRefs).not.toBeNull();
     expect(stored!.snapshot.instructions).toBe("");
     expect(stored!.snapshot.providerRequest?.body).toBeNull();
+  });
+
+  test("Anthropic snapshots round-trip exactly without a second copy of instructions and tools", async () => {
+    if (!available) return;
+    const located = await fixture();
+    const asValues = await fixture();
+    const requests = [1, 2, 3].map((index) =>
+      anthropicSnapshot(index, `question ${index} `.repeat(200)),
+    );
+    for (const { snapshot } of requests) {
+      await persistModelContextSnapshot(client.db, { ...located, snapshot });
+      expect((await getLatestSessionModelContext(client.db, located)).snapshot).toEqual(snapshot);
+      // The same requests with the fields stored as values (a body that does
+      // not hold them), for comparison.
+      const parsed = JSON.parse(snapshot.providerRequest!.body!) as Record<string, unknown>;
+      const body = JSON.stringify({ ...parsed, system: "Other.", tools: [] });
+      await persistModelContextSnapshot(client.db, {
+        ...asValues,
+        snapshot: { ...snapshot, providerRequest: { ...snapshot.providerRequest!, body } },
+      });
+    }
+    const [refs] = await shared!.admin<{ refs: { bodyFields?: string[] } }[]>`
+      select content_refs as refs from session_attempt_model_context_snapshots
+      where attempt_id = ${located.attemptId}`;
+    expect(refs!.refs.bodyFields).toEqual(["instructions", "tools"]);
+    // No stored blob is a second copy of the instructions or tools.
+    const { instructions, tools } = requests[0]!.snapshot;
+    const [copies] = await shared!.admin<{ count: string }[]>`
+      select count(*)::text as count from session_content_blobs
+      where workspace_id = ${located.workspaceId} and session_id = ${located.sessionId}
+        and (value = ${shared!.admin.json(instructions)}::jsonb
+          or value = ${shared!.admin.json(tools as never)}::jsonb)`;
+    expect(Number(copies!.count)).toBe(0);
+    // The located session stores little beyond the distinct body chunks; the
+    // comparison session stores the instructions and tools as values too.
+    const chunks = new Set(
+      requests.flatMap(({ snapshot }) => chunkTextByContent(snapshot.providerRequest!.body!)),
+    );
+    const chunkBytes = [...chunks].reduce(
+      (total, chunk) => total + Buffer.byteLength(JSON.stringify(chunk), "utf8"),
+      0,
+    );
+    const fields = Buffer.byteLength(JSON.stringify([instructions, tools]), "utf8");
+    expect(await blobBytes(located)).toBeLessThan(chunkBytes + fields * 0.2);
+    const [valueCopies] = await shared!.admin<{ count: string }[]>`
+      select count(*)::text as count from session_content_blobs
+      where workspace_id = ${asValues.workspaceId} and session_id = ${asValues.sessionId}
+        and value = ${shared!.admin.json(instructions)}::jsonb`;
+    expect(Number(valueCopies!.count)).toBe(1);
   });
 
   test("a string that is itself JSON round-trips as the same text", async () => {

@@ -4,8 +4,8 @@ ARG NODE_VERSION=24.24.0
 ARG NPM_VERSION=11.21.3
 # Debian's Chromium, from one retained debian-security snapshot: the live
 # archive drops a version once Debian updates it.
-ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
-ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
+ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.159-1~deb13u1
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261220T084516Z
 # Whether a build checks the current state of Debian's archives
 # (debian-archives), so a build cache never replays a package step older than
 # them: `fetch` or `off`. `off` is for a builder whose daemon cannot reach
