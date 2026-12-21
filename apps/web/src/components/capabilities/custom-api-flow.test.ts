@@ -807,7 +807,18 @@ describe("custom API sign-in app form", () => {
     });
     expect(customApiPreviewConnection(state)).toBeNull();
     expect(state.connection?.id).toBe("c1");
-    // Back to the first source, it is used again.
+    // Another API's preview completes without it, leaving review/Install unbound...
+    for (const action of customApiPreviewActions(
+      {
+        kind: "preview",
+        preview: { ...basePreview, providerDomain: "other.example.test" },
+      },
+      { connection: null, adopt: false, previewError: () => ({ type: "reset" }) },
+    )) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.connection).toBeNull();
+    // ...and going back to the first source still uses the account just connected.
     state = customApiFlowReducer(state, {
       type: "draft",
       patch: { url: "https://api.example.test/openapi.json" },
