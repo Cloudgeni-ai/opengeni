@@ -323,19 +323,24 @@ export async function getAppPackageSnapshot(
 
 /**
  * Mark a saved state as gone back to (by this request), so "Restore previous
- * version" offers the one before it and a retry still finds it.
+ * version" offers the one before it and a retry still finds it. Whether this
+ * request holds it: false when another request went back to it first.
  */
 export async function consumeAppPackageSnapshot(
   db: Database,
   workspaceId: string,
   input: { snapshotId: string; restoreKey: string },
-): Promise<void> {
-  await withWorkspaceRls(db, workspaceId, async (tx) => {
-    await tx.execute(
+): Promise<boolean> {
+  return await withWorkspaceRls(db, workspaceId, async (tx) => {
+    const [row] = await rawRows<{ consumed_restore_key: string | null }>(
+      tx,
       sql`update app_package_snapshots
-        set consumed_at = now(), consumed_restore_key = ${input.restoreKey}
+        set consumed_at = coalesce(consumed_at, now()),
+          consumed_restore_key = ${input.restoreKey}
         where workspace_id = ${workspaceId}::uuid and id = ${input.snapshotId}::uuid
-          and consumed_at is null`,
+          and (consumed_at is null or consumed_restore_key = ${input.restoreKey})
+        returning consumed_restore_key`,
     );
+    return row?.consumed_restore_key === input.restoreKey;
   });
 }

@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
+import { requireAppDataReader } from "../app-data-audience";
 import {
   asAppAutomation,
   liveMemberGrant,
   markToolData,
   memberMayUseSource,
   memberToolInventory,
-  requireToolDataReader,
   siteToolDataTarget,
   type SiteToolDataSource,
 } from "../site-tool-data";
@@ -62,16 +62,20 @@ import {
   claimAppServerHostCall,
   finishAppServerRun,
   getAppServerDeployment,
+  getAppServerGrant,
   getAppServerManifest,
   getAppServerRun,
+  getAppServerSite,
   getVerifiedSubjectEmail,
   listAppServerRuns,
+  recordAppServerGrant,
   SiteDataError,
   startAppServerRun,
   summarizeAppServerRuns,
   workspaceMemberDisplayName,
   WorkspaceArtifactOperationError,
   type AppServerDeployment,
+  type AppServerGrant,
   type SiteDataCaller,
   type SiteDataWriteOp,
 } from "@opengeni/db";
@@ -109,14 +113,17 @@ import { mintAppServerRunToken, verifyAppServerRunToken } from "./token";
  * small server program. It runs in its own Cloudflare Dynamic Worker
  * isolate that the Sites gateway loads, as the app and never as the viewer:
  *
- * - Authority: the person who made the version current (its latest publish
- *   or rollback), while they are still a live member who manages the app
- *   (and, when the code lists vault secrets, may use workspace secrets),
- *   like a webhook's or a shared sync's owner. The code reaches only
+ * - Authority: the app's own principal `server:<appId>`, owned by the
+ *   workspace. Each version's code (by digest) is granted to it once, by the
+ *   person who made the version current while they manage the app (and, for
+ *   vault secrets or tools with outside hosts, are a workspace admin who may
+ *   use secrets); after that its runs depend on no one person. The code
+ *   reaches only
  *   - tools its server manifest declares, on the workspace's shared
  *     connections (or servers configured for the whole workspace without
  *     accounts), never anyone's personal connection;
- *   - the app's shared data, as its own principal `server:<appId>`;
+ *   - the app's shared data, as that principal (shared-account data only
+ *     into members-only collections);
  *   - HTTPS to the hosts the version lists, with vault secrets the version
  *     lists filled into headers under the workspace's own vault reach.
  * - The viewer's identity is passed to the code as data; their credentials
@@ -529,11 +536,11 @@ async function resolveSecretHeaders(
 // --- authority -------------------------------------------------------------------
 
 const DEPLOYER_CANNOT_MANAGE =
-  "The person who published this version can no longer manage the app, so its server code is paused. Someone who manages the app should publish it again.";
+  "This version's server code isn't granted to the app yet, and the person who made it current can no longer manage the app, so it is paused. Someone who manages the app should publish it again.";
 const DEPLOYER_CANNOT_SEND_TOOL_DATA_OUT =
-  "This version's server code calls tools and lists outside hosts, and the person who made it current isn't a workspace admin, so it is paused. A workspace admin should publish it again.";
+  "This version's server code calls tools and lists outside hosts, and it isn't granted to the app yet: the person who made it current isn't a workspace admin, so it is paused. A workspace admin should publish it again.";
 const DEPLOYER_CANNOT_USE_SECRETS =
-  "This version's server code uses vault secrets, and the person who made it current isn't a workspace admin who may use them, so it is paused. A workspace admin should publish it again.";
+  "This version's server code uses vault secrets, and it isn't granted to the app yet: the person who made it current isn't a workspace admin who may use them, so it is paused. A workspace admin should publish it again.";
 
 /** The deployer's own live workspace grant; null once they are gone. */
 async function deployerGrant(
@@ -553,7 +560,8 @@ async function deployerGrant(
  * accounts, so it runs only for a signed-in member of the app's workspace,
  * and each call only for a member who may use that tool or secret themselves
  * (docs/app-server-code.md, "Who may run it"). Whatever the app's sharing
- * setting, guests, invited people and other outsiders are refused.
+ * setting, guests, invited people and other outsiders are refused. What it
+ * stores goes only into members-only collections ("Data from shared accounts").
  */
 export function appServerReachesSharedAccounts(manifest: AppServerManifest): boolean {
   return (manifest.tools?.length ?? 0) > 0 || manifest.secrets.length > 0;
@@ -571,22 +579,55 @@ function viewerSubjectOf(viewerId: string | null | undefined): string | null {
   return viewerId?.startsWith("user:") ? viewerId.slice("user:".length) || null : null;
 }
 
-type ServerAuthority = { grant: AccessGrant; access: SiteDataAccess };
+/**
+ * The app's own principal as a workspace service: the tool gateway gives a
+ * service only the workspace's shared accounts, never anyone's own.
+ */
+export function appServerPrincipalGrant(
+  scope: { accountId: string; workspaceId: string },
+  siteId: string,
+): AccessGrant {
+  return {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    subjectId: `server:${siteId}`,
+    principalKind: "service",
+    permissions: [],
+  };
+}
+
+type ServerAuthority = {
+  grant: AccessGrant;
+  access: SiteDataAccess;
+  /** Declared server id -> connector, as granted (`AppServerGrant.toolConnectors`). */
+  toolConnectors: Readonly<Record<string, string>>;
+};
 
 /**
- * The authority a run's calls use: the app's own principal `server:<appId>`
- * (a manager-level writer of shared data), while the deployer is still a
- * live member who manages the app.
+ * The grant of a version's code to the app's principal. Code granted on this
+ * app before (the same digest) runs on that grant, also after a rollback to
+ * it by anyone. Other code is granted by the person who made it current,
+ * while they are still a live member who manages the app and, for code with
+ * vault secrets or with tools and outside hosts, a workspace admin who may
+ * use secrets: the same checks a publish makes, so a rollback or a duplicate
+ * grants nothing its actor couldn't publish. `record: false` (the status
+ * line) only checks.
  */
-async function serverAuthority(
+async function appServerGrantFor(
   deps: AppServerDeps,
   deployment: AppServerDeployment,
-): Promise<ServerAuthority> {
-  const grant = await deployerGrant(deps, deployment);
-  if (!grant) throw forbidden(DEPLOYER_CANNOT_MANAGE, { reason: "deployer_cannot_manage" });
+  manifest: AppServerManifest,
+  options: { record: boolean },
+): Promise<AppServerGrant | Pick<AppServerGrant, "toolConnectors">> {
+  const scope = { accountId: deployment.accountId, workspaceId: deployment.workspaceId };
+  const digest = appServerDigest(manifest);
+  const granted = await getAppServerGrant(deps.db, scope, deployment.siteId, digest);
+  if (granted) return granted;
+  const person = await deployerGrant(deps, deployment);
+  if (!person) throw forbidden(DEPLOYER_CANNOT_MANAGE, { reason: "deployer_cannot_manage" });
   let deployer: SiteDataAccess;
   try {
-    deployer = await resolveSiteDataAccess(deps, grant, deployment.siteId);
+    deployer = await resolveSiteDataAccess(deps, person, deployment.siteId);
   } catch (error) {
     if (
       error instanceof SiteDataError &&
@@ -597,20 +638,63 @@ async function serverAuthority(
   }
   if (deployer.caller.role !== "manager")
     throw forbidden(DEPLOYER_CANNOT_MANAGE, { reason: "deployer_cannot_manage" });
-  if (deployer.site.status !== "active") throw forbidden("This app is archived");
-  // A rollback or a duplicate makes its actor the deployer without a new
-  // publish check, so secrets are checked against the deployer on every run.
-  if ((deployment.manifest?.secrets.length ?? 0) > 0 && !mayUseWorkspaceSecrets(grant))
+  if (manifest.secrets.length > 0 && !mayUseWorkspaceSecrets(person))
     throw forbidden(DEPLOYER_CANNOT_USE_SECRETS, { reason: "deployer_cannot_use_secrets" });
-  if (
-    deployment.manifest &&
-    sendsToolDataOut(deployment.manifest) &&
-    !mayUseWorkspaceSecrets(grant)
-  )
+  if (sendsToolDataOut(manifest) && !mayUseWorkspaceSecrets(person))
     throw forbidden(DEPLOYER_CANNOT_SEND_TOOL_DATA_OUT, {
       reason: "deployer_cannot_send_tool_data_out",
     });
+  if (!options.record) return { toolConnectors: {} };
+  // A declared tool may name the granting person's own account route (as
+  // their chats list it): keep the connector it belongs to, so runs use the
+  // workspace's shared account of that connector.
+  const toolConnectors: Record<string, string> = {};
+  const declared = appServerDeclaredTools(manifest);
+  if (declared.length > 0) {
+    let inventory: SiteToolAccountInventory;
+    try {
+      inventory = await (deps.appServerToolInventory ?? readSiteToolAccountInventory)(deps, person);
+    } catch {
+      throw new AppServerError(
+        "unavailable",
+        "The workspace's connections can't be read right now. Try again shortly.",
+      );
+    }
+    for (const tool of declared) {
+      const account = inventory.accounts.find((item) => item.serverId === tool.serverId);
+      if (account && account.canonicalServerId !== tool.serverId)
+        toolConnectors[tool.serverId] = account.canonicalServerId;
+    }
+  }
+  return await recordAppServerGrant(deps.db, scope, {
+    siteId: deployment.siteId,
+    digest,
+    toolConnectors,
+    grantedBySubjectId: deployment.deployerSubjectId,
+  });
+}
+
+/**
+ * The authority a run's calls use: the app's own principal `server:<appId>`
+ * (a manager-level writer of shared data), once the version's code is
+ * granted to it. Shared-account code writes only into members-only
+ * collections, which the store checks in each write's own transaction.
+ */
+async function serverAuthority(
+  deps: AppServerDeps,
+  deployment: AppServerDeployment,
+  options: { record: boolean } = { record: true },
+): Promise<ServerAuthority> {
+  const manifest = deployment.manifest;
+  if (!manifest)
+    throw new AppServerError("not_found", "This app has no server code", {
+      reason: "no_server_code",
+    });
   const scope = { accountId: deployment.accountId, workspaceId: deployment.workspaceId };
+  const site = await getAppServerSite(deps.db, scope, deployment.siteId);
+  if (!site) throw new AppServerError("not_found", "This app no longer exists");
+  if (site.status !== "active") throw forbidden("This app is archived");
+  const granted = await appServerGrantFor(deps, deployment, manifest, options);
   const principal = `server:${deployment.siteId}`;
   const caller: SiteDataCaller = {
     ...scope,
@@ -620,12 +704,14 @@ async function serverAuthority(
     actor: principal,
     framed: false,
     chainDepth: APP_SERVER_CHAIN_DEPTH,
+    ...(appServerReachesSharedAccounts(manifest) ? { sharedAccount: true } : {}),
   };
   const limits = siteDataLimits(deps.settings);
   return {
-    grant,
+    grant: appServerPrincipalGrant(scope, deployment.siteId),
+    toolConnectors: granted.toolConnectors,
     access: {
-      site: deployer.site,
+      site,
       caller,
       subjectId: null,
       store: siteDataStore(deps.db, deps.settings),
@@ -663,7 +749,7 @@ function runStateFor(
   runId: string,
 ): RunState {
   const now = Date.now();
-  const key = `${deployment.workspaceId}:${deployment.siteId}:${deployment.versionId}:${deployment.deployerSubjectId}`;
+  const key = `${deployment.workspaceId}:${deployment.siteId}:${deployment.versionId}:${deployment.manifest?.digest ?? ""}`;
   const existing = runStates.get(runId);
   if (existing && existing.key === key && existing.expiresAt > now) return existing;
   if (runStates.size >= RUN_STATE_MAX)
@@ -679,17 +765,21 @@ function runStateFor(
 
 /**
  * The connectors a version's data may come from: its declared tools' routes
- * (through the deployer's inventory, kept in `cache` for the run) and the vault.
+ * (through the app principal's inventory, kept in `cache` for the run) and
+ * the vault.
  */
 async function toolDataSourcesOf(
   deps: AppServerDeps,
   manifest: AppServerManifest,
-  grant: AccessGrant,
+  authority: Pick<ServerAuthority, "grant" | "toolConnectors">,
   cache: { inventory?: Promise<SiteToolAccountInventory> | undefined },
 ): Promise<SiteToolDataSource[]> {
   let inventory: SiteToolAccountInventory | null = null;
   try {
-    cache.inventory ??= (deps.appServerToolInventory ?? readSiteToolAccountInventory)(deps, grant);
+    cache.inventory ??= (deps.appServerToolInventory ?? readSiteToolAccountInventory)(
+      deps,
+      authority.grant,
+    );
     inventory = await cache.inventory;
   } catch {
     cache.inventory = undefined;
@@ -700,10 +790,17 @@ async function toolDataSourcesOf(
       inventory?.accounts.find((account) => account.serverId === tool.serverId)
         ?.canonicalServerId ??
       appServerBoundConnector(manifest.accountRoutes, tool.serverId) ??
+      authority.toolConnectors[tool.serverId] ??
       tool.serverId;
     try {
       if (!inventory) throw new Error("no inventory");
-      const routed = routeAppServerTool(inventory, declared, tool, manifest.accountRoutes);
+      const routed = routeAppServerTool(
+        inventory,
+        declared,
+        tool,
+        manifest.accountRoutes,
+        authority.toolConnectors,
+      );
       return { target: "", connector: canonical, route: routed.serverId, shared: true };
     } catch {
       return { target: "", connector: canonical, route: canonical, shared: false };
@@ -718,7 +815,7 @@ async function toolDataSourcesOf(
  * What a data sync must mark before it stores an answer of the app's server
  * code, as the code's own writes are marked: from the version that ran,
  * nothing for code that reaches no shared accounts. Refused once that version
- * is no longer current or the deployer can't run it.
+ * is no longer current or isn't granted to the app.
  */
 export async function appServerSyncDataSources(
   deps: AppServerDeps,
@@ -727,15 +824,39 @@ export async function appServerSyncDataSources(
   versionId: string,
 ): Promise<SiteToolDataSource[]> {
   const deployment = await getAppServerDeployment(deps.db, scope.workspaceId, siteId, versionId);
-  if (!deployment)
-    throw new AppServerError(
-      "conflict",
-      "The app's server code changed during this run, so nothing was stored. The next run uses the new code.",
-      { reason: "version_replaced" },
-    );
+  if (!deployment) throw appServerSyncVersionReplaced();
   if (!deployment.manifest || !appServerReachesSharedAccounts(deployment.manifest)) return [];
   const authority = await serverAuthority(deps, deployment);
-  return await toolDataSourcesOf(deps, deployment.manifest, authority.grant, {});
+  return await toolDataSourcesOf(deps, deployment.manifest, authority, {});
+}
+
+/**
+ * The version of the app's server code a data sync is about to run, and
+ * whether its answer may hold data from the workspace's shared accounts
+ * (code with tools or vault secrets). That answer is stored like the code's
+ * own writes: only into a members-only collection or database, which the
+ * store checks in the write's own transaction. Null without server code.
+ */
+export async function appServerSyncCode(
+  deps: AppServerDeps,
+  scope: { accountId: string; workspaceId: string },
+  siteId: string,
+): Promise<{ versionId: string; sharedAccount: boolean } | null> {
+  const deployment = await getAppServerDeployment(deps.db, scope.workspaceId, siteId);
+  if (!deployment?.manifest) return null;
+  return {
+    versionId: deployment.versionId,
+    sharedAccount: appServerReachesSharedAccounts(deployment.manifest),
+  };
+}
+
+/** A sync stores nothing from a run of another version than the one it checked. */
+export function appServerSyncVersionReplaced(): AppServerError {
+  return new AppServerError(
+    "conflict",
+    "The app's server code changed during this run, so nothing was stored. The next run uses the new code.",
+    { reason: "version_replaced" },
+  );
 }
 
 // --- running ---------------------------------------------------------------------
@@ -936,7 +1057,7 @@ export async function runAppServer(
   // the run's own duration still records the whole time.
   let ranMs = 0;
   try {
-    // A paused deployer stops the code before it runs, not only its calls back.
+    // Ungranted code that can't be granted stops before it runs, not only its calls back.
     await runStateFor(deps, deployment, runId).authority;
     const token = mintAppServerRunToken(deps.settings.sitesGatewaySecret!, {
       runId,
@@ -1413,6 +1534,8 @@ export function routeAppServerTool(
   tool: ToolGatewayIdentity,
   /** The version's `accountRoutes`: another workspace's routes and their connectors here. */
   accountRoutes?: Readonly<Record<string, string>>,
+  /** Declared server id -> connector, as the version was granted (`AppServerGrant`). */
+  toolConnectors: Readonly<Record<string, string>> = {},
 ): ToolGatewayIdentity {
   const viaConnector = (canonicalServerId: string): ToolGatewayIdentity => {
     const [shared] = inventory.accounts
@@ -1461,6 +1584,9 @@ export function routeAppServerTool(
   // Another workspace's account route, installed with its connector here: through that connector.
   const bound = appServerBoundConnector(accountRoutes, tool.serverId);
   if (bound !== undefined && inventory.canonical.has(bound)) return viaConnector(bound);
+  // The granting person's own account route: through its connector's shared account.
+  const granted = toolConnectors[tool.serverId];
+  if (granted) return viaConnector(granted);
   // Another member's account route: through the connector the version declares for the same tool.
   const candidates = declared.filter(
     (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
@@ -1558,7 +1684,7 @@ function parseWith<T>(schema: Schema<T>, value: unknown): T {
   throw invalid(issueText(parsed.error.issues));
 }
 
-async function requireSharedCollection(access: SiteDataAccess, name: string): Promise<void> {
+async function requireSharedCollection(access: SiteDataAccess, name: string) {
   const collection = await access.store.getCollection(
     {
       accountId: access.caller.accountId,
@@ -1576,6 +1702,7 @@ async function requireSharedCollection(access: SiteDataAccess, name: string): Pr
       `"${name}" keeps each person's records separately, so server code can't use it. Use a shared, shared_read or append_only collection.`,
       { reason: "collection_per_viewer" },
     );
+  return collection;
 }
 
 const DROPPED_OUTBOUND_HEADERS = new Set([
@@ -1758,26 +1885,34 @@ export async function handleAppServerHostCall(
       reason: "version_replaced",
     });
   const app = { siteId: deployment.siteId, versionId: deployment.versionId };
-  // Even an outbound fetch stops once the deployer can no longer manage the app.
+  // Even an outbound fetch stops while the version's code isn't granted.
   const state = runStateFor(deps, deployment, claims.runId);
   const authority = await state.authority;
-  /** Stored tool data the code reads is held to the run's viewer (site-tool-data.ts). */
-  const requireRunViewerReads = async (collection: string) => {
+  /**
+   * A collection's records reach the code, and through it the run's viewer,
+   * only for a viewer who passes its stored tool data rule (a live member who
+   * may use each connector that fed it, site-tool-data.ts) and, for a
+   * members-only collection, its audience (app-data-audience.ts).
+   */
+  const requireRunViewerReads = async (collection: { name: string; audience?: string }) => {
     try {
-      await requireToolDataReader(deps, {
+      await requireAppDataReader(deps, {
         scope,
         siteId: deployment.siteId,
-        target: siteToolDataTarget("collection", collection),
+        target: siteToolDataTarget("collection", collection.name),
+        audience: collection.audience === "members" ? "members" : "app",
+        name: `"${collection.name}"`,
         reader: { subjectId: viewerSubjectOf(claimed.viewerSubjectId) },
       });
     } catch (error) {
-      if (error instanceof SiteDataError) throw notPermitted(error.message, { collection });
+      if (error instanceof SiteDataError)
+        throw notPermitted(error.message, { collection: collection.name });
       throw error;
     }
   };
   /** The connectors this version's data may come from: its declared tools' routes and the vault. */
   const serverToolDataSources = () =>
-    toolDataSourcesOf(deps, deployment.manifest!, authority.grant, state);
+    toolDataSourcesOf(deps, deployment.manifest!, authority, state);
   /** The run's viewer as a live member of the workspace, or a refusal. */
   const viewerGrant = async (): Promise<AccessGrant> => {
     const subjectId = viewerSubjectOf(claimed.viewerSubjectId);
@@ -1844,6 +1979,7 @@ export async function handleAppServerHostCall(
           appServerDeclaredTools(deployment.manifest),
           tool,
           deployment.manifest.accountRoutes,
+          authority.toolConnectors,
         );
         // The viewer must be able to use this same shared account themselves.
         const viewer = await viewerGrant();
@@ -1893,8 +2029,9 @@ export async function handleAppServerHostCall(
       }
       case "data.query": {
         const query = parseWith(SiteDataQueryRequest, call.input);
-        await requireSharedCollection(authority.access, query.collection);
-        await requireRunViewerReads(query.collection);
+        await requireRunViewerReads(
+          await requireSharedCollection(authority.access, query.collection),
+        );
         return {
           result: await authority.access.store.query(authority.access.caller, {
             collection: query.collection,
@@ -1908,8 +2045,9 @@ export async function handleAppServerHostCall(
       }
       case "data.get": {
         const get = parseWith(SiteDataGetRequest, call.input);
-        await requireSharedCollection(authority.access, get.collection);
-        await requireRunViewerReads(get.collection);
+        await requireRunViewerReads(
+          await requireSharedCollection(authority.access, get.collection),
+        );
         return {
           result: await authority.access.store.get(
             authority.access.caller,
@@ -1921,21 +2059,30 @@ export async function handleAppServerHostCall(
       case "data.write": {
         const write = parseWith(SiteDataWriteRequest, call.input);
         const names = new Set(write.operations.map((operation) => operation.collection));
-        for (const name of names) await requireSharedCollection(authority.access, name);
+        const collections = [];
+        for (const name of names)
+          collections.push(await requireSharedCollection(authority.access, name));
         // The write answers with the stored records: the run's viewer must
-        // be a reader of each collection (the deployer's access writes).
-        for (const name of names) await requireRunViewerReads(name);
-        // Code that reaches shared accounts marks what it writes before writing it.
+        // be a reader of each collection (the app's principal writes).
+        for (const collection of collections) await requireRunViewerReads(collection);
+        // Code that reaches shared accounts marks what it writes before writing
+        // it, as it did before audiences: the mark makes each collection it
+        // writes members-only (the mark's trigger, migration 2088), so its
+        // first write into an `app` collection lands there, read only by
+        // members who may use its connectors, as the mark restricted it
+        // before. Collections it never writes keep their audience. The store
+        // still refuses the write in its own transaction if one was widened
+        // meanwhile.
         if (appServerReachesSharedAccounts(deployment.manifest)) {
           const sources = await serverToolDataSources();
           await markToolData(
             deps,
             scope,
             deployment.siteId,
-            [...names].flatMap((name) =>
+            collections.flatMap((collection) =>
               sources.map((source) => ({
                 ...source,
-                target: siteToolDataTarget("collection", name),
+                target: siteToolDataTarget("collection", collection.name),
               })),
             ),
           );
@@ -2016,7 +2163,7 @@ export async function appServerStatus(
   const mayRead = runOutputReader(deps, grant, access.site.id, access.subjectId);
   let paused: string | null = null;
   try {
-    await serverAuthority(deps, deployment);
+    await serverAuthority(deps, deployment, { record: false });
   } catch (error) {
     if (!(error instanceof AppServerError) || error.code !== "forbidden") throw error;
     paused = error.message;

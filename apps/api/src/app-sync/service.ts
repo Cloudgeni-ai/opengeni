@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import {
   asAppAutomation,
   keepSyncToolDataMarked,
-  markToolData,
+  markToolDataBeforeSyncWrite,
   siteToolDataTarget,
 } from "../site-tool-data";
 import {
@@ -767,6 +767,8 @@ async function syncAccess(
   task: ScheduledTask,
   action: AppSyncAction,
   context: AppSyncRunContext,
+  /** What it writes may be the workspace's shared-account data (runForPerson). */
+  sharedAccount: boolean,
 ): Promise<SiteDataAccess> {
   const access = await resolveSiteDataAccess(deps, grant, action.siteId);
   if (access.site.status !== "active")
@@ -786,6 +788,9 @@ async function syncAccess(
       throw invalid(
         `"${action.collection}" keeps each person's records separately, so a shared sync can't fill it. Use a personal sync or a shared collection.`,
       );
+    // None chosen yet: the run's first mark makes it members-only (markTarget).
+    if (sharedAccount && collection.audience === "app")
+      throw sharedSyncNeedsMembers(action.collection, isAppSyncServerCodeTool(action.tool));
     if (action.mode === "personal" && collection.accessMode !== "per_viewer")
       throw invalid(
         `A personal sync fills each person's own records, so "${action.collection}" must be a per_viewer collection.`,
@@ -807,6 +812,9 @@ async function syncAccess(
       // chain limit. The run itself stays off them: a sync runs no model, so
       // its writes aren't Opengeni's own and triggers hear them by default.
       chainDepth: context.chainDepth,
+      // Shared-account data: the store keeps it to members-only
+      // collections and databases in the write's own transaction.
+      ...(sharedAccount ? { sharedAccount: true } : {}),
     },
   });
 }
@@ -817,8 +825,9 @@ async function syncWriter(
   task: ScheduledTask,
   action: AppSyncAction,
   context: AppSyncRunContext,
+  sharedAccount: boolean,
 ): Promise<SyncWriter> {
-  const access = await syncAccess(deps, grant, task, action, context);
+  const access = await syncAccess(deps, grant, task, action, context, sharedAccount);
   if (!action.target) {
     const collection = action.collection;
     return {
@@ -832,7 +841,7 @@ async function syncWriter(
         ),
     };
   }
-  await requireSiteSqlForSync(deps, access, action.siteId);
+  await requireSiteSqlForSync(deps, access, action.siteId, { sharedAccount });
   return tableWriter(deps, access, action.siteId, action.target!);
 }
 
@@ -971,24 +980,40 @@ async function runForPerson(
           ? "The sync's owner is no longer in this workspace. Someone who manages the app should save the sync again."
           : "This person is no longer in the workspace.",
       );
-    const writer = await syncWriter(deps, grant, task, action, context);
-    // A sync of the app's own server code calls no connected tool.
+    // A sync of the app's own server code calls no connected tool. Its
+    // answer is stored like the code's own writes: when the version may reach
+    // the workspace's shared accounts (tools or vault secrets), only into a
+    // members-only target; otherwise anywhere the sync may write.
     const serverCode = isAppSyncServerCodeTool(action.tool);
     if (serverCode) requireServerCodeSync(action, action.arguments);
+    const code = serverCode
+      ? await (
+          await appServer()
+        ).appServerSyncCode(
+          deps,
+          { accountId: task.accountId, workspaceId: task.workspaceId },
+          action.siteId,
+        )
+      : null;
+    const sharedAccount = serverCode ? code?.sharedAccount === true : action.mode === "shared";
+    const writer = await syncWriter(deps, grant, task, action, context, sharedAccount);
     const identity = serverCode
       ? action.tool
       : await toolForPerson(deps, grant, action, chosenAccount);
     const target = action.target
       ? siteToolDataTarget("sql")
       : siteToolDataTarget("collection", action.collection);
-    // A shared sync's target holds this account's data: mark it before each
-    // write, so reads need a member who may use the connector. Marking per
-    // page keeps it marked if a manager resets the data while this run is
-    // still writing (a reset removes earlier marks).
+    // A target that holds shared-account data is marked before each write
+    // (the writer above already checked it is members-only), so reads need a
+    // member who may use the connector. Marking per page keeps it marked if a
+    // manager resets the data while this run is still writing (a reset
+    // removes earlier marks), and restarts the reset grace each time. Each
+    // mark checks the target is still members-only under its row lock: one a
+    // manager widened during the tool call is refused, never narrowed back.
     let markTarget = async () => {};
     /** The version of the app's server code whose answer is written next. */
     let ranVersion: string | null = null;
-    if (serverCode) {
+    if (serverCode && sharedAccount) {
       // Marked as the code's own writes are: with what the version that ran may reach.
       markTarget = async () => {
         if (summary.pages === 0) return;
@@ -998,14 +1023,14 @@ async function runForPerson(
           await appServer()
         ).appServerSyncDataSources(deps, task, action.siteId, ranVersion);
         if (sources.length > 0)
-          await markToolData(
+          await markToolDataBeforeSyncWrite(
             deps,
             { accountId: task.accountId, workspaceId: task.workspaceId },
             action.siteId,
             sources.map((source) => ({ ...source, target })),
           );
       };
-    } else if (action.mode === "shared") {
+    } else if (!serverCode && action.mode === "shared") {
       const inventory = await readInventory(deps, grant).catch(() => null);
       const account = inventory?.accounts.find((item) => item.serverId === identity.serverId);
       const source = {
@@ -1015,7 +1040,7 @@ async function runForPerson(
         shared: account?.shared === true,
       };
       markTarget = () =>
-        markToolData(
+        markToolDataBeforeSyncWrite(
           deps,
           { accountId: task.accountId, workspaceId: task.workspaceId },
           action.siteId,
@@ -1052,6 +1077,14 @@ async function runForPerson(
         ranVersion = ran.versionId;
         summary.pages += 1;
         await holdLease(context);
+        // Stored only from the version checked above, while it is still current.
+        const server = await appServer();
+        if (
+          !ran.versionId ||
+          ran.versionId !== code?.versionId ||
+          (await server.appServerSyncCode(deps, task, action.siteId))?.versionId !== ran.versionId
+        )
+          throw server.appServerSyncVersionReplaced();
       } else {
         const result = await callTool({ deps, grant, identity, arguments: args });
         summary.pages += 1;
@@ -1421,7 +1454,9 @@ async function managerAccess(
 /**
  * Where a sync writes, checked when it is saved: exactly one collection
  * (shared or per_viewer to match the mode) or, for a shared sync, one Site
- * SQL table of a Site whose SQL is on.
+ * SQL table of a Site whose SQL is on. Shared-account data goes only into a
+ * members-only target: a shared sync's, and a server-code sync's when the
+ * app's current code reaches shared accounts (each run checks again).
  */
 async function requireTargetFor(
   deps: AppSyncDeps,
@@ -1430,7 +1465,21 @@ async function requireTargetFor(
   siteId: string,
   where: { collection: string | null; target: AppSyncTableTarget | null },
   mode: "shared" | "personal",
+  tool: ToolGatewayIdentity,
 ): Promise<void> {
+  const serverCode = isAppSyncServerCodeTool(tool);
+  const sharedAccount =
+    mode === "shared" &&
+    (!serverCode ||
+      (
+        await (
+          await appServer()
+        ).appServerSyncCode(
+          deps,
+          { accountId: grant.accountId, workspaceId: grant.workspaceId },
+          siteId,
+        )
+      )?.sharedAccount === true);
   if (where.target) {
     // A table sync's collection is the table's name (definitions carry it).
     if (where.collection && where.collection !== where.target.table)
@@ -1442,7 +1491,7 @@ async function requireTargetFor(
     if (!Object.keys(where.target.columns).some((column) => column !== where.target!.keyColumn))
       throw invalid("Map at least one column besides the key column in target.columns.");
     try {
-      await requireSiteSqlForSync(deps, access, siteId);
+      await requireSiteSqlForSync(deps, access, siteId, { sharedAccount });
     } catch (error) {
       // Saving a sync answers in Site Data terms: what is missing, readably.
       if (error instanceof SiteSqlError) throw invalid(error.message);
@@ -1452,7 +1501,10 @@ async function requireTargetFor(
   }
   if (!where.collection)
     throw invalid("Give the collection the sync fills, or a Site SQL table as target.");
-  await requireCollectionFor(access, grant, siteId, where.collection, mode);
+  await requireCollectionFor(access, grant, siteId, where.collection, mode, {
+    sharedAccount,
+    serverCode,
+  });
 }
 
 async function requireCollectionFor(
@@ -1461,6 +1513,7 @@ async function requireCollectionFor(
   siteId: string,
   collection: string,
   mode: "shared" | "personal",
+  options: { sharedAccount: boolean; serverCode: boolean },
 ): Promise<void> {
   const found = await access.store.getCollection(
     { accountId: grant.accountId, workspaceId: grant.workspaceId, siteId },
@@ -1475,6 +1528,18 @@ async function requireCollectionFor(
     throw invalid(
       `"${collection}" keeps each person's records separately. Use a shared or shared_read collection for a shared sync, or make it a personal sync.`,
     );
+  // None chosen yet: the sync's first run makes it members-only (markTarget).
+  if (options.sharedAccount && found.audience === "app")
+    throw sharedSyncNeedsMembers(collection, options.serverCode);
+}
+
+/** Shared-account data, which only a members-only collection holds. */
+function sharedSyncNeedsMembers(collection: string, serverCode: boolean): SiteDataError {
+  return invalid(
+    serverCode
+      ? `The app's server code uses the workspace's shared accounts (tools or vault secrets), so "${collection}" must be for workspace members only to store its answers, and it is set for everyone the app reaches (app). Set its audience to members first with app_data_set_audience.`
+      : `A shared sync stores data from the workspace's shared account, so "${collection}" must be for workspace members only, and it is set for everyone the app reaches (app). Set its audience to members first with app_data_set_audience.`,
+  );
 }
 
 async function declaredToolsFor(
@@ -1807,6 +1872,11 @@ export async function createAppSync(
   const access = await managerAccess(deps, grant, siteId);
   const request = parseOrInvalid(AppSyncCreateRequest, input);
   if (options.status) request.status = options.status;
+  // A server-code sync's own shape first: its target's audience depends on it.
+  requireServerCodeSync(
+    { ...request, siteId, paging: request.paging ?? undefined },
+    request.arguments,
+  );
   await requireTargetFor(
     deps,
     access,
@@ -1814,6 +1884,7 @@ export async function createAppSync(
     siteId,
     { collection: request.collection ?? null, target: request.target ?? null },
     request.mode,
+    request.tool,
   );
   const task = await insertSync(deps, grant, siteId, request, access.subjectId);
   const [view] = await syncViews(deps, [task]);
@@ -1840,8 +1911,10 @@ export async function updateAppSync(
         ? null
         : (action.target ?? null);
   const collection = target ? null : (patch.collection ?? action.collection);
-  if (patch.mode !== undefined || patch.collection !== undefined || patch.target !== undefined)
-    await requireTargetFor(deps, access, grant, siteId, { collection, target }, mode);
+  const targetChanged =
+    patch.mode !== undefined || patch.collection !== undefined || patch.target !== undefined;
+  if (targetChanged && patch.tool === undefined)
+    await requireTargetFor(deps, access, grant, siteId, { collection, target }, mode, action.tool);
   const schedule = patch.schedule ?? task.schedule;
   if (patch.schedule) validateSchedule(schedule);
   const ownerChanged = action.ownerSubjectId !== access.subjectId;
@@ -1895,6 +1968,17 @@ export async function updateAppSync(
     }),
   });
   requireServerCodeSync(nextAction, patch.arguments ?? action.arguments);
+  // A new tool may change what the target must hold (a server-code sync's audience).
+  if (patch.tool !== undefined)
+    await requireTargetFor(
+      deps,
+      access,
+      grant,
+      siteId,
+      { collection, target },
+      mode,
+      nextAction.tool,
+    );
   const events = patch.events
     ? await validateScheduledTaskEvents({
         settings: deps.settings,

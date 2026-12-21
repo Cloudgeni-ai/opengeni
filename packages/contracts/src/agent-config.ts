@@ -564,6 +564,7 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   artifacts_restore: "artifacts",
   app_data_describe: "artifacts",
   app_data_define_collection: "artifacts",
+  app_data_set_audience: "artifacts",
   app_data_query: "artifacts",
   app_data_write: "artifacts",
   app_data_import: "artifacts",
