@@ -11,6 +11,8 @@ import {
   resolveTurnExecutionPolicyV1,
   validateModelCatalogSettings,
   withClaudeConnectionCatalog,
+  withWorkspaceGatewayCatalogProvider,
+  withWorkspaceOpperCatalogProvider,
   type ModelDefinitionsMap,
   type Settings,
 } from "../src";
@@ -159,6 +161,54 @@ test("a live definition overrides a compiled Claude profile field by field and c
   expect(tuned.definitionVersion).not.toBe(compiled.definitionVersion);
 });
 
+test("relabelling or moving the compaction of a compiled Claude model keeps its profile and digest", () => {
+  const models = [{ upstreamModelId: "claude-opus-5-5" }];
+  const id = "organization-anthropic/claude-opus-5-5";
+  const compiled = modelById(claudeCatalog(undefined, models), id);
+  for (const definition of [
+    { label: "X" },
+    { autoCompactTokenLimit: 500_000 },
+    { label: "X", autoCompactTokenLimit: 500_000, shortLabel: "X" },
+    // The compiled values restated, flags included.
+    {
+      reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      defaultReasoningEffort: "medium",
+      contextWindowTokens: 1_000_000,
+      maxOutputTokens: 128_000,
+      claude: {
+        prefixBoundThinking: true,
+        progressUpdates: true,
+        conversationSystemMessages: true,
+      },
+    },
+  ] as const) {
+    const tuned = modelById(
+      claudeCatalog(
+        { "claude/claude-opus-5-5": definition as ModelDefinitionsMap[string] },
+        models,
+      ),
+      id,
+    );
+    expect(tuned.claudeProfile).toBeUndefined();
+    expect(tuned.definitionVersion).toBe(compiled.definitionVersion);
+    if ("autoCompactTokenLimit" in definition) expect(tuned.autoCompactTokenLimit).toBe(500_000);
+    if ("label" in definition) expect(tuned.label).toBe("X");
+  }
+  // A Claude model without a compiled profile keeps its generic behaviour
+  // when a definition only relabels it.
+  const unknown = modelById(
+    claudeCatalog({ [`claude/${LIVE_ONLY}`]: { label: "Nova" } }, [{ upstreamModelId: LIVE_ONLY }]),
+    `organization-anthropic/${LIVE_ONLY}`,
+  );
+  const plain = modelById(
+    claudeCatalog(undefined, [{ upstreamModelId: LIVE_ONLY }]),
+    `organization-anthropic/${LIVE_ONLY}`,
+  );
+  expect(unknown.label).toBe("Nova");
+  expect(unknown.claudeProfile).toBeUndefined();
+  expect(unknown.definitionVersion).toBe(plain.definitionVersion);
+});
+
 test("tuning only the compaction trigger keeps the definition digest", () => {
   const id = `organization-anthropic/${LIVE_ONLY}`;
   const models = [{ upstreamModelId: LIVE_ONLY }];
@@ -207,7 +257,8 @@ test("an invalid definition is refused on write and skipped on read", () => {
   const settings = base();
   expect(
     customModelDefinitionProblems(settings, {
-      api: "anthropic-messages",
+      scope: "organization",
+      providerKind: "anthropic",
       upstreamModelId: LIVE_ONLY,
       definition: { autoCompactTokenLimit: 250_000 },
     }),
@@ -216,7 +267,8 @@ test("an invalid definition is refused on write and skipped on read", () => {
   ]);
   expect(
     customModelDefinitionProblems(settings, {
-      api: "chat",
+      scope: "workspace",
+      providerKind: "vercel_gateway",
       upstreamModelId: "some/model",
       definition: { claude: { progressUpdates: true } },
     }),
@@ -263,7 +315,204 @@ test("the deployment catalog carries definitions and refuses invalid ones", () =
   expect(modelDefinitionProblems(invalid)).toEqual([
     `claude/${LIVE_ONLY}: autoCompactTokenLimit: the window leaves no room for automatic compaction; set autoCompactTokenLimit`,
   ]);
-  expect(() => validateModelCatalogSettings(invalid)).toThrow(/Invalid live model definitions/u);
+  // A catalog write refuses it; boot and catalog reads skip it with a warning.
+  expect(() =>
+    validateModelCatalogSettings(invalid, process.env, { refuseInvalidModelDefinitions: true }),
+  ).toThrow(/Invalid live model definitions/u);
+  expect(() => validateModelCatalogSettings(invalid)).not.toThrow();
+});
+
+test("boot keeps running when a stored definition stops fitting a compiled profile", () => {
+  // Valid on its own; only the compiled 1M window of Opus 5.5 makes the
+  // output limit too large. A later release could make a stored definition
+  // conflict like this.
+  const document = {
+    schemaVersion: 1,
+    builtInModels: ["gpt-5.6-sol"],
+    modelDefinitions: { "claude/claude-opus-5-5": { maxOutputTokens: 1_000_000 } },
+  };
+  const env = getSettings({ OPENGENI_ENV: "test", OPENGENI_MODEL_CATALOG_SOURCE: "database" });
+  const settings = applyModelCatalogDocument(env, document);
+  expect(modelDefinitionProblems(settings)).toContain(
+    "claude/claude-opus-5-5: maxOutputTokens: the output limit must be below the context window",
+  );
+  expect(() => validateModelCatalogSettings(settings)).not.toThrow();
+  expect(() =>
+    validateModelCatalogSettings(settings, process.env, { refuseInvalidModelDefinitions: true }),
+  ).toThrow(/claude\/claude-opus-5-5: maxOutputTokens/u);
+  // The model runs with its compiled profile.
+  const opus = modelById(
+    withClaudeConnectionCatalog(settings, {
+      anthropic: { active: true, models: [{ upstreamModelId: "claude-opus-5-5" }] },
+    }),
+    "organization-anthropic/claude-opus-5-5",
+  );
+  expect(opus.claudeProfile).toBeUndefined();
+  expect(opus.definitionVersion).toBe(
+    modelById(
+      withClaudeConnectionCatalog(env, {
+        anthropic: { active: true, models: [{ upstreamModelId: "claude-opus-5-5" }] },
+      }),
+      "organization-anthropic/claude-opus-5-5",
+    ).definitionVersion,
+  );
+});
+
+test("a tenant definition never turns on a hosted tool the deployment keeps off", () => {
+  const id = `organization-anthropic/${LIVE_ONLY}`;
+  const withSearch = (webSearchEnabled: boolean, definition?: object) =>
+    modelById(
+      withClaudeConnectionCatalog(
+        {
+          ...withDefinitions(base(), { [`claude/${LIVE_ONLY}`]: LIVE_DEFINITION }),
+          webSearchEnabled,
+        },
+        {
+          anthropic: {
+            active: true,
+            models: [{ upstreamModelId: LIVE_ONLY, ...(definition ? { definition } : {}) }],
+          },
+        },
+      ),
+      id,
+    );
+  const off = withSearch(false);
+  expect(off.capabilities.hostedTools.webSearch.runnable).toBe(false);
+  const declared = (runnable: boolean) => ({
+    capabilities: {
+      ...off.capabilities,
+      hostedTools: {
+        ...off.capabilities.hostedTools,
+        webSearch: { upstream: "supported", runnable },
+        codeExecution: { upstream: "supported", runnable },
+        imageGeneration: { upstream: "supported", runnable },
+      },
+    },
+  });
+  // Web search off for the deployment: the tenant cannot turn it on.
+  const escalated = withSearch(false, declared(true));
+  expect(escalated.hostedWebSearch).toBe(false);
+  expect(escalated.capabilities.hostedTools.webSearch.runnable).toBe(false);
+  expect(escalated.capabilities.hostedTools.codeExecution.runnable).toBe(false);
+  expect(escalated.capabilities.hostedTools.imageGeneration.runnable).toBe(false);
+  // Its other declarations still apply.
+  expect(escalated.capabilities.reasoning.efforts).toEqual(off.capabilities.reasoning.efforts);
+  // On for the deployment: the tenant may keep it or turn it off.
+  expect(withSearch(true).hostedWebSearch).toBe(true);
+  expect(withSearch(true, declared(true)).hostedWebSearch).toBe(true);
+  expect(withSearch(true, declared(false)).hostedWebSearch).toBe(false);
+});
+
+test("a more specific capability declaration replaces earlier reasoning patches", () => {
+  const id = `organization-anthropic/${LIVE_ONLY}`;
+  const deployment = modelById(
+    claudeCatalog({ [`claude/${LIVE_ONLY}`]: LIVE_DEFINITION }, [{ upstreamModelId: LIVE_ONLY }]),
+    id,
+  );
+  const tenantCapabilities = {
+    ...deployment.capabilities,
+    reasoning: {
+      ...deployment.capabilities.reasoning,
+      efforts: ["low", "medium"],
+      defaultEffort: "low",
+    },
+  };
+  const tenant = modelById(
+    claudeCatalog({ [`claude/${LIVE_ONLY}`]: LIVE_DEFINITION }, [
+      { upstreamModelId: LIVE_ONLY, definition: { capabilities: tenantCapabilities } },
+    ]),
+    id,
+  );
+  // The catalog's reasoningEfforts/defaultReasoningEffort patch does not
+  // override the tenant's own declaration.
+  expect(tenant.capabilities.reasoning.efforts).toEqual(["low", "medium"]);
+  expect(tenant.capabilities.reasoning.defaultEffort).toBe("low");
+  expect(tenant.claudeProfile?.efforts).toEqual(["low", "medium"]);
+  expect(tenant.claudeProfile?.defaultEffort).toBe("low");
+  // The deployment's other fields still apply.
+  expect(tenant.claudeProfile?.maxOutputTokens).toBe(128_000);
+  // A patch at the same level as the declaration still applies over it.
+  const patched = modelById(
+    claudeCatalog({ [`claude/${LIVE_ONLY}`]: LIVE_DEFINITION }, [
+      {
+        upstreamModelId: LIVE_ONLY,
+        definition: { capabilities: tenantCapabilities, defaultReasoningEffort: "medium" },
+      },
+    ]),
+    id,
+  );
+  expect(patched.capabilities.reasoning.defaultEffort).toBe("medium");
+});
+
+test("a custom model's definition is checked as the catalog resolves it", () => {
+  // The deployment narrows this product's window; a tenant output limit
+  // that fits the compiled or generic window but not this one is refused.
+  const settings = withDefinitions(base(), {
+    [`workspace-anthropic/${LIVE_ONLY}`]: { contextWindowTokens: 100_000, maxOutputTokens: 20_000 },
+  });
+  const tenant = { maxOutputTokens: 150_000 };
+  expect(
+    customModelDefinitionProblems(settings, {
+      scope: "workspace",
+      providerKind: "anthropic",
+      upstreamModelId: LIVE_ONLY,
+      definition: tenant,
+    }),
+  ).toContain("maxOutputTokens: the output limit must be below the context window");
+  // The organization's product id carries no such definition.
+  expect(
+    customModelDefinitionProblems(settings, {
+      scope: "organization",
+      providerKind: "anthropic",
+      upstreamModelId: LIVE_ONLY,
+      definition: tenant,
+    }),
+  ).toEqual([]);
+  // Write-time problems are exactly the ones reading skips the definition for.
+  for (const providerKind of ["anthropic", "vercel_gateway", "opper"] as const) {
+    for (const definition of [
+      { label: "Fine" },
+      { autoCompactTokenLimit: 90_000_000 },
+      { contextWindowTokens: 50_000, autoCompactTokenLimit: 60_000 },
+      { maxOutputTokens: 150_000 },
+      { reasoningEfforts: ["low"], defaultReasoningEffort: "low" },
+    ] as const) {
+      const problems = customModelDefinitionProblems(settings, {
+        scope: "workspace",
+        providerKind,
+        upstreamModelId: LIVE_ONLY,
+        definition,
+      });
+      const read = configuredModels(
+        providerKind === "anthropic"
+          ? withClaudeConnectionCatalog(
+              settings,
+              {
+                anthropic: {
+                  active: true,
+                  models: [
+                    { upstreamModelId: LIVE_ONLY, definition: { ...definition, label: "Applied" } },
+                  ],
+                },
+              },
+              "workspace",
+            )
+          : providerKind === "vercel_gateway"
+            ? withWorkspaceGatewayCatalogProvider(settings, [
+                { upstreamModelId: LIVE_ONLY, definition: { ...definition, label: "Applied" } },
+              ])
+            : withWorkspaceOpperCatalogProvider(settings, [
+                { upstreamModelId: LIVE_ONLY, definition: { ...definition, label: "Applied" } },
+              ]),
+      ).find((model) => model.upstreamModelId === LIVE_ONLY && model.id.startsWith("workspace-"));
+      expect(read).toBeDefined();
+      expect([providerKind, JSON.stringify(definition), problems.length === 0]).toEqual([
+        providerKind,
+        JSON.stringify(definition),
+        read!.label === "Applied",
+      ]);
+    }
+  }
 });
 
 test("code mode reads definitions from OPENGENI_MANAGED_MODELS_JSON", () => {

@@ -1190,7 +1190,11 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         ? undefined
         : acceptedCustomModelDefinition(
             catalog.settings,
-            { providerKind: "vercel_gateway", upstreamModelId: parsed.upstreamModelId },
+            {
+              scope: "workspace",
+              providerKind: "vercel_gateway",
+              upstreamModelId: parsed.upstreamModelId,
+            },
             parsed.definition,
           );
     if (configuredGatewayUpstreamModelIds(catalog.settings).includes(parsed.upstreamModelId)) {
@@ -1334,7 +1338,11 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         ? undefined
         : acceptedCustomModelDefinition(
             catalog.settings,
-            { providerKind: "openrouter", upstreamModelId: parsed.upstreamModelId },
+            {
+              scope: "workspace",
+              providerKind: "openrouter",
+              upstreamModelId: parsed.upstreamModelId,
+            },
             parsed.definition,
           );
     if (configuredOpenRouterUpstreamModelIds(catalog.settings).includes(parsed.upstreamModelId)) {
@@ -1480,7 +1488,11 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         ? undefined
         : acceptedCustomModelDefinition(
             catalog.settings,
-            { providerKind: "opper", upstreamModelId: parsed.upstreamModelId },
+            {
+              scope: "workspace",
+              providerKind: "opper",
+              upstreamModelId: parsed.upstreamModelId,
+            },
             parsed.definition,
           );
     if (configuredOpperUpstreamModelIds(catalog.settings).includes(parsed.upstreamModelId)) {

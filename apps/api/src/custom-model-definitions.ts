@@ -1,31 +1,25 @@
 import {
   customModelDefinitionProblems,
   ModelDefinitionSchema,
-  type ModelProviderApi,
+  type DefinableCustomModelProviderKind,
   type Settings,
 } from "@opengeni/config";
 import type { CustomModelDefinition } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 
-/** The wire API a custom model of this provider kind is served with. */
-function customModelApi(providerKind: string): ModelProviderApi {
-  if (providerKind === "anthropic" || providerKind === "claude_subscription")
-    return "anthropic-messages";
-  if (providerKind === "openai" || providerKind === "azure_openai") return "responses";
-  return "chat";
-}
-
 /**
- * The definition to store for a custom model, checked as the model will
- * resolve it: on its compiled (or generic) definition, under the
- * deployment's definitions of the same model. Null clears it. A definition
+ * The definition to store for a custom model, checked exactly as the
+ * catalog will resolve it: the model's real product id, wire API and base
+ * model in its scope, under the deployment's definitions of the same model.
+ * Null clears it. A definition
  * the runtime could not use is refused with 422 and the reasons, never
  * stored to be skipped later.
  */
 export function acceptedCustomModelDefinition(
   settings: Settings,
   model: {
-    providerKind: string;
+    scope: "workspace" | "organization";
+    providerKind: DefinableCustomModelProviderKind;
     upstreamModelId: string;
     kind?: "chat" | "embedding" | undefined;
   },
@@ -44,7 +38,8 @@ export function acceptedCustomModelDefinition(
         .join("; ")}`,
     });
   const problems = customModelDefinitionProblems(settings, {
-    api: customModelApi(model.providerKind),
+    scope: model.scope,
+    providerKind: model.providerKind,
     upstreamModelId: model.upstreamModelId,
     definition: parsed.data,
   });

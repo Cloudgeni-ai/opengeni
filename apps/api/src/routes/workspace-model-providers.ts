@@ -123,7 +123,11 @@ export function registerWorkspaceModelProviderRoutes(app: Hono, deps: ApiRouteDe
         ? undefined
         : acceptedCustomModelDefinition(
             (await deps.resolveCatalogSettings()).settings,
-            { providerKind: input.providerKind, upstreamModelId: payload.upstreamModelId },
+            {
+              scope: "workspace",
+              providerKind: input.providerKind,
+              upstreamModelId: payload.upstreamModelId,
+            },
             requestedDefinition,
           );
     try {
@@ -202,7 +206,7 @@ export function registerWorkspaceModelProviderRoutes(app: Hono, deps: ApiRouteDe
     if (!current) throw new HTTPException(404, { message: "Custom model not found" });
     const definition = acceptedCustomModelDefinition(
       (await deps.resolveCatalogSettings()).settings,
-      { providerKind, upstreamModelId: current.upstreamModelId },
+      { scope: "workspace", providerKind, upstreamModelId: current.upstreamModelId },
       payload.definition,
     );
     const updated = await setWorkspaceProviderCustomModelDefinition(deps.db, {

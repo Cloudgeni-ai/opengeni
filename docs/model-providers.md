@@ -1490,7 +1490,15 @@ compiled profile, or the generic one.
 Definitions merge field by field (`claude` one level deep), most specific
 last: registry `maxOutputTokens`/`claude` fields, then the catalog's
 `claude/<upstream id>` entry, then its product-id entry, then the custom
-model's own definition.
+model's own definition. A later definition that sets `capabilities` replaces
+the whole declaration, so it drops the `reasoningEfforts` and
+`defaultReasoningEffort` of earlier definitions; its own reasoning fields
+still apply on top of it.
+
+A custom model's own definition can never make a hosted tool (web search, X
+search, code execution, image generation) runnable when the model is not
+allowed to run it under the deployment's configuration and catalog. It can
+switch hosted tools off, never on.
 
 ### Validation
 
@@ -1500,15 +1508,25 @@ effective window and output limit below the window, and a compaction limit
 below the window, checked both on the definition alone and on the model it
 produces. `maxOutputTokens` and `claude` are refused on models that do not
 speak Claude Messages. An invalid definition is refused with the reasons when
-it is written (catalog upsert, boot validation of the deployment catalog, the
-custom-model API with HTTP 422). A stored definition that later stops
-validating is skipped with a warning and the model keeps its compiled
-definition, so a definition never breaks a turn.
+it is written: by `bun run model-catalog:upsert`, and by the custom-model API
+with HTTP 422. The API checks a custom model exactly as the catalog will serve
+it: its real product id, provider API and base model, with the deployment
+catalog's definitions for that model merged in. Boot and catalog reads never
+refuse: a stored definition that does not (or no longer) validates, for
+example after a compiled profile changed underneath it, is skipped with a
+warning and the model keeps its compiled definition, so a definition never
+breaks a turn or a start.
 
 ### Accepted turns and caching
 
 A model no definition names keeps exactly its compiled definition, digest and
-request bytes. A definition that changes executable fields changes the model's
+request bytes. So does a compiled Claude model whose definition changes only
+the label, logo or compaction trigger, or restates its compiled values: it
+keeps its compiled profile and digest, so a rename or a compaction tweak never
+fails accepted turns closed. A Claude model without a compiled profile gets a
+resolved profile only when its definition sets something that shapes the
+request (efforts, default effort, capabilities, window, output limit or a
+`claude` flag). A definition that changes executable fields changes the model's
 definition version, like any other capability change: turns accepted earlier
 keep their frozen definition digest and fail closed on recovery instead of
 silently running with the new one. The compaction trigger, labels and logo stay

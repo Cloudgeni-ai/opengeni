@@ -470,7 +470,12 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
           ? undefined
           : acceptedCustomModelDefinition(
               await listPriceSettings(deps),
-              { providerKind: kind, upstreamModelId: payload.upstreamModelId, kind: modelKind },
+              {
+                scope: "organization",
+                providerKind: kind,
+                upstreamModelId: payload.upstreamModelId,
+                kind: modelKind,
+              },
               payload.definition,
             );
       if (
@@ -607,7 +612,12 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
         throw new HTTPException(404, { message: "organization custom model not found" });
       const definition = acceptedCustomModelDefinition(
         settings,
-        { providerKind: kind, upstreamModelId: current.upstreamModelId, kind: current.kind },
+        {
+          scope: "organization",
+          providerKind: kind,
+          upstreamModelId: current.upstreamModelId,
+          kind: current.kind,
+        },
         payload.definition,
       );
       try {
