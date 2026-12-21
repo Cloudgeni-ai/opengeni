@@ -107,7 +107,9 @@ The chat client and event parsing are shared with the integration eval
    what the chat cost: the `usage.creditsMicros` of each turn's latest
    terminal event. A turn whose charge has no recorded price (`null`, or no
    `usage`) is counted separately as unpriced, never as zero. The report's
-   cost per trial uses only settled chats with every turn priced.
+   cost per trial uses only settled chats with every turn priced, and an
+   arm's cost difference from the baseline is taken over the cases with
+   such a cost in both arms only, with the number of those cases.
 7. **Report.** `summary.md` and `summary.json` are rebuilt from the records.
 
 A run can stop at any point. The same command resumes it: recorded trials are

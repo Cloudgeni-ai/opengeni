@@ -42,6 +42,10 @@ bun run eval pr-reviewer report --out eval-results/baseline
 bun run eval pr-reviewer regrade --out eval-results/baseline
 ```
 
+Flags take `--name value` or `--name=value`. An unknown or repeated flag, or
+one missing its value, is refused before anything runs, so a misspelled
+spend limit never silently drops.
+
 | Flag | Meaning |
 |---|---|
 | `--arms` | What runs. See below. Default: the suite's own. |

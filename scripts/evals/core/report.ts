@@ -88,7 +88,13 @@ export type Comparison = {
   metrics: MetricDifference[];
   /** Cases whose primary metric differs, baseline first. */
   flips: { caseId: string; baseline: string; arm: string }[];
+  /**
+   * Mean over paired cases of (arm − baseline) cost per trial, from settled,
+   * fully priced trials only; null when no case has a cost in both arms.
+   */
   costDifferenceUsd: number | null;
+  /** Cases with a known cost in both arms. */
+  costPairedCases: number;
 };
 
 export type Summary = {
@@ -135,13 +141,7 @@ function summarizeArm(
     }))
     .sort((a, b) => a.caseId.localeCompare(b.caseId));
 
-  // Only a settled chat's charges are its whole cost; one still working after
-  // its cancel, or with an unpriced turn, has no known cost, and a partial
-  // sum would understate it.
-  const costs = counted
-    .filter((record) => record.settled && record.usage.unpricedTurns === 0)
-    .map((record) => record.usage.costMicros)
-    .filter((cost): cost is number => typeof cost === "number");
+  const costs = knownCosts(counted).map((record) => record.cost);
   return {
     arm,
     trials: counted.length,
@@ -169,6 +169,31 @@ function summarizeArm(
   };
 }
 
+/**
+ * Trials whose whole cost is known: only a settled chat's charges are its
+ * whole cost; one still working after its cancel, or with an unpriced turn,
+ * has no known cost, and a partial sum would understate it.
+ */
+function knownCosts(records: readonly TrialRecord[]): { caseId: string; cost: number }[] {
+  return records.flatMap((record) =>
+    record.grade.status !== "harness_error" &&
+    record.settled &&
+    record.usage.unpricedTurns === 0 &&
+    typeof record.usage.costMicros === "number"
+      ? [{ caseId: record.caseId, cost: record.usage.costMicros }]
+      : [],
+  );
+}
+
+/** Each case's mean known cost per trial, in USD micros. */
+function costByCase(records: readonly TrialRecord[]): Map<string, number> {
+  const byCase = new Map<string, number[]>();
+  for (const { caseId, cost } of knownCosts(records)) {
+    byCase.set(caseId, [...(byCase.get(caseId) ?? []), cost]);
+  }
+  return new Map([...byCase].map(([caseId, costs]) => [caseId, mean(costs) ?? 0]));
+}
+
 function caseValue(metric: MetricSpec, value: { mean: number; trials: number }): string {
   return metric.kind === "rate"
     ? `${Math.round(value.mean * value.trials)}/${value.trials}`
@@ -179,6 +204,7 @@ function compare(
   baseline: ArmSummary,
   arm: ArmSummary,
   metrics: readonly MetricSpec[],
+  costs: { baseline: Map<string, number>; arm: Map<string, number> },
 ): Comparison {
   const before = new Map(baseline.cases.map((item) => [item.caseId, item]));
   const primary = metrics[0];
@@ -210,10 +236,27 @@ function compare(
     arm: arm.arm,
     metrics: differences,
     flips,
-    costDifferenceUsd:
-      baseline.meanCostUsd === null || arm.meanCostUsd === null
-        ? null
-        : arm.meanCostUsd - baseline.meanCostUsd,
+    ...costDifference(costs.baseline, costs.arm),
+  };
+}
+
+/**
+ * The cost difference over cases with a known cost in both arms only, so a
+ * trial still unsettled in one arm never compares an easy case with a hard
+ * one.
+ */
+function costDifference(
+  baseline: Map<string, number>,
+  arm: Map<string, number>,
+): Pick<Comparison, "costDifferenceUsd" | "costPairedCases"> {
+  const differences = [...arm].flatMap(([caseId, cost]) => {
+    const prior = baseline.get(caseId);
+    return prior === undefined ? [] : [cost - prior];
+  });
+  const difference = mean(differences);
+  return {
+    costDifferenceUsd: difference === null ? null : difference / 1_000_000,
+    costPairedCases: differences.length,
   };
 }
 
@@ -244,11 +287,19 @@ export function summarize(
     ),
   );
   const [baseline, ...others] = arms;
+  const costs = (name: string) => costByCase(latest.filter((record) => record.arm === name));
   return {
     suite: suite.id,
     metrics: suite.metrics,
     arms,
-    comparisons: baseline ? others.map((arm) => compare(baseline, arm, suite.metrics)) : [],
+    comparisons: baseline
+      ? others.map((arm) =>
+          compare(baseline, arm, suite.metrics, {
+            baseline: costs(baseline.arm),
+            arm: costs(arm.arm),
+          }),
+        )
+      : [],
   };
 }
 
@@ -331,7 +382,7 @@ export function renderSummary<C extends EvalCase>(
     }
     if (comparison.costDifferenceUsd !== null) {
       lines.push(
-        `- Cost per trial: ${comparison.costDifferenceUsd >= 0 ? "+" : "-"}$${Math.abs(comparison.costDifferenceUsd).toFixed(2)}.`,
+        `- Cost per trial: ${comparison.costDifferenceUsd >= 0 ? "+" : "-"}$${Math.abs(comparison.costDifferenceUsd).toFixed(2)} over ${comparison.costPairedCases} paired case(s).`,
       );
     }
     if (primary) {

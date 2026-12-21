@@ -27,7 +27,29 @@ import {
 } from "./core/runner";
 import { SUITES } from "./suites";
 
-function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, string> } {
+/** Options that take a value. */
+const VALUE_OPTIONS = new Set([
+  "arms",
+  "cases",
+  "cases-dir",
+  "concurrency",
+  "effort",
+  "max-usd",
+  "budget-usd",
+  "model",
+  "out",
+  "trials",
+  "workspace",
+]);
+/** Options that are on or off. */
+const SWITCHES = new Set(["dry-run"]);
+
+/**
+ * `--name value` or `--name=value`. An unknown option, a repeated one, a
+ * missing value or a stray argument is refused, so a misspelled spend limit
+ * never silently runs without it.
+ */
+export function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, string> } {
   const positional: string[] = [];
   const flags = new Map<string, string>();
   for (let index = 0; index < argv.length; index += 1) {
@@ -36,14 +58,29 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
       positional.push(arg);
       continue;
     }
-    const name = arg.slice(2);
-    const next = argv[index + 1];
-    if (next === undefined || next.startsWith("--")) flags.set(name, "true");
-    else {
-      flags.set(name, next);
-      index += 1;
+    const equals = arg.indexOf("=");
+    const name = equals === -1 ? arg.slice(2) : arg.slice(2, equals);
+    let value = equals === -1 ? undefined : arg.slice(equals + 1);
+    if (flags.has(name)) throw new Error(`--${name} is given twice`);
+    if (SWITCHES.has(name)) {
+      if (value !== undefined && value !== "true" && value !== "false") {
+        throw new Error(`--${name} takes no value (or =true, =false)`);
+      }
+      flags.set(name, value ?? "true");
+      continue;
     }
+    if (!VALUE_OPTIONS.has(name)) throw new Error(`unknown option --${name}`);
+    if (value === undefined) {
+      const next = argv[index + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        value = next;
+        index += 1;
+      }
+    }
+    if (value === undefined || value === "") throw new Error(`--${name} needs a value`);
+    flags.set(name, value);
   }
+  if (positional.length > 2) throw new Error(`unexpected argument "${positional[2]}"`);
   return { positional, flags };
 }
 
