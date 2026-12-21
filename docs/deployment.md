@@ -5184,6 +5184,12 @@ and `operator:sandbox-archive-retirement-summary` (run them from `/app`), and
 each completed listing cycle publishes the
 `opengeni_sandbox_archive_storage_*` gauges.
 
+`2081_sandbox_archive_retirement_runtime_grant.sql` is rolling: it grants the
+runtime the six retirement definers 2036 created withheld. The sweep then
+works in `preview` and `enforce`, and the dry run and summary run as the
+runtime from an API pod. It enables nothing by itself: retirement stays off
+until `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT` says otherwise.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP
