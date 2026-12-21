@@ -75,7 +75,8 @@ import {
   type CustomApiAppRefreshClient,
 } from "./custom-api-oauth-apps";
 import {
-  customApiAppTokenEndpoint,
+  connectionGrantTokenEndpoint,
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
   effectiveConnectionOAuthClient,
   formEncodedBasicAuthorization,
   isOperatorOAuthClientMaterial,
@@ -1158,13 +1159,8 @@ export function buildConnectionTokenResolver(
    */
   const checkGrantSiblings = async (cred: ConnectionCredentialForBroker): Promise<void> => {
     if (!deps.findGrantReauthSiblings) return;
-    // The endpoint and client the refresh itself used (a custom API sign-in's
-    // endpoint is only in its binding).
-    const family = oauthGrantFamilyForTokenEndpoint(
-      customApiAppTokenEndpoint(cred.oauthClient) ??
-        stringValue(cred.credential.token_endpoint) ??
-        stringValue(cred.metadata.tokenEndpoint),
-    );
+    // The endpoint and client the refresh itself used.
+    const family = oauthGrantFamilyForTokenEndpoint(connectionGrantTokenEndpoint(settings, cred));
     const clientId = stringValue(cred.credential.client_id) ?? stringValue(cred.metadata.clientId);
     if (!family || !clientId) return;
     const siblings = await deps.findGrantReauthSiblings(db, {
@@ -2084,6 +2080,10 @@ export async function refreshOAuthConnectionCredential(
         }
       : {}),
     ...(refreshTokenExpiresAt ? { refresh_token_expires_at: refreshTokenExpiresAt } : {}),
+    // A custom API sign-in's credential names no real token endpoint, so a
+    // release that reads no binding never refreshes it; this repairs one an
+    // unreleased build of #9111 wrote with the app's endpoint.
+    ...(client?.customApiApp ? { token_endpoint: CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT } : {}),
   };
   return {
     credential: nextCredential,
@@ -2216,6 +2216,8 @@ type RefreshClient = {
   tokenEndpoint?: string;
   /** HTTP Basic with each part form-encoded first (RFC 6749 section 2.3.1). */
   formEncodedBasic?: boolean;
+  /** The workspace's custom API sign-in app (`custom_api_app`). */
+  customApiApp?: true;
 };
 
 /**
@@ -2278,6 +2280,7 @@ function refreshClient(
       authMethod: app.authMethod,
       tokenEndpoint: binding.tokenEndpoint,
       formEncodedBasic: true,
+      customApiApp: true,
     };
   }
   if (binding.source === "connection") {

@@ -201,7 +201,6 @@ describe("RFC 8707 resource parameter", () => {
   test("a custom API credential records whether refresh sends it, and never the client secret", () => {
     const token = { accessToken: "a", tokenType: "Bearer", expiresAt: null, scopes: [] };
     const app = {
-      tokenUrl: "https://login.example.com/token",
       clientId: "client",
       scopes: ["api://x/read", "offline_access"],
       sendResourceParameter: false,

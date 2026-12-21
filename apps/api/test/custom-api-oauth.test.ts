@@ -306,9 +306,12 @@ function confidentialTokenFixture() {
 /**
  * How the release before custom API sign-in reads a stored binding: its
  * parseConnectionOAuthClient knew only `operator` and `connection` and read
- * any other source as no binding. Everything after that (falling back to the
- * connection's own client, the refresh request, and which failures move a
- * Connection to needs-reauth) is the same code in both releases.
+ * any other source as no binding. #9111 changed the refresh request itself,
+ * but what these tests rely on is unchanged since that release: the fallback
+ * to the connection's own client, the refusal of an endpoint that is missing
+ * or not a URL before any request, and that this refusal leaves the
+ * Connection's status alone. The tests assert only that nothing is sent and
+ * the Connection stays active.
  */
 function previousReleaseOAuthClient(
   binding: ConnectionOAuthClient | null | undefined,

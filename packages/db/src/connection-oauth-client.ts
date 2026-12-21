@@ -425,9 +425,13 @@ export function operatorBindingMatchesCredential(
  *
  * A binding to the connection's own client must equal the stored client ID
  * and token endpoint exactly, including both being absent. A binding to a
- * custom API sign-in app must equal the stored client ID, and the stored
- * token endpoint is `CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT`, the
- * binding's own (an earlier build stored that) or absent.
+ * custom API sign-in app must equal the stored client ID, which the sign-in
+ * always writes (so, unlike an operator binding, a missing one is a replaced
+ * credential). Its stored token endpoint is
+ * `CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT`, or the binding's own, which
+ * only unreleased builds of main between #9111 and the marker wrote (their
+ * next refresh replaces it with the marker), or absent, which a release that
+ * reads no binding cannot refresh at either.
  */
 export function bindingMatchesCredential(
   binding: ConnectionOAuthClient,
@@ -443,13 +447,6 @@ export function bindingMatchesCredential(
     );
   }
   return stored.clientId === binding.clientId && stored.tokenEndpoint === binding.tokenEndpoint;
-}
-
-/** The token endpoint of a custom API sign-in, which only its binding holds. */
-export function customApiAppTokenEndpoint(
-  binding: ConnectionOAuthClient | null | undefined,
-): string | undefined {
-  return binding?.source === "custom_api_app" ? binding.tokenEndpoint : undefined;
 }
 
 /**
@@ -484,4 +481,22 @@ export function effectiveConnectionOAuthClient(
     return input.oauthClient;
   }
   return inferOperatorOAuthClient(settings, stored) ?? ownConnectionOAuthClient(stored);
+}
+
+/**
+ * The token endpoint a connection's grant is at: where its refresh goes
+ * (`effectiveConnectionOAuthClient`). Disconnect revocation and the shared
+ * grant check read it here, never from the credential directly: a custom API
+ * sign-in's credential names `CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT`, and
+ * only its binding holds the real endpoint.
+ */
+export function connectionGrantTokenEndpoint(
+  settings: Settings,
+  input: {
+    oauthClient?: ConnectionOAuthClient | null | undefined;
+    credential: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+  },
+): string | undefined {
+  return effectiveConnectionOAuthClient(settings, input).tokenEndpoint;
 }

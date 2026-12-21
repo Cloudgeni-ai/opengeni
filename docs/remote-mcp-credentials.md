@@ -608,7 +608,9 @@ fixed origin, or, for clients without one, when the stored secret is that
 client's current secret; otherwise its own client. A binding whose client ID or
 token endpoint no longer matches the stored credential (a release from before
 the column replaced the credential) is decided the same way, and the backfill
-records the new decision.
+records the new decision. A stored value that is absent is no mismatch for a
+configured client's binding, nor a stored token endpoint that is absent or
+`opengeni:custom-api-app` for a custom API sign-in app's.
 
 Connect flows store no copy of a configured client's secret. Releases before
 migration 1886 refreshed only from such a copy, so the release that added the

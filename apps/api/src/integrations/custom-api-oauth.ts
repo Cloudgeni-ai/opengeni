@@ -859,10 +859,7 @@ export async function completeCustomApiOAuth(
  * wins over metadata there, so no `tokenEndpoint` in metadata is used either.
  */
 export function customApiCredentialBundle(
-  app: Pick<
-    StoredCustomApiOAuthApp,
-    "tokenUrl" | "clientId" | "scopes" | "sendResourceParameter" | "resource"
-  >,
+  app: Pick<StoredCustomApiOAuthApp, "clientId" | "scopes" | "sendResourceParameter" | "resource">,
   token: CustomApiToken,
   refreshToken: string | undefined,
 ): Record<string, unknown> {

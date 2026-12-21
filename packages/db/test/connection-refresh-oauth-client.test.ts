@@ -3,8 +3,13 @@ import type { Settings } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
+  connectionGrantTokenEndpoint,
   effectiveConnectionOAuthClient,
 } from "../src/connection-oauth-client";
+import {
+  GOOGLE_OAUTH_GRANT_FAMILY,
+  oauthGrantFamilyForTokenEndpoint,
+} from "../src/oauth-grant-siblings";
 import {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,
@@ -659,5 +664,52 @@ describe("a custom API sign-in bound to its workspace's app", () => {
     ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ConnectionNotRefreshableError);
     expect(endpoint.requests).toHaveLength(0);
+  });
+
+  test("a refresh replaces a real token endpoint in the credential with the marker", async () => {
+    // As an unreleased build of #9111 stored it: a rollback would refresh
+    // that without the app's secret.
+    const endpoint = fakeTokenEndpoint();
+    const refreshed = await refreshOAuthConnectionCredential(
+      signIn({ token_endpoint: CUSTOM_TOKEN_ENDPOINT }),
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+      {
+        customApiApp: {
+          generation: "generation-1",
+          clientId: "custom-client",
+          clientSecret: "current",
+          authMethod: "client_secret_post",
+          tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+        },
+      },
+    );
+    expect(endpoint.requests[0]!.url).toBe(CUSTOM_TOKEN_ENDPOINT);
+    expect(refreshed.credential.token_endpoint).toBe(CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT);
+  });
+
+  test("revocation and the shared-grant check find the grant at the binding's endpoint", () => {
+    const settings = settingsWith();
+    const atGoogle = {
+      ...signIn(),
+      oauthClient: { ...binding, tokenEndpoint: GOOGLE_TOKEN_ENDPOINT },
+    };
+    expect(connectionGrantTokenEndpoint(settings, atGoogle)).toBe(GOOGLE_TOKEN_ENDPOINT);
+    expect(oauthGrantFamilyForTokenEndpoint(connectionGrantTokenEndpoint(settings, atGoogle))).toBe(
+      GOOGLE_OAUTH_GRANT_FAMILY,
+    );
+    // Not from metadata, and the marker alone names no grant.
+    expect(
+      connectionGrantTokenEndpoint(settings, {
+        ...atGoogle,
+        metadata: { tokenEndpoint: "https://login.custom-api.example/other" },
+      }),
+    ).toBe(GOOGLE_TOKEN_ENDPOINT);
+    expect(
+      oauthGrantFamilyForTokenEndpoint(
+        connectionGrantTokenEndpoint(settings, { ...atGoogle, oauthClient: null }),
+      ),
+    ).toBeUndefined();
   });
 });
