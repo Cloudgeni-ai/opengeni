@@ -294,6 +294,12 @@ AS $$
       -- The descriptor set is stored once per account, workspace, initiating
       -- human and hash. The hash is the SHA-256 of the canonical jsonb text,
       -- so one key names exactly one descriptor list.
+      -- The conflict clause names no target on purpose: with a named target,
+      -- PostgreSQL checks the table's SELECT policy against the new row, and
+      -- that policy only shows a set through a visible snapshot naming it,
+      -- which does not exist yet on first use. The primary key is the table's
+      -- only unique constraint, so DO NOTHING still skips exactly an existing
+      -- set with the same key.
       INSERT INTO preference_registry_descriptor_sets (
         account_id,
         workspace_id,
@@ -309,8 +315,7 @@ AS $$
         canonical_descriptors,
         snapshot_time
       )
-      ON CONFLICT (account_id, workspace_id, initiating_human_subject_id, descriptor_hash)
-        DO NOTHING;
+      ON CONFLICT DO NOTHING;
 
       -- Expand step: the row still carries its descriptors, so readers of the
       -- previous release keep working. A later release stores NULL here.
