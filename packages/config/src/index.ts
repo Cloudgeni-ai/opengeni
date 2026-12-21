@@ -12415,6 +12415,16 @@ function acceptedDefinitionVersionMatches(
   provider: ResolvedModelProvider,
   policy: TurnExecutionPolicyV1,
 ): boolean {
+  if (matchesDefinitionForm(model, provider, policy)) return true;
+  const historical = structuredOutputPreEnablementModel(model, provider);
+  return historical !== null && matchesDefinitionForm(historical, provider, policy);
+}
+
+function matchesDefinitionForm(
+  model: ConfiguredModel,
+  provider: ResolvedModelProvider,
+  policy: TurnExecutionPolicyV1,
+): boolean {
   return (
     policy.definitionVersion === model.definitionVersion ||
     policy.definitionVersion === legacyFrozenAutoCompactDefinitionVersionFor(model, provider) ||
@@ -12592,8 +12602,18 @@ export function configuredModelForAcceptedTurnExecutionPolicy(
       ...model.capabilities,
       inputModalities: model.capabilities.inputModalities.filter((input) => input !== "audio"),
     };
-    if (definitionVersionFor({ ...model, capabilities }, provider) === policy.definitionVersion)
-      return { ...model, capabilities, definitionVersion: policy.definitionVersion };
+    // Reuse admission's historical forms: an older turn may also predate
+    // Fast, structured output or the larger inline tool-output limit.
+    const withoutAudio = {
+      ...model,
+      capabilities,
+      definitionVersion: definitionVersionFor({ ...model, capabilities }, provider),
+    };
+    const matches = (candidate: ConfiguredModel | null) =>
+      candidate !== null && acceptedDefinitionVersionMatches(candidate, provider, policy);
+    if (matches(withoutAudio) || matches(preLosslessToolOutputDefinition(withoutAudio, provider))) {
+      return { ...withoutAudio, definitionVersion: policy.definitionVersion };
+    }
   }
   if (model.capabilities?.hostedTools?.webSearch?.runnable !== true) return model;
   if (!matchesWebSearchEnablementDefinitionVersion(model, provider, policy)) {
@@ -13850,13 +13870,8 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
   // executable-definition change remain fail-closed. A model whose structured
   // output was enabled after acceptance is also checked in its one
   // pre-enablement form.
-  const matchesDefinition = (model: ConfiguredModel) => {
-    if (acceptedDefinitionVersionMatches(model, resolved.provider, parsed)) return true;
-    const historical = structuredOutputPreEnablementModel(model, resolved.provider);
-    return (
-      historical !== null && acceptedDefinitionVersionMatches(historical, resolved.provider, parsed)
-    );
-  };
+  const matchesDefinition = (model: ConfiguredModel) =>
+    acceptedDefinitionVersionMatches(model, resolved.provider, parsed);
   const definitionVersionMatches =
     matchesDefinition(resolved.model) ||
     matchesUncappedAstraDefinition(catalogSettings, resolved.model, resolved.provider, parsed) ||

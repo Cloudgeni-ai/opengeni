@@ -114,6 +114,26 @@ describe("GPT-6.3 Astra", () => {
     expect(recovered.model.id).toBe(codexAstra);
     expect(recovered.model.definitionVersion).toBe(accepted.definitionVersion);
     expect(recovered.model.capabilities.inputModalities).toEqual(["text", "image"]);
+    // Standard-only declarations with and without audio are both valid.
+    // Fast being added later must not change the recording tool on recovery.
+    for (const audio of [false, true]) {
+      const providers = JSON.parse(settings.modelProvidersJson);
+      const model = providers
+        .find((provider: { id: string }) => provider.id === "codex-subscription")
+        .models.find((candidate: { id: string }) => candidate.id === codexAstra);
+      model.capabilities.latencyModes = model.capabilities.latencyModes.filter(
+        (mode: { id: string }) => mode.id === "standard",
+      );
+      if (!audio) model.capabilities.inputModalities = ["text", "image"];
+      const older = resolveTurnExecutionPolicyV1(
+        { ...settings, modelProvidersJson: JSON.stringify(providers) },
+        request,
+      );
+      const resumed = assertTurnExecutionPolicyMatchesConfigV1(settings, older, request);
+      expect(resumed.model.capabilities.inputModalities).toEqual(
+        model.capabilities.inputModalities,
+      );
+    }
     const next = assertTurnExecutionPolicyMatchesConfigV1(settings, current, request);
     expect(next.model.capabilities.inputModalities).toContain("audio");
   });
