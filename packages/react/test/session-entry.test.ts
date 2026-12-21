@@ -276,7 +276,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/lib/error-message-text.ts"))).toBe(true);
     // Images that failed while their server was unreachable load again (React only).
     expect(reactSources.some((id) => id.endsWith("/src/lib/image-load-recovery.ts"))).toBe(true);
-    expect(reactSources.length).toBe(82);
+    // The ids of rows drawn for a message just sent here (a type-only import).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/own-send.ts"))).toBe(true);
+    expect(reactSources.length).toBe(83);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);
