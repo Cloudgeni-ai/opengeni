@@ -64,6 +64,7 @@ import {
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ScriptedModel, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -833,6 +834,10 @@ async function sdkFunctionCallResult(
  * as a deployment without lazy tool search lists them. With
  * `interactionTools`, the browser and computer tools are the runtime's own
  * in-process definitions, as a deployment with a delegation secret has them.
+ * `firstPartyToolConfigs` serves those first-party tools with their real
+ * registrations instead of placeholders. `firstPartyMcpTools` is the chat's
+ * own first-party selection: an explicit list, or "workspace_default" for a
+ * chat that follows today's defaults (every tool by default).
  */
 export function prefixChat(
   wire: Wire,
@@ -843,6 +848,8 @@ export function prefixChat(
     interactionTools?: boolean;
     /** The OpenAI wire runs as a workspace's own OpenAI connection. */
     directOpenAi?: boolean;
+    firstPartyToolConfigs?: ReadonlyMap<string, Parameters<McpServer["registerTool"]>[1]>;
+    firstPartyMcpTools?: readonly contracts.FirstPartyMcpToolName[] | "workspace_default";
   } = {},
 ) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
@@ -1082,6 +1089,9 @@ export function prefixChat(
     const attemptId = `55555555-5555-4555-8555-${suffix}`;
     const mcp = startTestMcpServer({
       toolsForAuthorization: () => [...FIRST_PARTY_MCP_TOOL_NAMES],
+      ...(chatOptions.firstPartyToolConfigs
+        ? { scopedToolConfigs: chatOptions.firstPartyToolConfigs }
+        : {}),
       servesWorkspaceRoute: true,
     });
     const modelId = wire.modelIds[state.model];
@@ -1315,10 +1325,16 @@ export function prefixChat(
           ? { kind: "mcp" as const, id, optional: true, eager: ["search_documents"] }
           : { kind: "mcp" as const, id },
       ),
-      toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+      toolPolicy:
+        chatOptions.firstPartyMcpTools === "workspace_default"
+          ? { mode: "explicit", firstPartyMode: "workspace_default", inheritedFromSessionId: null }
+          : { mode: "explicit", inheritedFromSessionId: null },
       bundledSkillIds: [],
       skills: [],
-      firstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
+      firstPartyMcpTools:
+        chatOptions.firstPartyMcpTools === "workspace_default"
+          ? null
+          : [...(chatOptions.firstPartyMcpTools ?? FIRST_PARTY_MCP_TOOL_NAMES)],
       firstPartyMcpPermissions: null,
       model: modelId,
       sandboxBackend: "none",

@@ -3,7 +3,7 @@ import type { LatencyMode, ReasoningEffort } from "@opengeni/sdk";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ComposerModelPicker, type ModelLevel } from "../src/components/model-level-picker";
-import { LEVEL_MODELS, LEVELS, levelModel } from "./fixtures/level-models";
+import { LEVEL_MODELS, LEVELS, levelModel, publicLevels } from "./fixtures/level-models";
 import { registerDom } from "./render-hook";
 
 registerDom();
@@ -76,6 +76,31 @@ async function render(initial: Policy, levels: ModelLevel[] | null = LEVELS, mod
 }
 
 describe("ComposerModelPicker", () => {
+  test("a retired public speed is not offered on a new selection", async () => {
+    const { levels, models } = await publicLevels(false);
+    const view = await render(
+      { model: "standard", effort: "low", latencyMode: "standard" },
+      [levels[0]!, { ...levels[1]!, ultrafast: "always" }],
+      models,
+    );
+    await view.key("Enter");
+    expect(view.last()).toEqual({ model: "thorough", effort: "low", latencyMode: "standard" });
+    expect(view.container.textContent).not.toMatch(/rate|usage|Rush|Ultrafast/i);
+  });
+
+  test("a public level can run Ultrafast without a provider or rate", async () => {
+    const { levels, models } = await publicLevels();
+    const view = await render(
+      { model: "standard", effort: "low", latencyMode: "standard" },
+      [levels[0]!, { ...levels[1]!, ultrafast: "always" }],
+      models,
+    );
+    await view.key("Enter");
+    expect(view.last()).toEqual({ model: "thorough", effort: "low", latencyMode: "ultrafast" });
+    expect(view.slider()?.getAttribute("aria-valuetext")).toBe("Thorough");
+    expect(view.container.textContent).not.toMatch(/rate|usage|Rush|Ultrafast/i);
+  });
+
   test("shows the levels instead of the full picker and names the current one", async () => {
     const view = await render({ model: "codex/everyday", effort: "high", latencyMode: "standard" });
     expect(view.slider()?.getAttribute("aria-valuetext")).toBe("Standard");

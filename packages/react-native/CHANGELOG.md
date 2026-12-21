@@ -1,5 +1,42 @@
 # @opengeni/react-native
 
+## 6.61.1
+
+### Patch Changes
+
+- Updated dependencies [3688737]
+  - @opengeni/react@6.61.1
+  - @opengeni/contracts@6.61.1
+  - @opengeni/sdk@6.61.1
+
+## 6.61.0
+
+### Minor Changes
+
+- c82720a: Embedded chats can keep inference settings and usage private while offering public speed choices in web and native pickers. The text relay can serve existing chats only and opt into retained files, file reads, machine selection, sharing, browser viewing, connections and embedded apps. Apps use the viewer's permissions and host-selected tool results.
+
+### Patch Changes
+
+- cdd28c4: An approval card whose review offers only Decline no longer says the request is old and couldn't be recovered. It names the account owner when only they can approve, shows a host's own plain reason (one without `reasonCode`) as it is, and otherwise shows a neutral line that the action can't be approved here, since a coded policy reason says why an action asks first, not why it can't be approved. "Couldn't be recovered" now appears only when there is neither a review nor the call's arguments.
+- 32bfe2b: Approval cards on web and React Native now show every supplied review field when there is no Details view. Protected values stay hidden. Cards with working Details keep the six-field summary.
+- Updated dependencies [b6c33b5]
+- Updated dependencies [c979328]
+- Updated dependencies [cdd28c4]
+- Updated dependencies [e78588c]
+- Updated dependencies [2b3ea24]
+- Updated dependencies [32bfe2b]
+- Updated dependencies [6058c5a]
+- Updated dependencies [e0a076c]
+- Updated dependencies [9409a8e]
+- Updated dependencies [c82720a]
+- Updated dependencies [2462aed]
+- Updated dependencies [2462aed]
+- Updated dependencies [05eee6e]
+- Updated dependencies [2fdb2ae]
+  - @opengeni/contracts@6.61.0
+  - @opengeni/sdk@6.61.0
+  - @opengeni/react@6.61.0
+
 ## 6.60.0
 
 ### Patch Changes

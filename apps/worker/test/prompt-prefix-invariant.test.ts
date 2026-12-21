@@ -30,6 +30,8 @@ import {
 import { PrefixedMcpServer, prepareAgentTools } from "@opengeni/runtime";
 import type { PromptEpochTool } from "@opengeni/runtime";
 import {
+  DEFAULT_FIRST_PARTY_MCP_TOOLS,
+  FIRST_PARTY_MCP_TOOL_NAMES,
   SECRET_DELETE_DESCRIPTION,
   SecretDeleteInput,
   secretDeleteAlreadyArchived,
@@ -70,21 +72,23 @@ import {
   workspaceTransferUnreachableMessage,
 } from "@opengeni/runtime/sandbox";
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
+import { registerSiteDataTools } from "../../api/src/mcp/site-data-tools";
+import { registerSiteSqlTools } from "../../api/src/mcp/site-sql-tools";
+import beforeAudiencesDefinitions from "./fixtures/app-data-tools-before-audiences.json";
 
 /**
- * secret_delete's definition as the model gets it: registered on the MCP
+ * A first-party tool's definition as the model gets it: registered on the MCP
  * SDK's server the way the first-party server registers it (its subclasses
  * pass the config through unchanged), listed over MCP, prefixed by the
  * runtime's prepared server and converted by the agents SDK, as an agent run
  * does (no strict conversion).
  */
-async function secretDeleteDefinition(): Promise<Record<string, unknown>> {
+async function firstPartyDefinition(
+  name: string,
+  config: Parameters<McpServer["registerTool"]>[1],
+): Promise<Record<string, unknown>> {
   const server = new McpServer({ name: "opengeni", version: "1.0.0" });
-  server.registerTool(
-    "secret_delete",
-    { description: SECRET_DELETE_DESCRIPTION, inputSchema: SecretDeleteInput.shape },
-    async () => ({ content: [] }),
-  );
+  server.registerTool(name, config, async () => ({ content: [] }));
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "prefix-test", version: "1.0.0" });
@@ -132,9 +136,9 @@ async function secretDeleteDefinition(): Promise<Record<string, unknown>> {
       convertSchemasToStrict: false,
     });
     const tool = tools.find(
-      (candidate) => candidate.type === "function" && candidate.name.endsWith("secret_delete"),
+      (candidate) => candidate.type === "function" && candidate.name.endsWith(`__${name}`),
     );
-    if (tool?.type !== "function") throw new Error("secret_delete was not listed");
+    if (tool?.type !== "function") throw new Error(`${name} was not listed`);
     return {
       type: "function",
       name: tool.name,
@@ -148,6 +152,145 @@ async function secretDeleteDefinition(): Promise<Record<string, unknown>> {
     await server.close();
   }
 }
+
+function secretDeleteDefinition(): Promise<Record<string, unknown>> {
+  return firstPartyDefinition("secret_delete", {
+    description: SECRET_DELETE_DESCRIPTION,
+    inputSchema: SecretDeleteInput.shape,
+  });
+}
+
+/**
+ * The configs the API registers its Site Data and Site SQL tools with, read
+ * from its own registration functions (nothing is served or called).
+ */
+function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]> {
+  const configs = new Map<string, Parameters<McpServer["registerTool"]>[1]>();
+  const server = {
+    registerTool: (name: string, config: Parameters<McpServer["registerTool"]>[1]) =>
+      configs.set(name, config),
+  } as never;
+  const grant = {} as never;
+  const json = (value: unknown) => ({
+    content: [{ type: "text" as const, text: JSON.stringify(value) }],
+  });
+  const deps = { settings: testSettings() } as never;
+  registerSiteDataTools(server, deps, grant, async () => {}, json);
+  registerSiteSqlTools(server, deps, grant, async () => {}, json);
+  return configs;
+}
+
+/** A tool's definition as this release's API registers it and the model gets it. */
+async function apiToolDefinition(name: string): Promise<Record<string, unknown>> {
+  const config = apiToolConfigs().get(name);
+  if (!config) throw new Error(`The API registers no ${name}`);
+  return firstPartyDefinition(name, config);
+}
+
+/**
+ * app_sql_enable and app_data_define_collection as the release before data
+ * audiences listed them to the model, recorded from that release's own
+ * registrations through `firstPartyDefinition`.
+ */
+const BEFORE_AUDIENCES = beforeAudiencesDefinitions as Record<string, Record<string, unknown>>;
+
+type ToolDefinition = {
+  name: string;
+  description: string;
+  parameters: { properties: Record<string, unknown>; required?: string[] };
+};
+
+const SET_AUDIENCE = "opengeni__app_data_set_audience";
+const DEFINE_COLLECTION = "opengeni__app_data_define_collection";
+/** How app_data_define_collection described a shared sync before audiences. */
+const SHARED_SYNC_BEFORE = "from a connected tool for everyone";
+/** How it describes one now. */
+const SHARED_SYNC_NOW =
+  "save a data sync with app_sync_save, whose runs limit the collection to workspace members";
+
+/** The first-party selection of a chat that chose its tools before app_data_set_audience. */
+const SELECTION_BEFORE_AUDIENCES = FIRST_PARTY_MCP_TOOL_NAMES.filter(
+  (name) => name !== "app_data_set_audience",
+);
+/** The default first-party tools of the release before app_data_set_audience. */
+const DEFAULTS_BEFORE_AUDIENCES = DEFAULT_FIRST_PARTY_MCP_TOOLS.filter(
+  (name) => name !== "app_data_set_audience",
+);
+
+/**
+ * A chat whose tools are all listed in the request (no lazy tool search) and
+ * whose first-party server serves the API's real Site Data and Site SQL
+ * registrations, with `selection` as the chat's own first-party tools.
+ */
+function listedAppTools(
+  selection: readonly (typeof FIRST_PARTY_MCP_TOOL_NAMES)[number][] | "workspace_default",
+) {
+  return {
+    lazyToolSearch: false,
+    firstPartyToolConfigs: apiToolConfigs(),
+    firstPartyMcpTools: selection,
+  } as const;
+}
+
+/** The epoch this release's first request stores for a chat with `options`. */
+async function epochFor(
+  wire: Wire,
+  options: Parameters<typeof prefixChat>[1],
+): Promise<[string, SessionPromptEpoch]> {
+  const epochs = new Map<string, SessionPromptEpoch>();
+  await prefixChat(wire, { ...options, epochs }).turn(INITIAL_STATE, MESSAGE);
+  expect(epochs.size).toBe(1);
+  return [...epochs][0]!;
+}
+
+/**
+ * The epoch the release before audiences stored for the same chat, from this
+ * release's: app_sql_enable and app_data_define_collection as that release
+ * listed them (recorded in BEFORE_AUDIENCES), and no app_data_set_audience.
+ * Every other tool is this release's: the epoch keeps the text it holds for a
+ * tool whose parameters keep their shape.
+ */
+function epochBeforeAudiences(epoch: SessionPromptEpoch): SessionPromptEpoch {
+  const recorded = new Map(
+    Object.values(BEFORE_AUDIENCES).map((definition) => [definition.name as string, definition]),
+  );
+  const tools = (JSON.parse(epoch.tools) as PromptEpochTool[])
+    .filter((tool) => tool.name !== SET_AUDIENCE)
+    .map((tool) => {
+      const before = recorded.get(tool.name);
+      if (!before) return tool;
+      // The stored parameters are the recorded ones: only text differs.
+      expect(tool.parameters).toEqual(before.parameters);
+      return { ...tool, description: before.description as string };
+    });
+  expect(tools.filter((tool) => recorded.has(tool.name)).length).toBe(2);
+  return { ...epoch, tools: JSON.stringify(tools) };
+}
+
+/** The name of a tool as a wire sends it (Chat Completions nests it in `function`). */
+function sentToolName(tool: string): string | undefined {
+  const parsed = JSON.parse(tool) as { name?: string; function?: { name?: string } };
+  return parsed.name ?? parsed.function?.name;
+}
+
+/** A request's tool named `name`, as the wire sends it. */
+function sentTool(request: CapturedRequest, name: string): string | undefined {
+  return request.prefix.tools.find((tool) => sentToolName(tool) === name);
+}
+
+/** The refusal app_sync_save returns for a shared sync into a collection for everyone. */
+const SHARED_SYNC_REFUSAL = JSON.stringify(
+  {
+    ok: false,
+    error: {
+      code: "validation",
+      message:
+        'A shared sync stores data from the workspace\'s shared account, so "orders" must be for workspace members only, and it is set for everyone the app reaches (app). Set its audience to members first with app_data_set_audience.',
+    },
+  },
+  null,
+  2,
+);
 
 type Transition = {
   name: string;
@@ -403,8 +546,12 @@ export function prefixBreaks(
   if (tools >= 0 || previous.prefix.tools.length !== next.prefix.tools.length) {
     const names = (list: readonly string[]) =>
       list.map((tool) => {
-        const parsed = JSON.parse(tool) as { name?: string; type?: string };
-        return parsed.name ?? parsed.type ?? "?";
+        const parsed = JSON.parse(tool) as {
+          name?: string;
+          type?: string;
+          function?: { name?: string };
+        };
+        return parsed.name ?? parsed.function?.name ?? parsed.type ?? "?";
       });
     const before = new Set(names(previous.prefix.tools));
     const after = new Set(names(next.prefix.tools));
@@ -468,6 +615,34 @@ async function runTransition(wire: Wire, transition: Transition) {
 function systemPrompt(request: CapturedRequest) {
   return request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
 }
+
+test("app data audiences: earlier tools keep their shapes; app_data_set_audience is the one addition", async () => {
+  // app_sql_enable is exactly as the release before audiences listed it.
+  expect(await apiToolDefinition("app_sql_enable")).toEqual(BEFORE_AUDIENCES.app_sql_enable!);
+  // app_data_define_collection keeps its name and parameters (name, action
+  // and confirm, accessMode optional and "Required for upsert.", the compact
+  // badge, their requiredness); only its description says how a shared sync
+  // reaches a members-only collection.
+  const collectionBefore = BEFORE_AUDIENCES.app_data_define_collection as unknown as ToolDefinition;
+  const collectionNow = (await apiToolDefinition(
+    "app_data_define_collection",
+  )) as unknown as ToolDefinition;
+  expect(collectionNow.name).toBe(collectionBefore.name);
+  expect(collectionNow.parameters).toEqual(collectionBefore.parameters);
+  expect(collectionBefore.description).toContain(SHARED_SYNC_BEFORE);
+  expect(collectionNow.description).toContain(SHARED_SYNC_NOW);
+  expect(collectionNow.description.replace(SHARED_SYNC_NOW, "")).not.toContain("for everyone");
+  // The audience has its own tool, which always names its target.
+  const setAudience = (await apiToolDefinition(
+    "app_data_set_audience",
+  )) as unknown as ToolDefinition;
+  expect(setAudience.name).toBe(SET_AUDIENCE);
+  expect(Object.keys(setAudience.parameters.properties)).toEqual(["siteId", "target", "audience"]);
+  expect(setAudience.parameters.required).toEqual(["siteId", "target", "audience"]);
+  expect(setAudience.description).toContain(
+    "Members still read a connected tool's data only if they may use that tool.",
+  );
+}, 60_000);
 
 for (const wire of WIRES) {
   describe(`${wire.name}: a request repeats the previous request's prefix`, () => {
@@ -1131,6 +1306,122 @@ for (const wire of WIRES) {
       );
       // The tools a request declares never change for a loaded tool.
       expect(fifth!.prefix.tools).toEqual(first!.prefix.tools);
+    }, 60_000);
+    test("app data audiences: a chat with an earlier explicit tool selection repeats its prefix across the release", async () => {
+      // Its epoch holds what the release before audiences sent; the chat
+      // never gains app_data_set_audience, and every request repeats the
+      // earlier one, refusal and all.
+      const [key, epoch] = await epochFor(wire, listedAppTools(SELECTION_BEFORE_AUDIENCES));
+      const earlier = epochBeforeAudiences(epoch);
+      const chat = prefixChat(wire, {
+        ...listedAppTools(SELECTION_BEFORE_AUDIENCES),
+        epochs: new Map([[key, earlier]]),
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("sync-save-1", "app_sync_save", SHARED_SYNC_REFUSAL);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      for (const request of [first!, second!, third!]) {
+        expect(sentTool(request, SET_AUDIENCE)).toBeUndefined();
+        expect(sentTool(request, DEFINE_COLLECTION)).toContain(SHARED_SYNC_BEFORE);
+        expect(sentTool(request, DEFINE_COLLECTION)).not.toContain("app_data_set_audience");
+        expect(request.prefix.tools).toEqual(first!.prefix.tools);
+      }
+      expect(second!.prefix.items.slice(first!.prefix.items.length).join("\n")).toContain(
+        "must be for workspace members only",
+      );
+      // The next epoch, after compaction, renders the current text; the
+      // selection still has no app_data_set_audience.
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const fresh = chat.requests.at(-1)!;
+      expect(sentTool(fresh, SET_AUDIENCE)).toBeUndefined();
+      expect(sentTool(fresh, DEFINE_COLLECTION)).toContain(SHARED_SYNC_NOW);
+    }, 60_000);
+    test("app data audiences: a chat following the default tools gets app_data_set_audience appended once", async () => {
+      // Before the release, a chat that follows the defaults had that
+      // release's defaults, as a chat that chose exactly them has. Its first
+      // request after the release repeats the stored epoch's tools byte for
+      // byte, in order, and appends app_data_set_audience; nothing else
+      // changes.
+      const [key, epoch] = await epochFor(wire, listedAppTools(DEFAULTS_BEFORE_AUDIENCES));
+      const earlier = epochBeforeAudiences(epoch);
+      const previous = prefixChat(wire, {
+        ...listedAppTools(DEFAULTS_BEFORE_AUDIENCES),
+        epochs: new Map([[key, earlier]]),
+      });
+      await previous.turn(INITIAL_STATE, MESSAGE);
+      const before = previous.requests[0]!;
+      const chat = prefixChat(wire, {
+        ...listedAppTools("workspace_default"),
+        epochs: new Map([[key, earlier]]),
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("sync-save-1", "app_sync_save", SHARED_SYNC_REFUSAL);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(before, first!)).toEqual([
+        `tools changed at position ${before.prefix.tools.length}; added ${SET_AUDIENCE}`,
+      ]);
+      expect(first!.prefix.tools.slice(0, -1)).toEqual(before.prefix.tools);
+      expect(first!.prefix.tools.at(-1)).toBe(sentTool(first!, SET_AUDIENCE));
+      expect(sentTool(first!, DEFINE_COLLECTION)).toContain(SHARED_SYNC_BEFORE);
+      // Later requests repeat it, with the tool where it was appended.
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(second!.prefix.items.slice(first!.prefix.items.length).join("\n")).toContain(
+        "must be for workspace members only",
+      );
+      // The next epoch renders this release's tools in their own order.
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const fresh = chat.requests.at(-1)!;
+      const names = fresh.prefix.tools.map(sentToolName);
+      expect(names.indexOf(SET_AUDIENCE)).toBe(names.indexOf(DEFINE_COLLECTION) + 1);
+      expect(sentTool(fresh, DEFINE_COLLECTION)).toContain(SHARED_SYNC_NOW);
+    }, 60_000);
+    test("app data audiences: with tool search, app_data_set_audience reaches a chat only when loaded, after delivered items", async () => {
+      // Deferred tools are not in the request: a chat that follows the
+      // defaults sends what a chat without the new tool sends.
+      const configs = { firstPartyToolConfigs: apiToolConfigs() } as const;
+      const without = prefixChat(wire, {
+        ...configs,
+        firstPartyMcpTools: SELECTION_BEFORE_AUDIENCES,
+      });
+      await without.turn(INITIAL_STATE, MESSAGE);
+      const chat = prefixChat(wire, { ...configs, firstPartyMcpTools: "workspace_default" });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(prefixBreaks(without.requests[0]!, chat.requests[0]!)).toEqual([]);
+      expect(sentTool(chat.requests[0]!, SET_AUDIENCE)).toBeUndefined();
+      // Tools loaded before the release replay as loaded; the refusal and a
+      // later load of app_data_set_audience append after them.
+      chat.addToolLoad("load-app-data-before", [
+        BEFORE_AUDIENCES.app_sql_enable!,
+        BEFORE_AUDIENCES.app_data_define_collection!,
+      ]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("sync-save-1", "app_sync_save", SHARED_SYNC_REFUSAL);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-set-audience", [await apiToolDefinition("app_data_set_audience")]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const requests = chat.requests;
+      for (let at = 1; at < requests.length; at++)
+        expect(prefixBreaks(requests[at - 1]!, requests[at]!)).toEqual([]);
+      for (const request of requests)
+        expect(request.prefix.tools).toEqual(requests[0]!.prefix.tools);
+      const [, loadedBefore, refused, loaded] = requests;
+      const added = (request: CapturedRequest, earlier: CapturedRequest) =>
+        request.prefix.items.slice(earlier.prefix.items.length).join("\n");
+      expect(added(loadedBefore!, requests[0]!)).toContain(SHARED_SYNC_BEFORE);
+      expect(added(refused!, loadedBefore!)).toContain("must be for workspace members only");
+      const audienceLoad = added(loaded!, refused!);
+      expect(audienceLoad).toContain("app_data_set_audience");
+      expect(audienceLoad).toContain("widening to app only while the target is empty");
     }, 60_000);
     test("file transfer progress and failure results append after delivered items", async () => {
       // Each result is built from the texts the tools really send.

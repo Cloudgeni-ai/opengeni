@@ -24,9 +24,11 @@ import {
   querySiteData,
   resetSiteDataCollection,
   getSiteDataFileUrl,
+  setSiteDataCollectionAudience,
   uploadSiteDataFile,
   writeSiteData,
 } from "../site-data/operations";
+import { setSiteSqlSettings, SiteSqlError } from "../site-sql/service";
 import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   SITE_AGENT_OTHER_SITE_MESSAGE,
@@ -43,6 +45,16 @@ const CollectionInput = z4
   .string()
   .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)
   .describe("Collection name.");
+
+/**
+ * `app_data_define_collection`'s fields. Who a collection is for is set only
+ * with `app_data_set_audience`, so this tool keeps the shape chats already
+ * hold (the HTTP definition route takes `audience` too).
+ */
+const { audience: _audience, ...DefinitionShape } = SiteDataCollectionDefinitionRequest.shape;
+
+export const APP_DATA_SET_AUDIENCE_DESCRIPTION =
+  'Set who an app\'s data is for: target "sql" (its SQL database) or "collection:<name>". app: everyone the app reaches, by its sharing, access modes and guest access; a target never set is read as app. members: only signed-in members of the app\'s workspace. A shared sync of a connected tool, or a sync of server code with tools or vault secrets, fills only a members target, and its first run makes a target never set members; such code makes a collection it writes members. Members still read a connected tool\'s data only if they may use that tool. Narrowing works at any time; widening to app only while the target is empty.';
 
 /**
  * First-party Site Data tools. They act with the agent's own authority: the
@@ -80,7 +92,7 @@ export function registerSiteDataTools(
         }
         return json(await fn(args));
       } catch (error) {
-        if (!(error instanceof SiteDataError)) throw error;
+        if (!(error instanceof SiteDataError) && !(error instanceof SiteSqlError)) throw error;
         const envelope = {
           error: { code: error.code, message: error.message, details: error.details },
         };
@@ -106,7 +118,7 @@ export function registerSiteDataTools(
     "app_data_define_collection",
     {
       description:
-        'Create, update or delete a collection of JSON records for an app. Pages read and write it with site.data. Access modes: shared (viewers read and write every record), shared_read (viewers read; only managers write, e.g. a dashboard fed by a schedule), per_viewer (each viewer sees only their own records; managers see all unless privateRecords), append_only (viewers add and read their own, e.g. a form). Change the access mode only while the collection is empty. Set action to "delete" with confirm: true to delete the collection and its records. To fill a collection from a connected tool for everyone (no viewer needs their own connection), save a data sync with app_sync_save; to take in another service\'s events, save an app webhook with app_webhook_save.',
+        'Create, update or delete a collection of JSON records for an app. Pages read and write it with site.data. Access modes: shared (viewers read and write every record), shared_read (viewers read; only managers write, e.g. a dashboard fed by a schedule), per_viewer (each viewer sees only their own records; managers see all unless privateRecords), append_only (viewers add and read their own, e.g. a form). Change the access mode only while the collection is empty. Set action to "delete" with confirm: true to delete the collection and its records. To fill a collection from a connected tool on one shared connection (no viewer needs their own), save a data sync with app_sync_save, whose runs limit the collection to workspace members; to take in another service\'s events, save an app webhook with app_webhook_save.',
       inputSchema: (() => {
         const shape = {
           siteId: SiteIdInput,
@@ -115,7 +127,7 @@ export function registerSiteDataTools(
             .enum(["upsert", "delete"])
             .optional()
             .describe("upsert (default) creates or updates; delete removes the collection."),
-          ...SiteDataCollectionDefinitionRequest.shape,
+          ...DefinitionShape,
           accessMode: SiteDataAccessMode.optional().describe("Required for upsert."),
           confirm: z4.boolean().optional().describe("Must be true to delete."),
         };
@@ -163,6 +175,40 @@ export function registerSiteDataTools(
         });
       },
     ),
+  );
+
+  server.registerTool(
+    "app_data_set_audience",
+    {
+      description: APP_DATA_SET_AUDIENCE_DESCRIPTION,
+      inputSchema: {
+        siteId: SiteIdInput,
+        target: z4
+          .string()
+          .regex(/^(?:sql|collection:[A-Za-z][A-Za-z0-9_-]{0,63})$/)
+          .describe(
+            '"sql" for the app\'s SQL database, or "collection:<name>" for one collection.',
+          ),
+        audience: z4.enum(["app", "members"]).describe("app or members."),
+      },
+    },
+    call(async (args: { siteId: string; target: string; audience: "app" | "members" }) => {
+      if (args.target === "sql") {
+        // Only the audience: a database that is off stays off.
+        const described = await setSiteSqlSettings(deps, grant, args.siteId, {
+          audience: args.audience,
+        });
+        return { target: args.target, audience: described.audience ?? "app" };
+      }
+      const collection = await setSiteDataCollectionAudience(
+        deps,
+        grant,
+        args.siteId,
+        args.target.slice("collection:".length),
+        args.audience,
+      );
+      return { target: args.target, audience: collection.audience };
+    }),
   );
 
   server.registerTool(
