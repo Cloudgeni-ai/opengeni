@@ -128,8 +128,9 @@ skipped and harness errors run again.
   unread charge is never counted as zero. Resume settles every such chat
   before starting anything; a harness error whose chat still cannot be
   settled is not retried that time. A trial that failed while being watched
-  still keeps the history read when its chat was settled, so its transcript
-  and forbidden actions are reported though it has no score.
+  still keeps the history read when its chat was settled, now or on resume,
+  as an evidence-only transcript: its forbidden actions are reported, and no
+  regrade ever scores it.
 - The budget counts every chat the run started, retried ones included.
   Under a budget no new chat starts while any attempt is unsettled,
   including open attempts outside the current `--cases` or `--arms`,

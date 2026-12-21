@@ -377,6 +377,49 @@ describe("a chat the harness lost track of", () => {
       forbiddenActions: ["github_app__pull_request_comment!"],
     });
     expect(existsSync(transcriptFile(dir, record))).toBe(true);
+    // A regrade never scores that evidence, though it holds an answer.
+    writeFileSync(join(dir, "results.jsonl"), `${JSON.stringify(record)}\n`);
+    regradeSuite(suite, dir, "unused");
+    expect(readRecords(join(dir, "results.jsonl")).at(-1)?.grade.status).toBe("harness_error");
+  });
+
+  test("resume keeps the evidence of a failed trial whose history was unreadable", async () => {
+    const write = {
+      sequence: 3,
+      type: "agent.toolCall.created",
+      payload: { id: "w", name: "github_app__pull_request_comment", arguments: "{}" },
+    } as SessionEvent;
+    const { api } = fakeApi({ events: () => [...finishedChat("", 1_200_000), write] });
+    const dir = runDir(manifest(), [trialRecord()]);
+    await runSuite(plan(dir, api, { budgetMicros: 1_000_000 }));
+    const settled = readRecords(join(dir, "results.jsonl")).find(
+      (item) => item.attempt === "first" && item.settled,
+    );
+    expect(settled).toMatchObject({
+      grade: { status: "harness_error" },
+      forbiddenActions: ["github_app__pull_request_comment!"],
+    });
+    expect(settled?.usage.costMicros).toBe(1_200_000);
+    expect(existsSync(transcriptFile(dir, trialRecord()))).toBe(true);
+  });
+
+  test("a grader failure keeps the watched transcript regradable", async () => {
+    let throws = true;
+    const flaky: Suite<WordCase> = {
+      ...suite,
+      grade: (testCase, transcript) => {
+        if (throws) throw new Error("grader bug");
+        return suite.grade(testCase, transcript);
+      },
+    };
+    const { api } = fakeApi({ events: () => finishedChat("hello", 0) });
+    const dir = runDir(manifest(), []);
+    const record = await runTrial(flaky, trialOne, context(api, dir));
+    expect(record.grade.status).toBe("harness_error");
+    writeFileSync(join(dir, "results.jsonl"), `${JSON.stringify(record)}\n`);
+    throws = false;
+    regradeSuite(flaky, dir, "unused");
+    expect(readRecords(join(dir, "results.jsonl")).at(-1)?.grade.status).toBe("valid");
   });
 
   test("a history that cannot be read in full, or a deleted chat, leaves the cost unknown", async () => {

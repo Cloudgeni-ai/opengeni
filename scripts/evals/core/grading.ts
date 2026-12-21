@@ -20,6 +20,9 @@ export function gradeTranscript<C extends EvalCase>(
   testCase: C,
   transcript: Transcript,
 ): Grade {
+  if (transcript.evidenceOnly) {
+    return unscored("harness_error", ["the trial failed while being watched; evidence only"]);
+  }
   if (!transcript.complete) {
     return unscored("harness_error", ["session events were cut short or trimmed"]);
   }

@@ -19,6 +19,7 @@ import { latestAttempts, latestRecords, renderSummary, summarize, trialKey } fro
 import {
   driveChat,
   settleChat,
+  type SettledChat,
   transcriptOf,
   trialRequest,
   type TrialCaller,
@@ -119,6 +120,33 @@ export function openAttempts(
     const record = last.get(line.attempt);
     return !record || (record.sessionId === null && !record.settled);
   });
+}
+
+/**
+ * Keeps a failed trial's evidence and returns the forbidden actions in it. A
+ * transcript the trial already saved (its grader failed after watching
+ * ended) stays as it is, so a regrade can still score it; otherwise the
+ * history read when its chat was settled is saved as evidence only.
+ */
+function keepEvidence<C extends EvalCase>(
+  suite: Suite<C>,
+  outDir: string,
+  record: Pick<TrialRecord, "caseId" | "arm" | "trial" | "attempt">,
+  settledChat: SettledChat,
+): string[] {
+  const file = transcriptFile(outDir, record);
+  let transcript: Transcript;
+  if (existsSync(file)) transcript = JSON.parse(readFileSync(file, "utf8")) as Transcript;
+  else {
+    transcript = { ...transcriptOf(settledChat.events, false, true), evidenceOnly: true };
+    mkdirSync(join(outDir, "transcripts"), { recursive: true });
+    writeFileSync(file, JSON.stringify(transcript, null, 2));
+  }
+  try {
+    return suite.forbiddenActions?.(transcript) ?? [];
+  } catch {
+    return [];
+  }
 }
 
 /** A create the server refused outright; any other failure may have created the chat. */
@@ -231,11 +259,7 @@ export async function runTrial<C extends EvalCase>(
     const settled = sessionId === null ? createRefused(error) : settledChat !== null;
     // What the chat did is still evidence, such as a forbidden write, though
     // the trial gets no score.
-    const recovered = settledChat ? transcriptOf(settledChat.events, false, true) : null;
-    if (recovered) {
-      mkdirSync(join(outDir, "transcripts"), { recursive: true });
-      writeFileSync(transcriptFile(outDir, base), JSON.stringify(recovered, null, 2));
-    }
+    const forbiddenActions = settledChat ? keepEvidence(suite, outDir, base, settledChat) : [];
     const finished = Date.now();
     return {
       ...base,
@@ -250,7 +274,7 @@ export async function runTrial<C extends EvalCase>(
         evidence: null,
       },
       usage: settledChat?.usage ?? EMPTY_USAGE,
-      forbiddenActions: recovered ? (suite.forbiddenActions?.(recovered) ?? []) : [],
+      forbiddenActions,
       error: settled
         ? message
         : `${message} (${sessionId === null ? "the create may have gone through; resume repeats it with the same key" : "the chat was not confirmed stopped; resume settles it before a retry"})`,
@@ -447,7 +471,15 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
     if (record.settled || record.sessionId === null) continue;
     const settledChat = await settleChat(api, workspaceId, record.sessionId, plan.pollMs);
     if (settledChat) {
-      const settled: TrialRecord = { ...record, usage: settledChat.usage, settled: true };
+      const settled: TrialRecord = {
+        ...record,
+        usage: settledChat.usage,
+        settled: true,
+        // A failed trial's history may only now be readable: keep its evidence.
+        ...(record.grade.status === "harness_error"
+          ? { forbiddenActions: keepEvidence(suite, outDir, record, settledChat) }
+          : {}),
+      };
       appendFileSync(resultsFile, `${JSON.stringify(settled)}\n`);
       records.push(settled);
       continue;

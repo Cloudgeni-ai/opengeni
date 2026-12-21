@@ -42,6 +42,12 @@ export type Transcript = {
   timedOut: boolean;
   /** False when the event history was cut short or trimmed. */
   complete: boolean;
+  /**
+   * Read after the trial failed while being watched: kept as evidence (what
+   * the agent did, such as a forbidden write) but never scored, not even by
+   * a regrade.
+   */
+  evidenceOnly?: true;
 };
 
 /**
