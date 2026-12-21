@@ -5,6 +5,7 @@ import type {
   AppServerTrigger,
   ToolGatewayIdentity,
 } from "@opengeni/contracts";
+import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
 import {
   rawRows,
   withoutSessionRlsActor,
@@ -12,6 +13,7 @@ import {
   withWorkspaceRls,
   type Database,
 } from "./database";
+import { DatabaseTransactionError } from "./persistence-errors";
 import * as schema from "./schema";
 import {
   recordSitePlatformUsageInTransaction,
@@ -60,7 +62,20 @@ function toRun(record: RunRecord): AppServerRun {
   };
 }
 
-const clip = (text: string, max: number) => (text.length <= max ? text : text.slice(0, max));
+/**
+ * Text as stored: without NUL characters, which PostgreSQL text can't hold
+ * (app code can log them, and one would fail the whole write), then clipped.
+ */
+const clip = (text: string, max: number) => {
+  const stored = text.includes("\u0000") ? text.replaceAll("\u0000", "") : text;
+  return stored.length <= max ? stored : stored.slice(0, max);
+};
+
+/** What a failed write logs: the error's class and its database cause, never SQL or values. */
+function failureFacts(error: unknown): Record<string, unknown> {
+  const message = errorCauseMessage(error);
+  return { ...errorCauseAttributes(error), ...(message ? { message } : {}) };
+}
 
 export type AppServerRunStart = {
   id: string;
@@ -142,13 +157,44 @@ export async function startAppServerRun(
  * time, its calls back to Opengeni and its fetch bytes so far), once: only
  * the call that moves the run off `running` meters it. Rows past the
  * retention window in this workspace are pruned on the way. Returns the
- * workspace's platform usage after, or null when the run had already ended.
+ * workspace's platform usage after, or null when the run had already ended
+ * or used nothing to meter (a run refused before its code ran writes no usage).
+ *
+ * The run's end never depends on its metering: when the one transaction that
+ * ends, meters and prunes fails, the run is ended again with its metering in
+ * a savepoint and no prune (the next run prunes). The `running` guard makes
+ * that safe after a first attempt that did commit (its COMMIT reply lost):
+ * the run is no longer `running`, so it is neither ended nor metered twice.
+ * Usage goes unrecorded only when its write fails in both attempts, and that
+ * is logged with the amounts. A first attempt that never got a connection
+ * isn't repeated: admission already retried it.
  */
 export async function finishAppServerRun(
   db: Database,
   scope: Scope,
   run: AppServerRunFinish,
   keptDays: number,
+): Promise<SitePlatformUsageRecord | null> {
+  try {
+    return await endAppServerRun(db, scope, run, keptDays);
+  } catch (error) {
+    if (error instanceof DatabaseTransactionError && error.stage === "admission") throw error;
+    console.warn("[app-server] ending a run again, its metering kept apart", {
+      runId: run.id,
+      siteId: run.siteId,
+      workspaceId: scope.workspaceId,
+      ...failureFacts(error),
+    });
+    return await endAppServerRun(db, scope, run, null);
+  }
+}
+
+/** One attempt: `keptDays` null is the retry, metering in a savepoint and pruning nothing. */
+async function endAppServerRun(
+  db: Database,
+  scope: Scope,
+  run: AppServerRunFinish,
+  keptDays: number | null,
 ): Promise<SitePlatformUsageRecord | null> {
   return await withRlsContext(db, scope, async (tx) => {
     const [ended] = await rawRows<{
@@ -166,13 +212,37 @@ export async function finishAppServerRun(
           and status = 'running'
         returning duration_ms, host_calls, outbound_bytes`,
     );
-    const usage = ended
-      ? await recordSitePlatformUsageInTransaction(tx, scope, {
+    const metered = ended
+      ? {
           serverRunMs: Math.min(Number(ended.duration_ms), Math.max(0, Math.round(run.ranMs))),
           serverHostCalls: Number(ended.host_calls),
           serverOutboundBytes: Number(ended.outbound_bytes),
-        })
+        }
       : null;
+    const change = metered && Object.values(metered).some((amount) => amount > 0) ? metered : null;
+    if (keptDays === null) {
+      if (!change) return null;
+      try {
+        return await tx.transaction(
+          async (savepoint) =>
+            await recordSitePlatformUsageInTransaction(
+              savepoint as unknown as Database,
+              scope,
+              change,
+            ),
+        );
+      } catch (error) {
+        console.error("[app-server] a run ended without its usage recorded", {
+          runId: run.id,
+          siteId: run.siteId,
+          workspaceId: scope.workspaceId,
+          ...change,
+          ...failureFacts(error),
+        });
+        return null;
+      }
+    }
+    const usage = change ? await recordSitePlatformUsageInTransaction(tx, scope, change) : null;
     // Bounded: a few old rows per run at most, using the (workspace, created_at) index.
     await rawRows(
       tx,

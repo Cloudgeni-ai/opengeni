@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
 import {
   asAppAutomation,
   liveMemberGrant,
@@ -1061,9 +1062,11 @@ export async function runAppServer(
       APP_SERVER_RUNS_KEPT_DAYS,
     );
   } catch (recordError) {
+    // The driver's message quotes the statement's values (the app's logs).
     console.warn("[app-server] could not record a run", {
       siteId: input.siteId,
-      error: recordError instanceof Error ? recordError.message : String(recordError),
+      ...errorCauseAttributes(recordError),
+      message: errorCauseMessage(recordError),
     });
   } finally {
     runStates.delete(runId);
@@ -1790,7 +1793,8 @@ export async function handleAppServerHostCall(
               } catch (error) {
                 console.warn("[app-server] could not meter a fetch", {
                   siteId: claims.siteId,
-                  error: error instanceof Error ? error.message : String(error),
+                  ...errorCauseAttributes(error),
+                  message: errorCauseMessage(error),
                 });
               }
             },

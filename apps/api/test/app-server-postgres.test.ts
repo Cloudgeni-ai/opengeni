@@ -20,11 +20,13 @@ import {
   engageSitePlatformBrake,
   enqueueAppSyncRun,
   ensureExternalIdentity,
+  finishAppServerRun,
   getAppServerManifest,
   liftSitePlatformBrake,
   listScheduledTaskRuns,
   addAppServerRunOutboundBytes,
   readSitePlatformUsage,
+  readSitePlatformTotals,
   startAppServerRun,
   type DbClient,
 } from "@opengeni/db";
@@ -2493,6 +2495,10 @@ test("code that never ran is charged nothing, though its run records how long it
   expect(f.sent.length).toBe(sent);
   expect((await recorded())[2]).toMatchObject({ status: "error" });
   expect(await charged()).toBe(0);
+  // Runs with nothing to meter write no usage at all.
+  const [usageRows] = await shared.admin<{ count: string }[]>`
+    select count(*) from site_platform_usage where workspace_id = ${f.scope.workspaceId}`;
+  expect(Number(usageRows!.count)).toBe(0);
 });
 
 test("server code adds no refusal of its own: unpaid without a card, past its usage, braked", async () => {
@@ -2666,4 +2672,150 @@ test("a scheduled server code sync is metered like any run of the code", async (
   const metered = (await readSitePlatformUsage(db.db, f.scope)).serverRunMs;
   expect(metered).toBeGreaterThanOrEqual(15);
   expect(metered).toBeLessThanOrEqual(runs.json.runs[0].durationMs);
+});
+
+/**
+ * Make this workspace's Site platform usage writes fail: the first `times`
+ * of them, or every one. A sequence counts attempts outside any transaction,
+ * so a rolled-back attempt still counts. Returns a function that removes it.
+ */
+async function failUsageWrites(workspaceId: string, times: number | "always") {
+  const name = `fail_usage_${workspaceId.replaceAll("-", "")}`;
+  const failNow = times === "always" ? "true" : `nextval('${name}_attempts') <= ${times}`;
+  await shared.admin.unsafe(`create sequence ${name}_attempts`);
+  await shared.admin.unsafe(
+    `create function ${name}() returns trigger language plpgsql security definer as $$
+      begin
+        if ${failNow} then raise exception 'injected usage write failure'; end if;
+        return new;
+      end $$`,
+  );
+  await shared.admin.unsafe(
+    `create trigger ${name} before update on site_platform_usage for each row
+      when (new.workspace_id = '${workspaceId}') execute function ${name}()`,
+  );
+  return async () => {
+    await shared.admin.unsafe(`drop trigger ${name} on site_platform_usage`);
+    await shared.admin.unsafe(`drop function ${name}()`);
+    await shared.admin.unsafe(`drop sequence ${name}_attempts`);
+  };
+}
+
+async function meteredRun(f: Awaited<ReturnType<typeof fixture>>) {
+  expect((await f.publish({ ...PLAIN_CODE, egress: ["api.example.com"] })).status).toBe(200);
+  f.setOutbound(async () => new Response("x".repeat(1_000)));
+  f.setIsolate(async (_run, host) => {
+    const fetched = await host("fetch", {
+      url: "https://api.example.com/data",
+      method: "POST",
+      headers: [],
+      bodyBase64: Buffer.from("y".repeat(200)).toString("base64"),
+    });
+    expect(fetched.status, JSON.stringify(fetched.json)).toBe(200);
+    await Bun.sleep(30);
+    return { bodyBase64: Buffer.from("done").toString("base64") };
+  });
+  const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  const rows = await shared.admin<{ id: string; status: string; duration_ms: number }[]>`
+    select id, status, duration_ms from app_server_runs
+    where workspace_id = ${f.scope.workspaceId} order by created_at`;
+  expect(rows).toHaveLength(1);
+  return { ran, run: { ...rows[0]!, duration_ms: Number(rows[0]!.duration_ms) } };
+}
+
+test("a run ends and is metered once when its usage write fails once", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  const restore = await failUsageWrites(f.scope.workspaceId, 1);
+  const totalsBefore = await readSitePlatformTotals(db.db);
+  try {
+    const { ran, run } = await meteredRun(f);
+    expect(ran.json.body).toBe("done");
+    // Ended, not left running.
+    expect(run.status).toBe("ok");
+    // Metered exactly once: the failed attempt counted nothing.
+    const usage = await readSitePlatformUsage(db.db, f.scope);
+    expect(usage.serverHostCalls).toBe(1);
+    expect(usage.serverOutboundBytes).toBe(1_200);
+    expect(usage.serverRunMs).toBeGreaterThanOrEqual(30);
+    expect(usage.serverRunMs).toBeLessThanOrEqual(run.duration_ms);
+    // Once in the Opengeni-wide totals too.
+    const totals = await readSitePlatformTotals(db.db);
+    expect(totals.serverHostCalls - totalsBefore.serverHostCalls).toBe(1);
+    expect(totals.serverOutboundBytes - totalsBefore.serverOutboundBytes).toBe(1_200);
+    expect(totals.serverRunMs - totalsBefore.serverRunMs).toBe(usage.serverRunMs);
+  } finally {
+    await restore();
+  }
+});
+
+test("a run whose logs hold a NUL character still ends, keeps its logs and is metered", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  f.setIsolate(async (_run, host) => {
+    const fetched = await host("data.query", { collection: "missing" });
+    expect(fetched.status).toBeGreaterThanOrEqual(400);
+    await Bun.sleep(20);
+    return {
+      bodyBase64: Buffer.from("done").toString("base64"),
+      logs: "before\u0000after\n",
+      error: "failed\u0000here",
+    };
+  });
+  const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/\u0000" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  const [run] = await shared.admin<{ status: string; logs: string; target: string }[]>`
+    select status, logs, target from app_server_runs where workspace_id = ${f.scope.workspaceId}`;
+  expect(run!.status).toBe("error");
+  expect(run!.logs).toBe("beforeafter\n");
+  expect(run!.target).toBe("GET /");
+  const usage = await readSitePlatformUsage(db.db, f.scope);
+  expect(usage.serverHostCalls).toBe(1);
+  expect(usage.serverRunMs).toBeGreaterThanOrEqual(20);
+});
+
+test("a run still ends when its usage can't be written at all, and is never metered twice", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  const restore = await failUsageWrites(f.scope.workspaceId, "always");
+  let runId: string;
+  try {
+    const { ran, run } = await meteredRun(f);
+    runId = run.id;
+    // The caller gets the code's answer, and the run's end is recorded.
+    expect(ran.json.body).toBe("done");
+    expect(run.status).toBe("ok");
+  } finally {
+    await restore();
+  }
+  expect((await readSitePlatformUsage(db.db, f.scope)).serverHostCalls).toBe(0);
+  // Ending it again (a retried finish) meters nothing.
+  const again = await finishAppServerRun(
+    db.db,
+    f.scope,
+    {
+      id: runId!,
+      siteId: f.siteId,
+      status: "ok",
+      httpStatus: 200,
+      durationMs: 50,
+      ranMs: 50,
+      error: null,
+      logs: "",
+    },
+    30,
+  );
+  expect(again).toBeNull();
+  const usage = await readSitePlatformUsage(db.db, f.scope);
+  expect(usage.serverHostCalls).toBe(0);
+  expect(usage.serverRunMs).toBe(0);
+  // A fetch that outlives the ended run is metered at once, as for any ended run.
+  const late = await addAppServerRunOutboundBytes(db.db, f.scope, {
+    runId: runId!,
+    siteId: f.siteId,
+    bytes: 300,
+  });
+  expect(late?.serverOutboundBytes).toBe(300);
 });
