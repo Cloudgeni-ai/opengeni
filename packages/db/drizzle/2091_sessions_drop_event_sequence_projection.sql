@@ -1,5 +1,5 @@
 -- deployment-mode: rolling
--- contract-step: "perf(db): allocate session event sequences from the event cursor" (#9068); from that release on no binary reads or writes sessions.last_sequence, and since 1878 every reader takes activity from the event cursor
+-- contract-step: "perf(db): allocate session event sequences from the event cursor" (#9068) and "fix(db): read Console activity from the session event cursor before retiring the projection" (#9179); from a release containing both, no binary reads or writes sessions.last_sequence and every activity reader, Console session counts included, takes activity from the event cursor (lists since 1878)
 -- online-safety-exception: explicit-lock: the column drop, the trigger changes and the view swap take ACCESS EXCLUSIVE on both tables anyway; locking sessions first matches event writers (session, then cursor), so a writer waits instead of deadlocking
 -- Contract step of 1878: an event append stops rewriting the sessions row.
 --
@@ -37,11 +37,10 @@
 -- it was introduced, and the BEFORE INSERT legacy normalizer keeps rebasing a
 -- stale single-row writer onto the cursor.
 --
--- Rolling: the previous release (from #9068) allocates from the cursor and
--- never names sessions.last_sequence; list readers take activity from the
--- cursor since 1878, and the list hint payload is unchanged. The previous
--- release's console session counts still read sessions.updated_at, so until
--- it is replaced they can lag event activity; nothing else depends on it.
+-- Rolling: the previous release must contain both #9068 and #9179. It then
+-- allocates from the cursor and never names sessions.last_sequence; list
+-- readers take activity from the cursor since 1878, Console session counts
+-- since #9179, and the list hint payload is unchanged.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
@@ -61,7 +60,7 @@ DECLARE
   grant_count integer := 0;
   event_row_id uuid;
   event_row_sequence integer;
-  -- 2074: the session's event sequence, from its event cursor.
+  -- 2091: the session's event sequence, from its event cursor.
   session_sequence integer;
   visibility_write_capability_id uuid := gen_random_uuid();
   previous_visibility_capability text := current_setting(
@@ -442,7 +441,7 @@ BEGIN
   END IF;
 
   runtime_event_id := gen_random_uuid();
-  -- 2074: the next sequence comes from the event cursor, locked after the
+  -- 2091: the next sequence comes from the event cursor, locked after the
   -- session row as every event insert locks them.
   SELECT cursor.last_sequence + 1 INTO runtime_event_sequence
   FROM session_event_cursors cursor
@@ -575,7 +574,7 @@ AS $function$
       -- The key's admission lock, before the row lock, as keyed creates take it.
       PERFORM pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtext('session-create:' || p_workspace_id::text || ':' || v_key));
-      -- 2074: the shell's event sequence, from its event cursor.
+      -- 2091: the shell's event sequence, from its event cursor.
       SELECT coalesce(cursor.last_sequence, 0) INTO v_last_sequence
       FROM sessions shell
       LEFT JOIN session_event_cursors cursor
@@ -2368,7 +2367,7 @@ BEGIN
       AND turn_row.id = ANY(cancelled_turn_ids)
     ORDER BY turn_row.session_id, turn_row.id
   LOOP
-    -- 2074: the sequence comes from the session's event cursor.
+    -- 2091: the sequence comes from the session's event cursor.
     SELECT cursor.last_sequence,
       CASE WHEN affected.active_turn_id = cancelled_turn.id
         THEN 'current' ELSE NULL END
@@ -3448,7 +3447,7 @@ BEGIN
               AND turn_row.id = ANY(cancelled_turn_ids)
             ORDER BY turn_row.session_id, turn_row.id
           LOOP
-            -- 2074: the sequence comes from the session's event cursor.
+            -- 2091: the sequence comes from the session's event cursor.
             SELECT cursor.last_sequence,
               CASE WHEN affected.active_turn_id = cancelled_turn.id
                 THEN 'current' ELSE NULL END
@@ -3970,7 +3969,7 @@ BEGIN
         last_meaningful_sequence = greatest(last_meaningful_sequence, coalesce(inserted_group.last_meaningful_sequence, 0)),
         revision = revision + 1,
         updated_at = pg_catalog.now(),
-        -- 1878: the session's activity. 2074: the cursor alone carries an
+        -- 1878: the session's activity. 2091: the cursor alone carries an
         -- event's activity; the sessions row is no longer rewritten for it.
         activity_at = CASE WHEN inserted_group.advances_updated_at
           THEN greatest(coalesce(activity_at, '-infinity'::timestamptz), statement_timestamp())
@@ -4281,7 +4280,7 @@ BEGIN
     RETURN;
   END IF;
   IF (length(definition) - length(replace(definition, anchor, ''))) / length(anchor) <> 1 THEN
-    RAISE EXCEPTION '2074 connected machine audience inventory drift' USING ERRCODE = '55000';
+    RAISE EXCEPTION '2091 connected machine audience inventory drift' USING ERRCODE = '55000';
   END IF;
   definition := replace(definition, anchor,
     'ORDER BY session.workspace_id = p_workspace_id DESC, (SELECT cursor.activity_at'

@@ -1297,7 +1297,7 @@ describe("transactional session workflow wake outbox", () => {
     const workspaceId = ctx.grant.workspaceId!;
     const sessionId = ctx.session.id;
     // A plain append: allocate from the event cursor, the only sequence
-    // authority (the wide session row carries no sequence since 2074).
+    // authority (the wide session row carries no sequence since 2091).
     const append = () =>
       withWorkspaceRls(client.db, workspaceId, (db) =>
         db.transaction(async (tx) => {

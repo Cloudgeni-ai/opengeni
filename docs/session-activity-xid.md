@@ -3,7 +3,7 @@
 Session writers stamp `sessions.activity_xid` with `pg_current_xact_id()` in a
 BEFORE trigger, in the original INSERT or semantic UPDATE. `updated_at` writes
 and project detachment (`channel_id`, including FK actions) count as activity;
-raw event/cursor writes do not. Since migration 2074 event appends do not
+raw event/cursor writes do not. Since migration 2091 event appends do not
 write the sessions row at all: the event cursor trigger stamps the cursor's
 own `activity_at`/`activity_xid` for semantic events (1878) and leaves them for
 raw deltas and infrastructure diagnostics. The ID is the top-level xid, including inside

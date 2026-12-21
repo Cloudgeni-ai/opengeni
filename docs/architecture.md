@@ -211,7 +211,7 @@ decimal token namespaces, relevance ceilings and the later gate-object contract.
 
 `session_event_cursors` transactionally verifies appends/monotonic sequencing/public
 `lastSequence`, and carries the session's activity (`activity_at`,
-`activity_xid`); `sessions` has no sequence column (migration 2074). Semantic
+`activity_xid`); `sessions` has no sequence column (migration 2091). Semantic
 writers lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
 hold session `FOR KEY SHARE`, serialize cursors, never update sessions. Legacy
 SQL rebases at the DB boundary; late raw events roll back/retry semantic admission

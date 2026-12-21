@@ -107,7 +107,7 @@ test("sequence-only read preserves cursor authority, tenant isolation and integr
   });
 
   const invariant = `Session event cursor invariant failed for session ${session.id}`;
-  // The cursor is the only sequence authority (2074 dropped the wide-row
+  // The cursor is the only sequence authority (2091 dropped the wide-row
   // projection).
   const [column] = await shared.admin`select count(*)::int as count from pg_attribute
     where attrelid = 'sessions'::regclass and attname = 'last_sequence' and not attisdropped`;
