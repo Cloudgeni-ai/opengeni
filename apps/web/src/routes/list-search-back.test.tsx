@@ -134,6 +134,7 @@ const context = {
     features: {},
     mcpServers: [],
     defaultSandboxBackend: "none",
+    eventTriggers: { enabled: false },
   },
   workspaceCapabilityCatalog: [],
   workspaceDefaultToolIds: [],
@@ -188,7 +189,8 @@ const { AppsRoute } = await import("@opengeni/react/app/routes/apps");
 const { TooltipProvider } = await import("@opengeni/react/ui/tooltip");
 const { EnableRoute } = await import("./enable");
 const { CapabilitiesRoute } = await import("./capabilities");
-const { AutomationsRoute, AutomationFormRoute } = await import("./automations");
+const { AutomationsRoute, AutomationFormRoute, EventSourcesRoute, EventSourceNewRoute } =
+  await import("./automations");
 const { parseReturnTo, returnToOf } = await import("@opengeni/react/app/lib/return-to");
 const { ExternalKnowledge } = await import("@/components/knowledge/external-knowledge");
 const { enableHref, parseEnableSearch } = await import("@/components/enable/enable-subject");
@@ -513,6 +515,73 @@ test("New automation Back and Cancel both restore the External knowledge link", 
     expect(view.search().get("view")).toBe("external");
   } finally {
     await view.unmount();
+  }
+});
+
+test("Connect GitHub from an event source keeps the way back to External knowledge", async () => {
+  context.clientConfig.eventTriggers.enabled = true;
+  known.listEventSources = async () => [];
+  known.getGitHubApp = async () => ({ status: "unbound" });
+  function NewSource() {
+    const { kind } = useLocation().search;
+    return (
+      <TooltipProvider>
+        <EventSourceNewRoute
+          workspaceId={workspaceId}
+          kind={typeof kind === "string" ? kind : undefined}
+        />
+      </TooltipProvider>
+    );
+  }
+  const view = await mountListRoutes(
+    [
+      ...sourceRoutes,
+      {
+        path: "/workspaces/$workspaceId/automations/sources",
+        render: () => (
+          <TooltipProvider>
+            <EventSourcesRoute workspaceId={workspaceId} />
+          </TooltipProvider>
+        ),
+      },
+      { path: "/workspaces/$workspaceId/automations/sources/new", render: () => <NewSource /> },
+    ],
+    externalUrl,
+  );
+  try {
+    async function click(label: RegExp) {
+      await act(async () => button(view.container, label).click());
+      await settle();
+    }
+    await click(/Browse all capabilities/);
+    await click(/^Automations$/);
+    await act(async () => {
+      button(view.container, /More automation actions/).dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      );
+    });
+    await settle();
+    const sources = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent?.trim() === "Event sources",
+    );
+    if (!sources) throw new Error("Missing Event sources");
+    await act(async () => sources.click());
+    await settle();
+    await click(/^Add a source$/);
+    await click(/GitHub/);
+    await click(/^Connect GitHub$/);
+    expect(view.router.state.location.pathname).toBe(plugins);
+    expect(view.search().get("open")).toBe("integration:github");
+    expect(view.search().get("from")).toBe(externalUrl);
+    expect(view.search().get("fromLabel")).toBe("External knowledge");
+    await click(/^External knowledge$/);
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+  } finally {
+    await view.unmount();
+    context.clientConfig.eventTriggers.enabled = false;
+    delete known.listEventSources;
+    delete known.getGitHubApp;
   }
 });
 
