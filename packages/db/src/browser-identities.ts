@@ -390,7 +390,8 @@ export async function createBrowserIdentity(
   }
   return await withRlsContext(db, input, async (tx) => {
     // Concurrent retries can collide on either the operation or the active
-    // name. Let both indexes arbitrate; only the operation can prove replay.
+    // name. Let every unique index arbitrate (the set is pinned by a schema
+    // test); only the operation can prove replay.
     const [inserted] = await tx
       .insert(schema.browserIdentities)
       .values({

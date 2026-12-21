@@ -1106,6 +1106,100 @@ describe("durable BrowserSession lifecycle", () => {
     ).rejects.toBeInstanceOf(BrowserSessionOperationConflictError);
   });
 
+  test("concurrent operation inserts arbitrate every unique index before replay", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    // Racing retries can pass the operation primary-key check together and
+    // then collide on the workspace/operation index instead. Line them up:
+    // an open transaction holds the operation id, every retry waits on it
+    // inside its insert, and its rollback releases them at once.
+    for (let round = 0; round < 12; round++) {
+      const input = createInput(scope);
+      const held = Promise.withResolvers<number>();
+      const release = Promise.withResolvers<void>();
+      const rollback = new Error("release held operation");
+      const holder = shared!.admin
+        .begin(async (tx) => {
+          const [backend] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+          await tx`
+            insert into interaction_operations
+              (operation_id, account_id, workspace_id, resource_kind, resource_id, kind,
+               request_digest, actor_subject_id)
+            values
+              (${input.operationId}, ${scope.accountId}, ${scope.workspaceId}, 'browser_session',
+               ${crypto.randomUUID()}, 'create', ${"0".repeat(64)}, ${scope.subjectId})`;
+          held.resolve(backend!.pid);
+          await release.promise;
+          throw rollback;
+        })
+        .catch((error: unknown) => {
+          if (error !== rollback) throw error;
+        });
+      const holderEnded = holder.then(() => -1);
+      holderEnded.catch(() => undefined);
+      const holderPid = await Promise.race([held.promise, holderEnded]);
+      const settled = Promise.allSettled(
+        Array.from({ length: 8 }, () => prepareBrowserSessionCreate(client.db, input)),
+      );
+      try {
+        for (let attempt = 0; ; attempt++) {
+          const [waiting] = await shared!.admin<{ count: number }[]>`
+            select count(*)::int as count from pg_stat_activity
+            where ${holderPid}::int = any(pg_blocking_pids(pid))`;
+          if (waiting!.count === 8) break;
+          if (attempt >= 500) throw new Error("retries never lined up on the held operation");
+          await Bun.sleep(10);
+        }
+      } finally {
+        release.resolve();
+        await holder;
+      }
+      const attempts = await settled;
+      expect(attempts.filter((attempt) => attempt.status === "rejected")).toEqual([]);
+      const results = attempts.map((attempt) => {
+        if (attempt.status !== "fulfilled") throw attempt.reason;
+        return attempt.value;
+      });
+      expect(new Set(results.map((result) => result.session.id)).size).toBe(1);
+      expect(results.filter((result) => !result.operation.replayed)).toHaveLength(1);
+    }
+    expect((await listBrowserSessions(client.db, scope)).sessions).toHaveLength(12);
+  }, 180_000);
+
+  test("operation deduplication never adopts another workspace's browser", async () => {
+    if (!available) return;
+    const owner = await fixture();
+    const other = await fixture();
+    const operationId = crypto.randomUUID();
+    const created = await prepareBrowserSessionCreate(client.db, createInput(owner, operationId));
+    await expect(
+      prepareBrowserSessionCreate(client.db, createInput(other, operationId)),
+    ).rejects.toBeInstanceOf(BrowserSessionOperationConflictError);
+    expect((await listBrowserSessions(client.db, other)).sessions).toEqual([]);
+    expect(
+      (await prepareBrowserSessionCreate(client.db, createInput(owner, operationId))).session.id,
+    ).toBe(created.session.id);
+  });
+
+  test("arbitrates operation inserts only on the unique indexes replay can explain", async () => {
+    if (!available) return;
+    // Browser and computer session creates let every unique index stop the
+    // operation insert, then read a missing scoped row as another workspace's
+    // operation. A new unique or exclusion index, or a deferrable one (not
+    // allowed as an arbiter), must revisit them.
+    const indexes = await shared!.admin<{ name: string; immediate: boolean }[]>`
+      select c.relname as name, i.indimmediate as immediate
+      from pg_index i join pg_class c on c.oid = i.indexrelid
+      where i.indrelid = 'interaction_operations'::regclass
+        and (i.indisunique or i.indisexclusion)
+      order by c.relname`;
+    expect([...indexes]).toEqual([
+      { name: "interaction_operations_active_resource_uq", immediate: true },
+      { name: "interaction_operations_pkey", immediate: true },
+      { name: "interaction_operations_workspace_operation_uq", immediate: true },
+    ]);
+  });
+
   test("persists dispatch and activation under the exact controller fence", async () => {
     if (!available) return;
     const scope = await fixture();
