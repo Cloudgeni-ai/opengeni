@@ -5121,6 +5121,7 @@ export type FirstPartyMcpToolName =
   | "artifacts_restore"
   | "app_data_describe"
   | "app_data_define_collection"
+  | "app_data_set_audience"
   | "app_data_query"
   | "app_data_write"
   | "app_data_import"

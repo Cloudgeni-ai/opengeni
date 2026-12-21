@@ -81,13 +81,20 @@ function changeLine(label: string, parts: Array<string | null>): string | null {
 
 /**
  * The plan of an upgrade as short lines, one per kind of change, for the
- * Upgrade dialog. Empty when the app already matches the package.
+ * Upgrade dialog. Empty when the app already matches the package. Going
+ * back to a saved state without a version number takes the number away; a
+ * package without one keeps the app's.
  */
-export function upgradePlanLines(plan: AppPackageUpgradePlan): string[] {
+export function upgradePlanLines(
+  plan: AppPackageUpgradePlan,
+  options: { goingBack?: boolean } = {},
+): string[] {
   const lines: Array<string | null> = [];
   const version = plan.packageVersion;
   if (version && version.current !== version.next && version.next)
     lines.push(`Version ${version.current ?? "without a number"} → ${version.next}`);
+  else if (options.goingBack && version?.current && !version.next)
+    lines.push(`Version ${version.current} → without a number`);
   else if (plan.version.changed) lines.push("New version of the app");
   lines.push(
     changeLine("Tools", [
@@ -101,6 +108,13 @@ export function upgradePlanLines(plan: AppPackageUpgradePlan): string[] {
       plan.collections.changed.length > 0 ? `changes ${names(plan.collections.changed)}` : null,
     ]),
     plan.migrations.new.length > 0 ? `Database: runs ${names(plan.migrations.new)}` : null,
+    plan.sqlAudience
+      ? plan.sqlAudience.next === "members"
+        ? "Database: for workspace members only"
+        : plan.sqlAudience.current === null
+          ? "Database: set for everyone the app reaches, so shared syncs can't fill it"
+          : "Database: for everyone the app reaches"
+      : null,
     changeLine("Queries", [
       plan.queries.added.length > 0 ? `adds ${names(plan.queries.added)}` : null,
       plan.queries.changed.length > 0 ? `changes ${names(plan.queries.changed)}` : null,
@@ -161,6 +175,67 @@ const UPGRADE_COPY: Record<
   },
 };
 
+/**
+ * What the dialog offers for a plan. Going back to a saved state whose
+ * changes all stay as they are now (for example who data is for, which going
+ * back never widens or clears), with no conflict or destructive entry, has
+ * nothing to restore, but the person may still move past it, so Restore
+ * reaches the saved state before it. That is its own action with its own
+ * words; a package or update that matches the app has nothing to do.
+ */
+export function upgradeView(
+  source: UpgradeSource,
+  plan: AppPackageUpgradePlan,
+): {
+  lines: string[];
+  copy: { title: string; submit: string; pending: string; done: string };
+  /** Shown instead of the lines when there are none; null when there are. */
+  nothing: string | null;
+  /** Whether the dialog's action does anything at all. */
+  actionable: boolean;
+} {
+  const lines = upgradePlanLines(plan, { goingBack: source.kind === "previous" });
+  const copy = UPGRADE_COPY[source.kind];
+  if (lines.length > 0) return { lines, copy, nothing: null, actionable: true };
+  if (source.kind !== "previous")
+    return { lines, copy, nothing: "This app already matches the package.", actionable: false };
+  // Only what the server moves past (skipPrevious): no change (going back,
+  // every change has a line), no conflict and nothing to confirm. A conflict
+  // keeps Restore disabled; a destructive entry (such as another app's
+  // package) is an ordinary Restore behind its confirmation.
+  if (plan.conflicts.length > 0 || plan.destructive.length > 0)
+    return { lines, copy, nothing: null, actionable: true };
+  return {
+    lines,
+    copy: {
+      title: copy.title,
+      submit: "Move past it",
+      pending: "Moving past…",
+      done: "Moved past that saved state",
+    },
+    nothing:
+      "Nothing in this saved state changes the app now. Move past it so that Restore previous version goes back to the saved state before it.",
+    actionable: true,
+  };
+}
+
+/**
+ * The request the dialog's action sends. Moving past a saved state with
+ * nothing to restore only marks that one saved state gone back to
+ * (`skipPrevious`); the server checks again that it would change nothing
+ * and never applies it.
+ */
+export function upgradeRequest(
+  source: UpgradeSource,
+  plan: AppPackageUpgradePlan,
+  idempotencyKey: string,
+  allowDestructive: boolean,
+): AppPackageUpgradeRequest {
+  if (source.kind === "previous" && upgradeView(source, plan).nothing)
+    return { skipPrevious: source.request.previous, idempotencyKey };
+  return { ...source.request, allowDestructive, idempotencyKey } as AppPackageUpgradeRequest;
+}
+
 function upgradeDescription(source: UpgradeSource): string {
   if (source.kind === "file") return `From “${source.title}”. The app's data stays.`;
   if (source.kind === "update") return `To version ${source.version}. The app's data stays.`;
@@ -209,16 +284,16 @@ export function useAppUpgrade(workspaceId: string) {
       }}
       onUpgrade={async (allowDestructive) => {
         if (!target || target.state.phase !== "ready") return;
-        const { source, key } = target.state;
-        const result = await client.upgradeAppPackage(workspaceId, target.appId, {
-          ...source.request,
-          allowDestructive,
-          idempotencyKey: key,
-        } as AppPackageUpgradeRequest);
+        const { source, key, plan } = target.state;
+        const result = await client.upgradeAppPackage(
+          workspaceId,
+          target.appId,
+          upgradeRequest(source, plan, key, allowDestructive),
+        );
         invalidateArtifactCatalog(client, workspaceId);
         invalidateAppPackageStatus();
         const left = notInstalledSummary(result.notUpgraded);
-        const done = UPGRADE_COPY[source.kind].done;
+        const done = upgradeView(source, target.state.plan).copy.done;
         if (left) toast.warning(`${done}, with gaps`, { description: left });
         else toast(done);
       }}
@@ -328,22 +403,22 @@ export function UpgradeAppDialog({
     setError(null);
   }
   const plan = state?.phase === "ready" ? state.plan : null;
-  const lines = plan ? upgradePlanLines(plan) : [];
+  const view = state?.phase === "ready" ? upgradeView(state.source, state.plan) : null;
+  const lines = view?.lines ?? [];
   const destructive = plan?.destructive ?? [];
   // Another app's package is confirmed with the same switch, under its own note.
   const otherApp = destructive.find((entry) => entry.part === "package");
   const risky = destructive.filter((entry) => entry.part !== "package");
   const conflicts = plan?.conflicts ?? [];
-  const nothing = plan !== null && lines.length === 0;
-  const copy = UPGRADE_COPY[state?.source.kind ?? "file"];
+  const copy = view?.copy ?? UPGRADE_COPY[state?.source.kind ?? "file"];
   let body: ReactNode = null;
   if (state?.phase === "planning") body = <p className="text-sm text-og-fg-muted">Comparing…</p>;
   else if (state?.phase === "failed") body = <Notice tone="failed">{state.error}</Notice>;
   else if (plan)
     body = (
       <div className="flex flex-col gap-4" data-upgrade-plan="">
-        {nothing ? (
-          <p className="text-sm text-og-fg-muted">This app already matches the package.</p>
+        {view?.nothing ? (
+          <p className="text-sm text-og-fg-muted">{view.nothing}</p>
         ) : (
           <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
             {lines.map((line) => (
@@ -402,7 +477,7 @@ export function UpgradeAppDialog({
       submitLabel={copy.submit}
       pendingLabel={copy.pending}
       submitDisabled={
-        !plan || nothing || conflicts.length > 0 || (destructive.length > 0 && !confirmed)
+        !plan || !view?.actionable || conflicts.length > 0 || (destructive.length > 0 && !confirmed)
       }
       error={error}
       onSubmit={async () => {
