@@ -15,7 +15,6 @@
  */
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { mkdir, rename, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { getSettings, type Settings } from "@opengeni/config";
@@ -42,6 +41,7 @@ import {
   type BenchTarget,
 } from "../operator/bench-knowledge-scale-target";
 import { parseTierSizes, summarizeLatencies } from "../operator/bench-knowledge-scale-shape";
+import { writeRunFiles } from "../operator/bench-run-output";
 import { DEFAULT_BUDGET_USD, pricePerMillion, RunRefused, SpendLedger } from "./beir-budget";
 import {
   DATASETS,
@@ -101,7 +101,8 @@ const USAGE = `Knowledge retrieval eval on BEIR data (FiQA, Natural Questions).
   --embeddings deterministic  Local token-hash vectors: free, and only a check of the mechanics.
                               Vector and hybrid numbers from it say nothing about quality.
   --cache-dir <dir>           Default ~/.cache/opengeni-knowledge-eval.
-  --out <dir>                 Where report.md and results.json go.
+  --out <dir>                 Where report.md and results.json go: a new <dir>/runs/<run>/,
+                              then <dir>/latest points at it.
 
 Runs on a disposable database from the shared test harness only: indexing uses
 the worker's claim, which takes every organization's due jobs.`;
@@ -755,22 +756,18 @@ async function main() {
       budgetUsd: options.budgetUsd,
     },
   };
-  await mkdir(options.out, { recursive: true });
-  await writeAtomically(
-    join(options.out, "results.json"),
-    JSON.stringify({ run, loads, runs }, null, 2),
-  );
   const report = beirReport(run, loads, runs);
-  await writeAtomically(join(options.out, "report.md"), report);
+  // Both files into a new run directory; then <out>/latest points at it.
+  const runDirectory = await writeRunFiles(
+    options.out,
+    [
+      ["results.json", JSON.stringify({ run, loads, runs }, null, 2)],
+      ["report.md", report],
+    ],
+    true,
+  );
   console.log(report);
-  console.error(`Wrote ${join(options.out, "report.md")} and results.json`);
-}
-
-/** Writes beside the file and renames it into place, so a stopped run never leaves half a file. */
-async function writeAtomically(path: string, content: string): Promise<void> {
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, content);
-  await rename(temporary, path);
+  console.error(`Wrote ${runDirectory} (${options.out}/latest)`);
 }
 
 try {

@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireBlankTestDatabase, acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { latestRun } from "./bench-run-output";
 
 const directories: string[] = [];
 afterAll(() => {
@@ -49,7 +50,8 @@ describe("search tiers on the default disposable database", () => {
     );
     const [exitCode, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
     expect(exitCode, stderr.slice(-2_000)).toBe(0);
-    const { lines } = JSON.parse(readFileSync(join(out, "results.json"), "utf8")) as {
+    const saved = (await latestRun(out))!;
+    const { lines } = JSON.parse(readFileSync(join(saved, "results.json"), "utf8")) as {
       lines: { kind: string; tier: number; chunks: number; databaseVectors?: number }[];
     };
     const loads = lines.filter((line) => line.kind === "load");
@@ -58,9 +60,9 @@ describe("search tiers on the default disposable database", () => {
     for (const load of loads) expect(load.databaseVectors).toBe(load.chunks);
 
     // A run refused before it measures anything leaves those results alone.
-    const saved = {
-      results: readFileSync(join(out, "results.json"), "utf8"),
-      summary: readFileSync(join(out, "summary.md"), "utf8"),
+    const before = {
+      results: readFileSync(join(saved, "results.json"), "utf8"),
+      summary: readFileSync(join(saved, "summary.md"), "utf8"),
     };
     const refused = Bun.spawn(
       [
@@ -82,9 +84,11 @@ describe("search tiers on the default disposable database", () => {
     ]);
     expect(refusedCode).not.toBe(0);
     expect(refusedErr).toContain("--database-url needs --app-database-url");
-    expect(readFileSync(join(out, "results.json"), "utf8")).toBe(saved.results);
-    expect(readFileSync(join(out, "summary.md"), "utf8")).toBe(saved.summary);
-    expect(readdirSync(out).sort()).toEqual(["results.json", "summary.md"]);
+    expect(await latestRun(out)).toBe(saved);
+    expect(readFileSync(join(saved, "results.json"), "utf8")).toBe(before.results);
+    expect(readFileSync(join(saved, "summary.md"), "utf8")).toBe(before.summary);
+    expect(readdirSync(out).sort()).toEqual(["latest", "runs"]);
+    expect(readdirSync(join(out, "runs"))).toHaveLength(1);
   }, 180_000);
 });
 
@@ -110,7 +114,9 @@ describe("indexing runs", () => {
     ]);
     // A run sharing a database with the one before fails: it finds that run's jobs.
     expect(exitCode, stderr.slice(-2_000)).toBe(0);
-    const { lines } = JSON.parse(readFileSync(join(out, "results.json"), "utf8")) as {
+    const { lines } = JSON.parse(
+      readFileSync(join((await latestRun(out))!, "results.json"), "utf8"),
+    ) as {
       lines: { kind: string; passes: number; readyJobs: number; chunks: number }[];
     };
     expect(
@@ -139,10 +145,15 @@ describe("indexing runs", () => {
 });
 
 describe("search tiers on a named database", () => {
-  test("each tier's organization is deleted after it", async () => {
+  test("each tier deletes the organization it created, and no other of that name", async () => {
     const database = await acquireSharedTestDatabase("bench_tiers_named");
     if (!database) return;
     try {
+      // An organization the run did not create, with the benchmark's name.
+      const sameName = crypto.randomUUID();
+      const sameNameWorkspace = crypto.randomUUID();
+      await database.admin`INSERT INTO managed_accounts(id,name) VALUES(${sameName},'Knowledge scale benchmark')`;
+      await database.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${sameNameWorkspace},${sameName},'w')`;
       const [exitCode, stderr] = await cli([
         "search",
         "--tiers",
@@ -176,53 +187,15 @@ describe("search tiers on a named database", () => {
       ]);
       expect(exitCode, stderr.slice(-2_000)).toBe(0);
       expect(stderr.match(/removing the benchmark organization/g)?.length).toBe(2);
-      const [left] = await database.admin<{ accounts: number; entries: number }[]>`
-        SELECT (SELECT count(*)::int FROM managed_accounts WHERE name='Knowledge scale benchmark') AS accounts,
+      const [left] = await database.admin<
+        { accounts: string[]; workspaces: string[]; entries: number }[]
+      >`
+        SELECT (SELECT coalesce(array_agg(id::text), '{}') FROM managed_accounts
+            WHERE name='Knowledge scale benchmark') AS accounts,
+          (SELECT coalesce(array_agg(id::text), '{}') FROM workspaces
+            WHERE account_id IN (SELECT id FROM managed_accounts WHERE name='Knowledge scale benchmark')) AS workspaces,
           (SELECT count(*)::int FROM knowledge_entries) AS entries`;
-      expect(left).toEqual({ accounts: 0, entries: 0 });
-    } finally {
-      await database.release();
-    }
-  }, 180_000);
-});
-
-describe("cleanup", () => {
-  test("removes a benchmark organization from a named database, and only that", async () => {
-    const database = await acquireSharedTestDatabase("bench_tiers_cleanup");
-    if (!database) return;
-    try {
-      const benchmark = crypto.randomUUID();
-      const customer = crypto.randomUUID();
-      for (const [id, name] of [
-        [benchmark, "Knowledge scale benchmark"],
-        [customer, "A customer"],
-      ] as const) {
-        await database.admin`INSERT INTO managed_accounts(id,name) VALUES(${id},${name})`;
-        await database.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${crypto.randomUUID()},${id},'w')`;
-      }
-      const target = [
-        "--database-url",
-        database.adminUrl,
-        "--app-database-url",
-        database.appUrl,
-        "--confirm-write",
-        new URL(database.adminUrl).pathname.slice(1),
-      ];
-      const count = async (id: string) => {
-        const [row] = await database.admin<{ count: number }[]>`
-          SELECT count(*)::int AS count FROM managed_accounts WHERE id=${id}`;
-        return row?.count;
-      };
-      const [removed, removedErr] = await cli(["cleanup", "--organization", benchmark, ...target]);
-      expect(removed, removedErr.slice(-2_000)).toBe(0);
-      expect(await count(benchmark)).toBe(0);
-      const [refused, refusedErr] = await cli(["cleanup", "--organization", customer, ...target]);
-      expect(refused).not.toBe(0);
-      expect(refusedErr).toContain("is not a benchmark organization");
-      expect(await count(customer)).toBe(1);
-      const [disposable, disposableErr] = await cli(["cleanup", "--organization", customer]);
-      expect(disposable).not.toBe(0);
-      expect(disposableErr).toContain("cleanup needs --database-url");
+      expect(left).toEqual({ accounts: [sameName], workspaces: [sameNameWorkspace], entries: 0 });
     } finally {
       await database.release();
     }

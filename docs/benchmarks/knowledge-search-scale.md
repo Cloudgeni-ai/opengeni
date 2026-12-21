@@ -216,12 +216,14 @@ bun scripts/operator/bench-knowledge-scale-tiers.ts search --tiers 100k,1m \
 ```
 
 Each tier writes one JSON line per measurement to standard output; `--out` also
-writes `results.json` and `summary.md`. Options: `--help`. Each tier gets a fresh
-disposable database, so its sizes and searches are that tier's alone (the load line's
-`databaseVectors` shows it); on a named database the tiers run one after another, each
-organization deleted before the next. A run that stops early writes what it measured to
-`results.incomplete.json` and `summary.incomplete.md`, and one refused before it
-measured anything writes nothing, so saved results are never replaced by a failed run.
+writes `results.json` and `summary.md` into a new directory of their own under
+`<out>/runs/`. A finished run then points the `<out>/latest` link at that directory,
+replacing it in one rename, so `latest` always names both files of one finished run. A
+run that stops early keeps what it measured in its own directory and leaves `latest`
+where it was, and a run refused before it measured anything writes nothing. Options:
+`--help`. Each tier gets a fresh disposable database, so its sizes and searches are that
+tier's alone (the load line's `databaseVectors` shows it); on a named database the tiers
+run one after another, each organization deleted before the next.
 
 Against a staging database, give a privileged URL to seed with, the application
 role's URL to search with, and the database name again. Before writing anything the
@@ -248,10 +250,9 @@ seeds it, measures, and deletes the organization at the end, also when a step fa
 each batch its own short transaction, and then the organization row: one cascading
 delete of a million-chunk organization holds that row for minutes, and staging requests
 that touch it queue behind it. Each step retries a deadlock or lock timeout. The delete
-first checks the organization is named `Knowledge scale benchmark` and deletes nothing
-otherwise. If it fails, the error gives the organization's id and the command that
-removes it later: `bench-knowledge-scale-tiers.ts cleanup --organization <id>` with the
-same `--database-url`, `--app-database-url` and `--confirm-write`. Removing
+takes only the id of the organization this run created, never a name. If it fails, the
+error gives that id: check it is the benchmark's organization, then delete it by hand.
+Removing
 the 4 million tier took about 50 minutes on staging. The space the rows took is given
 back to the operating system only when nothing was written after them (see
 [the staging run](#staging-run-1-million-and-4-million-chunks)). The privileged role

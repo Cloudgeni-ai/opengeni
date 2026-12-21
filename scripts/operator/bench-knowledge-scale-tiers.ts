@@ -4,7 +4,6 @@
  *
  *   bun scripts/operator/bench-knowledge-scale-tiers.ts search [options]
  *   bun scripts/operator/bench-knowledge-scale-tiers.ts indexing [options]
- *   bun scripts/operator/bench-knowledge-scale-tiers.ts cleanup --organization <id> [target]
  *
  * `search` seeds each tier (long documents of about 40 chunks plus short
  * notes, spread over an organization's workspaces and its organization-wide
@@ -18,14 +17,9 @@
  * embedder with a set latency, to find what limits indexing apart from the
  * provider.
  *
- * `cleanup` deletes a benchmark organization a failed run left in a named
- * database, the way a finished tier deletes its own.
- *
  * Results and how to read them: docs/benchmarks/knowledge-search-scale.md.
  * Never point this at production.
  */
-import { mkdir, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { Settings } from "@opengeni/config";
 import { searchKnowledgeEntries } from "@opengeni/core";
 import { createDb, KNOWLEDGE_SEARCH_MAX_PASSAGES, type KnowledgeContext } from "@opengeni/db";
@@ -62,6 +56,7 @@ import {
   type BenchTarget,
   type TargetOptions,
 } from "./bench-knowledge-scale-target";
+import { writeRunFiles } from "./bench-run-output";
 
 const MODES = ["keyword", "vector", "hybrid"] as const;
 type Mode = (typeof MODES)[number];
@@ -70,7 +65,6 @@ const USAGE = `Knowledge scale tiers.
 
   bun scripts/operator/bench-knowledge-scale-tiers.ts search [options]
   bun scripts/operator/bench-knowledge-scale-tiers.ts indexing [options]
-  bun scripts/operator/bench-knowledge-scale-tiers.ts cleanup --organization <id> [target options]
 
 search:
   --tiers 100k,1m,4m          Chunk counts to seed, one tier at a time (default 100k).
@@ -99,10 +93,10 @@ search:
   --concurrency-max-p50-ms 15000  Skip a mode's concurrency runs when its alone p50 is above this.
   --batch-entries 500         Entries per seed transaction.
   --keep                      Keep the organization (only with --database-url).
-  --out <dir>                 Also write results.json and summary.md here. A run that
-                              stops early writes what it measured to results.incomplete.json
-                              and summary.incomplete.md, and one that measured nothing
-                              writes nothing, so earlier results stay.
+  --out <dir>                 Also write results.json and summary.md into a new directory
+                              <dir>/runs/<run>/. A finished run then points <dir>/latest at
+                              it; a run that stops early leaves latest where it was, and one
+                              that measured nothing writes nothing.
 
 indexing (disposable database only: the worker's claim takes every organization's jobs):
   --jobs 400                  Entries to queue per run (default 400).
@@ -113,10 +107,6 @@ indexing (disposable database only: the worker's claim takes every organization'
   --jobs-per-round 4          Claimed per round (default 4, the production default).
   --chunks-per-request 32     Chunks per embedding request (default 32, the production default).
   --out <dir>                 As for search.
-
-cleanup (a named database only):
-  --organization <id>         A benchmark organization a failed run left behind (its id is in
-                              the run's error). Refused for an organization of any other name.
 
 ${TARGET_USAGE}
 `;
@@ -577,7 +567,7 @@ async function runSearchTier(target: BenchTarget, tier: number, options: SearchO
       // Neither error hides the other: the tier's failure, then the organization left behind.
       if (failure) console.error(`tier ${tier} failed:`, failure);
       throw new Error(
-        `tier ${tier}: the benchmark organization ${accountId} was not removed. Remove it with: bun scripts/operator/bench-knowledge-scale-tiers.ts cleanup --organization ${accountId} and the same target options`,
+        `tier ${tier}: the benchmark organization ${accountId}, which this run created, was not removed. Check it is that organization, then delete it by hand.`,
         { cause: removal },
       );
     }
@@ -602,24 +592,6 @@ function standInEmbedder(dimensions: number, latencyMs: number): DocumentService
       return texts.map(() => pool[next++ % pool.length]!);
     },
   };
-}
-
-async function cleanup(targetOptions: TargetOptions, argv: string[]) {
-  const [flag, organization, ...extra] = argv;
-  if (flag !== "--organization" || !organization || extra.length)
-    throw new Error("cleanup takes --organization <id> and the target options (see --help)");
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(organization))
-    throw new Error(`--organization takes an organization id, not "${organization}"`);
-  if (!targetOptions.databaseUrl)
-    throw new Error("cleanup needs --database-url: a disposable database is removed whole");
-  const target = await openTarget("knowledge-scale-cleanup", targetOptions);
-  try {
-    console.error(`removing the benchmark organization ${organization}`);
-    await deleteBenchmarkOrganization(target.admin, organization, BENCHMARK_ORGANIZATION_NAME);
-    console.error(`removed ${organization}`);
-  } finally {
-    await target.release();
-  }
 }
 
 /** Each run in a fresh disposable database, so no run indexes, or shares tables with, another's. */
@@ -856,44 +828,32 @@ if (argv.includes("--help") || argv.includes("-h") || argv.length === 0) {
 }
 const [command, ...flags] = argv;
 const { target: targetOptions, rest } = takeTargetFlags(flags);
-if (command !== "search" && command !== "indexing" && command !== "cleanup")
-  throw new Error(`unknown command "${command}": use search, indexing or cleanup (see --help)`);
+if (command !== "search" && command !== "indexing")
+  throw new Error(`unknown command "${command}": use search or indexing (see --help)`);
 const searchOptions = command === "search" ? parseSearch(rest) : null;
 const indexingOptions = command === "indexing" ? parseIndexing(rest) : null;
 const out = searchOptions?.out ?? indexingOptions?.out ?? null;
 let complete = false;
 try {
   if (searchOptions) await runSearchTiers(targetOptions, searchOptions);
-  else if (indexingOptions) await runIndexingRuns(targetOptions, indexingOptions);
-  else await cleanup(targetOptions, rest);
+  else await runIndexingRuns(targetOptions, indexingOptions!);
   complete = true;
 } finally {
-  // A run refused before it measured anything writes nothing, and one that
-  // stopped early writes beside the results, so neither replaces a saved run.
-  if (out && output.length > 0) await writeResults(out, complete);
-}
-
-async function writeResults(directory: string, finished: boolean): Promise<void> {
-  const suffix = finished ? "" : ".incomplete";
-  const results = join(directory, `results${suffix}.json`);
-  const summary = join(directory, `summary${suffix}.md`);
-  await mkdir(directory, { recursive: true });
-  const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();
-  await writeAtomically(
-    results,
-    JSON.stringify(
-      { command, commit, ranAt: new Date().toISOString(), complete: finished, lines: output },
-      null,
-      2,
-    ),
-  );
-  await writeAtomically(summary, markdownSummary(output, finished));
-  console.error(`Wrote ${results} and ${summary}`);
-}
-
-/** Writes beside the file and renames it into place, so a stopped run never leaves half a file. */
-async function writeAtomically(path: string, content: string): Promise<void> {
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, content);
-  await rename(temporary, path);
+  // A run refused before it measured anything writes nothing; only a finished
+  // run moves latest, so a failed one never replaces a saved run.
+  if (out && output.length > 0) {
+    const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();
+    const results = { command, commit, ranAt: new Date().toISOString(), complete, lines: output };
+    const directory = await writeRunFiles(
+      out,
+      [
+        ["results.json", JSON.stringify(results, null, 2)],
+        ["summary.md", markdownSummary(output, complete)],
+      ],
+      complete,
+    );
+    console.error(
+      complete ? `Wrote ${directory} (${out}/latest)` : `Wrote ${directory}; latest is unchanged`,
+    );
+  }
 }
