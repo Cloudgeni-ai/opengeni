@@ -311,6 +311,95 @@ describe("approval card room", () => {
     }
   }, 60_000);
 
+  test("a review that fits again without its cues drops them, after collapsing or a resize", async () => {
+    // The cues take their room from the review. A review that fits only
+    // without them must lose them again, or they keep it scrolling.
+    const room = { width: 390, height: 688 };
+    const { page, metrics: fresh } = await open(room, "rows=4&expand=1");
+    try {
+      const body = page.locator("[data-og-review-body]");
+      const scrolls = (yes: boolean) =>
+        page.waitForFunction(
+          (want) =>
+            document.querySelector("[data-og-review-body]")?.hasAttribute("tabindex") === want,
+          yes,
+          { timeout: 5_000 },
+        );
+      const frames = () =>
+        page.evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        );
+      /** Attribute changes in the card while nothing happens: none once settled. */
+      const churn = () =>
+        page.evaluate(
+          () =>
+            new Promise<number>((resolve) => {
+              let changes = 0;
+              const observer = new MutationObserver((records) => {
+                changes += records.length;
+              });
+              observer.observe(document.querySelector("article[data-og-tool-review]")!, {
+                attributes: true,
+                childList: true,
+                subtree: true,
+              });
+              setTimeout(() => {
+                observer.disconnect();
+                resolve(changes);
+              }, 400);
+            }),
+        );
+      const expectFitsAsFresh = async () => {
+        await frames();
+        const state = await edges(page);
+        expect(state.lineAbove).toBe(false);
+        expect(state.below).toBeNull();
+        expect(await page.locator("[data-og-review-edge]").count()).toBe(0);
+        const [overflow, scrollTop] = await body.evaluate((node) => [
+          node.scrollHeight - node.clientHeight,
+          node.scrollTop,
+        ]);
+        expect(overflow).toBeLessThanOrEqual(1);
+        expect(scrollTop).toBe(0);
+        expect(Math.abs(state.metrics.body.height - fresh.body.height)).toBeLessThanOrEqual(0.5);
+        expectInView(state.metrics);
+        expect(await churn()).toBe(0);
+      };
+
+      // Fresh, it fits with less spare room than the cues would take.
+      expect(fresh.body.scrollHeight).toBeLessThanOrEqual(fresh.body.clientHeight + 1);
+      await page.getByRole("button", { name: "Show all" }).click();
+      await scrolls(true);
+      const expanded = await edges(page);
+      expect(expanded.below).not.toBeNull();
+      const cues = await page
+        .locator("[data-og-review-edge]")
+        .evaluateAll((nodes) =>
+          nodes.reduce((sum, node) => sum + node.getBoundingClientRect().height, 0),
+        );
+      expect(fresh.timeline.height).toBeLessThan(cues);
+      expect(await churn()).toBe(0);
+
+      await page.getByRole("button", { name: "Show less" }).click();
+      await scrolls(false);
+      await expectFitsAsFresh();
+
+      // A shorter window makes it scroll; back at full height it fits again.
+      await page.setViewportSize({ width: room.width, height: room.height - 50 });
+      await scrolls(true);
+      const squeezed = await edges(page);
+      expect(squeezed.below).not.toBeNull();
+      expectInView(squeezed.metrics);
+      expect(await churn()).toBe(0);
+      await page.setViewportSize(room);
+      await scrolls(false);
+      await expectFitsAsFresh();
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   test("the room comes from the layout, not a share of the column", async () => {
     // Six long rows overflowed the old 40% cap on a 1200-pixel window.
     const { page, metrics } = await open(tall, "rows=6&long=1");

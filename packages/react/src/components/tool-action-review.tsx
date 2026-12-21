@@ -163,6 +163,10 @@ export function ApprovalStackChromeProvider({
  * title while some of the review is above, and a line with "More below" before
  * the buttons while some is below. While the review scrolls, both keep their
  * room at either end, so reaching the top or the end moves nothing.
+ *
+ * The cues take their room from the review, so whether it scrolls is decided
+ * against the room it would have without them. Otherwise a review that fits
+ * only without them would keep scrolling, and keep them, once they showed.
  */
 function ReviewScroller({
   children,
@@ -175,13 +179,24 @@ function ReviewScroller({
 }) {
   const t = useOpenGeniText();
   const ref = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ above: false, below: false });
+  const aboveRef = useRef<HTMLDivElement>(null);
+  const belowRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ scrolls: false, above: false, below: false });
   useLayoutEffect(() => {
     const body = ref.current!;
     const measure = () => {
-      const above = body.scrollTop > 1;
-      const below = body.scrollHeight - body.clientHeight - body.scrollTop > 1;
-      setEdges((prev) => (prev.above === above && prev.below === below ? prev : { above, below }));
+      const overflow = body.scrollHeight - body.clientHeight;
+      const cues =
+        (aboveRef.current?.getBoundingClientRect().height ?? 0) +
+        (belowRef.current?.getBoundingClientRect().height ?? 0);
+      const scrolls = overflow - cues > 1;
+      const above = scrolls && body.scrollTop > 1;
+      const below = scrolls && overflow - body.scrollTop > 1;
+      setEdges((prev) =>
+        prev.scrolls === scrolls && prev.above === above && prev.below === below
+          ? prev
+          : { scrolls, above, below },
+      );
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
@@ -193,11 +208,12 @@ function ReviewScroller({
       body.removeEventListener("scroll", measure);
     };
   }, []);
-  const scrollable = edges.above || edges.below;
+  const scrollable = edges.scrolls;
   return (
     <>
       {scrollable ? (
         <div
+          ref={aboveRef}
           aria-hidden="true"
           data-og-review-edge="above"
           data-og-more={edges.above ? "" : undefined}
@@ -223,6 +239,7 @@ function ReviewScroller({
       {scrollable ? (
         // What is below is read in place by assistive technology; the cue is visual.
         <div
+          ref={belowRef}
           aria-hidden="true"
           data-og-review-edge="below"
           data-og-more={edges.below ? "" : undefined}
