@@ -924,7 +924,13 @@ export async function pinnedFetch(
       } as RequestInit & { dispatcher: DispatcherLifecycle });
       return [response, dispatcher];
     } catch (error) {
-      await (abandoned ?? destroyDispatcher(dispatcher, error));
+      if (abandoned) {
+        await abandoned;
+        // The destroy surfaces as undici's own error; reject with the abort
+        // reason, as fetch does, whatever its type.
+        throw signal!.reason;
+      }
+      await destroyDispatcher(dispatcher, error);
       throw error;
     } finally {
       // Once headers arrived the response body owns the dispatcher, and an

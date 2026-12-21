@@ -55,6 +55,23 @@ test("an abort ends a request whose connect has not completed", async () => {
   expect(events).toEqual(["connect", "destroy"]);
 });
 
+test("an abort during a hanging connect rejects with the abort reason", async () => {
+  for (const reason of ["stop-now", new Error("setup deadline")]) {
+    const controller = new AbortController();
+    const request = pinnedFetch(
+      "http://unreachable.example.test/mcp",
+      { method: "POST", body: "{}", signal: controller.signal },
+      testEscape,
+      {
+        dnsLookup: async () => [{ address: "127.0.0.1", family: 4 }],
+        agentFactory: () => hangingConnectDispatcher([]),
+      },
+    );
+    setTimeout(() => controller.abort(reason), 20);
+    await expect(request).rejects.toBe(reason);
+  }
+});
+
 test("an already aborted request is not dispatched", async () => {
   let dispatchers = 0;
   const controller = new AbortController();
