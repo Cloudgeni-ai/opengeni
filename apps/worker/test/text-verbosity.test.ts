@@ -297,6 +297,7 @@ function fencedPublisher(accept: boolean, stored: SessionEvent[]) {
     observability: {},
     activityContext: null,
     heartbeatDetails: {},
+    eventing: { heartbeatsReleased: false },
     TurnAttemptFencedError,
     createTurnEventPublisher,
     recordSessionEventAppendLatency: noop,

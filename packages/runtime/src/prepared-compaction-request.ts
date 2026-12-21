@@ -20,6 +20,14 @@ const dispatch = new AsyncLocalStorage<{
 }>();
 const queued = new WeakMap<object, unknown>();
 
+/**
+ * Appended after the checkpoint prompt when a prepared checkpoint request keeps
+ * the agent's tools for cache reuse. A separate trailing user message keeps the
+ * shared checkpoint prompt verbatim.
+ */
+export const PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION =
+  "Respond with the summary as plain text only. Do not call any tools.";
+
 export function queuePreparedCompaction(agent: object, error: unknown): void {
   queued.set(agent, error);
 }

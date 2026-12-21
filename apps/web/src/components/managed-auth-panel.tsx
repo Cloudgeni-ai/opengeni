@@ -12,6 +12,7 @@ import {
   ManagedAuthDivider,
   ManagedSocialAuthButtons,
   SOCIAL_PROVIDER_LABELS,
+  StableLabel,
   type ManagedSocialProvider,
 } from "@/components/managed-social-auth-buttons";
 import {
@@ -568,7 +569,9 @@ export function ManagedAuthPanel(props: {
         ) : (
           <KeyRoundIcon className="size-4" />
         )}
-        {offerPasskeySignIn ? "Sign in with a passkey" : "Create account with a passkey"}
+        <StableLabel>
+          {offerPasskeySignIn ? "Sign in with a passkey" : "Create account with a passkey"}
+        </StableLabel>
       </Button>
     ) : null;
   const showSocial =
@@ -917,15 +920,17 @@ export function ManagedAuthPanel(props: {
             ) : (
               <CheckIcon className="size-4" />
             )}
-            {linkResendMode
-              ? "Send new link"
-              : resetMode
-                ? "Send reset link"
-                : passkeySignupView
-                  ? "Create passkey"
-                  : mode === "signup"
-                    ? "Create account"
-                    : "Sign in"}
+            <StableLabel>
+              {linkResendMode
+                ? "Send new link"
+                : resetMode
+                  ? "Send reset link"
+                  : passkeySignupView
+                    ? "Create passkey"
+                    : mode === "signup"
+                      ? "Create account"
+                      : "Sign in"}
+            </StableLabel>
           </Button>
         )}
         {passkeySignupView ? (

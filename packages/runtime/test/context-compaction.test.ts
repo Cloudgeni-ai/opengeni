@@ -1875,8 +1875,10 @@ test("compaction charges projected attachment images before selecting retained m
       { kind: "file", fileId: "00000000-0000-4000-8000-000000000084" },
     ],
   };
-  const portable = buildCompactionReplacementHistory([image, user("continue")], "summary", (item) =>
-    item === image ? 100000 : 20,
+  const portable = buildCompactionReplacementHistory(
+    [image, user("continue")],
+    "summary",
+    (item) => (item === image ? 100000 : 20),
   );
   expect(portable).not.toContainEqual(image);
   expect(portable.some((item) => item[MODEL_ATTACHMENT_REFS_FIELD])).toBe(true);

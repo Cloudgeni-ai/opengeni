@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "34a0b40d34d40342d5ef97e478e15b0bc220d6a2776f8ea6f35df01b0fae793f"
+      "sha256": "f8b71addddfb1abb68c91bd6d24d5c250fb60db9849505daed8d197ed4552b31"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -18,7 +18,7 @@
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
-      "sha256": "c54b04d0e2d2a4a7a749475abe14965cde00da3761b69f1ad6cbe88fa1735a7d"
+      "sha256": "18fd50c1676b3a04e459c27e79fe09dc369fa7d1670fe90e1b8405b62bce165f"
     },
     {
       "path": ".github/workflows/backup-image.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "7d0ef2ce6739b19219054a0ecb21aa92a4afa993be64f666a5442aadb7ee21c2"
+      "sha256": "e5e27f31977fe8ef1989b5d6f58062b6e2bda701613ddf6e8c2969db90b9595d"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -102,7 +102,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "1afb595803e5e04e761f765a9165c2150f5e6d230ba30f8ec01cfaf6e5b1d54b"
+      "sha256": "c033764b8ad8156f4625152a96e34f1599ff9f019d809a869030a9b40943a9b6"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -130,7 +130,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "b2a9f0db50eb6cdddc29b877b06999c8623450402e2fbd1a0b6fbb46f7cd044f"
+      "sha256": "b6ba0bc81d2080460ea22173995f6d826b815d1e2fb5e82940d6c0416bfb3d26"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -162,7 +162,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "612f5ffe58db159d35dc7350a1717293c18c6d74308fe8f55162579071b05994"
+      "sha256": "10d5b93f9d0c2c5a18bda22ae5ed2582b8e5af88efaff6ff89597427ba569e40"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -186,7 +186,7 @@
     },
     {
       "path": ".github/workflows/runtime-posture-compatibility.yml",
-      "sha256": "80ebf66ec57d4054e2e7e613865905c189530e4fa8e9cc25721ffccaf16d0623"
+      "sha256": "cd469ebb6ed69b4ab63bfb0bc3741f286fe5e0030f07323ae0cbf54e145e339b"
     },
     {
       "path": ".github/workflows/seal-release-head.yml",
@@ -403,7 +403,7 @@
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "test",
       "step": "Prove embedded helper selection with synthetic payloads",
-      "sha256": "470312782991fc58c5e30bc82e6adb6c4a143d9867f39ecb34d9e511588c97a7"
+      "sha256": "f3edd5aeaf7720d4888809ba0351c7837515fa7e975568894eee1a09c5f9948e"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
@@ -884,6 +884,12 @@
       "job": "app-runtime-image",
       "step": "Smoke test logs",
       "sha256": "3470e3d5c80c6314dd34ae7700512a4b9184d7e2b9fb1585a99b93e471f729f5"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "artifact-materializer-image",
+      "step": "Start the codec child through the production launcher",
+      "sha256": "839f7a67bf76f556d70feff544994f69c969c6bc8552e78ab39f3643a1fbbe23"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -2900,6 +2906,12 @@
       "job": "compatibility",
       "step": "Migrate, provision restricted roles and run pinned readiness",
       "sha256": "e0bdb8e121d2550455a25cf91f6439dacb93f5d10851582147f385eacb2e9844"
+    },
+    {
+      "workflow": ".github/workflows/runtime-posture-compatibility.yml",
+      "job": "compatibility",
+      "step": "Previous release's API never reads a file read only through its chat",
+      "sha256": "0e793d25502ff77b8e0d3f3d20d54d6bffd3eea32e4511be54ce12a8c0fff5b1"
     },
     {
       "workflow": ".github/workflows/runtime-posture-compatibility.yml",

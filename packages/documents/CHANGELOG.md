@@ -1,5 +1,166 @@
 # @opengeni/documents
 
+## 6.60.0
+
+### Patch Changes
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [2d6de27]
+- Updated dependencies [fce46ac]
+- Updated dependencies [9e517c7]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [14ef71d]
+- Updated dependencies [e8e86af]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/db@6.60.0
+  - @opengeni/config@6.60.0
+  - @opengeni/storage@6.60.0
+  - @opengeni/network@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- Updated dependencies [d5576a9]
+  - @opengeni/storage@6.59.1
+  - @opengeni/config@6.59.1
+  - @opengeni/contracts@6.59.1
+  - @opengeni/db@6.59.1
+  - @opengeni/network@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+- Updated dependencies [12343f7]
+- Updated dependencies [c236bc7]
+- Updated dependencies [d8f8390]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/db@6.59.0
+  - @opengeni/storage@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/network@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6309d81]
+- Updated dependencies [715569b]
+- Updated dependencies [412fd9f]
+- Updated dependencies [c06fa87]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [340e61e]
+- Updated dependencies [d87cd55]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [7dcc7cc]
+- Updated dependencies [c762352]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/db@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/storage@6.58.0
+  - @opengeni/network@6.58.0
+
+## 6.57.0
+
+### Patch Changes
+
+- 14c55da: Knowledge vector indexing keeps working while work remains and takes turns between organizations. One pass used to embed at most 2 jobs of 32 chunks every 15 seconds (256 chunks per minute), in strict oldest-first order, so one large import held back every other organization's new entries. A pass now runs rounds until nothing is due or its time budget is spent, paced by a long-run chunk cap (256 chunks per minute by default) that holds across passes and control workers: each request waits until the cap allows its own chunks, so a one-chunk note is sent within a quarter of a second instead of after a full round's allowance, a job waits only after its funding and other gates have passed (outside its transaction, which is rolled back first so the gates' writes such as the frozen billing mode are not kept, with every gate run again in the transaction that sends the request) so a job that will not be sent never delays the next one, a request's chunks are counted when it is sent, a rate below the configured round sends smaller requests, and an indexing request is sent once (`embedMany(texts, { retry: false })`; the job's backoff retries it, search requests keep the client's retries), so any 60 seconds hold at most the rate plus one round, and the claim gives one place to the longest-waiting job and the others to one job per organization in turn. Every per-batch gate (funding, allowances, usage limits, EU residency) is unchanged. New settings: `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` (4), `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` (32), `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` (180000; 0 restores one round per pass) and `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` (256; raise it up to your embedding provider's quota, 0 removes the cap for unlimited indexing). The cap is a long-run limit, not a promise of unchanged embedding usage: the old schedule reached 256 chunks a minute only with full 32-chunk jobs (a backlog of one-chunk notes went at 8 a minute), while the new pass uses the cap whenever work is due. Size provider headroom from the burst bound, the cap plus one round in any 60 seconds (384 chunks with the defaults), leaving room for search traffic. A chunk is a Knowledge excerpt of up to 1,200 UTF-16 code units with the entry title added (`OPENGENI_DOCUMENT_CHUNK_SIZE` does not change it); token usage depends on the text, so measure representative inputs. New control-worker metrics: `opengeni_knowledge_index_chunks_embedded_total`, `opengeni_knowledge_index_jobs_total`, `opengeni_knowledge_index_passes_total`, `opengeni_knowledge_index_oldest_due_wait_seconds` and `opengeni_knowledge_index_due`. A locked job never hides a due job behind it from the claim. A pass ends itself inside its five-minute activity timeout: no round starts after the pass budget (at most 4:00, read immediately before each claim), and at a fixed hard stop at 4:30, or whenever the activity is cancelled, no further request starts, the request in flight is aborted (`embedMany(texts, { signal })`) and the jobs the round had not finished go back to the queue due at once, without a backoff or a failed attempt (`outcome="released"`, `ended="hard_stop"`); a request the provider answered before the stop keeps its own outcome, stored or failed with its backoff. Migrations 2048 and 2049 are rolling.
+- 4e641c5: Record stateless token counts and provider costs separately from credit charges on billing usage events. Chat completions now accept the same optional reporting label as embeddings and decisions. Opengeni's own Knowledge and tool-search embedding requests and every dictation call now leave one usage record each, and a decision served by an Azure resource is recorded as Azure.
+- Updated dependencies [477c90a]
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [46a15d5]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [dcdcf5f]
+- Updated dependencies [e87bcbe]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [ab4a1b0]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [be2aba5]
+- Updated dependencies [944b52e]
+- Updated dependencies [f20b4c3]
+- Updated dependencies [510bd9d]
+- Updated dependencies [339ca1b]
+- Updated dependencies [efb1c6d]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [3535671]
+- Updated dependencies [0f733ad]
+- Updated dependencies [14c55da]
+- Updated dependencies [e8af5f1]
+- Updated dependencies [0d06d3a]
+- Updated dependencies [a060fad]
+- Updated dependencies [c763a5a]
+- Updated dependencies [ff3612e]
+- Updated dependencies [7667aa9]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [1baa3af]
+- Updated dependencies [1dad585]
+- Updated dependencies [e083f49]
+- Updated dependencies [308f03b]
+- Updated dependencies [e81a028]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [075253a]
+- Updated dependencies [65b1206]
+- Updated dependencies [3ea9228]
+- Updated dependencies [f1a565d]
+- Updated dependencies [7975545]
+- Updated dependencies [408194d]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [9d28b33]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [cb38486]
+- Updated dependencies [f1a565d]
+- Updated dependencies [2f7edd6]
+- Updated dependencies [66bff87]
+- Updated dependencies [d4f4399]
+- Updated dependencies [13eec89]
+- Updated dependencies [0aad95c]
+- Updated dependencies [af0973d]
+- Updated dependencies [ae5cf6f]
+- Updated dependencies [d60a05b]
+- Updated dependencies [f1a565d]
+- Updated dependencies [f1a565d]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [5a9ca36]
+- Updated dependencies [c6b3abd]
+- Updated dependencies [45872f5]
+- Updated dependencies [f1a565d]
+- Updated dependencies [1d17a4b]
+- Updated dependencies [1124a3d]
+- Updated dependencies [4e641c5]
+- Updated dependencies [4f2c135]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [f1a565d]
+- Updated dependencies [3c656f1]
+- Updated dependencies [3c2168e]
+- Updated dependencies [9376e20]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [cda6306]
+- Updated dependencies [a131ac3]
+- Updated dependencies [7a5d1be]
+- Updated dependencies [f114c1e]
+  - @opengeni/db@6.57.0
+  - @opengeni/contracts@6.57.0
+  - @opengeni/config@6.57.0
+  - @opengeni/storage@6.57.0
+  - @opengeni/network@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

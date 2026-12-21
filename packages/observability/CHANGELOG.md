@@ -1,5 +1,94 @@
 # @opengeni/observability
 
+## 6.60.0
+
+### Patch Changes
+
+- e8e86af: An organization or personal Sandbox Environment's provider image is refreshed again when a chat in another workspace uses it. The refresh now reads the version in the workspace its rows live in, which the turn's materialized environment names (`homeWorkspaceId`). Before, it looked in the chat's workspace, never found the version, and asked again on the next turn every day. A verification whose version or change is not in its workspace now fails as `RigVerificationTargetNotFoundError`, whose wording the logs keep.
+
+  A scheduled run whose turn failed keeps the turn's failure code, its `recoveryHint`, a capacity wait's reason and, for a subscription refusal, its refusal class and model, in the new `scheduled_task_runs.turn_failure` column; `error` stays `scheduled_turn_failed`. A schedule whose turn found no subscription whose plan includes its model now pauses itself and tells its owner to choose another model or connect a subscription that includes it, since every later run fails the same way. Failures that clear by themselves, such as usage limits, keep the schedule running as before.
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+  - @opengeni/contracts@6.58.0
+
+## 6.57.0
+
+### Minor Changes
+
+- 90509d5: Add a default-off personal Google Antigravity subscription adapter for managed deployments. Sign-in uses the OAuth client of Google's Antigravity CLI (the deployment supplies its id, secret and redirect) and the person pastes back the code Google shows; every request is then written the way that CLI writes it. Opengeni owns Gemini tool calls and history. A missing grant or model never routes the request to a paid Gemini API.
+
+### Patch Changes
+
+- 425c5e6: Agent steps, tool calls and routed sandbox operations now report where their time goes, by phase, so the work between one model response and the next request can be attributed.
+- efb1c6d: Failed GitHub App webhook deliveries are redelivered again on busy Apps. The reconciler used to read up to three days of delivery attempts in one pass and start over when any page timed out, so on an App with tens of thousands of deliveries a day no pass finished. It now saves its place after each page, reads for a bounded time per pass and continues on the next one, and later passes read only what is new. It keeps the scan position and a small per-delivery table from migration 2023 (migration 2011's are superseded and unused; see the note on exact attempt ids). A failed pass now logs which step failed, the error kind and HTTP status, and stores the step in its last error.
+- 1f3dab6: Starting a chat with a Console agent that exists but isn't available in the chat's workspace now says so: 404 `details.code` `agent_not_available_in_workspace`, telling you to add the workspace to the agent's Available in or use a workspace your product manages. Naming a version that isn't the published one answers `agent_version_not_published`. Only callers who may read the organization's agents (`agents:read`, `agents:manage`, owners and admins) get these; everyone else still gets `agent_not_found`. The HTTP status and the rest of the response are unchanged.
+
+  Console lets owners and admins change where a code-managed agent is available, since deploys never set it. `listAgents` and `getAgent` now say they cover the workspace's own agents and point to `organizationAgents(client, organizationId)` for Console agents.
+
+- 3c2168e: A failed turn's recorded `failureOrigin` now uses the same attribution as the turns metric, so a turn that failed because the customer's own MCP server could not connect is recorded as `customer_tool_server` on `turn.failed`, not `platform`. Both read one value, computed once, so they cannot differ again. The managed analytics failure export (`host_export_claim_failure_sidecars`, migration 2055) exports `customer_tool_server` too; before, only the four older values passed.
+
+  A model stream that fails after the provider started answering (HTTP 200, an event other than the start marker, no terminal response), and that nothing more specific classifies, now fails the turn with the additive code `provider_stream_failed`. In practice this is the in-stream error frame the OpenAI SDK raises, for example on OpenAI-compatible Chat Completions endpoints. Claude's `event: error` and the Responses terminal failures our routes classify already have their own codes, which they keep; for them only the new log applies. A Claude in-stream permission error and a Codex or xAI subscription `response.failed` are not logged. The runtime marks such an error where the provider model's own stream rejects (`observeProviderStream`), and only when it is the provider's own in-stream error: the OpenAI SDK's error for an in-stream frame (no HTTP status), Claude's `event: error` (now tagged `streamEvent` on `AnthropicRequestError`) or a Responses terminal failure. An HTTP error response to a fresh request inside the same stream (for example a Claude `pause_turn` continuation) and a connection failure are not. An error in our adapters or in our handling of its events, and an aborted request, are never marked. The record keeps authored copy ("The model provider ended its response with an error.") with the provider's own text as `detail`, plus the provider's `providerErrorCode` and `providerErrorType` when they are short identifiers. It stays non-retryable, as it was without a code. On a provider the customer connects and pays for, its `failureOrigin` is `customer_provider`; on a deployment-paid provider it stays `platform`. An error the provider labels a rejected request (for example `invalid_request_error`, or a bare `400`) keeps its uncoded platform record. Clients that do not know the code show the recorded copy with the provider's text behind Details; the web app also classifies that provider text as it did before.
+
+  SDK users: for such a failure `OpenGeniChatError.code` is now `provider_stream_failed` (was `turn_failed`) and its `message` is the authored copy; the provider's own text is in `error.event.payload.detail`.
+
+  The worker logs one content-free warning, "model stream failed after first byte", for such a failure: the attempt's correlation key, the provider and model labels other worker logs already carry, the provider kind, timings, the recorded failure code, the error class, the provider's error code and type, and its HTTP status when present. Never the message or the request. A Stop, Pause or worker shutdown while the provider is answering is not logged.
+
+- a131ac3: The sandbox lease sweep's interaction-idle gauge now groups warm leases in one linear pass and reads each workspace in pages of at most 1,000 leases, so its memory and statement size no longer grow with a workspace's warm-lease count. Reading an existing command's output (the sweep's Connected Machine output replay, owned-command refresh and terminal replay) now stores it in bounded batches and pauses the runner while each batch is stored, instead of holding all retained output in memory, and a foreground command no longer keeps a second decoded copy of its output that nothing reads. Compute control answers larger than 64 MiB fail with a clear `response_too_large` error instead of being read whole, and error answers are read only up to 64 KiB. A memory spike logged for a multi-step worker activity now names the step that was running.
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [944b52e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [d4f4399]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [7a5d1be]
+  - @opengeni/contracts@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

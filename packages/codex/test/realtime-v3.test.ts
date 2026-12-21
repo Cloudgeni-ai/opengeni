@@ -42,6 +42,14 @@ describe("Codex Frameless Bidi V3 protocol", () => {
     });
     expect(
       parseCodexRealtimeV3Event(
+        JSON.stringify({ type: "input_audio.speech_started", event_id: "vad-1" }),
+      ),
+    ).toEqual({
+      ok: true,
+      event: { type: "input_audio.speech_started", providerEventId: "vad-1" },
+    });
+    expect(
+      parseCodexRealtimeV3Event(
         JSON.stringify({
           type: "turn.done",
           turn: { id: "turn-1", role: "assistant", transcript: "done" },

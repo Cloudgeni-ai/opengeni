@@ -161,15 +161,19 @@ function failureDeps(error: unknown, coreTurn: SubscriptionCoreTurn | null, lost
   };
 }
 
-/** The legacy Claude settlement (receipts, refresh recovery, its wait) as spies. */
+/**
+ * The legacy Claude settlement (receipts, refresh recovery, its wait). Its
+ * producers are retired from the db package, so only the goal read is a spy;
+ * the rest are checked to stay absent.
+ */
 function legacyClaudeSettlement() {
   return {
     goal: spy(db, "getSessionGoal").mockResolvedValue(null as never),
     others: [
-      spy(db, "armClaudeCapacityWait"),
-      spy(db, "reconcileClaudeCapacityWait"),
-      spy(db, "loadClaudeAccountCredential"),
-      spy(db, "recordClaudeAccountUsage"),
+      "armClaudeCapacityWait",
+      "reconcileClaudeCapacityWait",
+      "loadClaudeAccountCredential",
+      "recordClaudeAccountUsage",
     ],
   };
 }
@@ -204,7 +208,7 @@ describe("Claude failure settlement on the core", () => {
       payload: { code: "subscription_core_request_outcome_unknown", retryable: false },
     });
     expect(legacy.goal).not.toHaveBeenCalled();
-    for (const other of legacy.others) expect(other).not.toHaveBeenCalled();
+    for (const other of legacy.others) expect(other in db, other).toBe(false);
   });
 
   test("a lost core lease recovers the same turn only after the history checkpoint", async () => {
@@ -311,7 +315,7 @@ describe("Claude failure settlement on the core", () => {
     recovery(order);
     await settleTurnFailure(deps as never).catch(() => undefined);
     expect(legacy.goal).not.toHaveBeenCalled();
-    for (const other of legacy.others) expect(other).not.toHaveBeenCalled();
+    for (const other of legacy.others) expect(other in db, other).toBe(false);
   });
 
   test("an unplaced Claude turn cannot re-enter retired recovery or refusal settlement", async () => {
@@ -331,7 +335,7 @@ describe("Claude failure settlement on the core", () => {
     const refused = failureDeps(anthropic(429, "rate_limit_error"), null);
     await settleTurnFailure(refused.deps as never).catch(() => undefined);
     expect(legacy.goal).not.toHaveBeenCalled();
-    for (const other of legacy.others) expect(other).not.toHaveBeenCalled();
+    for (const other of legacy.others) expect(other in db, other).toBe(false);
   });
 });
 
@@ -394,15 +398,13 @@ describe("Claude turn finalization by route", () => {
   }
 
   test("finalization never releases a retired lease; the core finalizes and releases its own lease", async () => {
-    const legacyRelease = spy(db, "releaseClaudeCredentialLease").mockResolvedValue(
-      undefined as never,
-    );
+    // The retired lease release is gone from the db package entirely.
+    expect("releaseClaudeCredentialLease" in db).toBe(false);
     const finalize = spy(coreSettlementSteps, "finalizeCoreSubscriptionTurn").mockResolvedValue(
       undefined,
     );
     const legacy = finalizationDeps(false);
     await finalizeTurnAttempt(legacy.deps);
-    expect(legacyRelease).not.toHaveBeenCalled();
     expect(finalize).not.toHaveBeenCalled();
     expect(legacy.releaseCurrent).not.toHaveBeenCalled();
     const placed = finalizationDeps(true);
@@ -413,8 +415,6 @@ describe("Claude turn finalization by route", () => {
       core: placed.deps.providerTurn.claudeSubscriptionCore,
     });
     expect(placed.releaseCurrent).toHaveBeenCalledTimes(1);
-    // The legacy release never runs for the core lease.
-    expect(legacyRelease).not.toHaveBeenCalled();
   });
 
   for (const mode of [

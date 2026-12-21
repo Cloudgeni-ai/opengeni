@@ -565,9 +565,37 @@ the server-written `connections.oauth_client` column
   method and token endpoint stored with the connection. It never uses a
   configured client's secret, and a stored value that equals a configured
   client's ID or secret is never sent as a secret.
+- **A custom API sign-in app** (`{"source":"custom_api_app"}`: a member's
+  sign-in to a custom API, docs/capabilities.md, "Custom API sign-in"). The
+  connection names its workspace's app for its own provider domain
+  (`custom_api_oauth_apps`), with the app generation, client ID and token
+  endpoint the sign-in used, and stores no client secret. The token endpoint
+  is in the binding only: the credential's `token_endpoint` is the non-URL
+  `opengeni:custom-api-app`, and the binding is matched against the
+  credential alone, never metadata. A release from before this binding (a
+  rollback, an older worker in a rolling deploy, or a self-hosted API updated
+  before its worker) parses no binding, falls back to the connection's own
+  client, and stops at that value before any request (a stored value wins
+  over metadata there too). It leaves the connection active (refresh failed,
+  not needs-reauth) instead of sending the refresh token without the app's
+  secret, or to a `tokenEndpoint` written into metadata, and the next release
+  that knows the binding refreshes it normally. A new sign-in carries no
+  client ID or token endpoint over from the connection's metadata. Every refresh reads the app's current
+  secret and auth method under the refresh lock, so an administrator's
+  rotation takes effect without a new sign-in. Refresh fails closed, before
+  any request, once the app is removed (even if it is set up again, which
+  gives it a new generation) or names a different client ID or token
+  endpoint: the provider refuses the old refresh token anyway, so the
+  connection moves to needs-reauth and the member signs in again. The access
+  token already issued stays usable until it expires. HTTP Basic client
+  authentication form-encodes the client ID and secret first (RFC 6749
+  section 2.3.1); a refresh asks again for the scopes the server granted at
+  sign-in (`refresh_scope`), not only the scopes the API document declares
+  and never more than were granted.
 
 A client ID alone never selects a configured client. Callers cannot choose the
-binding: only the server's own connect flows record a configured client, and
+binding: only the server's own connect flows record a configured client or
+a custom API sign-in app, and
 an OAuth credential saved or replaced through the generic connection APIs is
 always the connection's own client.
 Every process that refreshes connections (API and worker) needs the configured
@@ -580,20 +608,26 @@ fixed origin, or, for clients without one, when the stored secret is that
 client's current secret; otherwise its own client. A binding whose client ID or
 token endpoint no longer matches the stored credential (a release from before
 the column replaced the credential) is decided the same way, and the backfill
-records the new decision.
+records the new decision. A stored value that is absent is no mismatch for a
+configured client's binding, nor a stored token endpoint of
+`opengeni:custom-api-app` for a custom API sign-in app's.
 
-Releases before migration 1886 refresh only from a copy of the configured
-client's secret in the stored credential. So that they keep working during a
-rolling update, connect flows in this release still write that copy
-(`legacyOperatorClientSecretCopy`); this release never reads it for a bound
-connection. The next release stops writing it.
+Connect flows store no copy of a configured client's secret. Releases before
+migration 1886 refreshed only from such a copy, so the release that added the
+column still wrote it. A release that stores no copy therefore must not serve
+alongside a release from before migration 1886; the rolling release's previous
+release (the pinned production baseline) already has it. The backfill is not
+needed for refresh: a row it never bound still holds the copy its release
+wrote, and refresh decides it from that as described above.
 
 After a release with migration 1886 has fully rolled out (no older API or
 worker still serving), run the backfill with the API's settings and the
 migration owner's database URL. It binds every OAuth connection and removes
-the configured client secrets stored in credentials. Run it again after the
-release that stops writing the copy has rolled out, to remove the copies
-written in between. Without `--apply` it only reports counts, including
+the configured client secrets stored in credentials, so they no longer sit in
+the stored credentials and every refresh need not decide the row again. Run it
+again after the release that stopped writing the copy has rolled out, to
+remove the copies written in between. Skipping it loses no connection; it only
+leaves those copies in place. Without `--apply` it only reports counts, including
 `unprovenConfiguredClientIds`: connections whose stored client ID equals a
 configured client's but which nothing ties to that client. It is idempotent.
 

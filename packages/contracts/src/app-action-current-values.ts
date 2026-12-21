@@ -564,6 +564,7 @@ export const APP_ACTION_SAME_PATH_READS: ReadonlySet<string> = new Set<string>([
   "PATCH /v1/workspaces/:workspaceId/vaults/:vaultId",
   "PUT /v1/workspaces/external/:workspaceSource/:workspaceExternalId/allowance",
   "grantSessionAdminAccess",
+  "saveOrganizationInstructionPolicy",
   "setAgentCallHostPhones",
   "setMyDefaultExecutionTarget",
   "setOpenGeniSlackAgentUpdateSettings",

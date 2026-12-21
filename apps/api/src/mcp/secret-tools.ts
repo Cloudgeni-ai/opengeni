@@ -7,6 +7,7 @@
  * with the capability off none of these tools exist.
  */
 import {
+  SECRET_DELETE_DESCRIPTION,
   SecretDeleteInput,
   SecretGetInput,
   SecretMoveInput,
@@ -196,13 +197,12 @@ export function registerSecretTools(
   server.registerTool(
     "secret_delete",
     {
-      description:
-        "Archive a saved item you no longer need. A person can restore it from the vault's archived items.",
+      description: SECRET_DELETE_DESCRIPTION,
       inputSchema: SecretDeleteInput.shape,
     },
     (input) =>
       run(
-        (principal, service) => service.archiveForAgent(principal, SecretDeleteInput.parse(input)),
+        (principal, service) => service.deleteForAgent(principal, SecretDeleteInput.parse(input)),
         "write",
       ),
   );

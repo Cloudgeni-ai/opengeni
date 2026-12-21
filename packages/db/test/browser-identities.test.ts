@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import * as nodeCrypto from "node:crypto";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   activateBrowserSession,
@@ -299,6 +300,146 @@ describe("immutable BrowserIdentity lineage", () => {
         identityId: first.identity.id,
       }),
     ).rejects.toBeInstanceOf(BrowserIdentityNotFoundError);
+  });
+
+  test("racing creates replay only their own operation and advance the revision once", async () => {
+    if (!available) return;
+    const owner = await fixture();
+    const before = await listBrowserIdentities(client.db, owner);
+    // Use several fresh operations: a replay after commit doesn't exercise
+    // racing inserts into the operation and active-name indexes.
+    const rounds = 8;
+    for (let i = 0; i < rounds; i++) {
+      const input = {
+        ...owner,
+        operationId: crypto.randomUUID(),
+        actorSubjectId: owner.subjectId,
+        name: `Concurrent profile ${i}`,
+      };
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () => createBrowserIdentity(client.db, input)),
+      );
+      expect(results.filter((result) => !result.replayed)).toHaveLength(1);
+      expect(new Set(results.map((result) => result.identity.id)).size).toBe(1);
+      await expect(
+        createBrowserIdentity(client.db, { ...input, operationId: crypto.randomUUID() }),
+      ).rejects.toThrow("An active browser profile already uses this name");
+      await expect(
+        createBrowserIdentity(client.db, { ...input, actorSubjectId: "another-actor" }),
+      ).rejects.toThrow("BrowserIdentity operation id is already bound to another request");
+    }
+    const after = await listBrowserIdentities(client.db, owner);
+    expect(after.identities).toHaveLength(rounds);
+    expect(after.revision).toBe(before.revision + rounds);
+  });
+
+  // A racing retry can pass its operation check before the winning row is
+  // visible, then meet that row on the active-name index (main CI run
+  // 50678423471). Stage that order deterministically: pin the retry's row id
+  // to one an open transaction holds, so the retry waits on the primary key
+  // (the lowest index) after the old operation-only check, or in the
+  // all-index check now; commit the winner meanwhile, then release the id.
+  async function createAfterRacingWinner(winnerOperation: "same" | "other") {
+    const owner = await fixture();
+    const revisionBefore = (await listBrowserIdentities(client.db, owner)).revision;
+    const input = {
+      ...owner,
+      operationId: crypto.randomUUID(),
+      actorSubjectId: owner.subjectId,
+      name: "Racing profile",
+    };
+    const heldId = crypto.randomUUID();
+    const winnerId = crypto.randomUUID();
+    const held = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const rollback = new Error("release held id");
+    const holder = shared!.admin
+      .begin(async (tx) => {
+        const [backend] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+        await tx`
+          insert into browser_identities
+            (id, account_id, workspace_id, name, create_operation_id, created_by_subject_id)
+          values
+            (${heldId}, ${owner.accountId}, ${owner.workspaceId}, ${`Held ${heldId}`},
+             ${crypto.randomUUID()}, ${input.actorSubjectId})`;
+        held.resolve(backend!.pid);
+        await release.promise;
+        throw rollback;
+      })
+      .catch((error: unknown) => {
+        if (error !== rollback) throw error;
+      });
+    // A failed setup insert rejects the holder instead of leaving us waiting.
+    const holderEnded = holder.then(() => -1);
+    holderEnded.catch(() => undefined);
+    const holderPid = await Promise.race([held.promise, holderEnded]);
+    const pinnedId = spyOn(nodeCrypto, "randomUUID").mockReturnValueOnce(heldId);
+    const create = createBrowserIdentity(client.db, input).then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const [waiting] = await shared!.admin<{ count: number }[]>`
+          select count(*)::int as count from pg_stat_activity
+          where ${holderPid}::int = any(pg_blocking_pids(pid))`;
+        if (waiting!.count > 0) break;
+        if (attempt >= 500) throw new Error("create never waited on the held id");
+        await Bun.sleep(10);
+      }
+      await shared!.admin`
+        insert into browser_identities
+          (id, account_id, workspace_id, name, create_operation_id, created_by_subject_id)
+        values
+          (${winnerId}, ${owner.accountId}, ${owner.workspaceId}, ${input.name},
+           ${winnerOperation === "same" ? input.operationId : crypto.randomUUID()},
+           ${input.actorSubjectId})`;
+    } finally {
+      pinnedId.mockRestore();
+      release.resolve();
+      await holder;
+    }
+    return { input, winnerId, revisionBefore, outcome: await create };
+  }
+
+  test("replays a racing retry that meets its own operation on the active-name index", async () => {
+    if (!available) return;
+    const { input, winnerId, revisionBefore, outcome } = await createAfterRacingWinner("same");
+    if ("error" in outcome) throw outcome.error;
+    expect(outcome.value.replayed).toBe(true);
+    expect(outcome.value.identity.id).toBe(winnerId);
+    const after = await listBrowserIdentities(client.db, input);
+    expect(after.identities).toHaveLength(1);
+    // The staged winner was inserted directly; a replay advances nothing.
+    expect(after.revision).toBe(revisionBefore);
+  });
+
+  test("still rejects a racing create whose name another operation won", async () => {
+    if (!available) return;
+    const { input, outcome } = await createAfterRacingWinner("other");
+    if (!("error" in outcome)) throw new Error("racing create unexpectedly succeeded");
+    expect(outcome.error).toBeInstanceOf(BrowserIdentityConflictError);
+    expect(errorMessage(outcome.error)).toBe("An active browser profile already uses this name");
+    expect((await listBrowserIdentities(client.db, input)).identities).toHaveLength(1);
+  });
+
+  test("arbitrates creates only on the unique indexes it can explain", async () => {
+    if (!available) return;
+    // createBrowserIdentity lets every unique index stop the insert and reads
+    // a missing operation row as a name conflict. A new unique or exclusion
+    // index, or a deferrable one (not allowed as an arbiter), must revisit it.
+    const indexes = await shared!.admin<{ name: string; immediate: boolean }[]>`
+      select c.relname as name, i.indimmediate as immediate
+      from pg_index i join pg_class c on c.oid = i.indexrelid
+      where i.indrelid = 'browser_identities'::regclass
+        and (i.indisunique or i.indisexclusion)
+      order by c.relname`;
+    expect([...indexes]).toEqual([
+      { name: "browser_identities_pkey", immediate: true },
+      { name: "browser_identities_workspace_active_name_uq", immediate: true },
+      { name: "browser_identities_workspace_create_operation_uq", immediate: true },
+      { name: "browser_identities_workspace_id_uq", immediate: true },
+    ]);
   });
 
   test("says where each identity's default revision opens", async () => {

@@ -37,7 +37,8 @@ export type OAuthStateReferenceFlow =
   | "slack"
   | "personal_github"
   | "social"
-  | "fiken";
+  | "fiken"
+  | "custom_api";
 const REFERENCE_FLOWS: ReadonlySet<string> = new Set<OAuthStateReferenceFlow>([
   "mcp",
   "provider",
@@ -45,6 +46,7 @@ const REFERENCE_FLOWS: ReadonlySet<string> = new Set<OAuthStateReferenceFlow>([
   "personal_github",
   "social",
   "fiken",
+  "custom_api",
 ]);
 const referenceKind = (flow: OAuthStateReferenceFlow) => `${flow}_oauth_reference`;
 function referenceFlow(kind: unknown): OAuthStateReferenceFlow | null {

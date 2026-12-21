@@ -12,7 +12,10 @@ import { isBlankTabUrl } from "./cdp-driver";
  * - controller_restart: its controller shut down (an agent update or
  *   restart), and the browser stopped then or while unused afterwards;
  * - browser_lost: the browser process ended unexpectedly (a crash, or the
- *   system or a person ended it) and was relaunched;
+ *   system or a person ended it) and was relaunched, either by its running
+ *   controller or, when it ended together with its controller (the sandbox or
+ *   computer it ran on was stopped or discarded), by the next launch on its
+ *   profile;
  * - browser_hung: the browser process stopped answering every call, so it was
  *   stopped and relaunched;
  * - state_capture: the browser restarted to save its profile state.
@@ -106,14 +109,8 @@ function parseStoppedBrowserTabs(value: unknown): StoppedBrowserTabsRecord | nul
   if (record.version !== 2) return null;
   if (record.reason !== "idle_release" && record.reason !== "controller_restart") return null;
   if (typeof record.stoppedAt !== "string" || !Array.isArray(record.tabs)) return null;
-  const tabs: StoppedBrowserTab[] = [];
-  for (const tab of record.tabs.slice(0, MAX_STOPPED_BROWSER_TABS)) {
-    if (typeof tab !== "object" || tab === null) return null;
-    const { targetId, urlHash, selected } = tab as Record<string, unknown>;
-    if (typeof targetId !== "string" || !targetId) return null;
-    if (urlHash !== null && (typeof urlHash !== "string" || !SHA256_HEX.test(urlHash))) return null;
-    tabs.push({ targetId, urlHash, selected: selected === true });
-  }
+  const tabs = parseStoppedTabs(record.tabs);
+  if (!tabs) return null;
   const minutes = record.idleReleaseMinutes;
   return {
     version: 2,
@@ -124,6 +121,79 @@ function parseStoppedBrowserTabs(value: unknown): StoppedBrowserTabsRecord | nul
     stoppedAt: record.stoppedAt,
     tabs,
   };
+}
+
+function parseStoppedTabs(value: unknown[]): StoppedBrowserTab[] | null {
+  const tabs: StoppedBrowserTab[] = [];
+  for (const tab of value.slice(0, MAX_STOPPED_BROWSER_TABS)) {
+    if (typeof tab !== "object" || tab === null) return null;
+    const { targetId, urlHash, selected } = tab as Record<string, unknown>;
+    if (typeof targetId !== "string" || !targetId) return null;
+    if (urlHash !== null && (typeof urlHash !== "string" || !SHA256_HEX.test(urlHash))) return null;
+    tabs.push({ targetId, urlHash, selected: selected === true });
+  }
+  return tabs;
+}
+
+/**
+ * The tabs a running managed browser has, kept current in the session
+ * directory while it runs. A browser that ends together with its controller
+ * (the sandbox or computer it ran on was stopped or discarded, or both
+ * processes were killed) leaves no stopped-tabs record, since nothing ran its
+ * stop. The next launch on its profile then reads this record instead, so the
+ * tabs it reopens keep their IDs and an old ID that none took over says why
+ * it is gone. Pages are kept only as URL hashes, as in the stopped-tabs record.
+ */
+type LiveBrowserTabsRecord = { version: 1; tabs: StoppedBrowserTab[] };
+
+const LIVE_TABS_NAME = "live-browser-tabs.json";
+
+export async function writeLiveBrowserTabs(
+  sessionDirectory: string,
+  tabs: readonly StoppedBrowserTab[],
+): Promise<void> {
+  const path = join(sessionDirectory, LIVE_TABS_NAME);
+  if (tabs.length === 0) {
+    await rm(path, { force: true });
+    return;
+  }
+  const record: LiveBrowserTabsRecord = {
+    version: 1,
+    tabs: tabs.slice(0, MAX_STOPPED_BROWSER_TABS).map(({ targetId, urlHash, selected }) => ({
+      targetId,
+      urlHash,
+      selected,
+    })),
+  };
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(temporary, JSON.stringify(record), { mode: 0o600 });
+  await rename(temporary, path);
+}
+
+/** Read and remove the live-tabs record of the browser that ran on this
+ * profile before. Null when there is none or it cannot be read. */
+export async function takeLiveBrowserTabs(
+  sessionDirectory: string,
+): Promise<StoppedBrowserTab[] | null> {
+  const path = join(sessionDirectory, LIVE_TABS_NAME);
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch {
+    return null;
+  }
+  await rm(path, { force: true }).catch(() => undefined);
+  if (Buffer.byteLength(text) > MAX_RECORD_BYTES) return null;
+  try {
+    const record = JSON.parse(text) as unknown;
+    if (typeof record !== "object" || record === null) return null;
+    const { version, tabs } = record as Record<string, unknown>;
+    if (version !== 1 || !Array.isArray(tabs)) return null;
+    const parsed = parseStoppedTabs(tabs);
+    return parsed && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

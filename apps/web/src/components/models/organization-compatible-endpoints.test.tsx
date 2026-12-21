@@ -381,8 +381,9 @@ test("the price dialog saves an administrator's own rate in micros", async () =>
         props!
       ]!.onChange?.({ target: input });
     });
+  // Input, cached input, cache write, output.
   await type(inputs[0]!, "2.50");
-  await type(inputs[2]!, "10");
+  await type(inputs[3]!, "10");
   await act(async () => button("Save price").click());
   await settle();
   expect(saved).toEqual([

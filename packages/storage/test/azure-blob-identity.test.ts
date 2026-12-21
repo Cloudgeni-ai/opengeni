@@ -187,12 +187,12 @@ describe("Azure Blob storage signed in as an identity", () => {
         return {} as never;
       },
     );
-    const upload = spyOn(BlockBlobClient.prototype, "upload").mockImplementation(
-      async function (this: BlockBlobClient) {
-        credentials.push(this.credential);
-        return {} as never;
-      },
-    );
+    const upload = spyOn(BlockBlobClient.prototype, "upload").mockImplementation(async function (
+      this: BlockBlobClient,
+    ) {
+      credentials.push(this.credential);
+      return {} as never;
+    });
     try {
       const storage = identityStorage();
       const put = await storage.createPutUrl({

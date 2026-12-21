@@ -7,7 +7,12 @@ import {
   softSetupFailureCause,
   softSetupFailureNotice,
 } from "../src/sandbox-setup-soft-failure";
-import { SelfhostedControlError } from "../src/sandbox/selfhosted/control-rpc";
+import {
+  agentErrorToControlError,
+  connectionReplacedAgentError,
+  SelfhostedControlError,
+} from "../src/sandbox/selfhosted/control-rpc";
+import { FileTransferOutcomeError } from "../src/sandbox/selfhosted/file-transfer";
 
 // Staging, 10 Nov 2026: a compute box with a full root disk failed every turn
 // with "Sandbox could not receive the Git broker credential". The seed write
@@ -209,6 +214,25 @@ describe("which failed setup file writes are retried", () => {
       true,
     ],
     ["a request that never reached the agent", control({ neverSent: true }), true],
+    [
+      "a write whose agent was replaced before it was sent",
+      agentErrorToControlError(connectionReplacedAgentError(true)),
+      true,
+    ],
+    [
+      "a transfer whose agent was replaced before its begin was sent",
+      new FileTransferOutcomeError(
+        "fsw-1",
+        "begin",
+        agentErrorToControlError(connectionReplacedAgentError(true)),
+      ),
+      true,
+    ],
+    [
+      "a write whose agent was replaced while it was in flight",
+      agentErrorToControlError(connectionReplacedAgentError(false)),
+      false,
+    ],
     ["the agent's definite OS answer", control({ message: "os error: Input/output error" }), false],
     ["a blocked path", control({ message: "os error: Permission denied (os error 13)" }), false],
     [

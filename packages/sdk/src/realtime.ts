@@ -244,3 +244,15 @@ export type {
   RealtimeTurnEagerness,
   RealtimeVoiceSettings,
 } from "./types";
+export {
+  callRecorderClientFromTransport,
+  createCallRecorder,
+  nativeCallCaptureSources,
+  webCallCaptureSources,
+} from "./call-recorder";
+export type {
+  CallCaptureSources,
+  CallRecorder,
+  CallRecorderClient,
+  NativeCallCapture,
+} from "./call-recorder";

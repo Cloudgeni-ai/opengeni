@@ -6,9 +6,13 @@
  * connectors, governance, the model) and read back every request body exactly
  * as it left for the provider.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spyOn } from "bun:test";
-import type { AgentInputItem } from "@openai/agents";
+import sharp from "sharp";
+import { Agent, Runner, tool as functionTool, type AgentInputItem } from "@openai/agents";
 import {
   antigravitySubscriptionRequestStorage,
   antigravityWire,
@@ -21,6 +25,7 @@ import {
   type CodexRequestContext,
 } from "@opengeni/codex";
 import {
+  assertTurnExecutionPolicyMatchesConfigV1,
   resolveTurnExecutionPolicyV1,
   withAntigravitySubscriptionCatalogProvider,
   withCodexCatalogProvider,
@@ -51,6 +56,7 @@ import {
   prepareAgentTools,
   prepareRunInput,
   projectHistoryForProvider,
+  projectModelInputForCapabilities,
   resolveTurnModel,
   runAgentStream,
   summarizeForCompaction,
@@ -58,6 +64,7 @@ import {
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
+import { ScriptedModel, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   XAI_SUBSCRIPTION_MODEL_ID_PREFIX,
@@ -66,15 +73,26 @@ import {
 } from "@opengeni/xai-subscription";
 import { requestBodyText } from "../../../../packages/runtime/src/replayable-json-body";
 import { ARTIFACT_ORIGIN_KEY } from "../../../../packages/runtime/src/provider-history-adapter";
+import { withRecordingExcerptAudioForSdk } from "../../../../packages/runtime/src/mcp-result-custom-data";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
+import { portableCompactionUsesPreparedPrefix } from "../../src/activities/agent-turn/compaction-prep";
 import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
+  modelInputFileMediaTypesForTurn,
+  recordingAudioReplayForTurn,
+} from "../../src/activities/agent-turn/recording-media-policy";
+import { createRecordingMediaToolDefinitions } from "../../src/activities/agent-turn/recording-media-tools";
+import { ffmpegPath, hasFfmpeg } from "../recording-audio-fixtures";
+import {
   createModelHistoryAttachmentProjector,
+  recordingMediaEarlierTexts,
   withAttachmentOccurrence,
 } from "../../src/activities/run-input";
 import {
+  compactRetainedScreenshotHistory,
   historyImagesToOmitForTurn,
+  materializeRetainedScreenshotHistory,
   omitOlderHistoryImages,
 } from "../../src/activities/retained-screenshots";
 import {
@@ -122,6 +140,11 @@ export type Wire = {
   subscription?: "codex-subscription" | "xai-subscription" | "antigravity-subscription";
   /** Answer one captured request in the provider's own streaming format. */
   respond: (body: Record<string, unknown>, ordinal: number) => Response;
+  /**
+   * Answer a request that did not ask to stream (a checkpoint on a Responses
+   * or Claude route), in the provider's non-streaming format.
+   */
+  respondJson?: (body: Record<string, unknown>, ordinal: number) => Response;
   prefix: (body: Record<string, unknown>) => RequestPrefix;
 };
 
@@ -141,7 +164,7 @@ function sse(events: unknown[], done = false): Response {
   );
 }
 
-function responsesReply(_body: Record<string, unknown>, n: number): Response {
+function responsesOutput(n: number) {
   const output = [
     { type: "reasoning", id: `rs_${n}`, summary: [], encrypted_content: `enc-${n}` },
     {
@@ -159,6 +182,11 @@ function responsesReply(_body: Record<string, unknown>, n: number): Response {
     output_tokens_details: { reasoning_tokens: 0 },
     total_tokens: 105,
   };
+  return { output, usage };
+}
+
+function responsesReply(_body: Record<string, unknown>, n: number): Response {
+  const { output, usage } = responsesOutput(n);
   return sse([
     { type: "response.created", response: { id: `resp_${n}`, status: "in_progress" } },
     ...output.map((item, index) => ({
@@ -171,6 +199,14 @@ function responsesReply(_body: Record<string, unknown>, n: number): Response {
       response: { id: `resp_${n}`, status: "completed", output, usage },
     },
   ]);
+}
+
+function responsesJson(_body: Record<string, unknown>, n: number): Response {
+  const { output, usage } = responsesOutput(n);
+  return Response.json(
+    { id: `resp_${n}`, object: "response", status: "completed", output, usage },
+    { headers: { "request-id": "req_fixture" } },
+  );
 }
 
 function responsesPrefix(body: Record<string, unknown>): RequestPrefix {
@@ -209,6 +245,20 @@ function anthropicReply(_body: Record<string, unknown>, n: number): Response {
     { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } },
     { type: "message_stop" },
   ]);
+}
+
+function anthropicJson(_body: Record<string, unknown>, n: number): Response {
+  return Response.json(
+    {
+      id: `msg_${n}`,
+      type: "message",
+      role: "assistant",
+      content: [{ type: "text", text: `reply ${n}` }],
+      stop_reason: "end_turn",
+      usage: { input_tokens: 100, output_tokens: 5 },
+    },
+    { headers: { "request-id": "req_fixture" } },
+  );
 }
 
 function anthropicPrefix(body: Record<string, unknown>): RequestPrefix {
@@ -288,9 +338,17 @@ const registry = (
   models: readonly [string, string],
   respond: Wire["respond"],
   prefix: Wire["prefix"],
+  respondJson?: Wire["respondJson"],
 ): Wire => {
   const modelIds = models.map((model) => `${provider.id}/${model}`) as [string, string];
-  return { name, modelIds, settings: registrySettings(provider, modelIds), respond, prefix };
+  return {
+    name,
+    modelIds,
+    settings: registrySettings(provider, modelIds),
+    respond,
+    prefix,
+    ...(respondJson ? { respondJson } : {}),
+  };
 };
 
 export const WIRES: readonly Wire[] = [
@@ -316,6 +374,7 @@ export const WIRES: readonly Wire[] = [
     ["gpt-6-sol", "gpt-6-luna"],
     responsesReply,
     responsesPrefix,
+    responsesJson,
   ),
   registry(
     "azure-openai",
@@ -330,6 +389,7 @@ export const WIRES: readonly Wire[] = [
     ["gpt-6-sol", "gpt-6-luna"],
     responsesReply,
     responsesPrefix,
+    responsesJson,
   ),
   registry(
     "anthropic",
@@ -344,6 +404,7 @@ export const WIRES: readonly Wire[] = [
     ["claude-opus-5-5", "claude-sonnet-5"],
     anthropicReply,
     anthropicPrefix,
+    anthropicJson,
   ),
   {
     name: "xai-subscription",
@@ -501,14 +562,27 @@ export const INITIAL_STATE: SessionState = {
 
 /** What starts a turn. */
 export type TurnTrigger =
-  | { kind: "message"; text: string; attachment?: boolean; paste?: string }
+  | {
+      kind: "message";
+      text: string;
+      attachment?: boolean;
+      paste?: string;
+      /** The dictations the person took into this message, named in its payload. */
+      dictations?: Array<{ recordingId: string; durationMilliseconds: number }>;
+    }
   /** The person answers the agent's question; the turn resumes with the answer. */
   | { kind: "answer"; text: string }
   | { kind: "scheduled"; text: string }
   | { kind: "goal_continuation" }
   | { kind: "child_result"; text: string }
   | { kind: "child_capacity_wait"; summary: string; noticeId: string }
-  | { kind: "agent_message"; text: string; updateId: string };
+  | { kind: "agent_message"; text: string; updateId: string }
+  /**
+   * A voice call hands off to the chat; the caller's client recorded the
+   * call. `ended`: the hand-off of the call's last words when it ended
+   * (otherwise a delegation during the call).
+   */
+  | { kind: "call_handoff"; text: string; recordingId: string; atMs: number; ended?: boolean };
 
 function goalSnapshot(state: SessionState["goal"]): SessionGoalSnapshot {
   if (state === "none") return { state: "none", capturedAt: "2026-01-01T00:00:00.000Z" };
@@ -557,6 +631,194 @@ export type CapturedRequest = {
 };
 
 /**
+ * The fixture's models take images, and audio as well, as a deployment's
+ * catalog declares them; whether a route delivers audio stays the worker's
+ * own evidence-based decision.
+ */
+function withRecordingInputs<T extends ReturnType<typeof resolveTurnModel>>(
+  model: T,
+  directOpenAi: boolean,
+): T {
+  // Exercise the actual subscription catalog, including its model-specific audio declaration.
+  if (!model?.configured?.capabilities || model.provider.kind === "codex-subscription") return model;
+  return {
+    ...model,
+    // A workspace's own OpenAI connection: the route where audio is proven.
+    ...(directOpenAi && model.provider.api === "responses" && model.provider.wireProfile === "openai"
+      ? { provider: { ...model.provider, kind: "direct-openai-workspace" as const } }
+      : {}),
+    configured: {
+      ...model.configured,
+      capabilities: {
+        ...model.configured.capabilities,
+        inputModalities: ["text", "image", "audio"],
+      },
+    },
+  };
+}
+
+/** A small real JPEG of one colour: every route can decode and resize it. */
+async function solidJpeg(width: number, height: number): Promise<Uint8Array> {
+  const bytes = await sharp({
+    create: { width, height, channels: 3, background: { r: 40, g: 120, b: 200 } },
+  })
+    .jpeg({ quality: 70 })
+    .toBuffer();
+  return new Uint8Array(bytes);
+}
+
+/**
+ * One frame of silent AAC-LC audio (48 kHz mono, 1,024 samples) in ADTS, as
+ * ffmpeg's AAC encoder writes it. Repeated, it decodes to exact silence.
+ */
+const SILENT_ADTS_FRAME = Buffer.from("fff14c40017ffc01182007", "hex");
+
+/** One 144-byte MPEG-2 Layer III frame of silence (16 kHz mono, 32 kbit/s, as LAME writes it) after an empty ID3v2 tag. */
+const SILENT_MP3 = Buffer.concat([
+  Buffer.from("49443304000000000000", "hex"),
+  Buffer.from("fff348c47c000003480000000055555555555555", "hex"),
+  Buffer.from("LAME3.100", "latin1"),
+  Buffer.alloc(115, 0x55),
+]);
+
+let standInFfmpeg: string | null = null;
+
+/**
+ * The recording tools' transcoder. Real ffmpeg where it is installed. CI
+ * runners have none (the recording tests skip there), and this chat's
+ * prefix must still be checked on them, so a stand-in answers the two
+ * transcodes an audio excerpt makes: decoding gives silence of the asked
+ * length (`atrim` duration, 16 kHz mono s16le), encoding gives a short
+ * silent MP3. Everything around it is the real tool.
+ */
+function recordingTranscoder(): string {
+  if (hasFfmpeg) return ffmpegPath;
+  if (standInFfmpeg) return standInFfmpeg;
+  const directory = mkdtempSync(join(tmpdir(), "prefix-ffmpeg-"));
+  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+  const mp3 = join(directory, "silence.mp3");
+  writeFileSync(mp3, SILENT_MP3);
+  const script = join(directory, "ffmpeg");
+  writeFileSync(
+    script,
+    [
+      "#!/bin/sh",
+      "cat >/dev/null",
+      'case "$*" in',
+      `  *libmp3lame*) cat '${mp3}' ;;`,
+      "  *)",
+      `    seconds=$(printf '%s\\n' "$*" | sed -n 's/.*atrim=start=[0-9.]*:duration=\\([0-9.]*\\).*/\\1/p')`,
+      `    head -c "$(awk -v s="$seconds" 'BEGIN { printf "%d", s * 32000 }')" /dev/zero ;;`,
+      "esac",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(script, 0o755);
+  standInFfmpeg = script;
+  return script;
+}
+
+/**
+ * A voice call recording kept in memory, as its index and stored chunks:
+ * two minutes of silent ADTS audio in chunks of about 10 s, as a phone
+ * records it, and one distinct frame a second while the screen was shared
+ * (each frame's width differs, so no two pictures are the same).
+ */
+async function inMemoryCallRecording(recordingId: string) {
+  const objects = new Map<string, Uint8Array>();
+  // Two minutes at 48 kHz: 5,625 frames of 1,024 samples.
+  const frames = Array.from({ length: 5_625 }, () => SILENT_ADTS_FRAME);
+  const frameMilliseconds = (1_024 / 48_000) * 1_000;
+  const perChunk = 469;
+  const prefix = `workspaces/${SCOPE.workspaceId}/recordings/${recordingId}`;
+  const audio: db.RecordingMediaIndex["tracks"][number]["chunks"] = [];
+  for (let index = 0; index * perChunk < frames.length; index += 1) {
+    const slice = frames.slice(index * perChunk, (index + 1) * perChunk);
+    const bytes = new Uint8Array(Buffer.concat(slice));
+    const objectKey = `${prefix}/0/${index}`;
+    objects.set(objectKey, bytes);
+    audio.push({
+      chunkNumber: index,
+      startMilliseconds: Math.round(index * perChunk * frameMilliseconds),
+      durationMilliseconds: Math.round(slice.length * frameMilliseconds),
+      startsRun: index === 0,
+      byteLength: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      objectKey,
+    });
+  }
+  const shared: db.RecordingMediaIndex["tracks"][number]["chunks"] = [];
+  for (let second = 0; second < 120; second += 1) {
+    const bytes = await solidJpeg(160 + second, 90);
+    const objectKey = `${prefix}/1/${second}`;
+    objects.set(objectKey, bytes);
+    shared.push({
+      chunkNumber: second,
+      startMilliseconds: second * 1_000,
+      durationMilliseconds: 0,
+      startsRun: second === 0,
+      byteLength: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      objectKey,
+    });
+  }
+  const index: db.RecordingMediaIndex = {
+    recordingId,
+    purpose: "call",
+    state: "complete",
+    startedAt: new Date("2026-12-01T09:00:00.000Z"),
+    tracks: [
+      { trackNumber: 0, kind: "audio", source: "microphone", mimeType: "audio/aac", chunks: audio },
+      {
+        trackNumber: 1,
+        kind: "video",
+        source: "shared_video",
+        mimeType: "image/jpeg",
+        chunks: shared,
+      },
+    ],
+  };
+  return { index, objects };
+}
+
+/**
+ * The history item the Agents SDK records for one function call's output:
+ * a real run whose model makes the call once, so the SDK itself turns the
+ * output into the stored result, as it does for `tool_invoke` in a turn.
+ */
+async function sdkFunctionCallResult(
+  callId: string,
+  name: string,
+  args: unknown,
+  output: unknown,
+): Promise<AgentInputItem> {
+  const model = new ScriptedModel([
+    { output: [functionCall(name, args, callId)] },
+    { outputText: "Fetched." },
+  ]);
+  const agent = new Agent({
+    name: "recording-fetch",
+    model,
+    tools: [
+      functionTool({
+        name,
+        description: "Calls a deferred tool by its exact name.",
+        parameters: { type: "object", properties: {}, required: [], additionalProperties: true },
+        strict: false,
+        execute: async () => output,
+      }),
+    ],
+  });
+  const result = await new Runner({ tracingDisabled: true }).run(agent, "Fetch it.");
+  const item = result.history.find(
+    (entry) =>
+      entry.type === "function_call_result" && (entry as { callId?: string }).callId === callId,
+  );
+  if (!item) throw new Error(`the SDK recorded no result for ${callId}`);
+  return item;
+}
+
+/**
  * A chat on one wire. `turn` runs one logical turn from the given state, and
  * the chat keeps durable history between turns the way the worker does: the
  * session context channels (Skill catalog, governance, agent instructions)
@@ -567,10 +829,21 @@ export type CapturedRequest = {
  * one per live history (compaction starts the next) and model, storing the
  * system prompt and tools the epoch's first request rendered. With
  * `promptEpochs: false` every request goes as rendered, as before epochs.
+ * With `lazyToolSearch: false` every tool is listed in the request itself,
+ * as a deployment without lazy tool search lists them. With
+ * `interactionTools`, the browser and computer tools are the runtime's own
+ * in-process definitions, as a deployment with a delegation secret has them.
  */
 export function prefixChat(
   wire: Wire,
-  chatOptions: { promptEpochs?: boolean; epochs?: Map<string, db.SessionPromptEpoch> } = {},
+  chatOptions: {
+    promptEpochs?: boolean;
+    epochs?: Map<string, db.SessionPromptEpoch>;
+    lazyToolSearch?: boolean;
+    interactionTools?: boolean;
+    /** The OpenAI wire runs as a workspace's own OpenAI connection. */
+    directOpenAi?: boolean;
+  } = {},
 ) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
   const requests: CapturedRequest[] = [];
@@ -589,6 +862,187 @@ export function prefixChat(
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };
   /** The stored row of each history item: its turn and when it was written. */
   const rows = new WeakMap<object, { turnId: string; createdAt: Date }>();
+  /**
+   * The recording excerpts the chat keeps, as their retained rows and stored
+   * bytes: the projection reads them back on every request until they expire.
+   */
+  const excerpts = new Map<string, db.RetainedScreenshotArtifact>();
+  const excerptObjects = new Map<string, Uint8Array>();
+  let excerptCount = 0;
+  /** The recording tools the latest turn registered (deferred, never listed). */
+  let recordingTools: readonly string[] = [];
+  /**
+   * Keep one excerpt as the recording tools do: a retained row with its
+   * bytes, and the receipt the stored tool result carries.
+   */
+  const retainExcerpt = (input: {
+    callId: string;
+    index: number;
+    kind: "recording_audio" | "recording_frame";
+    bytes: Uint8Array;
+    dimensions: { width: number; height: number } | null;
+  }) => {
+    excerptCount += 1;
+    const id = `aaaaaaaa-aaaa-4aaa-8aaa-${String(excerptCount).padStart(12, "0")}`;
+    const audio = input.kind === "recording_audio";
+    // Excerpt audio is cut as MP3, frames are JPEG.
+    const mediaType = audio ? "audio/mpeg" : "image/jpeg";
+    const name = `${audio ? "recording-audio" : "recording-frame"}.${audio ? "mp3" : "jpg"}`;
+    const objectKey = `workspaces/${SCOPE.workspaceId}/files/${id}/retained/${name}`;
+    const at = new Date(clock);
+    const sha256 = createHash("sha256").update(input.bytes).digest("hex");
+    const file = {
+      id,
+      workspaceId: SCOPE.workspaceId,
+      status: "ready",
+      filename: name,
+      safeFilename: name,
+      contentType: mediaType,
+      sizeBytes: input.bytes.byteLength,
+      sha256,
+      bucket: "files",
+      objectKey,
+      createdAt: at.toISOString(),
+      updatedAt: at.toISOString(),
+    };
+    excerptObjects.set(objectKey, input.bytes);
+    excerpts.set(id, {
+      artifactId: id,
+      accountId: SCOPE.accountId,
+      workspaceId: SCOPE.workspaceId,
+      sessionId: SCOPE.sessionId,
+      turnId: turnIdOf(turns),
+      attemptId: null,
+      settlementKey: `${input.callId}:${input.index}`,
+      toolCallId: input.callId,
+      toolOutputId: input.index === 0 ? input.callId : `${input.callId}:media:${input.index}`,
+      status: "ready",
+      quotaState: "counted",
+      mediaType,
+      sizeBytes: input.bytes.byteLength,
+      sha256,
+      width: input.dimensions?.width ?? null,
+      height: input.dimensions?.height ?? null,
+      retentionExpiresAt: null,
+      readyAt: at,
+      cleanupReason: null,
+      lastError: null,
+      maintenanceClaimId: null,
+      maintenanceClaimedAt: null,
+      createdAt: at,
+      updatedAt: at,
+      file,
+    } as unknown as db.RetainedScreenshotArtifact);
+    const receipt = contracts.retainedRecordingExcerptReferenceFromFile({
+      ...file,
+      sessionId: SCOPE.sessionId,
+      kind: input.kind,
+      dimensions: input.dimensions,
+      expiresAt: null,
+    });
+    if (!receipt) throw new Error("fixture excerpt receipt is invalid");
+    return receipt;
+  };
+  /** The chat's one call recording, made on first use. */
+  let callRecording: ReturnType<typeof inMemoryCallRecording> | null = null;
+  /**
+   * The latest turn fetched recording media through `tool_invoke`: the real
+   * recording tool runs on the chat's in-memory call recording and keeps its
+   * excerpts as the turn's retain step does, the Agents SDK records the
+   * output, and the history sink stores the call and its result with each
+   * excerpt as its retained receipt in place of its bytes.
+   */
+  const fetchRecordingMedia = async (
+    callId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    audio?: { legacy?: boolean; inline?: boolean },
+  ) => {
+    const recordingId = String(args.recordingId);
+    callRecording ??= inMemoryCallRecording(recordingId);
+    const recording = await callRecording;
+    const receipts: contracts.RetainedArtifactMetadata[] = [];
+    const definition = createRecordingMediaToolDefinitions({
+      offer: { audio: true, frames: true },
+      readIndex: async (id) => (id === recording.index.recordingId ? recording.index : null),
+      storage: {
+        getObjectBytes: async (key: string) => {
+          const bytes = recording.objects.get(key);
+          return bytes ? { bytes, contentType: "application/octet-stream" } : null;
+        },
+      } as never,
+      ffmpegPath: recordingTranscoder(),
+      retain: async (sourceCallId, kept) => {
+        for (const [index, excerpt] of kept.entries()) {
+          const metadata =
+            excerpt.kind === "recording_frame" ? await sharp(excerpt.bytes).metadata() : null;
+          receipts.push(
+            retainExcerpt({
+              callId: sourceCallId,
+              index,
+              kind: excerpt.kind,
+              bytes: excerpt.bytes,
+              dimensions: metadata
+                ? { width: metadata.width ?? 0, height: metadata.height ?? 0 }
+                : null,
+            }),
+          );
+        }
+      },
+    }).find((candidate) => candidate.modelName === toolName);
+    if (!definition) throw new Error(`${toolName} is not a recording tool`);
+    const result = await definition.execute(args, {
+      operationId: randomUUID(),
+      caller: { kind: "model" },
+      sourceCallId: callId,
+    } as never);
+    if (receipts.length === 0) throw new Error(`${toolName} kept nothing: ${JSON.stringify(result)}`);
+    // What the turn's tool server hands the SDK: excerpt audio as a file
+    // block, from the built-in audio tool only.
+    const { content } = withRecordingExcerptAudioForSdk(
+      result,
+      toolName === contracts.RECORDING_AUDIO_TOOL_NAME,
+    );
+    const callArgs = { name: toolName, arguments: args };
+    if (audio?.legacy) {
+      // The SDK bridge replaces MCP audio blocks with SDK file blocks.
+      const blocks: readonly unknown[] = content;
+      for (const block of blocks) {
+        if (
+          block &&
+          typeof block === "object" &&
+          "file" in block &&
+          block.file &&
+          typeof block.file === "object" &&
+          "filename" in block.file
+        ) {
+          block.file.filename = "recording-excerpt.mp3";
+        }
+      }
+    }
+    const [compacted] = compactRetainedScreenshotHistory(
+      [
+        await sdkFunctionCallResult(
+          callId,
+          "tool_invoke",
+          callArgs,
+          content.length === 1 ? content[0] : content,
+        ),
+      ],
+      audio?.inline ? new Map() : new Map([[callId, receipts]]),
+    );
+    store(
+      turnIdOf(turns),
+      {
+        type: "function_call",
+        callId,
+        name: "tool_invoke",
+        arguments: JSON.stringify(callArgs),
+        status: "completed",
+      } as AgentInputItem,
+      compacted as unknown as AgentInputItem,
+    );
+  };
   let clock = Date.parse("2026-12-01T10:00:00.000Z");
   const turnIdOf = (turnNumber: number) =>
     `44444444-4444-4444-8444-${String(turnNumber).padStart(12, "0")}`;
@@ -613,7 +1067,12 @@ export function prefixChat(
   async function turn(
     state: SessionState,
     trigger: TurnTrigger,
-    options: { checkpoint?: boolean; resume?: boolean; pasteBudget?: number } = {},
+    options: {
+      checkpoint?: boolean;
+      resume?: boolean;
+      pasteBudget?: number;
+      acceptedDefinitionVersion?: string;
+    } = {},
   ) {
     turnStart = { history: [...history], channels: new Map(channels) };
     builtAgentInstructions ??= state.agentInstructions;
@@ -638,7 +1097,8 @@ export function prefixChat(
     const settings: Settings = {
       ...wire.settings(),
       openaiModel: modelId,
-      lazyToolSearchEnabled: true,
+      lazyToolSearchEnabled: chatOptions.lazyToolSearch ?? true,
+      ...(chatOptions.interactionTools ? { delegationSecret: "fixture-delegation-secret" } : {}),
       allowedFirstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
       opengeniMcpUrl: firstPartyUrl,
       opengeniMcpInternalUrl: firstPartyUrl,
@@ -649,7 +1109,10 @@ export function prefixChat(
         allowedTools: id === "opengeni" ? [...FIRST_PARTY_MCP_TOOL_NAMES] : ["search_documents"],
       })),
     };
-    const resolvedModel = resolveTurnModel(settings, modelId);
+    let resolvedModel = withRecordingInputs(
+      resolveTurnModel(settings, modelId),
+      chatOptions.directOpenAi === true && wire.name === "openai",
+    );
     if (!resolvedModel) throw new Error(`${wire.name}: ${modelId} did not resolve`);
     const context = createTurnContext({ settings, cancellationRequestedAt: null });
     context.attempt.turnId = turnId;
@@ -662,6 +1125,34 @@ export function prefixChat(
         settings: {},
       } as Awaited<ReturnType<typeof db.requireWorkspace>>),
       spyOn(db, "getSandboxRecoveryDiscontinuity").mockResolvedValue(null),
+      // The person's integration identity: the fixture chat has none.
+      spyOn(db, "resolveInitiatingHuman").mockResolvedValue(null),
+      // The call's recording as the database reads it at the hand-off.
+      spyOn(db, "getCallRecordingSummary").mockImplementation(async (_db, read) =>
+        trigger.kind === "call_handoff"
+          ? {
+              recordingId: trigger.recordingId,
+              atMilliseconds: read.callClockMs,
+              framesRecorded: true,
+            }
+          : null,
+      ),
+      // The dictations the message named, bound to its turn.
+      spyOn(db, "attachTakenDictationsToTurn").mockImplementation(async (_db, attach) =>
+        trigger.kind === "message"
+          ? (trigger.dictations ?? []).filter((dictation) =>
+              attach.recordingIds.includes(dictation.recordingId),
+            )
+          : [],
+      ),
+      // The chat's retained excerpts, read back by the request projection.
+      spyOn(db, "getSessionRetainedScreenshotArtifacts").mockImplementation(
+        async (_db, _workspaceId, _sessionId, ids) =>
+          new Map(ids.flatMap((id) => (excerpts.has(id) ? [[id, excerpts.get(id)!]] : []))),
+      ),
+      spyOn(db, "getRetainedScreenshotArtifact").mockImplementation(
+        async (_db, _workspaceId, _sessionId, id) => excerpts.get(id) ?? null,
+      ),
       spyOn(db, "getWorkspaceVideoGenerationPolicy").mockResolvedValue({
         schemaVersion: 1,
         revision: 0,
@@ -835,7 +1326,8 @@ export function prefixChat(
       nestedAgentDepth: 0,
       effectiveMaxNestedAgentDepth: 3,
     } as unknown as BuildTurnAgentDeps["session"];
-    const human = trigger.kind === "message" || trigger.kind === "answer";
+    const human =
+      trigger.kind === "message" || trigger.kind === "answer" || trigger.kind === "call_handoff";
     const turnRow = {
       id: turnId,
       executionGeneration: 1,
@@ -844,6 +1336,23 @@ export function prefixChat(
       initiator: human
         ? { kind: "subject", subjectId: "user:fixture-human" }
         : { kind: "system", subjectId: "system:fixture" },
+      // A person's turn carries their subject: the recording tools need it.
+      initiatingHumanSubjectId: human ? "user:fixture-human" : null,
+      metadata:
+        trigger.kind === "call_handoff"
+          ? {
+              [trigger.ended ? "realtimeTailFlush" : "realtimeDelegation"]: {
+                realtimeId: "fixture-call",
+                callClockMs: trigger.atMs,
+              },
+            }
+          : trigger.kind === "message" && trigger.dictations
+            ? {
+                [contracts.MESSAGE_DICTATIONS_METADATA_KEY]: trigger.dictations.map(
+                  (dictation) => dictation.recordingId,
+                ),
+              }
+            : {},
       resources: [],
       tools: session.tools,
       goalSnapshot: goalSnapshot(state.goal),
@@ -864,13 +1373,23 @@ export function prefixChat(
       type: trigger.kind === "answer" ? "user.humanInputResponse" : "user.message",
       payload: {},
     } as BuildTurnAgentDeps["trigger"];
-    const turnExecutionPolicy = resolveTurnExecutionPolicyV1(settings, {
+    const currentPolicy = resolveTurnExecutionPolicyV1(settings, {
       modelId,
       requestedModelId: null,
       modelSource: "session",
       reasoningEffort: "medium",
       reasoningSource: "session",
     });
+    const turnExecutionPolicy = options.acceptedDefinitionVersion
+      ? { ...currentPolicy, definitionVersion: options.acceptedDefinitionVersion }
+      : currentPolicy;
+    if (options.acceptedDefinitionVersion) {
+      const { model } = assertTurnExecutionPolicyMatchesConfigV1(settings, turnExecutionPolicy, {
+        modelId,
+        reasoningEffort: turnExecutionPolicy.reasoningEffort,
+      });
+      resolvedModel = { ...resolvedModel, configured: model };
+    }
     // The key the worker sends on this route, derived as production derives it.
     const promptCacheKey = promptCacheKeyForTurn({
       settings,
@@ -953,6 +1472,7 @@ export function prefixChat(
         trigger: triggerEvent,
         runSettings: settings,
         resolvedModel,
+        recordingMediaRetention: contracts.recordingMediaRetention({}),
         lazyToolTransport: "generic_dispatch",
         ...policy,
         learningModes: {
@@ -970,6 +1490,7 @@ export function prefixChat(
         throwIfWorkerShuttingDown: () => {},
         throwIfTurnCancelled: () => {},
       } as PrepareTurnToolRuntimeDeps);
+      recordingTools = toolRuntime.recordingMediaToolNames;
       const built = await buildTurnAgent({
         ...context,
         ...toolRuntime,
@@ -1074,6 +1595,22 @@ export function prefixChat(
         }
         store(turnId, item);
       }
+      // The turn's recording references (and the once-per-chat notice), made
+      // by the worker's own function from this turn's tools and metadata.
+      // They join this turn's operational notice, a new item after its message.
+      const recordingContext =
+        options.resume || triggerEvent.type !== "user.message" || !toolRuntime.recordingMediaContext
+          ? undefined
+          : await toolRuntime.recordingMediaContext({
+              trigger: { occurredAt: new Date(clock).toISOString() },
+              earlierTexts: recordingMediaEarlierTexts(
+                history.map((item) => ({
+                  turnId: rows.get(item)?.turnId ?? null,
+                  item: item as Record<string, unknown>,
+                })),
+                turnId,
+              ),
+            });
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -1092,7 +1629,8 @@ export function prefixChat(
       const projector = createModelHistoryAttachmentProjector(
         {
           supportsImageInput: true,
-          inputFileMediaTypes: [],
+          // Recording audio stays a file where the turn's model hears it.
+          inputFileMediaTypes: modelInputFileMediaTypesForTurn([], resolvedModel),
           pastedTextBudgetBytes: options.pasteBudget,
         },
         async (file) => pasteFiles.get(file.id)!.bytes,
@@ -1105,11 +1643,31 @@ export function prefixChat(
         const id = `${generation}:${index}`;
         return withAttachmentOccurrence(item as Record<string, unknown>, id, pastePins.get(id));
       });
+      // Retained excerpts are read back from their kept bytes on every
+      // request, as the worker's history materialization does.
+      const materialized = await materializeRetainedScreenshotHistory({
+        db: {} as db.Database,
+        objectStorage: {
+          getObjectBytes: async (key: string) => {
+            const bytes = excerptObjects.get(key);
+            return bytes ? { bytes } : null;
+          },
+        } as unknown as Parameters<typeof materializeRetainedScreenshotHistory>[0]["objectStorage"],
+        workspaceId: SCOPE.workspaceId,
+        sessionId: SCOPE.sessionId,
+        history: projectHistoryForProvider(omitOlderHistoryImages(marked, { omit }), api) as Array<
+          Record<string, unknown>
+        >,
+        now: new Date(clock),
+        audioInput: recordingAudioReplayForTurn(resolvedModel),
+      });
       const prepared = await prepareRunInput(built.agent, {
         kind: "message",
-        historyItems: (await projector(
-          projectHistoryForProvider(omitOlderHistoryImages(marked, { omit }), api),
-        )) as AgentInputItem[],
+        historyItems: projectModelInputForCapabilities(await projector(materialized), {
+          supportsImageInput: true,
+          inputFileMediaTypes: modelInputFileMediaTypesForTurn([], resolvedModel),
+        }) as AgentInputItem[],
+        ...(recordingContext ? { internalContext: recordingContext } : {}),
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;
@@ -1122,7 +1680,9 @@ export function prefixChat(
           body,
           prefix: wire.prefix(body),
         });
-        return wire.respond(body, requests.length);
+        return wire.respondJson && body.stream !== true
+          ? wire.respondJson(body, requests.length)
+          : wire.respond(body, requests.length);
       };
       if (options.checkpoint) {
         await withProviderContext(wire, credentialId, turnId, async () => {
@@ -1147,18 +1707,25 @@ export function prefixChat(
           }
           const withheld = takeWithheldCompactionInput(built.agent);
           if (!withheld) throw new Error(`${wire.name}: no ordinary request was withheld`);
-          await summarizeForCompaction(settings, buildCompactionPromptInput(withheld), {
+          // The worker's routing decision: every wire summarizes on the
+          // agent's prepared prefix (a Chat Completions route through its own
+          // chat model).
+          if (!portableCompactionUsesPreparedPrefix(api))
+            throw new Error(`${wire.name}: the checkpoint does not use the prepared prefix`);
+          const summary = await summarizeForCompaction(settings, buildCompactionPromptInput(withheld), {
             client: resolvedModel.client,
             provider: resolvedModel.provider,
-            api: resolvedModel.provider.api,
+            api,
             model: turnExecutionPolicy.upstreamModelId,
             maxOutputTokens: 4_000,
             preparedRequest: preparedCompactionRequest(built.agent),
+            routeModel: resolvedModel.model,
             ...(promptCacheKey ? { promptCacheKey } : {}),
-          }).catch(() => {
-            // The fixture answers in the streaming form only; the checkpoint
-            // request it captured is what the case compares.
-          });
+          } as Parameters<typeof summarizeForCompaction>[2]);
+          // The checkpoint completed with the fixture's reply as its summary;
+          // a failed checkpoint fails the case instead of passing silently.
+          if (summary !== `reply ${requests.length}`)
+            throw new Error(`${wire.name}: the checkpoint returned ${JSON.stringify(summary)}`);
         });
         if (requests.length === first)
           throw new Error(`${wire.name}: turn ${turnNumber} sent no checkpoint`);
@@ -1198,8 +1765,32 @@ export function prefixChat(
     }
   }
 
+  // A response records all calls before recovery appends their results.
+  function addToolBatch(calls: readonly { callId: string; name: string; output: string }[]) {
+    const turnId = turnIdOf(turns);
+    for (const { callId, name } of calls) {
+      store(turnId, {
+        type: "function_call",
+        callId,
+        name,
+        arguments: "{}",
+        status: "completed",
+      } as AgentInputItem);
+    }
+    for (const { callId, name, output } of calls) {
+      store(turnId, {
+        type: "function_call_result",
+        callId,
+        name,
+        status: "completed",
+        output: { type: "text", text: output },
+      } as AgentInputItem);
+    }
+  }
+
   return {
     requests,
+    addToolBatch,
     turn,
     /** Name the transition applied before the next turn. */
     transition(name: string) {
@@ -1210,23 +1801,66 @@ export function prefixChat(
      * them, for example a result too large to show whole, as its view.
      */
     addToolResult(callId: string, name: string, output: string) {
+      addToolBatch([{ callId, name, output }]);
+    },
+    /**
+     * The latest turn loaded deferred tools with tool_search: the call carries
+     * the loaded definitions as the generic search marker records them, and
+     * replay declares them in one disclosure item after its result.
+     */
+    addToolLoad(callId: string, tools: Record<string, unknown>[]) {
+      const names = tools.map((tool) => String(tool.name));
       store(
         turnIdOf(turns),
         {
           type: "function_call",
           callId,
-          name,
-          arguments: "{}",
+          name: "tool_search",
+          arguments: JSON.stringify({ query: "", names }),
           status: "completed",
+          providerData: {
+            "opengeni.lazy_search.v1": {
+              version: 2,
+              output: JSON.stringify({ tools: names, schemasLoaded: true }),
+              tools,
+              invokeOnly: true,
+            },
+          },
         } as AgentInputItem,
         {
           type: "function_call_result",
           callId,
-          name,
+          name: "tool_search",
           status: "completed",
-          output: { type: "text", text: output },
+          output: { type: "text", text: JSON.stringify({ tools: names, schemasLoaded: true }) },
         } as AgentInputItem,
       );
+    },
+    /** The recording tools the latest turn registered behind its router. */
+    recordingTools() {
+      return recordingTools;
+    },
+    /** The latest turn fetched frames of the chat's call recording with `recording_frames`. */
+    async addRecordingFrames(callId: string, args: Record<string, unknown>) {
+      await fetchRecordingMedia(callId, contracts.RECORDING_FRAMES_TOOL_NAME, args);
+    },
+    /** The latest turn fetched a stretch of the call's audio with `recording_audio`. */
+    async addRecordingAudio(
+      callId: string,
+      args: Record<string, unknown>,
+      options?: { legacy?: boolean; inline?: boolean },
+    ) {
+      await fetchRecordingMedia(callId, contracts.RECORDING_AUDIO_TOOL_NAME, args, options);
+    },
+    /**
+     * The workspace's recording retention passes: the reaper expires every
+     * kept excerpt and deletes its bytes.
+     */
+    expireRecordingExcerpts() {
+      for (const [id, artifact] of excerpts) {
+        excerpts.set(id, { ...artifact, status: "expired", retentionExpiresAt: new Date(clock) });
+        excerptObjects.delete(artifact.file.objectKey);
+      }
     },
     /** The latest turn took a screenshot: a tool result that is one inline image. */
     addToolImage(callId: string) {

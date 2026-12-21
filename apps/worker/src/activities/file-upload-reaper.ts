@@ -4,7 +4,7 @@ import {
   claimVideoGenerationOperations,
   claimSessionTitleWorkflows,
 } from "@opengeni/db";
-import type { ObjectStorage } from "@opengeni/storage";
+import { abortObjectUpload, type ObjectStorage } from "@opengeni/storage";
 import type { ControlActivityServices } from "./types";
 import { randomUUID } from "node:crypto";
 
@@ -59,6 +59,8 @@ export type FileUploadReaperActivityOptions = {
   batchSize?: number;
   /** Failure-injection seam; production uses the configured provider delete. */
   deleteObject?: (storage: ObjectStorage, key: string) => Promise<void>;
+  /** Failure-injection seam; production discards the upload's parts. */
+  abortUpload?: typeof abortObjectUpload;
   claimFileUploads?: typeof claimExpiredFileUploadCleanup;
   completeFileUpload?: typeof completeExpiredFileUploadCleanup;
 };
@@ -76,6 +78,7 @@ export function createFileUploadReaperActivities(
   const claimTimeoutMs = options.claimTimeoutMs ?? FILE_UPLOAD_CLEANUP_CLAIM_TIMEOUT_MS;
   const batchSize = options.batchSize ?? FILE_UPLOAD_CLEANUP_BATCH_SIZE;
   const deleteObject = options.deleteObject ?? (async (storage, key) => storage.deleteObject(key));
+  const abortUpload = options.abortUpload ?? abortObjectUpload;
   const claimFileUploads = options.claimFileUploads ?? claimExpiredFileUploadCleanup;
   const completeFileUpload = options.completeFileUpload ?? completeExpiredFileUploadCleanup;
 
@@ -92,6 +95,19 @@ export function createFileUploadReaperActivities(
     let failed = 0;
     for (const claim of claims) {
       try {
+        // An upload in parts that never completed leaves parts the backend
+        // keeps (and bills) until they are discarded. Failing to discard them
+        // never keeps the object: the bucket's own cleanup clears parts later.
+        try {
+          await abortUpload(objectStorage, claim.objectKey, claim.objectUpload);
+        } catch (error) {
+          observability.warn("expired file upload parts were not discarded; deleting its object", {
+            workspaceId: claim.workspaceId,
+            uploadId: claim.uploadId,
+            fileId: claim.fileId,
+            ...cleanupErrorAttributes(error),
+          });
+        }
         await deleteObject(objectStorage, claim.objectKey);
         const settled = await completeFileUpload(db, claim);
         if (!settled) {

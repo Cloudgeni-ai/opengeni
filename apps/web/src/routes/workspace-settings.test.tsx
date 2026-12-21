@@ -51,9 +51,10 @@ const collaboratorMember = {
   ],
   createdAt: "2026-08-11T12:00:00.000Z",
 } satisfies WorkspaceMember;
-const listWorkspaceMembers = mock(
-  async (): Promise<WorkspaceMember[]> => [callerMember, collaboratorMember],
-);
+const listWorkspaceMembers = mock(async (): Promise<WorkspaceMember[]> => [
+  callerMember,
+  collaboratorMember,
+]);
 const candidateMember = {
   organizationMembershipId: "55555555-5555-4555-8555-555555555555",
   subjectId: "user:candidate",
@@ -61,9 +62,9 @@ const candidateMember = {
   email: "grace@example.com",
   organizationRole: "member",
 } satisfies WorkspaceMemberCandidate;
-const listWorkspaceMemberCandidates = mock(
-  async (): Promise<WorkspaceMemberCandidate[]> => [candidateMember],
-);
+const listWorkspaceMemberCandidates = mock(async (): Promise<WorkspaceMemberCandidate[]> => [
+  candidateMember,
+]);
 const addWorkspaceMember = mock(async (): Promise<WorkspaceMember> => callerMember);
 const updateWorkspaceMember = mock(async (): Promise<WorkspaceMember> => callerMember);
 const removeWorkspaceMember = mock(async () => undefined);

@@ -434,6 +434,42 @@ test("keeps the supervisor alive through atomic lock publication", async () => {
   expect(readFileSync(outputPath(root), "utf8")).toBe("BASE|A|644\n");
 });
 
+test("keeps a pending supervisor alive while another generation holds the lock", async () => {
+  const root = createFixture();
+  const pausePath = join(root, "supervisor-publication-pause");
+  const builder = startBuilder(root, {
+    OPENGENI_BUILD_VARIANT: "BASE",
+    OPENGENI_BUILD_CACHE_PAUSE_AFTER_SUPERVISOR_SPAWN: pausePath,
+  });
+  expect(await waitForPath(`${pausePath}.ready`)).toBe(true);
+
+  // While the requester's candidate is still unpublished, another live
+  // generation owns the shared lock and then releases it. The requester then
+  // publishes its candidate, so its supervisor must still be there to build.
+  const lockPath = join(root, ".opengeni", "build-cache", "packages", "_opengeni_demo.json.lock");
+  mkdirSync(lockPath, { recursive: true });
+  writeFileSync(
+    join(lockPath, "owner"),
+    `${JSON.stringify({
+      token: "other-generation",
+      pid: process.pid,
+      requesterPid: process.pid,
+      buildPid: null,
+      processGroupId: null,
+      state: "building",
+      createdAt: Date.now(),
+    })}\n`,
+  );
+  // Give the supervisor time to start and observe the other owner.
+  await new Promise((resolve) => setTimeout(resolve, 750));
+  rmSync(lockPath, { recursive: true, force: true });
+
+  writeFileSync(`${pausePath}.release`, "release\n");
+  const result = await builder.result;
+  expect(result.code).toBe(0);
+  expect(readFileSync(outputPath(root), "utf8")).toBe("BASE|A|644\n");
+});
+
 test("rejects a paused A-B-A mutation when watch delivery is dropped", async () => {
   const root = createFixture();
   const fixturePath = join(root, "packages", "demo", "build-fixture.ts");

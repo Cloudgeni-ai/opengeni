@@ -6,6 +6,7 @@ import {
   createSession,
   getScheduledTask,
   getScheduledTaskBlockers,
+  listScheduledTaskBlockerReviews,
   listSessionEvents,
   recordScheduledTaskAdmissionRefusal,
   updateScheduledTask,
@@ -240,6 +241,49 @@ test("a daily schedule tells its owner on the first refused run, once, without p
   expect(await notices(sessionId)).toHaveLength(1);
 });
 
+/** A run whose turn failed, settled as the turn's settlement records it (2074). */
+async function turnFailed(task: ScheduledTask, turnFailure: Record<string, unknown>) {
+  await shared.admin.begin(async (sql) => {
+    await sql`set local session_replication_role = replica`;
+    await sql`
+      insert into scheduled_task_runs (id, account_id, workspace_id, task_id, status, trigger_type,
+        action_kind, fired_at, completed_at, error, turn_failure)
+      values (${crypto.randomUUID()}, ${task.accountId}, ${task.workspaceId}, ${task.id}, 'failed',
+        'scheduled', 'agent_turn', now(), now(), 'scheduled_turn_failed', ${sql.json(turnFailure as never)})`;
+  });
+}
+
+test("a daily schedule already told about failures pauses once a run says no plan can run its model", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  // A quota that resets by itself: told once, keeps running.
+  await turnFailed(task, { code: "codex_usage_limit_reached" });
+  await review();
+  expect(await notices(sessionId)).toHaveLength(1);
+  expect((await getScheduledTask(client.db, workspace.workspaceId, task.id))?.status).toBe(
+    "active",
+  );
+  // The production case: every later run is refused the same way until a person acts.
+  await turnFailed(task, {
+    code: "subscription_account_refused",
+    recoveryHint: "user",
+    refusal: "entitlement",
+    model: "gpt-5.5",
+  });
+  await review();
+  expect((await getScheduledTask(client.db, workspace.workspaceId, task.id))?.status).toBe(
+    "paused",
+  );
+  const posted = await notices(sessionId);
+  expect(posted.at(-1)?.type).toBe("session.notification.posted");
+  expect(posted.at(-1)?.payload).toMatchObject({ title: "Schedule paused itself" });
+  expect(String(posted.at(-1)?.payload.body)).toContain(
+    "Its model isn't in the plan of any subscription it can use. Choose another model or connect a subscription whose plan includes it, then resume the schedule.",
+  );
+  expect(
+    (await getScheduledTaskBlockers(client.db, workspace.workspaceId, [task.id])).get(task.id),
+  ).toMatchObject({ state: "paused", reason: "subscription_plan_excludes_model" });
+});
+
 test("a one-time schedule whose only run fails tells its owner before it retires", async () => {
   const { task, sessionId } = await scheduleInChat({
     type: "once",
@@ -271,4 +315,32 @@ test("a one-time schedule whose only run fails tells its owner before it retires
     "session.notification.posted",
     "session.notification.withdrawn",
   ]);
+});
+
+test("schedules whose newest run is no blocker never keep a blocked schedule's owner from being told", async () => {
+  // More schedules than one review pass takes, each with an older update and
+  // a newest run the review leaves out (an event only the owner may see).
+  const crowd: ScheduledTask[] = [];
+  for (let index = 0; index < 33; index += 1) {
+    const { task } = await scheduleInChat(hourly);
+    await refuse(task, "owner_only_event", true);
+    crowd.push(task);
+  }
+  await review();
+  const { task, sessionId } = await scheduleInChat(hourly);
+  for (let index = 0; index < 3; index += 1) {
+    await refuse(task, "insufficient_credits", true);
+    await review();
+  }
+  const posted = await notices(sessionId);
+  expect(posted).toHaveLength(1);
+  expect(posted[0]?.payload).toMatchObject({
+    key: scheduledTaskBlockerNoticeKey(task.id),
+    title: "Schedule needs attention",
+  });
+  // Once reviewed, the crowd is not listed again until a new run arrives.
+  const listed = new Set(
+    (await listScheduledTaskBlockerReviews(client.db, 100)).map((row) => row.id),
+  );
+  expect(crowd.filter((crowded) => listed.has(crowded.id))).toEqual([]);
 });

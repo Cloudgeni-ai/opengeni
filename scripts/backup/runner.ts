@@ -21,6 +21,7 @@ import {
 } from "./config";
 import { CommandError, concatenate, fanout, hold, run, type Command } from "./process";
 import { tablesCheck, tablesScript } from "./tables";
+import { RELATION_SIZES_SQL, parseRelationSizes, type DatabaseSize } from "./metrics";
 
 type Summary = { snapshot_id?: string; data_added?: number; data_added_packed?: number };
 export type RunResult = {
@@ -277,6 +278,41 @@ export class BackupRunner {
     const latest = checkAge(newestComplete(await this.runs()));
     await this.resticOutput(["check"]);
     return latest;
+  }
+
+  /**
+   * Database and largest-relation sizes (catalog reads only) and the bytes the
+   * repository holds, for metrics after a run. Each part is best effort.
+   */
+  async footprint(): Promise<{ databases: DatabaseSize[]; repositoryBytes?: number }> {
+    const databases: DatabaseSize[] = [];
+    for (const db of this.config.databases) {
+      try {
+        const total = await run(
+          [pg("psql", db.service, [...PSQL, "-c", "SELECT pg_database_size(current_database());"])],
+          { collect: true },
+        );
+        const relations = await run(
+          [pg("psql", db.service, [...PSQL, "-F", "\t", "-c", RELATION_SIZES_SQL])],
+          { collect: true },
+        );
+        const bytes = Number(total.trim());
+        if (!Number.isSafeInteger(bytes)) throw Error("Unexpected database size output");
+        databases.push({ name: db.name, bytes, relations: parseRelationSizes(relations) });
+      } catch {
+        console.error(`Could not read sizes of ${db.name}`);
+      }
+    }
+    let repositoryBytes: number | undefined;
+    try {
+      const stats = JSON.parse(
+        await this.resticOutput(["stats", "--json", "--mode", "raw-data"]),
+      ) as { total_size?: unknown };
+      if (typeof stats.total_size === "number") repositoryBytes = stats.total_size;
+    } catch {
+      console.error("Could not read repository statistics");
+    }
+    return { databases, ...(repositoryBytes === undefined ? {} : { repositoryBytes }) };
   }
 
   /** Also read the newest run back in full and parse every archive. */

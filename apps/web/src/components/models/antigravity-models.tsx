@@ -15,6 +15,7 @@ import { canConnectAntigravity } from "@opengeni/react/app/lib/permissions";
 import { labelEffort } from "@opengeni/react/app/lib/session-tools";
 import { notifyModelConnectionsChanged } from "@opengeni/react/app/lib/shared-query";
 import {
+  subscriptionLimit,
   subscriptionPlanLabel,
   subscriptionWindows,
   type SubscriptionWindow,
@@ -27,7 +28,7 @@ import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { Field, FieldStack } from "@opengeni/react/ui/field";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { RowButton } from "@opengeni/react/ui/page-actions";
-import { RelativeTime } from "@opengeni/react/ui/relative-time";
+import { formatAbsoluteTime, RelativeTime } from "@opengeni/react/ui/relative-time";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { UsageMeterGroup } from "@opengeni/react/ui/usage-meter";
@@ -108,6 +109,22 @@ export function antigravityUsageWindows(
   return subscriptionWindows("antigravity", account.usage?.windows ?? [], now);
 }
 
+/**
+ * Words for a limit no shown window explains: Google refused without saying
+ * when it resets, so the account rests until Opengeni tries it again.
+ */
+export function antigravityLimitMessage(
+  account: AntigravityAccount,
+  now: number = Date.now(),
+): string | null {
+  const windows = antigravityUsageWindows(account, now);
+  const limit = subscriptionLimit(windows, account.usage?.exhaustedUntil ?? null, now);
+  if (!limit.reached || windows.some((window) => window.limitReached)) return null;
+  return limit.until === null
+    ? "Limit reached"
+    : `Limit reached until ${formatAbsoluteTime(limit.until, { now })}`;
+}
+
 function statusOf(account: AntigravityAccount) {
   if (account.status !== "active") return "needs_reconnect";
   return account.allocatorEnabled ? "connected" : "disabled";
@@ -148,6 +165,7 @@ export function AntigravityAccountRows({
             ) : (
               <SubscriptionUsageCell
                 windows={antigravityUsageWindows(account)}
+                fallback={antigravityLimitMessage(account) ?? undefined}
                 checkedAt={account.usage?.observedAt}
               />
             ),
@@ -216,8 +234,10 @@ export function AntigravityAccountPage({
       renderUsage={(account) => {
         const now = Date.now();
         const windows = antigravityUsageWindows(account, now);
+        const limit = antigravityLimitMessage(account, now);
         return (
           <DetailSection title="Usage">
+            {limit ? <p className="m-0 mb-3 text-sm leading-5 text-fg-muted">{limit}</p> : null}
             {windows.length ? (
               <UsageMeterGroup
                 windows={subscriptionUsageReadings(windows, now)}
@@ -227,7 +247,7 @@ export function AntigravityAccountPage({
                   ) : undefined
                 }
               />
-            ) : (
+            ) : limit ? null : (
               <p className="m-0 text-sm leading-5 text-fg-muted">
                 Your Gemini limits show here after your next message with this account.
               </p>

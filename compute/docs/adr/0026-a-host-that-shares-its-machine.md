@@ -22,6 +22,13 @@ avoids that, but two of a host's rules then reach past compute:
   sandboxes may use only part of its memory
   ([24](0024-busy-sandboxes-are-slowed-never-frozen.md) gives them a declared
   share: `--memory-total-mib`).
+- **The out-of-memory order.** Every VMM gets a negative `oom_score_adj`
+  scaled by its request (ADR 24), so that at the VMs' wall the VM
+  furthest above its request ends, and nothing else on a host that is
+  compute's alone. On a shared machine the same scores make the kernel's
+  global out-of-memory killer end the machine's own processes before any
+  VM when the whole machine runs out: a database whose container runtime
+  gives it 952, say, goes before every sandbox.
 
 ## Decision
 
@@ -66,6 +73,32 @@ avoids that, but two of a host's rules then reach past compute:
   hardware watchdog (`RuntimeWatchdogSec=`), which resets the machine only
   if systemd itself stops: a machine that broken has lost its other work
   anyway.
+- **The VMs may be ended first** (added 2026-12-20). `--vm-oom-score-adj
+  N` (or `COMPUTE_VM_OOM_SCORE_ADJ` in `host.env`), from -999 to 1000,
+  gives every VMM exactly N in place of the request-scaled score: at
+  every start and wake, when a new agent adopts the VMs, and at every
+  change of guarantees, so nothing lowers it again. On a shared machine
+  1000 makes the VMs what the kernel ends first when the whole machine
+  runs out of memory. Unset, the scores are as before; a dedicated host
+  has no reason to set it. -1000 is refused: an unkillable VMM turns a
+  machine with nothing else left into a panic, and the engine never
+  writes it.
+- **One value, not a band.** The kernel adds N thousandths of the
+  machine's memory and swap to what a process holds, so at 1000 a VMM
+  loses to a process with score S only if that process holds more than
+  the VMM does plus (1000 − S) thousandths of the machine's memory and
+  swap: against 952, about 5 % more. Keeping the request-scaled order inside a top band
+  (1000 less each VM's request share) would take up to a VM's whole
+  request share off that lead, so a large VM within its request could
+  again lose to the machine's database: the very case the option is for.
+  A narrower band scaled down to keep the lead would no longer weigh what
+  a VM holds above its request, which was the point of the scaled score.
+  Inside the VMs' group the request still governs what matters first:
+  each VM's own `memory.max`, its `memory.low` or `memory.min`, and the
+  agent's relief bound VMs long before the group's wall; with one value
+  for all, the kernel there ends the VM using the most memory, not the
+  one furthest above its request. Pagers keep their fixed protection:
+  they hold little, and ending a VMM ends its VM anyway.
 
 ## Consequences
 
@@ -82,3 +115,9 @@ avoids that, but two of a host's rules then reach past compute:
 - A shared machine's other work can swap into compute's swap file under
   pressure. Memory pinned for device passthrough never does; keep other
   services out with their own `MemorySwapMax=0` if that matters.
+- With `--vm-oom-score-adj 1000`, a machine that runs out of memory loses
+  a sandbox's running programs (it restores from its last copy, as any VM
+  that ended) instead of its own services. At the VMs' wall, a VM using
+  much memory within its request can now end before a smaller one far
+  above it; the agent's relief and each VM's limits make reaching the
+  wall rare.

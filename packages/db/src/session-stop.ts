@@ -9,7 +9,10 @@ import {
 import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
-import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands";
+import {
+  requestSessionBackgroundCommandCancellationsInTransaction,
+  visibleBackgroundCommand,
+} from "./session-background-commands";
 import {
   assertAgentCommandAuthorityInTransaction,
   canonicalSessionCommandHash,
@@ -169,6 +172,7 @@ async function stopScopeBeyondReply(
         eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
         inArray(schema.sessionBackgroundCommands.sessionId, input.subtreeSessionIds),
         eq(schema.sessionBackgroundCommands.state, "running"),
+        visibleBackgroundCommand,
       ),
     );
   return { subSessionCount: working.size, backgroundCommandCount: Number(commands?.count ?? 0) };
@@ -801,7 +805,6 @@ export async function stopSessionWorkstreamInTransaction(
         // rebuild again while the chat is still `remote_v2`.
         compactRequested: false,
         compactRequestTrigger: null,
-        lastSequence: sequence,
         updatedAt: now,
       })
       .where(

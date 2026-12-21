@@ -3,7 +3,7 @@ import { mkdtemp, rm, cp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
+import { YAML } from "bun";
 import { isolatedGitEnvironment } from "../packages/runtime/test/isolated-git-home-fixture";
 
 const workflow = await Bun.file(new URL("../.github/workflows/ci.yml", import.meta.url)).text();
@@ -18,7 +18,7 @@ test("the service attribution changeset produces a publishable SDK version", asy
   const text = await Bun.file(path).text();
   const frontmatter = text.match(/^---\n([\s\S]*?)\n---/);
   expect(frontmatter).not.toBeNull();
-  expect(parse(frontmatter![1]!)).toEqual({ "@opengeni/sdk": "minor" });
+  expect(YAML.parse(frontmatter![1]!)).toEqual({ "@opengeni/sdk": "minor" });
   const config = await Bun.file(join(root, ".changeset/config.json")).json();
   const sdk = await Bun.file(join(root, "packages/sdk/package.json")).json();
   expect(sdk.private).not.toBe(true);

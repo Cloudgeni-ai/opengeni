@@ -54,7 +54,18 @@ import {
   settleSessionFirstRequestToolsRevision,
   readLatestSessionPromptEpoch,
   recordNangoUsageEvent,
+  readRecordingMediaIndex,
+  attachTakenDictationsToTurn,
+  getCallRecordingSummary,
 } from "@opengeni/db";
+import {
+  createRecordingMediaToolDefinitions,
+  retainRecordingExcerpts,
+} from "./recording-media-tools";
+import {
+  recordingMediaToolOfferForTurn,
+  recordingMediaToolOfferForWorkspace,
+} from "./recording-media-policy";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
   type OpenGeniRuntime,
@@ -96,6 +107,7 @@ import { objectStorageForSandboxDownloads } from "./file-resources";
 import {
   allowedFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
+  retainedImageWorkspaceQuotaBytes,
   type Settings,
 } from "@opengeni/config";
 import { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
@@ -155,6 +167,13 @@ import {
   type Permission,
   type ToolAuthNeededPayload,
   sessionSlackAgent,
+  type RecordingMediaToolName,
+  messageDictationIds,
+  RECORDING_AUDIO_TOOL_NAME,
+  callRecordingReferenceLine,
+  dictationReferenceLine,
+  recordingMediaNotice,
+  recordingMediaNoticeNeeded,
 } from "@opengeni/contracts";
 
 import {
@@ -273,6 +292,8 @@ export type PrepareTurnToolRuntimeDeps = {
   workspaceCreditModelsAllowed: GovernanceModelOk["workspaceCreditModelsAllowed"];
   /** Hosted paid tools would run on Opengeni's bill; provider web tools replace hosted search. */
   hostedToolsBillCredits: GovernanceModelOk["hostedToolsBillCredits"];
+  /** The workspace's recording audio retention: whether call media is kept, and for how long. */
+  recordingMediaRetention: GovernanceModelOk["recordingMediaRetention"];
   turnTools: ReturnType<typeof withFirstPartyTools>;
   /** Configured connectors the tool policy already left out of this turn. */
   unavailableMcpConnectors: PrepareTurnToolPolicyOk["unavailableMcpConnectors"];
@@ -545,6 +566,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     lazyToolTransport,
     workspaceCreditModelsAllowed,
     hostedToolsBillCredits,
+    recordingMediaRetention,
     turnTools: canonicalTurnTools,
     sandboxArtifactRuntime,
     activeSandboxBackend,
@@ -1554,16 +1576,84 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     reader: toolResultReader,
     shell: (activeSandboxBackend ?? groupBoxBackend) !== "none",
   });
-  const attemptToolDefinitionsWithReader =
-    toolResultReader === "none"
-      ? attemptToolDefinitions
+  // The recording tools: deferred behind the router and never listed, so a
+  // chat that never fetches a recording pays nothing for them. Without a
+  // router neither is offered (and the turn's notice names neither). Like
+  // the reader, they never count toward the router decision above.
+  // A workspace that keeps no recording audio gets neither tool and no
+  // reference; excerpts it once kept still replay where the model takes them.
+  const recordingSubjectId = turn.initiatingHumanSubjectId;
+  const modelRecordingOffer = recordingMediaToolOfferForTurn(resolvedModel ?? null);
+  const recordingOffer = recordingMediaToolOfferForWorkspace(
+    modelRecordingOffer,
+    recordingMediaRetention,
+  );
+  const recordingMediaTools =
+    searchRouterPresent && recordingSubjectId
+      ? createRecordingMediaToolDefinitions({
+          offer: recordingOffer,
+          readIndex: async (recordingId) =>
+            await readRecordingMediaIndex(db, {
+              workspaceId: input.workspaceId,
+              subjectId: recordingSubjectId,
+              sessionId: input.sessionId,
+              recordingId,
+            }),
+          storage: deps.objectStorage,
+          ffmpegPath: runSettings.voiceInputFfmpegPath,
+          retain: async (callId, excerpts) => {
+            // An excerpt that could not be kept stays inline in history.
+            const receipts = await retainRecordingExcerpts({
+              db,
+              objectStorage: deps.objectStorage,
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              turnId: turn.id,
+              attemptId: input.attemptId,
+              callId,
+              excerpts,
+              workspaceQuotaBytes: retainedImageWorkspaceQuotaBytes(runSettings, input.workspaceId),
+              retentionMs: recordingMediaRetention.excerptRetentionMilliseconds,
+            });
+            if (receipts.some((receipt) => receipt !== null)) {
+              media.retainedScreenshotReceiptsByCallId.set(callId, receipts);
+            }
+          },
+        }).filter((tool) => attemptToolFamilies.allowsFunctionTool(tool.modelName))
+      : [];
+  const recordingMediaToolNames = recordingMediaTools.map(
+    (tool) => tool.modelName as RecordingMediaToolName,
+  );
+  const recordingMediaContext =
+    recordingSubjectId && recordingMediaToolNames.length > 0
+      ? async (context: { trigger: { occurredAt: string }; earlierTexts: readonly string[] }) =>
+          await recordingMediaContextForTurn({
+            db,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            subjectId: recordingSubjectId,
+            turnId: turn.id,
+            realtimeId: realtimeDelegationId(turn.metadata),
+            callClockMs: realtimeDelegationCallClockMs(turn.metadata),
+            dictationRecordingIds: messageDictationIds(turn.metadata),
+            sentAt: new Date(context.trigger.occurredAt),
+            tools: recordingMediaToolNames,
+            earlierTexts: context.earlierTexts,
+          })
+      : undefined;
+  const attemptToolDefinitionsWithReader = [
+    ...attemptToolDefinitions,
+    ...(toolResultReader === "none"
+      ? []
       : [
-          ...attemptToolDefinitions,
           createToolResultReadAttemptToolDefinition({
             read: toolResultStore.readBytes,
             inlineMaxBytes: toolResultStore.inlineMaxBytes,
           }),
-        ];
+        ]),
+    ...recordingMediaTools,
+  ];
   recordTurnStartupPhase(observability, {
     phase: "tool_context_preparation",
     provider: turnExecutionPolicy.providerId,
@@ -1941,7 +2031,102 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     firstRequestToolsRevision,
     repositorySkillReader,
     skillCatalog,
+    /** The recording tools this turn offers by exact name; the notice names exactly these. */
+    recordingMediaToolNames,
+    /** The turn's recording references and once-per-chat notice, as one new item. */
+    recordingMediaContext,
   };
+}
+
+/**
+ * The voice call a turn was handed off from: a delegation during the call,
+ * or the transcript tail sent when the call ended.
+ */
+export function realtimeDelegationId(metadata: unknown): string | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  for (const key of ["realtimeDelegation", "realtimeTailFlush"]) {
+    const handoff = (metadata as Record<string, unknown>)[key];
+    if (!handoff || typeof handoff !== "object") continue;
+    const realtimeId = (handoff as Record<string, unknown>).realtimeId;
+    if (typeof realtimeId === "string" && realtimeId.length > 0) return realtimeId;
+  }
+  return null;
+}
+
+/**
+ * Where on the call's clock a voice hand-off fell, as the caller's client
+ * stamped it (`callClockMs` in the hand-off's metadata), or null.
+ */
+export function realtimeDelegationCallClockMs(metadata: unknown): number | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  for (const key of ["realtimeDelegation", "realtimeTailFlush"]) {
+    const handoff = (metadata as Record<string, unknown>)[key];
+    if (!handoff || typeof handoff !== "object") continue;
+    const at = (handoff as Record<string, unknown>).callClockMs;
+    return typeof at === "number" && Number.isFinite(at) && at >= 0 ? Math.floor(at) : null;
+  }
+  return null;
+}
+
+/**
+ * The text added to a turn whose message has media behind it: the reference
+ * lines for the call recording or dictations, led by the once-per-chat notice
+ * when history before this turn does not already name every offered tool.
+ * Everything is read as of the message, so a retry adds the same text.
+ */
+export async function recordingMediaContextForTurn(input: {
+  db: Parameters<typeof getCallRecordingSummary>[0];
+  workspaceId: string;
+  sessionId: string;
+  subjectId: string;
+  turnId: string;
+  realtimeId: string | null;
+  callClockMs: number | null;
+  /** The dictations the message named in its payload; only these are referenced. */
+  dictationRecordingIds: readonly string[];
+  sentAt: Date;
+  tools: readonly RecordingMediaToolName[];
+  earlierTexts: readonly string[];
+}): Promise<string | undefined> {
+  const actor = { workspaceId: input.workspaceId, subjectId: input.subjectId };
+  const lines: string[] = [];
+  // The tools that can use this turn's media: a call without frames gives
+  // the frames tool nothing, and a dictation is audio only. With none, the
+  // turn gets no reference and no notice.
+  let usable: RecordingMediaToolName[] = [];
+  if (input.realtimeId) {
+    const call = await getCallRecordingSummary(input.db, {
+      ...actor,
+      sessionId: input.sessionId,
+      realtimeId: input.realtimeId,
+      asOf: input.sentAt,
+      callClockMs: input.callClockMs,
+    });
+    if (call) {
+      usable = input.tools.filter(
+        (tool) => tool === RECORDING_AUDIO_TOOL_NAME || call.framesRecorded,
+      );
+      if (usable.length > 0) lines.push(callRecordingReferenceLine({ ...call, tools: usable }));
+    }
+  } else if (
+    input.tools.includes(RECORDING_AUDIO_TOOL_NAME) &&
+    input.dictationRecordingIds.length > 0
+  ) {
+    // A dictation is audio only: without the audio tool it is plain text.
+    const dictations = await attachTakenDictationsToTurn(input.db, {
+      ...actor,
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      recordingIds: input.dictationRecordingIds,
+    });
+    usable = [RECORDING_AUDIO_TOOL_NAME];
+    if (dictations.length > 0) lines.push(dictationReferenceLine(dictations, usable));
+  }
+  if (lines.length === 0) return undefined;
+  if (recordingMediaNoticeNeeded(usable, input.earlierTexts)) {
+    lines.unshift(recordingMediaNotice(usable));
+  }
+  return lines.join("\n");
 }
 
 export type PrepareTurnToolPolicyOk = Awaited<ReturnType<typeof prepareTurnToolPolicy>>;

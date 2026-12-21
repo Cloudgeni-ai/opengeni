@@ -800,16 +800,14 @@ export function createAttemptToolEnvironment(
 ): AttemptToolEnvironment {
   const createdAt = (input.createdAt ?? new Date()).toISOString();
   const prepared = prepareToolGatewayDefinitions(
-    input.definitions.map(
-      (definition): ToolGatewayDefinition => ({
-        ...definition,
-        execute: async (argumentsValue, context) =>
-          await definition.execute(argumentsValue, {
-            ...context,
-            caller: AttemptToolCaller.parse(context.caller),
-          }),
-      }),
-    ),
+    input.definitions.map((definition): ToolGatewayDefinition => ({
+      ...definition,
+      execute: async (argumentsValue, context) =>
+        await definition.execute(argumentsValue, {
+          ...context,
+          caller: AttemptToolCaller.parse(context.caller),
+        }),
+    })),
     {
       onWarnings: (warnings) => {
         console.warn("[codemode] attempt tool catalog built without some tools as listed", {

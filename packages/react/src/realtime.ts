@@ -28,6 +28,7 @@ export type {
   MicrophoneAccess,
   RealtimeLoadState,
   RealtimeModelOption,
+  SessionRealtimeCallRecording,
   SessionRealtimeControllerFactory,
 } from "./realtime/realtime-control";
 export type { EmbeddedRealtimeSessionClientLike } from "./client";

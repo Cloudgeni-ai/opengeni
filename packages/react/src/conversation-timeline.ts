@@ -1,6 +1,7 @@
 import type { ComposerState } from "./hooks/use-composer";
 import type { UseTurnQueueResult } from "./hooks/use-turn-queue";
 import type { TimelineItem, UserMessageItem } from "./timeline/types";
+import { OPTIMISTIC_MESSAGE_ID_PREFIX } from "./timeline/own-send";
 
 /** Keep pending prompts in the queue, not duplicated in the conversation. */
 export function conversationTimeline(
@@ -56,7 +57,7 @@ export function conversationTimeline(
     )
     .map((message) => ({
       kind: "user-message",
-      id: `optimistic:${message.clientEventId}`,
+      id: `${OPTIMISTIC_MESSAGE_ID_PREFIX}${message.clientEventId}`,
       reconciliationKey: `user-message:${message.clientEventId}`,
       text: message.text,
       annotations: message.annotations.map((annotation, ordinal) => ({ ...annotation, ordinal })),

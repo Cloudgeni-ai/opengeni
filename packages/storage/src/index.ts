@@ -17,15 +17,82 @@ import {
   azureBlobTokenSource,
   createAzureUserDelegationKeySource,
 } from "./azure-blob-identity";
+import {
+  AZURE_MAX_OBJECT_BYTES,
+  AZURE_MAX_SINGLE_PUT_BYTES,
+  AZURE_MULTIPART_LIMITS,
+  azureBlockId,
+  azureBlockPartNumber,
+  type CompleteObjectUploadArgs,
+  type CreateObjectUploadArgs,
+  DEFAULT_MULTIPART_PART_BYTES,
+  DEFAULT_MULTIPART_THRESHOLD_BYTES,
+  GCS_MAX_OBJECT_BYTES,
+  type MultipartLimits,
+  type MultipartPlan,
+  type ObjectUploadRecord,
+  ObjectTooLargeError,
+  ObjectUploadIncompleteError,
+  planMultipartUpload,
+  recordedPartsMatch,
+  S3_MAX_OBJECT_BYTES,
+  S3_MULTIPART_LIMITS,
+  type SignedObjectUpload,
+  type SignedObjectUploadPart,
+  signedUploadTtlSeconds,
+} from "./object-upload";
+import { ObjectBodyIncompleteError } from "./object-body-incomplete";
 
 export * from "./bounded-object-read";
 export * from "./bounded-object-write";
 export * from "./object-storage-bounded";
 export * from "./retry-while-missing";
 export * from "./compressed-json-lines";
+export * from "./object-upload";
+export * from "./object-storage-failure";
 
+/** The most one S3 PUT accepts. {@link ObjectStorage.maxSinglePutSizeBytes}
+ * is each backend's own value; uploads beyond it use parts. */
 export const MAX_SINGLE_PUT_SIZE_BYTES = 5_000_000_000;
 export const UPLOAD_URL_TTL_SECONDS = 15 * 60;
+/** The S3 user-metadata header that carries an upload's expected sha256. */
+const S3_SHA256_METADATA_HEADER = "x-amz-meta-sha256";
+/** Where the one-off presigned metadata probe writes (and then deletes) its
+ * empty object. */
+const S3_METADATA_PROBE_PREFIX = ".opengeni/probes/presigned-query-metadata";
+const S3_METADATA_PROBE_TIMEOUT_MS = 10_000;
+/** After a failed probe, uploads sign the header and probe again after this. */
+const S3_METADATA_PROBE_RETRY_MS = 60_000;
+
+/** One query-metadata probe per S3-compatible store (endpoint and bucket) and
+ * process, shared by every storage instance that talks to it. */
+const s3MetadataProbes = new Map<string, { kept: Promise<boolean>; retryAt: number }>();
+
+class S3MetadataProbeError extends Error {
+  constructor(readonly status: number) {
+    super(`object storage refused the metadata probe (HTTP ${status})`);
+    this.name = "S3MetadataProbeError";
+  }
+}
+
+/** Status and error name only: never the signed probe URL. */
+function probeErrorSummary(error: unknown): string {
+  if (error instanceof S3MetadataProbeError) return `HTTP ${error.status}`;
+  if (error instanceof Error) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    return status ? `${error.name} (HTTP ${status})` : error.name;
+  }
+  return "unknown error";
+}
+
+function discardResponseBody(body: unknown): void {
+  if (!body || typeof body !== "object") return;
+  if ("destroy" in body && typeof body.destroy === "function") {
+    body.destroy();
+  } else if ("cancel" in body && typeof body.cancel === "function") {
+    (body.cancel() as Promise<void>).catch(() => undefined);
+  }
+}
 export const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 const INTERNAL_STREAM_BUFFER_BYTES = 1024 * 1024;
 const INTERNAL_STREAM_CONCURRENCY = 2;
@@ -67,29 +134,7 @@ function listedDate(value: unknown): Date | null {
   return date && Number.isFinite(date.getTime()) ? date : null;
 }
 
-/**
- * The store found the object and began answering, but its bytes never arrived
- * intact: the body stream failed or ended short of the declared length. A
- * replica that lost the object's data blocks behaves this way on every read,
- * unlike an unreachable store, which fails before answering. Callers that can
- * do without the object may treat a repeated occurrence as the object being
- * gone; a single occurrence can still be a dropped connection.
- */
-export class ObjectBodyIncompleteError extends Error {
-  readonly objectKey: string;
-
-  constructor(objectKey: string, options?: { cause?: unknown; receivedBytes?: number }) {
-    // The key stays a field: messages can reach people, storage paths should not.
-    super(
-      options?.receivedBytes === undefined
-        ? "Object body could not be read completely"
-        : `Object body ended after ${options.receivedBytes} bytes`,
-      options?.cause === undefined ? undefined : { cause: options.cause },
-    );
-    this.name = "ObjectBodyIncompleteError";
-    this.objectKey = objectKey;
-  }
-}
+export { ObjectBodyIncompleteError } from "./object-body-incomplete";
 
 export {
   uploadWorkspaceArchiveSpool,
@@ -109,7 +154,29 @@ export type {
 export type ObjectStorage = {
   bucket: string;
   backend: "s3-compatible" | "aws-s3" | "azure-blob" | "gcs";
+  /** The most one signed PUT ({@link ObjectStorage.createPutUrl}) accepts. */
   maxSinglePutSizeBytes: number;
+  /** The largest object the backend stores at all. Uploads up to this size
+   * go through {@link ObjectStorage.createUpload}. Absent on minimal test
+   * doubles; see {@link objectStorageMaxObjectBytes}. */
+  maxObjectSizeBytes?: number;
+  /**
+   * Plan an upload of `sizeBytes`: one signed PUT, or (for an uploader that
+   * can send parts and an object above the multipart threshold) signed part
+   * PUTs that {@link ObjectStorage.completeUpload} then joins into the
+   * object. See `object-upload.ts`.
+   */
+  createUpload?: (args: CreateObjectUploadArgs) => Promise<SignedObjectUpload>;
+  /**
+   * Make an object uploaded in parts visible: join the parts the backend
+   * recorded for the part upload, or throw {@link ObjectUploadIncompleteError}
+   * when any is missing. A part upload joined earlier is a no-op when its
+   * object stands; the caller still checks the object itself. Never called
+   * for a single PUT (see {@link completeObjectUpload}).
+   */
+  completeUpload?: (args: CompleteObjectUploadArgs) => Promise<void>;
+  /** Discard the parts of one unfinished part upload of `key`. Idempotent. */
+  abortUpload?: (key: string, partUploadId: string | null) => Promise<void>;
   createPutUrl: (args: {
     key: string;
     contentType: string;
@@ -262,17 +329,173 @@ export function prepareObjectStorageProvider(settings: ObjectStorageSettings): v
   }
 }
 
-export function createObjectStorage(settings: ObjectStorageSettings): ObjectStorage | null {
+/** Tuning for uploads in parts. Defaults suit production; tests lower them to
+ * exercise parts without moving gigabytes. */
+export type ObjectStorageOptions = {
+  /** Above this size an uploader that can send parts gets a part plan.
+   * Capped at the backend's single PUT. */
+  multipartThresholdBytes?: number;
+  /** Above this size a server-side stream to S3-compatible storage is sent in
+   * parts. Defaults to, and is capped at, the most one PUT carries: one
+   * streamed PUT is faster and holds less memory than parts. */
+  streamMultipartThresholdBytes?: number;
+  /** The preferred part size, raised to the backend's minimum when smaller. */
+  multipartPartSizeBytes?: number;
+};
+
+type ResolvedMultipartOptions = {
+  thresholdBytes: number;
+  streamThresholdBytes: number;
+  partBytes: number;
+};
+
+function resolveMultipartOptions(options: ObjectStorageOptions): ResolvedMultipartOptions {
+  const thresholdBytes = options.multipartThresholdBytes ?? DEFAULT_MULTIPART_THRESHOLD_BYTES;
+  const streamThresholdBytes = Math.min(
+    options.streamMultipartThresholdBytes ?? MAX_SINGLE_PUT_SIZE_BYTES,
+    MAX_SINGLE_PUT_SIZE_BYTES,
+  );
+  const partBytes = options.multipartPartSizeBytes ?? DEFAULT_MULTIPART_PART_BYTES;
+  if (!Number.isSafeInteger(thresholdBytes) || thresholdBytes < 0) {
+    throw new RangeError("multipart threshold is invalid");
+  }
+  if (!Number.isSafeInteger(streamThresholdBytes) || streamThresholdBytes < 0) {
+    throw new RangeError("stream multipart threshold is invalid");
+  }
+  if (!Number.isSafeInteger(partBytes) || partBytes < 1) {
+    throw new RangeError("multipart part size is invalid");
+  }
+  return { thresholdBytes, streamThresholdBytes, partBytes };
+}
+
+/** The largest object `storage` stores: its backend maximum, or one PUT for a
+ * storage double that predates uploads in parts. */
+export function objectStorageMaxObjectBytes(
+  storage: Pick<ObjectStorage, "maxSinglePutSizeBytes" | "maxObjectSizeBytes">,
+): number {
+  return storage.maxObjectSizeBytes ?? storage.maxSinglePutSizeBytes;
+}
+
+/** Plan an upload through `storage.createUpload`, or one signed PUT for a
+ * storage double without it. */
+export async function createObjectUpload(
+  storage: Pick<ObjectStorage, "createUpload" | "createPutUrl" | "maxSinglePutSizeBytes">,
+  args: CreateObjectUploadArgs,
+): Promise<SignedObjectUpload> {
+  if (storage.createUpload) return await storage.createUpload(args);
+  if (args.sizeBytes > storage.maxSinglePutSizeBytes) {
+    throw new ObjectTooLargeError(
+      args.sizeBytes,
+      storage.maxSinglePutSizeBytes,
+      "single_put_limit",
+    );
+  }
+  const put = await storage.createPutUrl({
+    key: args.key,
+    contentType: args.contentType,
+    ...(args.sha256 ? { sha256: args.sha256 } : {}),
+    ...(args.expiresInSeconds === undefined ? {} : { expiresInSeconds: args.expiresInSeconds }),
+    ...(args.audience ? { audience: args.audience } : {}),
+  });
+  return { kind: "single", ...put };
+}
+
+/** Complete an upload planned by {@link createObjectUpload}, from the plan
+ * its row recorded: nothing to join for one PUT (or a row from before plans
+ * were recorded), else the backend joins the parts. */
+export async function completeObjectUpload(
+  storage: Pick<ObjectStorage, "completeUpload">,
+  args: Omit<CompleteObjectUploadArgs, "partUploadId"> & {
+    upload: ObjectUploadRecord | null;
+  },
+): Promise<void> {
+  if (args.upload?.kind !== "parts") return;
+  const { upload, ...rest } = args;
+  await storage.completeUpload?.({ ...rest, partUploadId: upload.partUploadId });
+}
+
+/** Discard the unfinished parts of an upload, when its plan has parts the
+ * backend keeps. One PUT leaves nothing to discard but the object itself. */
+export async function abortObjectUpload(
+  storage: Pick<ObjectStorage, "abortUpload">,
+  key: string,
+  upload: ObjectUploadRecord | null,
+): Promise<void> {
+  if (upload?.kind !== "parts") return;
+  await storage.abortUpload?.(key, upload.partUploadId);
+}
+
+type UploadPlanBackend = {
+  maxObjectBytes: number;
+  maxSinglePutBytes: number;
+  thresholdBytes: number;
+  partBytes: number;
+  limits: MultipartLimits | null;
+  single: (expiresInSeconds: number) => Promise<{
+    url: string;
+    requiredHeaders: Record<string, string>;
+  }>;
+  parts?: (
+    plan: MultipartPlan,
+    expiresInSeconds: number,
+  ) => Promise<{ partUploadId: string | null; parts: SignedObjectUploadPart[] }>;
+};
+
+async function planObjectUpload(
+  args: CreateObjectUploadArgs,
+  backend: UploadPlanBackend,
+): Promise<SignedObjectUpload> {
+  if (!Number.isSafeInteger(args.sizeBytes) || args.sizeBytes < 0) {
+    throw new RangeError("upload size is invalid");
+  }
+  if (args.sizeBytes > backend.maxObjectBytes) {
+    throw new ObjectTooLargeError(args.sizeBytes, backend.maxObjectBytes, "backend_object_limit");
+  }
+  const expiresIn = signedUploadTtlSeconds(
+    args.sizeBytes,
+    args.expiresInSeconds ?? UPLOAD_URL_TTL_SECONDS,
+  );
+  const expiresAt = new Date(Date.now() + expiresIn * 1000);
+  const parts =
+    args.allowMultipart === true &&
+    backend.parts &&
+    backend.limits &&
+    args.sizeBytes > Math.min(backend.thresholdBytes, backend.maxSinglePutBytes);
+  if (!parts) {
+    if (args.sizeBytes > backend.maxSinglePutBytes) {
+      throw new ObjectTooLargeError(args.sizeBytes, backend.maxSinglePutBytes, "single_put_limit");
+    }
+    return { kind: "single", ...(await backend.single(expiresIn)), expiresAt };
+  }
+  const plan = planMultipartUpload(args.sizeBytes, backend.limits!, backend.partBytes);
+  const signed = await backend.parts!(plan, expiresIn);
+  return {
+    kind: "multipart",
+    partUploadId: signed.partUploadId,
+    partSizeBytes: plan.partSizeBytes,
+    parts: signed.parts,
+    expiresAt,
+  };
+}
+
+export function createObjectStorage(
+  settings: ObjectStorageSettings,
+  options: ObjectStorageOptions = {},
+): ObjectStorage | null {
+  const multipart = resolveMultipartOptions(options);
   if (settings.objectStorageBackend === "azure-blob") {
-    return createAzureBlobObjectStorage(settings);
+    return createAzureBlobObjectStorage(settings, multipart);
   }
   if (settings.objectStorageBackend === "gcs") {
     return createGcsObjectStorage(settings);
   }
-  return createS3CompatibleObjectStorage(settings);
+  return createS3CompatibleObjectStorage(settings, multipart);
 }
 
-function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): ObjectStorage | null {
+function createS3CompatibleObjectStorage(
+  settings: ObjectStorageSettings,
+  multipart: ResolvedMultipartOptions,
+): ObjectStorage | null {
   if (
     settings.objectStorageBackend === "s3-compatible" &&
     (!settings.objectStorageEndpoint ||
@@ -288,6 +511,11 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
     HeadObjectCommand,
     DeleteObjectCommand,
     ListObjectsV2Command,
+    CreateMultipartUploadCommand,
+    UploadPartCommand,
+    CompleteMultipartUploadCommand,
+    AbortMultipartUploadCommand,
+    ListPartsCommand,
     getSignedUrl,
   } = s3Sdk();
   const sharedClientConfig: S3ClientConfig = {
@@ -319,14 +547,126 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
         endpoint: settings.objectStorageInternalEndpoint,
       })
     : presignClient;
-  return {
-    bucket: settings.objectStorageBucket,
-    backend: settings.objectStorageBackend === "aws-s3" ? "aws-s3" : "s3-compatible",
-    maxSinglePutSizeBytes: MAX_SINGLE_PUT_SIZE_BYTES,
-    async createPutUrl(args) {
+  // Where a presigned PUT carries its checksum. By default the presigner puts
+  // x-amz-meta-* in the URL query, so the uploader sends only content-type:
+  // every uploader and bucket CORS rule in the field works that way, and AWS
+  // S3 and Garage store that metadata. Some S3-compatible stores (Cloudflare
+  // R2, SeaweedFS) accept the PUT but drop query-string metadata; there the
+  // checksum must be a signed header the uploader sends from
+  // `requiredHeaders`. One probe per store and process tells the two apart, so
+  // stores that keep query metadata never require the header.
+  const probeCacheKey = [
+    settings.objectStorageInternalEndpoint ?? settings.objectStorageEndpoint ?? "",
+    settings.objectStorageBucket,
+  ].join("\n");
+  const keepsQueryMetadata = async (): Promise<boolean> => {
+    // AWS S3 itself keeps query metadata; `aws-s3` pointed at another
+    // endpoint (for example R2) is probed like any S3-compatible store.
+    if (
+      settings.objectStorageBackend === "aws-s3" &&
+      !settings.objectStorageEndpoint &&
+      !settings.objectStorageInternalEndpoint
+    ) {
+      return true;
+    }
+    let metadataProbe = s3MetadataProbes.get(probeCacheKey);
+    if (!metadataProbe || Date.now() >= metadataProbe.retryAt) {
+      const probe = { kept: probeQueryMetadata(), retryAt: Number.POSITIVE_INFINITY };
+      // A failed probe runs again a minute later. Until then uploads sign the
+      // header, which stores the checksum on every store for uploaders that
+      // send `requiredHeaders`.
+      probe.kept.then(
+        (kept) => {
+          console.info(
+            kept
+              ? "[storage] object storage keeps presigned query metadata; upload checksums stay in the signed URL"
+              : "[storage] object storage drops presigned query metadata; uploads must send the signed x-amz-meta-sha256 header",
+            { bucket: settings.objectStorageBucket },
+          );
+        },
+        (error: unknown) => {
+          probe.retryAt = Date.now() + S3_METADATA_PROBE_RETRY_MS;
+          console.warn(
+            "[storage] object storage metadata probe failed; uploads must send the signed x-amz-meta-sha256 header until a probe succeeds",
+            {
+              bucket: settings.objectStorageBucket,
+              probePrefix: S3_METADATA_PROBE_PREFIX,
+              error: probeErrorSummary(error),
+              retryInSeconds: S3_METADATA_PROBE_RETRY_MS / 1000,
+            },
+          );
+        },
+      );
+      metadataProbe = probe;
+      s3MetadataProbes.set(probeCacheKey, probe);
+    }
+    try {
+      return await metadataProbe.kept;
+    } catch {
+      return false;
+    }
+  };
+  const probeQueryMetadata = async (): Promise<boolean> => {
+    const key = `${S3_METADATA_PROBE_PREFIX}/${crypto.randomUUID()}`;
+    const marker = crypto.randomUUID().replaceAll("-", "");
+    const abortSignal = AbortSignal.timeout(S3_METADATA_PROBE_TIMEOUT_MS);
+    const url = await getSignedUrl(
+      requestClient,
+      new PutObjectCommand({
+        Bucket: settings.objectStorageBucket,
+        Key: key,
+        ContentType: "application/octet-stream",
+        Metadata: { sha256: marker },
+      }),
+      { expiresIn: 60 },
+    );
+    try {
+      // The presigned PUT goes through the storage client's own HTTP handler,
+      // so it takes the same network path (no HTTP_PROXY, no redirects) as
+      // every other storage request instead of the global fetch.
+      const target = new URL(url);
+      const { response } = await requestClient.config.requestHandler.handle(
+        {
+          method: "PUT",
+          protocol: target.protocol,
+          hostname: target.hostname,
+          ...(target.port ? { port: Number(target.port) } : {}),
+          path: `${target.pathname}${target.search}`,
+          query: {},
+          headers: { "content-type": "application/octet-stream", "content-length": "0" },
+          body: new Uint8Array(0),
+        },
+        { abortSignal },
+      );
+      discardResponseBody(response.body);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw new S3MetadataProbeError(response.statusCode);
+      }
+      const head = await requestClient.send(
+        new HeadObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }),
+        { abortSignal },
+      );
+      return head.Metadata?.sha256 === marker;
+    } finally {
+      // Not awaited: removing the empty probe object never delays uploads. An
+      // object left behind (denied DELETE, process exit) is harmless.
+      void requestClient
+        .send(new DeleteObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }), {
+          abortSignal: AbortSignal.timeout(S3_METADATA_PROBE_TIMEOUT_MS),
+        })
+        .catch(() => undefined);
+    }
+  };
+  const bucketName = settings.objectStorageBucket;
+  const createPutUrl: ObjectStorage["createPutUrl"] = async (args) => {
+    {
       const expiresIn = args.expiresInSeconds ?? UPLOAD_URL_TTL_SECONDS;
+      const signedHeader = Boolean(args.sha256) && !(await keepsQueryMetadata());
       const requiredHeaders: Record<string, string> = {
         "content-type": args.contentType,
+        // Azure and GCS sign their metadata headers and return them here the
+        // same way.
+        ...(signedHeader ? { [S3_SHA256_METADATA_HEADER]: args.sha256! } : {}),
       };
       const command = new PutObjectCommand({
         Bucket: settings.objectStorageBucket,
@@ -340,11 +680,247 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
           command,
           {
             expiresIn,
+            ...(signedHeader ? { unhoistableHeaders: new Set([S3_SHA256_METADATA_HEADER]) } : {}),
           },
         ),
         requiredHeaders,
         expiresAt: new Date(Date.now() + expiresIn * 1000),
       };
+    }
+  };
+  const s3ObjectSize = async (key: string): Promise<number | null> => {
+    try {
+      const head = await requestClient.send(
+        new HeadObjectCommand({ Bucket: bucketName, Key: key }),
+      );
+      return parseContentLength(head.ContentLength) ?? null;
+    } catch (error) {
+      if (isS3NotFound(error)) return null;
+      throw error;
+    }
+  };
+  const s3RecordedParts = async (
+    key: string,
+    uploadId: string,
+  ): Promise<{ partNumber: number; sizeBytes: number; etag: string }[]> => {
+    const parts: { partNumber: number; sizeBytes: number; etag: string }[] = [];
+    let marker: string | undefined;
+    for (;;) {
+      const page = await requestClient.send(
+        new ListPartsCommand({
+          Bucket: bucketName,
+          Key: key,
+          UploadId: uploadId,
+          ...(marker ? { PartNumberMarker: marker } : {}),
+        }),
+      );
+      for (const part of page.Parts ?? []) {
+        const sizeBytes = parseContentLength(part.Size);
+        if (part.PartNumber === undefined || sizeBytes === undefined || !part.ETag) continue;
+        parts.push({ partNumber: part.PartNumber, sizeBytes, etag: part.ETag });
+      }
+      if (!page.IsTruncated || page.NextPartNumberMarker === undefined) break;
+      marker = String(page.NextPartNumberMarker);
+    }
+    return parts.sort((left, right) => left.partNumber - right.partNumber);
+  };
+  const s3AbortUpload = async (key: string, uploadId: string): Promise<void> => {
+    try {
+      await requestClient.send(
+        new AbortMultipartUploadCommand({ Bucket: bucketName, Key: key, UploadId: uploadId }),
+      );
+    } catch (error) {
+      if (!isS3NoSuchUpload(error)) throw error;
+    }
+  };
+  /** The parts S3 recorded for `uploadId`, or null when the upload is gone
+   * (completed or discarded). */
+  const s3PartsOrGone = async (
+    key: string,
+    uploadId: string,
+  ): Promise<{ partNumber: number; sizeBytes: number; etag: string }[] | null> => {
+    try {
+      return await s3RecordedParts(key, uploadId);
+    } catch (error) {
+      if (isS3NoSuchUpload(error)) return null;
+      throw error;
+    }
+  };
+  const completeUpload = async (args: CompleteObjectUploadArgs): Promise<void> => {
+    if (!args.partUploadId) {
+      throw new Error("an S3 upload in parts needs its upload id to complete");
+    }
+    const parts = await s3PartsOrGone(args.key, args.partUploadId);
+    if (parts === null) {
+      // Joined by an earlier completion: its object stands.
+      if ((await s3ObjectSize(args.key)) === args.sizeBytes) return;
+      throw new ObjectUploadIncompleteError(args.key, "its parts were discarded");
+    }
+    const check = recordedPartsMatch(parts, args.sizeBytes);
+    if (!check.ok) {
+      throw new ObjectUploadIncompleteError(args.key, check.reason);
+    }
+    try {
+      await requestClient.send(
+        new CompleteMultipartUploadCommand({
+          Bucket: bucketName,
+          Key: args.key,
+          UploadId: args.partUploadId,
+          MultipartUpload: {
+            Parts: parts.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })),
+          },
+        }),
+      );
+    } catch (error) {
+      // A concurrent completion of the same upload wins; its object stands.
+      if ((await s3ObjectSize(args.key)) === args.sizeBytes) return;
+      throw error;
+    }
+  };
+  /** Upload a byte stream of known length in parts, one part filling while
+   * one is in flight, in two buffers reused for every part; the parts are
+   * discarded when any step fails. */
+  const putObjectStreamInParts = async (args: {
+    key: string;
+    contentType: string;
+    chunks: AsyncIterable<Uint8Array>;
+    byteSize: number;
+    sha256?: string;
+    signal?: AbortSignal;
+  }): Promise<void> => {
+    // Nothing is signed, so only S3's own 10,000-part limit makes parts
+    // larger than the preferred size.
+    const plan = planMultipartUpload(
+      args.byteSize,
+      S3_MULTIPART_LIMITS,
+      multipart.partBytes,
+      S3_MULTIPART_LIMITS.maxParts,
+    );
+    const created = await requestClient.send(
+      new CreateMultipartUploadCommand({
+        Bucket: bucketName,
+        Key: args.key,
+        ContentType: args.contentType,
+        Metadata: args.sha256 ? { sha256: args.sha256 } : undefined,
+      }),
+      args.signal ? { abortSignal: args.signal } : undefined,
+    );
+    const uploadId = created.UploadId;
+    if (!uploadId) throw new Error("the storage backend did not start a multipart upload");
+    try {
+      const completed: { PartNumber: number; ETag: string }[] = [];
+      let inFlight: Promise<void> | null = null;
+      const send = (partNumber: number, body: Buffer) =>
+        (async () => {
+          const sent = await requestClient.send(
+            new UploadPartCommand({
+              Bucket: bucketName,
+              Key: args.key,
+              UploadId: uploadId,
+              PartNumber: partNumber,
+              ContentLength: body.byteLength,
+              Body: body,
+            }),
+            args.signal ? { abortSignal: args.signal } : undefined,
+          );
+          if (!sent.ETag) throw new Error("the storage backend did not acknowledge a part");
+          completed.push({ PartNumber: partNumber, ETag: sent.ETag });
+        })();
+      let partNumber = 1;
+      for await (const part of fixedSizeParts(args.chunks, plan.partSizeBytes, args.byteSize)) {
+        if (inFlight) await inFlight;
+        inFlight = send(partNumber, part);
+        partNumber += 1;
+      }
+      if (inFlight) await inFlight;
+      if (partNumber - 1 !== plan.parts.length) {
+        throw new Error("the upload stream ended before its declared length");
+      }
+      await requestClient.send(
+        new CompleteMultipartUploadCommand({
+          Bucket: bucketName,
+          Key: args.key,
+          UploadId: uploadId,
+          MultipartUpload: {
+            Parts: completed.sort((left, right) => left.PartNumber - right.PartNumber),
+          },
+        }),
+        args.signal ? { abortSignal: args.signal } : undefined,
+      );
+    } catch (error) {
+      await s3AbortUpload(args.key, uploadId).catch(() => undefined);
+      throw error;
+    }
+  };
+  return {
+    bucket: settings.objectStorageBucket,
+    backend: settings.objectStorageBackend === "aws-s3" ? "aws-s3" : "s3-compatible",
+    maxSinglePutSizeBytes: MAX_SINGLE_PUT_SIZE_BYTES,
+    maxObjectSizeBytes: S3_MAX_OBJECT_BYTES,
+    createPutUrl,
+    async createUpload(args) {
+      return await planObjectUpload(args, {
+        maxObjectBytes: S3_MAX_OBJECT_BYTES,
+        maxSinglePutBytes: MAX_SINGLE_PUT_SIZE_BYTES,
+        thresholdBytes: multipart.thresholdBytes,
+        partBytes: multipart.partBytes,
+        limits: S3_MULTIPART_LIMITS,
+        single: async (expiresInSeconds) =>
+          await createPutUrl({
+            key: args.key,
+            contentType: args.contentType,
+            ...(args.sha256 ? { sha256: args.sha256 } : {}),
+            expiresInSeconds,
+            ...(args.audience ? { audience: args.audience } : {}),
+          }),
+        parts: async (plan, expiresIn) => {
+          // Planning the same object again (a caller polling a long upload)
+          // reuses its part upload while S3 still has it and signs every part
+          // again: parts already sent stay, the plan is deterministic, and a
+          // part sent again replaces the earlier copy.
+          const resumable =
+            args.resume?.kind === "parts" && args.resume.partUploadId
+              ? args.resume.partUploadId
+              : null;
+          const unfinished =
+            resumable && (await s3PartsOrGone(args.key, resumable)) !== null ? resumable : null;
+          const uploadId =
+            unfinished ??
+            (
+              await requestClient.send(
+                new CreateMultipartUploadCommand({
+                  Bucket: bucketName,
+                  Key: args.key,
+                  ContentType: args.contentType,
+                  Metadata: args.sha256 ? { sha256: args.sha256 } : undefined,
+                }),
+              )
+            ).UploadId;
+          if (!uploadId) throw new Error("the storage backend did not start a multipart upload");
+          const signer = args.audience === "sandbox" ? sandboxPresignClient : presignClient;
+          const parts = await Promise.all(
+            plan.parts.map(async (part) => ({
+              ...part,
+              url: await getSignedUrl(
+                signer,
+                new UploadPartCommand({
+                  Bucket: bucketName,
+                  Key: args.key,
+                  UploadId: uploadId,
+                  PartNumber: part.partNumber,
+                }),
+                { expiresIn },
+              ),
+              requiredHeaders: {},
+            })),
+          );
+          return { partUploadId: uploadId, parts };
+        },
+      });
+    },
+    completeUpload,
+    async abortUpload(key, partUploadId) {
+      if (partUploadId) await s3AbortUpload(key, partUploadId);
     },
     async createGetUrl(args) {
       const expiresIn = args.expiresInSeconds ?? DOWNLOAD_URL_TTL_SECONDS;
@@ -397,6 +973,12 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
       }
     },
     async putObjectStream(args) {
+      // One streamed PUT holds memory flat and is fastest; only a stream
+      // larger than one PUT carries (5 GB) goes in parts.
+      if (args.byteSize > multipart.streamThresholdBytes) {
+        await putObjectStreamInParts(args);
+        return;
+      }
       const body = Readable.from(args.chunks, {
         objectMode: false,
         highWaterMark: INTERNAL_STREAM_BUFFER_BYTES,
@@ -608,6 +1190,42 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
 }
 
 /**
+ * Cut a stream into parts of `partBytes` (the last may be shorter), filling two
+ * buffers in turn. The caller must be done with a part before it asks for the
+ * part after next: it may send one part while the next one fills.
+ */
+async function* fixedSizeParts(
+  chunks: AsyncIterable<Uint8Array>,
+  partBytes: number,
+  totalBytes: number,
+): AsyncGenerator<Buffer> {
+  const size = Math.min(partBytes, totalBytes);
+  const buffers = [Buffer.allocUnsafe(size), size < totalBytes ? Buffer.allocUnsafe(size) : null];
+  let turn = 0;
+  let buffer = buffers[0]!;
+  let filled = 0;
+  let seen = 0;
+  for await (const chunk of chunks) {
+    seen += chunk.byteLength;
+    if (seen > totalBytes) throw new Error("the upload stream exceeded its declared length");
+    let offset = 0;
+    while (offset < chunk.byteLength) {
+      const take = Math.min(buffer.byteLength - filled, chunk.byteLength - offset);
+      buffer.set(chunk.subarray(offset, offset + take), filled);
+      filled += take;
+      offset += take;
+      if (filled === buffer.byteLength) {
+        yield buffer;
+        turn = 1 - turn;
+        buffer = buffers[turn] ?? buffers[0]!;
+        filled = 0;
+      }
+    }
+  }
+  if (filled > 0) yield buffer.subarray(0, filled);
+}
+
+/**
  * Read a found object's whole body. Failing mid-body or ending short of the
  * declared length is ObjectBodyIncompleteError; the store already answered.
  */
@@ -684,6 +1302,13 @@ function isS3NotFound(error: unknown): boolean {
   return metadata?.httpStatusCode === 404;
 }
 
+/** The part upload is gone: completed, discarded, or never started. */
+function isS3NoSuchUpload(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = "name" in error ? (error as { name?: unknown }).name : undefined;
+  return name === "NoSuchUpload" || isS3NotFound(error);
+}
+
 function isS3VersionMismatch(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const metadata =
@@ -697,10 +1322,12 @@ function createGcsObjectStorage(settings: ObjectStorageSettings): ObjectStorage 
   const { Storage: GcsClient } = gcsSdk();
   const client = new GcsClient(gcsClientOptions(settings));
   const bucket = client.bucket(settings.objectStorageBucket);
-  return {
+  const storage: ObjectStorage = {
     bucket: settings.objectStorageBucket,
     backend: "gcs",
-    maxSinglePutSizeBytes: MAX_SINGLE_PUT_SIZE_BYTES,
+    // One signed PUT takes a whole object of up to 5 TiB: no parts needed.
+    maxSinglePutSizeBytes: GCS_MAX_OBJECT_BYTES,
+    maxObjectSizeBytes: GCS_MAX_OBJECT_BYTES,
     async createPutUrl(args) {
       const expiresIn = args.expiresInSeconds ?? UPLOAD_URL_TTL_SECONDS;
       const expiresAt = new Date(Date.now() + expiresIn * 1000);
@@ -892,6 +1519,25 @@ function createGcsObjectStorage(settings: ObjectStorageSettings): ObjectStorage 
       };
     },
   };
+  storage.createUpload = async (args) =>
+    await planObjectUpload(args, {
+      maxObjectBytes: GCS_MAX_OBJECT_BYTES,
+      maxSinglePutBytes: GCS_MAX_OBJECT_BYTES,
+      thresholdBytes: GCS_MAX_OBJECT_BYTES,
+      partBytes: GCS_MAX_OBJECT_BYTES,
+      limits: null,
+      single: async (expiresInSeconds) =>
+        await storage.createPutUrl({
+          key: args.key,
+          contentType: args.contentType,
+          ...(args.sha256 ? { sha256: args.sha256 } : {}),
+          expiresInSeconds,
+        }),
+    });
+  // A signed PUT creates the whole object; nothing is left to join or discard.
+  storage.completeUpload = async () => undefined;
+  storage.abortUpload = async () => undefined;
+  return storage;
 }
 
 function isGcsNotFound(error: unknown): boolean {
@@ -902,7 +1548,10 @@ function isGcsVersionMismatch(error: unknown): boolean {
   return Boolean(error) && typeof error === "object" && (error as { code?: unknown }).code === 412;
 }
 
-function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectStorage | null {
+function createAzureBlobObjectStorage(
+  settings: ObjectStorageSettings,
+  multipart: ResolvedMultipartOptions,
+): ObjectStorage | null {
   const { BlobSASPermissions } = azureSdk();
   const { requestServiceClient, presignServiceClient, signSas } = azureBlobAccess(settings);
   const requestContainerClient = requestServiceClient.getContainerClient(
@@ -912,10 +1561,11 @@ function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectSt
     settings.objectStorageBucket,
   );
 
-  return {
+  const storage: ObjectStorage = {
     bucket: settings.objectStorageBucket,
     backend: "azure-blob",
-    maxSinglePutSizeBytes: MAX_SINGLE_PUT_SIZE_BYTES,
+    maxSinglePutSizeBytes: AZURE_MAX_SINGLE_PUT_BYTES,
+    maxObjectSizeBytes: AZURE_MAX_OBJECT_BYTES,
     async createPutUrl(args) {
       const expiresIn = args.expiresInSeconds ?? UPLOAD_URL_TTL_SECONDS;
       const expiresAt = new Date(Date.now() + expiresIn * 1000);
@@ -988,7 +1638,7 @@ function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectSt
       try {
         await blobClient.uploadStream(
           source,
-          INTERNAL_STREAM_BUFFER_BYTES,
+          azureStreamBlockBytes(args.byteSize),
           INTERNAL_STREAM_CONCURRENCY,
           {
             blobHTTPHeaders: { blobContentType: args.contentType },
@@ -1010,7 +1660,7 @@ function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectSt
       try {
         await blobClient.uploadStream(
           source,
-          INTERNAL_STREAM_BUFFER_BYTES,
+          azureStreamBlockBytes(args.byteSize),
           INTERNAL_STREAM_CONCURRENCY,
           {
             blobHTTPHeaders: { blobContentType: args.contentType },
@@ -1124,6 +1774,87 @@ function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectSt
       };
     },
   };
+  storage.createUpload = async (args) =>
+    await planObjectUpload(args, {
+      maxObjectBytes: AZURE_MAX_OBJECT_BYTES,
+      maxSinglePutBytes: AZURE_MAX_SINGLE_PUT_BYTES,
+      thresholdBytes: multipart.thresholdBytes,
+      partBytes: multipart.partBytes,
+      limits: AZURE_MULTIPART_LIMITS,
+      single: async (expiresInSeconds) =>
+        await storage.createPutUrl({
+          key: args.key,
+          contentType: args.contentType,
+          ...(args.sha256 ? { sha256: args.sha256 } : {}),
+          expiresInSeconds,
+          ...(args.audience ? { audience: args.audience } : {}),
+        }),
+      // Put Block with a write SAS; the blob appears only when the server
+      // commits the block list, with its content type and digest.
+      parts: async (plan, expiresInSeconds) => {
+        const blobUrl = presignContainerClient.getBlockBlobClient(args.key).url;
+        const sas = await signSas({
+          containerName: settings.objectStorageBucket,
+          blobName: args.key,
+          permissions: BlobSASPermissions.parse("w"),
+          expiresOn: new Date(Date.now() + expiresInSeconds * 1000),
+        });
+        return {
+          partUploadId: null,
+          parts: plan.parts.map((part) => ({
+            ...part,
+            url: `${blobUrl}?comp=block&blockid=${encodeURIComponent(azureBlockId(part.partNumber))}&${sas}`,
+            requiredHeaders: {},
+          })),
+        };
+      },
+    });
+  storage.completeUpload = async (args) => {
+    const blob = requestContainerClient.getBlockBlobClient(args.key);
+    let uncommitted: { name: string; size: number }[];
+    try {
+      uncommitted = (await blob.getBlockList("uncommitted")).uncommittedBlocks ?? [];
+    } catch (error) {
+      if (!isAzureNotFound(error)) throw error;
+      uncommitted = [];
+    }
+    const parts = uncommitted.flatMap((block) => {
+      const partNumber = azureBlockPartNumber(block.name);
+      return partNumber === null ? [] : [{ partNumber, sizeBytes: block.size, id: block.name }];
+    });
+    const check = recordedPartsMatch(parts, args.sizeBytes);
+    if (!check.ok) {
+      // A blob already whole from an earlier commit stands; Azure discards
+      // the leftover blocks itself.
+      try {
+        const properties = await blob.getProperties();
+        if (parseContentLength(properties.contentLength) === args.sizeBytes) return;
+      } catch (error) {
+        if (!isAzureNotFound(error)) throw error;
+      }
+      throw new ObjectUploadIncompleteError(args.key, check.reason);
+    }
+    await blob.commitBlockList(
+      parts.sort((left, right) => left.partNumber - right.partNumber).map((part) => part.id),
+      {
+        blobHTTPHeaders: { blobContentType: args.contentType },
+        ...(args.sha256 ? { metadata: { sha256: args.sha256 } } : {}),
+      },
+    );
+  };
+  // Azure discards uncommitted blocks itself after a week.
+  storage.abortUpload = async () => undefined;
+  return storage;
+}
+
+/** Azure stages a stream in blocks of this size: 1 MiB, or larger so the
+ * whole object fits its 50,000-block limit. */
+function azureStreamBlockBytes(byteSize: number): number {
+  const spread = Math.ceil(Math.max(0, byteSize) / AZURE_MULTIPART_LIMITS.maxParts);
+  return Math.min(
+    AZURE_MULTIPART_LIMITS.maxPartBytes,
+    Math.max(INTERNAL_STREAM_BUFFER_BYTES, Math.ceil(spread / 1024 ** 2) * 1024 ** 2),
+  );
 }
 
 function isAzureNotFound(error: unknown): boolean {

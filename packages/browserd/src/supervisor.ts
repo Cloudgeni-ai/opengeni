@@ -25,6 +25,7 @@ import type {
   BrowserTargetState,
   BrowserWorkspaceFileStageRequest,
   BrowserWorkspaceFileStageResponse,
+  BrowserWorkspaceFileStagingStatus,
   BrowserDownloadExportRequest as BrowserDownloadExportRequestValue,
   BrowserDownloadUploadRequest as BrowserDownloadUploadRequestValue,
   BrowserDownloadUploadStatus as BrowserDownloadUploadStatusValue,
@@ -181,8 +182,10 @@ import {
   matchReopenedTabs,
   readBrowserTabIds,
   tabUrlHash,
+  takeLiveBrowserTabs,
   takeStoppedBrowserTabs,
   writeBrowserTabIds,
+  writeLiveBrowserTabs,
   writeStoppedBrowserTabs,
   type BrowserTabIdPair,
   type BrowserRelaunchedTabs,
@@ -238,6 +241,9 @@ function releaseOnClose(
     },
   };
 }
+
+/** A recording bundle (at most 200 MB) always goes up in one PUT. */
+type RecordingUploadTarget = Extract<BrowserDownloadExportRequestValue["upload"], { url: string }>;
 
 export type BrowserSessionReference = {
   browserSessionId: string;
@@ -559,6 +565,10 @@ type Runtime = {
   downloadStore: BrowserDownloadStore | null;
   lastSnapshot: BrowserRuntimeSnapshot;
   lastTargets: BrowserTarget[];
+  /** The session directory's live-tabs record (see writeLiveBrowserTabs):
+   * written once this runtime's launch has taken the previous browser's,
+   * then on every change to its tabs, one write at a time. */
+  liveTabs: { ready: boolean; key: string | null; write: Promise<void> };
   /** Exact observation already produced while launching a new browser. It is
    * returned once from createSession instead of immediately rebuilding the
    * same accessibility tree through a second controller round trip. */
@@ -707,6 +717,7 @@ export class BrowserSupervisor {
           void this.releaseIdleBrowsers();
           void this.releaseDetachedBrowsers();
           void this.releaseAttachedLeftovers();
+          void this.sweepStagedUploads();
         },
         Math.min(IDLE_RELEASE_SWEEP_MS, this.idleReleaseMs),
       );
@@ -1782,21 +1793,71 @@ export class BrowserSupervisor {
     ) {
       await this.recoverIfUnavailable(runtime).catch(() => false);
     }
-    if (
-      browserActionUsesWorkspaceFiles(command.action) &&
-      receipt.state === "failed" &&
-      receipt.dispatchedAt === null
-    ) {
-      await runtime.workspaceFileStager.discard(command.operationId).catch(() => undefined);
+    if (browserActionUsesWorkspaceFiles(command.action)) {
+      if (receipt.state === "failed" && receipt.dispatchedAt === null) {
+        await runtime.workspaceFileStager.discard(command.operationId).catch(() => undefined);
+      } else if (receipt.dispatchedAt !== null) {
+        // The page's File objects read the staged bytes: keep them until that
+        // document is gone.
+        await this.noteStagedUploadDocument(runtime, command).catch(() => undefined);
+      }
     }
     return receipt;
+  }
+
+  private async noteStagedUploadDocument(
+    runtime: Runtime,
+    command: BrowserActionCommand,
+  ): Promise<void> {
+    const target = (await runtime.driver.listTargets()).find(
+      (entry) => entry.id === command.targetId,
+    );
+    runtime.workspaceFileStager.given(command.operationId, {
+      targetId: command.targetId,
+      documentGeneration: target?.documentGeneration ?? null,
+    });
+  }
+
+  /** Discard stagings whose page document is gone (tab closed or navigated
+   * to another document), in every running browser or only `only`. */
+  private async sweepStagedUploads(only?: Runtime): Promise<void> {
+    for (const runtime of only ? [only] : [...this.sessions.values()]) {
+      if (runtime.lifecycle !== "active" || !runtime.workspaceFileStager.holdsGivenFiles) continue;
+      try {
+        const targets = await runtime.driver.listTargets();
+        await runtime.workspaceFileStager.sweep(
+          targets.map((target) => ({
+            targetId: target.id,
+            documentGeneration: target.documentGeneration,
+          })),
+        );
+      } catch (error) {
+        console.warn("browserd.staged_upload_sweep_failed", {
+          browserSessionId: runtime.options.browserSessionId,
+          error: errorMessage(error),
+        });
+      }
+    }
   }
 
   async stageWorkspaceFiles(
     reference: BrowserSessionReference,
     request: BrowserWorkspaceFileStageRequest,
   ): Promise<BrowserWorkspaceFileStageResponse> {
-    return await this.requireActive(reference).workspaceFileStager.stage(request);
+    const runtime = this.requireActive(reference);
+    await this.sweepStagedUploads(runtime);
+    return await runtime.workspaceFileStager.stage(request);
+  }
+
+  /** Starts or joins staging and waits at most `waitMs` for it. */
+  async stagingWorkspaceFiles(
+    reference: BrowserSessionReference,
+    request: BrowserWorkspaceFileStageRequest,
+    waitMs: number,
+  ): Promise<BrowserWorkspaceFileStagingStatus> {
+    const runtime = this.requireActive(reference);
+    await this.sweepStagedUploads(runtime);
+    return await runtime.workspaceFileStager.staging(request, waitMs);
   }
 
   /** Controller-private: load the session's passkeys and drain its events. */
@@ -1959,10 +2020,13 @@ export class BrowserSupervisor {
         "browser placement cannot publish device-local downloads",
       );
     }
+    const receipt = await store.upload(request, this.uploadFile, waitMs);
+    const uploadedBytes = receipt ? null : store.exportProgress(request.operationId);
     return {
       operationId: request.operationId,
       downloadId: request.downloadId,
-      receipt: await store.upload(request, this.uploadFile, waitMs),
+      receipt,
+      ...(uploadedBytes === null ? {} : { uploadedBytes }),
     };
   }
 
@@ -2009,7 +2073,7 @@ export class BrowserSupervisor {
   async exportRecording(
     reference: BrowserSessionReference,
     recordingId: string,
-    upload: BrowserDownloadExportRequestValue["upload"],
+    upload: RecordingUploadTarget,
   ): Promise<{ sizeBytes: number; sha256: string }> {
     const recording = this.requireRecording(reference, recordingId);
     const bundle = recording.exportable();
@@ -2023,7 +2087,7 @@ export class BrowserSupervisor {
   async uploadRecording(
     reference: BrowserSessionReference,
     recordingId: string,
-    upload: BrowserDownloadExportRequestValue["upload"],
+    upload: RecordingUploadTarget,
     waitMs: number,
     replace = false,
   ): Promise<{ state: "uploading" | "uploaded"; sizeBytes: number; sha256: string }> {
@@ -2049,7 +2113,7 @@ export class BrowserSupervisor {
 
   private recordingTransfer(
     recording: BrowserRecording,
-    upload: BrowserDownloadExportRequestValue["upload"],
+    upload: RecordingUploadTarget,
     replace = false,
   ) {
     const bundle = recording.exportable();
@@ -2707,6 +2771,7 @@ export class BrowserSupervisor {
           tabs: [],
         },
         lastTargets: [],
+        liveTabs: { ready: false, key: null, write: Promise.resolve() },
         creationObservation: null,
         startedWithoutTab: false,
         recovery: null,
@@ -2781,18 +2846,26 @@ export class BrowserSupervisor {
       // launch leaves it for its retry. A relaunch reopened those tabs, which
       // keep their IDs; a reattached browser kept its tabs, so the record no
       // longer applies, and its tabs get the IDs its last controller gave them.
+      // A browser that ended together with its controller (its sandbox or
+      // computer was stopped or discarded) had no stop to record its tabs; its
+      // live-tabs record stands in, as a lost browser's.
       const stoppedTabs = await takeStoppedBrowserTabs(sessionDirectory);
+      const liveTabs = await takeLiveBrowserTabs(sessionDirectory);
       const reattached =
         recoveredReceipt !== null && recoveredReceipt.intent !== "adopt" && !relaunchesProfile;
       let adopted = false;
       if (reattached) {
         adopted = await adoptRecordedTabIds(driver, sessionDirectory);
-      } else if (stoppedTabs && relaunchesProfile && !restoredManifest) {
-        adopted = await noteRelaunchedTabs(driver, stoppedTabs.reason, stoppedTabs.tabs, {
-          ...(stoppedTabs.idleReleaseMinutes !== undefined
-            ? { idleReleaseMinutes: stoppedTabs.idleReleaseMinutes }
-            : {}),
-        });
+      } else if (relaunchesProfile && !restoredManifest) {
+        if (stoppedTabs) {
+          adopted = await noteRelaunchedTabs(driver, stoppedTabs.reason, stoppedTabs.tabs, {
+            ...(stoppedTabs.idleReleaseMinutes !== undefined
+              ? { idleReleaseMinutes: stoppedTabs.idleReleaseMinutes }
+              : {}),
+          });
+        } else if (liveTabs) {
+          adopted = await noteRelaunchedTabs(driver, "browser_lost", liveTabs, {});
+        }
       }
       await recordTabIds(driver, sessionDirectory);
       if (adopted) {
@@ -2805,6 +2878,9 @@ export class BrowserSupervisor {
           // The next tab list reads them.
         }
       }
+      runtime.liveTabs.ready = true;
+      this.recordLiveTabs(runtime);
+      await runtime.liveTabs.write;
       return runtime;
     } catch (error) {
       if (error instanceof UnsettledCleanupError) this.cleanupUncertain = true;
@@ -3110,6 +3186,8 @@ export class BrowserSupervisor {
         currentTargets = await driver.listTargets();
       await recordTabIds(driver, runtime.sessionDirectory);
       runtime.driver = driver;
+      // Every page is a new document now: no File holds the staged bytes.
+      await runtime.workspaceFileStager.discardAll().catch(() => undefined);
       // The replacement's lease starts fresh; keep a wait still in progress.
       await this.leaseWaitHold(
         runtime.sessionDirectory,
@@ -3119,6 +3197,7 @@ export class BrowserSupervisor {
       runtime.controller = this.createController(runtime, driver);
       runtime.lastTargets = currentTargets;
       runtime.lastSnapshot = snapshotWithTargets(currentSnapshot, currentTargets);
+      this.recordLiveTabs(runtime);
       delete runtime.driverContext.headlessSessionCookies;
       if (launch && runtime.workingJournal) {
         let process: OwnedManagedBrowserProcess | null = null;
@@ -3396,11 +3475,36 @@ export class BrowserSupervisor {
     if (index >= 0) runtime.lastTargets[index] = target;
     else runtime.lastTargets.push(target);
     runtime.lastSnapshot = snapshotWithTargets(runtime.lastSnapshot, runtime.lastTargets);
+    this.recordLiveTabs(runtime);
   }
 
   private rememberTargets(runtime: Runtime, targets: readonly BrowserTarget[]): void {
     runtime.lastTargets = targets.map((target) => ({ ...target }));
     runtime.lastSnapshot = snapshotWithTargets(runtime.lastSnapshot, runtime.lastTargets);
+    this.recordLiveTabs(runtime);
+  }
+
+  /** Keep the live-tabs record matching this browser's tabs, so a browser
+   * that ends together with its controller still leaves them for the next
+   * launch. Writes only on a change, in order. Best effort: without the
+   * record such a browser's missing tabs are only unexplained. */
+  private recordLiveTabs(runtime: Runtime): void {
+    const live = runtime.liveTabs;
+    const transport = runtime.options.transport;
+    if (!live.ready || transport.kind !== "managed" || transport.ephemeralPartition) return;
+    const tabs = stoppedTabsOf(runtime.lastTargets);
+    const key = JSON.stringify(tabs);
+    if (key === live.key) return;
+    live.key = key;
+    live.write = live.write
+      .then(() => writeLiveBrowserTabs(runtime.sessionDirectory, tabs))
+      .catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        console.warn("browserd.live_tabs_record_failed", {
+          browserSessionId: runtime.options.browserSessionId,
+          error: errorMessage(error),
+        });
+      });
   }
 
   private createController(
@@ -3861,6 +3965,9 @@ export class BrowserSupervisor {
     /** Suspend recoverably but stop the browser too (idle release). */
     stopSuspendedBrowser = false,
   ): Promise<void> {
+    // No live-tabs write may land after this runtime's state is removed.
+    runtime.liveTabs.ready = false;
+    await runtime.liveTabs.write;
     const failures: unknown[] = [];
     let driverClosed = driverAlreadyClosed;
     let workingReceiptSettled =
@@ -4019,6 +4126,8 @@ export class BrowserSupervisor {
     // running and keeps them.
     if (driverClosed && !keepBrowserRunning) {
       await this.discardStoppedBrowserCaches(runtime.sessionDirectory);
+      // No page of a stopped browser holds the files staged for its uploads.
+      await runtime.workspaceFileStager.discardAll().catch(() => undefined);
     }
     if (failures.length > 0) {
       throw new AggregateError(failures, "browser session cleanup did not complete cleanly");

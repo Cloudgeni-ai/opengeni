@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 import { join } from "node:path";
-import { BrowserDownloadStore } from "../src";
+import { BrowserDownloadStore, type uploadBrowserDownload } from "../src";
 
 const browserSessionId = "11111111-1111-4111-8111-111111111111";
 const controllerGeneration = "controller-1";
@@ -63,7 +63,7 @@ describe("BrowserDownloadStore", () => {
         request,
         async (_path, authority) => {
           retries++;
-          expect(authority.url).toBe(request.upload.url);
+          expect("url" in authority && authority.url).toBe(request.upload.url);
         },
         1_000,
       );
@@ -380,40 +380,9 @@ describe("BrowserDownloadStore", () => {
     await store.close();
   });
 
-  test("a peer finished over quota fails a held download whose file it replaced", async () => {
-    const { store } = await fixture({ maxFileBytes: 8, maxSessionBytes: 8 });
-    const path = join(store.filesDirectory, "report.txt");
-    await store.begin({ guid: "first", targetId: null, suggestedFilename: "report.txt" });
-    await store.begin({ guid: "second", targetId: null, suggestedFilename: "report.txt" });
-    await writeFile(path, "AAAAA");
-    await rename(await partial(store, "second", "BBBBB"), path);
-    await store.progress({
-      guid: "first",
-      state: "completed",
-      receivedBytes: 5,
-      totalBytes: 5,
-      filePath: path,
-    });
-    // Chromium reports the second completion before the caller rejects it.
-    await expect(
-      store.progress({
-        guid: "second",
-        state: "completed",
-        receivedBytes: 5,
-        totalBytes: 5,
-        filePath: path,
-      }),
-    ).resolves.toEqual({ cancelReason: "download_quota_exceeded" });
-    await store.reject("second", "download_quota_exceeded");
-    expect(await store.get(firstDownloadId)).toMatchObject({
-      status: "failed",
-      failureCode: "download_integrity_failed",
-    });
-    await store.close();
-  });
-
   test("an unconfirmed cancellation keeps a held download waiting for its peer", async () => {
-    const { store } = await fixture({ maxFileBytes: 8, maxSessionBytes: 16 });
+    let free = 1024 ** 4;
+    const { store } = await fixture({ freeDiskBytes: async () => free });
     const path = join(store.filesDirectory, "report.txt");
     await store.begin({ guid: "first", targetId: null, suggestedFilename: "report.txt" });
     await store.begin({ guid: "second", targetId: null, suggestedFilename: "report.txt" });
@@ -426,12 +395,13 @@ describe("BrowserDownloadStore", () => {
       totalBytes: 5,
       filePath: path,
     });
+    free = 0;
     await expect(
       store.progress({ guid: "second", state: "inProgress", receivedBytes: 9, totalBytes: 9 }),
-    ).resolves.toEqual({ cancelReason: "download_quota_exceeded" });
+    ).resolves.toEqual({ cancelReason: "download_disk_full" });
     // Chromium refused the cancellation, so the second download may still
     // have saved a file.
-    await store.reject("second", "download_quota_exceeded", "uncertain");
+    await store.reject("second", "download_disk_full", "uncertain");
     expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
     await store.progress({
       guid: "second",
@@ -613,7 +583,7 @@ describe("BrowserDownloadStore", () => {
     const path = join(store.filesDirectory, "report.txt");
     await store.begin({ guid: "rejected", targetId: null, suggestedFilename: "report.txt" });
     await store.begin({ guid: "kept", targetId: null, suggestedFilename: "report.txt" });
-    await store.reject("rejected", "download_quota_exceeded", "confirmed");
+    await store.reject("rejected", "download_disk_full", "confirmed");
     await rename(await partial(store, "kept", "kept bytes"), path);
     await store.progress({
       guid: "rejected",
@@ -640,7 +610,7 @@ describe("BrowserDownloadStore", () => {
     const { store } = await fixture();
     const path = join(store.filesDirectory, "report.txt");
     await store.begin({ guid: "rejected", targetId: null, suggestedFilename: "report.txt" });
-    await store.reject("rejected", "download_quota_exceeded", "uncertain");
+    await store.reject("rejected", "download_disk_full", "uncertain");
     // Chromium finished the rejected download, then announced and saved a
     // second one under the same name before the store saw either event.
     await writeFile(path, "AAAAA");
@@ -681,7 +651,7 @@ describe("BrowserDownloadStore", () => {
     test(`cleanup without hard links puts back another file${savedMeanwhile ? " but never over a newer one" : ""}`, async () => {
       const realRename = fsPromises.rename;
       const realCopyFile = fsPromises.copyFile;
-      const { store } = await fixture({ maxFileBytes: 5, maxSessionBytes: 20 });
+      const { store } = await fixture();
       const path = join(store.filesDirectory, "report.txt");
       const link = spyOn(fsPromises, "link").mockImplementation(async () => {
         throw Object.assign(new Error("hard links are not supported"), { code: "ENOTSUP" });
@@ -699,6 +669,15 @@ describe("BrowserDownloadStore", () => {
         if (savedMeanwhile) await writeFile(path, "CCCCC");
         await realCopyFile(from, to, mode);
       });
+      // Keeping the file fails after its bytes were seen (here: settling its
+      // mode), so the download is discarded with Chromium's file.
+      const realChmod = fsPromises.chmod;
+      const chmodSpy = spyOn(fsPromises, "chmod").mockImplementation(async (target, mode) => {
+        if (String(target).includes("/stored/")) {
+          throw Object.assign(new Error("input/output error"), { code: "EIO" });
+        }
+        await realChmod(target, mode);
+      });
       try {
         await store.begin({ guid: "over", targetId: null, suggestedFilename: "report.txt" });
         await writeFile(path, "ten bytes!");
@@ -709,8 +688,11 @@ describe("BrowserDownloadStore", () => {
           totalBytes: 10,
           filePath: path,
         });
-        await store.reject("over", "download_quota_exceeded");
         await store.list();
+        expect((await store.list())[0]).toMatchObject({
+          status: "failed",
+          failureCode: "download_integrity_failed",
+        });
         expect(renameSpy).toHaveBeenCalled();
         expect(link).toHaveBeenCalled();
         expect(await readFile(path, "utf8")).toBe(savedMeanwhile ? "CCCCC" : "BBBBB");
@@ -719,6 +701,7 @@ describe("BrowserDownloadStore", () => {
         link.mockRestore();
         renameSpy.mockRestore();
         copySpy.mockRestore();
+        chmodSpy.mockRestore();
       }
     });
   }
@@ -776,27 +759,123 @@ describe("BrowserDownloadStore", () => {
     await reopened.close();
   });
 
-  test("removes a named file that completed over its quota", async () => {
-    const { store } = await fixture({ maxFileBytes: 5, maxSessionBytes: 20 });
+  test("a late completion after a full disk stopped a download never revives it", async () => {
+    const { store } = await fixture({ freeDiskBytes: async () => 0 });
     await store.begin({ guid: "over", targetId: null, suggestedFilename: "large.bin" });
     const path = join(store.filesDirectory, "large.bin");
-    await writeFile(path, "ten bytes!");
     await expect(
-      store.progress({
-        guid: "over",
-        state: "completed",
-        receivedBytes: 10,
-        totalBytes: 10,
-        filePath: path,
-      }),
-    ).resolves.toEqual({ cancelReason: "download_quota_exceeded" });
-    await store.reject("over", "download_quota_exceeded");
+      store.progress({ guid: "over", state: "inProgress", receivedBytes: 4, totalBytes: 10 }),
+    ).resolves.toEqual({ cancelReason: "download_disk_full" });
+    await store.reject("over", "download_disk_full");
+    await writeFile(path, "ten bytes!");
+    await store.progress({
+      guid: "over",
+      state: "completed",
+      receivedBytes: 10,
+      totalBytes: 10,
+      filePath: path,
+    });
     expect((await store.list())[0]).toMatchObject({
       status: "failed",
-      failureCode: "download_quota_exceeded",
+      failureCode: "download_disk_full",
     });
-    await expect(readFile(path)).rejects.toThrow();
     await store.close();
+  });
+
+  test("sets no size limit: a 20 GiB download on a disk that holds it carries on", async () => {
+    const { store } = await fixture({ freeDiskBytes: async () => 64 * 1024 ** 4 });
+    await store.begin({ guid: "huge", targetId: null, suggestedFilename: "huge.bin" });
+    await store.begin({ guid: "other", targetId: null, suggestedFilename: "other.bin" });
+    for (const [guid, receivedBytes] of [
+      ["huge", 6 * 1024 ** 3],
+      ["other", 15 * 1024 ** 3],
+    ] as const) {
+      await expect(
+        store.progress({ guid, state: "inProgress", receivedBytes, totalBytes: 20 * 1024 ** 3 }),
+      ).resolves.toEqual({ cancelReason: null });
+    }
+    // Together far beyond the 5 GiB per file and 10 GiB per session that
+    // used to cancel them.
+    expect((await store.list()).map((download) => download.status)).toEqual([
+      "in_progress",
+      "in_progress",
+    ]);
+    await store.close();
+  });
+
+  test("a download Chromium cancels on a full disk fails as disk full", async () => {
+    // A disk whose free space follows what is on it: the partial file fills
+    // it, and removing that file frees the space again.
+    const partialBytes = 1024 * 1024;
+    let capacity = 1024 ** 4;
+    let filesDirectory = "";
+    const { store } = await fixture({
+      freeDiskBytes: async () => {
+        const used = await Promise.all(
+          ["full", "full.crdownload", "stopped", "stopped.crdownload"].map(
+            async (name) => (await stat(join(filesDirectory, name)).catch(() => null))?.size ?? 0,
+          ),
+        );
+        return capacity - used.reduce((sum, size) => sum + size, 0);
+      },
+    });
+    filesDirectory = store.filesDirectory;
+    await store.begin({ guid: "full", targetId: null, suggestedFilename: "full.bin" });
+    await store.begin({ guid: "stopped", targetId: null, suggestedFilename: "stopped.bin" });
+    await writeFile(join(filesDirectory, "stopped.crdownload"), Buffer.alloc(partialBytes));
+    await store.progress({ guid: "stopped", state: "canceled", receivedBytes: 3, totalBytes: 9 });
+    // Less than the reserve is left once the partial file is on the disk.
+    capacity = 64 * 1024 * 1024 + partialBytes - 1;
+    await writeFile(join(filesDirectory, "full.crdownload"), Buffer.alloc(partialBytes));
+    await store.progress({
+      guid: "full",
+      state: "canceled",
+      receivedBytes: partialBytes,
+      totalBytes: null,
+    });
+    // The partial file is gone, and with it the space that ran out.
+    expect(await stat(join(filesDirectory, "full.crdownload")).catch(() => null)).toBeNull();
+    const byGuid = await store.list();
+    expect(byGuid.find((download) => download.id === firstDownloadId)).toMatchObject({
+      status: "failed",
+      failureCode: "download_disk_full",
+    });
+    expect(byGuid.find((download) => download.id === secondDownloadId)).toMatchObject({
+      status: "cancelled",
+      failureCode: null,
+    });
+    await store.close();
+  });
+
+  test("a person's file that cannot be copied for lack of space fails as disk full", async () => {
+    const { store } = await fixture();
+    const source = join(store.rootDirectory, "person.bin");
+    await writeFile(source, "person bytes");
+    const realOpen = fsPromises.open;
+    const openSpy = spyOn(fsPromises, "open").mockImplementation(async (path, flags, mode) => {
+      if (flags === "wx") {
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      }
+      return await realOpen(path, flags, mode);
+    });
+    try {
+      await store.begin({ guid: "person", targetId: null, suggestedFilename: "person.bin" });
+      await store.progress({
+        guid: "person",
+        state: "completed",
+        receivedBytes: 12,
+        totalBytes: 12,
+        personFilePath: source,
+      });
+      expect((await store.list())[0]).toMatchObject({
+        status: "failed",
+        failureCode: "download_disk_full",
+      });
+      expect(await readFile(source, "utf8")).toBe("person bytes");
+    } finally {
+      openSpy.mockRestore();
+      await store.close();
+    }
   });
 
   test("never follows a reported file outside its folder", async () => {
@@ -853,21 +932,36 @@ describe("BrowserDownloadStore", () => {
     await reopened.close();
   });
 
-  test("requests cancellation before a download can exceed its exact byte budget", async () => {
-    const { store } = await fixture({ maxFileBytes: 10, maxSessionBytes: 20 });
+  test("counts what other running downloads still have to write", async () => {
+    // Room for the reserve and 10 bytes: each download alone fits, both do not.
+    const { store } = await fixture({ freeDiskBytes: async () => 64 * 1024 * 1024 + 10 });
+    await store.begin({ guid: "first", targetId: null, suggestedFilename: "first.bin" });
+    await store.begin({ guid: "second", targetId: null, suggestedFilename: "second.bin" });
+    await expect(
+      store.progress({ guid: "first", state: "inProgress", receivedBytes: 0, totalBytes: 8 }),
+    ).resolves.toEqual({ cancelReason: null });
+    await expect(
+      store.progress({ guid: "second", state: "inProgress", receivedBytes: 0, totalBytes: 4 }),
+    ).resolves.toEqual({ cancelReason: "download_disk_full" });
+    await store.close();
+  });
+
+  test("requests cancellation before a download would fill its disk", async () => {
+    // Room for the reserve and 10 bytes, but the download still needs 11.
+    const { store } = await fixture({ freeDiskBytes: async () => 64 * 1024 * 1024 + 10 });
     await store.begin({ guid: "large", targetId: null, suggestedFilename: "large.bin" });
     await expect(
       store.progress({
         guid: "large",
         state: "inProgress",
-        receivedBytes: 11,
+        receivedBytes: 0,
         totalBytes: 11,
       }),
-    ).resolves.toEqual({ cancelReason: "download_quota_exceeded" });
-    await store.reject("large", "download_quota_exceeded");
+    ).resolves.toEqual({ cancelReason: "download_disk_full" });
+    await store.reject("large", "download_disk_full");
     expect((await store.list())[0]).toMatchObject({
       status: "failed",
-      failureCode: "download_quota_exceeded",
+      failureCode: "download_disk_full",
     });
     // Chromium can still report completion if cancellation lost its race. A
     // terminal failed resource must remove those late bytes, never resurrect.
@@ -990,10 +1084,10 @@ describe("BrowserDownloadStore", () => {
     });
     const upload = async (
       path: string,
-      grant: { url: string; requiredHeaders: Record<string, string>; expiresAt: string },
+      grant: Parameters<typeof uploadBrowserDownload>[1],
       expected: { sizeBytes: number; sha256: string },
     ) => {
-      uploads.push(grant.url);
+      uploads.push("url" in grant ? grant.url : "");
       expect(await readFile(path)).toEqual(csv);
       expect(expected).toEqual({
         sizeBytes: 46,
@@ -1020,7 +1114,7 @@ describe("BrowserDownloadStore", () => {
 });
 
 async function fixture(
-  options: { maxFileBytes?: number; maxSessionBytes?: number } = {},
+  options: { freeDiskBytes?: (path: string) => Promise<number | null> } = {},
 ): Promise<{ store: BrowserDownloadStore }> {
   const ids = [firstDownloadId, secondDownloadId];
   const store = await BrowserDownloadStore.open({

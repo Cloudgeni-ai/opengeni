@@ -15,7 +15,7 @@ import type { SessionClientLike } from "./client";
 import { usePageLiveActivity } from "./hooks/internal";
 import { useRetainedReads } from "./hooks/shared-query";
 import { OpenGeniContext } from "./session-context";
-import { ErrorMessageContext, type ErrorMessageFormatter } from "./lib/error-message";
+import type { ErrorMessageFormatter } from "./lib/error-message-context";
 import { joinClientConfigRead } from "./lib/client-config-read";
 import { MOUNT_READ_REUSE_MS } from "./lib/mount-read-reuse";
 import { createLiveReconnectTracker, LIVE_RECONNECT_REREAD_JITTER_MS } from "./live-reconnect";
@@ -25,7 +25,7 @@ import {
   type OpenGeniMessages,
 } from "./messages/runtime";
 
-export type { ErrorMessageFormatter } from "./lib/error-message";
+export type { ErrorMessageFormatter } from "./lib/error-message-context";
 
 export { useOpenGeni, useOpenGeniClient } from "./session-context";
 export type { ClientOverride, OpenGeniContextValue } from "./session-context";
@@ -56,7 +56,11 @@ export type OpenGeniProviderProps<Client extends ChatClient = OpenGeniClient> = 
    * when `client` changes or this provider unmounts.
    */
   retainReadsAcrossMounts?: boolean | undefined;
-  /** Host-owned error copy. Receives the original diagnostic error and neutral default copy. */
+  /**
+   * Host-owned error copy. Receives the original diagnostic error and neutral default copy
+   * (in this provider's `messages`). Without it, an outer `OpenGeniMessagesProvider`'s
+   * `formatError` applies.
+   */
   formatError?: ErrorMessageFormatter | undefined;
   /**
    * BCP 47 locale of the host UI. Selects plural forms, and the language of dates,
@@ -474,17 +478,20 @@ export function OpenGeniProvider({
     ],
   );
   return (
-    <OpenGeniMessagesProvider locale={locale} messages={messages} productName={productName}>
-      <ErrorMessageContext.Provider value={formatError}>
-        <OpenGeniContext.Provider value={value}>
-          <ToolDetailsProvider value={toolDetails}>
-            <ToolRowsProvider value={toolRows}>
-              {children}
-              {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
-            </ToolRowsProvider>
-          </ToolDetailsProvider>
-        </OpenGeniContext.Provider>
-      </ErrorMessageContext.Provider>
+    <OpenGeniMessagesProvider
+      locale={locale}
+      messages={messages}
+      productName={productName}
+      formatError={formatError}
+    >
+      <OpenGeniContext.Provider value={value}>
+        <ToolDetailsProvider value={toolDetails}>
+          <ToolRowsProvider value={toolRows}>
+            {children}
+            {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
+          </ToolRowsProvider>
+        </ToolDetailsProvider>
+      </OpenGeniContext.Provider>
     </OpenGeniMessagesProvider>
   );
 }

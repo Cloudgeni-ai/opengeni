@@ -1,5 +1,19 @@
 # @opengeni/agent-proto
 
+## 6.60.0
+
+## 6.59.1
+
+## 6.59.0
+
+## 6.58.0
+
+## 6.57.0
+
+### Patch Changes
+
+- d393408: Let a Windows agent report that its app package manages updates, so the server does not ask it to replace a bundled executable.
+
 ## 6.56.1
 
 ## 6.56.0

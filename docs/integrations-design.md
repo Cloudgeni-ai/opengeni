@@ -400,7 +400,14 @@ Served publicly at `GET /v1/integrations/oauth/client-metadata.json`:
   legacy servers require a reviewed profile/manual decision.
 - `resource` (RFC 8707) is sent on both authorize and token requests in modern
   PRM mode, subject to reviewed provider-profile suppression. It is always
-  omitted in legacy 2025-03-26 mode.
+  omitted in legacy 2025-03-26 mode. An operator client in
+  `OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON` may also turn it off for every
+  sign-in through that client with `"sendResourceParameter": false` (Microsoft
+  identity platform v2 takes the API from the scope instead); the Connection
+  then records that refreshes omit it too. Omitted keeps the profile's choice;
+  the option can only turn the parameter off. Custom API sign-in apps carry
+  the same choice per provider domain, off by default
+  ([capabilities](capabilities.md#custom-api-sign-in)).
 - Exact-match redirect URI only; never follow AS-supplied alternative redirects.
 - SSRF guard on PRM/AS-metadata/token-endpoint fetches: no private-range targets unless the actual destination matches the operator's `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`, running in local/test, or `OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS=true`. See [trusted private destinations](workspace-integrations.md#trusted-private-network-destinations) for the exact-host/optional-port format and redirect/DNS-pinning rules.
 - No arbitrary token passthrough: hosted MCP credentials go only to their exact bound server. Reviewed first-party API bridges may send their provider grant only to explicitly approved provider API destinations, with the same owner, resource and scope fences. Gmail's historical MCP resource identifies the local REST bridge: setup uses pinned Google OAuth metadata and a required Gmail profile check, without contacting Google's MCP preview server. Our own first-party MCP servers keep validating audience on inbound tokens.
@@ -492,7 +499,7 @@ Route module `registerConnectionRoutes` in a new `apps/api/src/routes/` file, re
 - `POST /v1/workspaces/:workspaceId/connections/oauth/start` — `connections:write`; runs DISCOVER+REGISTER, mints signed state, returns the browser authorize URL.
 - `GET /v1/integrations/oauth/callback` and `GET /v1/integrations/oauth/client-metadata.json` — added to the exact-path public exemptions in `apps/api/src/http/auth.ts` (alongside the GitHub callbacks). Only these two paths; no broad `/v1/integrations/*` exemption.
 
-Config additions in `packages/config/src/index.ts`: `integrationsEnabled` (`EnvBoolean.default(false)`, env `OPENGENI_INTEGRATIONS_ENABLED`), `integrationsStateSecret` (required when enabled outside local dev), `integrationsAllowPrivateNetworkTargets` (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, default false), and `integrationsOauthClientsJson` (`OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON`, operator pre-registered clients keyed by AS issuer/URL). Boot validation: enabled + managed mode ⇒ `publicBaseUrl` present and HTTPS.
+Config additions in `packages/config/src/index.ts`: `integrationsEnabled` (`EnvBoolean.default(false)`, env `OPENGENI_INTEGRATIONS_ENABLED`), `integrationsStateSecret` (required when enabled outside local dev), `integrationsAllowPrivateNetworkTargets` (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, default false), and `integrationsOauthClientsJson` (`OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON`, operator pre-registered clients keyed by AS issuer/URL; each entry may set `sendResourceParameter: false`). Boot validation: enabled + managed mode ⇒ `publicBaseUrl` present and HTTPS.
 
 ## 9. UX surfaces (built in I3; contract fixed here)
 

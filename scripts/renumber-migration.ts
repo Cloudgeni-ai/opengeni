@@ -233,26 +233,15 @@ async function main(): Promise<void> {
   const touched = [...new Set([...plan.renames.map((r) => r.to), ...plan.contents.keys()])];
   const formatTargets = touched.filter((path) => /\.(ts|tsx|js|mjs|json|md)$/.test(path));
   if (formatTargets.length > 0) {
-    // Use the repository's own formatter binary; never resolve one from the
-    // registry (offline CI, no version drift). Skip quietly when absent.
-    const oxfmt = [
-      join(root, "node_modules/.bin/oxfmt"),
-      join(import.meta.dir, "../node_modules/.bin/oxfmt"),
-    ].find((candidate) => existsSync(candidate));
-    if (!oxfmt) {
-      console.log("  note   oxfmt not installed here; run bun run format on the touched files");
-      console.log(
-        `done: ${plan.renames.length} rename(s), ${plan.edits.length} edited file(s); review with git status / git diff`,
-      );
-      return;
-    }
-    const format = Bun.spawn([oxfmt, ...formatTargets], {
+    // The running Bun's built-in formatter (the pinned toolchain, no registry
+    // lookup). It reads the repository's .oxfmtrc.json, ignores included.
+    const format = Bun.spawn([process.execPath, "fmt", "--no-script", ...formatTargets], {
       cwd: root,
       stdout: "ignore",
       stderr: "pipe",
     });
     if ((await format.exited) !== 0) {
-      console.warn(`warning: oxfmt failed: ${await new Response(format.stderr).text()}`);
+      console.warn(`warning: bun fmt failed: ${await new Response(format.stderr).text()}`);
     }
   }
   console.log(

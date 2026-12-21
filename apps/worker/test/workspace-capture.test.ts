@@ -22,10 +22,16 @@ import {
   type WorkspaceCaptureRepo,
 } from "@opengeni/contracts";
 import type { ObjectStorage } from "@opengeni/storage";
-import { ChannelAUnavailableError, type ChannelASession } from "@opengeni/runtime/sandbox";
+import {
+  ChannelAUnavailableError,
+  SandboxChannelAService,
+  type ChannelASession,
+} from "@opengeni/runtime/sandbox";
 import {
   blobKey,
   BoxExitingError,
+  CAPTURE_PHASES,
+  CapturePhaseTimings,
   captureWorkspaceRevision,
   captureWhileIdle,
   changeFingerprint,
@@ -359,6 +365,294 @@ describe("workspace-capture — repository read authority", () => {
 
     expect(result).toEqual({ complete: true, status, diff });
     expect(fromRefs).toEqual(["HEAD", "origin/HEAD"]);
+  });
+});
+
+describe("workspace-capture — branch view reuses the working-tree untracked read", () => {
+  const roots: string[] = [];
+  const cleanup = () => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  };
+
+  function git(root: string, script: string): void {
+    execFileSync("/bin/bash", ["-c", script], { cwd: root, stdio: "pipe" });
+  }
+
+  // A real repository behind the real Channel-A service. Only the transport is
+  // local; Git, the diff framing and the untracked snapshot are the shipped code.
+  function realService(root: string) {
+    const commands: string[] = [];
+    const svc = new SandboxChannelAService({
+      workspaceRoot: root,
+      session: {
+        exec: async (args: { cmd: string }) => {
+          commands.push(args.cmd);
+          const child = Bun.spawn(["/bin/bash", "-c", args.cmd], {
+            cwd: root,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [stdout, stderr, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+          ]);
+          return { stdout, stderr, exitCode };
+        },
+      } as unknown as ChannelASession,
+    });
+    const untrackedReads = () =>
+      commands.filter((cmd) => cmd.includes("opengeni-untracked-list")).length;
+    return { svc, untrackedReads };
+  }
+
+  const setup = [
+    "git init -q -b main",
+    "git config user.email test@opengeni.local",
+    "git config user.name Opengeni",
+    "git config commit.gpgsign false",
+    "printf 'base\\n' > shared.txt",
+    "printf 'move me\\nline two\\nline three\\n' > old-name.txt",
+    "printf '\\000\\001\\002binary' > image.png",
+    "git add -A",
+    "git commit -q -m base",
+    "git update-ref refs/remotes/origin/main main",
+    "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main",
+    "git switch -q -c feature",
+  ];
+
+  // The request the branch read made before this change: untracked included.
+  async function previousBranchView(svc: SandboxChannelAService) {
+    return await svc.gitDiff({
+      path: "",
+      staged: false,
+      includeUntracked: true,
+      fromRef: "origin/HEAD",
+      mergeBase: true,
+      pathspec: [],
+      contextLines: 3,
+      maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
+    });
+  }
+
+  test("renames, binary files and untracked text and binary files match the previous branch view", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-capture-branch-view-"));
+    roots.push(root);
+    try {
+      git(
+        root,
+        [
+          ...setup,
+          "git mv old-name.txt new-name.txt",
+          "printf 'branch work\\n' > feature.txt",
+          "git add -A",
+          "git commit -q -m feature",
+          // Uncommitted tracked edits, a binary edit and untracked files.
+          "printf 'base\\nworking edit\\n' > shared.txt",
+          "printf '\\000\\003\\004changed' > image.png",
+          "printf 'note one\\nnote two\\n' > notes.txt",
+          "mkdir -p docs && printf 'nested\\n' > docs/readme.md",
+          "printf '\\000\\377\\376untracked-binary' > blob.bin",
+        ].join(" && "),
+      );
+      const { svc, untrackedReads } = realService(root);
+      const expected = await previousBranchView(svc);
+      const before = untrackedReads();
+      const result = await readCaptureRepository(svc, "");
+      expect(result.complete).toBe(true);
+      if (!result.complete) return;
+      expect(result.branchDiff).toEqual(expected);
+      // The fixture really exercises each case.
+      const byPath = new Map(expected.files.map((file) => [file.path, file]));
+      expect(byPath.get("new-name.txt")?.status).toBe("renamed");
+      expect(byPath.get("new-name.txt")?.oldPath).toBe("old-name.txt");
+      expect(byPath.get("image.png")?.isBinary).toBe(true);
+      expect(byPath.get("notes.txt")?.status).toBe("untracked");
+      expect(byPath.get("docs/readme.md")?.status).toBe("untracked");
+      expect(byPath.get("blob.bin")?.status).toBe("untracked");
+      expect(byPath.get("blob.bin")?.isBinary).toBe(true);
+      // Untracked files are read once per repository, not once per diff.
+      expect(untrackedReads() - before).toBe(1);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("untracked-only changes match the previous branch view", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-capture-untracked-only-"));
+    roots.push(root);
+    try {
+      git(
+        root,
+        [...setup, "printf 'fresh\\n' > fresh.txt", "printf '\\000bin' > fresh.bin"].join(" && "),
+      );
+      const { svc, untrackedReads } = realService(root);
+      const expected = await previousBranchView(svc);
+      const before = untrackedReads();
+      const result = await readCaptureRepository(svc, "");
+      expect(result.complete).toBe(true);
+      if (!result.complete) return;
+      expect(result.branchDiff).toEqual(expected);
+      expect(expected.files.map((file) => file.path).sort()).toEqual(["fresh.bin", "fresh.txt"]);
+      expect(result.diff.files.map((file) => file.path).sort()).toEqual(["fresh.bin", "fresh.txt"]);
+      expect(untrackedReads() - before).toBe(1);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("a repository without origin/HEAD still has no branch view", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-capture-no-origin-"));
+    roots.push(root);
+    try {
+      git(
+        root,
+        [
+          "git init -q -b main",
+          "git config user.email test@opengeni.local",
+          "git config user.name Opengeni",
+          "git config commit.gpgsign false",
+          "printf 'base\\n' > a.txt",
+          "git add -A",
+          "git commit -q -m base",
+          "printf 'new\\n' > b.txt",
+        ].join(" && "),
+      );
+      const { svc } = realService(root);
+      const result = await readCaptureRepository(svc, "");
+      expect(result.complete).toBe(true);
+      if (!result.complete) return;
+      expect(result).not.toHaveProperty("branchDiff");
+      expect(result.diff.files.map((file) => file.path)).toEqual(["b.txt"]);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("the branch request asks for tracked changes only", async () => {
+    const requests: Array<{ fromRef?: string; includeUntracked: boolean }> = [];
+    const status = {
+      isRepo: true as const,
+      head: "main",
+      headOid: null,
+      detached: false,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      files: [],
+      revision: 0,
+    };
+    await readCaptureRepository(
+      {
+        gitStatus: async () => status,
+        gitDiff: async (request) => {
+          requests.push({ fromRef: request.fromRef, includeUntracked: request.includeUntracked });
+          return { files: [], revision: 0 };
+        },
+      },
+      "api",
+    );
+    expect(requests).toEqual([
+      { fromRef: "HEAD", includeUntracked: true },
+      { fromRef: "origin/HEAD", includeUntracked: false },
+    ]);
+  });
+});
+
+describe("workspace-capture — content-free phase timing", () => {
+  test("reports completed and running phases with durations and counts only", async () => {
+    let now = 1_000;
+    const timings = new CapturePhaseTimings(() => now);
+    await timings.time("git_status", async () => {
+      now += 812;
+    });
+    for (const ms of [50, 200, 50]) {
+      await timings.time("file_read", async () => {
+        now += ms;
+      });
+    }
+    let finish!: () => void;
+    const running = timings.time(
+      "working_diff",
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    now += 5_000;
+    expect(timings.summary()).toBe(
+      "git_status=812ms,working_diff=5000ms(running),file_read=300ms/3max200ms",
+    );
+    finish();
+    await running;
+    expect(timings.summary()).toBe(
+      "git_status=812ms,working_diff=5000ms,file_read=300ms/3max200ms",
+    );
+  });
+
+  test("the longest call includes one still running", async () => {
+    let now = 0;
+    const timings = new CapturePhaseTimings(() => now);
+    await timings.time("file_read", async () => {
+      now += 10;
+    });
+    void timings.time("file_read", () => new Promise<void>(() => undefined));
+    now += 7_000;
+    expect(timings.summary()).toBe("file_read=7010ms/2max7000ms(running)");
+  });
+
+  test("a failed phase still records its time", async () => {
+    let now = 0;
+    const timings = new CapturePhaseTimings(() => now);
+    await expect(
+      timings.time("branch_diff", async () => {
+        now += 40;
+        throw new Error("no origin/HEAD");
+      }),
+    ).rejects.toThrow("no origin/HEAD");
+    expect(timings.summary()).toBe("branch_diff=40ms");
+    expect(new CapturePhaseTimings().summary()).toBe("none");
+  });
+
+  test("phase names are fixed identifiers", () => {
+    for (const phase of CAPTURE_PHASES) expect(phase).toMatch(/^[a-z_]+$/);
+    expect(new Set(CAPTURE_PHASES).size).toBe(CAPTURE_PHASES.length);
+  });
+
+  test("a repository read times status and both diffs, and shows the one still running", async () => {
+    let now = 0;
+    const timings = new CapturePhaseTimings(() => now);
+    let release!: () => void;
+    const hung = new Promise<void>((resolve) => (release = resolve));
+    const read = readCaptureRepository(
+      {
+        gitStatus: async () => {
+          now += 10;
+          return {
+            isRepo: true as const,
+            head: "main",
+            headOid: null,
+            detached: false,
+            upstream: null,
+            ahead: 0,
+            behind: 0,
+            files: [],
+            revision: 0,
+          };
+        },
+        gitDiff: async (request) => {
+          if (request.fromRef === "HEAD") {
+            await hung;
+          }
+          return { files: [], revision: 0 };
+        },
+      },
+      "api",
+      timings,
+    );
+    await Bun.sleep(0);
+    await Bun.sleep(0);
+    now += 90_000;
+    expect(timings.summary()).toBe("git_status=10ms,working_diff=90000ms(running),branch_diff=0ms");
+    release();
+    await read;
   });
 });
 
@@ -998,6 +1292,7 @@ describe("workspace-capture — pre-service skip gates", () => {
     });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("stage=open_read_session reason=operation_failed");
+    expect(warnings[0]).toMatch(/ phases=open_read_session=\d+ms; review cache not updated$/);
     expect(warnings[0]).not.toContain("secret-token");
   });
 

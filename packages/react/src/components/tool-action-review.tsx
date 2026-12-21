@@ -712,11 +712,19 @@ export function ToolActionReviewCard({
         ) : undefined
       }
     >
-      {actionable && !canApprove ? (
+      {/* Why only Decline is offered, from what the review states. Offering
+          just Decline says nothing about the action's age. `approvedBy` names
+          the account owner; a host's own plain reason (no `reasonCode`, shown
+          beside Decline) stands alone. A coded policy reason says why the
+          action asks first, not why it can't be approved, so it gets the
+          neutral line, as does a review with no reason. */}
+      {actionable &&
+      !canApprove &&
+      (review.approvedBy === "account_owner" || review.reasonCode || !reason) ? (
         <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
           {review.approvedBy === "account_owner"
             ? ACCOUNT_OWNER_TEXT(t, review.accountOwnerLabel)
-            : UNRECOVERABLE_TEXT(t)}
+            : t("toolActionReview.declineOnly")}
         </p>
       ) : null}
       {actionable && canApprove && review.approvedBy === "you" ? (

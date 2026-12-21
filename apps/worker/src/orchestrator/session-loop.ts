@@ -204,9 +204,10 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
       } else if (capacityWakeups() !== seenCapacityWakeups) {
         cause = "signal";
       } else if (timerMs > 0) {
-        // CAPACITY_WAIT_FRESH_RUN_PATCH: a Temporal run continues as new
-        // here. A long wait parks this loop instead (the waiter is durable),
-        // and the next claim starts from the top.
+        // CAPACITY_WAIT_BOUNDED_RUN_PATCH: a Temporal run that dispatched a
+        // turn continues as new here (and one whose history is long, after
+        // its check). A long wait parks this loop instead (the waiter is
+        // durable), and the next claim starts from the top.
         await host.wait(
           () =>
             interruptionWakeups() !== seenInterruptionWakeups ||
@@ -241,6 +242,14 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
           if (interruptionWakeups() !== seenInterruptionWakeups) return;
         }
       }
+      // CAPACITY_WAIT_BOUNDED_RUN_PATCH: a signal counted after this point may
+      // describe a commit the check did not see, so it must still wake the
+      // next wait.
+      const preCheckWakes = {
+        wakeups: wakeups(),
+        capacityWakeups: capacityWakeups(),
+        interruptionWakeups: interruptionWakeups(),
+      };
       const result = await activity<
         Awaited<ReturnType<typeof activities.reconcileCodexCapacityWait>>
       >("reconcileCodexCapacityWait", {
@@ -253,6 +262,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
         ...(current.provider ? { provider: current.provider } : {}),
       });
       if (result.action !== "waiting") return;
+      firstEntryBaseline = preCheckWakes;
       current = result;
     }
   }

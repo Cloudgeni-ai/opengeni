@@ -128,6 +128,7 @@ import {
   failBrowserRevisionPublication,
   findBrowserSessionControlRecordByOperation,
   findBrowserDownloadSave,
+  findRunningBrowserDownloadSave,
   getBrowserDownloadPrivateOwner,
   getBrowserSessionControlRecord,
   getRetainedBrowserDownload,
@@ -163,6 +164,7 @@ import {
   markEphemeralBrowserSessionLost,
   prepareExternalAuth,
   prepareBrowserDownloadSave,
+  recordFileUploadObjectPlan,
   prepareBrowserSessionEnd,
   prepareBrowserSessionResume,
   settleExpiredBrowserSessionResume,
@@ -178,7 +180,8 @@ import {
   recordBrowserSessionDisplay,
   touchBrowserSessionController,
   verifyAuthRun,
-  settleBrowserDownloadSaveFailure,
+  settleBrowserDownloadSaveFromImport,
+  browserDownloadDestinationPathSha256,
   readActiveSandbox,
   recordAuditEvent,
   type AgentHeldBrowserSession,
@@ -233,7 +236,18 @@ import {
   type PlacementBrowserTransport,
   type RestorePlacementBrowserStateInput,
 } from "@opengeni/runtime/sandbox";
-import { retryWhileMissing } from "@opengeni/storage";
+import {
+  completeObjectUpload,
+  createObjectUpload,
+  objectUploadRecord,
+  type ObjectUploadRecord,
+  ObjectTooLargeError,
+  ObjectUploadIncompleteError,
+  objectStorageMaxObjectBytes,
+  retryWhileMissing,
+  signedUploadTarget,
+  type SignedObjectUpload,
+} from "@opengeni/storage";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -312,6 +326,7 @@ import {
 import { publishSandboxFileArtifact } from "../sandbox-file-artifacts";
 import {
   BROWSER_RECORDING_SAVE_RETRY_AFTER_MS,
+  BROWSER_RECORDING_SAVE_WAIT_MS,
   browserRecordingFailureStatus,
   browserRecordingOwner,
   readyBrowserRecordingOutputs,
@@ -343,6 +358,11 @@ const LIGHTPANDA_DRIVER_ID = "opengeni.lightpanda.cdp.v1";
 const EXTERNAL_BROWSER_DRIVER_ID = "opengeni.external.cdp.v1";
 const BROWSER_WORKSPACE_FILE_AUTHORITY_TTL_SECONDS = 20 * 60;
 const BROWSER_STATE_UPLOAD_CLEANUP_GRACE_MS = 24 * 60 * 60 * 1_000;
+/** How long one leg of a browser download save step (the export from the
+ * browser, then the import into the workspace) waits before answering. */
+const BROWSER_DOWNLOAD_SAVE_LEG_WAIT_MS = 45_000;
+/** The longest a save step waits in total (both legs), and its default. */
+const BROWSER_DOWNLOAD_SAVE_STEP_WAIT_MS = 2 * BROWSER_DOWNLOAD_SAVE_LEG_WAIT_MS;
 
 type BrowserPlacement = {
   placement: InteractionPlacement;
@@ -1053,6 +1073,24 @@ export function registerBrowserSessionRoutes(
       const request = await parseJsonBody(context, BrowserDownloadSaveRequest);
       // Existing raw HTTP callers keep the final-only response contract.
       const respondAsync = context.req.query("respondAsync") === "true";
+      // A caller that follows saves in steps (the agent's tool) may ask to
+      // join a save of the same request still running under another
+      // operation id; the responses then name that operation.
+      const joinRunning = respondAsync && context.req.query("joinRunning") === "true";
+      // How long this step may wait on the save, in total, before it answers
+      // with progress (respondAsync only): the export leg waits at most 45
+      // seconds of it, and the import leg what remains, so a caller with a
+      // time limit of its own gets an answer within it.
+      const stepWaitMs = respondAsync
+        ? (optionalBoundedInteger(
+            context.req.query("waitMs"),
+            0,
+            BROWSER_DOWNLOAD_SAVE_STEP_WAIT_MS,
+          ) ?? BROWSER_DOWNLOAD_SAVE_STEP_WAIT_MS)
+        : BROWSER_DOWNLOAD_SAVE_STEP_WAIT_MS;
+      const stepDeadline = Date.now() + stepWaitMs;
+      const legWaitMs = () =>
+        Math.max(0, Math.min(BROWSER_DOWNLOAD_SAVE_LEG_WAIT_MS, stepDeadline - Date.now()));
       const objectStorage = deps.objectStorage;
       const identity = {
         accountId: grant.accountId,
@@ -1060,7 +1098,10 @@ export function registerBrowserSessionRoutes(
         actorSubjectId: grant.subjectId,
         browserSessionId,
         downloadId,
-        request,
+        request: { ...request },
+      };
+      const follow = (save: { operationId: string }) => {
+        identity.request.operationId = save.operationId;
       };
 
       try {
@@ -1080,6 +1121,10 @@ export function registerBrowserSessionRoutes(
         });
         return await withBrowserDownloadFileOwner(owner, async () => {
           let save = await findBrowserDownloadSave(deps.db, identity);
+          if (!save && joinRunning) {
+            save = await findRunningBrowserDownloadSave(deps.db, identity);
+            if (save) follow(save);
+          }
           if (save?.response) {
             return context.json(BrowserDownloadSaveResponse.parse(save.response), 200);
           }
@@ -1126,7 +1171,9 @@ export function registerBrowserSessionRoutes(
                   Date.now() + BROWSER_WORKSPACE_FILE_AUTHORITY_TTL_SECONDS * 1_000,
                 ),
                 retained: { fileId: kept.fileId, uploadId: kept.uploadId },
+                joinRunning,
               });
+              follow(save);
             }
           }
           if (!save) {
@@ -1149,11 +1196,6 @@ export function registerBrowserSessionRoutes(
                 return { download, sourceSessionId: record.sourceSessionId };
               },
             );
-            if (source.download.receivedBytes > objectStorage.maxSinglePutSizeBytes) {
-              throw new HTTPException(413, {
-                message: `browser download exceeds single PUT limit of ${objectStorage.maxSinglePutSizeBytes} bytes`,
-              });
-            }
             const fileId = randomUUID();
             const safeFilename = sanitizeFilename(source.download.filename);
             save = await prepareBrowserDownloadSave(deps.db, {
@@ -1168,12 +1210,14 @@ export function registerBrowserSessionRoutes(
               uploadExpiresAt: new Date(
                 Date.now() + BROWSER_WORKSPACE_FILE_AUTHORITY_TTL_SECONDS * 1_000,
               ),
+              joinRunning,
             });
+            follow(save);
           }
 
-          if (save.download.receivedBytes > objectStorage.maxSinglePutSizeBytes) {
+          if (save.download.receivedBytes > objectStorageMaxObjectBytes(objectStorage)) {
             throw new HTTPException(413, {
-              message: `browser download exceeds single PUT limit of ${objectStorage.maxSinglePutSizeBytes} bytes`,
+              message: `the download is larger than this storage accepts per file (${objectStorageMaxObjectBytes(objectStorage)} bytes)`,
             });
           }
           await requireLimit(deps, {
@@ -1204,26 +1248,9 @@ export function registerBrowserSessionRoutes(
                 "Browser download save was dispatched before its bytes were published",
               );
             }
-            const put = await objectStorage.createPutUrl({
-              key: save.objectKey,
-              contentType: save.contentType,
-              sha256: save.download.sha256,
-              expiresInSeconds: BROWSER_WORKSPACE_FILE_AUTHORITY_TTL_SECONDS,
-              audience: signedUrlAudienceForPlacement(controllerRecord.session.placement),
-            });
-            save = await prepareBrowserDownloadSave(deps.db, {
-              ...identity,
-              sourceSessionId: save.sourceSessionId,
-              download: save.download,
-              fileId: save.fileId,
-              safeFilename: save.safeFilename,
-              contentType: save.contentType,
-              bucket: upload.file.bucket,
-              objectKey: save.objectKey,
-              uploadExpiresAt: put.expiresAt,
-            });
-            const preparedSave = save;
-            const receipt = await withActiveBrowserController(
+            const pendingSave = save;
+            const pendingUpload = upload;
+            const dispatchedExport = await withActiveBrowserController(
               context,
               grant,
               workspaceId,
@@ -1232,41 +1259,87 @@ export function registerBrowserSessionRoutes(
               "browser.control",
               async ({ sessionClient, record, binding }) => {
                 if (
-                  record.sourceSessionId !== preparedSave.sourceSessionId ||
-                  binding.controllerGeneration !== preparedSave.controllerGeneration
+                  record.sourceSessionId !== pendingSave.sourceSessionId ||
+                  binding.controllerGeneration !== pendingSave.controllerGeneration
                 ) {
                   throw new InteractionResourceStateError(
                     "Browser download belongs to a stale controller",
                   );
                 }
-                const current = await sessionClient.download(downloadId);
-                assertBrowserDownloadSaveSource(current, preparedSave.download);
+                const current = await sessionClient.downloadForUpload(downloadId);
+                assertBrowserDownloadSaveSource(current.download, pendingSave.download);
+                // In parts above the multipart threshold, for a controller
+                // that says it uploads parts: each part is retried on its
+                // own, and the object may exceed one PUT's limit. An older
+                // controller gets one PUT, as before.
+                const put = await createBrowserExportUpload(objectStorage, {
+                  key: pendingSave.objectKey,
+                  contentType: pendingSave.contentType,
+                  sha256: pendingSave.download.sha256,
+                  sizeBytes: pendingSave.download.receivedBytes,
+                  expiresInSeconds: BROWSER_WORKSPACE_FILE_AUTHORITY_TTL_SECONDS,
+                  audience: signedUrlAudienceForPlacement(controllerRecord.session.placement),
+                  uploadParts: current.uploadParts,
+                  resume: pendingUpload.objectUpload,
+                });
+                const objectUpload = objectUploadRecord(put);
+                await recordFileUploadObjectPlan(deps.db, {
+                  workspaceId,
+                  uploadId: pendingUpload.id,
+                  objectUpload,
+                });
+                pendingUpload.objectUpload = objectUpload;
+                const prepared = await prepareBrowserDownloadSave(deps.db, {
+                  ...identity,
+                  sourceSessionId: pendingSave.sourceSessionId,
+                  download: pendingSave.download,
+                  fileId: pendingSave.fileId,
+                  safeFilename: pendingSave.safeFilename,
+                  contentType: pendingSave.contentType,
+                  bucket: pendingUpload.file.bucket,
+                  objectKey: pendingSave.objectKey,
+                  uploadExpiresAt: put.expiresAt,
+                });
                 const exportRequest = {
-                  operationId: request.operationId,
+                  operationId: identity.request.operationId,
                   downloadId,
-                  upload: {
-                    url: put.url,
-                    requiredHeaders: put.requiredHeaders,
-                    expiresAt: put.expiresAt.toISOString(),
-                  },
+                  upload: signedUploadTarget(put),
                 };
                 if (respondAsync) {
-                  const status = await sessionClient.uploadDownload({
-                    ...exportRequest,
-                    waitMs: 45_000,
-                  });
-                  if (status) return status.receipt;
+                  const status = await sessionClient.uploadDownload(
+                    { ...exportRequest, waitMs: legWaitMs() },
+                    { progress: true },
+                  );
+                  if (status) {
+                    return {
+                      prepared,
+                      receipt: status.receipt,
+                      uploadedBytes: status.uploadedBytes,
+                    };
+                  }
                 }
-                return await sessionClient.exportDownload(downloadId, exportRequest);
+                return {
+                  prepared,
+                  receipt: await sessionClient.exportDownload(downloadId, exportRequest),
+                  uploadedBytes: undefined,
+                };
               },
             );
+            save = dispatchedExport.prepared;
+            const receipt = dispatchedExport.receipt;
             if (!receipt) {
               return context.json(
                 BrowserDownloadSaveProgress.parse({
                   state: "uploading",
-                  operationId: request.operationId,
+                  operationId: identity.request.operationId,
                   downloadId,
                   retryAfterMs: 2_000,
+                  ...(dispatchedExport.uploadedBytes !== undefined
+                    ? {
+                        transferredBytes: dispatchedExport.uploadedBytes,
+                        sizeBytes: save.download.receivedBytes,
+                      }
+                    : {}),
                 }),
                 202,
               );
@@ -1279,7 +1352,12 @@ export function registerBrowserSessionRoutes(
                 "browser controller returned another download export",
               );
             }
-            upload = await finalizeBrowserDownloadFile(deps, grant, workspaceId, save.uploadId);
+            upload = await finalizeBrowserDownloadFile(
+              deps,
+              grant,
+              workspaceId,
+              pendingSave.uploadId,
+            );
           } else if (upload.status === "completed" && upload.file.status === "ready") {
             await recordBrowserDownloadFileUsage(deps, grant, workspaceId, upload.file);
           } else {
@@ -1315,11 +1393,14 @@ export function registerBrowserSessionRoutes(
               waitSignal: context.req.raw.signal,
               operation: "browser.download.save",
             },
-            async ({ service }) =>
-              await service.importWorkspaceFile({
-                operationId: request.operationId,
+            async ({ service }) => {
+              const importRequest = {
+                operationId: identity.request.operationId,
                 destinationPath: save.destinationPath,
                 overwrite: save.overwrite,
+                // The sandbox downloads as a job keyed by the operation; the
+                // replacement authority it started with is the one it uses,
+                // so a later save that only follows it needs none.
                 mayReplaceExisting: save.overwrite && dispatched.dispatchedNow,
                 // Missing folders on the relative destination are created; the
                 // import still confines every existing ancestor to the workspace.
@@ -1330,23 +1411,72 @@ export function registerBrowserSessionRoutes(
                   url: get.url,
                   expiresAt: get.expiresAt.toISOString(),
                 },
-              }),
+              };
+              // The import is a job in the sandbox, followed in bounded steps;
+              // a caller that asked not to wait gets its progress after one.
+              // The job puts the file in place itself and keeps its receipt
+              // until this save is recorded from it; a job already gone may
+              // have been recorded by the reconciler, which the save row
+              // tells before the destination is checked again.
+              for (;;) {
+                const step = await service.beginWorkspaceFileImport(importRequest, {
+                  // A caller without respondAsync keeps the legacy loop:
+                  // it follows the import in 45-second legs and holds the
+                  // channel's lease until the import ends.
+                  waitMs: respondAsync ? legWaitMs() : BROWSER_DOWNLOAD_SAVE_LEG_WAIT_MS,
+                  keepResult: true,
+                  alreadySaved: async () =>
+                    (await findBrowserDownloadSave(deps.db, identity))?.state === "completed",
+                });
+                if (step.state === "completed") {
+                  // Recorded exactly as the reconciler records an import
+                  // nobody read.
+                  const settled = await settleBrowserDownloadSaveFromImport(deps.db, {
+                    workspaceId,
+                    operationId: identity.request.operationId,
+                    receipt: {
+                      destinationPathSha256: browserDownloadDestinationPathSha256(
+                        step.receipt.destinationPath,
+                      ),
+                      sizeBytes: step.receipt.sizeBytes,
+                      sha256: step.receipt.sha256,
+                    },
+                  });
+                  // Its result is recorded: the finished job may go.
+                  await service
+                    .finishWorkspaceFileImport(identity.request.operationId)
+                    .catch(() => undefined);
+                  return { settled };
+                }
+                if (respondAsync) return step;
+              }
+            },
           );
-          if (
-            imported.destinationPath !== save.destinationPath ||
-            imported.sizeBytes !== save.download.receivedBytes ||
-            imported.sha256 !== save.download.sha256
-          ) {
-            await settleBrowserDownloadSaveFailure(deps.db, {
-              ...identity,
-              state: "outcome_unknown",
-              errorCode: "workspace_import_receipt_mismatch",
-            });
+          if ("state" in imported) {
+            return context.json(
+              BrowserDownloadSaveProgress.parse({
+                state: "importing",
+                operationId: identity.request.operationId,
+                downloadId,
+                retryAfterMs: 2_000,
+                transferredBytes: imported.transferredBytes,
+                sizeBytes: imported.sizeBytes,
+              }),
+              202,
+            );
+          }
+          const { settled } = imported;
+          if (settled.kind === "mismatch") {
             throw new InteractionResourceStateError(
               "Browser download workspace import outcome is unknown",
             );
           }
-          const response = await completeBrowserDownloadSave(deps.db, identity);
+          // A save no longer dispatched (it failed meanwhile) keeps that
+          // state; this reports it like any other read of the save.
+          const response =
+            settled.kind === "completed"
+              ? settled.response
+              : await completeBrowserDownloadSave(deps.db, identity);
           return context.json(
             BrowserDownloadSaveResponse.parse(response),
             response.replayed ? 200 : 201,
@@ -1484,7 +1614,7 @@ export function registerBrowserSessionRoutes(
           },
         );
         const { recording, sourceSessionId, existing } = staged;
-        const progress = (state: "uploading" | "encoding") =>
+        const progress = (state: "uploading" | "encoding" | "saving") =>
           context.json(
             BrowserRecordingSaveProgress.parse({
               state,
@@ -1579,7 +1709,13 @@ export function registerBrowserSessionRoutes(
           action: "file:upload",
           quantity: outputs.reduce((total, output) => total + output.sizeBytes, 0),
         });
-        await withChannelA(
+        // The sandbox downloads each output, and then uploads the video as an
+        // artifact, as jobs that outlive this request: one that is still
+        // moving after this request's share of time answers 202, and the
+        // next save follows it.
+        const saveDeadline = Date.now() + BROWSER_RECORDING_SAVE_WAIT_MS;
+        const remainingMs = () => Math.max(0, saveDeadline - Date.now());
+        const placed = await withChannelA(
           channelServices,
           {
             accountId: grant.accountId,
@@ -1599,30 +1735,38 @@ export function registerBrowserSessionRoutes(
                 expiresInSeconds: BROWSER_WORKSPACE_FILE_AUTHORITY_TTL_SECONDS,
                 audience: lease ? "sandbox" : "public",
               });
-              const imported = await service.importWorkspaceFile({
-                operationId: derivedOperationId(request.operationId, output.name),
-                destinationPath: output.path,
-                overwrite: false,
-                mayReplaceExisting: false,
-                createParents: true,
-                sizeBytes: output.sizeBytes,
-                sha256: output.sha256,
-                source: { url: get.url, expiresAt: get.expiresAt.toISOString() },
-              });
-              if (imported.sha256 !== output.sha256) {
+              const step = await service.beginWorkspaceFileImport(
+                {
+                  operationId: derivedOperationId(request.operationId, output.name),
+                  destinationPath: output.path,
+                  overwrite: false,
+                  mayReplaceExisting: false,
+                  createParents: true,
+                  sizeBytes: output.sizeBytes,
+                  sha256: output.sha256,
+                  source: { url: get.url, expiresAt: get.expiresAt.toISOString() },
+                },
+                { waitMs: remainingMs() },
+              );
+              if (step.state === "running") return false;
+              if (step.receipt.sha256 !== output.sha256) {
                 throw new InteractionResourceStateError(
                   "Browser recording workspace import outcome is unknown",
                 );
               }
             }
+            return true;
           },
         );
+        if (!placed) return progress("saving");
         const published = await publishSandboxFileArtifact(deps, {
           grant,
           session: sourceSession,
           path: videoPath,
           signal: context.req.raw.signal,
+          waitMs: remainingMs(),
         });
+        if (published.type !== "sandbox_file") return progress("saving");
         return context.json(
           BrowserRecordingSaveResponse.parse({
             recording,
@@ -1834,6 +1978,11 @@ export function registerBrowserSessionRoutes(
               };
               // Validate the public command before resolving any reference.
               BrowserActionCommand.parse(commandFields);
+              // The uploaded files' total size, when this request staged them,
+              // so the action's deadline follows its bytes. A replay of an
+              // admitted operation joins what the controller recorded and
+              // keeps the deadline for files of any size.
+              let uploadBytes: number | undefined;
               if (workspaceFileIds.length > 0) {
                 let alreadyAdmitted = false;
                 try {
@@ -1857,6 +2006,7 @@ export function registerBrowserSessionRoutes(
                     fileIds: workspaceFileIds,
                   });
                   const ordered = requireAuthorizedBrowserUploadFiles(workspaceFileIds, files);
+                  uploadBytes = ordered.reduce((sum, file) => sum + file.sizeBytes, 0);
                   const uploads = await Promise.all(
                     ordered.map(async (file) => {
                       const signed = await deps.objectStorage!.createGetUrl({
@@ -1923,6 +2073,7 @@ export function registerBrowserSessionRoutes(
                       ...(secretValues === undefined ? {} : { secretValues }),
                     }),
                     agentObservationNotices(grant),
+                    { uploadBytes },
                   ),
                   agentBrowserClosingNotice(deps.db, grant, workspaceId, record),
                 ]);
@@ -6578,7 +6729,7 @@ function diagnosticKinds(
 ): Array<ReturnType<typeof BrowserDiagnosticKind.parse>> | null {
   if (value === undefined || value === "") return null;
   const raw = [...new Set(value.split(","))];
-  if (raw.length > 4 || raw.some((entry) => !entry)) {
+  if (raw.length > BrowserDiagnosticKind.options.length || raw.some((entry) => !entry)) {
     throw new HTTPException(400, { message: "invalid diagnostic kinds" });
   }
   const parsed = raw.map((entry) => BrowserDiagnosticKind.safeParse(entry));
@@ -7293,6 +7444,47 @@ function assertBrowserDownloadSaveSource(
   }
 }
 
+/** Plan the upload a controller makes of one object it holds: parts when the
+ * backend needs or prefers them and the controller uploads parts, else one
+ * PUT. Only the backend's own limits refuse a file. */
+export async function createBrowserExportUpload(
+  objectStorage: NonNullable<ApiRouteDeps["objectStorage"]>,
+  args: {
+    key: string;
+    contentType: string;
+    sha256: string | null;
+    sizeBytes: number;
+    expiresInSeconds: number;
+    audience: "public" | "sandbox";
+    /** The controller said it uploads signed parts. */
+    uploadParts: boolean;
+    resume?: ObjectUploadRecord | null;
+  },
+): Promise<SignedObjectUpload> {
+  try {
+    return await createObjectUpload(objectStorage, {
+      key: args.key,
+      contentType: args.contentType,
+      ...(args.sha256 ? { sha256: args.sha256 } : {}),
+      sizeBytes: args.sizeBytes,
+      expiresInSeconds: args.expiresInSeconds,
+      audience: args.audience,
+      allowMultipart: args.uploadParts,
+      ...(args.resume ? { resume: args.resume } : {}),
+    });
+  } catch (error) {
+    if (error instanceof ObjectTooLargeError) {
+      throw new HTTPException(413, {
+        message:
+          error.reason === "single_put_limit"
+            ? `the download is larger than one upload request to this storage accepts (${error.maxBytes} bytes), and this browser's controller is too old to upload it in parts`
+            : `the download is larger than this storage accepts per file (${error.maxBytes} bytes)`,
+      });
+    }
+    throw error;
+  }
+}
+
 async function finalizeBrowserDownloadFile(
   deps: ApiRouteDeps,
   grant: AccessGrant,
@@ -7316,6 +7508,22 @@ async function finalizeBrowserDownloadFile(
     throw new InteractionResourceStateError("Browser download file upload authority expired");
   }
   const pendingFile = upload.file;
+  try {
+    await completeObjectUpload(objectStorage, {
+      key: pendingFile.objectKey,
+      contentType: pendingFile.contentType,
+      sha256: pendingFile.sha256,
+      sizeBytes: pendingFile.sizeBytes,
+      upload: upload.objectUpload,
+    });
+  } catch (error) {
+    if (error instanceof ObjectUploadIncompleteError) {
+      throw new HTTPException(503, {
+        message: `the browser download did not finish uploading: ${error.reason}`,
+      });
+    }
+    throw error;
+  }
   const head = await retryWhileMissing(async () => {
     if (!(await objectStorage.fileExists(pendingFile))) return null;
     return await objectStorage.headFile(pendingFile);

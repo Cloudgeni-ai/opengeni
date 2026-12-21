@@ -95,6 +95,7 @@ export {
   useNativeSessionRealtime,
   type UseNativeSessionRealtimeOptions,
 } from "./realtime/use-native-session-realtime";
+export { createExpoCallCapture } from "./realtime/expo-call-capture";
 export {
   nativeCallHandle,
   nativeRealtimeModelSupported,
