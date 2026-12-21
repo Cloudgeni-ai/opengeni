@@ -110,9 +110,12 @@ describe("GPT-6.3 Astra", () => {
       definitionVersion: "sha256:f4a601c20d0e7ad8985f29227784268c9c470270befb9e6dcc2aec3212f75ebf",
     };
     expect(current.definitionVersion).not.toBe(accepted.definitionVersion);
-    expect(assertTurnExecutionPolicyMatchesConfigV1(settings, accepted, request).model.id).toBe(
-      codexAstra,
-    );
+    const recovered = assertTurnExecutionPolicyMatchesConfigV1(settings, accepted, request);
+    expect(recovered.model.id).toBe(codexAstra);
+    expect(recovered.model.definitionVersion).toBe(accepted.definitionVersion);
+    expect(recovered.model.capabilities.inputModalities).toEqual(["text", "image"]);
+    const next = assertTurnExecutionPolicyMatchesConfigV1(settings, current, request);
+    expect(next.model.capabilities.inputModalities).toContain("audio");
   });
 
   test("prices Standard at the published rates and Fast at 2×", () => {

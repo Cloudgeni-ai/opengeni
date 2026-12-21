@@ -12570,9 +12570,9 @@ function matchesWebSearchEnablementDefinitionVersion(
 
 /**
  * The executable model an accepted turn runs: the current definition, except
- * that a turn frozen before hosted web search was enabled keeps its frozen
- * tool set (no web_search) on every recovery attempt. Only the next accepted
- * logical turn resolves the newly enabled tool. Call only with a policy that
+ * that a turn frozen before hosted web search or subscription recording audio
+ * was enabled keeps its frozen tool set on every recovery attempt. Only the
+ * next accepted logical turn resolves the new tool. Call only with a policy that
  * already passed assertTurnExecutionPolicyMatchesConfigV1.
  */
 export function configuredModelForAcceptedTurnExecutionPolicy(
@@ -12580,14 +12580,22 @@ export function configuredModelForAcceptedTurnExecutionPolicy(
   provider: ResolvedModelProvider,
   policy: TurnExecutionPolicyV1,
 ): ConfiguredModel {
+  if (policy.definitionVersion === model.definitionVersion) return model;
+  // Audio enables a tool, not just a new input format. A worker recovering
+  // a pre-upgrade Codex turn must not emit clips an older worker would omit.
   if (
-    policy.definitionVersion === model.definitionVersion ||
-    // Runtime test doubles may resolve a partial shape; a model without a
-    // runnable web-search declaration has nothing to withhold.
-    model.capabilities?.hostedTools?.webSearch?.runnable !== true
+    provider.kind === "codex-subscription" &&
+    model.upstreamModelId === GPT63_ASTRA_SLUG &&
+    model.capabilities?.inputModalities?.includes("audio")
   ) {
-    return model;
+    const capabilities = {
+      ...model.capabilities,
+      inputModalities: model.capabilities.inputModalities.filter((input) => input !== "audio"),
+    };
+    if (definitionVersionFor({ ...model, capabilities }, provider) === policy.definitionVersion)
+      return { ...model, capabilities, definitionVersion: policy.definitionVersion };
   }
+  if (model.capabilities?.hostedTools?.webSearch?.runnable !== true) return model;
   if (!matchesWebSearchEnablementDefinitionVersion(model, provider, policy)) {
     const historical = preLosslessToolOutputDefinition(model, provider);
     if (!historical || !matchesWebSearchEnablementDefinitionVersion(historical, provider, policy)) {

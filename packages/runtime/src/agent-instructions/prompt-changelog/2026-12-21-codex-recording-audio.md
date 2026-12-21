@@ -13,3 +13,5 @@ and Codex's exact prior omission note, for retained and inline files alike.
 The SDK filename versions new excerpts at creation and never goes on the
 Responses wire. Pre-turn compaction now selects audio at model resolution,
 so it sees the same retained excerpts as the chat rather than omitting them.
+An already accepted pre-audio subscription turn keeps its original tools on
+recovery. The next turn accepted with the audio definition gets the tool.

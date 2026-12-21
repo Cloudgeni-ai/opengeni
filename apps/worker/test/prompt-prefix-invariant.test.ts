@@ -536,6 +536,23 @@ for (const wire of WIRES) {
         expect(request.prefix.tools.join("\n")).not.toContain("recording_frames");
       }
     }, 60_000);
+    if (wire.name === "codex-subscription") {
+      test("recording media: a recovered pre-audio subscription turn keeps its original tools", async () => {
+        const chat = prefixChat({ ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] });
+        // The fixture's actual subscription definition before recording audio.
+        const acceptedDefinitionVersion =
+          "sha256:9f14925d719d2dabf9c22af5c767a67867e8d7adc2ac2befa8162777e4f9e7d4";
+        await chat.turn(INITIAL_STATE, CALL_HANDOFF, { acceptedDefinitionVersion });
+        expect(chat.recordingTools()).not.toContain("recording_audio");
+        await chat.turn(INITIAL_STATE, MESSAGE, { acceptedDefinitionVersion, resume: true });
+        expect(chat.recordingTools()).not.toContain("recording_audio");
+        expect(chat.requests.at(-1)!.prefix.items.join("\n")).not.toContain("recording_audio");
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        expect(chat.recordingTools()).toContain("recording_audio");
+        for (let i = 1; i < chat.requests.length; i++)
+          expect(prefixBreaks(chat.requests[i - 1]!, chat.requests[i]!)).toEqual([]);
+      }, 60_000);
+    }
     if (wire.name === "codex-subscription" || wire.name === "openai") {
       test("recording media: inherited audio keeps its original projection when subscription audio arrives", async () => {
         const codex = wire.name === "codex-subscription";
