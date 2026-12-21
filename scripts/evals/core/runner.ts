@@ -17,6 +17,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -176,19 +177,30 @@ export function openAttempts(
 }
 
 /**
- * Writes a file whole or not at all: to a temporary file in the same
+ * Writes files whole or not at all: each to a temporary file in its own
  * directory, then renamed over the old one, so a crash or a full disk never
- * leaves half of it. Transcripts, `run.json` and the summaries go this way.
+ * leaves half of one. Every file is staged before any is replaced, so a
+ * failed write (a full disk) replaces none of them. Transcripts, `run.json`
+ * and the summary pair go this way.
  */
-function writeWhole(file: string, text: string) {
-  mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, text);
-  renameSync(temporary, file);
+function writeWhole(...files: [file: string, text: string][]) {
+  const staged: [temporary: string, file: string][] = [];
+  try {
+    for (const [file, text] of files) {
+      mkdirSync(dirname(file), { recursive: true });
+      const temporary = `${file}.${process.pid}.tmp`;
+      writeFileSync(temporary, text);
+      staged.push([temporary, file]);
+    }
+  } catch (error) {
+    for (const [temporary] of staged) rmSync(temporary, { force: true });
+    throw error;
+  }
+  for (const [temporary, file] of staged) renameSync(temporary, file);
 }
 
 function writeTranscript(file: string, transcript: Transcript) {
-  writeWhole(file, JSON.stringify(transcript, null, 2));
+  writeWhole([file, JSON.stringify(transcript, null, 2)]);
 }
 
 /**
@@ -542,12 +554,15 @@ export function reportSuite<C extends EvalCase>(suite: Suite<C>, outDir: string,
 export function writeReport<C extends EvalCase>(suite: Suite<C>, outDir: string, casesDir: string) {
   const records = readRecords(join(outDir, "results.jsonl"));
   const summary = summarize(suite, records, armOrder(outDir));
-  // Both are rendered before either is replaced, so a failure (a case file
-  // that no longer parses) leaves the previous pair as it was.
+  // Both are rendered and staged before either is replaced, so a failure (a
+  // case file that no longer parses, a full disk) leaves the previous pair as
+  // it was. Only a crash between the two renames can leave them apart, and
+  // the next run, regrade or report rewrites both from the records.
   const text = renderSummary(suite, summary, records, suite.loadCases(casesDir));
-  const json = JSON.stringify(summary, null, 2);
-  writeWhole(join(outDir, "summary.json"), json);
-  writeWhole(join(outDir, "summary.md"), text);
+  writeWhole(
+    [join(outDir, "summary.json"), JSON.stringify(summary, null, 2)],
+    [join(outDir, "summary.md"), text],
+  );
   console.log(text.split("\n## Cases")[0]);
   console.log(`wrote summary.md and summary.json in ${outDir}`);
 }
@@ -631,7 +646,7 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   const { api, workspaceId, appUrl, caller } = await plan.connect();
   const frozen = manifest(workspaceId);
   mkdirSync(outDir, { recursive: true });
-  writeWhole(join(outDir, "run.json"), JSON.stringify(frozen, null, 2));
+  writeWhole([join(outDir, "run.json"), JSON.stringify(frozen, null, 2)]);
   if (!caller.person) {
     console.log(
       "API key: trials cannot turn learning off themselves; the workspace's Agent learning setting applies to instructions and Skills.",

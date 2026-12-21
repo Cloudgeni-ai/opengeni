@@ -106,8 +106,8 @@ The chat client and event parsing are shared with the integration eval
 6. **Record.** One line per attempt is appended to `results.jsonl`, with
    what the chat cost: the `usage.creditsMicros` of each turn's latest
    terminal event. A turn whose charge has no recorded price (`null`, or no
-   `usage`) is counted separately as unpriced, never as zero, and its
-   chat's cost is left out of the report's cost per trial.
+   `usage`) is counted separately as unpriced, never as zero. The report's
+   cost per trial uses only settled chats with every turn priced.
 7. **Report.** `summary.md` and `summary.json` are rebuilt from the records.
 
 A run can stop at any point. The same command resumes it: recorded trials are
@@ -117,8 +117,9 @@ releases when the process ends, so a crashed run never leaves a stale lock.
 An attempt replayed after a crash whose transcript was already saved is
 settled, not watched again, so it keeps how it ended. Transcripts, `run.json`
 and the summaries are written to a temporary file and renamed, so a crash
-never leaves half of one; the two summaries are both rendered before either
-is replaced, so a failed render keeps the previous pair. A transcript that
+never leaves half of one; the two summaries are both rendered and staged
+before either is replaced, so a failed render or write keeps the previous
+pair, and the next run, regrade or report rewrites both. A transcript that
 cannot be read is kept as evidence only, never scored. If a worker fails,
 the others take no more trials and finish the one they have before the run
 ends and releases its lock. A journal line cut short (a full

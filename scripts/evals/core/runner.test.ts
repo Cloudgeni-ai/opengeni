@@ -825,6 +825,32 @@ describe("the report", () => {
     expect(readFileSync(join(dir, "summary.md"), "utf8")).toBe(markdown);
   });
 
+  test("a second summary that cannot be written replaces neither", async () => {
+    const { api } = fakeApi({ events: () => finishedChat("hello", 0) });
+    const dir = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(dir, api));
+    const json = readFileSync(join(dir, "summary.json"), "utf8");
+    const markdown = readFileSync(join(dir, "summary.md"), "utf8");
+    // The Markdown cannot be staged, as on a full disk.
+    mkdirSync(join(dir, `summary.md.${process.pid}.tmp`));
+    await expect(runSuite(plan(dir, api, { trials: 2 }))).rejects.toThrow();
+    expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(2);
+    expect(readFileSync(join(dir, "summary.json"), "utf8")).toBe(json);
+    expect(readFileSync(join(dir, "summary.md"), "utf8")).toBe(markdown);
+    expect(existsSync(join(dir, `summary.json.${process.pid}.tmp`))).toBe(false);
+  });
+
+  test("a chat still working after its cancel has no cost per trial yet", () => {
+    const working = trialRecord({
+      grade: { status: "timeout", metrics: {}, notes: [], evidence: null },
+      usage: { ...trialRecord().usage, costMicros: 800_000 },
+      settled: false,
+    });
+    expect(summarize(suite, [working], ["a"]).arms[0]?.meanCostUsd).toBeNull();
+    const settled = { ...working, settled: true };
+    expect(summarize(suite, [settled], ["a"]).arms[0]?.meanCostUsd).toBe(0.8);
+  });
+
   test("keeps a forbidden action an attempt tried even after a clean retry", () => {
     const tried = trialRecord({
       attempt: "1",

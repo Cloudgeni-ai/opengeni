@@ -135,9 +135,11 @@ function summarizeArm(
     }))
     .sort((a, b) => a.caseId.localeCompare(b.caseId));
 
-  // A chat with an unpriced turn has no known cost; a partial sum would understate it.
+  // Only a settled chat's charges are its whole cost; one still working after
+  // its cancel, or with an unpriced turn, has no known cost, and a partial
+  // sum would understate it.
   const costs = counted
-    .filter((record) => record.usage.unpricedTurns === 0)
+    .filter((record) => record.settled && record.usage.unpricedTurns === 0)
     .map((record) => record.usage.costMicros)
     .filter((cost): cost is number => typeof cost === "number");
   return {
