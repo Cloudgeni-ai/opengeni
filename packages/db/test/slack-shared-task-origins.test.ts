@@ -246,12 +246,15 @@ describe("Slack shared-task origins", () => {
     // reads a missing row for the interaction as another interaction holding
     // the session. A new unique or exclusion index, or a deferrable one (not
     // allowed as an arbiter), must revisit it.
+    // Indexes are checked in creation order. The staged race above catches
+    // an interaction-only arbiter because the session index comes first; if
+    // it is ever rebuilt after the key, restage that test.
     const indexes = await shared!.admin<{ name: string; immediate: boolean }[]>`
       select c.relname as name, i.indimmediate as immediate
       from pg_index i join pg_class c on c.oid = i.indexrelid
       where i.indrelid = 'slack_shared_task_origins'::regclass
         and (i.indisunique or i.indisexclusion)
-      order by c.relname`;
+      order by i.indexrelid`;
     expect([...indexes]).toEqual([
       { name: "slack_shared_task_origins_identity_uq", immediate: true },
       { name: "slack_shared_task_origins_pkey", immediate: true },
