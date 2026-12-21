@@ -17,6 +17,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -151,6 +152,45 @@ export function ApprovalStackChromeProvider({
   return <ApprovalStack.Provider value={value}>{children}</ApprovalStack.Provider>;
 }
 
+/** Only the bounded approval stack scrolls. Watch the contents too: expanding
+ * a value can change the scroll range without resizing the viewport. */
+function ReviewScroller({ children, className }: { children: ReactNode; className: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ above: false, below: false });
+  useLayoutEffect(() => {
+    const body = ref.current!;
+    const measure = () => {
+      const above = body.scrollTop > 1;
+      const below = body.scrollHeight - body.clientHeight - body.scrollTop > 1;
+      setEdges((prev) => (prev.above === above && prev.below === below ? prev : { above, below }));
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(body);
+    observer?.observe(body.firstElementChild!);
+    body.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      observer?.disconnect();
+      body.removeEventListener("scroll", measure);
+    };
+  }, []);
+  const scrollable = edges.above || edges.below;
+  const mask = scrollable
+    ? `linear-gradient(to bottom, ${edges.above ? "transparent, black min(24px, 25%)" : "black"}, ${edges.below ? "black max(75%, 100% - 24px), transparent" : "black"})`
+    : undefined;
+  return (
+    <div
+      ref={ref}
+      data-og-review-body=""
+      className={cn("min-h-0 min-w-0 overflow-y-auto overscroll-contain", className)}
+      tabIndex={scrollable ? 0 : undefined}
+      style={{ maskImage: mask, WebkitMaskImage: mask, scrollPaddingBlock: "min(24px, 25%)" }}
+    >
+      <div>{children}</div>
+    </div>
+  );
+}
+
 /**
  * Card chrome shared by the review, its loading state and its load failure:
  * a quiet status line, the action as the heading, the facts, then the
@@ -203,6 +243,7 @@ export function ToolReviewFrame({
         className={cn(
           "flex min-w-0 flex-col",
           fit && "shrink-0",
+          fit && children && "pb-3",
           bare ? "pb-1" : cn(decisionCardPad, "pt-3.5", !children && !hasFooter && "pb-4"),
         )}
       >
@@ -249,11 +290,14 @@ export function ToolReviewFrame({
           {title}
         </h3>
       </header>
-      {children ? (
+      {children && fit ? (
+        <ReviewScroller className={cn(decisionCardPad, !hasFooter && "pb-4")}>
+          {children}
+        </ReviewScroller>
+      ) : children ? (
         <div
           className={cn(
             "min-w-0",
-            fit && "min-h-0 overflow-y-auto overscroll-contain",
             bare ? "pt-2" : cn(decisionCardPad, "pt-3", !hasFooter && "pb-4"),
           )}
           data-og-review-body=""

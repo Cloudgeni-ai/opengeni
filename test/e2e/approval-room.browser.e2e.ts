@@ -124,6 +124,51 @@ describe("approval card room", () => {
     }
   }, 60_000);
 
+  test("an expanded review keeps its title gap and indicates which edges have more to read", async () => {
+    const { page } = await open({ width: 390, height: 844 }, "rows=4&expand=1");
+    try {
+      const body = page.locator("[data-og-review-body]");
+      const mask = () => body.evaluate((node) => getComputedStyle(node).maskImage);
+      expect(await mask()).toBe("none");
+      await page.getByRole("button", { name: "Show all" }).click();
+      await page.waitForFunction(
+        () => document.querySelector("[data-og-review-body]")?.getAttribute("tabindex") === "0",
+      );
+      const first = await mask();
+      expect(first).not.toBe("none");
+      await body.evaluate((node) => {
+        node.scrollTop = 20;
+      });
+      await page.waitForFunction(
+        (before) =>
+          getComputedStyle(document.querySelector("[data-og-review-body]")!).maskImage !== before,
+        first,
+      );
+      const middle = await mask();
+      const metrics = (await page.evaluate(() => window.approvalRoom!.metrics()))!;
+      expect(metrics.body.top - metrics.title.bottom).toBeGreaterThanOrEqual(8);
+      expectInView(metrics);
+      await body.press("End");
+      await page.waitForFunction(
+        (before) =>
+          getComputedStyle(document.querySelector("[data-og-review-body]")!).maskImage !== before,
+        middle,
+      );
+      expect(await mask()).not.toBe(first);
+      const last = (await page.locator("[data-og-review-field]").last().boundingBox())!;
+      expect(last.y + last.height).toBeLessThanOrEqual(metrics.body.bottom + 1);
+      expect(last.y).toBeGreaterThan(metrics.body.top);
+      await page.getByRole("button", { name: "Show less" }).click();
+      await page.waitForFunction(
+        () => !document.querySelector("[data-og-review-body]")?.hasAttribute("tabindex"),
+      );
+      expect(await mask()).toBe("none");
+      expectInView((await page.evaluate(() => window.approvalRoom!.metrics()))!);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   test("the room comes from the layout, not a share of the column", async () => {
     // Six long rows overflowed the old 40% cap on a 1200-pixel window.
     const { page, metrics } = await open(tall, "rows=6&long=1");
