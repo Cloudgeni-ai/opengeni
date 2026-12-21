@@ -1319,7 +1319,12 @@ policy and responses, and `text-choice-event.ts` for both history and streams.
 `text-choice-tools.ts` projects optional host effects after a server-only
 event read (`packages/db/src/session-tool-event-bindings.ts`) matches the
 accepted connection and the exact attempt's catalog, including resumed approvals.
-Only `text-choice-fetch.ts` adapts this wire format for the existing composer.
+Only `text-choice-fetch.ts` adapts this wire format for the existing composer,
+including stable public IDs for level and speed combinations. Optional companion
+projections live behind the server-only `@opengeni/sdk/text-choice-features`
+entry so the browser does not load the contracts runtime. `text-choice-apps.ts`
+projects pinned display documents and app data; `text-choice-app-tools.ts` binds
+gateway invocations to allowed definitions and host-selected public results.
 
 ### 3.11 Work discovery remains advisory and permission-first
 

@@ -7207,7 +7207,8 @@
       "method": "GET",
       "path": "/v1/workspaces/:workspaceId/interaction-interventions/:interventionId",
       "sdk": [
-        "OpenGeniClient.getInteractionIntervention"
+        "OpenGeniClient.getInteractionIntervention",
+        "browserInterventionOrigin"
       ],
       "request": [],
       "response": [
@@ -12024,7 +12025,8 @@
       "path": "/v1/workspaces/:workspaceId/tools/resolve",
       "sdk": [
         "createKnownWorkspaceTools",
-        "createSiteToolBridge"
+        "createSiteToolBridge",
+        "prepareAppTool"
       ],
       "request": [],
       "response": [
@@ -45303,6 +45305,9 @@
       "WorkspaceIdResolverOptions": "type",
       "WorkspaceIdTarget": "type"
     },
+    "@opengeni/sdk/text-choice-features": {
+      "textChoiceFeatures": "value"
+    },
     "@opengeni/sdk/this-computer": {
       "allowAgentsOnComputer": "value",
       "COMPUTER_NOT_LISTED_CODE": "value",
@@ -52583,7 +52588,9 @@
       "Refused",
       "admissionResponse",
       "context",
+      "frame",
       "message",
+      "prepareTool",
       "response"
     ],
     "ToolRequestError": [
