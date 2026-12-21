@@ -348,6 +348,19 @@ production already contain 1982.
 2064 grants them; the same release stores tool catalog entries as references,
 which the previous release already resolves. It ships once the pinned
 previous release contains 1991; production already does.
+Activity registered its three private routines in #9017 before creating them:
+an older provisioner would otherwise grant them on rollback. Migration 2086
+creates and grants them together, only after both production and the pin
+contain #9017. The previous binary reads the original facts. New readers
+also use those facts for uncovered, dirty and partial hours. To roll back,
+return to the compatible binary and leave the tables and invalidation
+triggers in place. If the previous provisioner withholds all three grants
+again, mixed replicas use original readers and pause folding. Re-run the
+new provisioner on upgrade. Verify the three grants together and check
+activity_scopes.retry_after and activity_dirty_hours before judging latency.
+The worker seeds existing workspaces by primary key after DDL commits. A
+failed replacement rolls back before the worker records a per-workspace
+cooldown; all affected intervals still use source data.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 2036 created the six workspace archive retirement definers withheld and 2081

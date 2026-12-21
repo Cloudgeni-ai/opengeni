@@ -4489,6 +4489,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "activity_usage_hours",
     "activity_dirty_hours",
     "activity_scopes",
+    "activity_seed",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4533,7 +4534,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       /event_ingress_routes|runtime definer/.test(violation),
     );
 
-  test("Activity accepts the original schema and future grants, never orphaned functions", () => {
+  test("Activity requires grants on the expanded schema and rejects orphaned functions", () => {
     const posture = eventPosture(true);
     const activity = posture.privateRoutines.filter(
       (entry) => entry.name.includes("activity_") && entry.name.includes("hours_v1("),
@@ -4541,7 +4542,14 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     expect(activity).toHaveLength(3);
     expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
     for (const entry of activity) entry.execute = false;
-    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+    const degraded = activity.map(
+      (entry) => `runtime role lacks EXECUTE on private routine ${entry.name}`,
+    );
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual(degraded);
+    expect(runtimePosture.classifyRuntimeDatabasePosture(posture, eventOptions)).toEqual({
+      fatal: [],
+      degraded,
+    });
     posture.privateTables = posture.privateTables.filter(
       (table) => !table.name.startsWith("activity_"),
     );
@@ -4644,9 +4652,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-      "maintain_activity_hours_v1()",
-      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
-      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

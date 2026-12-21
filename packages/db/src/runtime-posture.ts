@@ -244,12 +244,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-  // Register before creation: an older role provisioner grants all private
-  // functions except its own deferral list. Even ungranted definitions would
-  // break rollback if that provisioner ran again.
-  "maintain_activity_hours_v1()",
-  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
-  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -429,6 +423,7 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_chat_dims",
   ],
   "maintain_activity_hours_v1()": [
+    "opengeni_private.activity_seed",
     "opengeni_private.activity_model_hours",
     "opengeni_private.activity_usage_hours",
     "opengeni_private.activity_dirty_hours",
