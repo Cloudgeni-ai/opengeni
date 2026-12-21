@@ -884,9 +884,14 @@ test("session cost sums each tree's debits through the ledger's idempotency inde
 
 test("Console counts activity that advanced on the event cursor alone", async () => {
   const { accountId, managedId } = await organization();
+  const ownerSubjectId = `external_user:${crypto.randomUUID()}`;
   const active = await session(accountId, managedId, {
     title: "Active end user",
-    ownerSubjectId: `external_user:${crypto.randomUUID()}`,
+    ownerSubjectId,
+  });
+  const atCutoff = await session(accountId, managedId, {
+    title: "Same end user at the start of the window",
+    ownerSubjectId,
   });
   const idle = await session(accountId, managedId, {
     title: "Idle end user",
@@ -904,7 +909,8 @@ test("Console counts activity that advanced on the event cursor alone", async ()
       where workspace_id = ${managedId}`;
     await tx`update session_event_cursors set activity_at = case session_id
       when ${active}::uuid then '2026-01-03T00:00:00Z'::timestamptz
-      when ${idle}::uuid then '2026-01-01T00:00:00Z'::timestamptz
+      when ${atCutoff}::uuid then '2026-01-02T00:00:00Z'::timestamptz
+      when ${idle}::uuid then '2026-01-01T23:59:59.999Z'::timestamptz
       when ${privateId}::uuid then '2026-01-04T00:00:00Z'::timestamptz
       else activity_at end
       where workspace_id = ${managedId}`;
@@ -916,7 +922,17 @@ test("Console counts activity that advanced on the event cursor alone", async ()
     { since: "2026-01-02T00:00:00Z", until: "2026-01-05T00:00:00Z" },
     { endUsersFor: new Set([managedId]) },
   );
-  expect(counts.sessions.get(managedId)).toBe(1);
+  const page = await listConsoleSessions(client.db, {
+    accountId,
+    workspaces: [{ id: managedId, name: "Product tenant" }],
+    limit: 10,
+    cursor: null,
+    q: null,
+    includeContent: false,
+  });
+  expect(page.sessions.map((row) => row.id)).toEqual([active, atCutoff, idle]);
+  expect(counts.sessions.get(managedId)).toBe(2);
   expect(counts.endUsers).toBe(1);
   expect(counts.lastActivity.get(managedId)).toBe("2026-01-03T00:00:00.000Z");
+  expect(counts.lastActivity.get(managedId)).toBe(page.sessions[0]!.updatedAt);
 });
