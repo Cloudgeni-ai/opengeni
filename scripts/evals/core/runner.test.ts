@@ -307,6 +307,20 @@ describe("resuming a run", () => {
     expect(records.filter((record) => record.grade.status === "valid")).toHaveLength(2);
   });
 
+  test("a manifest write that fails leaves the previous run.json whole", async () => {
+    const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 0) });
+    const dir = runDir(manifest(), []);
+    const before = readFileSync(join(dir, "run.json"), "utf8");
+    // The temporary file cannot be written: the write fails as a full disk would.
+    mkdirSync(join(dir, `run.json.${process.pid}.tmp`));
+    await expect(runSuite(plan(dir, api, { trials: 2 }))).rejects.toThrow();
+    expect(readFileSync(join(dir, "run.json"), "utf8")).toBe(before);
+    expect(createKeys).toEqual([]);
+    rmSync(join(dir, `run.json.${process.pid}.tmp`), { recursive: true });
+    await runSuite(plan(dir, api, { trials: 2 }));
+    expect(createKeys).toHaveLength(2);
+  });
+
   test("a new attempt is written down before its chat is created", async () => {
     const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 0) });
     const dir = runDir(manifest(), []);
@@ -790,6 +804,27 @@ describe("regrading", () => {
 });
 
 describe("the report", () => {
+  const broken = (): WordCase[] => {
+    throw new Error("cases/hello.json does not parse");
+  };
+  test("a report that fails to render leaves both previous summaries as they were", async () => {
+    const { api } = fakeApi({ events: () => finishedChat("hello", 0) });
+    const dir = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(dir, api));
+    const json = readFileSync(join(dir, "summary.json"), "utf8");
+    const markdown = readFileSync(join(dir, "summary.md"), "utf8");
+    // Trial 2 is recorded, then the case files no longer parse.
+    await expect(
+      runSuite(plan(dir, api, { trials: 2, suite: { ...suite, loadCases: broken } })),
+    ).rejects.toThrow(/parse/);
+    expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(2);
+    expect(readFileSync(join(dir, "summary.json"), "utf8")).toBe(json);
+    expect(readFileSync(join(dir, "summary.md"), "utf8")).toBe(markdown);
+    expect(() => reportSuite({ ...suite, loadCases: broken }, dir, "unused")).toThrow(/parse/);
+    expect(readFileSync(join(dir, "summary.json"), "utf8")).toBe(json);
+    expect(readFileSync(join(dir, "summary.md"), "utf8")).toBe(markdown);
+  });
+
   test("keeps a forbidden action an attempt tried even after a clean retry", () => {
     const tried = trialRecord({
       attempt: "1",

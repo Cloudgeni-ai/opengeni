@@ -115,11 +115,13 @@ skipped and harness errors run again. One run, regrade or report works on a
 run directory at a time: `run.lock` is a SQLite write lock the operating system
 releases when the process ends, so a crashed run never leaves a stale lock.
 An attempt replayed after a crash whose transcript was already saved is
-settled, not watched again, so it keeps how it ended. Transcripts are
-written to a temporary file and renamed, so a crash never leaves half of
-one; one that cannot be read is kept as evidence only, never scored. If a
-worker fails, the others take no more trials and finish the one they have
-before the run ends and releases its lock. A journal line cut short (a full
+settled, not watched again, so it keeps how it ended. Transcripts, `run.json`
+and the summaries are written to a temporary file and renamed, so a crash
+never leaves half of one; the two summaries are both rendered before either
+is replaced, so a failed render keeps the previous pair. A transcript that
+cannot be read is kept as evidence only, never scored. If a worker fails,
+the others take no more trials and finish the one they have before the run
+ends and releases its lock. A journal line cut short (a full
 disk, a crash) is not an entry: readers skip it, and the next run or regrade
 moves it to `<journal>.partial` before it appends. An attempt line is written
 before its create is sent, so a cut one means the create never went out; an

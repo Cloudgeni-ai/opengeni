@@ -176,15 +176,19 @@ export function openAttempts(
 }
 
 /**
- * Writes a transcript whole or not at all: to a temporary file in the same
- * directory, then renamed over the old one, so a crash never leaves half a
- * file.
+ * Writes a file whole or not at all: to a temporary file in the same
+ * directory, then renamed over the old one, so a crash or a full disk never
+ * leaves half of it. Transcripts, `run.json` and the summaries go this way.
  */
-function writeTranscript(file: string, transcript: Transcript) {
+function writeWhole(file: string, text: string) {
   mkdirSync(dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(transcript, null, 2));
+  writeFileSync(temporary, text);
   renameSync(temporary, file);
+}
+
+function writeTranscript(file: string, transcript: Transcript) {
+  writeWhole(file, JSON.stringify(transcript, null, 2));
 }
 
 /**
@@ -538,9 +542,12 @@ export function reportSuite<C extends EvalCase>(suite: Suite<C>, outDir: string,
 export function writeReport<C extends EvalCase>(suite: Suite<C>, outDir: string, casesDir: string) {
   const records = readRecords(join(outDir, "results.jsonl"));
   const summary = summarize(suite, records, armOrder(outDir));
-  writeFileSync(join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+  // Both are rendered before either is replaced, so a failure (a case file
+  // that no longer parses) leaves the previous pair as it was.
   const text = renderSummary(suite, summary, records, suite.loadCases(casesDir));
-  writeFileSync(join(outDir, "summary.md"), text);
+  const json = JSON.stringify(summary, null, 2);
+  writeWhole(join(outDir, "summary.json"), json);
+  writeWhole(join(outDir, "summary.md"), text);
   console.log(text.split("\n## Cases")[0]);
   console.log(`wrote summary.md and summary.json in ${outDir}`);
 }
@@ -624,7 +631,7 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   const { api, workspaceId, appUrl, caller } = await plan.connect();
   const frozen = manifest(workspaceId);
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, "run.json"), JSON.stringify(frozen, null, 2));
+  writeWhole(join(outDir, "run.json"), JSON.stringify(frozen, null, 2));
   if (!caller.person) {
     console.log(
       "API key: trials cannot turn learning off themselves; the workspace's Agent learning setting applies to instructions and Skills.",
