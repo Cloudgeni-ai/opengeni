@@ -847,3 +847,83 @@ test("a subscriber kept on an older price sees what they pay, not the plan's cur
   );
   expect(summary?.textContent).toStartWith("$20 / month · ");
 });
+
+function legacyProps(plan: ReturnType<typeof previewPlan>, catalogPlan = plan) {
+  return {
+    client: clientFixture() as unknown as ChatClient<OpenGeniBrowserClient>,
+    accountId: "org-a",
+    returnUrl: "https://console.example.test/workspaces/a/organization?section=billing",
+    catalog: {
+      accountId: "org-a",
+      revision: 1,
+      plans: previewPlans.map((item) =>
+        item.key === "pro" ? { ...item, monthlyPriceMicros: 100_000_000 } : item,
+      ),
+      plan: catalogPlan,
+      subscribedMonthlyPriceMicros: 20_000_000,
+    },
+    plan,
+    canManage: true,
+    supportEmail: "support@example.test",
+    onChanged: () => {},
+  };
+}
+function planCard(container: HTMLElement, label: string) {
+  return [...container.querySelectorAll('[data-slot="plan-card"]')].find(
+    (item) => item.querySelector("h3")?.textContent === label,
+  );
+}
+
+test("the current plan's card shows the older price too, and what new subscribers pay", async () => {
+  const container = await mount(<SubscriptionPlans {...legacyProps(previewPlan("pro"))} />);
+  const pro = planCard(container, "Pro");
+  expect(pro?.textContent).toContain("Current");
+  expect(pro?.textContent).toContain("$20/ month");
+  expect(pro?.textContent).toContain("Your price. New subscribers pay $100 / month.");
+  // Other plans keep the prices anyone pays for them.
+  expect(planCard(container, "Max")?.textContent).not.toContain("Your price");
+});
+
+test("an older price read for another plan is not shown after an upgrade", async () => {
+  const container = await mount(
+    <SubscriptionPlans {...legacyProps(previewPlan("max"), previewPlan("pro"))} />,
+  );
+  const max = previewPlans.find((item) => item.key === "max")!;
+  const summary = [...container.querySelectorAll("p")].find((p) =>
+    p.textContent?.includes(" / month · "),
+  );
+  expect(summary?.textContent).toStartWith(`$${max.monthlyPriceMicros! / 1_000_000} / month · `);
+  expect(container.textContent).not.toContain("Your price");
+  expect(planCard(container, "Pro")?.textContent).toContain("$100/ month");
+});
+
+function PlanKeyGate({
+  client,
+  planKey,
+}: {
+  client: ChatClient<OpenGeniBrowserClient>;
+  planKey: string;
+}) {
+  const { catalog } = useSubscriptionCatalog(client, "org-a", "a", previewPlan(planKey));
+  return <div>{catalog ? `Catalog for ${catalog.plan?.key}` : "No catalog"}</div>;
+}
+test("a plan change reads the catalog again and keeps the old one on screen meanwhile", async () => {
+  const client = clientFixture();
+  const typed = client as unknown as ChatClient<OpenGeniBrowserClient>;
+  await mount(<PlanKeyGate client={typed} planKey="pro" />);
+  expect(document.body.textContent).toBe("Catalog for pro");
+  let resolve!: (value: Awaited<ReturnType<typeof client.getBillingSubscriptionPlans>>) => void;
+  client.getBillingSubscriptionPlans.mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  await act(async () => root!.render(<PlanKeyGate client={typed} planKey="max" />));
+  expect(client.getBillingSubscriptionPlans).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toBe("Catalog for pro");
+  await act(async () =>
+    resolve({ accountId: "org-a", revision: 1, plans: previewPlans, plan: previewPlan("max") }),
+  );
+  expect(document.body.textContent).toBe("Catalog for max");
+});
