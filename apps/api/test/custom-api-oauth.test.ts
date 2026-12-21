@@ -806,6 +806,20 @@ describe("custom API sign-in", () => {
     });
     expect(stored?.credential.refresh_token).toBe("refresh-1");
 
+    // A new sign-in to the same account that grants less leaves the
+    // Connection, which an install may depend on, untouched.
+    const [before] = connections;
+    fixture.setScope("openid");
+    const narrower = await signIn();
+    expect(narrower.get("custom_api_oauth")).toBe("error");
+    expect(narrower.get("reason")).toBe("narrower_grant");
+    const [after] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN && item.status !== "revoked");
+    expect(after!.version).toBe(before!.version);
+    expect(after!.grantedScopes).toEqual(["api://example-api/access_as_user"]);
+    fixture.setScope("api://example-api/access_as_user");
+
     // Another account is another Connection.
     fixture.setIssueRefreshToken(true);
     fixture.setIdTokenClaims({

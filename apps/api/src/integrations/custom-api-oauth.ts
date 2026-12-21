@@ -134,6 +134,7 @@ export type CustomApiOAuthFailureReason =
   | "token_exchange_failed"
   | "account_mismatch"
   | "connection_conflict"
+  | "narrower_grant"
   | "not_authorized"
   | "provider_unavailable"
   | "persistence_failed";
@@ -627,6 +628,16 @@ export async function completeCustomApiOAuth(
     });
     // RFC 6749 section 5.1: a response without `scope` granted what was asked.
     const grantedScopes = token.scopes.length > 0 ? token.scopes : [...app.scopes];
+    // A new sign-in continues on the account's Connection only when it keeps
+    // every scope that Connection holds: an install using it may need them.
+    // A narrower grant leaves it untouched; an explicit reconnect may narrow it.
+    if (
+      existing &&
+      !state.connectionId &&
+      existing.grantedScopes.some((scope) => !grantedScopes.includes(scope))
+    ) {
+      throw new CustomApiOAuthCallbackError("narrower_grant");
+    }
     // A provider may omit a new refresh token on a repeated sign-in. The
     // reconnected Connection keeps its earlier one only when that token
     // belongs to the same client (same app generation, client ID and token

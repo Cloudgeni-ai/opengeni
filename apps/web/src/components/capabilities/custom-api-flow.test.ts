@@ -1079,6 +1079,7 @@ describe("custom API sign-in app form", () => {
 
   test("callback reasons read as words", () => {
     expect(customApiOAuthFailureMessage("provider_denied")).toContain("cancelled");
+    expect(customApiOAuthFailureMessage("narrower_grant")).toContain("more access");
     expect(customApiOAuthFailureMessage("something_new")).toBe(
       "The sign-in didn't finish. Try again.",
     );
