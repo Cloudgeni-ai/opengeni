@@ -1139,6 +1139,9 @@ const ComputerActionBatchReceipt = z
     /** An action of the batch delivered raw input (a key press, a click)
      * with nothing confirming that the app acted on it. */
     unconfirmedInput: ComputerActionReceipt.shape.unconfirmedInput,
+    /** The weakest commit of the values the batch's actions wrote or typed,
+     * when an app is not known to have taken one (see ComputerActionReceipt). */
+    valueCommit: ComputerActionReceipt.shape.valueCommit,
   })
   .strict();
 const ComputerActOutput = z.union([ComputerActionReceipt, ComputerActionBatchReceipt]);
@@ -4761,6 +4764,7 @@ async function actInComputerBatch(
   const steps: z.output<typeof ComputerActionBatchReceipt>["steps"] = [];
   const roleStandIns: NonNullable<z.output<typeof ComputerActionBatchReceipt>["roleStandIns"]> = [];
   let unconfirmedInput = false;
+  let valueCommit: "not_committed" | "unproven" | undefined;
   for (const [index, action] of actions.entries()) {
     const stepOperationId = derivedOperationId("computer-batch", operationId, String(index));
     let receipt: Receipt | null = null;
@@ -4854,6 +4858,7 @@ async function actInComputerBatch(
     for (const standIn of receipt.roleStandIns ?? [])
       roleStandIns.push({ ...standIn, actionIndex: index });
     if (receipt.unconfirmedInput) unconfirmedInput = true;
+    if (receipt.valueCommit && valueCommit !== "not_committed") valueCommit = receipt.valueCommit;
     if (receipt.observation) observation = receipt.observation;
     if (receipt.state !== "completed") {
       observedAfterLastAction = receipt.observation !== null;
@@ -4883,6 +4888,7 @@ async function actInComputerBatch(
     observationPrecedesStop: !observedAfterLastAction && observation !== null,
     ...(roleStandIns.length ? { roleStandIns } : {}),
     ...(unconfirmedInput ? { unconfirmedInput: true as const } : {}),
+    ...(valueCommit ? { valueCommit } : {}),
   };
 }
 
@@ -4998,6 +5004,7 @@ async function actInComputerNativeBatch(
     observationPrecedesStop: false,
     ...(receipt.roleStandIns?.length ? { roleStandIns: receipt.roleStandIns } : {}),
     ...(receipt.unconfirmedInput ? { unconfirmedInput: true as const } : {}),
+    ...(receipt.valueCommit ? { valueCommit: receipt.valueCommit } : {}),
   };
 }
 

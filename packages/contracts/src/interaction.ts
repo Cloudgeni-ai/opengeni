@@ -4165,6 +4165,11 @@ export const COMPUTER_ACTION_RECEIPT_STAND_INS_PARAMETER = "receiptRoleStandIns"
  * {@link COMPUTER_ACTION_RECEIPT_STAND_INS_PARAMETER}. */
 export const COMPUTER_ACTION_RECEIPT_UNCONFIRMED_INPUT_PARAMETER = "receiptUnconfirmedInput";
 
+/** Query parameter by which a caller asks a computer controller to include
+ * `valueCommit` in an action receipt, on the same terms as
+ * {@link COMPUTER_ACTION_RECEIPT_STAND_INS_PARAMETER}. */
+export const COMPUTER_ACTION_RECEIPT_VALUE_COMMIT_PARAMETER = "receiptValueCommit";
+
 export const ComputerActionReceipt = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -4191,6 +4196,15 @@ export const ComputerActionReceipt = /* @__PURE__ */ defineSchema(() =>
        * it. Present only when the controller supports it and the caller asked
        * for it; never persisted in the controller's operation journal. */
       unconfirmedInput: z.literal(true).optional(),
+      /** The action wrote a value or typed text that its driver could not
+       * confirm the app took: "not_committed" when the edit could not be
+       * ended or the app replaced the value when it ended, "unproven" when
+       * nothing but the field reading the value back shows the app took it.
+       * The weaker of its writes'; absent when every write was confirmed or
+       * the driver said nothing. Present only when the controller supports it
+       * and the caller asked for it; never persisted in the controller's
+       * operation journal. */
+      valueCommit: z.enum(["not_committed", "unproven"]).optional(),
     })
     .strict()
     .superRefine((receipt, context) => {

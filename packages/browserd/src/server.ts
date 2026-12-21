@@ -19,6 +19,7 @@ import {
   BROWSER_CONTROL_PORT,
   COMPUTER_ACTION_RECEIPT_STAND_INS_PARAMETER,
   COMPUTER_ACTION_RECEIPT_UNCONFIRMED_INPUT_PARAMETER,
+  COMPUTER_ACTION_RECEIPT_VALUE_COMMIT_PARAMETER,
   BROWSER_PROFILE_ARTIFACT_FORMAT,
   BrowserActionCommand,
   BrowserDownloadExportRequest,
@@ -1213,8 +1214,8 @@ export class BrowserControlServer {
         async () => await supervisor.action(command),
       );
       // Older clients parse receipts strictly. Return role stand-ins and
-      // unconfirmed input only to a caller that asked for each.
-      const { roleStandIns, unconfirmedInput, ...plain } = receipt;
+      // unconfirmed input and value commits only to a caller that asked for each.
+      const { roleStandIns, unconfirmedInput, valueCommit, ...plain } = receipt;
       return success({
         ...plain,
         ...(roleStandIns &&
@@ -1224,6 +1225,10 @@ export class BrowserControlServer {
         ...(unconfirmedInput &&
         url.searchParams.get(COMPUTER_ACTION_RECEIPT_UNCONFIRMED_INPUT_PARAMETER) === "1"
           ? { unconfirmedInput }
+          : {}),
+        ...(valueCommit &&
+        url.searchParams.get(COMPUTER_ACTION_RECEIPT_VALUE_COMMIT_PARAMETER) === "1"
+          ? { valueCommit }
           : {}),
       });
     }

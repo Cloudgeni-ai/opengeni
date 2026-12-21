@@ -1471,6 +1471,11 @@ export type ComputerActionReceipt = {
   /** The action sent raw input (a click or a key press) that its driver
    * reported as delivered without any confirmation that the app acted on it. */
   unconfirmedInput?: true | undefined;
+  /** The action wrote a value or typed text that its driver could not
+   * confirm the app took: "not_committed" when the edit could not be ended or
+   * the app replaced the value when it ended, "unproven" when nothing but the
+   * field reading the value back shows the app took it. */
+  valueCommit?: "not_committed" | "unproven" | undefined;
 };
 
 /** An action that named a button or link by role and name, when nothing of

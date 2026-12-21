@@ -5278,6 +5278,218 @@ describe("interaction attempt tools", () => {
     expect((confirmed.content[0] as { text: string }).text).not.toContain(line);
   });
 
+  test("a Computer batch says when text it typed is not known to have been taken, run at once or action by action", async () => {
+    const target = computerTarget();
+    const reading = {
+      ...computerObservation(target),
+      semantic: {
+        kind: "snapshot" as const,
+        roots: [{ ref: "e1", role: "textbox", name: "Name", states: [], actions: ["set_value"] }],
+        nodeCount: 1,
+      },
+    };
+    // What each call to the computer reports, in order.
+    let commits: ("not_committed" | "unproven" | undefined)[] = [];
+    let sent = 0;
+    const definitions = (batches: boolean) =>
+      createInteractionAttemptToolDefinitions({
+        transport: partialTransport({
+          getComputerActionReceipt: noRecordedReceipt,
+          getComputerSession: async () => ({ capabilities: { actionBatches: batches } }) as never,
+          listComputerTargets: async () => ({ targets: [target] }) as never,
+          observeComputerTarget: async () => ({ ...reading, observationId: randomUUID() }),
+          actInComputer: async (_workspaceId, _computerSessionId, value) => {
+            sent += 1;
+            const commit = commits.shift();
+            return {
+              ...computerReceipt(value.operationId, { ...reading, observationId: randomUUID() }),
+              ...(commit ? { valueCommit: commit } : {}),
+            };
+          },
+        }),
+        workspaceId,
+        sessionId,
+        selectedTools: ["computer_act"],
+        permissions: ["sessions:control"],
+      });
+    // The computer runs a batch as one operation, or the tool runs it action
+    // by action.
+    const native = definitions(true)[0]!;
+    const sequential = definitions(false)[0]!;
+    const typeText = { type: "keyboard" as const, action: "type" as const, value: "Lovelace" };
+    const enter = { type: "keyboard" as const, action: "press" as const, value: "Enter" };
+    const act = async (tool: typeof native, actions: unknown[]) => {
+      const before = sent;
+      const result = await tool.execute(
+        { computerSessionId, targetId: target.id, action: { type: "batch", actions } },
+        { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+      );
+      return {
+        receipt: result.structuredContent as {
+          valueCommit?: string;
+          steps: { state: string }[];
+        },
+        text: (result.content[0] as { text: string }).text,
+        sent: sent - before,
+      };
+    };
+    const line =
+      "The app did not keep what an action of this batch wrote: its edit could not be ended, or the app replaced the value when it ended, even if the field shows it. Check what the app shows before writing it again.";
+    commits = ["not_committed"];
+    const atOnce = await act(native, [typeText, enter]);
+    expect(atOnce.receipt.valueCommit).toBe("not_committed");
+    expect(atOnce.text.split("\n")[1]).toBe(line);
+    // Action by action, the weaker of the actions' commits. Typed text the
+    // app is not known to have taken does not stop a Return after it, which
+    // is often what makes the field take it.
+    commits = ["unproven", "not_committed"];
+    const typed = await act(sequential, [typeText, typeText, enter]);
+    expect(typed.sent).toBe(3);
+    expect(typed.receipt.steps.map((step) => step.state)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    expect(typed.receipt.valueCommit).toBe("not_committed");
+    expect(typed.text).toContain(line);
+    commits = [undefined, "unproven"];
+    expect((await act(sequential, [typeText, typeText])).receipt.valueCommit).toBe("unproven");
+    // Committed or unreported text runs on, whichever way the batch runs.
+    for (const tool of [native, sequential]) {
+      commits = [];
+      const committed = await act(tool, [typeText, enter]);
+      expect(committed.receipt).not.toHaveProperty("valueCommit");
+      expect(committed.receipt.steps.at(-1)?.state).toBe("completed");
+      expect(committed.text).not.toContain("wrote");
+    }
+    expect(commits).toEqual([]);
+  });
+
+  test("a Computer batch run action by action never submits a value set that its app is not known to have taken, in any position, retried, or recovered from a lost reply", async () => {
+    const target = computerTarget();
+    const reading = {
+      ...computerObservation(target),
+      semantic: {
+        kind: "snapshot" as const,
+        roots: [{ ref: "e1", role: "textbox", name: "Name", states: [], actions: ["set_value"] }],
+        nodeCount: 1,
+      },
+    };
+    // A computer as the controller answers: it journals each operation's
+    // receipt, answers the same operation again from the journal without
+    // acting, and ends a set_value its app is not known to have taken with
+    // its outcome unknown.
+    const journal = new Map<string, ComputerActionReceipt>();
+    const sent: string[] = [];
+    let commit: "not_committed" | "unproven" | undefined;
+    // Whether the reply to the next action is lost after it ran.
+    let loseReply = false;
+    const [tool] = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        getComputerActionReceipt: async (_workspaceId, _computerSessionId, operationId) =>
+          journal.get(operationId) ?? (await noRecordedReceipt()),
+        getComputerSession: async () => ({ capabilities: { actionBatches: false } }) as never,
+        listComputerTargets: async () => ({ targets: [target] }) as never,
+        observeComputerTarget: async () => ({ ...reading, observationId: randomUUID() }),
+        actInComputer: async (_workspaceId, _computerSessionId, value) => {
+          let receipt = journal.get(value.operationId);
+          if (!receipt) {
+            const action = value.action;
+            const write = action.type === "semantic" && action.action === "set_value";
+            sent.push(write ? "set_value" : action.type === "keyboard" ? action.value : "?");
+            receipt = computerReceipt(value.operationId, {
+              ...reading,
+              observationId: randomUUID(),
+            });
+            if (write && commit)
+              receipt = {
+                ...receipt,
+                state: "outcome_unknown",
+                observation: null,
+                error: {
+                  code: "driver_failed",
+                  message:
+                    "The value was written, but the app did not keep the value set on e1: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again",
+                  retryable: false,
+                },
+              };
+            journal.set(value.operationId, receipt);
+          }
+          if (loseReply) {
+            loseReply = false;
+            throw new Error("socket hang up");
+          }
+          return receipt;
+        },
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_act"],
+      permissions: ["sessions:control"],
+    });
+    const setName = {
+      type: "semantic" as const,
+      locator: { kind: "ref" as const, ref: "e1" },
+      action: "set_value" as const,
+      value: "Ada",
+    };
+    const tab = { type: "keyboard" as const, action: "press" as const, value: "Tab" };
+    const enter = { type: "keyboard" as const, action: "press" as const, value: "Enter" };
+    const act = async (operationId: string, actions: unknown[]) => {
+      sent.length = 0;
+      const result = await tool!.execute(
+        { computerSessionId, targetId: target.id, action: { type: "batch", actions } },
+        { operationId, caller: { kind: "model", subjectId: "model:test" } },
+      );
+      return {
+        sent: [...sent],
+        states: (result.structuredContent as { steps: { state: string }[] }).steps.map(
+          (step) => step.state,
+        ),
+        text: (result.content[0] as { text: string }).text,
+      };
+    };
+    for (const actions of [
+      [setName, enter],
+      [tab, setName, enter],
+      [setName, setName, enter],
+    ]) {
+      const ran = actions.slice(0, actions.indexOf(setName) + 1);
+      const states = [...ran.slice(0, -1).map(() => "completed"), "outcome_unknown"];
+      for (const lost of [false, true]) {
+        commit = "not_committed";
+        loseReply = lost;
+        const operationId = randomUUID();
+        // The first call stops at the write; Enter is not sent.
+        const first = await act(operationId, actions);
+        expect(first.sent).toEqual(ran.map((action) => (action === tab ? "Tab" : "set_value")));
+        expect(first.states).toEqual(states);
+        expect(first.text).toContain("the app did not keep the value set on e1");
+        expect(first.text).toContain(
+          ran.length + 1 === actions.length
+            ? `Action ${actions.length} was not run.`
+            : `Actions ${ran.length + 1} to ${actions.length} were not run.`,
+        );
+        // The same call again, after a restart or a lost reply, reads the
+        // write's receipt from the journal: still unknown, and Enter is
+        // still not sent.
+        commit = undefined;
+        const retried = await act(operationId, actions);
+        expect(retried.sent).toEqual([]);
+        expect(retried.states).toEqual(states);
+      }
+    }
+    // A value the app took runs on to Enter, and a retry sends nothing again.
+    commit = undefined;
+    const committed = randomUUID();
+    const ran = await act(committed, [tab, setName, enter]);
+    expect(ran.sent).toEqual(["Tab", "set_value", "Enter"]);
+    expect(ran.states).toEqual(["completed", "completed", "completed"]);
+    const again = await act(committed, [tab, setName, enter]);
+    expect(again.sent).toEqual([]);
+    expect(again.states).toEqual(["completed", "completed", "completed"]);
+  });
+
   test("a browser action names the page requests that failed since the model's last reading", async () => {
     const target = browserTarget();
     const failure = (sequence: number, method: string, url: string, message: string) => ({

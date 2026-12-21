@@ -1,9 +1,10 @@
 # CUA desktop adapter
 
-The macOS and Linux adapters use CUA Driver source revision
-`473b859de3e2b1c313d8764acc22e610605cb407`: upstream `cua-driver-rs-v0.37.0`
-(`2d2f9922`, including its non-invalidating preview capture and cursor support)
-plus two Linux X11 coordinate fixes, a macOS per-action overhead fix (a hidden
+The macOS, Linux and Windows adapters use CUA Driver source revision
+`2e54c2e8548274a296cbb873701a77e055d0c762`: upstream `cua-driver-rs-v0.81.1`
+(`feb50f0d`) merged with the fork's own changes on its `opengeni/upstream-0.81`
+line, whose history lists them. They include two Linux X11 coordinate fixes, a
+macOS per-action overhead fix (a hidden
 cursor no longer glides; Electron detection no longer spawns `ps`), `run_steps`
 step reports that keep the windows each step opened, and a `run_steps` option
 (`refind_stale:false`) that stops a batch at a stale element token instead of
@@ -241,9 +242,9 @@ element hosting a WKWebView's web content, which made the first read of such
 a window omit the whole page. The window-number request made of each of the
 app's windows while finding the target window is bounded by the same deadline,
 and none is made once it has passed: the windows left count as unread.
-`@trycua/cua-driver` 0.37.0
+`@trycua/cua-driver` 0.81.1
 supplies the private-worker transport; the source-built executable performs
-desktop operations. Windows uses the published SDK's native runtime in process.
+desktop operations on every platform (`cua-driver.exe` on Windows).
 A `computer_act` batch runs as one `run_steps` call only where the worker offers
 `refind_stale`, so every step stays bound to the observation the batch was
 checked against. The exception is a later action whose role, label or text
@@ -428,11 +429,11 @@ Viewer pointer input takes a fresh capture under the serialized worker queue,
 translates coordinates, and refuses resized windows. The adapter requests structured elements
 for semantic observations. Unknown input outcomes are never automatically replayed.
 
-[Pinned source](https://github.com/Cloudgeni-ai/cua/tree/473b859de3e2b1c313d8764acc22e610605cb407/libs/cua-driver).
-The two commits on top of upstream carry the X11 coordinate corrections proposed in
-[CUA #4890](https://github.com/trycua/cua/pull/4890), rebased onto 0.37: only
+[Pinned source](https://github.com/Cloudgeni-ai/cua/tree/2e54c2e8548274a296cbb873701a77e055d0c762/libs/cua-driver).
+The fork keeps the X11 coordinate corrections proposed in
+[CUA #4890](https://github.com/trycua/cua/pull/4890): only
 Chromium's renderer-local frame is rebased, and GTK4 windows without client-side
-decorations rebuild element bounds from Window coordinates. Upstream 0.37 does
+decorations rebuild element bounds from Window coordinates. Upstream 0.81 does
 not include them; without them GTK4 controls are misplaced after a window move,
 which the isolated Linux end-to-end tests catch.
 
