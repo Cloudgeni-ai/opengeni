@@ -1172,6 +1172,146 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     expect(event).toMatchObject({ id: result.eventId, sequence: result.eventSequence });
   }, 180_000);
 
+  test("message forks read the same boundaries and copy the same rows with the jsonb mirror cleared", async () => {
+    if (!shared || !client) throw new Error("test postgres unavailable");
+    const human = await provisionManagedHuman();
+    const workspaceId = human.personalWorkspaceId;
+    const sourceSessionId = await ownedSession(human, workspaceId);
+    const effort = "medium";
+    const turns: { turnId: string; eventId: string }[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const turnId = crypto.randomUUID();
+      const eventId = crypto.randomUUID();
+      turns.push({ turnId, eventId });
+      await shared.admin`insert into session_turns (
+        id, account_id, workspace_id, session_id, trigger_event_id, temporal_workflow_id,
+        status, position, prompt, model, reasoning_effort, sandbox_backend
+      ) values (${turnId}, ${human.accountId}, ${workspaceId}, ${sourceSessionId},
+        ${eventId}, 'mirror-fork-test', 'completed', ${index + 1}, 'Question',
+        'gpt-6-astra', ${effort}, 'none')`;
+    }
+    const control = (turnId: string) => ({
+      type: "unknown",
+      providerData: { type: "configuration_update", reasoning: { effort } },
+      opengeniReasoningConfiguration: { version: 1, baselineEffort: effort, effort, turnId },
+    });
+    const [first, second, third] = turns as [
+      (typeof turns)[number],
+      (typeof turns)[number],
+      (typeof turns)[number],
+    ];
+    const replyText = "Waiting reply ø";
+    const history: [string, number, Record<string, postgres.JSONValue>][] = [
+      [first.turnId, 0.75, control(first.turnId)],
+      [first.turnId, 1, { type: "message", role: "user", content: "First question" }],
+      [first.turnId, 2, { type: "function_call", call_id: "done-1", name: "t", arguments: "{}" }],
+      [first.turnId, 3, { type: "function_call_output", call_id: "done-1", output: "ok" }],
+      [
+        first.turnId,
+        4,
+        {
+          type: "message",
+          role: "assistant",
+          content: [
+            { type: "output_text", text: "First " },
+            { type: "refusal", refusal: "skipped" },
+            { type: "output_text", text: "answer" },
+          ],
+          providerData: { z: 1, a: 2 },
+        },
+      ],
+      [second.turnId, 5, { type: "message", role: "user", content: "Second question" }],
+      [
+        second.turnId,
+        6,
+        {
+          type: "function_call",
+          callId: "wait-1",
+          name: "wait_for_input",
+          arguments: JSON.stringify({ reply: replyText }),
+        },
+      ],
+      [second.turnId, 7, { type: "function_call_result", callId: "wait-1", output: "resumed" }],
+      [third.turnId, 8, { type: "message", role: "user", content: "Third question" }],
+      [third.turnId, 9, { type: "function_call", call_id: "open-1", name: "t", arguments: "{}" }],
+      [third.turnId, 10, { type: "message", role: "assistant", content: "Mid-call answer" }],
+    ];
+    for (const [turnId, position, item] of history) {
+      await shared.admin`insert into session_history_items (
+        account_id, workspace_id, session_id, turn_id, position, item
+      ) values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId},
+        ${position}, ${shared.admin.json(item)})`;
+    }
+    const events: [string, string | null, string, Record<string, string>][] = [
+      [first.eventId, first.turnId, "user.message", { text: "First question" }],
+      [crypto.randomUUID(), first.turnId, "agent.message.completed", { text: "First answer" }],
+      [second.eventId, second.turnId, "user.message", { text: "Second question" }],
+      [
+        crypto.randomUUID(),
+        second.turnId,
+        "agent.message.completed",
+        { text: replyText, messageId: "wait_for_input:reply:wait-1" },
+      ],
+      [third.eventId, third.turnId, "user.message", { text: "Third question" }],
+      [crypto.randomUUID(), third.turnId, "agent.message.completed", { text: "Mid-call answer" }],
+    ];
+    for (const [sequence, [id, turnId, type, payload]] of events.entries()) {
+      await shared.admin`insert into session_events (
+        id, account_id, workspace_id, session_id, turn_id, sequence, type, payload
+      ) values (${id}, ${human.accountId}, ${workspaceId}, ${sourceSessionId},
+        ${turnId}, ${sequence + 1}, ${type}, ${shared.admin.json(payload)})`;
+    }
+    await shared.admin`update sessions set last_sequence = ${events.length}
+      where id = ${sourceSessionId}`;
+    const forkAt = async (sourceEventId: string) => {
+      const result = await forkSessionContent(client!.db, {
+        sourceWorkspaceId: workspaceId,
+        sourceSessionId,
+        actorSubjectId: human.subjectId,
+        destinationWorkspaceId: workspaceId,
+        destinationVisibility: "user_private",
+        workspaceSharedAcknowledged: false,
+        operationKey: crypto.randomUUID(),
+        sourceEventId,
+      });
+      const copied = await shared!.admin`select item_ordered::text as item, active, position::text
+        from session_history_items where session_id = ${result.sessionId} order by position`;
+      return { count: result.copiedHistoryItemCount, copied: [...copied] };
+    };
+    // Every boundary kind: a user message, an assistant message with array
+    // content, a wait_for_input reply; and an answer inside an open tool call.
+    const forkable = events.slice(0, 5).map(([id]) => id);
+    const unfinished = events[5]![0];
+    const withMirror = [];
+    for (const eventId of forkable) withMirror.push(await forkAt(eventId));
+    expect(withMirror.map((fork) => fork.count)).toEqual([2, 5, 6, 8, 9]);
+    await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
+
+    // Clear the jsonb mirror (what a later release stops writing) and fork again.
+    const [column] = await shared.admin<{ required: boolean }[]>`
+      select attnotnull as required from pg_attribute
+      where attrelid = 'session_history_items'::regclass and attname = 'item'`;
+    await shared.admin`alter table session_history_items alter column item drop not null`;
+    try {
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_history_items set item = null where session_id = ${sourceSessionId}`;
+      });
+      const withoutMirror = [];
+      for (const eventId of forkable) withoutMirror.push(await forkAt(eventId));
+      expect(withoutMirror).toEqual(withMirror);
+      await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
+    } finally {
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_history_items set item = item_ordered::jsonb where item is null`;
+      });
+      if (column!.required) {
+        await shared.admin`alter table session_history_items alter column item set not null`;
+      }
+    }
+  }, 180_000);
+
   test("message forks accept valid fractional reasoning controls but reject malformed and compacted history", async () => {
     if (!shared || !client) throw new Error("test postgres unavailable");
     const human = await provisionManagedHuman();

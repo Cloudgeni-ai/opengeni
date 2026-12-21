@@ -223,6 +223,51 @@ describe("active session history footprint", () => {
     // An idempotent replay inserts nothing and adds nothing.
     expect(await append(items)).toBe(true);
     expect(deltas[1]).toEqual({ jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 });
+
+    // The reported footprint never reads the jsonb mirror: with the mirror
+    // not written (what a later release does), an append reports the same.
+    const [column] = await shared.admin<{ required: boolean }[]>`
+      select attnotnull as required from pg_attribute
+      where attrelid = 'session_history_items'::regclass and attname = 'item'`;
+    await shared.admin`alter table session_history_items alter column item drop not null`;
+    await shared.admin`alter table session_history_items disable trigger a_sync_ordered_model_history`;
+    try {
+      const mirrorless = items.map((item, index) => ({ ...item, id: `mirrorless-${index}` }));
+      const appendMirrorless = (rows: Array<Record<string, unknown>>) =>
+        appendSessionHistoryItems(client.db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          sessionId: session.id,
+          turnId: claim.turn.id,
+          expectedExecutionGeneration: claim.turn.executionGeneration,
+          expectedAttemptId: attemptId,
+          items: rows.map((item, index) => ({ position: 2_000 + index, item })),
+          onAppendedFootprint: (delta) => deltas.push(delta),
+        });
+      expect(await appendMirrorless(mirrorless)).toBe(true);
+      const [mirror] = await shared.admin<{ empty: number }[]>`
+        select count(*)::int as empty from session_history_items
+        where session_id = ${session.id} and position >= 2000 and item is null`;
+      expect(mirror!.empty).toBe(mirrorless.length);
+      const afterMirrorless = await readActiveSessionHistory(
+        client.db,
+        grant.workspaceId,
+        session.id,
+      );
+      expect(deltas).toHaveLength(3);
+      expect(addActiveSessionHistoryFootprint(after.footprint, deltas[2]!)).toEqual(
+        afterMirrorless.footprint,
+      );
+    } finally {
+      await shared.admin`alter table session_history_items enable trigger a_sync_ordered_model_history`;
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_history_items set item = item_ordered::jsonb where item is null`;
+      });
+      if (column!.required) {
+        await shared.admin`alter table session_history_items alter column item set not null`;
+      }
+    }
   });
 
   test("throw mode is unchanged: an over-limit history is rejected before decoding", async () => {

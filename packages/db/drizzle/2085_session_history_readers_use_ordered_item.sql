@@ -285,9 +285,10 @@ BEGIN
         AND turn.session_id = p_source_session_id AND turn.trigger_event_id = selected_event.id;
     SELECT min(history.position), count(*) INTO boundary_position, boundary_matches
       FROM session_history_items history
+      CROSS JOIN LATERAL (SELECT history.item_ordered::jsonb AS item OFFSET 0) history_value
       WHERE history.account_id = p_account_id AND history.workspace_id = p_source_workspace_id
         AND history.session_id = p_source_session_id AND history.turn_id = selected_turn_id
-        AND (history.item_ordered::jsonb) ->> 'role' = 'user'
+        AND history_value.item ->> 'role' = 'user'
         AND NOT EXISTS (SELECT 1 FROM session_events summary_event
           WHERE summary_event.account_id = p_account_id
             AND summary_event.workspace_id = p_source_workspace_id
@@ -295,23 +296,25 @@ BEGIN
             AND summary_event.type = 'session.context.compacted'
             AND summary_event.payload ->> 'summaryPosition' = history.position::text)
         AND NOT EXISTS (SELECT 1 FROM session_history_items earlier_user
+          CROSS JOIN LATERAL (SELECT earlier_user.item_ordered::jsonb AS item OFFSET 0) earlier_user_value
           WHERE earlier_user.account_id = history.account_id
             AND earlier_user.workspace_id = history.workspace_id
             AND earlier_user.session_id = history.session_id
             AND earlier_user.turn_id = selected_turn_id
-            AND (earlier_user.item_ordered::jsonb) ->> 'role' = 'user'
+            AND earlier_user_value.item ->> 'role' = 'user'
             AND earlier_user.position < history.position);
   ELSE
     SELECT min(history.position), count(*) INTO boundary_position, boundary_matches
       FROM session_history_items history
+      CROSS JOIN LATERAL (SELECT history.item_ordered::jsonb AS item OFFSET 0) history_value
       WHERE history.account_id = p_account_id AND history.workspace_id = p_source_workspace_id
         AND history.session_id = p_source_session_id AND history.turn_id = selected_event.turn_id
-        AND (history.item_ordered::jsonb) ->> 'role' = 'assistant'
-        AND CASE WHEN jsonb_typeof((history.item_ordered::jsonb) -> 'content') = 'array' THEN
+        AND history_value.item ->> 'role' = 'assistant'
+        AND CASE WHEN jsonb_typeof(history_value.item -> 'content') = 'array' THEN
           (SELECT string_agg(part.value ->> 'text', '' ORDER BY part.ordinality)
-           FROM jsonb_array_elements((history.item_ordered::jsonb) -> 'content') WITH ORDINALITY part(value, ordinality)
+           FROM jsonb_array_elements(history_value.item -> 'content') WITH ORDINALITY part(value, ordinality)
            WHERE part.value ->> 'type' IN ('output_text', 'text'))
-          ELSE (history.item_ordered::jsonb) ->> 'content' END = selected_event.payload ->> 'text';
+          ELSE history_value.item ->> 'content' END = selected_event.payload ->> 'text';
   END IF;
   IF coalesce(boundary_matches, 0) = 0
     AND selected_event.type = 'agent.message.completed'
@@ -320,26 +323,28 @@ BEGIN
     -- A wait_for_input reply: its text is the wait call's `reply` argument.
     SELECT result_item.position, 1 INTO boundary_position, boundary_matches
     FROM session_history_items call_item
+    CROSS JOIN LATERAL (SELECT call_item.item_ordered::jsonb AS item OFFSET 0) call_value
     JOIN session_history_items result_item
       ON result_item.account_id = call_item.account_id
       AND result_item.workspace_id = call_item.workspace_id
       AND result_item.session_id = call_item.session_id
       AND result_item.position > call_item.position
-      AND (result_item.item_ordered::jsonb) ->> 'type' IN ('function_call_result', 'function_call_output')
-      AND coalesce((result_item.item_ordered::jsonb) ->> 'callId', (result_item.item_ordered::jsonb) ->> 'call_id')
-        = coalesce((call_item.item_ordered::jsonb) ->> 'callId', (call_item.item_ordered::jsonb) ->> 'call_id')
+    CROSS JOIN LATERAL (SELECT result_item.item_ordered::jsonb AS item OFFSET 0) result_value
     WHERE call_item.account_id = p_account_id
       AND call_item.workspace_id = p_source_workspace_id
       AND call_item.session_id = p_source_session_id
       AND call_item.turn_id = selected_event.turn_id
-      AND (call_item.item_ordered::jsonb) ->> 'type' = 'function_call'
-      AND ((call_item.item_ordered::jsonb) ->> 'name' = 'wait_for_input'
-        OR right((call_item.item_ordered::jsonb) ->> 'name', length('__wait_for_input')) = '__wait_for_input')
-      AND coalesce((call_item.item_ordered::jsonb) ->> 'callId', (call_item.item_ordered::jsonb) ->> 'call_id') IS NOT NULL
+      AND call_value.item ->> 'type' = 'function_call'
+      AND (call_value.item ->> 'name' = 'wait_for_input'
+        OR right(call_value.item ->> 'name', length('__wait_for_input')) = '__wait_for_input')
+      AND coalesce(call_value.item ->> 'callId', call_value.item ->> 'call_id') IS NOT NULL
       -- CASE keeps the cast from running on arguments that are not JSON.
-      AND CASE WHEN pg_input_is_valid((call_item.item_ordered::jsonb) ->> 'arguments', 'jsonb')
-        THEN ((call_item.item_ordered::jsonb) ->> 'arguments')::jsonb ->> 'reply' END
+      AND CASE WHEN pg_input_is_valid(call_value.item ->> 'arguments', 'jsonb')
+        THEN (call_value.item ->> 'arguments')::jsonb ->> 'reply' END
         = selected_event.payload ->> 'text'
+      AND result_value.item ->> 'type' IN ('function_call_result', 'function_call_output')
+      AND coalesce(result_value.item ->> 'callId', result_value.item ->> 'call_id')
+        = coalesce(call_value.item ->> 'callId', call_value.item ->> 'call_id')
     ORDER BY call_item.position DESC, result_item.position
     LIMIT 1;
   END IF;
@@ -421,30 +426,31 @@ BEGIN
         AND history.session_id = p_source_session_id
         AND history.active AND history.position < segment_start)
     OR EXISTS (SELECT 1 FROM session_history_items history
+    CROSS JOIN LATERAL (SELECT history.item_ordered::jsonb AS item OFFSET 0) history_value
     WHERE history.account_id = p_account_id AND history.workspace_id = p_source_workspace_id
       AND history.session_id = p_source_session_id
       AND history.position >= segment_start
       AND history.position <= boundary_position
       AND ((NOT history.active AND NOT later_reset_exists)
         OR (history.position <> trunc(history.position) AND NOT ((
-          (history.item_ordered::jsonb) ->> 'type' = 'message'
-          AND (history.item_ordered::jsonb) ->> 'role' = 'developer'
-          AND jsonb_typeof((history.item_ordered::jsonb) -> 'content') = 'string'
-          AND ((starts_with((history.item_ordered::jsonb) ->> 'content', E'<opengeni_skill_catalog>\n') AND right((history.item_ordered::jsonb) ->> 'content', length(E'\n</opengeni_skill_catalog>')) = E'\n</opengeni_skill_catalog>') OR (starts_with((history.item_ordered::jsonb) ->> 'content', E'<opengeni_workspace_governance>\n') AND right((history.item_ordered::jsonb) ->> 'content', length(E'\n</opengeni_workspace_governance>')) = E'\n</opengeni_workspace_governance>'))
+          history_value.item ->> 'type' = 'message'
+          AND history_value.item ->> 'role' = 'developer'
+          AND jsonb_typeof(history_value.item -> 'content') = 'string'
+          AND ((starts_with(history_value.item ->> 'content', E'<opengeni_skill_catalog>\n') AND right(history_value.item ->> 'content', length(E'\n</opengeni_skill_catalog>')) = E'\n</opengeni_skill_catalog>') OR (starts_with(history_value.item ->> 'content', E'<opengeni_workspace_governance>\n') AND right(history_value.item ->> 'content', length(E'\n</opengeni_workspace_governance>')) = E'\n</opengeni_workspace_governance>'))
           AND TRUE
         ) IS TRUE) AND (
-          (history.item_ordered::jsonb) ->> 'type' = 'unknown'
-          AND (history.item_ordered::jsonb) #> '{opengeniReasoningConfiguration,version}' = '1'::jsonb
-          AND (history.item_ordered::jsonb) #>> '{opengeniReasoningConfiguration,baselineEffort}'
+          history_value.item ->> 'type' = 'unknown'
+          AND history_value.item #> '{opengeniReasoningConfiguration,version}' = '1'::jsonb
+          AND history_value.item #>> '{opengeniReasoningConfiguration,baselineEffort}'
             IN ('low', 'medium', 'high', 'xhigh', 'max')
-          AND (history.item_ordered::jsonb) #>> '{opengeniReasoningConfiguration,effort}'
+          AND history_value.item #>> '{opengeniReasoningConfiguration,effort}'
             IN ('low', 'medium', 'high', 'xhigh', 'max')
-          AND jsonb_typeof((history.item_ordered::jsonb) #> '{opengeniReasoningConfiguration,turnId}') = 'string'
-          AND (history.item_ordered::jsonb) #>> '{providerData,type}' = 'configuration_update'
-          AND (history.item_ordered::jsonb) #>> '{providerData,reasoning,effort}' =
-            (history.item_ordered::jsonb) #>> '{opengeniReasoningConfiguration,effort}'
+          AND jsonb_typeof(history_value.item #> '{opengeniReasoningConfiguration,turnId}') = 'string'
+          AND history_value.item #>> '{providerData,type}' = 'configuration_update'
+          AND history_value.item #>> '{providerData,reasoning,effort}' =
+            history_value.item #>> '{opengeniReasoningConfiguration,effort}'
         ) IS NOT TRUE)
-        OR ((history.item_ordered::jsonb) ->> 'type' = 'compaction' AND NOT EXISTS (
+        OR (history_value.item ->> 'type' = 'compaction' AND NOT EXISTS (
       SELECT 1 FROM session_events compaction_event
       WHERE compaction_event.account_id = p_account_id
         AND compaction_event.workspace_id = p_source_workspace_id
@@ -457,15 +463,16 @@ BEGIN
   -- A selected assistant message must not split an in-flight tool exchange.
   IF EXISTS (
     WITH prefix AS (
-      SELECT history.position, (history.item_ordered::jsonb) ->> 'type' AS item_type,
+      SELECT history.position, history_value.item ->> 'type' AS item_type,
         (SELECT identity.value #>> '{}' FROM (VALUES
-          (1, (history.item_ordered::jsonb) -> 'callId'), (2, (history.item_ordered::jsonb) -> 'call_id'),
-          (3, (history.item_ordered::jsonb) #> '{providerData,callId}'),
-          (4, (history.item_ordered::jsonb) #> '{providerData,call_id}'), (5, (history.item_ordered::jsonb) -> 'id')
+          (1, history_value.item -> 'callId'), (2, history_value.item -> 'call_id'),
+          (3, history_value.item #> '{providerData,callId}'),
+          (4, history_value.item #> '{providerData,call_id}'), (5, history_value.item -> 'id')
         ) AS identity(priority, value)
         WHERE jsonb_typeof(identity.value) = 'string' AND identity.value #>> '{}' <> ''
         ORDER BY identity.priority LIMIT 1) AS call_id
       FROM session_history_items history
+      CROSS JOIN LATERAL (SELECT history.item_ordered::jsonb AS item OFFSET 0) history_value
       WHERE history.account_id = p_account_id AND history.workspace_id = p_source_workspace_id
         AND history.session_id = p_source_session_id
         AND history.position >= segment_start AND history.position <= boundary_position

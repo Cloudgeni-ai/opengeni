@@ -11150,13 +11150,15 @@ function retainedScreenshotSessionArtifactPredicate(
         where l.id = ${schema.retainedScreenshotArtifacts.sessionId}
           and exists (
             select 1 from session_history_items h
+            -- Decode each row's ordered JSON once for the four containment tests.
+            cross join lateral (select h.item_ordered::jsonb as item offset 0) decoded
             where h.workspace_id = ${workspaceId} and h.session_id = ${sessionId}
               and h.turn_id is null
               and (
-                h.item_ordered::jsonb @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
-                or h.item_ordered::jsonb @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
-                or h.item_ordered::jsonb @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
-                or h.item_ordered::jsonb @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
+                decoded.item @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
               )
           )
       )`,
@@ -50351,18 +50353,22 @@ export async function appendSessionHistoryItemsInTransaction(
             // Both read the ordered column so the footprint never depends on
             // the legacy jsonb mirror.
             jsonBytes: sql<string>`octet_length(${schema.sessionHistoryItems.item}::text)`,
-            jsonNodes: jsonbNodeCountSql(sql`(session_history_items.item_ordered::jsonb)`),
-            jsonProperties: jsonbPropertyCountSql(sql`(session_history_items.item_ordered::jsonb)`),
+            // Both shape counts from one jsonb decoding of the row.
+            jsonShape: sql<string>`(select ${jsonbNodeCountSql(sql`decoded.value`)}::text || ',' || ${jsonbPropertyCountSql(sql`decoded.value`)}::text
+              from (select session_history_items.item_ordered::jsonb as value offset 0) decoded)`,
           });
   // Rows skipped by ON CONFLICT were already stored, so only fresh inserts
   // add to the active footprint.
   const appendedFootprint = inserted.reduce<ActiveSessionHistoryFootprint>(
-    (total, row) => ({
-      jsonBytes: total.jsonBytes + Number(row.jsonBytes) + 1,
-      rows: total.rows + 1,
-      jsonNodes: total.jsonNodes + Number(row.jsonNodes),
-      jsonProperties: total.jsonProperties + Number(row.jsonProperties),
-    }),
+    (total, row) => {
+      const [jsonNodes, jsonProperties] = row.jsonShape.split(",").map(Number);
+      return {
+        jsonBytes: total.jsonBytes + Number(row.jsonBytes) + 1,
+        rows: total.rows + 1,
+        jsonNodes: total.jsonNodes + jsonNodes!,
+        jsonProperties: total.jsonProperties + jsonProperties!,
+      };
+    },
     { jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 },
   );
   const saved = inserted.map(({ position, turnId, item, itemCodecVersion }) => ({
