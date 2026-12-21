@@ -69,7 +69,7 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
-## Azure AI Foundry connections and endpoint request options (2079)
+## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
 `compatible_api_version`) to `organization_model_provider_connections` with check

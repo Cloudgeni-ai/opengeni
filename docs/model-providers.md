@@ -1068,7 +1068,7 @@ Connecting takes the same fields as a workspace endpoint above (base URL,
 optional key, first model ID, API format, optional name, optional `reasoning`,
 optional `authHeader` and `apiVersion`, which the endpoint listing reports
 back; they are stored in `compatible_auth_header` and `compatible_api_version`
-by migration 2079); more
+by migration 2080); more
 models can be added later, each with optional `reasoning`. Every model's
 [reasoning levels](#reasoning-levels) are read from the endpoint when not given
 (`null` saves none). `PUT …/reasoning` with `{ expectedVersion, reasoning }`
