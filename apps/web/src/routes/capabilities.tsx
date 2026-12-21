@@ -169,7 +169,7 @@ import {
 } from "@/lib/desktop-connect-watch";
 import { catalogConnectReturnPath } from "@/lib/integrations-callback-return";
 import { Button } from "@opengeni/react/ui/button";
-import { DetailPage } from "@opengeni/react/ui/detail-page";
+import { BackLink, DetailPage } from "@opengeni/react/ui/detail-page";
 import { DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { ErrorText } from "@opengeni/react/ui/error-text";
@@ -2211,6 +2211,14 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
               this tree (portaled out) and take the bar.
             */}
             <WindowBarTitleBoundary fallback>
+              {!pageOpen && returnTo ? (
+                <BackLink
+                  back={{
+                    label: returnTo.label,
+                    onClick: () => void navigate({ href: returnTo.path }),
+                  }}
+                />
+              ) : null}
               <PageHeader
                 icon={<PlugIcon />}
                 title="Capabilities"
@@ -2230,6 +2238,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                     <SetupTabs
                       workspaceId={workspaceId}
                       active={activeTab}
+                      returnTo={returnTo}
                       search={{ q: query, owner: listSearch.values.owner }}
                       automations={automationsTab}
                     />

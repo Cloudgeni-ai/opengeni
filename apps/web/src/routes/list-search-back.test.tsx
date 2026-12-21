@@ -165,6 +165,7 @@ const { AppsRoute } = await import("@opengeni/react/app/routes/apps");
 const { TooltipProvider } = await import("@opengeni/react/ui/tooltip");
 const { EnableRoute } = await import("./enable");
 const { CapabilitiesRoute } = await import("./capabilities");
+const { ExternalKnowledge } = await import("@/components/knowledge/external-knowledge");
 const { enableHref, parseEnableSearch } = await import("@/components/enable/enable-subject");
 const { useNavigate, useLocation } = await import("@opengeni/react/app/lib/navigation");
 const { WindowBarPageTitle } = await import("@opengeni/react/app/components/window-bar");
@@ -382,8 +383,43 @@ test("Capabilities: Back after leaving, and switching tabs, keep the search and 
   }
 });
 
+const knowledge = `/workspaces/${workspaceId}/state`;
+const externalUrl = `${knowledge}?view=external`;
+const plugins = `/workspaces/${workspaceId}/plugins`;
+const sourceRoutes = [
+  {
+    path: "/workspaces/$workspaceId/state",
+    render: () => <ExternalKnowledge workspaceId={workspaceId} />,
+  },
+  { path: "/workspaces/$workspaceId/plugins", render: () => <Capabilities /> },
+];
+
+test("Browse all capabilities keeps a way back to External knowledge on the list", async () => {
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /Browse all capabilities/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(plugins);
+    expect(view.search().get("open")).toBeNull();
+    expect(view.text()).toContain("External knowledge");
+    await act(async () => button(view.container, /^Skills$/).click());
+    await settle();
+    expect(view.search().get("section")).toBe("skills");
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+
+    await view.leave(plugins);
+    expect(view.text()).not.toContain("External knowledge");
+    await view.leave(`${plugins}?from=//example.org&fromLabel=External+knowledge`);
+    expect(view.text()).not.toContain("External knowledge");
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("Confluence Back honors External knowledge and otherwise opens the Atlassian group", async () => {
-  const { ExternalKnowledge } = await import("@/components/knowledge/external-knowledge");
   const atlassian = (id: string, url: string) => ({
     ...capability(id, "Confluence", "Pages and spaces.", "atlassian.com"),
     endpointUrl: url,
@@ -396,19 +432,8 @@ test("Confluence Back honors External knowledge and otherwise opens the Atlassia
       atlassian("legacy", "https://mcp.atlassian.com/v1/mcp/authv2"),
     ],
   });
-  const knowledge = `/workspaces/${workspaceId}/state`;
-  const plugins = `/workspaces/${workspaceId}/plugins`;
   const previousUrl = window.location.href;
-  const view = await mountListRoutes(
-    [
-      {
-        path: "/workspaces/$workspaceId/state",
-        render: () => <ExternalKnowledge workspaceId={workspaceId} />,
-      },
-      { path: "/workspaces/$workspaceId/plugins", render: () => <Capabilities /> },
-    ],
-    `${knowledge}?view=external`,
-  );
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
   try {
     await act(async () => button(view.container, /^Connect Confluence$/).click());
     await settle();

@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
+import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
 import { listSearchKey } from "@opengeni/react/app/lib/list-search";
 import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
 import type { CapabilitiesSection } from "./capabilities-section";
@@ -32,16 +33,19 @@ export function SetupTabs({
   workspaceId,
   active,
   search,
+  returnTo,
   automations = false,
 }: {
   workspaceId: string;
   active: CapabilitiesSection | "automations";
   /** The page's current search and Skills owner filter, kept when switching tabs. */
   search: { q: string; owner: string };
+  returnTo?: ReturnTo | undefined;
   /** Adds the Automations tab, last. */
   automations?: boolean;
 }) {
   const kept: Record<string, string> = {
+    ...(returnTo ? { from: returnTo.path, fromLabel: returnTo.label } : {}),
     ...(search.q ? { q: search.q } : {}),
     ...(search.owner ? { owner: search.owner } : {}),
   };
