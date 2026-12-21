@@ -80,8 +80,8 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.windows.gen.json": {
-    bytes: 256_161,
-    sha256: "26bc43ab835ae0385791ac538c00e4e19ead1ec84ed0dbfa8cd04dc7215c299d",
+    bytes: 268_433,
+    sha256: "bdb87e7484c6fdfdddd542f84e46fe6a03cccf122ef14f43356e9d377f5a9da4",
     offsets: "all",
   },
   // Lucide's SVG path data for the bot avatar icons; its move-to commands look like labels.

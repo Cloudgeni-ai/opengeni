@@ -5420,6 +5420,120 @@ describe("interaction attempt tools", () => {
     expect(commits).toEqual([]);
   });
 
+  test("a Computer batch run action by action never submits a value set in an earlier try, retried or recovered from a lost reply, unless that try already did", async () => {
+    const target = computerTarget();
+    const reading = {
+      ...computerObservation(target),
+      semantic: {
+        kind: "snapshot" as const,
+        roots: [{ ref: "e1", role: "textbox", name: "Name", states: [], actions: ["set_value"] }],
+        nodeCount: 1,
+      },
+    };
+    // The computer's journal keeps each action's receipt, but not whether a
+    // value it set was taken: that reaches only the reply to the action.
+    const journal = new Map<string, ComputerActionReceipt>();
+    const sent: string[] = [];
+    let commits: ("not_committed" | "unproven" | undefined)[] = [];
+    // Whether the reply to the next action is lost after it ran.
+    let loseReply = false;
+    const [tool] = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        getComputerActionReceipt: async (_workspaceId, _computerSessionId, operationId) => {
+          const receipt = journal.get(operationId);
+          if (!receipt) return await noRecordedReceipt();
+          return receipt;
+        },
+        getComputerSession: async () => ({ capabilities: { actionBatches: false } }) as never,
+        listComputerTargets: async () => ({ targets: [target] }) as never,
+        observeComputerTarget: async () => ({ ...reading, observationId: randomUUID() }),
+        actInComputer: async (_workspaceId, _computerSessionId, value) => {
+          sent.push(value.action.type === "keyboard" ? value.action.value : "set_value");
+          const receipt = computerReceipt(value.operationId, {
+            ...reading,
+            observationId: randomUUID(),
+          });
+          journal.set(value.operationId, receipt);
+          if (loseReply) {
+            loseReply = false;
+            throw new Error("socket hang up");
+          }
+          const commit = commits.shift();
+          return { ...receipt, ...(commit ? { valueCommit: commit } : {}) };
+        },
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_act"],
+      permissions: ["sessions:control"],
+    });
+    const setName = {
+      type: "semantic" as const,
+      locator: { kind: "ref" as const, ref: "e1" },
+      action: "set_value" as const,
+      value: "Ada",
+    };
+    const enter = { type: "keyboard" as const, action: "press" as const, value: "Enter" };
+    const act = async (operationId: string) => {
+      sent.length = 0;
+      const result = await tool!.execute(
+        {
+          computerSessionId,
+          targetId: target.id,
+          action: { type: "batch", actions: [setName, enter] },
+        },
+        { operationId, caller: { kind: "model", subjectId: "model:test" } },
+      );
+      const receipt = result.structuredContent as {
+        steps: { state: string; error: { message: string } | null }[];
+      };
+      return {
+        sent: [...sent],
+        states: receipt.steps.map((step) => step.state),
+        message: receipt.steps.at(-1)?.error?.message,
+        text: (result.content[0] as { text: string }).text,
+      };
+    };
+    const earlierTry =
+      "Action 1 of the batch ran, but the value set on e1 was set by an earlier try of this batch, and whether the app took it was not recorded; check what the app shows before going on. The batch stopped there";
+    for (const commit of ["not_committed", "unproven"] as const) {
+      // The first call stops after the set_value; Enter is not sent.
+      const operationId = randomUUID();
+      commits = [commit];
+      const first = await act(operationId);
+      expect(first.sent).toEqual(["set_value"]);
+      expect(first.states).toEqual(["outcome_unknown"]);
+      // The same call again reads the set_value's receipt back from the
+      // journal, which says it completed: it still does not send Enter.
+      const retried = await act(operationId);
+      expect(retried.sent).toEqual([]);
+      expect(retried.states).toEqual(["outcome_unknown"]);
+      expect(retried.message).toBe(earlierTry);
+      expect(retried.text).toContain("Action 2 was not run.");
+    }
+    // The reply to the set_value is lost: its receipt, read back from the
+    // journal, cannot say whether the app took the value, so Enter is not
+    // sent, then or on a retry.
+    const lost = randomUUID();
+    loseReply = true;
+    const recovered = await act(lost);
+    expect(recovered.sent).toEqual(["set_value"]);
+    expect(recovered.states).toEqual(["outcome_unknown"]);
+    expect(recovered.message).toBe(earlierTry);
+    expect((await act(lost)).sent).toEqual([]);
+    // A value the app took ran on to Enter in the first try; a retry reads
+    // both receipts back and sends nothing again.
+    const committed = randomUUID();
+    commits = [];
+    const ran = await act(committed);
+    expect(ran.sent).toEqual(["set_value", "Enter"]);
+    expect(ran.states).toEqual(["completed", "completed"]);
+    const again = await act(committed);
+    expect(again.sent).toEqual([]);
+    expect(again.states).toEqual(["completed", "completed"]);
+    expect(again.text).not.toContain("earlier try");
+  });
+
   test("a browser action names the page requests that failed since the model's last reading", async () => {
     const target = browserTarget();
     const failure = (sequence: number, method: string, url: string, message: string) => ({
