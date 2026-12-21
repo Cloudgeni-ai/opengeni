@@ -820,6 +820,46 @@ describe("custom API sign-in", () => {
     expect(after!.grantedScopes).toEqual(["api://example-api/access_as_user"]);
     fixture.setScope("api://example-api/access_as_user");
 
+    // An administrator adds a scope. A new sign-in grants it but no refresh
+    // token, and the earlier token was never granted the added scope: the
+    // Connection would lose its renewal, so it stays untouched.
+    const { clientSecret: _secret, ...unchangedClient } = appBody();
+    expect(
+      (
+        await putApp(workspace, {
+          ...unchangedClient,
+          scopes: [...unchangedClient.scopes, "write"],
+          expectedVersion: 1,
+        })
+      ).status,
+    ).toBe(200);
+    fixture.setScope("api://example-api/access_as_user write");
+    const unrenewable = await signIn();
+    expect(unrenewable.get("custom_api_oauth")).toBe("error");
+    expect(unrenewable.get("reason")).toBe("renewal_not_granted");
+    const [kept] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN && item.status !== "revoked");
+    expect(kept!.version).toBe(before!.version);
+    expect(
+      (
+        await loadConnectionCredentialForBroker(client.db, settings, {
+          workspaceId: workspace.workspaceId,
+          connectionId: kept!.id,
+          providerDomain: PROVIDER_DOMAIN,
+          kind: "oauth2",
+          subjectId: workspace.subjectId,
+          allowSubjectOwned: true,
+        })
+      )?.credential.refresh_token,
+    ).toBe("refresh-1");
+    // With fresh offline consent the same sign-in continues on it.
+    fixture.setIssueRefreshToken(true);
+    const renewed = await signIn();
+    expect(renewed.get("connectionId")).toBe(first.get("connectionId"));
+    expect(renewed.get("renewal")).toBeNull();
+    fixture.setScope("api://example-api/access_as_user");
+
     // Another account is another Connection.
     fixture.setIssueRefreshToken(true);
     fixture.setIdTokenClaims({

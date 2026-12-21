@@ -135,6 +135,7 @@ export type CustomApiOAuthFailureReason =
   | "account_mismatch"
   | "connection_conflict"
   | "narrower_grant"
+  | "renewal_not_granted"
   | "not_authorized"
   | "provider_unavailable"
   | "persistence_failed";
@@ -648,6 +649,8 @@ export async function completeCustomApiOAuth(
     // a server limit a refresh to the resources first granted). Otherwise it is saved
     // without one, and the member signs in again when the access token expires.
     let refreshToken = token.refreshToken;
+    // Whether the existing Connection can renew itself with the app as it is now.
+    let existingRenews = false;
     if (!refreshToken && existing) {
       const previous = await loadConnectionCredentialForBroker(deps.db, deps.settings, {
         workspaceId: state.workspaceId,
@@ -669,14 +672,18 @@ export async function completeCustomApiOAuth(
           ? previous.credential.resource
           : null;
       const currentResource = app.sendResourceParameter && app.resource ? app.resource : null;
-      if (
-        previous &&
+      existingRenews =
+        !!previous &&
         typeof stored === "string" &&
-        stored &&
+        stored !== "" &&
         sameCustomApiAppClient(
           effectiveConnectionOAuthClient(deps.settings, previous),
           oauthClient,
-        ) &&
+        );
+      if (
+        previous &&
+        typeof stored === "string" &&
+        existingRenews &&
         typeof previousPrincipal === "string" &&
         previousPrincipal !== "" &&
         identity?.principalId === previousPrincipal &&
@@ -685,6 +692,13 @@ export async function completeCustomApiOAuth(
       ) {
         refreshToken = stored;
       }
+    }
+    // Nor does it take away the existing Connection's renewal: a grant that
+    // comes without a refresh token (and cannot keep the earlier one) leaves
+    // it untouched. An explicit reconnect, or a sign-in with fresh offline
+    // consent, replaces it.
+    if (existing && !state.connectionId && existingRenews && !refreshToken) {
+      throw new CustomApiOAuthCallbackError("renewal_not_granted");
     }
     const credentialEncrypted = encryptEnvironmentValue(
       key,

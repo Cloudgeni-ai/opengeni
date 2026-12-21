@@ -859,6 +859,8 @@ export function customApiOAuthFailureMessage(reason: string | null): string {
       return "Finish the sign-in in the same browser you started it from.";
     case "account_mismatch":
       return "You signed in to a different account than the one being reconnected.";
+    case "renewal_not_granted":
+      return "This account is already connected and renews its access, but this sign-in didn't grant renewed access. Sign in again allowing offline access, or reconnect that account from its Connection.";
     case "narrower_grant":
       return "This account is already connected with more access than this sign-in granted, and its installs may need it. Grant the same access, or reconnect that account from its Connection to change it.";
     case "client_unavailable":

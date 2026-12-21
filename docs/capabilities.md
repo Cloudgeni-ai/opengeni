@@ -534,7 +534,9 @@ owner already connected (same ID-token account) continues on that Connection as
 a reconnect, under the same rules, instead of adding a second one, but only
 when the new grant keeps every scope that Connection holds (an install may need
 them); a narrower grant leaves it untouched and fails with `narrower_grant`,
-and only an explicit reconnect may narrow it. Such
+and a grant that would leave a renewable Connection without a refresh token
+fails with `renewal_not_granted`. Only an explicit reconnect may narrow it or
+drop its renewal. Such
 Connections carry the live-account identity key, so the owner holds at most one
 per verified account. Scope values split on spaces only, at
 sign-in, in the app form and on refresh, since RFC 6749 section 3.3 allows a
