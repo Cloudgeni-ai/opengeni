@@ -776,6 +776,25 @@ describe("custom API sign-in app form", () => {
     expect(state.selectedTools).toEqual(["read"]);
   });
 
+  test("coming back from another API keeps the first API's unchecked tools", () => {
+    const read = { ...basePreview.tools[0]!, id: "read", safety: "read" as const };
+    const write = { ...basePreview.tools[0]!, id: "write", safety: "write" as const };
+    const apiA = { ...basePreview, tools: [read, write] };
+    const apiB = {
+      ...basePreview,
+      providerDomain: "other.example.test",
+      sourceUrl: "https://other.example.test/openapi.json",
+      tools: [read, write],
+    };
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, { type: "preview", preview: apiA });
+    state = customApiFlowReducer(state, { type: "tools", selectedTools: ["read"] });
+    state = customApiFlowReducer(state, { type: "preview", preview: apiB });
+    expect(state.selectedTools).toEqual(["read", "write"]);
+    state = customApiFlowReducer(state, { type: "preview", preview: apiA });
+    expect(state.selectedTools).toEqual(["read"]);
+  });
+
   test("a signed-in Connection is left out once the source changes to another API", () => {
     let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
     state = customApiFlowReducer(state, {
