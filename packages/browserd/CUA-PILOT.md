@@ -328,36 +328,38 @@ and cleanup of a launched non-GUI process. CI builds and runs it on x64 and arm6
 
 ### Isolated Linux desktops on a connected machine
 
-Only signed agent releases (`agent-v<version>`) carry the CUA runtime on Linux.
-A deployment's own installer, `curl https://<deployment>/install.sh | sh`, installs
-the agent baked into that server's image when it has one, and that agent is
-native-only. The compute sandbox
-and desktop images also build native-only controllers and pin
-`OPENGENI_BROWSERD_COMPUTER_BACKEND=native`. Selecting `isolated_linux` with a
-native-only agent fails when the first computer session opens, because its
-controller has no CUA SDK. Host desktops are unaffected: they use the native
-backend either way.
+On Linux, use a signed agent release (`agent-vX.Y.Z`) for CUA. By default,
+`install.sh` prefers the agent built into the server image when one is present.
+That build only includes the native backend. Selecting `isolated_linux` on it
+without specifying a backend selects CUA, and the first computer session fails
+because the SDK is missing. Ordinary Linux host desktops use the native backend.
+The compute sandbox and desktop images also explicitly select `native`.
 
-To use CUA's isolated desktops on a connected Linux host, install a published
-release and select the mode on the agent's service. Set the version on the `sh`
-side of the pipe:
+On an already connected machine, set `OPENGENI_API_URL` to your deployment's
+HTTPS origin and `AGENT_VERSION` to the published release number (`X.Y.Z`,
+without `agent-v`). Run as the user who installed the agent. Replacing the
+binary can restart the service, so do this when the machine is idle.
 
 ```sh
-curl -fsSL https://<deployment>/install.sh | OPENGENI_AGENT_VERSION=<published version> sh
+curl -fsSL "${OPENGENI_API_URL:?}/install.sh" | OPENGENI_AGENT_VERSION="${AGENT_VERSION:?}" sh
 systemctl --user edit opengeni-agent.service
-# [Service]
-# Environment=OPENGENI_BROWSERD_COMPUTER_ENVIRONMENT_MODE=isolated_linux
-systemctl --user restart opengeni-agent.service
 ```
 
-`<published version>` is the `X.Y.Z` of an existing `agent-vX.Y.Z` release. A
-deployment serves a pinned version from that release's signed assets, never from
-its own build. For an agent running as a system service, use `sudo systemctl`
-without `--user`. Screen control must be turned on for the machine;
-without it the agent starts no computer backend. Automatic updates and
-**Update now** also install signed releases, so they keep the runtime. Pin the
-version again whenever you rerun the installer: without it, the deployment serves
-its native-only build.
+In the editor, add the following drop-in. If the service explicitly sets
+`OPENGENI_BROWSERD_COMPUTER_BACKEND=native`, remove that override to use CUA.
+
+```ini
+[Service]
+Environment=OPENGENI_BROWSERD_COMPUTER_ENVIRONMENT_MODE=isolated_linux
+```
+
+Save, then run `systemctl --user restart opengeni-agent.service`. For a system
+service, use `sudo systemctl` without `--user` for both commands. Screen control
+must be enabled for the machine.
+
+A pinned install fetches the signed release assets, never the server's own
+build. Automatic updates and **Update now** also fetch signed releases. Pin the
+version again whenever you rerun the installer to avoid replacing the CUA build.
 
 The host needs the execution dependencies above and the libraries the controller
 names when one is missing (libX11, libXi, libXtst and libxkbcommon). Release
