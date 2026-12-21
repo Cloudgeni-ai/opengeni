@@ -38,6 +38,7 @@ import {
   ApiIntegrationConnectionReferenceError,
   ApiIntegrationInstallationVersionConflictError,
   buildConnectionTokenResolver,
+  connectionScopeKey,
   getApiIntegrationUninstallPreview,
   getConnectionMetadata,
   getApiIntegrationReconciliationSnapshot,
@@ -367,10 +368,20 @@ export function registerApiIntegrationRoutes(
       grant.subjectId,
       resolved.preview,
     );
+    const scopeWarnings = await connectionScopeWarnings(
+      deps,
+      workspaceId,
+      grant.subjectId,
+      resolved.preview,
+      resolved.requiredScopes,
+    );
     return c.json(
       ApiIntegrationPreview.parse({
         ...resolved.preview,
-        warnings: [...resolved.preview.warnings, ...credentialWarnings].slice(0, 32),
+        warnings: [...resolved.preview.warnings, ...scopeWarnings, ...credentialWarnings].slice(
+          0,
+          32,
+        ),
       }),
     );
   });
@@ -674,6 +685,70 @@ async function storedReconciliationPreview(
  * unchanged: descriptions are often imprecise, so a mismatch warns instead of
  * refusing a Connection the provider may actually accept.
  */
+/**
+ * Install refuses a sign-in that lacks a scope the API requires. Say so on the
+ * preview too, before the person picks tools: the usual cause is a custom
+ * API sign-in app whose scopes leave one out, which only an admin can change.
+ * Same comparison as the install check in `@opengeni/db`.
+ */
+export async function connectionScopeWarnings(
+  deps: ApiRouteDeps,
+  workspaceId: string,
+  subjectId: string,
+  preview: ApiIntegrationPreview,
+  requiredScopes: readonly string[],
+): Promise<string[]> {
+  // Only an OpenAPI description declares its scopes apart from the Connection;
+  // a GraphQL preview copies them from the Connection's own grant.
+  if (
+    preview.protocol !== "openapi" ||
+    !preview.connectionId ||
+    preview.auth.kind !== "oauth2" ||
+    requiredScopes.length === 0
+  ) {
+    return [];
+  }
+  const connection = await getConnectionMetadata(
+    deps.db,
+    workspaceId,
+    preview.connectionId,
+    subjectId,
+  );
+  if (!connection || connection.kind !== "oauth2") return [];
+  const granted = new Set(
+    connection.grantedScopes.map((scope) => connectionScopeKey(connection.providerDomain, scope)),
+  );
+  const missing = requiredScopes.filter(
+    (scope) => !granted.has(connectionScopeKey(connection.providerDomain, scope)),
+  );
+  if (missing.length === 0) return [];
+  return [missingScopeWarning(missing)];
+}
+
+const MAX_PREVIEW_WARNING_LENGTH = 500;
+
+/**
+ * The instructions always fit whole. Scope names are shown in full while they
+ * fit, and the rest are counted. Only a name too long to fit even alone is
+ * shortened, from the front: scopes such as `api://<app>/Orders.Read` and
+ * `api://<app>/Orders.Write` differ at the end.
+ */
+export function missingScopeWarning(missing: readonly string[]): string {
+  const prefix = "The signed-in account was not granted ";
+  const suffix =
+    ", which this API requires, so it can't be installed with this account. Sign in again and allow them; if the sign-in never asks for them, an admin needs to add them to the sign-in app.";
+  const budget = MAX_PREVIEW_WARNING_LENGTH - prefix.length - suffix.length;
+  const more = (omitted: number) => (omitted > 0 ? ` and ${omitted} more` : "");
+  const names = missing.map((scope) => `"${scope}"`);
+  for (let shown = names.length; shown >= 1; shown -= 1) {
+    const list = names.slice(0, shown).join(", ") + more(names.length - shown);
+    if (list.length <= budget) return `${prefix}${list}${suffix}`;
+  }
+  const tail = more(missing.length - 1);
+  const room = budget - tail.length - '"…"'.length;
+  return `${prefix}"…${missing[0]!.slice(-room)}"${tail}${suffix}`;
+}
+
 async function connectionCredentialPlacementWarnings(
   deps: ApiRouteDeps,
   workspaceId: string,
