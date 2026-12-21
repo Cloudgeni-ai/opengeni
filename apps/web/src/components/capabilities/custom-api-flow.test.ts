@@ -31,6 +31,7 @@ import {
   customApiSignInDomainBeforePreview,
   customApiPreviewActions,
   customApiPreviewStartActions,
+  customApiPreviewConnection,
   parseCustomApiOAuthScopes,
   customApiSourceFromDraft,
   emptyCustomApiDraft,
@@ -773,6 +774,59 @@ describe("custom API sign-in app form", () => {
       state = customApiFlowReducer(state, action);
     }
     expect(state.selectedTools).toEqual(["read"]);
+  });
+
+  test("a signed-in Connection is left out once the source changes to another API", () => {
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { protocol: "openapi", url: "https://api.example.test/openapi.json" },
+    });
+    const signedIn = connection("c1", "api.example.test", null, "oauth2");
+    // The sign-in's authenticated preview times out; the Connection is adopted.
+    for (const action of customApiPreviewActions(
+      { kind: "error", error: "timed out" },
+      {
+        connection: signedIn,
+        adopt: true,
+        previewError: () => ({
+          type: "preview_error",
+          message: "timed out",
+          authenticationMayBeRequired: false,
+        }),
+      },
+    )) {
+      state = customApiFlowReducer(state, action);
+    }
+    // A retry of the same source sends it.
+    expect(customApiPreviewConnection(state)?.id).toBe("c1");
+    // Another API: Find tools leaves it out (the Connection itself stays saved).
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { url: "https://other.example.test/openapi.json" },
+    });
+    expect(customApiPreviewConnection(state)).toBeNull();
+    expect(state.connection?.id).toBe("c1");
+    // Back to the first source, it is used again.
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { url: "https://api.example.test/openapi.json" },
+    });
+    expect(customApiPreviewConnection(state)?.id).toBe("c1");
+
+    // An installed API's own Connection is kept while its source is edited.
+    const installed = customApiInstance("finance", "Finance API", "api.example.test");
+    let update = customApiFlowReducer(initialCustomApiFlowState(), {
+      type: "edit",
+      intent: "update",
+      instance: installed,
+      connection: { ...signedIn, id: "connection-1" },
+    });
+    update = customApiFlowReducer(update, {
+      type: "draft",
+      patch: { openApiUrl: "https://api.example.test/v2/openapi.json" },
+    });
+    expect(customApiPreviewConnection(update)?.id).toBe("connection-1");
   });
 
   test("signing in with another account never preselects tools it newly exposes", () => {

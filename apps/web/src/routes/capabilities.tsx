@@ -132,6 +132,7 @@ import {
   CustomApiOAuthAppReads,
   customApiPreviewActions,
   customApiPreviewStartActions,
+  customApiPreviewConnection,
   withSavedCustomApiOAuthApp,
   withoutCustomApiOAuthApp,
   CUSTOM_API_SIGN_IN_CHANNEL,
@@ -1116,7 +1117,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
    * wizard only once this preview settles (see `customApiPreviewActions`).
    */
   async function previewCustomApi(
-    connection = customApi.connection,
+    connection = customApiPreviewConnection(customApi),
     signal?: AbortSignal,
     adopt = false,
   ) {

@@ -59,6 +59,12 @@ export type CustomApiFlowState = {
    */
   toolChoice: { source: string; tools: string[] } | null;
   connection: ConnectionMetadata | null;
+  /**
+   * The source a Connection the wizard created or signed in was made for.
+   * Previews of that source use it; once the source changes they leave it out
+   * (see `customApiPreviewConnection`). Null for an installed API's own.
+   */
+  connectionSource: string | null;
   editingInstance: ApiIntegrationInstallationSummary | null;
   error: string | null;
 };
@@ -114,9 +120,29 @@ export function initialCustomApiFlowState(): CustomApiFlowState {
     selectedTools: [],
     toolChoice: null,
     connection: null,
+    connectionSource: null,
     editingInstance: null,
     error: null,
   };
+}
+
+/** Identifies the source a draft names, or null while it names none. */
+function customApiDraftSource(draft: CustomApiDraft): string | null {
+  try {
+    return JSON.stringify(customApiSourceFromDraft(draft));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The Connection a preview of the current source sends. One the wizard made
+ * for an earlier source is left out once the source changes (another API's
+ * account would be refused); it stays saved and selectable.
+ */
+export function customApiPreviewConnection(state: CustomApiFlowState): ConnectionMetadata | null {
+  if (!state.connection || state.connectionSource === null) return state.connection;
+  return customApiDraftSource(state.draft) === state.connectionSource ? state.connection : null;
 }
 
 /** Identifies the API a preview read, so a tool choice follows it across previews. */
@@ -209,6 +235,7 @@ export function customApiFlowReducer(
       return {
         ...state,
         connection: action.connection,
+        connectionSource: customApiDraftSource(state.draft),
         draft: {
           ...state.draft,
           // Preview and Install follow the Connection actually in use (a
