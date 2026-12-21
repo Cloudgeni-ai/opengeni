@@ -7162,6 +7162,8 @@ export const englishMessages = {
     "This runs on your own account, so only you can approve it.",
   "toolActionReview.theDetailsOfThisOlder":
     "The details of this older request couldn't be recovered, so it can't be approved. Decline it to let the agent continue.",
+  /** A waiting action this card can only decline, when nothing says why. */
+  "toolActionReview.declineOnly": "This action can't be approved here. You can decline it.",
   "toolActionReview.theExactValuesSavedFor":
     "The exact values saved for this action. Passwords and keys stay hidden.",
   "toolActionReview.theToolOrAccountChanged":

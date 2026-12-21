@@ -1942,6 +1942,12 @@ export function ApprovalStrip({
               ) : null}
             </View>
           ) : null}
+          {/* Why only Decline is offered, from what the review states, as on
+              the web. Offering just Decline says nothing about the action's
+              age. `approvedBy` names the account owner; a host's own plain
+              reason (no `reasonCode`) stands alone. A coded policy reason
+              says why the action asks first, not why it can't be approved,
+              so it gets the neutral line, as does a review with no reason. */}
           {!canApprove && !answering ? (
             <Text style={{ ...body, color: c.fg }}>
               {review.approvedBy === "account_owner"
@@ -1950,7 +1956,7 @@ export function ApprovalStrip({
                       name: review.accountOwnerLabel,
                     })
                   : t("toolActionReview.onlyTheAccountOwnerCanApprove")
-                : t("toolActionReview.theDetailsOfThisOlder")}
+                : (!review.reasonCode && review.reason.trim()) || t("toolActionReview.declineOnly")}
             </Text>
           ) : null}
           {/* An update's details lead with what it changes, as on the web;
