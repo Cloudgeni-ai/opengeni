@@ -57,6 +57,11 @@ export type OwnConnectionOAuthClient = {
  * connection's own provider domain and workspace), with the app generation,
  * client ID and token endpoint the sign-in used. A refresh needs all three to
  * still describe the live app.
+ *
+ * The token endpoint lives only here, never in the credential or metadata:
+ * a release that predates this binding reads none, falls back to the
+ * connection's own client, and so finds nothing to refresh with
+ * (`customApiCredentialBundle` in the API).
  */
 export type CustomApiAppConnectionOAuthClient = {
   source: "custom_api_app";
@@ -405,15 +410,30 @@ export function operatorBindingMatchesCredential(
  * bindings existed.
  *
  * A binding to the connection's own client must equal the stored client ID
- * and token endpoint exactly, including both being absent; so must a binding
- * to a custom API sign-in app.
+ * and token endpoint exactly, including both being absent. A binding to a
+ * custom API sign-in app must equal the stored client ID; its credential
+ * holds no token endpoint (`CustomApiAppConnectionOAuthClient`), and one that
+ * does must name the binding's.
  */
 export function bindingMatchesCredential(
   binding: ConnectionOAuthClient,
   stored: Pick<StoredOAuthClientValues, "clientId" | "tokenEndpoint">,
 ): boolean {
   if (binding.source === "operator") return operatorBindingMatchesCredential(binding, stored);
+  if (binding.source === "custom_api_app") {
+    return (
+      stored.clientId === binding.clientId &&
+      (stored.tokenEndpoint === undefined || stored.tokenEndpoint === binding.tokenEndpoint)
+    );
+  }
   return stored.clientId === binding.clientId && stored.tokenEndpoint === binding.tokenEndpoint;
+}
+
+/** The token endpoint of a custom API sign-in, which only its binding holds. */
+export function customApiAppTokenEndpoint(
+  binding: ConnectionOAuthClient | null | undefined,
+): string | undefined {
+  return binding?.source === "custom_api_app" ? binding.tokenEndpoint : undefined;
 }
 
 /**

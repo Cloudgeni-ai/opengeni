@@ -569,7 +569,14 @@ the server-written `connections.oauth_client` column
   sign-in to a custom API, docs/capabilities.md, "Custom API sign-in"). The
   connection names its workspace's app for its own provider domain
   (`custom_api_oauth_apps`), with the app generation, client ID and token
-  endpoint the sign-in used, and stores no client secret. Every refresh reads the app's current
+  endpoint the sign-in used, and stores no client secret. The token endpoint
+  is in the binding only, never in the credential or metadata: a release from
+  before this binding (a rollback, an older worker in a rolling deploy, or a
+  self-hosted API updated before its worker) parses no binding, falls back to
+  the connection's own client, and so has no token endpoint to refresh at. It
+  leaves the connection active (refresh failed, not needs-reauth) instead of
+  sending the refresh token without the app's secret, and the next release
+  that knows the binding refreshes it normally. Every refresh reads the app's current
   secret and auth method under the refresh lock, so an administrator's
   rotation takes effect without a new sign-in. Refresh fails closed, before
   any request, once the app is removed (even if it is set up again, which

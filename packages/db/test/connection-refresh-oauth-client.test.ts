@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Settings } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
+import { effectiveConnectionOAuthClient } from "../src/connection-oauth-client";
 import {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,
@@ -513,7 +514,7 @@ describe("a custom API sign-in bound to its workspace's app", () => {
   const signIn = (bundle: Record<string, unknown> = {}) =>
     credential(
       {
-        token_endpoint: CUSTOM_TOKEN_ENDPOINT,
+        // As the sign-in stores it: the token endpoint only in the binding.
         client_id: "custom-client",
         refresh_scope: "api://custom/read offline_access openid profile",
         ...bundle,
@@ -612,6 +613,36 @@ describe("a custom API sign-in bound to its workspace's app", () => {
     ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ConnectionRefreshHttpError);
     expect((error as ConnectionRefreshHttpError).httpStatus).toBe(503);
+    expect(endpoint.requests).toHaveLength(0);
+  });
+
+  test("the binding holds while the credential names its client, and no other token endpoint", () => {
+    const settings = settingsWith();
+    expect(effectiveConnectionOAuthClient(settings, signIn())).toEqual(binding);
+    // A credential saved by a build that still stored the endpoint there.
+    expect(
+      effectiveConnectionOAuthClient(settings, signIn({ token_endpoint: CUSTOM_TOKEN_ENDPOINT })),
+    ).toEqual(binding);
+    // A credential some other write replaced is the connection's own client.
+    for (const replaced of [
+      { client_id: "another-client" },
+      { token_endpoint: "https://login.custom-api.example/v2/token" },
+    ]) {
+      expect(effectiveConnectionOAuthClient(settings, signIn(replaced)).source).toBe("connection");
+    }
+  });
+
+  test("a release that reads no binding finds nothing to refresh with and sends nothing", async () => {
+    // The release before custom API sign-in parses `custom_api_app` as no
+    // binding and falls back to the connection's own client.
+    const endpoint = fakeTokenEndpoint();
+    const error = await refreshOAuthConnectionCredential(
+      { ...signIn(), oauthClient: null },
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ConnectionNotRefreshableError);
     expect(endpoint.requests).toHaveLength(0);
   });
 });

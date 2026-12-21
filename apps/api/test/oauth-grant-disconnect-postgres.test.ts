@@ -269,6 +269,39 @@ describe("Google OAuth disconnect", () => {
     expect(stored.plain).toContain("google-refresh-secret");
   });
 
+  test("a custom API sign-in at Google, whose binding alone names the token endpoint, is revoked there", async () => {
+    const person = await signedInPerson();
+    const clientId = "custom-api-app.apps.googleusercontent.com";
+    const connection = await createConnection(client.db, {
+      accountId: person.accountId,
+      workspaceId: person.workspaceId,
+      subjectId: person.subjectId,
+      providerDomain: "api.internal.example",
+      kind: "oauth2",
+      // As custom API sign-in stores it: no token endpoint in the credential.
+      credentialEncrypted: encryptEnvironmentValue(
+        encryptionKey,
+        JSON.stringify({
+          access_token: "google-access-secret",
+          refresh_token: "google-refresh-secret",
+          token_type: "Bearer",
+          client_id: clientId,
+        }),
+      ),
+      oauthClient: {
+        source: "custom_api_app",
+        providerDomain: "api.internal.example",
+        appGeneration: randomUUID(),
+        clientId,
+        tokenEndpoint: GOOGLE_TOKEN_ENDPOINT,
+      },
+      metadata: { credentialRole: "custom_api_oauth" },
+      createdBySubjectId: person.subjectId,
+    });
+    await disconnect(person, connection.id);
+    expect(revokedAtGoogle()).toEqual(["google-refresh-secret"]);
+  });
+
   test("keeps the grant at Google while another live connection of the account may use it", async () => {
     const person = await signedInPerson();
     // Gmail and Drive of one Google account share Opengeni's Google client, so

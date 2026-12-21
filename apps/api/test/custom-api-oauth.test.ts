@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 
-import type { Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
   OPENGENI_API_CONTRACT_HEADER,
   OPENGENI_API_CONTRACT_REVISION,
@@ -13,8 +13,16 @@ import {
   buildConnectionTokenResolver,
   createDb,
   deleteWorkspace,
+  encryptEnvironmentValue,
   listConnectionsMetadata,
   loadConnectionCredentialForBroker,
+  recordConnectionDiagnostic,
+  recordConnectionTokenRefresh,
+  recordConnectionUsed,
+  refreshOAuthConnectionCredential,
+  setConnectionStatus,
+  type ConnectionBrokerDeps,
+  type ConnectionOAuthClient,
   type DbClient,
 } from "@opengeni/db";
 import { createSignedState, readSignedState } from "@opengeni/github";
@@ -272,6 +280,77 @@ async function deleteApp(workspace: Workspace, version: number) {
     `/v1/workspaces/${workspace.workspaceId}/integrations/custom-oauth-apps/${PROVIDER_DOMAIN}?expectedVersion=${version}`,
     { method: "DELETE", headers: await headers(workspace, ADMIN) },
   );
+}
+
+/**
+ * A confidential client's token endpoint: a request without the app's secret
+ * gets invalid_client (RFC 6749 section 5.2), as Microsoft Entra ID answers.
+ */
+function confidentialTokenFixture() {
+  const granted = tokenFixture();
+  const requests: TokenRequest[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    const body = new URLSearchParams(String(init?.body ?? ""));
+    const authorization = new Headers(init?.headers).get("authorization");
+    requests.push({ url, body, authorization });
+    if (!body.get("client_secret") && !authorization) {
+      return Response.json({ error: "invalid_client" }, { status: 401 });
+    }
+    return await granted.fetch(input, init);
+  };
+  return { fetch, requests };
+}
+
+/**
+ * How the release before custom API sign-in reads a stored binding: its
+ * parseConnectionOAuthClient knew only `operator` and `connection` and read
+ * any other source as no binding. Everything after that (falling back to the
+ * connection's own client, the refresh request, and which failures move a
+ * Connection to needs-reauth) is the same code in both releases.
+ */
+function previousReleaseOAuthClient(
+  binding: ConnectionOAuthClient | null | undefined,
+): ConnectionOAuthClient | null {
+  return binding?.source === "operator" || binding?.source === "connection" ? binding : null;
+}
+
+/** resolveForTools, as the release before custom API sign-in runs it. */
+async function resolveAsPreviousRelease(
+  workspace: Workspace,
+  fixture: { fetch: typeof globalThis.fetch },
+  connectionId: string,
+) {
+  const deps: ConnectionBrokerDeps = {
+    loadCredential: async (db, loadSettings, input) => {
+      const loaded = await loadConnectionCredentialForBroker(db, loadSettings, input);
+      return loaded && { ...loaded, oauthClient: previousReleaseOAuthClient(loaded.oauthClient) };
+    },
+    recordRefresh: recordConnectionTokenRefresh,
+    setStatus: setConnectionStatus,
+    recordUsed: recordConnectionUsed,
+    recordDiagnostic: recordConnectionDiagnostic,
+    refresh: refreshOAuthConnectionCredential,
+    encrypt: encryptEnvironmentValue,
+    keyBytes: environmentsEncryptionKeyBytes,
+    now: () => new Date(),
+  };
+  return await buildConnectionTokenResolver(client.db, settings, deps, {
+    refreshTransport: { fetchImpl: fixture.fetch as never },
+  })({
+    workspaceId: workspace.workspaceId,
+    subjectId: workspace.subjectId,
+    serverId: "custom-api",
+    destinationUrl: `https://${PROVIDER_DOMAIN}/v1/items`,
+    forceRefresh: true,
+    connectionRef: {
+      connectionId,
+      providerDomain: PROVIDER_DOMAIN,
+      kind: "oauth2",
+      scopes: [...DECLARED_SCOPES],
+      subjectScope: "subject",
+    },
+  });
 }
 
 describe("custom API sign-in settings", () => {
@@ -1066,6 +1145,61 @@ describe("custom API sign-in", () => {
       await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
     ).filter((item) => item.id === connection!.id);
     expect(after!.status).toBe("needs_reauth");
+  });
+
+  test("a release from before custom API sign-in never refreshes one, and leaves it active", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const workspace = await freshWorkspace();
+    expect((await putApp(workspace, appBody())).status).toBe(201);
+    const started = await start(workspace, {
+      providerDomain: PROVIDER_DOMAIN,
+      ownership: "personal",
+    });
+    await callback(tokenFixture(), new URL(started.authorizationUrl).searchParams.get("state")!);
+    const [connection] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+
+    // A rollback, an older worker during a rolling deploy, or a self-hosted
+    // API updated before its worker: the older release finds nothing to
+    // refresh with, sends nothing (above all not the refresh token without
+    // the app's secret, which the server refuses with invalid_client) and
+    // keeps the Connection active.
+    const server = confidentialTokenFixture();
+    expect((await resolveAsPreviousRelease(workspace, server, connection!.id)).status).not.toBe(
+      "ok",
+    );
+    expect(server.requests).toHaveLength(0);
+    const [afterOlder] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.id === connection!.id);
+    expect(afterOlder!.status).toBe("active");
+    // Because only the binding names the token endpoint: nothing such a
+    // release reads (the credential's token_endpoint, metadata's tokenEndpoint
+    // or token_endpoint) does.
+    const stored = await loadConnectionCredentialForBroker(client.db, settings, {
+      workspaceId: workspace.workspaceId,
+      connectionId: connection!.id,
+      providerDomain: PROVIDER_DOMAIN,
+      kind: "oauth2",
+      subjectId: workspace.subjectId,
+      allowSubjectOwned: true,
+    });
+    expect(stored!.credential).not.toHaveProperty("token_endpoint");
+    expect(stored!.metadata).not.toHaveProperty("tokenEndpoint");
+    expect(stored!.metadata).not.toHaveProperty("token_endpoint");
+    expect(stored!.oauthClient).toMatchObject({
+      source: "custom_api_app",
+      tokenEndpoint: TOKEN_URL,
+    });
+
+    // Rolled forward, the same Connection refreshes with the app's secret.
+    expect(await resolveForTools(workspace, server, connection!.id, "subject")).toMatchObject({
+      status: "ok",
+    });
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]!.url).toBe(TOKEN_URL);
+    expect(server.requests[0]!.body.get("client_secret")).toBe(CLIENT_SECRET);
   });
 
   test("HTTP Basic client authentication form-encodes the client ID and secret", async () => {

@@ -210,11 +210,13 @@ describe("RFC 8707 resource parameter", () => {
     expect(bundle).toMatchObject({
       resource_parameter_supported: false,
       client_id: "client",
-      token_endpoint: "https://login.example.com/token",
       refresh_scope: "api://x/read offline_access",
     });
     // Refresh reads the app's current secret (oauth_client custom_api_app).
     expect(bundle).not.toHaveProperty("client_secret");
+    // Only the binding names the token endpoint, so a release that reads no
+    // binding never tries a refresh without the app's secret.
+    expect(bundle).not.toHaveProperty("token_endpoint");
     expect(bundle).not.toHaveProperty("resource");
     expect(
       customApiCredentialBundle(

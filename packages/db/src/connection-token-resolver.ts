@@ -75,6 +75,7 @@ import {
   type CustomApiAppRefreshClient,
 } from "./custom-api-oauth-apps";
 import {
+  customApiAppTokenEndpoint,
   effectiveConnectionOAuthClient,
   formEncodedBasicAuthorization,
   isOperatorOAuthClientMaterial,
@@ -1159,7 +1160,9 @@ export function buildConnectionTokenResolver(
     if (!deps.findGrantReauthSiblings) return;
     // The endpoint and client the refresh itself used.
     const family = oauthGrantFamilyForTokenEndpoint(
-      stringValue(cred.credential.token_endpoint) ?? stringValue(cred.metadata.tokenEndpoint),
+      stringValue(cred.credential.token_endpoint) ??
+        stringValue(cred.metadata.tokenEndpoint) ??
+        customApiAppTokenEndpoint(cred.oauthClient),
     );
     const clientId = stringValue(cred.credential.client_id) ?? stringValue(cred.metadata.clientId);
     if (!family || !clientId) return;

@@ -517,7 +517,9 @@ the sign-in. The result is an ordinary encrypted `oauth2` Connection
 (`metadata.credentialRole: "custom_api_oauth"`) bound to the app
 (`oauth_client` source `custom_api_app` with the app's `generation`,
 docs/remote-mcp-credentials.md, "Which client a refresh uses") without a copy
-of its secret. Refresh uses the existing token broker with the app's current
+of its secret, and with the token URL only in that binding, so a release that
+predates the binding never attempts its refresh (see there). Refresh uses the
+existing token broker with the app's current
 client, the scopes the server granted at sign-in (`refresh_scope`: the token
 response's `scope`, or the requested scopes when it omits one, as RFC 6749
 section 5.1 reads; it wins over the API document's declared scopes on the
