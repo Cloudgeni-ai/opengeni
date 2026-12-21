@@ -1,5 +1,58 @@
 # @opengeni/worker-bundle
 
+## 6.61.0
+
+### Patch Changes
+
+- ec86ecf: Speed up Usage → Activity by reading summaries for complete UTC days and hours. Partial periods and recent corrections still use the original records.
+- Updated dependencies [ec86ecf]
+- Updated dependencies [b6c33b5]
+- Updated dependencies [c979328]
+- Updated dependencies [03ad2ad]
+- Updated dependencies [e78588c]
+- Updated dependencies [2b3ea24]
+- Updated dependencies [b4ecf03]
+- Updated dependencies [6058c5a]
+- Updated dependencies [9327051]
+- Updated dependencies [e0a076c]
+- Updated dependencies [afce87f]
+- Updated dependencies [9409a8e]
+- Updated dependencies [c8e46bb]
+- Updated dependencies [c82720a]
+- Updated dependencies [f7df82d]
+- Updated dependencies [1c5b98f]
+- Updated dependencies [6796821]
+- Updated dependencies [d8cff18]
+  - @opengeni/db@6.61.0
+  - @opengeni/contracts@6.61.0
+  - @opengeni/sdk@6.61.0
+  - @opengeni/runtime@6.61.0
+  - @opengeni/config@6.61.0
+  - @opengeni/core@6.61.0
+  - @opengeni/network@6.61.0
+  - @opengeni/codex@6.61.0
+  - @opengeni/interaction@6.61.0
+  - @opengeni/documents@6.61.0
+  - @opengeni/events@6.61.0
+  - @opengeni/orchestrator@6.61.0
+  - @opengeni/capabilities@6.61.0
+  - @opengeni/codemode@6.61.0
+  - @opengeni/decisions@6.61.0
+  - @opengeni/github@6.61.0
+  - @opengeni/observability@6.61.0
+  - @opengeni/storage@6.61.0
+  - @opengeni/tool-gateway@6.61.0
+  - @opengeni/vaults@6.61.0
+  - @opengeni/vaults-bitwarden@6.61.0
+  - @opengeni/vaults-keeper@6.61.0
+  - @opengeni/vaults-onepassword@6.61.0
+  - @opengeni/vaults-protonpass@6.61.0
+  - @opengeni/xai-subscription@6.61.0
+  - @opengeni/jev@6.61.0
+  - @opengeni/agent-proto@6.61.0
+  - @opengeni/antigravity-subscription@6.61.0
+  - @opengeni/subscriptions@6.61.0
+
 ## 6.60.0
 
 ### Patch Changes
