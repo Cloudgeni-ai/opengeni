@@ -30,12 +30,13 @@ afterAll(async () => {
 });
 
 test("the reconciler redelivers a failed delivery once migration 2011's state is gone", async () => {
-  await shared!.admin.unsafe(`drop table github_webhook_delivery_states;
+  // IF EXISTS keeps this a regression test after the drop migration lands.
+  await shared!.admin.unsafe(`drop table if exists github_webhook_delivery_states;
     alter table github_webhook_reconciliations
-      drop column scanned_through_at,
-      drop column scan_cursor,
-      drop column scan_top_at,
-      drop column scan_failures`);
+      drop column if exists scanned_through_at,
+      drop column if exists scan_cursor,
+      drop column if exists scan_top_at,
+      drop column if exists scan_failures`);
 
   let nowMs = Date.now();
   // GitHub's attempt ids are past 2^53, where a JavaScript number rounds them.

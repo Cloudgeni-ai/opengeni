@@ -14,7 +14,9 @@ import { rawRows, type Database } from "./database";
 // attempt it started from, and redelivery_scan_from how far back the first
 // scan reads. github_webhook_redelivery_states keeps, per delivery that failed
 // or was redelivered, what its attempts read so far say, with exact attempt
-// ids. settled_before is still written for the previous release.
+// ids. settled_before is still written, because releases before 2023 read it
+// as their position, and a claim reads it to take over a receiver change
+// one of their replicas recorded.
 //
 // Migration 2011's scan columns and github_webhook_delivery_states held the
 // earlier design's state (attempt ids rounded past 2^53). Nothing reads or
