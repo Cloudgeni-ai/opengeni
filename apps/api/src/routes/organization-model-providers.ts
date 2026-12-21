@@ -325,6 +325,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
       ? await organizationAzureEntraSetupToken(
           deps.settings,
           azureEntraCredential(authentication),
+          payload.endpoint!,
           deps.directModelFetch,
         )
       : null;
@@ -499,6 +500,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
             ? await organizationAzureEntraSetupToken(
                 deps.settings,
                 credential.azureEntra,
+                credential.endpoint!,
                 deps.directModelFetch,
               )
             : credential.apiKey,

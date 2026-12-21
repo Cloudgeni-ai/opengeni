@@ -1371,6 +1371,9 @@ export const englishMessages = {
   "composerTranscriptionControl.startVoiceInput": "Start voice input",
   "composerTranscriptionControl.stopAndTranscribe": "Done, add to message",
   "composerTranscriptionControl.stopsAndTranscribesInSeconds": "Finishes in {seconds}s",
+  "composerTranscriptionControl.storageUnreachable": "Can't reach file storage",
+  "composerTranscriptionControl.storageUnreachableKept":
+    "Can't reach file storage. Your dictation is kept on this device and will be sent when storage is back.",
   "composerTranscriptionControl.theRecordingCouldNotBe":
     "The recording could not be read. Try again.",
   "composerTranscriptionControl.transcribeSavedRecording": "Transcribe saved recording",
@@ -1710,6 +1713,8 @@ export const englishMessages = {
   "counts.timelineAnnotations_other": "{count} timeline annotations",
   "counts.tools_one": "{count} tool",
   "counts.tools_other": "{count} tools",
+  "desktopDictation.host.cancelledKeptInRecent":
+    "Cancelled. Your speech is kept in Recent dictations.",
   "desktopDictation.host.cantRecord": "This computer can't record audio.",
   "desktopDictation.host.couldNotStart": "Dictation couldn't start. Try again.",
   "desktopDictation.host.microphoneBlocked": "{product} isn't allowed to use the microphone.",
@@ -1732,6 +1737,7 @@ export const englishMessages = {
   "desktopDictation.host.serviceOutOfCredit":
     "The speech service is out of credit. Your speech is saved.",
   "desktopDictation.host.stopped": "Dictation stopped. Try again.",
+  "desktopDictation.host.storageUnreachable": "Can't reach file storage. Kept on this computer.",
   "desktopDictation.host.tooLong": "Too long to transcribe. Try a shorter one.",
   "desktopDictation.host.transcriptionFailed": "Transcription failed. Your speech is saved.",
   "desktopDictation.host.unreadable": "The audio couldn't be read. Try again.",
@@ -2408,6 +2414,7 @@ export const englishMessages = {
     "A file from earlier in this conversation can't be read from storage",
   "lib.providerRecovery.opengeniToolServiceUnavailable":
     "Opengeni’s tool service is temporarily unavailable",
+  "lib.providerRecovery.opengeniFileStorageUnavailable": "File storage can’t be reached",
   "lib.providerRecovery.aRequiredMcpServerIs": "A required MCP server is unreachable",
   "lib.providerRecovery.aRequiredMcpServerIsn": "A required MCP server isn't responding",
   "lib.providerRecovery.aServiceThisTurnDepends":

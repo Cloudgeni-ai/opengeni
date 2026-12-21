@@ -27,6 +27,15 @@ const CONNECTION_ID = "44444444-4444-4444-8444-444444444444";
 const OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
 const ANSWER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
 
+/**
+ * The person's words starting to arrive on the current connection. A provider
+ * conversation relays only what the person said in it, so a delegation needs
+ * them first.
+ */
+function personSpeaking(text = "delegate once"): string {
+  return JSON.stringify({ type: "input_transcript.added", item: { id: "input-item", text } });
+}
+
 function mode(overrides: Partial<SessionRealtimeMode> = {}): SessionRealtimeMode {
   return {
     id: REALTIME_ID,
@@ -1409,6 +1418,7 @@ describe("Codex realtime browser controller", () => {
     });
 
     await controller.start();
+    await controller.ingestProviderEvent(personSpeaking());
     await expect(controller.ingestProviderEvent(delegation("delegation-original"))).rejects.toThrow(
       "first connection lost before durable sync",
     );
@@ -1440,6 +1450,136 @@ describe("Codex realtime browser controller", () => {
     expect(replayed?.entries).toEqual([original]);
     expect(contextReads).toBe(1);
     expect(controller.snapshot().bridge).toMatchObject({ pendingInbound: 0, ignoredEventCount: 1 });
+    await controller.stop();
+  });
+
+  test("a due rotation waits out a delegation held for the person's words, and the replacement relays nothing of it", async () => {
+    const browser = rotatingBrowserFixture();
+    const timers = timerFixture();
+    const syncRequests: SyncSessionRealtimeLedgerRequest[] = [];
+    let current = mode();
+    let uuid = 300;
+    let clock = Date.parse("2026-07-29T07:00:00.000Z");
+    const delegation = (id: string, text: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: { id, type: "delegation", target: "client", content: [{ type: "input_text", text }] },
+      });
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      storage: storageFixture(),
+      remoteAudio: browser.remoteAudio,
+      randomUUID: () => `23000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`,
+      createPeerConnection: browser.createPeerConnection,
+      getUserMedia: browser.getUserMedia,
+      connectionRotationIntervalMs: 900,
+      now: () => new Date(clock),
+      reconnectBackoffMs: [10, 20],
+      ...timers,
+      client: {
+        beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+          current = mode({
+            operationId: request.operationId,
+            browserInstanceId: request.browserInstanceId,
+          });
+          return { mode: current, replay: false };
+        },
+        negotiateCodexRealtimeWebrtc: async (_workspaceId, _sessionId, request) => {
+          const connectionEpoch = request.rotate
+            ? current.connectionEpoch + 1
+            : current.connectionEpoch;
+          return {
+            sdp: ANSWER,
+            version: "v3",
+            model: "gpt-live-1-boulder-alpha",
+            connectionId: `24000000-0000-4000-8000-${String(connectionEpoch).padStart(12, "0")}`,
+            connectionEpoch,
+            startupFenceSequence: 0,
+            modeVersion: current.version,
+            replay: false,
+          };
+        },
+        activateCodexRealtimeConnection: async (
+          _workspaceId,
+          _sessionId,
+          _realtimeId,
+          _connectionId,
+          request,
+        ) => {
+          const rotated = request.connectionEpoch !== current.connectionEpoch;
+          current = mode({
+            ...current,
+            version: current.version + (rotated ? 1 : 0),
+            connectionEpoch: request.connectionEpoch,
+          });
+          return { mode: current, replay: false };
+        },
+        heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+        syncSessionRealtimeLedger: async (_workspaceId, _sessionId, _realtimeId, request) => {
+          syncRequests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+        endSessionRealtime: async () => ({
+          mode: mode({
+            ...current,
+            state: "ended",
+            version: current.version + 1,
+            endedAt: "2026-07-29T07:01:00.000Z",
+            endReason: "user_stop",
+          }),
+          replay: false,
+        }),
+      },
+    });
+    const delegationCalls = () =>
+      syncRequests
+        .flatMap((request) => request.entries ?? [])
+        .filter((entry) => entry.kind === "delegation_call");
+
+    await controller.start();
+    // The first connection relays its starting conversation before the person
+    // says anything.
+    await controller.ingestProviderEvent(delegation("held-delegation", "Ship the release"));
+    expect(controller.snapshot().bridge?.unheardDelegationRefusals).toBe(0);
+
+    // The rotation falls due while it is held: not a quiet moment.
+    clock += 3_000;
+    timers.runTimeout(900);
+    expect(controller.snapshot().connectionGeneration).toBe(1);
+    timers.runTimeout(500);
+    expect(controller.snapshot().connectionGeneration).toBe(1);
+
+    // Nothing the person said covered it: refused, and the voice is told.
+    timers.runTimeout(3_000);
+    expect(controller.snapshot().bridge).toMatchObject({
+      unheardDelegationRefusals: 1,
+      lastIgnoredEventType: "delegation.created.unheard",
+    });
+    expect(browser.peers[0]!.sent.map((payload) => JSON.parse(payload))).toContainEqual(
+      expect.objectContaining({
+        type: "delegation.context.append",
+        delegation_item_id: "held-delegation",
+      }),
+    );
+
+    // Once the conversation settles, the rotation goes ahead.
+    clock += 3_000;
+    timers.runTimeout(500);
+    timers.runTimeout(0);
+    await eventually(
+      () =>
+        controller.snapshot().status === "active" &&
+        controller.snapshot().connectionGeneration === 2,
+      "rotation did not promote the replacement",
+    );
+    expect(delegationCalls()).toEqual([]);
+
+    // The replacement relays what the person says in it.
+    await controller.ingestProviderEvent(personSpeaking("What is the status?"));
+    await controller.ingestProviderEvent(delegation("spoken-delegation", "What is the status?"));
+    expect(delegationCalls().map((entry) => entry.delegationItemId)).toEqual(["spoken-delegation"]);
     await controller.stop();
   });
 
@@ -1568,6 +1708,7 @@ describe("Codex realtime browser controller", () => {
     const first = createController();
     await first.start();
     await first.ingestProviderEvent(providerStarted("startup-first"));
+    await first.ingestProviderEvent(personSpeaking());
     await expect(first.ingestProviderEvent(delegation("delegation-original"))).rejects.toThrow(
       "first browser closed before durable sync",
     );
@@ -1732,6 +1873,7 @@ describe("Codex realtime browser controller", () => {
     const recovered = createController();
     await recovered.observeLifecycle(null);
     await recovered.ingestProviderEvent(providerStarted("startup-recovered"));
+    await recovered.ingestProviderEvent(personSpeaking("delegate across reload"));
     await recovered.ingestProviderEvent(delegation("delegation-after-reload"));
 
     const call = syncRequests.at(-1)?.entries?.find((entry) => entry.kind === "delegation_call");
@@ -3031,6 +3173,7 @@ describe("Codex realtime browser controller", () => {
     });
 
     await controller.start();
+    await controller.ingestProviderEvent(personSpeaking());
     await controller.ingestProviderEvent(
       JSON.stringify({
         type: "delegation.created",

@@ -116,6 +116,7 @@ import {
   settleSandboxCheckpointArtifactGc,
   rlsContextForWorkspace,
   settleRetainedProcess,
+  settleBrowserDownloadSaveFromImport,
   signalBackgroundCommandWakes,
   type MeterableWarmLease,
   type ReapDrainable,
@@ -131,6 +132,7 @@ import {
   deferConnectedMachineBackgroundCommandReconciliation,
   connectedCommandReconciliationRetryMs,
   getStoppingManagedCommandProcessGroupMarker,
+  readWorkspaceTransferCommandOutput,
   recordConnectedCommandOutputConsumption,
   settleConnectedCommandOutputReleaseClaim,
   settleConnectedCommandOutputRetry,
@@ -227,6 +229,11 @@ import {
   terminateManagedSandboxSession,
   terminateModalSandboxById,
   verifySandboxExecReadiness,
+  parseWorkspaceTransferReceipts,
+  workspaceTransferDirectory,
+  workspaceTransferRemoveScript,
+  workspaceTransferSettleScript,
+  type WorkspaceTransferReceipt,
   type DockerHostWorkspaceRelease,
   type ModalOrphanSweepTermination,
   type ModalCheckpointProviderBinding,
@@ -519,7 +526,15 @@ export type RetainedProcessProbeFn = (
   drainBudget?: RetainedProcessDrainBudget,
   /** Persisted turn shell marker of an unsupervised stopping command. */
   processGroupMarker?: string | null,
+  /** Settles the finished jobs that a `workspace_transfer` process's box
+   * still holds, once that process's end is proved on a live box. */
+  settleWorkspaceTransfers?: WorkspaceTransferSettler,
 ) => Promise<RetainedProcessProbeResult>;
+
+/** Finishes what each finished transfer job's receipt reports (a browser
+ * download saved into the workspace), and returns the operation ids whose
+ * job directory may now be removed from the box. */
+export type WorkspaceTransferSettler = (receipts: WorkspaceTransferReceipt[]) => Promise<string[]>;
 
 /** Shared wall-clock bound on output draining within one reconciliation sweep. */
 export type RetainedProcessDrainBudget = { until: number };
@@ -2539,6 +2554,10 @@ export async function reconcileConnectedMachineBackgroundCommands(
         });
         if (settled)
           recordConnectedCommandReconciliation(observability, `settled_${proof.outcome}`);
+        // An internal transfer job's end finishes what its receipt reports
+        // (a browser download saved into the workspace), even when no
+        // request reads the job's result.
+        await settleConnectedWorkspaceTransfer(db, observability, claim);
         // Stored: release it on the runner now, in one answered exchange. A
         // runner without OpRelease, or a failure, leaves it to the release pass.
         if (receipt && proof.outcome === "exited")
@@ -3463,6 +3482,9 @@ async function reconcileTerminalRetainedProcesses(
               commandPersistence,
               drainBudget,
               processGroupMarker,
+              process.purpose === "workspace_transfer"
+                ? workspaceTransferSaveSettler(db, observability, process.workspaceId)
+                : undefined,
             ).then(
               (value) => ({ ok: true as const, value }),
               (error: unknown) => ({ ok: false as const, error }),
@@ -3693,6 +3715,85 @@ async function reconcileTerminalRetainedProcesses(
       );
     }
   }
+}
+
+/**
+ * When the settled connected command is an internal workspace transfer job,
+ * finish what the receipt it printed reports, through the same settlement a
+ * request reading the job uses. Its directory on the machine is left to the
+ * next request that reads it (the job already removed its signed
+ * configuration and partial file); the reaper runs nothing on a person's own
+ * machine. Best effort: a failure is logged and the save stays for a read.
+ */
+export async function settleConnectedWorkspaceTransfer(
+  db: ActivityServices["db"],
+  observability: ActivityServices["observability"],
+  claim: Pick<
+    ConnectedMachineBackgroundCommandClaim,
+    "accountId" | "workspaceId" | "sessionId" | "commandId"
+  >,
+  settle: WorkspaceTransferSettler = workspaceTransferSaveSettler(
+    db,
+    observability,
+    claim.workspaceId,
+  ),
+): Promise<void> {
+  try {
+    const output = await readWorkspaceTransferCommandOutput(db, {
+      accountId: claim.accountId,
+      workspaceId: claim.workspaceId,
+      sessionId: claim.sessionId,
+      commandId: claim.commandId,
+    });
+    if (output === null) return;
+    // Only whole lines: a receipt line whose end has not arrived is no receipt.
+    const receipts = parseWorkspaceTransferReceipts(output.slice(0, output.lastIndexOf("\n") + 1));
+    if (receipts.length > 0) await settle(receipts);
+  } catch (error) {
+    observability.warn("sandbox reaper: connected workspace transfer settlement failed", {
+      commandId: claim.commandId,
+      error: errorMessage(error),
+    });
+  }
+}
+
+/**
+ * Finishes the browser download saves that finished transfer jobs report,
+ * through the same settlement a request that reads the job's result uses, so
+ * a save nobody read does not stay dispatched. Returns the operation ids
+ * whose job is settled (completed, or recorded as not matching its receipt)
+ * and may be removed from the box; a receipt that belongs to no save is left
+ * for the request that reads it.
+ */
+export function workspaceTransferSaveSettler(
+  db: ActivityServices["db"],
+  observability: ActivityServices["observability"],
+  workspaceId: string,
+): WorkspaceTransferSettler {
+  return async (receipts) => {
+    const settled: string[] = [];
+    for (const receipt of receipts) {
+      try {
+        const result = await settleBrowserDownloadSaveFromImport(db, {
+          workspaceId,
+          operationId: receipt.operationId,
+          receipt: {
+            destinationPathSha256: receipt.destinationPathSha256,
+            sizeBytes: receipt.sizeBytes,
+            sha256: receipt.sha256,
+          },
+        });
+        if (result.kind !== "not_a_dispatched_save") settled.push(receipt.operationId);
+        recordRetainedProcessReconciliation(observability, `workspace_transfer_${result.kind}`);
+      } catch (error) {
+        observability.warn("sandbox reaper: workspace transfer receipt settlement failed", {
+          operationId: receipt.operationId,
+          error: errorMessage(error),
+        });
+      }
+    }
+    return settled;
+  };
 }
 
 async function deferRetainedProcessClaim(
@@ -3938,6 +4039,7 @@ export async function probeRetainedProcessAtProvider(
   providerPersistence?: ProviderCommandPersistence,
   drainBudget?: RetainedProcessDrainBudget,
   processGroupMarker?: string | null,
+  settleWorkspaceTransfers?: WorkspaceTransferSettler,
 ): Promise<RetainedProcessProbeResult> {
   if (
     lease.id !== process.leaseId ||
@@ -4187,6 +4289,21 @@ export async function probeRetainedProcessAtProvider(
     capturePage,
     drainBudget,
   );
+  // A transfer job's process ended (exited, killed, contained or lost on a
+  // box that still answers): finish what its finished jobs report and remove
+  // what a job killed outright left behind (its signed configuration and
+  // partial file), even when no request ever reads it again.
+  if (
+    observation.status === "proved" &&
+    observation.proof.reason !== "provider_instance_not_found" &&
+    process.purpose === "workspace_transfer" &&
+    settleWorkspaceTransfers
+  )
+    await sweepWorkspaceTransferJobs(
+      session,
+      settleWorkspaceTransfers,
+      process.transferPartialPath,
+    );
   if (
     observation.status === "deferred" &&
     observation.reason === "provider_running" &&
@@ -4312,6 +4429,61 @@ export async function stopRetainedProcessGroup(
   } catch {
     return false;
   }
+}
+
+/** How long the in-box transfer sweep (and its follow-up removal) may take. */
+const WORKSPACE_TRANSFER_SWEEP_YIELD_MS = 30_000;
+
+/**
+ * Run the transfer settle script on a box whose `workspace_transfer` process
+ * just ended. It prints the receipt of each finished job and removes, after
+ * proving each job's shell is gone, what jobs killed outright left behind (a
+ * signed configuration, a partial file); running jobs are left alone. Each
+ * receipt goes to `settle`, and the jobs it settled are then removed.
+ * `partialPath` is the partial file the settled process's import recorded
+ * with its custody: it is removed if that job is gone together with its
+ * directory (the box lost its private directory). Best effort: any failure
+ * leaves the jobs to the next settlement, the next launch's sweep or a later
+ * read.
+ */
+export async function sweepWorkspaceTransferJobs(
+  session: Pick<RetainedProcessProbeSession, "execCommand">,
+  settle: WorkspaceTransferSettler,
+  partialPath?: string | null,
+): Promise<{ receipts: WorkspaceTransferReceipt[]; removed: string[] }> {
+  const none = { receipts: [], removed: [] };
+  if (typeof session.execCommand !== "function") return none;
+  const run = (cmd: string) =>
+    withRetainedProcessProbeTimeout(
+      session.execCommand!({
+        cmd,
+        tty: false,
+        yieldTimeMs: WORKSPACE_TRANSFER_SWEEP_YIELD_MS,
+        maxOutputTokens: 16_000,
+      }),
+      WORKSPACE_TRANSFER_SWEEP_YIELD_MS + 5_000,
+    );
+  let receipts: WorkspaceTransferReceipt[];
+  try {
+    const output = await run(workspaceTransferSettleScript({ partialPath }));
+    receipts = typeof output === "string" ? parseWorkspaceTransferReceipts(output) : [];
+  } catch {
+    return none;
+  }
+  if (receipts.length === 0) return { receipts, removed: [] };
+  let removed: string[] = [];
+  try {
+    removed = await settle(receipts);
+    if (removed.length > 0)
+      await run(
+        workspaceTransferRemoveScript(
+          removed.map((operationId) => workspaceTransferDirectory("import", operationId)),
+        ),
+      );
+  } catch {
+    // The receipts stay in the box for the next settlement or read.
+  }
+  return { receipts, removed };
 }
 
 /** Classify only exact SDK control banners. Arbitrary output, malformed text,

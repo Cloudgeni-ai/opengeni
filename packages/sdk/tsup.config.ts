@@ -43,6 +43,7 @@ export default defineConfig({
     "src/workspace-integrations.ts",
     "src/organization-agents.ts",
     "src/teams.ts",
+    "src/custom-api-oauth.ts",
     "src/external-vault-receiver.ts",
     "src/session-history-import.ts",
     "src/session-list-entries.ts",

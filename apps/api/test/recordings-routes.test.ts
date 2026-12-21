@@ -508,6 +508,14 @@ describe("recording routes", () => {
     expect((await scope.other.call("GET", "/recordings")).body.recordings).toEqual([]);
 
     const audio = [new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1]), new Uint8Array([2, 3, 4])];
+    // A device whose earlier uploads to storage failed says how, for the audit record.
+    const storageFailure = {
+      failures: 3,
+      since: "2026-10-25T08:00:00.000Z",
+      at: "2026-10-25T08:00:09.000Z",
+      status: null,
+      error: "TypeError: network down",
+    };
     for (const trackNumber of [0, 1]) {
       const uploads = await scope.owner.call("POST", `/recordings/${recordingId}/uploads`, {
         trackNumber,
@@ -518,6 +526,7 @@ describe("recording routes", () => {
           startMilliseconds: chunkNumber * 1_000,
           durationMilliseconds: 1_000,
         })),
+        ...(trackNumber === 1 ? { lastStorageFailure: storageFailure } : {}),
       });
       expect(uploads.status).toBe(200);
       expect(uploads.body.uploads).toHaveLength(2);
@@ -630,6 +639,14 @@ describe("recording routes", () => {
     expect(issued.length).toBeGreaterThan(0);
     expect(JSON.stringify(issued)).not.toContain("storage.example");
     expect(JSON.stringify(issued)).not.toContain("workspaces/");
+    const reported = issued.filter(
+      (row) => (row.metadata as Record<string, unknown>).lastStorageFailure !== undefined,
+    );
+    expect(reported).toHaveLength(1);
+    expect(reported[0]!.metadata).toMatchObject({
+      trackNumber: 1,
+      lastStorageFailure: storageFailure,
+    });
     // Asking again while a version is still being made replaces it: the
     // pending one fails as superseded and the new one starts.
     const second = await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {});

@@ -1,5 +1,73 @@
 # @opengeni/react
 
+## 6.60.0
+
+### Patch Changes
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/sdk@6.60.0
+  - @opengeni/connect@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/connect@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/sdk@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- 95fbc4a: Browser diagnostics can now list a tab's finished requests, successful ones included. Ask `browser_debug` (or the diagnostics endpoint) for the new kind `request` to get the tab's page loads, fetch and XHR calls, each with its method, URL and HTTP status, in the order they ended. A request whose response arrived keeps its status even when the page stopped reading the body. Images, fonts, styles, scripts and the browser's own icon fetches are left out, and a failed one is still reported as a failed request. Requests are kept apart from errors and downloads (up to 500 per tab), so a busy page cannot push those out, and they are never returned unless asked for, so existing diagnostics read exactly as before.
+- d8f8390: A turn whose history needs a stored file (an uploaded image, a pasted text or a retained screenshot) now waits while Opengeni's own object storage can't be reached, instead of failing the chat after five quick retries. A store that is down or restarting (connection refused, a timeout, a DNS failure, an HTTP 5xx or throttling) is a dependency wait like Opengeni's own tool service: no retry budget, retries that settle at one a minute, and the chat shows that it is waiting for file storage. A read that can never succeed (the object is missing, its bytes no longer match their checksum, or storage refuses access or is not configured) now fails the turn at once with `retained_attachment_unreadable` and says retrying won't help. A read whose cause can't be told keeps the five retries it had.
+
+  Images in the web and desktop app (agent icons, avatars, logos, attachment thumbnails and previews) that failed to load while their server was unreachable now load again by themselves once it is back, without a page reload: they show their fallback and are tried again after growing pauses, and at once when the page comes back into view, the connection returns or another image recovers.
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/sdk@6.59.0
+  - @opengeni/connect@6.59.0
+
+## 6.58.0
+
+### Minor Changes
+
+- fb22da1: Let a chat's agent hear and see what happened in a voice call or a dictated message, when it decides it matters.
+
+  Recording calls is opt-in: off by default in `@opengeni/react` and `@opengeni/react-native`, so upgrading does not start recording anyone's calls. Turn it on with `callRecording: true` (React call controller, `SessionRealtimeControl`) or `recordCalls` on `NativeAgentCallProvider` (or `callRecording: true` on `useNativeSessionRealtime`); on Android also set the config plugin's `call.recordCalls: true`, which writes the manifest flag that lets the module install its recording tap on WebRTC's audio device. Without it the Android audio device is unchanged.
+
+  A recorded call (`purpose: "call"`) holds the caller's microphone for the whole call, including while muted, at about 32 kbit/s, and up to one frame a second of a shared camera or screen (a frame nearly identical to the last one is skipped, with at least one every ten seconds). It is stored in the workspace's object storage, private to the caller, and deleted a day after the server created it, never later than the workspace's `recordings.retention.audioDays` (with `0`, nothing is recorded). Upload is best-effort through `createCallRecorder`; only durations cross the wire (the client sends `startedMillisecondsAgo`, the server answers `{ recording, elapsedMilliseconds, created }`), so a device clock that is off moves nothing. A reload or second tab adopts the server's recording, call clock and chunk numbering. `chunks/complete` answers `refused` for a call's chunks it will never take, which the recorder drops at once; unconfirmed chunks are retried with backoff a few times, and uploads end at the flush deadline after the call. The recorder reports `interrupted` after repeated failed uploads or when an upload request has had no answer for 20 seconds (a request with no answer after a minute counts as a failed attempt), and the call controls in both libraries show a small recording mark, and "Recording interrupted" in words (`snapshot.recording`). The web recorder rotates `MediaRecorder` every two minutes with a one-second overlap and marks each run's first chunk `startsRun`. A call recording's duration and track counts follow its uploaded chunks.
+
+  Hand-off transcript lines carry times on the call's clock. Two unlisted tools, `recording_audio` and `recording_frames`, fetch exact stretches with stated costs and hard limits, offered only when the chat's model takes that input (audio only on routes with evidence, today the OpenAI API). An excerpt is cut once into an immutable file kept with the chat and replayed byte-identically; anyone who can read the chat can see or hear an excerpt the agent fetched, and it is served only through the chat, never as a workspace file, download link, search result or listing. With `audioDays` N it stores an expiry N days after it was fetched; shortening N or setting 0 expires older excerpts at the next reaper pass, while lengthening never extends one already kept, so an excerpt that is gone shows a short "no longer kept" note from then on.
+
+  Rollout window (accepted): an API pod still on the previous release does not know that an excerpt is read only through its chat, so for the few minutes of a rollout it could list or serve an excerpt cut meanwhile to another member of that workspace. It closes when the rollout finishes.
+
+  A dictation taken into a chat (`POST …/recordings/:recordingId/take`, `useVoiceInput`'s `sessionId`) is bound to the message that carries its id (`dictationRecordingIds`), which gets a reference to its audio. With `audioDays` 0 the take deletes the dictation and answers `taken: false`.
+
+  Possibly breaking for exhaustive switches: the SDK's `RetainedOutputKind` union gains `recording_audio` and `recording_frame`. Everything else is additive: new purpose, track source, chunk field `startsRun`, track field `nextChunkNumber`, routes, options and exports.
+
+- 9719678: Error copy follows the host's language at every level. `OpenGeniMessagesProvider` now takes `formatError` and provides it to every hook and component below it, so hooks a host runs above its `OpenGeniProvider` (for example `useFileAttachments` with an explicit client) use the host's error wording too; a provider without `formatError` keeps the outer one. The default error copy is read from the message catalog (`errorMessage.*` keys), so a host's `messages` translate the generic sentences ("The request could not be accepted…") without a formatter, and a formatter that returns nothing falls back to that catalog text. The SDK adds `describeErrorMessage` and `englishErrorMessages`; `formatErrorMessage` output is unchanged.
+- 41fcff4: The phone app's new-chat "Runs on" menu now treats Connected Machines as the web does: a machine that can run chats (including one without a usable screen, such as a headless server or a locked Mac) is selectable and named plainly, and only machines that really can't take work say why ("Offline", "Reconnecting"). It starts on the person's own or the workspace's default machine, as the web does, and choosing Managed sandbox now overrides a default machine. A new chat whose machine is offline is held in the composer with a message naming the machine, never sent somewhere else.
+
+  A new chat refused because its Connected Machine is offline now returns `details: { code: "machine_offline", sandboxId, machineName }` on the `SESSION_CREATE_REJECTED` envelope, with a message that names the machine instead of its id; clients word it from the message catalog (`lib.format.newChatMachineOffline`). A machine whose connection lapsed is reported as offline rather than "enrollment not found"; only a machine whose enrollment is gone is not found (`stale_pointer`). `@opengeni/react` adds `@opengeni/react/runs-on-model` and `machineRunsOnMeta` / `machineUnavailableLabel` in `@opengeni/react/sandbox-label-model`, shared by the web and native Runs on menus.
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [9719678]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6ff4131]
+- Updated dependencies [412fd9f]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/sdk@6.58.0
+  - @opengeni/connect@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

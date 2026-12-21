@@ -1,5 +1,64 @@
 # @opengeni/orchestrator
 
+## 6.60.0
+
+### Patch Changes
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [2d6de27]
+- Updated dependencies [fce46ac]
+- Updated dependencies [9e517c7]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [14ef71d]
+- Updated dependencies [e8e86af]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/db@6.60.0
+  - @opengeni/config@6.60.0
+  - @opengeni/observability@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/config@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/db@6.59.1
+- @opengeni/observability@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+- Updated dependencies [12343f7]
+- Updated dependencies [c236bc7]
+- Updated dependencies [d8f8390]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/db@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/observability@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- 340e61e: Every session event writer now takes its next sequence from the session's event cursor and no longer writes the old `sessions.last_sequence` projection itself. Writers that only appended events stop issuing a separate update of the wide session row, and raw event appends never touch it. The orchestrator's Temporal migration sweep reads a session's activity from its event cursor, like the session lists. This is the expand step for removing the per-event session row write; the event cursor trigger still keeps the projection for the previous release until the follow-up contract migration drops it.
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6309d81]
+- Updated dependencies [412fd9f]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [340e61e]
+- Updated dependencies [d87cd55]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [7dcc7cc]
+- Updated dependencies [c762352]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/db@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/observability@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

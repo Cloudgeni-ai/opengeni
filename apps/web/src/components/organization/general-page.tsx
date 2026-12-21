@@ -12,10 +12,11 @@ import { SettingRow, SettingRowGroup, SettingRowSkeleton } from "@opengeni/react
 import { apiErrorDetails, userErrorTextWithoutReference } from "@opengeni/react/ui/api-error";
 
 import { useOrganizationDirectory } from "./organization-directory";
+import { OrganizationInstructionsSection } from "./organization-instructions";
 
 /* ----------------------------------------------------------------------------
-   Organization settings > General: two plain rows, Name and Organization ID.
-   The page title names them, so no section header and no descriptions.
+   Organization settings > General: two plain rows, Name and Organization ID,
+   then the organization instructions every agent follows.
    -------------------------------------------------------------------------- */
 
 export function OrganizationGeneralPage() {
@@ -38,46 +39,49 @@ export function OrganizationGeneralPage() {
   }
 
   return (
-    <Section title="Details">
-      <SettingRowGroup>
-        {!organization ? (
-          <SettingRowSkeleton />
-        ) : (
-          <>
-            <SettingRow
-              label="Name"
-              description={<RowValue>{organization.name}</RowValue>}
-              control={
-                <RowButton
-                  aria-label={`Rename organization ${organization.name}`}
-                  onClick={() => setRenameOpen(true)}
-                >
-                  <PencilIcon aria-hidden="true" />
-                  Rename
-                </RowButton>
-              }
-            />
-            <SettingRow
-              label="Organization ID"
-              description={
-                <span className="mt-0.5 flex min-w-0">
-                  <CopyField value={organization.id} label="organization ID" truncate="middle" />
-                </span>
-              }
-            />
-          </>
-        )}
-      </SettingRowGroup>
-      {organization ? (
-        <RenameOrganizationDialog
-          open={renameOpen}
-          onOpenChange={setRenameOpen}
-          name={organization.name}
-          onSave={directory.renameOrganization}
-          singleUser={directory.singleUser}
-        />
-      ) : null}
-    </Section>
+    <>
+      <Section title="Details">
+        <SettingRowGroup>
+          {!organization ? (
+            <SettingRowSkeleton />
+          ) : (
+            <>
+              <SettingRow
+                label="Name"
+                description={<RowValue>{organization.name}</RowValue>}
+                control={
+                  <RowButton
+                    aria-label={`Rename organization ${organization.name}`}
+                    onClick={() => setRenameOpen(true)}
+                  >
+                    <PencilIcon aria-hidden="true" />
+                    Rename
+                  </RowButton>
+                }
+              />
+              <SettingRow
+                label="Organization ID"
+                description={
+                  <span className="mt-0.5 flex min-w-0">
+                    <CopyField value={organization.id} label="organization ID" truncate="middle" />
+                  </span>
+                }
+              />
+            </>
+          )}
+        </SettingRowGroup>
+        {organization ? (
+          <RenameOrganizationDialog
+            open={renameOpen}
+            onOpenChange={setRenameOpen}
+            name={organization.name}
+            onSave={directory.renameOrganization}
+            singleUser={directory.singleUser}
+          />
+        ) : null}
+      </Section>
+      {organization ? <OrganizationInstructionsSection organizationId={organization.id} /> : null}
+    </>
   );
 }
 

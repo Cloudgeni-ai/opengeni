@@ -7,8 +7,9 @@ import {
 } from "./inference-residency";
 import {
   configuredModels,
-  azureOpenAIDeploymentIdentityAvailable,
   deploymentAzureEntraCredential,
+  deploymentAzureOpenAIIdentityCredential,
+  deploymentAzureOpenAIIdentityAllowsEndpoint,
   isDirectOpenAiApiBaseUrl,
   opperMaxOutputTokens,
   type ResolvedModelProvider,
@@ -443,6 +444,7 @@ function providerClientCacheKey(
           builtin: provider.builtin,
           baseUrl: provider.baseUrl ?? null,
           apiKeyDigest,
+          compatibleAuthHeader: provider.compatibleAuthHeader ?? null,
           defaultQuery: sortedRecord(provider.defaultQuery),
           defaultHeaders: sortedRecord(provider.defaultHeaders),
           publicDefaultQueryNames: [...(provider.publicDefaultQueryNames ?? [])].sort(),
@@ -558,7 +560,8 @@ function withoutAuthenticationHeaders(inner: typeof fetch): typeof fetch {
 /**
  * Send the key as Azure OpenAI's documented `api-key` header instead of the
  * SDK's bearer, the same authentication the setup check uses, so a verified
- * organization deployment is called exactly as it was checked.
+ * organization deployment (or an OpenAI-compatible endpoint that takes its
+ * key this way) is called exactly as it was checked.
  */
 function azureApiKeyHeaderFetch(inner: typeof fetch): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -592,10 +595,13 @@ function organizationAzureEntraTokenSource(
       clientSecret: credential.clientSecret,
     });
   }
-  const identity = azureOpenAIDeploymentIdentityAvailable(settings)
-    ? deploymentAzureEntraCredential(settings)
-    : null;
-  return identity ? sharedAzureEntraAccessTokenSource(identity) : null;
+  // The deployment's identity: its Entra app, or the host's managed identity
+  // when the operator chose that. Null while it isn't offered.
+  // Nor for a resource the operator didn't allow it to serve.
+  const identity = deploymentAzureOpenAIIdentityCredential(settings);
+  if (!identity || !deploymentAzureOpenAIIdentityAllowsEndpoint(settings, provider.baseUrl))
+    return null;
+  return sharedAzureEntraAccessTokenSource(identity);
 }
 
 /**
@@ -685,7 +691,8 @@ function vertexAiAccessTokenSource(
  * The fetch that carries a workspace's or organization's OpenAI-compatible
  * endpoint requests over its pinned transport, signed the way the endpoint
  * signs in: a Google access token for Vertex AI (renewed before it expires),
- * the endpoint's own key as the SDK set it, or no Authorization at all for an
+ * the endpoint's own key as the SDK set it (a bearer) or, for an endpoint
+ * that takes it so, as an `api-key` header, or no Authorization at all for an
  * endpoint connected without a key (the SDK's no-key marker never reaches the
  * wire).
  */
@@ -701,8 +708,10 @@ export function compatibleEndpointFetch(
       vertexAiTokenSource,
       vertexAiSignInRefusedResponse,
     );
-  return provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
-    ? withoutAuthenticationHeaders(transport)
+  if (provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY)
+    return withoutAuthenticationHeaders(transport);
+  return provider.compatibleAuthHeader === "api_key_header"
+    ? azureApiKeyHeaderFetch(transport)
     : transport;
 }
 

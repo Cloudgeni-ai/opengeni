@@ -1305,8 +1305,8 @@ export async function resolveModalCheckpointProviderBindingForSession(
   const environmentKey = settings.modalEnvironment ?? "";
   const cached = byEnvironment.get(environmentKey);
   if (cached) return await cached;
-  const pending = modalCheckpointProviderBindingForClient(settings, modal).then(
-    (binding) => canonicalModalCheckpointProviderBinding(binding)!,
+  const pending = modalCheckpointProviderBindingForClient(settings, modal).then((binding) =>
+    canonicalModalCheckpointProviderBinding(binding)!,
   );
   byEnvironment.set(environmentKey, pending);
   try {

@@ -48,6 +48,7 @@ mod config;
 mod disk;
 mod disk_meter;
 mod fetch;
+mod going_down;
 mod grow;
 mod handle;
 mod holds;
@@ -69,6 +70,7 @@ mod usage;
 mod warm;
 
 pub use config::{BusyRule, GuestChecks, HostConfig, PagerConfig};
+pub use going_down::GoingDownSaves;
 use open::{open_root, open_rootfs, prepare_network};
 pub use sample::DiskGauge;
 use sample::ShareCheck;
@@ -414,6 +416,8 @@ enum Command {
     },
     /// A command from a caller that sent trace context.
     Traced(TraceContext, Box<Command>),
+    /// The machine goes down: see [`going_down`].
+    GoingDown(going_down::Ask),
 }
 
 #[derive(Debug)]
@@ -905,6 +909,9 @@ pub struct HostAgent<E: Engine, S: Store> {
     ready: ready::Ready<E::Vm>,
     /// Hand-offs under way (see [`owners`]).
     handing_off: owners::HandOffs,
+    /// Whether wakes are taken, or refused as the machine goes down (see
+    /// [`going_down`]).
+    wakes: going_down::Wakes,
     /// [`HostConfig::hand_off_unwakeable`].
     hand_off_unwakeable: Duration,
     /// Restarts under way, with who waits for each (see [`restart`]).
@@ -1056,6 +1063,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             memory_policy: config.policy.memory,
             ready: ready::Ready::new(ready),
             handing_off: HashMap::new(),
+            wakes: going_down::Wakes::Taken,
             restarting: HashMap::new(),
             growing: HashSet::new(),
             then_adopt: HashMap::new(),
@@ -1302,7 +1310,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 command = self.commands.recv() => match command {
                     Some(command) => {
                         let _turn = busy::Turn::of("a request");
-                        self.on_command(command);
+                        self.on_request(command);
                     }
                     None => break,
                 },

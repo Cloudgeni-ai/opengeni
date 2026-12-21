@@ -15,6 +15,7 @@ import {
   type RecordingChunkStore,
   type RecordingTransport,
   type RecordingUploadStatus,
+  recordingStorageUnreachable,
   uploadRecordingAudio,
 } from "@opengeni/sdk/recordings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -170,6 +171,12 @@ export type UseVoiceInputResult = {
   microphoneSilent: boolean;
   /** The microphone being recorded, as the device names it; null when unknown. */
   microphoneLabel: string | null;
+  /**
+   * While saving or transcribing: storage can't be reached from here (its
+   * uploads keep failing while the server answers). The speech is kept on
+   * this device and sent once storage is back; Cancel then keeps it too.
+   */
+  storageUnreachable: boolean;
   start: () => Promise<boolean>;
   /** Finish capture, then transcribe into the draft (nothing is sent). */
   stop: () => void;
@@ -326,6 +333,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const [savedTranscript, setSavedTranscript] = useState<string | null>(null);
   const [held, setHeld] = useState(false);
   const [microphoneSilent, setMicrophoneSilent] = useState(false);
+  const [storageUnreachable, setStorageUnreachable] = useState(false);
+  const storageUnreachableRef = useRef(false);
   const [microphoneLabel, setMicrophoneLabel] = useState<string | null>(null);
   const microphoneSilentRef = useRef(false);
   const errorRef = useRef<string | null>(null);
@@ -400,12 +409,20 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     if (!uploaderRef.current) {
       const current = latest.current.platform;
       const isCaptureActive = current.isCaptureActive;
-      uploaderRef.current = new RecordingUploader({
+      const created = new RecordingUploader({
         client: transport,
         store: copyingStore(current.createStore(), audioCopies.current),
         ...(current.fetch ? { fetch: current.fetch } : {}),
         ...(isCaptureActive ? { isCaptureActive: (id: string) => isCaptureActive(id) } : {}),
       });
+      created.subscribe((upload) => {
+        if (upload.recordingId !== dictationRef.current?.recordingId) return;
+        const unreachable = recordingStorageUnreachable(upload);
+        if (unreachable === storageUnreachableRef.current) return;
+        storageUnreachableRef.current = unreachable;
+        setStorageUnreachable(unreachable);
+      });
+      uploaderRef.current = created;
     }
     return uploaderRef.current;
   }, [transport]);
@@ -432,6 +449,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     setHeld(false);
     microphoneSilentRef.current = false;
     setMicrophoneSilent(false);
+    storageUnreachableRef.current = false;
+    setStorageUnreachable(false);
   }, []);
 
   /**
@@ -1042,6 +1061,15 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       setStatus("recovered");
       return;
     }
+    if (dictation && storageUnreachableRef.current && !latest.current.onAudio) {
+      // Its speech can't reach storage yet, and nothing else keeps it: deleting
+      // it would lose it. It stays on this device, is sent once storage is
+      // back, and is offered here.
+      dictation.autoInsert = false;
+      setHeld(true);
+      setStatus("recovered");
+      return;
+    }
     // A dictation being heard: in hand (`dictation`), or sent in one request (none).
     if (handed.current) {
       keep(handed.current);
@@ -1273,6 +1301,9 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     level,
     microphoneSilent: status === "recording" && microphoneSilent,
     microphoneLabel,
+    storageUnreachable:
+      storageUnreachable &&
+      (status === "saving" || status === "transcribing" || status === "retrying"),
     start,
     stop,
     retry,

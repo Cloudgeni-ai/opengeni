@@ -289,32 +289,28 @@ export async function readGitHubPullRequestDetail(
   const statuses = list(record(combined).statuses);
   const reviewList = list(reviews);
   const comments: SessionPullRequestComment[] = [
-    ...list(issueComments).map(
-      (comment): SessionPullRequestComment => ({
-        id: `comment:${String(comment.id ?? "")}`,
-        kind: "comment",
-        author: person(comment.user),
-        body: text(comment.body, COMMENT_MAX) ?? "",
-        reviewState: null,
-        createdAt: text(comment.created_at, 40),
-        url: text(comment.html_url, 2048),
-      }),
-    ),
+    ...list(issueComments).map((comment): SessionPullRequestComment => ({
+      id: `comment:${String(comment.id ?? "")}`,
+      kind: "comment",
+      author: person(comment.user),
+      body: text(comment.body, COMMENT_MAX) ?? "",
+      reviewState: null,
+      createdAt: text(comment.created_at, 40),
+      url: text(comment.html_url, 2048),
+    })),
     // A review counts as discussion when it says something or decides.
     ...reviewList
       .filter((review) => text(review.body) !== null || review.state !== "COMMENTED")
       .filter((review) => review.state !== "PENDING" && review.state !== "DISMISSED")
-      .map(
-        (review): SessionPullRequestComment => ({
-          id: `review:${String(review.id ?? "")}`,
-          kind: "review",
-          author: person(review.user),
-          body: text(review.body, COMMENT_MAX) ?? "",
-          reviewState: reviewState(review.state),
-          createdAt: text(review.submitted_at, 40),
-          url: text(review.html_url, 2048),
-        }),
-      ),
+      .map((review): SessionPullRequestComment => ({
+        id: `review:${String(review.id ?? "")}`,
+        kind: "review",
+        author: person(review.user),
+        body: text(review.body, COMMENT_MAX) ?? "",
+        reviewState: reviewState(review.state),
+        createdAt: text(review.submitted_at, 40),
+        url: text(review.html_url, 2048),
+      })),
   ].sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
   const budget = { left: PATCH_BUDGET };
   const fileList = list(files).map((file) => fileDiff(file, budget));

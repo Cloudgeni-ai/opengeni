@@ -1800,6 +1800,8 @@ export function createCodexRealtimeController(
           await syncForGeneration(targetGeneration, activated.mode.id, request),
         randomUUID,
         now: () => now().getTime(),
+        setTimeout: scheduleTimeout,
+        clearTimeout: unscheduleTimeout,
         deliveryHealthy: () =>
           transportHealth === "connected" && active?.generation === targetGeneration,
         ...(options.getModelContext ? { getModelContext: options.getModelContext } : {}),

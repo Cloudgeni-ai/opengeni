@@ -167,17 +167,16 @@ function fixture(source = "user") {
     acknowledgeRecoveryQuiescence: () => {},
   } as unknown as CapacityPhaseDeps;
   const read = spyOn(db, "readSubscriptionCoreTurnIdentity").mockResolvedValue(identity);
-  const place = mock(
-    async (..._args: unknown[]): Promise<unknown> => ({
-      kind: "run",
-      connectionId,
-      personal: true,
-      refreshGeneration: 4,
-    }),
-  );
-  const evaluate = mock(
-    async (..._args: unknown[]): Promise<unknown> => ({ kind: "run", connectionId }),
-  );
+  const place = mock(async (..._args: unknown[]): Promise<unknown> => ({
+    kind: "run",
+    connectionId,
+    personal: true,
+    refreshGeneration: 4,
+  }));
+  const evaluate = mock(async (..._args: unknown[]): Promise<unknown> => ({
+    kind: "run",
+    connectionId,
+  }));
   const count = mock(async () => 1);
   const recordQuota = mock(async (..._args: unknown[]) => true);
   const turns = spyOn(db, "subscriptionCoreTurns").mockReturnValue({

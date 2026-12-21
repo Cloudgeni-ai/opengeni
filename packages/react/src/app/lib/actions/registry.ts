@@ -651,17 +651,15 @@ export function appActions(): readonly AppAction[] {
       available: (env) => env.workspacePanel && pageChatOf(env) !== null,
       run: (env) => env.toggleWorkspacePanel(),
     },
-    ...paneMoves().map(
-      ({ side, title, icon }): AppAction => ({
-        id: `view.movePane.${side}`,
-        title,
-        group: "view",
-        icon,
-        keywords: ["pane", "split", "rearrange", "swap", "side by side"],
-        available: (env) => env.paneSides?.includes(side) ?? false,
-        run: (env) => env.movePane?.(side),
-      }),
-    ),
+    ...paneMoves().map(({ side, title, icon }): AppAction => ({
+      id: `view.movePane.${side}`,
+      title,
+      group: "view",
+      icon,
+      keywords: ["pane", "split", "rearrange", "swap", "side by side"],
+      available: (env) => env.paneSides?.includes(side) ?? false,
+      run: (env) => env.movePane?.(side),
+    })),
     {
       id: "help.shortcuts",
       title: "Keyboard shortcuts",

@@ -18,6 +18,7 @@ import {
   updateFileVisibility,
   withSessionRlsActorContext,
 } from "../src";
+import { assertReadThroughFilesHiddenFromEarlierReleases } from "../src/file-read-authority";
 
 // A recording excerpt (audio or frames a chat's agent fetched from a call or
 // dictation) is read only through its chat: the chat's retained-artifact
@@ -267,9 +268,12 @@ test("a file's chat mark never changes once it is written", async () => {
     const update = (run: (tx: postgres.TransactionSql) => Promise<unknown>) =>
       sqlState(() =>
         app.begin(async (tx) => {
+          // As this release's scope statement does (an earlier release does
+          // not see the excerpt at all; see the next test).
           await tx`SELECT set_config('opengeni.account_id',${f.scope.accountId},true),
             set_config('opengeni.workspace_id',${f.scope.workspaceId},true),
-            set_config('opengeni.subject_id',${f.owner},true)`;
+            set_config('opengeni.subject_id',${f.owner},true),
+            set_config('opengeni.file_read_through_session_v1','1',true)`;
           const rows = await run(tx);
           if (!Array.isArray(rows) || rows.length !== 1) throw new Error("no row updated");
         }),
@@ -317,4 +321,72 @@ test("a file's chat mark never changes once it is written", async () => {
   const [row] = await shared.admin`
     SELECT read_through_session_id, filename FROM files WHERE id = ${f.excerpt}`;
   expect(row).toEqual({ read_through_session_id: f.chatA.id, filename: "b.mp3" });
+});
+
+test("a transaction of a release that predates the rule sees no file read only through its chat", async () => {
+  const f = await fixture();
+  // As the runtime role, with the tenant settings every release sets but
+  // without opengeni.file_read_through_session_v1, which only releases that
+  // apply the rule set: what an earlier API or worker does during a rollout,
+  // after a rollback or in a rolling self-hosted upgrade.
+  const app = postgres(shared.appUrl, { max: 1 });
+  try {
+    const asRelease = (appliesRule: boolean) =>
+      app.begin(async (tx) => {
+        await tx`SELECT set_config('opengeni.account_id',${f.scope.accountId},true),
+          set_config('opengeni.workspace_id',${f.scope.workspaceId},true),
+          set_config('opengeni.subject_id',${f.colleague},true)`;
+        if (appliesRule) {
+          await tx`SELECT set_config('opengeni.file_read_through_session_v1','1',true)`;
+        }
+        const listed = await tx<{ id: string }[]>`
+          SELECT id FROM files WHERE workspace_id = ${f.scope.workspaceId}`;
+        const byId = await tx`SELECT id FROM files WHERE id = ${f.excerpt}`;
+        const updated = await tx`
+          UPDATE files SET updated_at = now() WHERE id = ${f.excerpt} RETURNING id`;
+        return {
+          listsOrdinary: listed.some((row) => row.id === f.ordinary),
+          listsExcerpt: listed.some((row) => row.id === f.excerpt),
+          readsExcerptById: byId.length === 1,
+          updatesExcerpt: updated.length === 1,
+        };
+      });
+    expect(await asRelease(false)).toEqual({
+      listsOrdinary: true,
+      listsExcerpt: false,
+      readsExcerptById: false,
+      updatesExcerpt: false,
+    });
+    // This release sees the row; its own reads by id refuse it (first test)
+    // and only the chat's routes serve it.
+    expect(await asRelease(true)).toEqual({
+      listsOrdinary: true,
+      listsExcerpt: true,
+      readsExcerptById: true,
+      updatesExcerpt: true,
+    });
+    // The setting is transaction-local: the next transaction on the same
+    // connection, as a pooled connection would hand to an earlier release,
+    // does not inherit it.
+    expect((await asRelease(false)).listsExcerpt).toBe(false);
+  } finally {
+    await app.end();
+  }
+});
+
+test("no excerpt is kept while the database would not hide it from earlier releases", async () => {
+  await assertReadThroughFilesHiddenFromEarlierReleases(client.db);
+  await shared.admin.unsafe(
+    "ALTER POLICY files_read_through_session ON files RENAME TO files_read_through_session_off",
+  );
+  try {
+    await expect(assertReadThroughFilesHiddenFromEarlierReleases(client.db)).rejects.toThrow(
+      "Recording excerpts are not kept until migration 2073_file_read_through_session_earlier_releases is applied",
+    );
+  } finally {
+    await shared.admin.unsafe(
+      "ALTER POLICY files_read_through_session_off ON files RENAME TO files_read_through_session",
+    );
+  }
+  await assertReadThroughFilesHiddenFromEarlierReleases(client.db);
 });

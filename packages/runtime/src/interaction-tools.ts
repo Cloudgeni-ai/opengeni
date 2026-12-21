@@ -36,6 +36,8 @@ import {
   BrowserDownloadListResponse,
   BrowserDownloadSaveRequest,
   BrowserDownloadSaveResponse,
+  BrowserDownloadSaveToolResult,
+  browserDownloadSaveProgressMessage,
   BrowserRecordingSaveRequest,
   BrowserRecordingSaveResponse,
   BrowserRecordingSummary,
@@ -149,6 +151,7 @@ import {
 import {
   computerActionText,
   computerObservationDiff,
+  computerReadingUnchanged,
   computerObservationText,
   computerOpenText,
   computerTargetsText,
@@ -825,8 +828,8 @@ const BrowserDebugInput = z
     browserSessionId: CurrentBrowserSessionId,
     targetId: CurrentBrowserTargetId,
     kinds: z
-      .array(z.enum(["console", "page_error", "failed_request", "download"]))
-      .max(4)
+      .array(z.enum(["console", "page_error", "failed_request", "download", "request"]))
+      .max(5)
       .optional(),
     after: z.number().int().nonnegative().optional(),
     limit: z.number().int().min(1).max(1_000).optional(),
@@ -1136,6 +1139,9 @@ const ComputerActionBatchReceipt = z
     /** An action of the batch delivered raw input (a key press, a click)
      * with nothing confirming that the app acted on it. */
     unconfirmedInput: ComputerActionReceipt.shape.unconfirmedInput,
+    /** The weakest commit of the values the batch's actions wrote or typed,
+     * when an app is not known to have taken one (see ComputerActionReceipt). */
+    valueCommit: ComputerActionReceipt.shape.valueCommit,
   })
   .strict();
 const ComputerActOutput = z.union([ComputerActionReceipt, ComputerActionBatchReceipt]);
@@ -1164,6 +1170,16 @@ const BrowserDownloadsInput = z
       });
     }
   });
+/** How long browser_download_save follows a save before it returns its
+ * progress, as sandbox_file_publish does; each step of the save answers
+ * within about a minute and a half. */
+const BROWSER_DOWNLOAD_SAVE_TOOL_WAIT_MS = 150_000;
+/** The most one step of a save may wait on the server (both of its legs). */
+const BROWSER_DOWNLOAD_SAVE_STEP_WAIT_MS = 90_000;
+/** What a step takes beyond its wait (starting a leg, the database, the
+ * network): a step is only started with at least this much time to spare,
+ * and waits that much less than the time left. */
+const BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS = 20_000;
 const BrowserDownloadSaveInput = BrowserDownloadSaveRequest.omit({ operationId: true })
   .extend({ browserSessionId: z.string().uuid(), downloadId: z.string().uuid() })
   .strict();
@@ -1207,6 +1223,7 @@ export type CreateInteractionAttemptToolsInput = {
       Pick<
         OpenGeniClient,
         | "publishSandboxFileArtifact"
+        | "saveBrowserDownloadStep"
         | "startBrowserRecording"
         | "getBrowserRecording"
         | "saveBrowserRecording"
@@ -2636,7 +2653,7 @@ export function createInteractionAttemptToolDefinitions(
     codemodePath: ["interaction", "browser", "debug"],
     title: "Inspect browser diagnostics",
     description:
-      "Read bounded console errors, page errors, failed requests, and downloads for one exact browser tab.",
+      'Read bounded console errors, page errors, failed requests, and downloads for one exact browser tab. Include "request" in kinds to also list the tab\'s finished page, fetch and XHR requests with method, URL and status.',
     input: BrowserDebugInput,
     output: BrowserDiagnosticBatch,
     readOnly: true,
@@ -2710,32 +2727,111 @@ export function createInteractionAttemptToolDefinitions(
     codemodePath: ["interaction", "browser", "downloadSave"],
     title: "Save browser download to workspace",
     description:
-      "Save one exact completed browser download to a portable relative path in the browser's source session workspace. Missing folders on that path are created. Requires sessions:control and files:upload. Returns the materialized destinationPath, fileId and integrity metadata; read the saved bytes with ordinary workspace file tools. Existing files are protected unless overwrite=true. The attempt operation id fences retries; uncertain outcomes must reconcile that same operation.",
+      "Save one exact completed browser download to a portable relative path in the browser's source session workspace. Missing folders on that path are created. Requires sessions:control and files:upload. Returns the materialized destinationPath, fileId and integrity metadata; read the saved bytes with ordinary workspace file tools. A large download that is still moving after a while returns its progress and a message instead; calling again with the same arguments while the save runs joins it. Existing files are protected unless overwrite=true. The attempt operation id fences retries; uncertain outcomes must reconcile that same operation.",
     input: BrowserDownloadSaveInput,
-    output: BrowserDownloadSaveResponse,
+    output: BrowserDownloadSaveToolResult,
     readOnly: false,
     idempotent: true,
     execute: async (value, context) =>
       await withSessionHint("BrowserSession", value.browserSessionId, "required", async () => {
-        const response = await input.transport.saveBrowserDownload(
-          input.workspaceId,
-          value.browserSessionId,
-          value.downloadId,
-          {
-            operationId: context.operationId,
-            destinationPath: value.destinationPath,
-            overwrite: value.overwrite,
-          },
-        );
-        if (
-          response.download.browserSessionId !== value.browserSessionId ||
-          response.download.id !== value.downloadId ||
-          response.operationId !== context.operationId ||
-          response.destinationPath !== value.destinationPath
-        ) {
-          throw new Error("Browser download save returned another operation binding");
+        const checked = (response: BrowserDownloadSaveResponse, operationId: string) => {
+          if (
+            response.download.browserSessionId !== value.browserSessionId ||
+            response.download.id !== value.downloadId ||
+            response.operationId !== operationId ||
+            response.destinationPath !== value.destinationPath
+          ) {
+            throw new Error("Browser download save returned another operation binding");
+          }
+          return response;
+        };
+        const request = {
+          destinationPath: value.destinationPath,
+          overwrite: value.overwrite,
+        };
+        const step = input.transport.saveBrowserDownloadStep?.bind(input.transport);
+        if (!step) {
+          // A narrower transport without bounded steps waits for the end.
+          const response = await input.transport.saveBrowserDownload(
+            input.workspaceId,
+            value.browserSessionId,
+            value.downloadId,
+            { operationId: context.operationId, ...request },
+          );
+          return checked(response, context.operationId);
         }
-        return response;
+        // Follow the save in bounded steps, like sandbox_file_publish: a
+        // save that is still moving after this returns its progress, and the
+        // next call with the same arguments joins the same save (the server
+        // finds it by its request) instead of starting a second one.
+        // The tool returns by its bound: each step waits on the server only
+        // as long as the time left allows (less a margin for the rest of the
+        // step), no step starts without that margin to spare, and a step
+        // that still overruns is abandoned at the bound with the progress
+        // already seen (the save itself keeps running and is joined next).
+        const deadline = Date.now() + BROWSER_DOWNLOAD_SAVE_TOOL_WAIT_MS;
+        let operationId = context.operationId;
+        type SeenProgress = {
+          state?: "uploading" | "importing";
+          downloadId: string;
+          transferredBytes?: number | undefined;
+          sizeBytes?: number | undefined;
+        };
+        const progress = (result: SeenProgress) => ({
+          ...(result.state ? { state: result.state } : {}),
+          operationId,
+          downloadId: result.downloadId,
+          ...(result.transferredBytes !== undefined
+            ? { transferredBytes: result.transferredBytes }
+            : {}),
+          ...(result.sizeBytes !== undefined ? { sizeBytes: result.sizeBytes } : {}),
+          message: browserDownloadSaveProgressMessage(result),
+        });
+        let last: SeenProgress | null = null;
+        for (let first = true; ; first = false) {
+          const remaining = deadline - Date.now();
+          if (!first && last && remaining < BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS)
+            return progress(last);
+          const bound = new AbortController();
+          const timer = setTimeout(() => bound.abort(), Math.max(0, remaining));
+          let result: Awaited<ReturnType<typeof step>>;
+          try {
+            result = await step(
+              input.workspaceId,
+              value.browserSessionId,
+              value.downloadId,
+              { operationId, ...request },
+              {
+                joinRunning: true,
+                waitMs: Math.max(
+                  0,
+                  Math.min(
+                    BROWSER_DOWNLOAD_SAVE_STEP_WAIT_MS,
+                    remaining - BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS,
+                  ),
+                ),
+                signal: context.signal
+                  ? AbortSignal.any([context.signal, bound.signal])
+                  : bound.signal,
+              },
+            );
+          } catch (error) {
+            if (!bound.signal.aborted || context.signal?.aborted) throw error;
+            return progress(last ?? { downloadId: value.downloadId });
+          } finally {
+            clearTimeout(timer);
+          }
+          if (!first && result.operationId !== operationId) {
+            throw new Error("Browser download save returned another operation binding");
+          }
+          operationId = result.operationId;
+          if (!("state" in result)) return checked(result, operationId);
+          last = result;
+          if (Date.now() + result.retryAfterMs + BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS >= deadline)
+            return progress(result);
+          await new Promise((resolve) => setTimeout(resolve, result.retryAfterMs));
+          context.signal?.throwIfAborted();
+        }
       }),
   });
 
@@ -3447,7 +3543,14 @@ export function createInteractionAttemptToolDefinitions(
       const base = computerSeen.get(seenComputerKey(observation));
       rememberComputerReading(observation);
       const shown = base ? computerObservationDiff(base, observation) : null;
-      return computerActionText(shown ? { ...receipt, observation: shown } : receipt);
+      if (shown) return computerActionText({ ...receipt, observation: shown });
+      // A reading that stopped early cannot be shown as a diff, but it can
+      // still read the same as the one before.
+      return computerActionText(
+        base && receipt.unconfirmedInput && computerReadingUnchanged(base, observation)
+          ? { ...receipt, readsAsBefore: true as const }
+          : receipt,
+      );
     },
     execute: async (requested, context) =>
       await onComputerWindow(
@@ -4661,6 +4764,7 @@ async function actInComputerBatch(
   const steps: z.output<typeof ComputerActionBatchReceipt>["steps"] = [];
   const roleStandIns: NonNullable<z.output<typeof ComputerActionBatchReceipt>["roleStandIns"]> = [];
   let unconfirmedInput = false;
+  let valueCommit: "not_committed" | "unproven" | undefined;
   for (const [index, action] of actions.entries()) {
     const stepOperationId = derivedOperationId("computer-batch", operationId, String(index));
     let receipt: Receipt | null = null;
@@ -4754,6 +4858,7 @@ async function actInComputerBatch(
     for (const standIn of receipt.roleStandIns ?? [])
       roleStandIns.push({ ...standIn, actionIndex: index });
     if (receipt.unconfirmedInput) unconfirmedInput = true;
+    if (receipt.valueCommit && valueCommit !== "not_committed") valueCommit = receipt.valueCommit;
     if (receipt.observation) observation = receipt.observation;
     if (receipt.state !== "completed") {
       observedAfterLastAction = receipt.observation !== null;
@@ -4783,6 +4888,7 @@ async function actInComputerBatch(
     observationPrecedesStop: !observedAfterLastAction && observation !== null,
     ...(roleStandIns.length ? { roleStandIns } : {}),
     ...(unconfirmedInput ? { unconfirmedInput: true as const } : {}),
+    ...(valueCommit ? { valueCommit } : {}),
   };
 }
 
@@ -4898,6 +5004,7 @@ async function actInComputerNativeBatch(
     observationPrecedesStop: false,
     ...(receipt.roleStandIns?.length ? { roleStandIns: receipt.roleStandIns } : {}),
     ...(receipt.unconfirmedInput ? { unconfirmedInput: true as const } : {}),
+    ...(receipt.valueCommit ? { valueCommit: receipt.valueCommit } : {}),
   };
 }
 

@@ -2072,6 +2072,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "deleteCustomApiOAuthApp",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+    "request": [],
+    "query": [
+      "expectedVersion"
+    ],
+    "response": [],
+    "permission": "capabilities:manage"
+  },
+  {
     "id": "deleteCustomMcpServer",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/capabilities/:capabilityId",
@@ -4540,6 +4551,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getOrganizationInstructionPolicy",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
+    "id": "getOrganizationInstructionPolicyRevision",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy/revisions/:revisionId",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicyRevision"
+    ]
+  },
+  {
     "id": "getOrganizationIntegrationCatalog",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/integration-policy/catalog",
@@ -6348,6 +6377,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listCustomApiOAuthApps",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps",
+    "request": [],
+    "response": [
+      "ListCustomApiOAuthAppsResponse"
+    ],
+    "permission": "workspace:read"
+  },
+  {
     "id": "listDocumentAuthorityReclassifications",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/documents/:documentId/authority-reclassifications",
@@ -6852,6 +6891,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListOrganizationConnectorsResponse",
       "OrganizationConnector"
+    ]
+  },
+  {
+    "id": "listOrganizationDeploymentModels",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/deployment-models",
+    "request": [],
+    "response": [
+      "OrganizationDeploymentModelsResponse"
     ]
   },
   {
@@ -9068,8 +9116,12 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "PublishSandboxFileArtifactRequest"
     ],
+    "query": [
+      "respondAsync"
+    ],
     "response": [
-      "SandboxFileArtifactReceipt"
+      "SandboxFileArtifactReceipt",
+      "SandboxFileArtifactUploadProgress"
     ],
     "permission": "files:upload"
   },
@@ -10143,6 +10195,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "rollbackOrganizationInstructionPolicy",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/instruction-policy/rollback",
+    "request": [
+      "RollbackOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
     "id": "rollbackWorkspaceArtifact",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/rollback",
@@ -10308,7 +10371,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "BrowserDownloadSaveRequest"
     ],
     "query": [
-      "respondAsync"
+      "joinRunning",
+      "respondAsync",
+      "waitMs"
     ],
     "response": [
       "BrowserDownloadSaveProgress",
@@ -10340,6 +10405,21 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ComposerDraft"
     ],
     "permission": "sessions:control"
+  },
+  {
+    "id": "saveCustomApiOAuthApp",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+    "request": [
+      "SaveCustomApiOAuthAppRequest"
+    ],
+    "response": [
+      "CustomApiOAuthApp"
+    ],
+    "permission": "capabilities:manage",
+    "secretFields": [
+      "request.clientSecret"
+    ]
   },
   {
     "id": "saveGoogleDriveFacetSource",
@@ -10375,6 +10455,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "NewSessionDraft"
     ],
     "permission": "sessions:create"
+  },
+  {
+    "id": "saveOrganizationInstructionPolicy",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [
+      "SaveOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
   },
   {
     "id": "savePersonalInstructions",
@@ -10654,6 +10745,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "setOrganizationDeploymentModelListPrice",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/deployment-models/:modelId/list-price",
+    "request": [
+      "SetOrganizationDeploymentModelListPriceRequest"
+    ],
+    "response": [
+      "OrganizationDeploymentModel"
+    ]
+  },
+  {
     "id": "setOrganizationProviderCustomModelListPrice",
     "method": "PUT",
     "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models/:customModelId/list-price",
@@ -10872,6 +10974,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "secretFields": [
       "request.oauthClient.clientSecret"
     ]
+  },
+  {
+    "id": "startCustomApiOAuth",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth/start",
+    "request": [
+      "CustomApiOAuthStartRequest"
+    ],
+    "response": [
+      "OAuthStartResponse"
+    ],
+    "permission": "connections:write"
   },
   {
     "id": "startFikenOAuth",

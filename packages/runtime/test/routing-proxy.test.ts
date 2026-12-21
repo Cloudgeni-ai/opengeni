@@ -53,6 +53,7 @@ import {
   type RoutingSandboxSessionDeps,
 } from "../src/sandbox";
 import { synchronousNativeOutputFixture } from "./synchronous-output-fixture";
+import { WorkspaceTransferJobs, workspaceTransferStep } from "./support/workspace-transfer-fake";
 
 const WS = "11111111-1111-1111-1111-111111111111";
 const RELAY = { host: "relay.test", port: 443, tls: true } as const;
@@ -1159,6 +1160,7 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     const pointer = mutablePointer();
     const events: string[] = [];
     const privateUrl = "https://files.example.test/download?signature=private";
+    const jobs = new WorkspaceTransferJobs();
     const oldBackend: RoutableBackendSession = {
       async writePlacementPrivate(args) {
         const input = args as { content: string };
@@ -1172,10 +1174,11 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
         if (command.includes("__OPENGENI_FS_CONFINED_OK__")) {
           return { stdout: "__OPENGENI_FS_CONFINED_OK__", stderr: "", exitCode: 0 };
         }
-        const marker = command.match(/__OPENGENI_WORKSPACE_IMPORT_[0-9a-f]+_OK__/u)?.[0];
-        if (!marker) throw new Error("expected workspace import marker");
-        events.push("old:imported");
-        return { stdout: `${marker}\tcreated`, stderr: "", exitCode: 0 };
+        const step = workspaceTransferStep(command);
+        if (step?.step === "launch") events.push("old:launched");
+        const stdout = jobs.answer(command);
+        if (stdout === null) throw new Error("expected a workspace transfer step");
+        return { stdout, stderr: "", exitCode: 0 };
       },
       async deletePlacementPrivate() {
         events.push("old:cleaned");
@@ -1230,7 +1233,7 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     expect(events).toEqual([
       "admitted:importWorkspaceFile",
       "old:staged",
-      "old:imported",
+      "old:launched",
       "old:cleaned",
       "settled:resolved",
     ]);
@@ -1241,6 +1244,7 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     const events: string[] = [];
     let oldImports = 0;
     let newCalls = 0;
+    const jobs = new WorkspaceTransferJobs();
     const oldBackend: RoutableBackendSession = {
       async writePlacementPrivate() {
         events.push("old:staged");
@@ -1250,12 +1254,15 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
         if (command.includes("__OPENGENI_FS_CONFINED_OK__")) {
           return { stdout: "__OPENGENI_FS_CONFINED_OK__", stderr: "", exitCode: 0 };
         }
-        const marker = command.match(/__OPENGENI_WORKSPACE_IMPORT_[0-9a-f]+_OK__/u)?.[0];
-        if (!marker) throw new Error("expected workspace import marker");
-        oldImports += 1;
-        events.push(`old:imported:${oldImports}`);
-        if (oldImports === 1) pointer.swap("new-backend");
-        return { stdout: `${marker}\tcreated`, stderr: "", exitCode: 0 };
+        const step = workspaceTransferStep(command);
+        if (step?.step === "launch") {
+          oldImports += 1;
+          events.push(`old:launched:${oldImports}`);
+          if (oldImports === 1) pointer.swap("new-backend");
+        }
+        const stdout = jobs.answer(command);
+        if (stdout === null) throw new Error("expected a workspace transfer step");
+        return { stdout, stderr: "", exitCode: 0 };
       },
       async deletePlacementPrivate() {
         events.push("old:cleaned");
@@ -1313,10 +1320,10 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     expect(events).toEqual([
       "admitted:importWorkspaceFiles",
       "old:staged",
-      "old:imported:1",
+      "old:launched:1",
       "old:cleaned",
       "old:staged",
-      "old:imported:2",
+      "old:launched:2",
       "old:cleaned",
       "settled:resolved",
     ]);
@@ -1382,6 +1389,7 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
   test("settles a partially applied import batch as resolved and forbids complete replay", async () => {
     const events: string[] = [];
     let imports = 0;
+    const jobs = new WorkspaceTransferJobs();
     const backend: RoutableBackendSession = {
       async writePlacementPrivate() {
         events.push("provider:staged");
@@ -1391,16 +1399,24 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
         if (command.includes("__OPENGENI_FS_CONFINED_OK__")) {
           return { stdout: "__OPENGENI_FS_CONFINED_OK__", stderr: "", exitCode: 0 };
         }
-        const okMarker = command.match(/__OPENGENI_WORKSPACE_IMPORT_[0-9a-f]+_OK__/u)?.[0];
-        const integrityMarker = command.match(
-          /__OPENGENI_WORKSPACE_IMPORT_[0-9a-f]+_INTEGRITY__/u,
-        )?.[0];
-        if (!okMarker || !integrityMarker) throw new Error("expected workspace import markers");
-        imports += 1;
-        events.push(`provider:imported:${imports}`);
-        return imports === 1
-          ? { stdout: `${okMarker}\tcreated`, stderr: "", exitCode: 0 }
-          : { stdout: integrityMarker, stderr: "", exitCode: 74 };
+        const step = workspaceTransferStep(command);
+        if (step?.step === "launch") {
+          imports += 1;
+          events.push(`provider:launched:${imports}`);
+        }
+        if (step?.step === "poll" && imports === 2) {
+          // The second download fails its integrity check in the job.
+          const frame = step.frame;
+          return {
+            stdout: `__OPENGENI_TRANSFER_${frame}_STATE__\tdone\t74\n__OPENGENI_WORKSPACE_IMPORT_${frame}_INTEGRITY__`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (step?.step === "remove") events.push(`provider:removed:${imports}`);
+        const stdout = jobs.answer(command);
+        if (stdout === null) throw new Error("expected a workspace transfer step");
+        return { stdout, stderr: "", exitCode: 0 };
       },
       async deletePlacementPrivate() {
         events.push("provider:cleaned");
@@ -1443,11 +1459,15 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     expect(events).toEqual([
       "admitted:importWorkspaceFiles",
       "provider:staged",
-      "provider:imported:1",
+      "provider:launched:1",
       "provider:cleaned",
+      // The first job put its file in place itself; its finished job is removed.
+      "provider:removed:1",
       "provider:staged",
-      "provider:imported:2",
+      "provider:launched:2",
       "provider:cleaned",
+      // The failed job is stopped and removed.
+      "provider:removed:2",
       "settled:resolved",
     ]);
   });

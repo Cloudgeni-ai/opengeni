@@ -25,6 +25,7 @@ import {
   APP_SERVER_RUNS_PER_MINUTE,
   APP_SERVER_RUNS_PER_VIEWER_PER_MINUTE,
   APP_SERVER_GUEST_RUNS_PER_MINUTE,
+  APP_SERVER_CODE_REQUIRED_CODE,
   AppServerBundle,
   AppServerFetchRequest,
   AppServerHostRequest,
@@ -56,6 +57,7 @@ import {
   type ObjectStorageDependency,
 } from "@opengeni/core";
 import {
+  addAppServerRunOutboundBytes,
   claimAppServerHostCall,
   finishAppServerRun,
   getAppServerDeployment,
@@ -156,6 +158,14 @@ export class AppServerError extends Error {
     this.name = "AppServerError";
   }
 }
+
+/**
+ * A publish check that couldn't run right now (the vault didn't answer), as
+ * opposed to one that refuses the code. A publish reports it like any
+ * refusal; an app package install or upgrade fails and can be retried
+ * instead of leaving the code out.
+ */
+export class AppServerChecksUnavailableError extends WorkspaceArtifactOperationError {}
 
 const invalid = (message: string, details?: Record<string, unknown>) =>
   new AppServerError("validation", message, details);
@@ -318,22 +328,7 @@ export async function freezeAppServerBundle(
     if (error instanceof AppServerError) refuseUpload(error.message);
     throw error;
   }
-  if (parsed) {
-    await Promise.all(
-      parsed.files.map(async (file) => {
-        const key = appServerObjectKey(workspaceId, file.sha256);
-        if (await storage.headObject!(key)) return;
-        await storage.putObjectStreamIfAbsent!({
-          key,
-          contentType: "text/javascript; charset=utf-8",
-          byteSize: file.bytes.byteLength,
-          chunks: (async function* () {
-            yield file.bytes;
-          })(),
-        });
-      }),
-    );
-  }
+  if (parsed) await storeAppServerFiles(storage, workspaceId, parsed.files);
   const manifest = parsed?.manifest ?? null;
   const body = new TextEncoder().encode(JSON.stringify({ manifest }));
   const created = await storage.putObjectStreamIfAbsent({
@@ -352,6 +347,51 @@ export async function freezeAppServerBundle(
   });
   if (!winner) refuseUpload("App server code is not available yet. Retry with the same upload.");
   return winner.frozen;
+}
+
+/** Store server code files once per workspace, by content (a file already there is kept). */
+export async function storeAppServerFiles(
+  storage: Storage,
+  workspaceId: string,
+  files: ReadonlyArray<{ sha256: string; bytes: Uint8Array }>,
+): Promise<void> {
+  if (!storage.headObject || !storage.putObjectStreamIfAbsent)
+    throw new Error("Object storage cannot store app server code");
+  await Promise.all(
+    files.map(async (file) => {
+      const key = appServerObjectKey(workspaceId, file.sha256);
+      if (await storage.headObject!(key)) return;
+      await storage.putObjectStreamIfAbsent!({
+        key,
+        contentType: "text/javascript; charset=utf-8",
+        byteSize: file.bytes.byteLength,
+        chunks: (async function* () {
+          yield file.bytes;
+        })(),
+      });
+    }),
+  );
+}
+
+/**
+ * A version's server code as an upload bundle (an app package carries it
+ * this way): its modules' text and what the manifest lists. Vault
+ * references are names, never values.
+ */
+export async function readAppServerBundle(
+  storage: Storage,
+  workspaceId: string,
+  manifest: AppServerManifest,
+): Promise<AppServerBundle> {
+  const modules = await loadModules(storage, workspaceId, manifest);
+  return {
+    main: manifest.main,
+    files: manifest.files.map((file) => ({ path: file.path, content: modules[file.path]! })),
+    ...(manifest.egress.length > 0 ? { egress: [...manifest.egress] } : {}),
+    ...(manifest.secrets.length > 0 ? { secrets: [...manifest.secrets] } : {}),
+    ...((manifest.tools?.length ?? 0) > 0 ? { tools: [...manifest.tools] } : {}),
+    toolResults: manifest.toolResults ?? "raw",
+  };
 }
 
 /** Code that calls tools and may also reach outside hosts can send tool data out of the workspace. */
@@ -380,12 +420,20 @@ export async function requireAppServerPublishable(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   manifest: AppServerManifest,
+  /** The code's text by path when it isn't stored yet (an app package's); else read from storage. */
+  modules?: Readonly<Record<string, string>>,
+  /**
+   * `require`: tools named by an account route must route here too (an app
+   * package's code may come from another workspace). By default a route the
+   * publisher can't see goes ahead.
+   */
+  options: { accountRoutes?: "require" } = {},
 ): Promise<void> {
   if (!appServerAvailable(deps.settings))
     throw new WorkspaceArtifactOperationError(
       "App server code is not enabled on this deployment, so this version can't carry server code. Publish without the server upload.",
     );
-  await requireAppServerToolsKnown(deps, grant, manifest);
+  await requireAppServerToolsKnown(deps, grant, manifest, options.accountRoutes === "require");
   if (sendsToolDataOut(manifest) && !mayUseWorkspaceSecrets(grant))
     throw new WorkspaceArtifactOperationError(
       "Only a workspace admin can publish server code that both calls tools and lists outside hosts, since it can send tool data out of the workspace. Ask an admin to publish it, or remove the tools or the hosts.",
@@ -419,18 +467,26 @@ export async function requireAppServerPublishable(
         lastError = error;
       }
     }
+    // A vault outage or rate limit (`unavailable`) is retryable, not a refusal.
     if (resolved === null)
-      throw new WorkspaceArtifactOperationError(
-        lastError instanceof ServiceConnectionCredentialError
-          ? `A secret the server code lists can't be used with its hosts: ${lastError.message}`
-          : "The server code's secrets couldn't be checked. Try again shortly.",
-      );
+      throw lastError instanceof ServiceConnectionCredentialError &&
+        lastError.code !== "unavailable"
+        ? new WorkspaceArtifactOperationError(
+            `A secret the server code lists can't be used with its hosts: ${lastError.message}`,
+          )
+        : new AppServerChecksUnavailableError(
+            "The server code's secrets couldn't be checked. Try again shortly.",
+          );
     values.push(resolved);
   }
-  if (!deps.objectStorage) return;
-  const modules = await loadModules(deps.objectStorage, grant.workspaceId, manifest);
+  const sources =
+    modules ??
+    (deps.objectStorage
+      ? await loadModules(deps.objectStorage, grant.workspaceId, manifest)
+      : null);
+  if (!sources) return;
   const leaked = values.some(
-    (value) => value.length >= 8 && Object.values(modules).some((source) => source.includes(value)),
+    (value) => value.length >= 8 && Object.values(sources).some((source) => source.includes(value)),
   );
   if (leaked)
     throw new WorkspaceArtifactOperationError(
@@ -641,10 +697,12 @@ async function toolDataSourcesOf(
   const sources: SiteToolDataSource[] = declared.map((tool) => {
     const canonical =
       inventory?.accounts.find((account) => account.serverId === tool.serverId)
-        ?.canonicalServerId ?? tool.serverId;
+        ?.canonicalServerId ??
+      appServerBoundConnector(manifest.accountRoutes, tool.serverId) ??
+      tool.serverId;
     try {
       if (!inventory) throw new Error("no inventory");
-      const routed = routeAppServerTool(inventory, declared, tool);
+      const routed = routeAppServerTool(inventory, declared, tool, manifest.accountRoutes);
       return { target: "", connector: canonical, route: routed.serverId, shared: true };
     } catch {
       return { target: "", connector: canonical, route: canonical, shared: false };
@@ -748,6 +806,43 @@ function issueText(issues: ReadonlyArray<{ path: readonly PropertyKey[]; message
 
 type AppServerSync = { chainDepth: number; syncRunId?: string };
 
+/**
+ * After a gateway that predates leaving the code out (during a rolling
+ * upgrade) refused a run without it and then ran it with it, this process
+ * sends the code with every run for this long.
+ */
+export const APP_SERVER_INLINE_CODE_MS = 5 * 60_000;
+let inlineCodeUntil = 0;
+
+/** Send the code with every run again from now on in this process (tests). */
+export function resetAppServerInlineCode(): void {
+  inlineCodeUntil = 0;
+}
+
+/**
+ * What a gateway's refusal of a run sent without its code means, read from
+ * its error body (nothing ran in either case): `code_required`, 409 from a
+ * gateway that doesn't hold the code; `legacy`, 400 `invalid_request` from a
+ * gateway that predates leaving it out, which checks the request before it
+ * runs anything. Anything else is the gateway's own failure: no retry.
+ */
+export async function appServerGatewayAsksForCode(
+  response: Response,
+): Promise<"code_required" | "legacy" | null> {
+  if (response.status !== 409 && response.status !== 400) return null;
+  let code: unknown = null;
+  try {
+    const body = await readResponseBodyBounded(response, 16 * 1024, "App gateway refusal");
+    const parsed = JSON.parse(new TextDecoder().decode(body)) as { error?: { code?: unknown } };
+    code = parsed?.error?.code ?? null;
+  } catch {
+    code = null;
+  }
+  if (response.status === 409 && code === APP_SERVER_CODE_REQUIRED_CODE) return "code_required";
+  if (response.status === 400 && code === "invalid_request") return "legacy";
+  return null;
+}
+
 export type AppServerRunInput = {
   scope: { accountId: string; workspaceId: string };
   siteId: string;
@@ -830,10 +925,15 @@ export async function runAppServer(
   let result: AppServerGatewayRunResult | null = null;
   let failure = "The app's server code could not be reached";
   let refusal: unknown = null;
+  // How long the code may have run, which server_run_ms meters: from the
+  // dispatch the gateway ran to its answer, or to the deadline. A run refused
+  // or failed before the gateway ran it (authority, reading the code, a
+  // gateway that asked for its code or answered an error) meters nothing;
+  // the run's own duration still records the whole time.
+  let ranMs = 0;
   try {
     // A paused deployer stops the code before it runs, not only its calls back.
     await runStateFor(deps, deployment, runId).authority;
-    const modules = await loadModules(storage, input.scope.workspaceId, manifest);
     const token = mintAppServerRunToken(deps.settings.sitesGatewaySecret!, {
       runId,
       accountId: input.scope.accountId,
@@ -851,12 +951,6 @@ export async function runAppServer(
       versionId: deployment.versionId,
       digest: manifest.digest,
       main: manifest.main,
-      modules: Object.fromEntries(
-        Object.entries(modules).map(([path, source]) => [
-          path,
-          Buffer.from(source, "utf8").toString("base64"),
-        ]),
-      ),
       context: {
         runId,
         ...syncIdentity,
@@ -875,16 +969,47 @@ export async function runAppServer(
         responseBytes: APP_SERVER_RESPONSE_BODY_MAX_BYTES,
       },
     };
-    const json = JSON.stringify(payload);
-    const signed = signGatewayInternalRequest(gateway, appServerInternalPath(input.siteId), json);
-    try {
-      const response = await (deps.appServerGatewayFetch ?? fetch)(signed.url, {
+    /** The code, path -> UTF-8 source in base64, read only when the gateway needs it. */
+    const encodedModules = async () =>
+      Object.fromEntries(
+        Object.entries(await loadModules(storage, input.scope.workspaceId, manifest)).map(
+          ([path, source]) => [path, Buffer.from(source, "utf8").toString("base64")],
+        ),
+      );
+    const signal = AbortSignal.timeout(APP_SERVER_RUN_TIMEOUT_MS + 5_000);
+    const send = async (modules: Record<string, string> | undefined) => {
+      const json = JSON.stringify(modules ? { ...payload, modules } : payload);
+      const signed = signGatewayInternalRequest(gateway, appServerInternalPath(input.siteId), json);
+      return await (deps.appServerGatewayFetch ?? fetch)(signed.url, {
         method: "POST",
         headers: signed.headers,
         body: json,
         redirect: "manual",
-        signal: AbortSignal.timeout(APP_SERVER_RUN_TIMEOUT_MS + 5_000),
+        signal,
       });
+    };
+    // The code goes along only when the gateway doesn't hold it (see
+    // appServerGatewayAsksForCode): the gateway runs nothing and answers 409
+    // `code_required`, or 400 `invalid_request` from a gateway that predates
+    // leaving it out.
+    const inline = Date.now() < inlineCodeUntil ? await encodedModules() : undefined;
+    let dispatchedAt = Date.now();
+    try {
+      let response = await send(inline);
+      let retried: "code_required" | "legacy" | null = null;
+      if (!inline) {
+        const asked = response.status === 409 || response.status === 400 ? response.clone() : null;
+        retried = asked ? await appServerGatewayAsksForCode(asked) : null;
+        if (retried) {
+          await response.body?.cancel();
+          const modules = await encodedModules();
+          dispatchedAt = Date.now();
+          response = await send(modules);
+        }
+      }
+      // Only a gateway that then ran it with the code predates leaving it out.
+      if (retried === "legacy" && response.ok)
+        inlineCodeUntil = Date.now() + APP_SERVER_INLINE_CODE_MS;
       if (response.ok) {
         // Bounded: the isolate's own limits are advisory, since the app's code runs there.
         const bytes = await readResponseBodyBounded(
@@ -892,6 +1017,7 @@ export async function runAppServer(
           APP_SERVER_GATEWAY_RESULT_MAX_BYTES,
           "App server run result",
         );
+        ranMs = Date.now() - dispatchedAt;
         result = parseGatewayResult(bytes);
         if (!result) failure = "The app's server code answered too much or something unreadable";
       } else {
@@ -902,10 +1028,16 @@ export async function runAppServer(
             : `The app gateway answered HTTP ${response.status}`;
       }
     } catch (error) {
-      if (error instanceof DOMException && error.name === "TimeoutError")
+      // The code couldn't be read: a refusal of the run, not a gateway failure.
+      if (error instanceof AppServerError) throw error;
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        // The code may have run until the deadline.
+        ranMs = Date.now() - dispatchedAt;
         failure = "The app's server code did not answer in time";
-      else if (error instanceof ResponseBodyLimitError)
+      } else if (error instanceof ResponseBodyLimitError) {
+        ranMs = Date.now() - dispatchedAt;
         failure = "The app's server code answered more than it may";
+      }
     }
   } catch (error) {
     refusal = error;
@@ -922,6 +1054,7 @@ export async function runAppServer(
         status: error ? "error" : "ok",
         httpStatus: result?.status ?? null,
         durationMs: Date.now() - startedAt,
+        ranMs,
         error,
         logs: result?.logs ?? "",
       },
@@ -1034,6 +1167,11 @@ export async function appServerActingSubject(
 const ACCOUNT_ALIAS = /_([0-9a-f]{6})$/u;
 /** An account route id: it may be shared with others even when the publisher can't see it. */
 const ACCOUNT_ROUTE = /^account-[0-9a-f]{64}$/u;
+
+/** Whether a server id is an account route (`account-<64 hex>`): one workspace's own connection. */
+export function isAppServerAccountRoute(serverId: string): boolean {
+  return ACCOUNT_ROUTE.test(serverId);
+}
 const connectorSlug = (value: string) =>
   value
     .toLowerCase()
@@ -1054,6 +1192,44 @@ function sharedRouteFor(inventory: SiteToolAccountInventory, serverId: string): 
 }
 
 /**
+ * The live member an app package's server code would run as here (its runs
+ * need one, `serverAuthority`): the installing person, or the person behind
+ * an agent's turn. Null for a caller without a person (a workspace API key,
+ * a turn without a person) or one who isn't a live member. Membership that
+ * can't be read is retryable.
+ */
+export async function appServerPackageDeployer(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+): Promise<AccessGrant | null> {
+  const person = await appServerActingSubject(deps, grant);
+  if (!person) return null;
+  return await liveMemberGrant(
+    deps,
+    { accountId: grant.accountId, workspaceId: grant.workspaceId },
+    person,
+  ).catch((error: unknown) => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's publisher couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  });
+}
+
+/** A deployer's tool inventory, as the code's runs read it; unreadable is retryable. */
+export async function appServerPackageInventory(
+  deps: ApiRouteDeps,
+  member: AccessGrant,
+): Promise<SiteToolAccountInventory> {
+  return await memberToolInventory(deps, member).catch((error: unknown) => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's tools couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  });
+}
+
+/**
  * Refuse a publish whose server code names a tool that doesn't exist here
  * (for example the model-facing name `linear_4f9650` instead of the tool's
  * identity), so it fails now with the exact id to use, not later on every
@@ -1066,31 +1242,58 @@ async function requireAppServerToolsKnown(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   manifest: AppServerManifest,
+  /**
+   * An app package's code: account routes must route here too, every
+   * routing refusal (no shared account, a tool that acts as a person) is
+   * reported, and an inventory that can't be read is retryable rather than
+   * taken as verified.
+   */
+  strict = false,
 ): Promise<void> {
   const declared = appServerDeclaredTools(manifest);
   if (declared.length === 0) return;
   const person = await appServerActingSubject(deps, grant);
+  const unreadable = (error: unknown): never => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's tools couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  };
   const member = person
     ? await liveMemberGrant(
         deps,
         { accountId: grant.accountId, workspaceId: grant.workspaceId },
         person,
-      ).catch(() => null)
+      ).catch((error: unknown) => (strict ? unreadable(error) : null))
     : null;
   if (!member) return;
-  const inventory = await memberToolInventory(deps, member).catch(() => null);
+  const inventory = await memberToolInventory(deps, member).catch((error: unknown) =>
+    strict ? unreadable(error) : null,
+  );
   if (!inventory) return;
-  const unknown = declared.filter((tool) => {
-    if (ACCOUNT_ROUTE.test(tool.serverId)) return false;
+  const unknown: ToolGatewayIdentity[] = [];
+  const refused: string[] = [];
+  for (const tool of declared) {
+    if (!strict && ACCOUNT_ROUTE.test(tool.serverId)) continue;
     try {
-      routeAppServerTool(inventory, declared, tool);
-      return false;
+      routeAppServerTool(inventory, declared, tool, manifest.accountRoutes);
     } catch (error) {
-      return error instanceof AppServerError && error.details["reason"] === "tool_unavailable";
+      if (!(error instanceof AppServerError)) {
+        if (strict) unreadable(error);
+        continue;
+      }
+      if (error.details["reason"] === "tool_unavailable") unknown.push(tool);
+      else if (strict) refused.push(`${tool.serverId}/${tool.toolName}: ${error.message}`);
     }
-  });
+  }
+  if (refused.length > 0)
+    throw new WorkspaceArtifactOperationError(
+      `The server code can't call these tools here: ${refused.join(" ")}`,
+    );
   if (unknown.length === 0) return;
   const named = unknown.map((tool) => {
+    if (ACCOUNT_ROUTE.test(tool.serverId))
+      return `${tool.serverId}/${tool.toolName} (an account route from the workspace the code was made in)`;
     const route = sharedRouteFor(inventory, tool.serverId);
     return route
       ? `${tool.serverId}/${tool.toolName} (use ${route}/${tool.toolName})`
@@ -1168,7 +1371,9 @@ function toolNotDeclared(tool: ToolGatewayIdentity): AppServerError {
 }
 
 /** The tools a version's server code declares, as identities. */
-export function appServerDeclaredTools(manifest: AppServerManifest): ToolGatewayIdentity[] {
+export function appServerDeclaredTools(
+  manifest: Pick<AppServerManifest, "tools">,
+): ToolGatewayIdentity[] {
   return (manifest.tools ?? []).flatMap((reference) => {
     const at = reference.indexOf("/");
     return at > 0 ? [{ serverId: reference.slice(0, at), toolName: reference.slice(at + 1) }] : [];
@@ -1187,6 +1392,8 @@ export function routeAppServerTool(
   inventory: SiteToolAccountInventory,
   declared: readonly ToolGatewayIdentity[],
   tool: ToolGatewayIdentity,
+  /** The version's `accountRoutes`: another workspace's routes and their connectors here. */
+  accountRoutes?: Readonly<Record<string, string>>,
 ): ToolGatewayIdentity {
   const viaConnector = (canonicalServerId: string): ToolGatewayIdentity => {
     const [shared] = inventory.accounts
@@ -1232,14 +1439,56 @@ export function routeAppServerTool(
       );
     return tool;
   }
+  // Another workspace's account route, installed with its connector here: through that connector.
+  const bound = appServerBoundConnector(accountRoutes, tool.serverId);
+  if (bound !== undefined && inventory.canonical.has(bound)) return viaConnector(bound);
   // Another member's account route: through the connector the version declares for the same tool.
   const candidates = declared.filter(
     (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
   );
-  if (candidates.length === 1) return viaConnector(candidates[0]!.serverId);
+  if (bound === undefined && candidates.length === 1) return viaConnector(candidates[0]!.serverId);
   throw forbidden("This tool isn't available to the app's server code here.", {
     reason: "tool_unavailable",
   });
+}
+
+/** The connector a version's `accountRoutes` names for a route, if it names one. */
+export function appServerBoundConnector(
+  accountRoutes: Readonly<Record<string, string>> | undefined,
+  serverId: string,
+): string | undefined {
+  return accountRoutes && Object.hasOwn(accountRoutes, serverId)
+    ? accountRoutes[serverId]
+    : undefined;
+}
+
+/**
+ * The connector each declared account route that isn't one of the deployer's
+ * accounts here (one of the workspace an app package was made in) runs on
+ * here: the one connector the code declares the same tool for, as
+ * `routeAppServerTool` pairs it. A route whose tools pair with no connector,
+ * or not all with the same one, gets none (the package check then reports
+ * it). Stored on the installed version as its `accountRoutes`, so later runs
+ * and exports keep that connector without touching the code.
+ */
+export function appServerAccountRouteBindings(
+  inventory: Pick<SiteToolAccountInventory, "accounts" | "canonical">,
+  declared: readonly ToolGatewayIdentity[],
+): Record<string, string> {
+  const own = new Set(inventory.accounts.map((account) => account.serverId));
+  const connectors = new Map<string, string | null>();
+  for (const tool of declared) {
+    if (!ACCOUNT_ROUTE.test(tool.serverId) || own.has(tool.serverId)) continue;
+    const candidates = declared.filter(
+      (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
+    );
+    const connector = candidates.length === 1 ? candidates[0]!.serverId : null;
+    const before = connectors.get(tool.serverId);
+    connectors.set(tool.serverId, before === undefined || before === connector ? connector : null);
+  }
+  return Object.fromEntries(
+    [...connectors].flatMap(([route, connector]) => (connector ? [[route, connector]] : [])),
+  );
 }
 
 /**
@@ -1329,7 +1578,11 @@ export async function appServerOutboundFetch(
   manifest: AppServerManifest,
   input: unknown,
   app?: { siteId: string; versionId: string },
-  options: { mayUseSecrets?: () => Promise<boolean> } = {},
+  options: {
+    mayUseSecrets?: () => Promise<boolean>;
+    /** Meters the bytes sent and received once the fetch went out. */
+    meterBytes?: (bytes: number) => Promise<void>;
+  } = {},
 ): Promise<{ status: number; headers: Array<[string, string]>; bodyBase64: string }> {
   const request = parseWith(AppServerOutboundRequest, input);
   let url: URL;
@@ -1388,6 +1641,7 @@ export async function appServerOutboundFetch(
     redirect: "manual",
     signal: AbortSignal.timeout(APP_SERVER_FETCH_TIMEOUT_MS),
   };
+  const sentBytes = init.body ? (body?.byteLength ?? 0) : 0;
   let response: Response;
   try {
     response = deps.appServerOutboundFetch
@@ -1402,6 +1656,8 @@ export async function appServerOutboundFetch(
   } catch (error) {
     if (error instanceof DestinationPolicyError)
       throw forbidden(error.message, { reason: error.reason });
+    // The request may have gone out before the connection failed.
+    await options.meterBytes?.(sentBytes);
     throw new AppServerError(
       "unavailable",
       error instanceof DOMException && error.name === "TimeoutError"
@@ -1417,12 +1673,16 @@ export async function appServerOutboundFetch(
       "App server fetch response",
     );
   } catch (error) {
-    if (error instanceof ResponseBodyLimitError)
+    if (error instanceof ResponseBodyLimitError) {
+      await options.meterBytes?.(sentBytes + APP_SERVER_FETCH_RESPONSE_MAX_BYTES);
       throw invalid(
         `The response from ${host} is over ${APP_SERVER_FETCH_RESPONSE_MAX_BYTES / 1024 / 1024} MB`,
       );
+    }
+    await options.meterBytes?.(sentBytes);
     throw new AppServerError("unavailable", `${host} could not be read`);
   }
+  await options.meterBytes?.(sentBytes + bytes.byteLength);
   return {
     status: response.status,
     headers: [...response.headers].filter(([name]) => name.toLowerCase() !== "set-cookie") as Array<
@@ -1520,6 +1780,20 @@ export async function handleAppServerHostCall(
               const viewer = await viewerGrant();
               return hasPermission(viewer.permissions, "secrets:use", viewer.permissionMode);
             },
+            meterBytes: async (bytes) => {
+              try {
+                await addAppServerRunOutboundBytes(deps.db, scope, {
+                  runId: claims.runId,
+                  siteId: claims.siteId,
+                  bytes,
+                });
+              } catch (error) {
+                console.warn("[app-server] could not meter a fetch", {
+                  siteId: claims.siteId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+            },
           }),
         };
       case "tools.call": {
@@ -1549,6 +1823,7 @@ export async function handleAppServerHostCall(
           inventory,
           appServerDeclaredTools(deployment.manifest),
           tool,
+          deployment.manifest.accountRoutes,
         );
         // The viewer must be able to use this same shared account themselves.
         const viewer = await viewerGrant();
@@ -1815,12 +2090,12 @@ function runOutputReader(
         if (!member) return false;
         const inventory = await memberToolInventory(deps, member).catch(() => null);
         if (!inventory && tools.length > 0) return false;
-        const sources: SiteToolDataSource[] = tools.map((tool) => ({
-          target: "",
-          connector: tool.serverId,
-          route: tool.serverId,
-          shared: false,
-        }));
+        const sources: SiteToolDataSource[] = tools.map((tool) => {
+          // Another workspace's route counts as the connector it runs on here.
+          const serverId =
+            appServerBoundConnector(manifest!.accountRoutes, tool.serverId) ?? tool.serverId;
+          return { target: "", connector: serverId, route: serverId, shared: false };
+        });
         if (secrets)
           sources.push({ target: "", connector: "vault", route: "vault", shared: false });
         return sources.every((source) => memberMayUseSource(member, inventory!, source));

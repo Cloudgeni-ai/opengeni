@@ -54,6 +54,25 @@ const AZURE_DEPLOYMENTS: readonly { value: ConnectedModelAzureDeployment; label:
   { value: "regional", label: "Regional Standard" },
 ];
 
+/**
+ * The dialog's deployment-type choice. `configured` leaves the type out of
+ * the price, so a route that declares its own type (a deployment's own Azure
+ * model) keeps being priced at that type.
+ */
+type DeploymentChoice = ConnectedModelAzureDeployment | "configured";
+const CONFIGURED_DEPLOYMENT = {
+  value: "configured" as const,
+  label: "Use the deployment’s configured type",
+};
+
+function deploymentChoice(
+  price: ConnectedModelListPrice | null,
+  configuredType: boolean,
+): DeploymentChoice {
+  const stored = price?.basis === "model" ? price.azureDeployment : undefined;
+  return stored ?? (configuredType ? "configured" : "global");
+}
+
 function azureDeploymentLabel(deployment: ConnectedModelAzureDeployment): string {
   return AZURE_DEPLOYMENTS.find((option) => option.value === deployment)?.label ?? deployment;
 }
@@ -112,8 +131,10 @@ function BasisControl({ value, onChange }: { value: Basis; onChange: (value: Bas
   );
 }
 
+// A stored rate as an editable field: all six decimal places of USD, so
+// saving after editing another field never rounds this one.
 function rateText(micros: number | undefined): string {
-  return micros === undefined ? "" : String(Number((micros / MICROS).toFixed(4)));
+  return micros === undefined ? "" : String(Number((micros / MICROS).toFixed(6)));
 }
 
 /**
@@ -126,6 +147,7 @@ export function ModelListPriceDialog({
   providerName,
   basisHint,
   azureDeployment: azure = false,
+  configuredAzureDeployment = false,
   scope,
   cacheKey,
   loadPriceBasisModelIds,
@@ -138,6 +160,12 @@ export function ModelListPriceDialog({
   basisHint: string;
   /** An Azure OpenAI deployment: also ask how it is deployed, which sets its rate. */
   azureDeployment?: boolean;
+  /**
+   * The route can declare its own deployment type, which a price without one
+   * inherits: offer that as the deployment type, and keep it chosen for a
+   * price saved without one. Otherwise no type means Global Standard.
+   */
+  configuredAzureDeployment?: boolean;
   scope: object;
   cacheKey: readonly string[];
   loadPriceBasisModelIds: () => Promise<string[]>;
@@ -155,11 +183,12 @@ export function ModelListPriceDialog({
   const [modelId, setModelId] = useState<string | null>(
     current?.basis === "model" ? current.modelId : null,
   );
-  const [deployment, setDeployment] = useState<ConnectedModelAzureDeployment>(
-    (current?.basis === "model" ? current.azureDeployment : undefined) ?? "global",
+  const [deployment, setDeployment] = useState<DeploymentChoice>(
+    deploymentChoice(current, configuredAzureDeployment),
   );
   const [input, setInput] = useState("");
   const [cached, setCached] = useState("");
+  const [cacheWrite, setCacheWrite] = useState("");
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
@@ -168,9 +197,10 @@ export function ModelListPriceDialog({
     const pricing = current?.basis === "custom" ? current.pricing : undefined;
     setBasis(current?.basis ?? "model");
     setModelId(current?.basis === "model" ? current.modelId : null);
-    setDeployment((current?.basis === "model" ? current.azureDeployment : undefined) ?? "global");
+    setDeployment(deploymentChoice(current, configuredAzureDeployment));
     setInput(rateText(pricing?.inputMicrosPerMillionTokens));
     setCached(rateText(pricing?.cachedInputMicrosPerMillionTokens));
+    setCacheWrite(rateText(pricing?.cacheWriteMicrosPerMillionTokens));
     setOutput(rateText(pricing?.outputMicrosPerMillionTokens));
     setError(null);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- reset to the saved price on open
@@ -180,20 +210,23 @@ export function ModelListPriceDialog({
   const inputMicros = parseDollars(input);
   const outputMicros = parseDollars(output);
   const cachedMicros = cached.trim() ? parseDollars(cached) : undefined;
+  const cacheWriteMicros = cacheWrite.trim() ? parseDollars(cacheWrite) : undefined;
   const rateError = (value: string, micros: number | null | undefined) =>
     value.trim() && micros === null ? "Enter a price in US dollars, such as 2.50." : undefined;
-  // A cache-write rate set through the API has no field here; editing keeps it.
-  const cacheWrite =
-    current?.basis === "custom" ? current.pricing.cacheWriteMicrosPerMillionTokens : undefined;
   const customPricing: ConnectedModelListPricing | null =
-    inputMicros !== null && outputMicros !== null && cachedMicros !== null
+    inputMicros !== null &&
+    outputMicros !== null &&
+    cachedMicros !== null &&
+    cacheWriteMicros !== null
       ? {
           inputMicrosPerMillionTokens: inputMicros,
           outputMicrosPerMillionTokens: outputMicros,
           ...(cachedMicros === undefined
             ? {}
             : { cachedInputMicrosPerMillionTokens: cachedMicros }),
-          ...(cacheWrite === undefined ? {} : { cacheWriteMicrosPerMillionTokens: cacheWrite }),
+          ...(cacheWriteMicros === undefined
+            ? {}
+            : { cacheWriteMicrosPerMillionTokens: cacheWriteMicros }),
         }
       : null;
   const next: ConnectedModelListPrice | null =
@@ -202,7 +235,7 @@ export function ModelListPriceDialog({
         ? {
             basis: "model",
             modelId: chosenModel,
-            ...(azure ? { azureDeployment: deployment } : {}),
+            ...(azure && deployment !== "configured" ? { azureDeployment: deployment } : {}),
           }
         : null
       : customPricing
@@ -229,8 +262,8 @@ export function ModelListPriceDialog({
       description={
         <>
           What a call to <span className="break-all font-mono">{model.upstreamModelId}</span> costs,
-          for usage estimates and spend limits. {providerName} doesn’t report its cost, so without a
-          price its usage isn’t counted. Nothing is charged.
+          in US dollars, for usage estimates and spend limits. {providerName} doesn’t report its
+          cost, so without a price its usage isn’t counted. Nothing is charged.
         </>
       }
       submitLabel="Save price"
@@ -289,7 +322,11 @@ export function ModelListPriceDialog({
           >
             <SelectMenu
               variant="menu"
-              options={AZURE_DEPLOYMENTS}
+              options={
+                configuredAzureDeployment
+                  ? [CONFIGURED_DEPLOYMENT, ...AZURE_DEPLOYMENTS]
+                  : AZURE_DEPLOYMENTS
+              }
               value={deployment}
               onValueChange={setDeployment}
             />
@@ -297,11 +334,7 @@ export function ModelListPriceDialog({
         ) : null}
         {basis === "model" ? null : (
           <>
-            <Field
-              label="Input, per 1M tokens"
-              error={rateError(input, inputMicros)}
-              hint="In US dollars."
-            >
+            <Field label="Input, USD per 1M tokens" error={rateError(input, inputMicros)}>
               <TextInput
                 inputMode="decimal"
                 value={input}
@@ -311,7 +344,7 @@ export function ModelListPriceDialog({
               />
             </Field>
             <Field
-              label="Cached input, per 1M tokens"
+              label="Cached input, USD per 1M tokens"
               optional
               error={rateError(cached, cachedMicros)}
               hint="Without one, cached input costs the same as input."
@@ -324,7 +357,21 @@ export function ModelListPriceDialog({
                 autoComplete="off"
               />
             </Field>
-            <Field label="Output, per 1M tokens" error={rateError(output, outputMicros)}>
+            <Field
+              label="Cache write, USD per 1M tokens"
+              optional
+              error={rateError(cacheWrite, cacheWriteMicros)}
+              hint="For providers that charge to write the prompt cache. Without one, cache writes cost the same as input."
+            >
+              <TextInput
+                inputMode="decimal"
+                value={cacheWrite}
+                onChange={(event) => setCacheWrite(event.target.value)}
+                placeholder="3.125"
+                autoComplete="off"
+              />
+            </Field>
+            <Field label="Output, USD per 1M tokens" error={rateError(output, outputMicros)}>
               <TextInput
                 inputMode="decimal"
                 value={output}
