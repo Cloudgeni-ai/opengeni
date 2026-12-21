@@ -35,12 +35,15 @@ describe("topics against entries", () => {
 });
 
 // A database owned by a role without BYPASSRLS, as a staging table owner is,
-// with the Knowledge tables' tenant policy forced on their owner. Skipped
-// without the shared test cluster.
+// with the Knowledge tables' tenant policy forced on their owner, and the
+// product's session-tenancy fence check (session_tenancy_fence_guard in the
+// baseline) on a table under each workspace. Skipped without the shared test
+// cluster.
 let database: OwnerMigratedTestDatabase | null = null;
 let owner: postgres.Sql | null = null;
 const benchmark = crypto.randomUUID();
 const other = crypto.randomUUID();
+const unfenced = crypto.randomUUID();
 
 beforeAll(async () => {
   database = await acquireOwnerMigratedTestDatabase("bench_seed_rls");
@@ -50,6 +53,27 @@ beforeAll(async () => {
   // removed its entries and jobs first.
   await owner.unsafe(`
     CREATE TABLE managed_accounts (id uuid PRIMARY KEY, name text NOT NULL);
+    CREATE TABLE workspaces (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      account_id uuid NOT NULL REFERENCES managed_accounts ON DELETE CASCADE);
+    CREATE TABLE sessions (
+      workspace_id uuid NOT NULL REFERENCES workspaces ON DELETE CASCADE);
+    CREATE FUNCTION require_session_tenancy_fence() RETURNS trigger LANGUAGE plpgsql AS $fence$
+    DECLARE lock_key bigint := hashtextextended('session-tenancy:' || OLD.workspace_id::text, 0);
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_locks held
+        WHERE held.locktype = 'advisory' AND held.pid = pg_backend_pid() AND held.granted
+          AND held.classid = (((lock_key >> 32) & 4294967295)::bigint)::oid
+          AND held.objid = ((lock_key & 4294967295)::bigint)::oid
+          AND held.objsubid = 1 AND held.mode IN ('ShareLock', 'ExclusiveLock')
+      ) THEN
+        RAISE EXCEPTION 'session tenancy mutation requires the workspace fence' USING ERRCODE = '55000';
+      END IF;
+      RETURN OLD;
+    END $fence$;
+    CREATE TRIGGER sessions_tenancy_fence BEFORE DELETE ON sessions
+      FOR EACH ROW EXECUTE FUNCTION require_session_tenancy_fence();
     CREATE TABLE knowledge_entries (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       account_id uuid NOT NULL REFERENCES managed_accounts ON DELETE RESTRICT);
@@ -69,8 +93,12 @@ beforeAll(async () => {
   for (const [accountId, entries] of [
     [benchmark, 650],
     [other, 5],
+    [unfenced, 0],
   ] as const) {
     await owner`INSERT INTO managed_accounts VALUES (${accountId}, ${BENCHMARK_ORGANIZATION_NAME})`;
+    // Five workspaces, as the search tiers' layout has, each with a session.
+    await owner`INSERT INTO workspaces(account_id) SELECT ${accountId}::uuid FROM generate_series(1, 5)`;
+    await owner`INSERT INTO sessions SELECT id FROM workspaces WHERE account_id=${accountId}`;
     await owner.begin(async (tx) => {
       await tx`SELECT set_config('opengeni.account_id', ${accountId}, true)`;
       await tx`INSERT INTO knowledge_entries(account_id)
@@ -101,16 +129,26 @@ describe("a seed role without BYPASSRLS", () => {
     expect(await countSeededVectors(owner, benchmark)).toBe(1_300);
   });
 
+  test("cannot delete an organization's workspaces without their tenancy fences", async () => {
+    if (!owner) return;
+    const sql = owner;
+    // A postgres.js query runs only once awaited, so it is awaited inside a function.
+    await expect(
+      (async () => await sql`DELETE FROM managed_accounts WHERE id=${unfenced}`)(),
+    ).rejects.toThrow(/requires the workspace fence/);
+  });
+
   test("deletes the organization in batches and leaves the other one alone", async () => {
     if (!owner || !database) return;
     await deleteBenchmarkOrganization(owner, benchmark, BENCHMARK_ORGANIZATION_NAME);
     const [left] = await database.admin<
-      { accounts: number; entries: number; vectors: number; jobs: number }[]
+      { accounts: number; workspaces: number; entries: number; vectors: number; jobs: number }[]
     >`SELECT (SELECT count(*)::int FROM managed_accounts WHERE id=${benchmark}) AS accounts,
+        (SELECT count(*)::int FROM workspaces WHERE account_id=${benchmark}) AS workspaces,
         (SELECT count(*)::int FROM knowledge_entries WHERE account_id=${benchmark}) AS entries,
         (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${benchmark}) AS vectors,
         (SELECT count(*)::int FROM knowledge_index_jobs WHERE account_id=${benchmark}) AS jobs`;
-    expect(left).toEqual({ accounts: 0, entries: 0, vectors: 0, jobs: 0 });
+    expect(left).toEqual({ accounts: 0, workspaces: 0, entries: 0, vectors: 0, jobs: 0 });
     expect(await countSeededVectors(owner, other)).toBe(10);
   });
 });

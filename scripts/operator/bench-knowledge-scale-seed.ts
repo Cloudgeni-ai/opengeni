@@ -318,6 +318,26 @@ async function seedBatch(
   });
 }
 
+/**
+ * Takes the session-tenancy fence of every workspace of the organization,
+ * shared, as `withWorkspaceRls` does for the product's own deletes (the key
+ * `session-tenancy:<workspace id>` through `hashtextextended`). Deleting the
+ * organization cascades to its workspaces, and the tenancy triggers on the
+ * tables under them reject a change whose backend does not hold that fence.
+ * Taken in workspace id order, before any row lock, like every application
+ * transaction.
+ */
+export async function holdWorkspaceTenancyFences(
+  tx: postgres.TransactionSql,
+  accountId: string,
+): Promise<string[]> {
+  const workspaces = await tx<{ id: string }[]>`
+    SELECT id::text AS id FROM workspaces WHERE account_id=${accountId} ORDER BY id`;
+  for (const { id } of workspaces)
+    await tx`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`session-tenancy:${id}`}::text, 0))`;
+  return workspaces.map(({ id }) => id);
+}
+
 /** Runs `work` again after a deadlock, serialization failure or lock timeout. */
 async function retryingLocks<T>(label: string, work: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
@@ -344,6 +364,10 @@ async function retryingLocks<T>(label: string, work: () => Promise<T>): Promise<
  *   delete of a whole tier held the organization's row for minutes on
  *   staging: a worker's insert that references the organization waited on it,
  *   and other workers queued behind that worker's advisory lock.
+ *   It holds the session-tenancy fence of each of its workspaces first
+ *   (holdWorkspaceTenancyFences), as the product's deletes do; the
+ *   cascade-root inventory in packages/db/test/session-event-writer-audit.test.ts
+ *   pins that.
  */
 export async function deleteBenchmarkOrganization(
   admin: postgres.Sql,
@@ -386,6 +410,7 @@ export async function deleteBenchmarkOrganization(
   await retryingLocks(label, () =>
     asBenchmarkAccount(admin, accountId, async (tx) => {
       await tx`SET LOCAL lock_timeout = '20s'`;
+      await holdWorkspaceTenancyFences(tx, accountId);
       await tx`DELETE FROM managed_accounts WHERE id=${accountId} AND name=${name}`;
     }),
   );

@@ -733,6 +733,9 @@ const expectedTenancyCascadeRootDeletes: Record<string, string[]> = {
   "packages/db/src/index.ts#deleteWorkspace": ["workspaces"],
   "packages/db/src/index.ts#deleteWorkspaceIfQuiescent": ["workspaces"],
   "packages/db/src/index.ts#forgetColdSandboxOfArchivedChats": ["sandbox_leases"],
+  "scripts/operator/bench-knowledge-scale-seed.ts#deleteBenchmarkOrganization": [
+    "managed_accounts",
+  ],
   "scripts/operator/turn-density-profile.ts#deleteDensityProfileAccount": ["managed_accounts"],
 };
 
@@ -740,6 +743,8 @@ const expectedTenancyCascadeRootFenceCalls: Record<string, string> = {
   "packages/db/src/index.ts#deleteSessionTreeIfQuiescent": "withWorkspaceSubjectRls",
   "packages/db/src/index.ts#deleteWorkspaceIfQuiescent": "withRlsContext",
   "packages/db/src/index.ts#forgetColdSandboxOfArchivedChats": "withRlsContext",
+  "scripts/operator/bench-knowledge-scale-seed.ts#deleteBenchmarkOrganization":
+    "holdWorkspaceTenancyFences",
   "scripts/operator/turn-density-profile.ts#deleteDensityProfileAccount": "withWorkspaceRls",
 };
 
@@ -1181,6 +1186,30 @@ describe("session_events writer inventory", () => {
     );
     expect(directSource.indexOf("pg_advisory_xact_lock_shared"), "deleteWorkspace").toBeLessThan(
       directSource.indexOf(".delete(schema.workspaces)"),
+    );
+    // The benchmark deletes through SQL text, which the call-order check above
+    // does not see: its fences must precede that statement, and the fence
+    // helper must take the same session-tenancy key as the product.
+    const benchmarkDelete = writers.get(
+      "scripts/operator/bench-knowledge-scale-seed.ts#deleteBenchmarkOrganization",
+    )!;
+    const benchmarkFile = benchmarkDelete.sourceFile.source;
+    const benchmarkSource = benchmarkFile.slice(
+      benchmarkDelete.functionNode.start,
+      benchmarkDelete.functionNode.end,
+    );
+    const benchmarkFence = benchmarkSource.indexOf("holdWorkspaceTenancyFences(");
+    expect(benchmarkFence, "deleteBenchmarkOrganization").toBeGreaterThan(-1);
+    expect(benchmarkFence, "deleteBenchmarkOrganization").toBeLessThan(
+      benchmarkSource.indexOf("DELETE FROM managed_accounts"),
+    );
+    const helperStart = benchmarkFile.indexOf("export async function holdWorkspaceTenancyFences(");
+    const helperSource = benchmarkFile.slice(
+      helperStart,
+      benchmarkFile.indexOf("\n}\n", helperStart),
+    );
+    expect(helperSource).toContain(
+      "pg_advisory_xact_lock_shared(hashtextextended(${`session-tenancy:${id}`}::text, 0))",
     );
   });
 
