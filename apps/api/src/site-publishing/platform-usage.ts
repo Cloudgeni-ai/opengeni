@@ -40,6 +40,12 @@ import { errorMessage } from "@opengeni/contracts/values";
  * OPENGENI_SITES_PLATFORM_MONTHLY_LIMIT_USD the brake engages and refuses
  * new Site SQL writes, new publishes and guest agent turns (503,
  * details.code site_platform_brake_engaged). Published pages keep serving.
+ *
+ * App server code's run time, calls back to Opengeni and fetch bytes are
+ * metered on the same row and shown in the usage view's `recorded` list,
+ * apart from `meters`: recorded only, with no allowance or price, never
+ * charged or refused, and left out of the estimate the brake compares with
+ * the limit.
  */
 
 export type SitePlatformSettings = Pick<
@@ -177,6 +183,11 @@ export function sitePlatformUsageView(
     periodStart: usage.periodStart,
     billingMode: settings.sitesPlatformBillingMode,
     meters,
+    recorded: [
+      { meter: "server_run_ms", used: usage.serverRunMs },
+      { meter: "server_host_calls", used: usage.serverHostCalls },
+      { meter: "server_outbound_bytes", used: usage.serverOutboundBytes },
+    ],
     estimatedMicros: meters.reduce((total, meter) => total + meter.estimatedMicros, 0),
     chargedMicros: usage.chargedMicros,
     shadowMicros: usage.shadowMicros,

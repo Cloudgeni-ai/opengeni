@@ -975,6 +975,25 @@ export const SitePlatformMeterUsage = /* @__PURE__ */ defineSchema(() =>
 );
 export type SitePlatformMeterUsage = z.infer<typeof SitePlatformMeterUsage>;
 
+/**
+ * App server code usage this month that is recorded and shown, never
+ * charged, limited or braked: wall-clock run time in milliseconds, calls
+ * back to Opengeni, and fetch bytes sent and received.
+ */
+export const SitePlatformRecordedMeter = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["server_run_ms", "server_host_calls", "server_outbound_bytes"]),
+);
+export type SitePlatformRecordedMeter = z.infer<typeof SitePlatformRecordedMeter>;
+
+export const SitePlatformRecordedUsage = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    meter: SitePlatformRecordedMeter,
+    /** This UTC month. */
+    used: primitives.nonnegativeInteger,
+  }),
+);
+export type SitePlatformRecordedUsage = z.infer<typeof SitePlatformRecordedUsage>;
+
 /** The Opengeni-wide brake on Site platform usage (see docs/published-sites.md). */
 export const SitePlatformBrakeState = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -992,6 +1011,11 @@ export const SitePlatformUsage = /* @__PURE__ */ defineSchema(() =>
     periodStart: primitives.string,
     billingMode: SitePlatformBillingMode,
     meters: z.array(SitePlatformMeterUsage),
+    /**
+     * App server code usage, recorded and shown only: kept out of `meters`,
+     * the estimate, charges and the brake. Absent from servers before it.
+     */
+    recorded: z.array(SitePlatformRecordedUsage).optional(),
     /** Estimated cost of this month's usage, micro-USD, before the allowance. */
     estimatedMicros: primitives.nonnegativeInteger,
     /** Credits charged this month (credits mode). */

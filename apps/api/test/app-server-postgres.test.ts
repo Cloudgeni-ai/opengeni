@@ -2,7 +2,9 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import {
   APP_SERVER_MAX_TOTAL_BYTES,
+  APP_SERVER_CODE_REQUIRED_CODE,
   APP_SERVER_RUN_TOKEN_HEADER,
+  SitePlatformUsage,
   appServerHostSuffix,
   type AccessGrant,
   type AppServerGatewayRunRequest,
@@ -15,10 +17,14 @@ import {
   createScheduledTaskRun,
   createSession,
   createWorkspace,
+  engageSitePlatformBrake,
   enqueueAppSyncRun,
   ensureExternalIdentity,
   getAppServerManifest,
+  liftSitePlatformBrake,
   listScheduledTaskRuns,
+  addAppServerRunOutboundBytes,
+  readSitePlatformUsage,
   startAppServerRun,
   type DbClient,
 } from "@opengeni/db";
@@ -30,11 +36,19 @@ import {
   AppServerError,
   appServerActingSubject,
   appServerRuns,
+  resetAppServerInlineCode,
   runAppServer,
   testAppServer,
   type AppServerDeps,
 } from "../src/app-server/service";
 import { drainAppSyncRuns } from "../src/app-sync/service";
+import {
+  resetSitePlatformBrakeCache,
+  settleSitePlatformCharges,
+  sitePlatformBillableMicros,
+  sitePlatformEstimateMicros,
+  type SitePlatformDeps,
+} from "../src/site-publishing/platform-usage";
 import { signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
 import { liveMemberGrant } from "../src/site-tool-data";
 import type { SiteToolAccountInventory } from "../src/site-tool-routing";
@@ -128,7 +142,7 @@ type Isolate = (
   host: (op: string, input: Record<string, unknown>) => Promise<HostReply>,
 ) => Promise<Partial<AppServerGatewayRunResult>>;
 
-async function fixture() {
+async function fixture(overrides: Parameters<typeof testSettings>[0] = {}) {
   const [account] =
     await shared.admin`insert into managed_accounts (name) values ('App server fixture') returning id`;
   const accountId = String(account!.id);
@@ -157,11 +171,13 @@ async function fixture() {
     sitesGatewayInternalOrigin: ORIGIN,
     sitesGatewaySecret: SECRET,
     sitesDomain: DOMAIN,
+    ...overrides,
   });
   const memory = memoryObjectStorage();
   const toolCalls: ToolCall[] = [];
   let toolResult: unknown = { issues: [{ identifier: "ENG-1", title: "Shared issue" }] };
   let isolate: Isolate = async () => ({ status: 200 });
+  let outbound = async (_url: string, _init: RequestInit) => new Response("ok");
   let inventory: SiteToolAccountInventory | ((grant: AccessGrant) => SiteToolAccountInventory) = {
     canonical: new Map([["linear", { name: "Linear" } as never]]),
     plain: new Set(),
@@ -202,10 +218,24 @@ async function fixture() {
     return { status: response.status, json: (await response.json().catch(() => null)) as any };
   };
   const runs: AppServerGatewayRunRequest[] = [];
+  /** Every request the gateway got, as sent (with or without the code). */
+  const sent: AppServerGatewayRunRequest[] = [];
+  /** Like the real gateway: the code of runs that carried it, by app, version and digest. */
+  const heldCode = new Map<string, Record<string, string>>();
   const seams: Partial<AppServerDeps> = {
     appServerGatewayFetch: async (url, init) => {
       expect(url).toStartWith(`${ORIGIN}/_og/internal/app-server/`);
-      const run = JSON.parse(String(init.body)) as AppServerGatewayRunRequest;
+      const request = JSON.parse(String(init.body)) as AppServerGatewayRunRequest;
+      sent.push(request);
+      const key = `${request.context.appId}:${request.versionId}:${request.digest}`;
+      if (request.modules) heldCode.set(key, request.modules);
+      const modules = request.modules ?? heldCode.get(key);
+      if (!modules)
+        return Response.json(
+          { error: { code: APP_SERVER_CODE_REQUIRED_CODE, message: "Send the code" } },
+          { status: 409 },
+        );
+      const run = { ...request, modules };
       runs.push(run);
       const result = await isolate(run, (op, input) => host(run, op, input));
       return Response.json({
@@ -217,6 +247,7 @@ async function fixture() {
         ...result,
       } satisfies AppServerGatewayRunResult);
     },
+    appServerOutboundFetch: async (url, init) => await outbound(url, init),
     appServerToolInventory: async (_deps, grant) =>
       typeof inventory === "function" ? inventory(grant) : inventory,
     appServerToolCaller: async (input) => {
@@ -363,6 +394,9 @@ async function fixture() {
     request,
     publish,
     runs,
+    sent,
+    /** The gateway forgets every version's code (a new or evicted isolate). */
+    forgetCode: () => heldCode.clear(),
     toolCalls,
     host,
     versionId: () => currentVersionId,
@@ -371,6 +405,9 @@ async function fixture() {
     },
     setToolResult: (next: unknown) => {
       toolResult = next;
+    },
+    setOutbound: (next: typeof outbound) => {
+      outbound = next;
     },
     deps: deps as unknown as AppServerDeps,
     person,
@@ -2218,4 +2255,415 @@ test("server code that can't be read leaves it out of the export, not the whole 
     storage.getObjectBytes = read;
   }
   expect((await p.exportPackage()).app.server).toEqual({ ...code, toolResults: "value" });
+});
+
+test("a run sends the app's code only when the gateway doesn't hold it", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const carried = () => f.sent.map((run) => run.modules !== undefined);
+  const run = async () => {
+    const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+    expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  };
+  // The gateway doesn't hold it yet: it runs nothing, asks for it, and gets it.
+  await run();
+  expect(carried()).toEqual([false, true]);
+  expect(f.runs).toHaveLength(1);
+  // Held now: the code stays home.
+  await run();
+  await run();
+  expect(carried()).toEqual([false, true, false, false]);
+  expect(f.runs).toHaveLength(3);
+  // A gateway that lost it (a new isolate) asks again.
+  f.forgetCode();
+  await run();
+  expect(carried()).toEqual([false, true, false, false, false, true]);
+  expect(f.runs).toHaveLength(4);
+  expect(Buffer.from(f.runs[3]!.modules!["index.js"]!, "base64").toString("utf8")).toBe(
+    PLAIN_CODE.files[0]!.content,
+  );
+});
+
+test("a gateway that predates leaving the code out gets it again, and with every run for a while", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const sent: AppServerGatewayRunRequest[] = [];
+  const deps: AppServerDeps = {
+    ...f.deps,
+    // The previous gateway: code is required, so a run without it is invalid.
+    appServerGatewayFetch: async (_url, init) => {
+      const run = JSON.parse(String(init.body)) as AppServerGatewayRunRequest;
+      sent.push(run);
+      if (!run.modules)
+        return Response.json({ error: { code: "invalid_request" } }, { status: 400 });
+      return Response.json({
+        status: 200,
+        headers: [],
+        bodyBase64: "",
+        logs: "",
+        error: null,
+      } satisfies AppServerGatewayRunResult);
+    },
+  };
+  const input = {
+    scope: f.scope,
+    siteId: f.siteId,
+    viewer: null,
+    trigger: "request" as const,
+    request: { path: "/" },
+  };
+  expect((await runAppServer(deps, input)).status).toBe(200);
+  expect((await runAppServer(deps, input)).status).toBe(200);
+  expect(sent.map((run) => run.modules !== undefined)).toEqual([false, true, true]);
+  resetAppServerInlineCode();
+});
+
+test("only a gateway that asks for the code, or predates leaving it out, gets the run again", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const input = {
+    scope: f.scope,
+    siteId: f.siteId,
+    viewer: null,
+    trigger: "request" as const,
+    request: { path: "/" },
+  };
+  const gateway = (answer: (run: AppServerGatewayRunRequest) => Response) => {
+    const sent: AppServerGatewayRunRequest[] = [];
+    const deps: AppServerDeps = {
+      ...f.deps,
+      appServerGatewayFetch: async (_url, init) => {
+        const run = JSON.parse(String(init.body)) as AppServerGatewayRunRequest;
+        sent.push(run);
+        return answer(run);
+      },
+    };
+    return { deps, carried: () => sent.map((run) => run.modules !== undefined) };
+  };
+  const refusal = (status: number, code: string) =>
+    Response.json({ error: { status, code, message: "No" } }, { status });
+
+  // A 409 or 400 that isn't about the code is the gateway's own failure: sent once.
+  for (const [status, code] of [
+    [409, "conflict"],
+    [400, "https_required"],
+  ] as const) {
+    const other = gateway(() => refusal(status, code));
+    await expect(runAppServer(other.deps, input)).rejects.toThrow(
+      `The app gateway answered HTTP ${status}`,
+    );
+    expect(other.carried()).toEqual([false]);
+  }
+
+  // A 400 invalid_request that the code doesn't fix either: tried once more
+  // with the code, and later runs don't carry it.
+  const invalid = gateway(() => refusal(400, "invalid_request"));
+  await expect(runAppServer(invalid.deps, input)).rejects.toThrow("HTTP 400");
+  expect(invalid.carried()).toEqual([false, true]);
+  const fixed = gateway((run) =>
+    run.modules
+      ? Response.json({
+          status: 200,
+          headers: [],
+          bodyBase64: "",
+          logs: "",
+          error: null,
+        } satisfies AppServerGatewayRunResult)
+      : refusal(409, APP_SERVER_CODE_REQUIRED_CODE),
+  );
+  expect((await runAppServer(fixed.deps, input)).status).toBe(200);
+  expect(fixed.carried()).toEqual([false, true]);
+});
+
+test("server code runs are metered under the workspace's Site platform usage", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish({ ...PLAIN_CODE, egress: ["api.example.com"] })).status).toBe(200);
+  f.setOutbound(async () => new Response("x".repeat(1_000)));
+  f.setIsolate(async (_run, host) => {
+    const fetched = await host("fetch", {
+      url: "https://api.example.com/data",
+      method: "POST",
+      headers: [],
+      bodyBase64: Buffer.from("y".repeat(200)).toString("base64"),
+    });
+    expect(fetched.status, JSON.stringify(fetched.json)).toBe(200);
+    await Bun.sleep(40);
+    return {};
+  });
+  const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  const runs = await f.request(f.owner, "GET", `/${f.siteId}/server/runs`);
+  const [run] = runs.json.runs;
+  const usage = await readSitePlatformUsage(db.db, f.scope);
+  expect(usage.serverHostCalls).toBe(1);
+  expect(usage.serverOutboundBytes).toBe(1_200);
+  // The time the code ran, never more than the whole run.
+  expect(usage.serverRunMs).toBeGreaterThanOrEqual(40);
+  expect(usage.serverRunMs).toBeLessThanOrEqual(run.durationMs);
+  // A fetch that outlives its run is metered at once.
+  const late = await addAppServerRunOutboundBytes(db.db, f.scope, {
+    runId: run.id,
+    siteId: f.siteId,
+    bytes: 300,
+  });
+  expect(late?.serverOutboundBytes).toBe(1_500);
+  // Shown in the usage view, apart from the charged meters.
+  const view = await f.app.request(`/v1/workspaces/${f.scope.workspaceId}/site-platform-usage`, {
+    headers: f.owner.headers,
+  });
+  expect(view.status).toBe(200);
+  const recorded = ((await view.json()) as { recorded: Array<{ meter: string; used: number }> })
+    .recorded;
+  expect(recorded.find((entry) => entry.meter === "server_outbound_bytes")?.used).toBe(1_500);
+  expect(recorded.find((entry) => entry.meter === "server_host_calls")?.used).toBe(1);
+});
+
+test("code that never ran is charged nothing, though its run records how long it took", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  const recorded = async () =>
+    (
+      await shared.admin<{ status: string; duration_ms: number; error: string | null }[]>`
+      select status, duration_ms, error from app_server_runs
+      where workspace_id = ${f.scope.workspaceId} order by created_at`
+    ).map((row) => ({
+      ...row,
+      duration_ms: Number(row.duration_ms),
+    }));
+  const charged = async () => (await readSitePlatformUsage(db.db, f.scope)).serverRunMs;
+
+  // The code can't be read when the gateway asks for it: nothing ran.
+  const unique = {
+    ...PLAIN_CODE,
+    files: [
+      { path: "index.js", content: `${PLAIN_CODE.files[0]!.content}\n// ${crypto.randomUUID()}` },
+    ],
+  };
+  expect((await f.publish(unique)).status).toBe(200);
+  f.forgetCode();
+  const storage = f.deps.objectStorage as { getObjectBytes: (key: string) => Promise<unknown> };
+  const read = storage.getObjectBytes.bind(storage);
+  storage.getObjectBytes = async (key: string) => {
+    if (!key.includes("/app-server-files/")) return await read(key);
+    await Bun.sleep(30);
+    throw new Error("storage read timed out");
+  };
+  try {
+    const missed = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+    expect(missed.status, JSON.stringify(missed.json)).toBe(503);
+  } finally {
+    storage.getObjectBytes = read;
+  }
+  expect(f.runs).toEqual([]);
+  expect((await recorded())[0]).toMatchObject({ status: "error" });
+  expect((await recorded())[0]!.duration_ms).toBeGreaterThanOrEqual(30);
+  expect(await charged()).toBe(0);
+
+  // The gateway answers an error of its own: nothing ran.
+  const failing: AppServerDeps = {
+    ...f.deps,
+    appServerGatewayFetch: async () => {
+      await Bun.sleep(20);
+      return new Response("bad gateway", { status: 502 });
+    },
+  };
+  await expect(
+    runAppServer(failing, {
+      scope: f.scope,
+      siteId: f.siteId,
+      viewer: null,
+      trigger: "request",
+      request: { path: "/" },
+    }),
+  ).rejects.toThrow("The app gateway answered HTTP 502");
+  expect((await recorded())[1]!.duration_ms).toBeGreaterThanOrEqual(20);
+  expect(await charged()).toBe(0);
+
+  // Declined before the code starts: its publisher can't manage the app anymore.
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  await f.removeMember(f.owner);
+  const sent = f.sent.length;
+  const declined = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(declined.status).toBe(403);
+  expect(declined.json.error.details?.reason).toBe("deployer_cannot_manage");
+  expect(f.sent.length).toBe(sent);
+  expect((await recorded())[2]).toMatchObject({ status: "error" });
+  expect(await charged()).toBe(0);
+});
+
+test("server code adds no refusal of its own: unpaid without a card, past its usage, braked", async () => {
+  // Default settings, then subscription plans on with an unpaid organization
+  // and no verified card, in credits mode with every platform allowance used
+  // up and no credits: the code runs as it always has.
+  for (const settings of [
+    {},
+    {
+      subscriptionPlansEnabled: true,
+      sitesPlatformBillingMode: "credits" as const,
+      sitesPlatformAllowanceRequests: 0,
+      sitesPlatformAllowanceSqlRowsRead: 0,
+      sitesPlatformAllowanceSqlRowsWritten: 0,
+      sitesPlatformAllowanceStorageBytes: 0,
+    },
+  ]) {
+    resetAppServerInlineCode();
+    const f = await fixture(settings);
+    expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+    f.setIsolate(async () => {
+      await Bun.sleep(10);
+      return {};
+    });
+    const run = async () => {
+      const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+      expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+    };
+    await run();
+    await run();
+    expect((await readSitePlatformUsage(db.db, f.scope)).serverRunMs).toBeGreaterThanOrEqual(20);
+    // The Opengeni-wide platform brake doesn't stop it either.
+    await engageSitePlatformBrake(db.db, { reason: "app server brake test" });
+    resetSitePlatformBrakeCache();
+    try {
+      await run();
+    } finally {
+      await liftSitePlatformBrake(db.db, { by: "test", reason: "app server brake test" });
+      resetSitePlatformBrakeCache();
+    }
+    expect(f.runs).toHaveLength(3);
+  }
+});
+
+test("server code usage is recorded only: never charged or counted toward the brake, and kept out of meters", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture({ sitesPlatformBillingMode: "credits" });
+  expect((await f.publish({ ...PLAIN_CODE, egress: ["api.example.com"] })).status).toBe(200);
+  f.setOutbound(async () => new Response("x".repeat(1_000)));
+  f.setIsolate(async (_run, host) => {
+    const fetched = await host("fetch", {
+      url: "https://api.example.com/data",
+      method: "GET",
+      headers: [],
+    });
+    expect(fetched.status, JSON.stringify(fetched.json)).toBe(200);
+    await Bun.sleep(20);
+    return {};
+  });
+  const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  const usage = await readSitePlatformUsage(db.db, f.scope);
+  expect(usage.serverRunMs).toBeGreaterThanOrEqual(20);
+  expect(usage.serverHostCalls).toBe(1);
+  expect(usage.serverOutboundBytes).toBeGreaterThan(0);
+  const platform = f.deps as unknown as SitePlatformDeps;
+  // Never charged, and left out of the brake's estimate: the same as with
+  // no server code usage.
+  const without = { ...usage, serverRunMs: 0, serverHostCalls: 0, serverOutboundBytes: 0 };
+  await settleSitePlatformCharges(platform, f.scope, usage);
+  const after = await readSitePlatformUsage(db.db, f.scope);
+  expect(after.chargedMicros).toBe(0);
+  expect(sitePlatformBillableMicros(platform.settings, after)).toBe(
+    sitePlatformBillableMicros(platform.settings, without),
+  );
+  expect(sitePlatformEstimateMicros(platform.settings, after)).toBe(
+    sitePlatformEstimateMicros(platform.settings, without),
+  );
+  // Shown apart from the meters, which stay as older clients know them.
+  const view = await f.app.request(`/v1/workspaces/${f.scope.workspaceId}/site-platform-usage`, {
+    headers: f.owner.headers,
+  });
+  expect(view.status).toBe(200);
+  const shown = (await view.json()) as {
+    estimatedMicros: number;
+    chargedMicros: number;
+    meters: Array<Record<string, unknown>>;
+    recorded?: Array<{ meter: string; used: number }>;
+  };
+  expect(SitePlatformUsage.safeParse(shown).success).toBe(true);
+  expect(shown.meters.map((meter) => meter.meter)).toEqual([
+    "requests",
+    "sql_rows_read",
+    "sql_rows_written",
+    "storage_bytes",
+  ]);
+  for (const meter of shown.meters)
+    expect(Object.keys(meter)).toEqual([
+      "meter",
+      "used",
+      "peak",
+      "allowance",
+      "priceMicros",
+      "priceUnit",
+      "estimatedMicros",
+    ]);
+  expect(shown.recorded).toEqual([
+    { meter: "server_run_ms", used: after.serverRunMs },
+    { meter: "server_host_calls", used: 1 },
+    { meter: "server_outbound_bytes", used: after.serverOutboundBytes },
+  ]);
+  expect(shown.estimatedMicros).toBe(sitePlatformEstimateMicros(platform.settings, without));
+  expect(shown.chargedMicros).toBe(0);
+});
+
+test("a scheduled server code sync is metered like any run of the code", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture({ subscriptionPlansEnabled: true });
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  f.setIsolate(async () => {
+    await Bun.sleep(15);
+    return { bodyBase64: Buffer.from(JSON.stringify({ ok: true })).toString("base64") };
+  });
+  const syncOwner = await f.person([
+    ...managerPermissions,
+    "scheduled_tasks:manage",
+    "scheduled_tasks:run",
+  ]);
+  const defined = await f.request(syncOwner, "PUT", `/${f.siteId}/data/collections/refreshes`, {
+    accessMode: "shared_read",
+  });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  const created = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
+    name: "Refresh",
+    collection: "refreshes",
+    tool: { serverId: "opengeni", toolName: "app_server_run" },
+    arguments: { path: "/refresh", method: "POST" },
+    recordsPath: "response",
+    key: "runId",
+    fields: ["runId", "status"],
+    schedule: { type: "interval", everySeconds: 900 },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  const fire = async () => {
+    const run = await createScheduledTaskRun(db.db, {
+      workspaceId: f.scope.workspaceId,
+      taskId: syncId,
+      triggerType: "scheduled",
+      producerKey: `test-fire:${crypto.randomUUID()}`,
+    });
+    await enqueueAppSyncRun(db.db, { ...f.scope, taskId: syncId, runId: run.id });
+    for (let pass = 0; pass < 20; pass += 1) {
+      await drainAppSyncRuns(f.deps, { limit: 50 });
+      const found = (await listScheduledTaskRuns(db.db, f.scope.workspaceId, syncId)).find(
+        (item) => item.id === run.id,
+      );
+      if (found && !["queued", "dispatched", "running"].includes(found.status)) return found;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error("the sync run did not settle");
+  };
+
+  // An unpaid organization without a verified card: it runs as before.
+  const settled = await fire();
+  expect(settled, JSON.stringify(settled)).toMatchObject({ status: "succeeded" });
+  const runs = await f.request(f.owner, "GET", `/${f.siteId}/server/runs`);
+  expect(runs.json.runs).toHaveLength(1);
+  expect(runs.json.runs[0]).toMatchObject({ trigger: "sync" });
+  // Metered under the app's workspace: the code's time, never more than the whole run.
+  const metered = (await readSitePlatformUsage(db.db, f.scope)).serverRunMs;
+  expect(metered).toBeGreaterThanOrEqual(15);
+  expect(metered).toBeLessThanOrEqual(runs.json.runs[0].durationMs);
 });

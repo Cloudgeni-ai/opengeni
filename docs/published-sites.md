@@ -450,6 +450,16 @@ isolate is evicted (at most one interval's worth).
 Workspace settings > Usage shows each meter against its allowance and what
 was charged (`GET /v1/workspaces/:workspaceId/site-platform-usage`).
 
+**App server code usage.** The same row records each workspace's
+[app server code](app-server-code.md#usage) run time (`server_run_ms`),
+calls back to Opengeni (`server_host_calls`) and fetch bytes
+(`server_outbound_bytes`). They are recorded and shown only: the usage
+response lists them in `recorded` (`{ meter, used }`), apart from `meters`,
+with no allowance or price; they are never charged, never refused at an
+allowance and never count toward the platform brake below. Workspace
+settings > Usage shows them in their own row, "Not charged" in shadow and
+credits mode. A server before this leaves `recorded` out.
+
 **The platform brake.** Opengeni re-estimates the month's platform cost of
 all workspaces together (at most every 30 seconds per API process, after
 metered usage). At `OPENGENI_SITES_PLATFORM_ALERT_PERCENT` (80%) of
