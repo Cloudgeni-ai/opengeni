@@ -15,7 +15,7 @@
  */
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { getSettings, type Settings } from "@opengeni/config";
@@ -43,15 +43,7 @@ import {
   type BenchTarget,
 } from "../operator/bench-knowledge-scale-target";
 import { parseTierSizes, summarizeLatencies } from "../operator/bench-knowledge-scale-shape";
-import {
-  checkBudget,
-  costUsd,
-  DEFAULT_BUDGET_USD,
-  pricePerMillion,
-  SpendLedger,
-  tokenPacer,
-  tokensOf,
-} from "./beir-budget";
+import { DEFAULT_BUDGET_USD, pricePerMillion, SpendLedger } from "./beir-budget";
 import {
   DATASETS,
   ensureDataset,
@@ -63,7 +55,7 @@ import {
   type Passage,
 } from "./beir-datasets";
 import { cacheKey, EmbeddingCache } from "./beir-embedding-cache";
-import { BandedDeterministicEmbedder, embedBatch } from "./beir-embed";
+import { BandedDeterministicEmbedder, fillCache, pool, type FillOptions } from "./beir-embed";
 import {
   ExactTopK,
   meanMetrics,
@@ -230,15 +222,6 @@ function parseOptions(argv: string[]): Options {
 }
 
 /** Runs `work` over `items` with at most `limit` at once, in order of start. */
-async function pool<T>(items: readonly T[], limit: number, work: (item: T) => Promise<void>) {
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) await work(items[next++]!);
-    }),
-  );
-}
-
 function stableEntryId(dataset: string, passageId: string): string {
   const bytes = createHash("sha256").update(`knowledge-beir-eval:${dataset}:${passageId}`).digest();
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
@@ -301,89 +284,6 @@ function configuredProvider(kind: Options["embeddings"]): Provider {
       "The configured embedding provider has no credential. This eval needs real embeddings; it stops here.",
     );
   return { embedder, model: embedder.model };
-}
-
-/** Embeds every text not in the cache, within the budget. */
-async function fillCache(input: {
-  texts: AsyncIterable<string[]>;
-  cache: EmbeddingCache;
-  options: Options;
-  ledger: SpendLedger;
-  label: string;
-  provider: () => Provider;
-}): Promise<{
-  texts: number;
-  uncached: number;
-  tokens: number;
-  estimateUsd: number;
-  spentUsd: number;
-}> {
-  const { cache, options, ledger } = input;
-  // A local embedder sends nothing and costs nothing.
-  const local = options.embeddings === "deterministic";
-  const price = local ? 0 : pricePerMillion(cache.model, options.pricePerMillion);
-  // First pass: what is missing, and what it costs.
-  const missing = new Map<string, string>();
-  let texts = 0;
-  let tokens = 0;
-  for await (const batch of input.texts)
-    for (const text of batch) {
-      texts += 1;
-      const key = cacheKey(cache.model, text);
-      if (cache.has(key) || missing.has(key)) continue;
-      missing.set(key, text);
-      if (!local) tokens += tokensOf(text);
-    }
-  const estimateUsd = costUsd(tokens, price);
-  const decision = checkBudget({
-    spentUsd: ledger.total(),
-    estimateUsd,
-    budgetUsd: options.budgetUsd,
-  });
-  console.error(
-    `${input.label}: ${texts} texts, ${missing.size} not cached, ${tokens.toLocaleString("en-US")} tokens at $${price}/M. ${decision.message}`,
-  );
-  if (missing.size === 0 || options.estimateOnly)
-    return { texts, uncached: missing.size, tokens, estimateUsd, spentUsd: 0 };
-  if (!decision.allowed) throw new Error(decision.message);
-  const { embedder } = input.provider();
-  if (embedder.model !== cache.model)
-    throw new Error(`the provider embeds with ${embedder.model}, the cache is for ${cache.model}`);
-  const pending = [...missing.entries()];
-  const batches: [string, string][][] = [];
-  for (let start = 0; start < pending.length; start += 64)
-    batches.push(pending.slice(start, start + 64));
-  let spentUsd = 0;
-  let done = 0;
-  const started = performance.now();
-  const reserve = tokenPacer(local ? 0 : options.maxTokensPerMinute);
-  await pool(batches, options.embedConcurrency, async (batch) => {
-    const estimateTokens = local ? 0 : batch.reduce((sum, [, text]) => sum + tokensOf(text), 0);
-    const check = checkBudget({
-      spentUsd: ledger.total(),
-      estimateUsd: costUsd(estimateTokens, price),
-      budgetUsd: options.budgetUsd,
-    });
-    if (!check.allowed) throw new Error(check.message);
-    const usd = await embedBatch({
-      batch,
-      embedder,
-      store: (items) => cache.putMany(items),
-      ledger,
-      estimateTokens,
-      pricePerMillion: price,
-      local,
-      note: input.label,
-      reserve,
-    });
-    spentUsd += usd;
-    done += batch.length;
-    if (done % 6_400 < batch.length || done === pending.length)
-      console.error(
-        `${input.label}: embedded ${done} of ${pending.length} (${((performance.now() - started) / 1_000).toFixed(0)} s, $${spentUsd.toFixed(2)})`,
-      );
-  });
-  return { texts, uncached: missing.size, tokens, estimateUsd, spentUsd };
 }
 
 /** An embedder that serves only from the cache, at one size. A miss is an error, never a paid call. */
@@ -552,12 +452,24 @@ async function main() {
   const cache = new EmbeddingCache(options.cacheDir, cacheModel, FULL_DIMENSIONS);
   const ledger = new SpendLedger(join(options.cacheDir, "spend-ledger.jsonl"));
   let provider: Provider | null = null;
-  const lazyProvider = () => (provider ??= configuredProvider(options.embeddings));
+  const lazyEmbedder = () => (provider ??= configuredProvider(options.embeddings)).embedder;
+
   // Keyword search needs no vectors: a keyword-only run embeds and indexes nothing.
   const needsVectors = options.exact || options.modes.some((mode) => mode !== "keyword");
   // The exact reference reads the cache only; the database needs vectors only
   // for vector and hybrid searches.
   const searchesVectors = options.modes.some((mode) => mode !== "keyword");
+  const local = options.embeddings === "deterministic";
+  const fillOptions: FillOptions = {
+    local,
+    // Priced only when it embeds: a keyword-only run needs no price.
+    pricePerMillion:
+      local || !needsVectors ? 0 : pricePerMillion(cacheModel, options.pricePerMillion),
+    budgetUsd: options.budgetUsd,
+    estimateOnly: options.estimateOnly,
+    embedConcurrency: options.embedConcurrency,
+    maxTokensPerMinute: options.maxTokensPerMinute,
+  };
   const nothing = {
     texts: 0,
     uncached: 0,
@@ -577,9 +489,9 @@ async function main() {
             yield batch.flatMap(embeddingInputs);
         })(),
         cache,
-        options,
+        options: fillOptions,
         ledger,
-        provider: lazyProvider,
+        embedder: lazyEmbedder,
       });
   const querySpend = !needsVectors
     ? nothing
@@ -589,9 +501,9 @@ async function main() {
           yield askedIds.map((id) => queryTexts.get(id)!);
         })(),
         cache,
-        options,
+        options: fillOptions,
         ledger,
-        provider: lazyProvider,
+        embedder: lazyEmbedder,
       });
   console.error(`Spend ledger total: $${ledger.total().toFixed(2)} of $${options.budgetUsd}.`);
   if (options.estimateOnly || options.embedOnly) {
@@ -863,11 +775,21 @@ async function main() {
     },
   };
   await mkdir(options.out, { recursive: true });
-  await writeFile(join(options.out, "results.json"), JSON.stringify({ run, loads, runs }, null, 2));
+  await writeAtomically(
+    join(options.out, "results.json"),
+    JSON.stringify({ run, loads, runs }, null, 2),
+  );
   const report = beirReport(run, loads, runs);
-  await writeFile(join(options.out, "report.md"), report);
+  await writeAtomically(join(options.out, "report.md"), report);
   console.log(report);
   console.error(`Wrote ${join(options.out, "report.md")} and results.json`);
+}
+
+/** Writes beside the file and renames it into place, so a stopped run never leaves half a file. */
+async function writeAtomically(path: string, content: string): Promise<void> {
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, content);
+  await rename(temporary, path);
 }
 
 function beirReport(

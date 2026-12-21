@@ -4,9 +4,18 @@
  * directory, checked against BEIR's published MD5 and never committed.
  */
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, rmSync } from "node:fs";
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { exclusiveLock } from "./beir-lock";
 import type { Qrels } from "./beir-metrics";
 
 export type DatasetName = "fiqa" | "nq";
@@ -92,35 +101,92 @@ async function md5Of(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
+/** The files the eval reads from an extracted dataset. */
+export const REQUIRED_DATASET_FILES = ["corpus.jsonl", "queries.jsonl", "qrels/test.tsv"] as const;
+
+/** Written last into a dataset's directory; a directory without it is not used. */
+export const DATASET_COMPLETE_MARKER = ".opengeni-extracted";
+
+export function datasetReady(directory: string): boolean {
+  return existsSync(join(directory, DATASET_COMPLETE_MARKER));
+}
+
+/**
+ * Extracts into a fresh directory beside the dataset, checks the files the
+ * eval reads, marks it complete and only then renames it into place. An
+ * extraction that stops part way (a full disk, a killed run) leaves no
+ * directory a later run would take for a finished one. `extract(into)` must
+ * leave the dataset's own `<name>` directory inside `into`.
+ */
+export function publishExtractedDataset(
+  parent: string,
+  name: string,
+  extract: (into: string) => void,
+): string {
+  const directory = join(parent, name);
+  const staging = join(parent, `.extract-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
+  mkdirSync(staging, { recursive: true });
+  try {
+    extract(staging);
+    const extracted = join(staging, name);
+    for (const file of REQUIRED_DATASET_FILES)
+      if (!existsSync(join(extracted, file)))
+        throw new Error(`the extracted ${name} dataset has no ${file}`);
+    writeFileSync(join(extracted, DATASET_COMPLETE_MARKER), `${new Date().toISOString()}\n`);
+    // A directory without the marker is what an older or interrupted run left.
+    rmSync(directory, { recursive: true, force: true });
+    renameSync(extracted, directory);
+    return directory;
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 /**
  * The dataset's extracted directory under `<cache>/datasets/<name>/<name>`,
- * downloading and checking it first when it is not there. The zip is removed
- * after extraction to save disk.
+ * downloading and checking it first when no finished extraction is there.
+ * One run at a time downloads a dataset (a lock in its directory); the zip is
+ * removed after extraction to save disk.
  */
 export async function ensureDataset(cacheDir: string, name: DatasetName): Promise<string> {
   const info = DATASETS[name];
   const parent = join(cacheDir, "datasets", name);
   const directory = join(parent, name);
-  if (existsSync(join(directory, "corpus.jsonl"))) return directory;
+  if (datasetReady(directory)) return directory;
   mkdirSync(parent, { recursive: true });
-  const zip = join(parent, `${name}.zip`);
-  console.error(`Downloading ${info.title} from ${info.url}`);
-  const download = Bun.spawnSync(
-    ["curl", "-fL", "--retry", "5", "-C", "-", "-sS", "-o", zip, info.url],
-    { stdout: "inherit", stderr: "inherit" },
+  const lock = exclusiveLock(
+    join(parent, "lock.sqlite"),
+    `Another run is downloading the ${name} dataset into ${parent}. Wait for it to finish.`,
   );
-  if (download.exitCode !== 0) throw new Error(`downloading ${info.url} failed`);
-  const md5 = await md5Of(zip);
-  if (md5 !== info.md5) {
+  try {
+    if (datasetReady(directory)) return directory;
+    // Staging directories of runs that stopped: no one else is extracting now.
+    for (const entry of readdirSync(parent))
+      if (entry.startsWith(".extract-"))
+        rmSync(join(parent, entry), { recursive: true, force: true });
+    const zip = join(parent, `${name}.zip`);
+    console.error(`Downloading ${info.title} from ${info.url}`);
+    // -C - resumes a cut-off download; the MD5 below rejects anything else.
+    const download = Bun.spawnSync(
+      ["curl", "-fL", "--retry", "5", "-C", "-", "-sS", "-o", zip, info.url],
+      { stdout: "inherit", stderr: "inherit" },
+    );
+    if (download.exitCode !== 0) throw new Error(`downloading ${info.url} failed`);
+    const md5 = await md5Of(zip);
+    if (md5 !== info.md5) {
+      rmSync(zip, { force: true });
+      throw new Error(`${name}.zip has MD5 ${md5}, not BEIR's ${info.md5}; removed it`);
+    }
+    publishExtractedDataset(parent, name, (into) => {
+      const unzip = Bun.spawnSync(["unzip", "-q", "-o", zip, "-d", into], {
+        stdout: "inherit",
+        stderr: "inherit",
+      });
+      if (unzip.exitCode !== 0) throw new Error(`extracting ${zip} failed`);
+    });
     rmSync(zip, { force: true });
-    throw new Error(`${name}.zip has MD5 ${md5}, not BEIR's ${info.md5}; removed it`);
+    return directory;
+  } finally {
+    lock.release();
   }
-  const unzip = Bun.spawnSync(["unzip", "-q", "-o", zip, "-d", parent], {
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (unzip.exitCode !== 0 || !existsSync(join(directory, "corpus.jsonl")))
-    throw new Error(`extracting ${zip} failed`);
-  rmSync(zip, { force: true });
-  return directory;
 }

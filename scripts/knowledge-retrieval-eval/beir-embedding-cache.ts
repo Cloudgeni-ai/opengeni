@@ -21,7 +21,6 @@
  * counts, so two writers would truncate each other's records. SQLite holds the
  * lock through the operating system, so a killed run leaves no stale lock.
  */
-import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -35,6 +34,7 @@ import {
   truncateSync,
 } from "node:fs";
 import { join } from "node:path";
+import { exclusiveLock, type HeldLock } from "./beir-lock";
 
 /** IEEE 754 binary32 to binary16 bits, rounding to nearest even. */
 export function float32ToFloat16Bits(value: number): number {
@@ -114,7 +114,7 @@ export class EmbeddingCache {
   private readonly counts = new Array<number>(256).fill(0);
   private readonly descriptors = new Map<number, number>();
   private readonly recordBytes: number;
-  private lock: Database | null;
+  private lock: HeldLock | null;
 
   constructor(
     root: string,
@@ -124,7 +124,10 @@ export class EmbeddingCache {
     this.directory = join(root, `${model.replace(/[^A-Za-z0-9._-]/g, "_")}-${dimensions}`);
     this.recordBytes = dimensions * 2;
     mkdirSync(this.directory, { recursive: true });
-    this.lock = lockDirectory(this.directory);
+    this.lock = exclusiveLock(
+      join(this.directory, "lock.sqlite"),
+      `The embedding cache ${this.directory} is in use by another run. Wait for it to finish, or give this run its own --cache-dir.`,
+    );
     try {
       this.load();
     } catch (error) {
@@ -212,7 +215,7 @@ export class EmbeddingCache {
   close(): void {
     for (const descriptor of this.descriptors.values()) closeSync(descriptor);
     this.descriptors.clear();
-    this.lock?.close();
+    this.lock?.release();
     this.lock = null;
   }
 
@@ -233,23 +236,5 @@ export class EmbeddingCache {
 
   private path(shard: number, extension: "keys" | "f16"): string {
     return join(this.directory, `${shard.toString(16).padStart(2, "0")}.${extension}`);
-  }
-}
-
-/** Takes the directory's exclusive lock, or fails when another open cache holds it. */
-function lockDirectory(directory: string): Database {
-  const path = join(directory, "lock.sqlite");
-  const lock = new Database(path, { create: true });
-  try {
-    lock.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
-    return lock;
-  } catch (error) {
-    lock.close();
-    if ((error as { code?: string }).code === "SQLITE_BUSY")
-      throw new Error(
-        `The embedding cache ${directory} is in use by another run. Wait for it to finish, or give this run its own --cache-dir.`,
-        { cause: error },
-      );
-    throw error;
   }
 }

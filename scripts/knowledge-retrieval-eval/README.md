@@ -187,7 +187,11 @@ same way.
 ### Datasets
 
 Downloaded at run time from BEIR into the cache directory, checked against BEIR's
-published MD5 and never committed. Licenses as BEIR distributes them:
+published MD5 and never committed. The zip is extracted into a fresh directory, checked
+for the files the eval reads, marked complete and only then renamed into place, so an
+extraction that stopped part way is never taken for a finished one (a directory without
+the marker, including one from before this check, is downloaded again). One run at a
+time downloads a dataset. Licenses as BEIR distributes them:
 
 | Dataset | Passages | Test queries | License |
 | --- | ---: | ---: | --- |
@@ -255,11 +259,18 @@ product's read path.
   priced (text-embedding-3-large $0.13 per million tokens; other models need
   `--price-per-million`). The run is refused when the spend already in
   `~/.cache/opengeni-knowledge-eval/spend-ledger.jsonl` plus the estimate would pass
-  `--budget-usd` (default $25). Each paid request is added to that ledger with the
-  provider's token count, or with the estimate when the provider leaves a count out,
-  as soon as the provider answers (before the cache write, so a full disk cannot hide
-  a billed request), and checked again before it is sent. `--estimate-only`
-  prints the count and the price and calls nothing.
+  `--budget-usd` (default $25). Each paid request is checked again before it is sent,
+  counting this run's requests still in flight, and is added to that ledger (synced
+  to disk) as soon as the provider answers, before the cache write, so a full disk
+  cannot hide a billed request. It records the provider's token count, or the
+  estimate when the provider leaves a count out or the connection dropped before an
+  answer. One ledger serves every model, so a run that calls the provider holds the
+  ledger's lock from its budget check to its last record, and a second paying run
+  stops with an error instead of spending the same remaining budget. Every request
+  goes through the token pace: the client does not retry on its own, and rate
+  limits, server errors and dropped connections are retried by the eval. A ledger
+  line cut off by a crash stops later runs with its line number, because its amount
+  is unknown. `--estimate-only` prints the count and the price and calls nothing.
 
 Estimates for text-embedding-3-large, counted on 2026-12-19: FiQA 11.5 million tokens
 ($1.50); Natural Questions with 300 queries up to 1 million passages 111 million tokens
@@ -447,7 +458,9 @@ the laptop's disk was too full to save 300,000 passages after the scale tiers.
 - `beir-sampling.ts`: seeded query sampling and the nested corpora.
 - `beir-metrics.ts`: recall, nDCG, MRR and the exact in-memory reference.
 - `beir-embedding-cache.ts`: the float16 embedding cache and dimension truncation.
-- `beir-embed.ts`: embedding one batch with its spend recorded, and the free local embedder.
+- `beir-embed.ts`: filling the cache within the budget (paced, retried, recorded before
+  caching), and the free local embedder.
+- `beir-lock.ts`: the one-process-at-a-time lock the cache, the ledger and downloads use.
 - `beir-budget.ts`: token counting, prices, the spend ledger and the budget check.
 
 Each `beir-*.ts` file has a `.test.ts` next to it; none of them uses the network, a

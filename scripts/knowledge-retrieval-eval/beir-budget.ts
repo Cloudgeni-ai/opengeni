@@ -5,9 +5,20 @@
  * cumulative spend past the budget is refused before it starts. Every paid
  * request is then written to a ledger file next to the cache, with the
  * provider's own token count when it reports one, so the budget holds across
- * runs.
+ * runs. One ledger serves every model under a cache root, so a paid fill
+ * holds the ledger's lock from its budget check to its last record.
  */
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+  writeSync,
+} from "node:fs";
+import { exclusiveLock, type HeldLock } from "./beir-lock";
 import { countTokens } from "gpt-tokenizer/encoding/cl100k_base";
 
 /** US dollars per million input tokens (OpenAI list prices; Azure OpenAI charges the same). */
@@ -68,16 +79,26 @@ export type LedgerLine = {
   note: string;
 };
 
+/**
+ * The ledger's lines. A line that is not a whole record (a write cut off by
+ * a crash) is an error naming it: its amount is unknown, and skipping it
+ * would undercount.
+ */
 export function parseLedger(text: string): LedgerLine[] {
-  return text
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line, index) => {
-      const parsed = JSON.parse(line) as Partial<LedgerLine>;
-      if (typeof parsed.usd !== "number" || !(parsed.usd >= 0))
-        throw new Error(`spend ledger line ${index + 1} has no amount`);
-      return parsed as LedgerLine;
-    });
+  return text.split("\n").flatMap((line, index) => {
+    if (!line.trim()) return [];
+    let parsed: Partial<LedgerLine>;
+    try {
+      parsed = JSON.parse(line) as Partial<LedgerLine>;
+    } catch {
+      throw new Error(
+        `spend ledger line ${index + 1} is not a whole record (a write cut off?); give it the amount that request cost, or remove it, by hand`,
+      );
+    }
+    if (typeof parsed.usd !== "number" || !(parsed.usd >= 0))
+      throw new Error(`spend ledger line ${index + 1} has no amount`);
+    return [parsed as LedgerLine];
+  });
 }
 
 export function ledgerTotal(lines: readonly LedgerLine[]): number {
@@ -120,8 +141,43 @@ export class SpendLedger {
     return ledgerTotal(this.lines());
   }
 
+  /**
+   * Takes the lock every paid fill holds from its budget check to its last
+   * record, or fails at once when another run holds it.
+   */
+  lockSpending(): HeldLock {
+    return exclusiveLock(
+      `${this.path}.lock.sqlite`,
+      `Another run is making paid embedding calls against the spend ledger ${this.path}. Wait for it to finish: both would count the same remaining budget.`,
+    );
+  }
+
   record(line: Omit<LedgerLine, "at">): void {
-    appendFileSync(this.path, `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
+    const record = `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`;
+    // Never append onto a line a crash cut off: it stays its own (refused) line.
+    const text = endsMidLine(this.path) ? `\n${record}` : record;
+    // Synced before the vectors are cached: a billed request is never lost to a crash.
+    const descriptor = openSync(this.path, "a");
+    try {
+      writeSync(descriptor, text);
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
+  }
+}
+
+function endsMidLine(path: string): boolean {
+  if (!existsSync(path)) return false;
+  const size = statSync(path).size;
+  if (size === 0) return false;
+  const descriptor = openSync(path, "r");
+  try {
+    const last = new Uint8Array(1);
+    readSync(descriptor, last, 0, 1, size - 1);
+    return last[0] !== 0x0a;
+  } finally {
+    closeSync(descriptor);
   }
 }
 

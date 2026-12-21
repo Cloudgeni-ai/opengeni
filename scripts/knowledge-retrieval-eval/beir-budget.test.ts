@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -79,6 +79,25 @@ describe("the budget guard", () => {
     directories.push(directory);
     writeFileSync(join(directory, "bad.jsonl"), "not json\n");
     expect(() => new SpendLedger(join(directory, "bad.jsonl")).total()).toThrow();
+  });
+  test("a record cut off by a crash is refused, and later records are not appended onto it", () => {
+    const directory = mkdtempSync(join(tmpdir(), "beir-ledger-test-"));
+    directories.push(directory);
+    const path = join(directory, "spend.jsonl");
+    writeFileSync(path, '{"usd":1}\n{"model":"m","usd":0.');
+    const ledger = new SpendLedger(path);
+    ledger.record({ model: "m", tokens: 10, counted: "provider", usd: 2, note: "after" });
+    expect(() => ledger.total()).toThrow(/line 2 is not a whole record/);
+    expect(readFileSync(path, "utf8").split("\n")[2]).toMatch(/"usd":2/);
+  });
+  test("the spending lock admits one holder at a time", () => {
+    const directory = mkdtempSync(join(tmpdir(), "beir-ledger-test-"));
+    directories.push(directory);
+    const path = join(directory, "spend.jsonl");
+    const held = new SpendLedger(path).lockSpending();
+    expect(() => new SpendLedger(path).lockSpending()).toThrow(/Another run/);
+    held.release();
+    new SpendLedger(path).lockSpending().release();
   });
 });
 
