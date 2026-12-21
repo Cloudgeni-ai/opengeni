@@ -28,6 +28,12 @@ export function startTestMcpServer(
     // always-present base tools. Mirrors the production first-party MCP server,
     // whose tools/list response varies by the delegated token's grant.
     toolsForAuthorization?: (authorization: string | null) => string[];
+    /**
+     * Real registrations for some scoped tools: a tool named here is
+     * registered with its config (description, input shape, annotations), as
+     * the production server registers it, instead of the placeholder.
+     */
+    scopedToolConfigs?: ReadonlyMap<string, Parameters<McpServer["registerTool"]>[1]>;
     forbiddenTools?: string[];
     unauthorizedAuthenticateHeader?: string;
     forbiddenAuthenticateHeader?: string;
@@ -186,6 +192,7 @@ export function startTestMcpServer(
         options.richToolMetadata,
         options.toolMeta,
         options.serverIcons,
+        options.scopedToolConfigs,
       );
       await mcp.connect(transport);
       return await transport.handleRequest(request);
@@ -258,6 +265,7 @@ function buildServer(
     sizes?: string[];
     theme?: "light" | "dark";
   }>,
+  scopedToolConfigs?: ReadonlyMap<string, Parameters<McpServer["registerTool"]>[1]>,
 ): McpServer {
   const server = new McpServer({
     name: "test-document-search",
@@ -343,9 +351,10 @@ function buildServer(
   // them. The base tools above are always present, mirroring tools that every
   // grant can see.
   for (const toolName of scopedTools ?? []) {
+    const config = scopedToolConfigs?.get(toolName);
     server.registerTool(
       toolName,
-      {
+      config ?? {
         description: `Scoped tool ${toolName}.`,
         inputSchema: {},
       },

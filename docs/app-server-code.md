@@ -65,12 +65,14 @@ stored once per workspace by content
   `secrets:use`, egress hosts, and each secret must resolve for one of them
   when publishing. Publishing refuses code that contains a listed secret's
   value (an agent sandbox fills in unescaped references in files it writes).
-  Since a rollback or a duplicate makes its actor the deployer without a
-  publish, a run also requires the deployer to be such an admin while the
-  version lists secrets (`deployer_cannot_use_secrets`).
+  A rollback or a duplicate makes its actor the deployer without a publish:
+  code already granted on this app runs on its grant (see Authority), and
+  other code that lists secrets is granted only if that actor is such an
+  admin (`deployer_cannot_use_secrets`).
 - Code that declares `tools` and lists egress hosts could send tool data
-  out of the workspace, so it needs the same admin to publish, and its
-  deployer must stay one for it to run (`deployer_cannot_send_tool_data_out`).
+  out of the workspace, so it needs the same admin to publish, and code not
+  yet granted is granted only to a deployer who is one
+  (`deployer_cannot_send_tool_data_out`).
 - Declared tools are `serverId/toolName` identities (as `ogtool show` lists
   them), not an agent's model-facing names. Publishing refuses a name that
   matches no tool in the publishing person's inventory and suggests the
@@ -165,15 +167,45 @@ charged `meters`, and "Not charged" in workspace usage). They have no
 allowance or price, are never charged in shadow or credits mode, never
 refuse a run (or anything else), and are left out of the estimate the
 Opengeni-wide platform brake compares with its limit; the brake doesn't stop
-server code runs. Who may run server code is unchanged: the rate limits above and the deployer's authority below.
+server code runs. Who may run server code is unchanged: the rate limits above
+and the grant of its code below.
 
 ## Authority
 
-Calls run on the app's own principal `server:<appId>` at manager level on
-shared data, as long as the person who published the current version is
-still a live member who manages the app. If they lose that, the code pauses
-with `deployer_cannot_manage` until a manager publishes again; runs stop
-before the code starts, and the status line says so.
+Calls run on the app's own principal `server:<appId>`, owned by the
+workspace, at manager level on shared data. Each version's code, named by its
+digest (main, files, egress, secrets and tools), is granted to that principal
+once, in `app_server_grants`:
+
+- The first run of a version without a grant records one, made by the person
+  who made the version current (its publish or rollback), while they are
+  still a live member who manages the app. Code with vault secrets, or with
+  tools and outside hosts, also needs that person to be a workspace admin who
+  may use secrets: the same checks a publish makes, so a rollback or a
+  duplicate grants nothing its actor couldn't publish.
+- A granted version keeps running when that person later leaves the
+  workspace or stops managing the app: staff changes don't pause apps.
+- A rollback to code granted on this app before (the same digest) runs on
+  that grant, whoever rolls back: the digest names the code, so it grants
+  nothing new. Rolling back to, or duplicating, code without a grant needs
+  the full publish checks from the person who made it current; a rollback
+  gives no rights of its own.
+- A version that isn't granted and can't be (its deployer is gone, or lacks
+  the admin rights its code needs) is paused with `deployer_cannot_manage`,
+  `deployer_cannot_use_secrets` or `deployer_cannot_send_tool_data_out`
+  until a manager (or an admin) publishes it again. Runs stop before the code
+  starts, and the status line says so.
+- A grant also records, for each declared tool that named the granting
+  person's own account route, the connector it belongs to, so runs use the
+  workspace's shared account of that connector.
+
+A grant is for one app and one digest: changed code, another app or a
+duplicate needs its own. There is no separate revoke: publishing other code
+or archiving the app stops the old code.
+
+The tool gateway sees the principal as a workspace service, which gets only
+accounts shared with the whole workspace, never a person's own connection and
+never an account shared only with a group.
 
 ### Who may run it
 
@@ -194,15 +226,124 @@ The run's viewer is recorded on its row at start, and calls back read it
 from there, never from the code. Code without tools or secrets keeps the
 app's usual access rules.
 
+### Data from shared accounts
+
+Each collection and the app's SQL database declare who they are for, their
+`audience`, in the app's schema. Agents set it with `app_data_set_audience`
+(target `sql` or `collection:<name>`), which changes nothing else; the
+collection definition route and the SQL settings route take `audience` too,
+and app packages carry it:
+
+- `app`: everyone the app reaches, by its sharing setting and the
+  collection's access mode and guest access.
+- `members`: only signed-in, live members of the app's workspace, whatever
+  the sharing setting or guest access say.
+
+A target whose audience was never set (every one from before audiences, and
+one created by a client or release that sends none) is stored without one
+(`NULL`), reads as `app`, and is left out of `audience` in API responses.
+Only `members` and an explicitly set `app` are choices: nothing narrows an
+explicit `app` except a mark an older release writes during a rollout (see
+Rollout below).
+
+Data from the workspace's shared accounts is written only into `members`
+targets. A shared app sync (into a collection or the SQL database) is refused
+when its target is set to `app`: when saved (a validation error) and when it
+runs (`audience_too_broad`, nothing stored). A target whose audience was
+never set becomes `members` at the sync's first run, under the target's row
+lock right before its first page is stored, as the release before audiences
+restricted a shared sync's target; so syncs that older clients save without
+any audience, and syncs older pods save during a rollout, keep working.
+Saving a sync narrows nothing: a save that fails, or a sync the scheduler
+refuses and removes again, leaves its target as it was. Until that first run
+the saved sync already limits reads of its target to members who may use its
+connector ([stored tool data](#stored-tool-data)), as before. Server code with tools or
+secrets marks each collection it writes before writing, as it did before
+audiences, and the mark makes that collection `members`: its first write into
+an `app` collection narrows it, and its records are then read only by members
+who may use the code's connectors. Collections it never writes, such as a
+guest form, keep their audience. The store's check runs at write time, in the
+write's own transaction:
+for collections under the same row lock that changes the definition, for the
+SQL database under its row lock, so no write lands between a check and an
+audience change.
+A [sync of the app's server code](app-sync.md#server-code) stores the code's
+answer as the code's own writes are stored: into a `members` target when the
+version that ran has tools or secrets, anywhere the sync may write when it
+has neither. Saving one checks against the app's current code; each run
+checks against the version it ran, and stores nothing when another version
+was published meanwhile.
+
+A `members` target can be widened to `app` only while it holds no data (no
+records, or no rows in any table), refused with `audience_locked` otherwise;
+reset the data first. Narrowing to `members` works at any time. A widening
+holds even when a shared sync is running or being changed at the same moment:
+a sync marks its target only while it is still `members`, checked under the
+target's row lock, so a sync page that would land in a target widened during
+its tool call is refused (`audience_too_broad`) and nothing is stored, and
+changing or deleting a sync adds no new mark to a widened target (it would
+narrow it again, migration 2088's trigger). A widening changes only the
+audience. The target's existing sources still count for reads, as
+[stored tool data](#stored-tool-data) describes: its marks, with their
+one-minute reset grace, live shared syncs that fill it, and deleted ones until
+a reset after their deletion. So a target that a shared sync filled (even
+with a run that stored nothing) and that was later emptied and widened is
+still read only by members who may use that connector; a manager resets the
+data (or removes the collection) to clear those sources. A widening never
+removes a connector's mark.
+
+Every read of a `members` target needs a signed-in, live member of the
+workspace: Site Data query, get and export, Site SQL queries, statements and
+export, the published app's agent tools, and server code's own reads, which
+are checked against the run's verified viewer. Writes need the same reader,
+since they answer with the stored records. Guests, invited people and other
+users get `members_audience`. The app's own automation (its syncs and webhook
+deliveries) reads as the system. App packages leave `members` collections and
+a `members` database out of their demo data. The publication readiness check
+shows managers one line per `members` collection or database
+(`site_data_members_only`), or per target holding a connector's data
+(`tool_data_members_only`).
+
+The audience is a limit on top of the [stored tool data](#stored-tool-data)
+rule, never instead of it: a read needs both. A `members` target that holds a
+connector's data is still read only by members who may use that connector,
+and data from vault secrets only by members who may use secrets.
+
+What this guarantees, and what it doesn't:
+
+- Shared-account data never reaches guests, invited people or other users
+  through Opengeni's data reads, whatever the app's sharing.
+- Within the workspace, nobody sees more than before: the stored tool data
+  rule still applies to every read.
+- A member's own page or agent can still copy what it reads into an `app`
+  target; that is their choice, like copying it anywhere else.
+- Shared syncs still run on their owner's own grant, as before.
+
+App webhooks store payloads that outside services push in, not
+shared-account data, so their targets need no audience.
+
+Rollout: migration 2088 sets `members` on every collection and database the
+previous release had marked in `site_tool_data_sources`, and on every live
+shared sync's target (a live sync of server code counts when the app's
+current code has tools or secrets), so data stored before keeps its
+protection and those syncs keep running. A release before audiences
+restricts reads only by marks, so the migration also keeps one marker row
+(connector `vault`, route `members`) for each `members` target, kept by
+triggers whenever an audience changes, through any release's resets, and
+removed with its target. Older API pods read it as data from vault secrets
+and show the target only to members who may use secrets: stricter than
+`members`, never looser, and only while older pods serve. This release
+ignores marker rows. During a rolling deploy, a mark an older pod writes
+also makes its target `members`.
+
 ### Stored tool data
 
-The same rule holds for what is stored. Before a shared app sync run, or a
-run of code with tools or secrets, writes a collection (or, for a sync, the
-app's SQL database), the API marks the target in `site_tool_data_sources`
-with the connector and account route the data came from (`vault` for
-secrets). Apps can't change marks. A live shared sync also counts from its
-definition, so syncs saved by earlier releases are covered before their
-next run, with no backfill.
+Before a shared app sync run, or a run of code with tools or secrets, writes
+a collection (or, for a sync, the app's SQL database), the API marks the
+target in `site_tool_data_sources` with the connector and account route the
+data came from (`vault` for secrets). Apps can't change marks. A live shared
+sync also counts from its definition, so syncs saved by earlier releases are
+covered before their next run.
 
 Marks are sticky: once a collection or the SQL database has held
 shared-account data, it stays marked when the sync that filled it is
@@ -213,25 +354,17 @@ or removing a collection, or resetting the SQL database, removes the
 target's marks made more than a minute before, and records the time in
 `site_tool_data_resets` so deleted syncs from before it stop counting.
 Writers mark right before each write (a sync before every page, server code
-before every write call), so a run still writing during a reset marks the
-target again; the minute covers a write already past its mark. Live shared
-syncs always count.
+before every write call), and a mark made again refreshes its time, so a run
+still writing during a reset marks the target again; the minute covers a
+write already past its mark. Live shared syncs always count.
 
 Every read of a marked target needs a signed-in, live member of the
 workspace. A route that is a workspace-shared account needs that same route
 in the member's own tool inventory; any other route needs an account of the
 same connector (or the account-less server); `vault` needs `secrets:use`.
-This covers Site Data query, get and export, Site SQL queries, statements
-and export (the whole database: SQL can join any table), the published app's
-agent tools, and server code's own data reads, which are checked against the
-run's viewer. Writes need the same reader, since they answer with the stored
-records. App packages leave marked collections and a marked database out of
-their demo data. Guests, invited people and other users get a refusal naming
-the connector, whatever the collection's guest access or the app's sharing
-setting says. A member's inventory is kept for 30 seconds per API process.
-App webhooks store payloads that outside services push in, not
-shared-account data, so they don't mark. The publication readiness check
-shows managers one line per affected collection or database.
+This covers the same reads as the audience. Guests, invited people and other
+users get a refusal naming the connector. A member's inventory is kept for
+30 seconds per API process.
 
 - **Tools** (`env.tools.call`): only tools the server bundle lists in
   `tools` (separate from the page's `requestedTools`, which run as the
@@ -246,7 +379,7 @@ shows managers one line per affected collection or database.
   host-authority connections and servers enabled from the capability
   catalog (which may carry a person's credentials) are refused. Tool
   arguments may not contain vault references. The tool gateway call itself
-  uses the deployer's workspace grant, as a shared app sync does.
+  uses the app's principal as a workspace service (see Authority).
   The call returns the tool's JSON value, read as app syncs read it: the
   structured content, else the first text part that parses as JSON, else
   the text. Text that happens to be valid JSON is parsed (`"null"` becomes
@@ -260,7 +393,8 @@ shows managers one line per affected collection or database.
   API pod records `"raw"`. An API rolled back below this change returns the
   MCP result to every version.
 - **Data** (`env.data`): shared, shared_read and append_only collections;
-  `per_viewer` collections are refused, since the code isn't a viewer.
+  `per_viewer` collections are refused, since the code isn't a viewer. Code
+  with tools or secrets writes only `members` collections.
 - **Fetch**: HTTPS on the default port to hosts in the version's `egress`,
   public addresses only (private networks are refused whatever integrations
   allow), no redirects followed. Vault references may appear only in header

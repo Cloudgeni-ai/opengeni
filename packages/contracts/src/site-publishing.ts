@@ -444,6 +444,12 @@ export const SITE_PUBLISH_WARNING_CODES = [
    * sync or server code), which only members who may use that connector see.
    */
   "tool_data_members_only",
+  /**
+   * The page uses a collection or the database whose audience is the
+   * workspace's members only (and holds no shared-account data the line
+   * above names), so the app's other viewers can't see it.
+   */
+  "site_data_members_only",
 ] as const;
 
 /** Warnings that only inform: nothing on the Site can or needs to change. */

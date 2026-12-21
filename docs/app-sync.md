@@ -74,9 +74,14 @@ in the automation's run history with its status, error and a `syncSummary`
   `schedule:<taskId>`. The owner must still manage the app; otherwise the run
   fails and asks a manager to save the sync again. When another manager saves
   it, they become the owner and the sync moves to their own account of the
-  same connector. What it stores is shown only to workspace members who may
-  use that connector themselves, whatever the collection's guest access or
-  the app's sharing setting says ([Stored tool data](app-server-code.md#stored-tool-data)).
+  same connector. It stores the shared account's data, so its target is for
+  workspace members only (audience `members` on the collection or the app's
+  SQL database): a target whose audience was never set becomes `members` at
+  the sync's first run, and one set to `app` is refused, when saved and when
+  it runs. What it stores is shown only to workspace members who may use
+  that connector themselves, whatever the collection's guest
+  access or the app's sharing setting says
+  ([Data from shared accounts](app-server-code.md#data-from-shared-accounts)).
 - **Personal** (`mode: "personal"`) runs once for each person who opted in
   (`app_sync_subscriptions`, at most 200 per run), as that person, on their own
   account of the same connector, never a workspace-shared account (a person
@@ -130,9 +135,10 @@ optionally `method`, `headers`, `body`), checked when the sync is saved; a
 `paging` are refused. Each attempt runs the app's current code once, just as
 `app_server_run` does for the owner (`appServerRunAnswer`): the owner must
 still be a member who manages the app and may publish (`artifacts:publish`),
-the code runs as the app on its publisher's authority with the app's rate
-limits, `env.viewer` is the owner, and the run is recorded as an app server
-run with trigger `sync` (migration 1983). The code's own writes carry the
+the code runs as the app (its version granted to the app, see
+[Authority](app-server-code.md#authority)) with the app's rate limits,
+`env.viewer` is the owner, and the run is recorded as an app server run
+with trigger `sync` (migration 1983). The code's own writes carry the
 sync run's chain depth (in the run token), so a sync woken by its own
 changes stops at the chain limit. The sync reads records from the answer
 (`response.status`, `response.body` as text, never cut, `logs`): usually
@@ -151,10 +157,14 @@ both IDs on new sync attempts. This is still at-least-once execution, not a
 guarantee of exactly-once external effects. Older APIs or gateways may omit
 `syncRunId` during an upgrade; do not substitute the attempt ID.
 
-Before the write the target is marked with what the version that ran may reach, as the
-code's own writes are ([Stored tool data](app-server-code.md#stored-tool-data));
-if a new version was published meanwhile, nothing is stored. Other syncs
-behave as before.
+The answer is stored as the code's own writes are
+([Data from shared accounts](app-server-code.md#data-from-shared-accounts)):
+when the version that ran has tools or vault secrets, only into a `members`
+collection or database (saving the sync refuses one set to `app` by the
+app's current code; a target never set becomes `members` at the run's first
+write; each write checks again in its own transaction), otherwise into any
+target the sync may write. If a new version was published during the run,
+nothing is stored. Other shared syncs always store into a `members` target.
 
 ### Reading records
 

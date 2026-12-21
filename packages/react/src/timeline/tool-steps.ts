@@ -428,6 +428,7 @@ const BUILT_IN_TOOL_STEPS: Readonly<Record<string, ToolStepId>> = {
   app_sql_query: "checkSite",
   app_sql_export: "checkSite",
   app_data_define_collection: "updateSite",
+  app_data_set_audience: "updateSite",
   app_data_write: "updateSite",
   app_data_import: "updateSite",
   app_data_reset: "updateSite",
