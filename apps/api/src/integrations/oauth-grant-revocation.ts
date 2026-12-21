@@ -71,9 +71,10 @@ async function storedCredential(
   if (!stored) return undefined;
   return {
     credential: stored.credential,
-    // A custom API sign-in keeps its token endpoint only in its binding.
+    // A custom API sign-in keeps its token endpoint only in its binding (its
+    // credential's is CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT).
     grantTokenEndpoint:
-      stored.credential.token_endpoint ?? customApiAppTokenEndpoint(stored.oauthClient),
+      customApiAppTokenEndpoint(stored.oauthClient) ?? stored.credential.token_endpoint,
   };
 }
 

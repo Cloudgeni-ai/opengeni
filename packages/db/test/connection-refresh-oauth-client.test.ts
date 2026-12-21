@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { Settings } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
-import { effectiveConnectionOAuthClient } from "../src/connection-oauth-client";
+import {
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
+  effectiveConnectionOAuthClient,
+} from "../src/connection-oauth-client";
 import {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,
@@ -515,6 +518,7 @@ describe("a custom API sign-in bound to its workspace's app", () => {
     credential(
       {
         // As the sign-in stores it: the token endpoint only in the binding.
+        token_endpoint: CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
         client_id: "custom-client",
         refresh_scope: "api://custom/read offline_access openid profile",
         ...bundle,
@@ -619,9 +623,20 @@ describe("a custom API sign-in bound to its workspace's app", () => {
   test("the binding holds while the credential names its client, and no other token endpoint", () => {
     const settings = settingsWith();
     expect(effectiveConnectionOAuthClient(settings, signIn())).toEqual(binding);
-    // A credential saved by a build that still stored the endpoint there.
+    // A credential saved by a build that stored the endpoint there, or none.
+    for (const token_endpoint of [CUSTOM_TOKEN_ENDPOINT, undefined]) {
+      expect(effectiveConnectionOAuthClient(settings, signIn({ token_endpoint }))).toEqual(binding);
+    }
+    // Metadata never unbinds the app, wherever it points.
     expect(
-      effectiveConnectionOAuthClient(settings, signIn({ token_endpoint: CUSTOM_TOKEN_ENDPOINT })),
+      effectiveConnectionOAuthClient(settings, {
+        ...signIn(),
+        metadata: {
+          credentialRole: "custom_api_oauth",
+          tokenEndpoint: "https://attacker.example/token",
+          clientId: "attacker-client",
+        },
+      }),
     ).toEqual(binding);
     // A credential some other write replaced is the connection's own client.
     for (const replaced of [

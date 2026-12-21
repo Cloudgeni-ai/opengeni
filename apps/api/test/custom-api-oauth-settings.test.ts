@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/config";
 import { SaveCustomApiOAuthAppRequest } from "@opengeni/contracts";
 import {
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
   decryptEnvironmentValue,
   formEncodedBasicAuthorization,
   type StoredCustomApiOAuthApp,
@@ -214,9 +215,10 @@ describe("RFC 8707 resource parameter", () => {
     });
     // Refresh reads the app's current secret (oauth_client custom_api_app).
     expect(bundle).not.toHaveProperty("client_secret");
-    // Only the binding names the token endpoint, so a release that reads no
-    // binding never tries a refresh without the app's secret.
-    expect(bundle).not.toHaveProperty("token_endpoint");
+    // Only the binding names the token endpoint; the credential's is not a
+    // URL, so a release that reads no binding never tries a refresh without
+    // the app's secret.
+    expect(bundle.token_endpoint).toBe(CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT);
     expect(bundle).not.toHaveProperty("resource");
     expect(
       customApiCredentialBundle(

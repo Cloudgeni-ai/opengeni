@@ -1158,11 +1158,12 @@ export function buildConnectionTokenResolver(
    */
   const checkGrantSiblings = async (cred: ConnectionCredentialForBroker): Promise<void> => {
     if (!deps.findGrantReauthSiblings) return;
-    // The endpoint and client the refresh itself used.
+    // The endpoint and client the refresh itself used (a custom API sign-in's
+    // endpoint is only in its binding).
     const family = oauthGrantFamilyForTokenEndpoint(
-      stringValue(cred.credential.token_endpoint) ??
-        stringValue(cred.metadata.tokenEndpoint) ??
-        customApiAppTokenEndpoint(cred.oauthClient),
+      customApiAppTokenEndpoint(cred.oauthClient) ??
+        stringValue(cred.credential.token_endpoint) ??
+        stringValue(cred.metadata.tokenEndpoint),
     );
     const clientId = stringValue(cred.credential.client_id) ?? stringValue(cred.metadata.clientId);
     if (!family || !clientId) return;

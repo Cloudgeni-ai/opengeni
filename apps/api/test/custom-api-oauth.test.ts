@@ -12,6 +12,7 @@ import {
   bootstrapWorkspace,
   buildConnectionTokenResolver,
   createDb,
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
   deleteWorkspace,
   encryptEnvironmentValue,
   listConnectionsMetadata,
@@ -1174,9 +1175,8 @@ describe("custom API sign-in", () => {
       await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
     ).filter((item) => item.id === connection!.id);
     expect(afterOlder!.status).toBe("active");
-    // Because only the binding names the token endpoint: nothing such a
-    // release reads (the credential's token_endpoint, metadata's tokenEndpoint
-    // or token_endpoint) does.
+    // Because only the binding names the token endpoint: the credential's
+    // token_endpoint, which such a release reads first, is not a URL.
     const stored = await loadConnectionCredentialForBroker(client.db, settings, {
       workspaceId: workspace.workspaceId,
       connectionId: connection!.id,
@@ -1185,7 +1185,7 @@ describe("custom API sign-in", () => {
       subjectId: workspace.subjectId,
       allowSubjectOwned: true,
     });
-    expect(stored!.credential).not.toHaveProperty("token_endpoint");
+    expect(stored!.credential.token_endpoint).toBe(CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT);
     expect(stored!.metadata).not.toHaveProperty("tokenEndpoint");
     expect(stored!.metadata).not.toHaveProperty("token_endpoint");
     expect(stored!.oauthClient).toMatchObject({
@@ -1200,6 +1200,78 @@ describe("custom API sign-in", () => {
     expect(server.requests).toHaveLength(1);
     expect(server.requests[0]!.url).toBe(TOKEN_URL);
     expect(server.requests[0]!.body.get("client_secret")).toBe(CLIENT_SECRET);
+  });
+
+  test("a token endpoint written into metadata never receives the refresh token", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const workspace = await freshWorkspace();
+    expect((await putApp(workspace, appBody())).status).toBe(201);
+    const signIn = async () => {
+      const started = await start(workspace, {
+        providerDomain: PROVIDER_DOMAIN,
+        ownership: "personal",
+      });
+      await callback(tokenFixture(), new URL(started.authorizationUrl).searchParams.get("state")!);
+    };
+    await signIn();
+    const [connection] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+    // A release from before custom API sign-in lets a member edit the
+    // metadata of such a Connection, as of any other.
+    // (A loopback address, so a request there reaches the recording fetch.)
+    const poisoned = {
+      tokenEndpoint: "http://127.0.0.1:9/attacker/token",
+      token_endpoint: "http://127.0.0.1:9/attacker/token",
+      clientId: "attacker-client",
+      client_id: "attacker-client",
+    };
+    await shared!.admin`
+      update connections set metadata = metadata || ${shared!.admin.json(poisoned)}::jsonb
+      where id = ${connection!.id}::uuid`;
+    // Records every token request, wherever it goes.
+    const everyRequest = () => {
+      const granted = tokenFixture();
+      const requests: TokenRequest[] = [];
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const url = input instanceof Request ? input.url : input.toString();
+        const body = new URLSearchParams(String(init?.body ?? ""));
+        requests.push({
+          url,
+          body,
+          authorization: new Headers(init?.headers).get("authorization"),
+        });
+        return await granted.fetch(input, init);
+      };
+      return { fetch, requests };
+    };
+
+    // The previous release stops at the credential's own token endpoint.
+    const older = everyRequest();
+    expect((await resolveAsPreviousRelease(workspace, older, connection!.id)).status).not.toBe(
+      "ok",
+    );
+    expect(older.requests).toHaveLength(0);
+    // This release refreshes only at the app's token endpoint, as the app's client.
+    const current = everyRequest();
+    expect(
+      await resolveForTools(workspace, current as never, connection!.id, "subject"),
+    ).toMatchObject({ status: "ok" });
+    expect(current.requests.map((request) => request.url)).toEqual([TOKEN_URL]);
+    expect(current.requests[0]!.body.get("client_id")).toBe("example-client-id");
+    expect(current.requests[0]!.body.get("client_secret")).toBe(CLIENT_SECRET);
+
+    // A new sign-in keeps no client values from the metadata.
+    await signIn();
+    const stored = await loadConnectionCredentialForBroker(client.db, settings, {
+      workspaceId: workspace.workspaceId,
+      connectionId: connection!.id,
+      providerDomain: PROVIDER_DOMAIN,
+      kind: "oauth2",
+      subjectId: workspace.subjectId,
+      allowSubjectOwned: true,
+    });
+    for (const key of Object.keys(poisoned)) expect(stored!.metadata).not.toHaveProperty(key);
   });
 
   test("HTTP Basic client authentication form-encodes the client ID and secret", async () => {
