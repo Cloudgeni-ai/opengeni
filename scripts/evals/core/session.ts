@@ -2,7 +2,12 @@
  * One trial is one chat, started and watched through the public API, the way
  * any API client would. Nothing here knows what the suite is about.
  */
-import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
+import {
+  HttpFailure,
+  sleep,
+  type OpengeniApi,
+  type SessionEvent,
+} from "../../integration-eval/api";
 import { parseReceipts } from "../../integration-eval/receipts";
 import type { Arm, CaseSetup, Transcript, TrialUsage } from "./types";
 
@@ -10,8 +15,6 @@ import type { Arm, CaseSetup, Transcript, TrialUsage } from "./types";
 export type SettledChat = { events: SessionEvent[]; usage: TrialUsage };
 
 const POLL_MS = 5_000;
-
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 export type TrialOptions = {
   model: string | null;
@@ -99,6 +102,8 @@ export function transcriptOf(
  * does may wait for a person: every approval is refused and every question
  * is skipped, so the agent decides alone. At the deadline the chat is
  * cancelled so it stops spending; `settleChat` then waits for it to stop.
+ * The deadline aborts the watcher's requests and retry waits, so a slow poll
+ * never holds the cancel back.
  */
 export async function driveChat(
   api: OpengeniApi,
@@ -108,17 +113,52 @@ export async function driveChat(
   pollMs = POLL_MS,
 ): Promise<{ events: SessionEvent[]; timedOut: boolean; complete: boolean }> {
   const events: SessionEvent[] = [];
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new Error("eval trial deadline")), timeoutMs);
+  const state = { complete: true };
+  try {
+    if (
+      await watchChat(
+        api.withSignal(deadline.signal),
+        workspaceId,
+        sessionId,
+        pollMs,
+        events,
+        state,
+        deadline.signal,
+      )
+    ) {
+      return { events, timedOut: false, complete: state.complete };
+    }
+  } catch (error) {
+    if (!deadline.signal.aborted) throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  // Sent on the unscoped client: the deadline has aborted the watcher's.
+  await cancelChat(api, workspaceId, sessionId, "eval trial deadline");
+  return { events, timedOut: true, complete: state.complete };
+}
+
+/** Polls until the chat rests (true); every wait and request stops when `signal` aborts. */
+async function watchChat(
+  api: OpengeniApi,
+  workspaceId: string,
+  sessionId: string,
+  pollMs: number,
+  events: SessionEvent[],
+  state: { complete: boolean },
+  signal: AbortSignal,
+): Promise<boolean> {
   const decided = new Set<string>();
   let cursor = 0;
-  let complete = true;
   let stablePolls = 0;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    await sleep(pollMs);
+  for (;;) {
+    await sleep(pollMs, signal);
     const page = await api.events(workspaceId, sessionId, cursor);
     events.push(...page.events);
     cursor = page.cursor;
-    complete &&= page.complete && page.exact;
+    state.complete &&= page.complete && page.exact;
 
     for (const approval of parseReceipts(events).approvals) {
       if (approval.decision !== null || decided.has(approval.approvalId)) continue;
@@ -126,6 +166,7 @@ export async function driveChat(
         await api.decideApproval(workspaceId, sessionId, approval.approvalId, "reject");
         decided.add(approval.approvalId);
       } catch (error) {
+        signal.throwIfAborted();
         const status = error instanceof HttpFailure ? error.status : -1;
         if (status === 409 || status === 403) decided.add(approval.approvalId);
         else console.warn(`approval ${approval.approvalId} failed, will retry: ${String(error)}`);
@@ -145,17 +186,16 @@ export async function driveChat(
           }
         }
       } catch (error) {
+        signal.throwIfAborted();
         console.warn(`human input handling failed: ${String(error)}`);
       }
     }
     const ended = events.some((event) => /^turn\.(completed|failed|cancelled)$/.test(event.type));
     if (ended && isResting(snapshot) && page.events.length === 0) {
       stablePolls += 1;
-      if (stablePolls >= 2) return { events, timedOut: false, complete };
+      if (stablePolls >= 2) return true;
     } else stablePolls = 0;
   }
-  await cancelChat(api, workspaceId, sessionId, "eval trial deadline");
-  return { events, timedOut: true, complete };
 }
 
 function isResting(snapshot: { status: string; activeTurnId?: string | null }): boolean {

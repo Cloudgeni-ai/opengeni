@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
+import { HttpFailure, OpengeniApi, type SessionEvent } from "../../integration-eval/api";
 import { hostingWrites } from "./grading";
 import { renderSummary, summarize } from "./report";
 import {
@@ -122,6 +122,8 @@ type Behaviour = {
   incomplete?: boolean;
   /** Chats that are gone. */
   deleted?: string[];
+  /** Event reads of a chat not yet cancelled never answer. */
+  stallEvents?: boolean;
   /** Whether the server enforces session usage limits. */
   usageLimits?: boolean;
   /** Runs before each create is answered; may wait. */
@@ -154,6 +156,7 @@ function fakeApi(behaviour: Behaviour = {}) {
     },
     events: async (_workspaceId: string, sessionId: string, after = 0) => {
       calls.push(`GET events ${sessionId}`);
+      if (behaviour.stallEvents && !cancelled.has(sessionId)) await new Promise(() => {});
       const events = (behaviour.events?.(sessionId, cancelled.has(sessionId)) ?? []).filter(
         (event) => event.sequence > after,
       );
@@ -168,8 +171,24 @@ function fakeApi(behaviour: Behaviour = {}) {
         ? { status: "running", activeTurnId: "turn" }
         : { status: "idle", activeTurnId: null };
     },
-  } as unknown as OpengeniApi;
-  return { api, calls, createKeys };
+  } as Record<string, unknown>;
+  // As the real client: every request stops when the signal aborts.
+  const withSignal = (signal: AbortSignal) =>
+    Object.fromEntries(
+      Object.entries(api).map(([name, value]) => [
+        name,
+        typeof value !== "function"
+          ? value
+          : (...args: unknown[]) =>
+              new Promise((resolve, reject) => {
+                signal.throwIfAborted();
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+                (value as (...args: unknown[]) => Promise<unknown>)(...args).then(resolve, reject);
+              }),
+      ]),
+    );
+  api.withSignal = withSignal;
+  return { api: api as unknown as OpengeniApi, calls, createKeys };
 }
 
 const dirs: string[] = [];
@@ -633,6 +652,25 @@ describe("a chat the harness lost track of", () => {
     });
   });
 
+  test("the deadline cancels the chat even while a poll is stalled", async () => {
+    const { api, calls } = fakeApi({
+      stallEvents: true,
+      createWorking: true,
+      events: () => finishedChat("hello", 100_000),
+    });
+    const dir = runDir(manifest(), []);
+    const started = Date.now();
+    const record = await runTrial(
+      suite,
+      { testCase: hello, arm: brief, trial: 1 },
+      context(api, dir, 30),
+    );
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(calls).toContain("POST /v1/workspaces/w/sessions/new-chat/control");
+    expect(record).toMatchObject({ grade: { status: "timeout" }, settled: true });
+    expect(record.usage.costMicros).toBe(100_000);
+  });
+
   test("a charge published after the deadline cancel is read", async () => {
     // The turn's $1.20 appears only once the cancel has landed.
     const { api } = fakeApi({
@@ -717,6 +755,28 @@ describe("a chat the harness lost track of", () => {
     const dir = runDir(manifest({ trials: 2 }), [], [{ trial: 2, attempt: "crashed" }]);
     await runSuite(plan(dir, api, { trials: 2, budgetMicros: 1_000_000 }));
     expect(createKeys).toEqual(["eval-word-crashed"]);
+  });
+});
+
+describe("the API client", () => {
+  test("a request and its retry wait stop as soon as the signal aborts", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => new Response("busy", { status: 503 }),
+    });
+    try {
+      const client = new OpengeniApi(server.url.origin, { apiKey: "k" });
+      const deadline = new AbortController();
+      setTimeout(() => deadline.abort(new Error("deadline")), 50);
+      const started = Date.now();
+      await expect(client.withSignal(deadline.signal).get("/v1/anything")).rejects.toThrow(
+        "deadline",
+      );
+      // Without the signal the first retry alone waits two seconds.
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      server.stop(true);
+    }
   });
 });
 

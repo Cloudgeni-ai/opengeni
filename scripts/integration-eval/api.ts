@@ -34,7 +34,21 @@ export type SessionSnapshot = {
 
 export type HumanInputRequest = { id: string; status: string; allowSkip?: boolean };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits `ms`, or rejects with the signal's reason as soon as it aborts. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 /**
  * How the harness authenticates. An API key bills chats as API use (paid
@@ -56,6 +70,7 @@ export function authFromEnv(env: Record<string, string | undefined> = process.en
 export class OpengeniApi {
   private contract = "";
   private cookies = new Map<string, string>();
+  private signal: AbortSignal | undefined;
   clientConfig: Record<string, unknown> = {};
   readonly baseUrl: string;
 
@@ -64,6 +79,16 @@ export class OpengeniApi {
     private readonly auth: EvalAuth,
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  /**
+   * This client, signed in the same way, whose requests and retry waits stop
+   * as soon as `signal` aborts (rejecting with its reason).
+   */
+  withSignal(signal: AbortSignal): OpengeniApi {
+    const scoped = Object.create(this) as OpengeniApi;
+    scoped.signal = signal;
+    return scoped;
   }
 
   async init(): Promise<this> {
@@ -117,7 +142,9 @@ export class OpengeniApi {
   ): Promise<{ body: unknown; headers: Headers }> {
     let lastError: unknown = null;
     let signedInAgain = false;
+    const signal = this.signal;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
+      signal?.throwIfAborted();
       const headers: Record<string, string> = { accept: "application/json", ...this.authHeaders() };
       if (this.contract) headers["x-opengeni-api-contract"] = this.contract;
       if (body !== undefined) headers["content-type"] = "application/json";
@@ -126,7 +153,9 @@ export class OpengeniApi {
           method,
           headers,
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(90_000),
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(90_000)])
+            : AbortSignal.timeout(90_000),
         });
         const raw = await response.text();
         if (response.ok) {
@@ -142,14 +171,15 @@ export class OpengeniApi {
         // POSTs here are idempotent (create keys, approval ids), so they retry too.
         if (response.status === 429 || response.status >= 500) {
           lastError = failure;
-          await sleep(Math.min(30_000, 2_000 * 2 ** attempt));
+          await sleep(Math.min(30_000, 2_000 * 2 ** attempt), signal);
           continue;
         }
         throw failure;
       } catch (error) {
         if (error instanceof HttpFailure) throw error;
+        signal?.throwIfAborted();
         lastError = error;
-        await sleep(Math.min(30_000, 2_000 * 2 ** attempt));
+        await sleep(Math.min(30_000, 2_000 * 2 ** attempt), signal);
       }
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));

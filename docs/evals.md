@@ -97,7 +97,9 @@ The chat client and event parsing are shared with the integration eval
    `usageLimitMicros`.
 3. **Watch it.** The framework polls the session's events. It refuses every
    approval and skips every human-input question, so a trial never waits for
-   a person, and it cancels the chat at the trial deadline.
+   a person, and it cancels the chat at the trial deadline. The deadline
+   aborts any poll still in flight and its retry waits, so a slow request
+   never holds the cancel back.
 4. **Read the transcript** from the events and store it under `transcripts/`,
    one file per attempt.
 5. **Gate, then grade.** The framework decides the statuses a suite cannot
