@@ -782,12 +782,13 @@ describe("custom API sign-in app form", () => {
       url: string,
       connectionId: string,
       domain: string,
+      subjectId: string | null,
     ) => {
       let next = customApiFlowReducer(state, { type: "draft", patch: { url } });
       for (const action of customApiPreviewActions(
         { kind: "error", error: "timed out" },
         {
-          connection: connection(connectionId, domain, null, "oauth2"),
+          connection: connection(connectionId, domain, subjectId, "oauth2"),
           adopt: true,
           previewError: () => ({
             type: "preview_error",
@@ -802,13 +803,49 @@ describe("custom API sign-in app form", () => {
     };
     let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
     state = customApiFlowReducer(state, { type: "draft", patch: { protocol: "openapi" } });
-    state = signIn(state, "https://a.example.test/openapi.json", "ca", "a.example.test");
-    state = signIn(state, "https://b.example.test/openapi.json", "cb", "b.example.test");
+    // A is a personal Connection, B a workspace one.
+    state = signIn(
+      state,
+      "https://a.example.test/openapi.json",
+      "ca",
+      "a.example.test",
+      "subject-a",
+    );
+    state = signIn(state, "https://b.example.test/openapi.json", "cb", "b.example.test", null);
     expect(customApiPreviewConnection(state)?.id).toBe("cb");
+    expect(state.draft.ownership).toBe("workspace");
     state = customApiFlowReducer(state, {
       type: "draft",
       patch: { url: "https://a.example.test/openapi.json" },
     });
+    expect(customApiPreviewConnection(state)?.id).toBe("ca");
+    // A successful preview with A's Connection makes it the account shown on
+    // Back and sent on Install, with its own ownership.
+    for (const action of customApiPreviewActions(
+      {
+        kind: "preview",
+        preview: {
+          ...basePreview,
+          providerDomain: "a.example.test",
+          sourceUrl: "https://a.example.test/openapi.json",
+        },
+      },
+      {
+        connection: customApiPreviewConnection(state),
+        adopt: false,
+        previewError: () => ({
+          type: "preview_error",
+          message: "timed out",
+          authenticationMayBeRequired: false,
+        }),
+      },
+    )) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.connection?.id).toBe("ca");
+    expect(state.draft.ownership).toBe("personal");
+    expect(state.draft.connectionMode).toBe("existing");
+    expect(state.draft.existingConnectionId).toBe("ca");
     expect(customApiPreviewConnection(state)?.id).toBe("ca");
     // A third API with no sign-in previews without either.
     state = customApiFlowReducer(state, {

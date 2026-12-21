@@ -1231,7 +1231,11 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         expectedRevisionId: preview.revisionId,
         expectedContentSha256: preview.contentSha256,
         ...(customApi.connection && preview.auth.kind !== "none"
-          ? { connectionId: customApi.connection.id, ownership: customApi.draft.ownership }
+          ? {
+              connectionId: customApi.connection.id,
+              // The Connection's own ownership, as Preview sends it.
+              ownership: connectionOwnership(customApi.connection),
+            }
           : {}),
         instanceKey: editing?.instanceKey ?? `custom-${crypto.randomUUID()}`,
         displayName: customApi.draft.displayName.trim(),

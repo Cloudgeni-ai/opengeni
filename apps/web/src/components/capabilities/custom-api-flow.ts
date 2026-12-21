@@ -231,6 +231,15 @@ export function customApiFlowReducer(
         draft: {
           ...state.draft,
           displayName: state.draft.displayName.trim() || action.preview.name,
+          // The account this preview read with (a source's remembered
+          // Connection, say) is the one shown on Back and sent on Install.
+          ...(action.connection
+            ? {
+                ownership: connectionOwnership(action.connection),
+                connectionMode: "existing" as const,
+                existingConnectionId: action.connection.id,
+              }
+            : {}),
         },
         error: null,
       };
