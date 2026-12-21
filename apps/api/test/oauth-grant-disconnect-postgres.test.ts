@@ -4,6 +4,7 @@ import {
   createConnection,
   createDb,
   createManagedOrganization,
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
   decryptEnvironmentValue,
   encryptEnvironmentValue,
   GOOGLE_OAUTH_GRANT_FAMILY,
@@ -278,7 +279,7 @@ describe("Google OAuth disconnect", () => {
       subjectId: person.subjectId,
       providerDomain: "api.internal.example",
       kind: "oauth2",
-      // As custom API sign-in stores it: no token endpoint in the credential.
+      // As custom API sign-in stores it: no real token endpoint in the credential.
       credentialEncrypted: encryptEnvironmentValue(
         encryptionKey,
         JSON.stringify({
@@ -286,6 +287,7 @@ describe("Google OAuth disconnect", () => {
           refresh_token: "google-refresh-secret",
           token_type: "Bearer",
           client_id: clientId,
+          token_endpoint: CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
         }),
       ),
       oauthClient: {

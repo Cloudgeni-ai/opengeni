@@ -628,10 +628,10 @@ describe("a custom API sign-in bound to its workspace's app", () => {
   test("the binding holds while the credential names its client, and no other token endpoint", () => {
     const settings = settingsWith();
     expect(effectiveConnectionOAuthClient(settings, signIn())).toEqual(binding);
-    // A credential saved by a build that stored the endpoint there, or none.
-    for (const token_endpoint of [CUSTOM_TOKEN_ENDPOINT, undefined]) {
-      expect(effectiveConnectionOAuthClient(settings, signIn({ token_endpoint }))).toEqual(binding);
-    }
+    // A credential saved by a build that stored the endpoint there.
+    expect(
+      effectiveConnectionOAuthClient(settings, signIn({ token_endpoint: CUSTOM_TOKEN_ENDPOINT })),
+    ).toEqual(binding);
     // Metadata never unbinds the app, wherever it points.
     expect(
       effectiveConnectionOAuthClient(settings, {
@@ -647,6 +647,7 @@ describe("a custom API sign-in bound to its workspace's app", () => {
     for (const replaced of [
       { client_id: "another-client" },
       { token_endpoint: "https://login.custom-api.example/v2/token" },
+      { token_endpoint: undefined },
     ]) {
       expect(effectiveConnectionOAuthClient(settings, signIn(replaced)).source).toBe("connection");
     }

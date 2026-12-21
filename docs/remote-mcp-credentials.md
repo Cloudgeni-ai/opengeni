@@ -609,7 +609,7 @@ client's current secret; otherwise its own client. A binding whose client ID or
 token endpoint no longer matches the stored credential (a release from before
 the column replaced the credential) is decided the same way, and the backfill
 records the new decision. A stored value that is absent is no mismatch for a
-configured client's binding, nor a stored token endpoint that is absent or
+configured client's binding, nor a stored token endpoint of
 `opengeni:custom-api-app` for a custom API sign-in app's.
 
 Connect flows store no copy of a configured client's secret. Releases before

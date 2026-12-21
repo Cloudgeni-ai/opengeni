@@ -430,8 +430,9 @@ export function operatorBindingMatchesCredential(
  * credential). Its stored token endpoint is
  * `CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT`, or the binding's own, which
  * only unreleased builds of main between #9111 and the marker wrote (their
- * next refresh replaces it with the marker), or absent, which a release that
- * reads no binding cannot refresh at either.
+ * next refresh replaces it with the marker). A credential with none is a
+ * replaced one: a release that reads no binding would take its token
+ * endpoint from metadata.
  */
 export function bindingMatchesCredential(
   binding: ConnectionOAuthClient,
@@ -441,8 +442,7 @@ export function bindingMatchesCredential(
   if (binding.source === "custom_api_app") {
     return (
       stored.clientId === binding.clientId &&
-      (stored.tokenEndpoint === undefined ||
-        stored.tokenEndpoint === CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT ||
+      (stored.tokenEndpoint === CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT ||
         stored.tokenEndpoint === binding.tokenEndpoint)
     );
   }
