@@ -185,7 +185,7 @@ window.approvalRoom = {
     const card = inputs?.querySelector<HTMLElement>("article[data-og-tool-review]");
     if (!inputs || !card) return null;
     // The facts between the card's header and its buttons.
-    const body = card.querySelector<HTMLElement>(":scope > header + div");
+    const body = card.querySelector<HTMLElement>("[data-og-review-body]");
     const buttons = [...card.querySelectorAll("footer button")].filter((button) =>
       ["Send", "Decline"].includes(button.textContent?.trim() ?? ""),
     );

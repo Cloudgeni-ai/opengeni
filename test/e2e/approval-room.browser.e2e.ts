@@ -136,6 +136,17 @@ describe("approval card room", () => {
       );
       const first = await mask();
       expect(first).not.toBe("none");
+      // Tab backwards from the expanded field. The scroller's own mask clips
+      // external outlines, so its visible ring must be on the unmasked frame.
+      const ring = () =>
+        body.evaluate((node) => {
+          const frame = getComputedStyle(node.parentElement!);
+          return [frame.maskImage, frame.outlineStyle, frame.outlineWidth, frame.outlineOffset];
+        });
+      await page.getByRole("button", { name: "Show less" }).press("Shift+Tab");
+      expect(await body.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
+      expect(await ring()).toEqual(["none", "solid", "2px", "-3px"]);
+      expect(await mask()).toBe(first);
       await body.evaluate((node) => {
         node.scrollTop = 20;
       });
@@ -148,7 +159,7 @@ describe("approval card room", () => {
       const metrics = (await page.evaluate(() => window.approvalRoom!.metrics()))!;
       expect(metrics.body.top - metrics.title.bottom).toBeGreaterThanOrEqual(8);
       expectInView(metrics);
-      await body.press("End");
+      await page.keyboard.press("End");
       await page.waitForFunction(
         (before) =>
           getComputedStyle(document.querySelector("[data-og-review-body]")!).maskImage !== before,
@@ -158,7 +169,14 @@ describe("approval card room", () => {
       const last = (await page.locator("[data-og-review-field]").last().boundingBox())!;
       expect(last.y + last.height).toBeLessThanOrEqual(metrics.body.bottom + 1);
       expect(last.y).toBeGreaterThan(metrics.body.top);
-      await page.getByRole("button", { name: "Show less" }).click();
+      await page.keyboard.press("Tab");
+      expect((await ring())[1]).toBe("none");
+      expect(
+        await page
+          .getByRole("button", { name: "Show less" })
+          .evaluate((node) => node.matches(":focus-visible")),
+      ).toBe(true);
+      await page.keyboard.press("Enter");
       await page.waitForFunction(
         () => !document.querySelector("[data-og-review-body]")?.hasAttribute("tabindex"),
       );

@@ -154,7 +154,15 @@ export function ApprovalStackChromeProvider({
 
 /** Only the bounded approval stack scrolls. Watch the contents too: expanding
  * a value can change the scroll range without resizing the viewport. */
-function ReviewScroller({ children, className }: { children: ReactNode; className: string }) {
+function ReviewScroller({
+  children,
+  className,
+  titleId,
+}: {
+  children: ReactNode;
+  className: string;
+  titleId: string | undefined;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ above: false, below: false });
   useLayoutEffect(() => {
@@ -179,14 +187,18 @@ function ReviewScroller({ children, className }: { children: ReactNode; classNam
     ? `linear-gradient(to bottom, ${edges.above ? "transparent, black min(24px, 25%)" : "black"}, ${edges.below ? "black max(75%, 100% - 24px), transparent" : "black"})`
     : undefined;
   return (
-    <div
-      ref={ref}
-      data-og-review-body=""
-      className={cn("min-h-0 min-w-0 overflow-y-auto overscroll-contain", className)}
-      tabIndex={scrollable ? 0 : undefined}
-      style={{ maskImage: mask, WebkitMaskImage: mask, scrollPaddingBlock: "min(24px, 25%)" }}
-    >
-      <div>{children}</div>
+    <div className="og-review-scroll-frame flex min-h-0 min-w-0 flex-col">
+      <div
+        ref={ref}
+        data-og-review-body=""
+        className={cn("min-h-0 min-w-0 overflow-y-auto overscroll-contain", className)}
+        role={scrollable ? "group" : undefined}
+        aria-labelledby={scrollable ? titleId : undefined}
+        tabIndex={scrollable ? 0 : undefined}
+        style={{ maskImage: mask, WebkitMaskImage: mask, scrollPaddingBlock: "min(24px, 25%)" }}
+      >
+        <div>{children}</div>
+      </div>
     </div>
   );
 }
@@ -291,7 +303,7 @@ export function ToolReviewFrame({
         </h3>
       </header>
       {children && fit ? (
-        <ReviewScroller className={cn(decisionCardPad, !hasFooter && "pb-4")}>
+        <ReviewScroller titleId={titleId} className={cn(decisionCardPad, !hasFooter && "pb-4")}>
           {children}
         </ReviewScroller>
       ) : children ? (
