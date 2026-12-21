@@ -198,6 +198,12 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
     outputTokens: 0,
     costMicros: null as number | null,
   };
+  // A turn's charge is `usage.creditsMicros` on its terminal event
+  // (`TurnUsage` in @opengeni/contracts); null there means "no recorded price".
+  const addTurnCharge = (payload: Record<string, unknown>) => {
+    const charged = record(payload.usage).creditsMicros;
+    if (typeof charged === "number") usage.costMicros = (usage.costMicros ?? 0) + charged;
+  };
 
   for (const event of ordered) {
     const payload = record(event.payload);
@@ -275,6 +281,10 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       case "turn.cancelled":
       case "turn.interrupted":
         turnStatuses.push(event.type.slice("turn.".length));
+        addTurnCharge(payload);
+        break;
+      case "turn.superseded":
+        addTurnCharge(payload);
         break;
       default: {
         if (/humaninput/i.test(event.type) && /request/i.test(event.type)) humanInputRequests += 1;
@@ -285,8 +295,6 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
           usage.inputTokens += number("inputTokens");
           usage.cachedTokens += number("cachedInputTokens") + number("cachedTokens");
           usage.outputTokens += number("outputTokens");
-          const cost = tokens.costMicros ?? tokens.chargedMicros;
-          if (typeof cost === "number") usage.costMicros = (usage.costMicros ?? 0) + cost;
         }
       }
     }

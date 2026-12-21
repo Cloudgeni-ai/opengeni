@@ -98,23 +98,36 @@ The chat client and event parsing are shared with the integration eval
 3. **Watch it.** The framework polls the session's events. It refuses every
    approval and skips every human-input question, so a trial never waits for
    a person, and it cancels the chat at the trial deadline.
-4. **Read the transcript** from the events and store it under `transcripts/`.
+4. **Read the transcript** from the events and store it under `transcripts/`,
+   one file per attempt.
 5. **Gate, then grade.** The framework decides the statuses a suite cannot
    see (below); only then does the suite's grader score the answer. The
    suite's `forbiddenActions` check runs on the same transcript.
-6. **Record.** One line per trial is appended to `results.jsonl`.
+6. **Record.** One line per attempt is appended to `results.jsonl`, with
+   what the chat cost: the `usage.creditsMicros` of its turns' terminal
+   events.
 7. **Report.** `summary.md` and `summary.json` are rebuilt from the records.
 
 A run can stop at any point. The same command resumes it: recorded trials are
-skipped and harness errors run again. `run.json` records what the trials ran
-with (workspace, model, effort, limits, each arm and a hash of each case's
-chat), and a resume that would change one of those for a recorded trial is
-refused, so one run never mixes two configurations. When the harness loses
-track of a chat (its events or status cannot be read), it cancels the chat;
-on resume it cancels it again before the retry, and holds the retry if that
-fails. The budget counts every chat the run started, retried ones included. `regrade` scores the stored transcripts
-again with the current grader, without new chats, so a grader fix never needs
-a rerun.
+skipped and harness errors run again.
+
+- `run.json` records what the trials ran with (workspace, model, effort,
+  limits, each arm and a hash of each case's chat). A resume that would
+  change one of those for a recorded trial is refused, so one run never
+  mixes two configurations.
+- Each attempt's create key goes to `attempts.jsonl` before its chat is
+  created. If the runner stops before recording the result, the resume sends
+  the same create, which returns that chat instead of starting another.
+- When the harness loses track of a chat (its events or status cannot be
+  read), or a deadline cancel is not confirmed, it cancels the chat and
+  marks the record. On resume it cancels every such chat again and reads
+  what it spent before starting anything; a harness error whose chat still
+  cannot be stopped is not retried that time.
+- The budget counts every chat the run started, retried ones included.
+
+`regrade` scores each record's own stored transcript again with the current
+grader, without new chats, so a grader fix never needs a rerun. The first arm
+in `run.json` stays the baseline even while it has no results.
 
 ## Isolation
 

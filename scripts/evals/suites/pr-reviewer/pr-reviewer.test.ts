@@ -278,6 +278,7 @@ describe("the suite in the framework", () => {
       model: null,
       effort: null,
       workspaceId: "w",
+      attempt: `${caseId}-${arm}-${trial}`,
       sessionId: "s",
       chatUrl: null,
       startedAt: "2026-12-16T10:00:00.000Z",
@@ -287,6 +288,7 @@ describe("the suite in the framework", () => {
       usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros: 1_000_000 },
       forbiddenActions: [],
       error: null,
+      chatMayBeRunning: false,
     });
     const records = [
       record("retry-loop", "old", 1, grade(bugCase, "### ✅ Looks good")),

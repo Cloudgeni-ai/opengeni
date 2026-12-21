@@ -14,10 +14,17 @@ export function trialKey(record: Pick<TrialRecord, "caseId" | "arm" | "trial">):
   return `${record.caseId}|${record.arm}|${record.trial}`;
 }
 
-/** The newest record of each trial; a rerun or regrade replaces the older one. */
+/**
+ * The newest attempt of each trial, and of that attempt its last record: a
+ * retry replaces an older attempt, and a regrade or a settled cost replaces
+ * the attempt's earlier record without making an older attempt current.
+ */
 export function latestRecords(records: readonly TrialRecord[]): TrialRecord[] {
   const latest = new Map<string, TrialRecord>();
-  for (const record of records) latest.set(trialKey(record), record);
+  for (const record of records) {
+    const current = latest.get(trialKey(record));
+    if (!current || record.startedAt >= current.startedAt) latest.set(trialKey(record), record);
+  }
   return [...latest.values()];
 }
 
@@ -190,7 +197,11 @@ function compare(
   };
 }
 
-/** Arms in the order given; the first is the baseline of every comparison. */
+/**
+ * Arms in the order given; the first is the baseline of every comparison,
+ * even before it has a result, so a partial run never compares against
+ * another arm instead.
+ */
 export function summarize(
   suite: Pick<Suite, "id" | "metrics">,
   records: readonly TrialRecord[],
@@ -198,7 +209,7 @@ export function summarize(
 ): Summary {
   const latest = latestRecords(records);
   const names = [
-    ...armOrder.filter((name) => latest.some((record) => record.arm === name)),
+    ...armOrder,
     ...[...new Set(latest.map((record) => record.arm))]
       .filter((name) => !armOrder.includes(name))
       .sort(),

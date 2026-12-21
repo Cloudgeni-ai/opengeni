@@ -285,6 +285,7 @@ function record(
     model: null,
     effort: null,
     workspaceId: "w",
+    attempt: `${caseId}-${arm}-${trial}`,
     sessionId: "s",
     chatUrl: `https://app.example.com/s/${caseId}-${arm}-${trial}`,
     startedAt: "2026-12-16T10:00:00.000Z",
@@ -294,6 +295,7 @@ function record(
     usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros },
     forbiddenActions: [],
     error: null,
+    chatMayBeRunning: false,
   };
 }
 

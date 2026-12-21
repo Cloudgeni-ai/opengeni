@@ -95,7 +95,8 @@ export function transcriptOf(
  * Watches the chat until it rests or the deadline passes. Nothing a trial
  * does may wait for a person: every approval is refused and every question
  * is skipped, so the agent decides alone. At the deadline the chat is
- * cancelled so it stops spending.
+ * cancelled so it stops spending; `stopped` is false when that cancel could
+ * not be confirmed and the chat may still be running.
  */
 export async function driveChat(
   api: OpengeniApi,
@@ -103,7 +104,7 @@ export async function driveChat(
   sessionId: string,
   timeoutMs: number,
   pollMs = POLL_MS,
-): Promise<{ events: SessionEvent[]; timedOut: boolean; complete: boolean }> {
+): Promise<{ events: SessionEvent[]; timedOut: boolean; complete: boolean; stopped: boolean }> {
   const events: SessionEvent[] = [];
   const decided = new Set<string>();
   let cursor = 0;
@@ -151,11 +152,11 @@ export async function driveChat(
       !["running", "queued", "requires_action", "recovering"].includes(snapshot.status);
     if (ended && resting && page.events.length === 0) {
       stablePolls += 1;
-      if (stablePolls >= 2) return { events, timedOut: false, complete };
+      if (stablePolls >= 2) return { events, timedOut: false, complete, stopped: true };
     } else stablePolls = 0;
   }
-  await cancelChat(api, workspaceId, sessionId, "eval trial deadline");
-  return { events, timedOut: true, complete };
+  const stopped = await cancelChat(api, workspaceId, sessionId, "eval trial deadline");
+  return { events, timedOut: true, complete, stopped };
 }
 
 /**

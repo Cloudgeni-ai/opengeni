@@ -2,9 +2,10 @@
  * Runs a suite's trials, stores each one, and writes the report.
  *
  * A run directory holds `run.json` (the run manifest: what every trial ran
- * with), `results.jsonl` (one record per trial, appended), `transcripts/`
- * (what each chat left behind, for regrading) and `summary.md` /
- * `summary.json`. A run resumes where it stopped: recorded trials are
+ * with), `attempts.jsonl` (each chat's create key, written before the chat
+ * is created), `results.jsonl` (one record per attempt, appended),
+ * `transcripts/` (what each chat left behind, for regrading) and
+ * `summary.md` / `summary.json`. A run resumes where it stopped: recorded trials are
  * skipped and harness errors are retried, but only with the settings it
  * started with.
  */
@@ -54,7 +55,13 @@ export function selectCases<C extends EvalCase>(
   return selected;
 }
 
-export type Job<C extends EvalCase = EvalCase> = { testCase: C; arm: Arm; trial: number };
+export type Job<C extends EvalCase = EvalCase> = {
+  testCase: C;
+  arm: Arm;
+  trial: number;
+  /** An earlier attempt whose chat may exist but has no record; reused on resume. */
+  attempt?: string;
+};
 
 /** Trials in an order that runs every arm of a case side by side, trial by trial. */
 export function planJobs<C extends EvalCase>(
@@ -78,9 +85,52 @@ const EMPTY_USAGE: TrialUsage = {
 
 export function transcriptFile(
   outDir: string,
-  record: Pick<TrialRecord, "caseId" | "arm" | "trial">,
+  record: Pick<TrialRecord, "caseId" | "arm" | "trial" | "attempt">,
 ): string {
-  return join(outDir, "transcripts", `${record.caseId}.${record.arm}.${record.trial}.json`);
+  return join(
+    outDir,
+    "transcripts",
+    `${record.caseId}.${record.arm}.${record.trial}.${record.attempt}.json`,
+  );
+}
+
+type AttemptLine = { caseId: string; arm: string; trial: number; attempt: string };
+
+function readAttempts(file: string): AttemptLine[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as AttemptLine);
+}
+
+/**
+ * Attempts that were started but never recorded: the runner stopped between
+ * creating the chat and writing its result. Newest per trial.
+ */
+export function unrecordedAttempts(
+  attempts: readonly AttemptLine[],
+  records: readonly TrialRecord[],
+): Map<string, string> {
+  const recorded = new Set(records.map((record) => record.attempt));
+  const open = new Map<string, string>();
+  for (const line of attempts) {
+    if (!recorded.has(line.attempt)) open.set(trialKey(line), line.attempt);
+  }
+  return open;
+}
+
+/** What a chat has cost so far, read from its events; null when they cannot be read. */
+async function chatUsage(
+  api: OpengeniApi,
+  workspaceId: string,
+  sessionId: string,
+): Promise<TrialUsage | null> {
+  try {
+    return parseReceipts((await api.events(workspaceId, sessionId)).events).usage;
+  } catch {
+    return null;
+  }
 }
 
 export function readRecords(file: string): TrialRecord[] {
@@ -110,7 +160,7 @@ export async function runTrial<C extends EvalCase>(
 ): Promise<TrialRecord> {
   const { testCase, arm, trial } = job;
   const { api, workspaceId, outDir, appUrl, caller, options } = context;
-  const marker = Math.random().toString(36).slice(2, 8);
+  const marker = job.attempt ?? Math.random().toString(36).slice(2, 8);
   const started = Date.now();
   const base = {
     suite: suite.id,
@@ -120,8 +170,16 @@ export async function runTrial<C extends EvalCase>(
     model: options.model,
     effort: options.effort,
     workspaceId,
+    attempt: marker,
     startedAt: new Date(started).toISOString(),
   };
+  if (!job.attempt) {
+    mkdirSync(outDir, { recursive: true });
+    appendFileSync(
+      join(outDir, "attempts.jsonl"),
+      `${JSON.stringify({ caseId: testCase.id, arm: arm.name, trial, attempt: marker })}\n`,
+    );
+  }
   const chatUrl = (sessionId: string) =>
     `${appUrl}/workspaces/${workspaceId}/sessions/${sessionId}`;
   let sessionId: string | null = null;
@@ -138,7 +196,7 @@ export async function runTrial<C extends EvalCase>(
       ),
     );
     sessionId = session.id;
-    const { events, timedOut, complete } = await driveChat(
+    const { events, timedOut, complete, stopped } = await driveChat(
       api,
       workspaceId,
       session.id,
@@ -159,6 +217,7 @@ export async function runTrial<C extends EvalCase>(
       usage: parseReceipts(events).usage,
       forbiddenActions: suite.forbiddenActions?.(transcript) ?? [],
       error: null,
+      chatMayBeRunning: !stopped,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -178,12 +237,14 @@ export async function runTrial<C extends EvalCase>(
         notes: ["the trial failed before grading"],
         evidence: null,
       },
-      usage: EMPTY_USAGE,
+      // What the chat spent until it stopped; resume reads it again.
+      usage: (sessionId && (await chatUsage(api, workspaceId, sessionId))) || EMPTY_USAGE,
       forbiddenActions: [],
       error:
         sessionId === null
           ? message
           : `${message} (${stopped ? "chat cancelled" : "the chat may still be running; resume cancels it before a retry"})`,
+      chatMayBeRunning: !stopped,
     };
   }
 }
@@ -309,6 +370,8 @@ export type RunPlan<C extends EvalCase> = {
   concurrency: number;
   budgetMicros: number | null;
   dryRun: boolean;
+  /** How often a trial reads its chat; tests shorten it. */
+  pollMs?: number;
   connect: () => Promise<{
     api: OpengeniApi;
     workspaceId: string;
@@ -366,25 +429,57 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
       "API key: trials cannot turn learning off themselves; the workspace's Agent learning setting applies to instructions and Skills.",
     );
   }
-  // A harness error's chat may have kept working. Stop it before its retry
-  // starts; if that cannot be confirmed, leave the trial for a later resume.
+  // Chats an earlier run may have left running: a harness error's chat, or one
+  // whose cancel was not confirmed. Stop each and settle what it spent before
+  // anything starts. A harness error whose chat cannot be stopped is not
+  // retried this time.
   const held = new Set<string>();
-  for (const record of recorded) {
-    if (record.grade.status !== "harness_error" || record.sessionId === null) continue;
-    if (!(await cancelChat(api, workspaceId, record.sessionId, "eval harness error"))) {
-      held.add(trialKey(record));
+  const newestPerChat = new Map<string, TrialRecord>();
+  for (const record of records) {
+    if (record.sessionId !== null) newestPerChat.set(record.sessionId, record);
+  }
+  for (const record of newestPerChat.values()) {
+    if (record.sessionId === null) continue;
+    const lost = record.grade.status === "harness_error";
+    if (!lost && !record.chatMayBeRunning) continue;
+    const stopped = await cancelChat(api, workspaceId, record.sessionId, "eval harness error");
+    const usage = (await chatUsage(api, workspaceId, record.sessionId)) ?? record.usage;
+    if (
+      stopped === record.chatMayBeRunning ||
+      JSON.stringify(usage) !== JSON.stringify(record.usage)
+    ) {
+      const settled: TrialRecord = { ...record, usage, chatMayBeRunning: !stopped };
+      appendFileSync(resultsFile, `${JSON.stringify(settled)}\n`);
+      records.push(settled);
+    }
+    if (!stopped) {
       console.log(
-        `${record.caseId} ${record.arm} #${record.trial}: chat ${record.sessionId} may still be running; not retrying it this time`,
+        `${record.caseId} ${record.arm} #${record.trial}: chat ${record.sessionId} may still be running${lost ? "; not retrying it this time" : ""}`,
       );
+      if (lost) held.add(trialKey(record));
     }
   }
+  // A trial whose chat was created but never recorded replays the same create,
+  // which returns that chat instead of starting a second one.
+  const reopened = unrecordedAttempts(readAttempts(join(outDir, "attempts.jsonl")), records);
   for (let index = pending.length - 1; index >= 0; index -= 1) {
     const job = pending[index]!;
-    if (held.has(trialKey({ caseId: job.testCase.id, arm: job.arm.name, trial: job.trial }))) {
-      pending.splice(index, 1);
+    const key = trialKey({ caseId: job.testCase.id, arm: job.arm.name, trial: job.trial });
+    if (held.has(key)) pending.splice(index, 1);
+    else {
+      const attempt = reopened.get(key);
+      if (attempt) pending[index] = { ...job, attempt };
     }
   }
-  const context: RunContext = { api, workspaceId, outDir, appUrl, caller, options: plan.options };
+  const context: RunContext = {
+    api,
+    workspaceId,
+    outDir,
+    appUrl,
+    caller,
+    options: plan.options,
+    ...(plan.pollMs === undefined ? {} : { pollMs: plan.pollMs }),
+  };
   // Every chat counts, retried ones too: they spent whether or not they scored.
   let spent = spentMicros(records);
   let stoppedForBudget = false;

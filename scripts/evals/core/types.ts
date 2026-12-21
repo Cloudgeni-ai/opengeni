@@ -129,6 +129,12 @@ export type TrialRecord = {
   model: string | null;
   effort: string | null;
   workspaceId: string;
+  /**
+   * This attempt's key. Written to `attempts.jsonl` before its chat is
+   * created, so a resume after a crash replays the same create and picks up
+   * that chat instead of starting another. Names the attempt's transcript.
+   */
+  attempt: string;
   sessionId: string | null;
   chatUrl: string | null;
   startedAt: string;
@@ -138,4 +144,6 @@ export type TrialRecord = {
   usage: TrialUsage;
   forbiddenActions: string[];
   error: string | null;
+  /** A cancel could not be confirmed; resume cancels the chat again. */
+  chatMayBeRunning: boolean;
 };
