@@ -26,6 +26,7 @@ import {
   listScheduledTaskRuns,
   addAppServerRunOutboundBytes,
   readSitePlatformUsage,
+  readSitePlatformTotals,
   startAppServerRun,
   type DbClient,
 } from "@opengeni/db";
@@ -2727,6 +2728,7 @@ test("a run ends and is metered once when its usage write fails once", async () 
   resetAppServerInlineCode();
   const f = await fixture();
   const restore = await failUsageWrites(f.scope.workspaceId, 1);
+  const totalsBefore = await readSitePlatformTotals(db.db);
   try {
     const { ran, run } = await meteredRun(f);
     expect(ran.json.body).toBe("done");
@@ -2738,9 +2740,40 @@ test("a run ends and is metered once when its usage write fails once", async () 
     expect(usage.serverOutboundBytes).toBe(1_200);
     expect(usage.serverRunMs).toBeGreaterThanOrEqual(30);
     expect(usage.serverRunMs).toBeLessThanOrEqual(run.duration_ms);
+    // Once in the Opengeni-wide totals too.
+    const totals = await readSitePlatformTotals(db.db);
+    expect(totals.serverHostCalls - totalsBefore.serverHostCalls).toBe(1);
+    expect(totals.serverOutboundBytes - totalsBefore.serverOutboundBytes).toBe(1_200);
+    expect(totals.serverRunMs - totalsBefore.serverRunMs).toBe(usage.serverRunMs);
   } finally {
     await restore();
   }
+});
+
+test("a run whose logs hold a NUL character still ends, keeps its logs and is metered", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  f.setIsolate(async (_run, host) => {
+    const fetched = await host("data.query", { collection: "missing" });
+    expect(fetched.status).toBeGreaterThanOrEqual(400);
+    await Bun.sleep(20);
+    return {
+      bodyBase64: Buffer.from("done").toString("base64"),
+      logs: "before\u0000after\n",
+      error: "failed\u0000here",
+    };
+  });
+  const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/\u0000" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  const [run] = await shared.admin<{ status: string; logs: string; target: string }[]>`
+    select status, logs, target from app_server_runs where workspace_id = ${f.scope.workspaceId}`;
+  expect(run!.status).toBe("error");
+  expect(run!.logs).toBe("beforeafter\n");
+  expect(run!.target).toBe("GET /");
+  const usage = await readSitePlatformUsage(db.db, f.scope);
+  expect(usage.serverHostCalls).toBe(1);
+  expect(usage.serverRunMs).toBeGreaterThanOrEqual(20);
 });
 
 test("a run still ends when its usage can't be written at all, and is never metered twice", async () => {

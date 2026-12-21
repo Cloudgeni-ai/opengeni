@@ -5,6 +5,7 @@ import type {
   AppServerTrigger,
   ToolGatewayIdentity,
 } from "@opengeni/contracts";
+import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
 import {
   rawRows,
   withoutSessionRlsActor,
@@ -12,6 +13,7 @@ import {
   withWorkspaceRls,
   type Database,
 } from "./database";
+import { DatabaseTransactionError } from "./persistence-errors";
 import * as schema from "./schema";
 import {
   recordSitePlatformUsageInTransaction,
@@ -60,7 +62,20 @@ function toRun(record: RunRecord): AppServerRun {
   };
 }
 
-const clip = (text: string, max: number) => (text.length <= max ? text : text.slice(0, max));
+/**
+ * Text as stored: without NUL characters, which PostgreSQL text can't hold
+ * (app code can log them, and one would fail the whole write), then clipped.
+ */
+const clip = (text: string, max: number) => {
+  const stored = text.includes("\u0000") ? text.replaceAll("\u0000", "") : text;
+  return stored.length <= max ? stored : stored.slice(0, max);
+};
+
+/** What a failed write logs: the error's class and its database cause, never SQL or values. */
+function failureFacts(error: unknown): Record<string, unknown> {
+  const message = errorCauseMessage(error);
+  return { ...errorCauseAttributes(error), ...(message ? { message } : {}) };
+}
 
 export type AppServerRunStart = {
   id: string;
@@ -151,7 +166,8 @@ export async function startAppServerRun(
  * that safe after a first attempt that did commit (its COMMIT reply lost):
  * the run is no longer `running`, so it is neither ended nor metered twice.
  * Usage goes unrecorded only when its write fails in both attempts, and that
- * is logged with the amounts.
+ * is logged with the amounts. A first attempt that never got a connection
+ * isn't repeated: admission already retried it.
  */
 export async function finishAppServerRun(
   db: Database,
@@ -162,10 +178,12 @@ export async function finishAppServerRun(
   try {
     return await endAppServerRun(db, scope, run, keptDays);
   } catch (error) {
+    if (error instanceof DatabaseTransactionError && error.stage === "admission") throw error;
     console.warn("[app-server] ending a run again, its metering kept apart", {
       runId: run.id,
       siteId: run.siteId,
-      error: error instanceof Error ? error.message : String(error),
+      workspaceId: scope.workspaceId,
+      ...failureFacts(error),
     });
     return await endAppServerRun(db, scope, run, null);
   }
@@ -217,8 +235,9 @@ async function endAppServerRun(
         console.error("[app-server] a run ended without its usage recorded", {
           runId: run.id,
           siteId: run.siteId,
+          workspaceId: scope.workspaceId,
           ...change,
-          error: error instanceof Error ? error.message : String(error),
+          ...failureFacts(error),
         });
         return null;
       }

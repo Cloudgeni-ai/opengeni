@@ -2,4 +2,4 @@
 "@opengeni/db": patch
 ---
 
-An app server code run is now recorded as ended even when writing its usage fails. Before, a failed usage write rolled back the run's end, so the run stayed `running` until it was pruned and its usage was lost, while the caller still got the code's answer. Now the run is ended again with its usage written in a savepoint: a usage write that fails once is metered on that second attempt, and the run is never metered twice. If both attempts fail, the run still ends and the unrecorded amounts are logged. A run that used nothing no longer writes usage.
+Recording app server code usage never keeps a run from being recorded as ended. If the usage write fails, the run is ended again with its usage written in a savepoint: a write that fails once is recorded on that second attempt, and a run is never metered twice. If both attempts fail, the run still ends and the unrecorded amounts are logged. A run that used nothing writes no usage. NUL characters in a run's logs, error or target are dropped before it is stored, since they would fail the write.
