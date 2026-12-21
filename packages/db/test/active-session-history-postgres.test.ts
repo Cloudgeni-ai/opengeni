@@ -260,11 +260,12 @@ describe("active session history footprint", () => {
       );
     } finally {
       await shared.admin`alter table session_history_items enable trigger a_sync_ordered_model_history`;
-      await shared.admin.begin(async (tx) => {
-        await tx`set local session_replication_role = replica`;
-        await tx`update session_history_items set item = item_ordered::jsonb where item is null`;
-      });
       if (column!.required) {
+        await shared.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`update session_history_items set item = item_ordered::jsonb
+            where session_id = ${session.id} and item is null`;
+        });
         await shared.admin`alter table session_history_items alter column item set not null`;
       }
     }

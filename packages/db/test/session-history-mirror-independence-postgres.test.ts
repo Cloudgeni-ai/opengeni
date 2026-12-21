@@ -196,11 +196,12 @@ describe("model history readers", () => {
 
       expect(await reads(fixture)).toBe(withMirror);
     } finally {
-      await shared.admin.begin(async (tx) => {
-        await tx`set local session_replication_role = replica`;
-        await tx`update session_history_items set item = item_ordered::jsonb where item is null`;
-      });
       if (column!.required) {
+        await shared.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`update session_history_items set item = item_ordered::jsonb
+            where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}`;
+        });
         await shared.admin`alter table session_history_items alter column item set not null`;
       }
     }

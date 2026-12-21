@@ -77,6 +77,12 @@ async function roundTrip(
       (row) => row.item as unknown as AgentInputItem,
     );
   if (mirror === "kept") return await read();
+  // Restore the column as it was: a later release stores no mirror and the
+  // column is already nullable there, so only this fixture's rows are touched
+  // and NOT NULL comes back only if it was there.
+  const [column] = await shared.admin<{ required: boolean }[]>`
+    select attnotnull as required from pg_attribute
+    where attrelid = 'session_history_items'::regclass and attname = 'item'`;
   await shared.admin`alter table session_history_items alter column item drop not null`;
   try {
     await shared.admin.begin(async (tx) => {
@@ -86,11 +92,14 @@ async function roundTrip(
     });
     return await read();
   } finally {
-    await shared.admin.begin(async (tx) => {
-      await tx`set local session_replication_role = replica`;
-      await tx`update session_history_items set item = item_ordered::jsonb where item is null`;
-    });
-    await shared.admin`alter table session_history_items alter column item set not null`;
+    if (column!.required) {
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_history_items set item = item_ordered::jsonb
+          where workspace_id = ${grant.workspaceId} and session_id = ${session.id}`;
+      });
+      await shared.admin`alter table session_history_items alter column item set not null`;
+    }
   }
 }
 

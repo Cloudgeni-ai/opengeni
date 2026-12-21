@@ -1302,11 +1302,12 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       expect(withoutMirror).toEqual(withMirror);
       await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
     } finally {
-      await shared.admin.begin(async (tx) => {
-        await tx`set local session_replication_role = replica`;
-        await tx`update session_history_items set item = item_ordered::jsonb where item is null`;
-      });
       if (column!.required) {
+        await shared.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`update session_history_items set item = item_ordered::jsonb
+            where session_id = ${sourceSessionId} and item is null`;
+        });
         await shared.admin`alter table session_history_items alter column item set not null`;
       }
     }
