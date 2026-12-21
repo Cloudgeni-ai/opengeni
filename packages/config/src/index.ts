@@ -13785,11 +13785,20 @@ export function assertTurnServingPolicyMatchesConfigV1(
   const { policy } = TurnServingPolicyV1.parse(revision);
   // Verify the SERVING definition and mapped level, never compare with the
   // accepted model or mutate that immutable admission/authority snapshot.
-  return assertTurnExecutionPolicyMatchesConfigV1(settings, policy, {
-    modelId: policy.productModelId,
-    reasoningEffort: policy.reasoningEffort,
-    latencyMode: policy.latencyMode,
-  });
+  try {
+    return assertTurnExecutionPolicyMatchesConfigV1(settings, policy, {
+      modelId: policy.productModelId,
+      reasoningEffort: policy.reasoningEffort,
+      latencyMode: policy.latencyMode,
+    });
+  } catch (error) {
+    // A missing failover model is not the chat's model leaving the catalog:
+    // keep it the plain error, not a `model_unavailable` refusal.
+    if (error instanceof TurnExecutionPolicyModelUnavailableError) {
+      throw new Error(error.message, { cause: error });
+    }
+    throw error;
+  }
 }
 
 /** Bind an accepted snapshot to the current definition and exact turn row.
@@ -13829,19 +13838,21 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
       "Turn execution policy does not match the accepted turn model/reasoning/latency",
     );
   }
-  assertLatencyModeRunnable(catalogSettings, parsed.productModelId, parsed.latencyMode);
-  if (
-    parsed.requestedModelId !== null &&
-    !isAcceptedProductModel(canonicalizeConfiguredModelId(catalogSettings, parsed.requestedModelId))
-  ) {
-    throw new Error("Turn execution policy requested model does not match its product model");
-  }
   const executable = resolveModelProvider(catalogSettings, parsed.productModelId);
   if (!executable) {
     throw new TurnExecutionPolicyModelUnavailableError(
       "Turn execution policy model is no longer configured",
       parsed.productModelId,
     );
+  }
+  // After the model check: a removed model runs only the standard mode, which
+  // would otherwise misreport its removal as an unrunnable latency mode.
+  assertLatencyModeRunnable(catalogSettings, parsed.productModelId, parsed.latencyMode);
+  if (
+    parsed.requestedModelId !== null &&
+    !isAcceptedProductModel(canonicalizeConfiguredModelId(catalogSettings, parsed.requestedModelId))
+  ) {
+    throw new Error("Turn execution policy requested model does not match its product model");
   }
   // The definition the policy froze, in the policy's own id form.
   const resolved = claudeForms
