@@ -73,6 +73,7 @@ const SINGLE_REASONS = {
   nullable: "a key column allows NULL",
   size: "its sampled boundaries are too large for the plan",
   empty: "its sample found no boundaries",
+  lossy: "a sampled boundary does not read back as the same key value",
 } as const;
 export type SingleReason = keyof typeof SINGLE_REASONS;
 export function singleReason(reason: SingleReason): string {
@@ -117,17 +118,31 @@ export function planScript(snapshot: string, tables: OrderedTable[], streams: nu
     // the columns' types and compare the key as a row, which a btree index on
     // the key's leading columns can serve. Configured key names are lower
     // case, so the quoted upper-case "R" and "N" never collide with them.
+    // Types keep their modifiers: a bare character or bit cast would cut
+    // character(2) or bit(3) values to one character and reorder the ranges.
+    // Each boundary must also read back equal to the sampled key, or the table
+    // is read in one stream; the session's client encoding is the database's,
+    // so the type names below reach the server byte for byte.
+    const readBack = key.map((column, k) => `${quoted(column)}::text::${typeVariable(k)}`);
     lines.push(
       `SELECT count(*) = ${key.length} AS split FROM pg_attribute WHERE attrelid = '${name}'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull AND attname IN (${names}) \\gset`,
       "\\if :split",
-      `SELECT coalesce(jsonb_agg(${hex("format_type(atttypid, NULL)")} ORDER BY array_position(ARRAY[${names}]::name[], attname)), '[]'::jsonb) AS types FROM pg_attribute WHERE attrelid = '${name}'::regclass AND attnum > 0 AND NOT attisdropped AND attname IN (${names}) \\gset`,
+      `SELECT coalesce(jsonb_agg(${hex("format_type(atttypid, atttypmod)")} ORDER BY array_position(ARRAY[${names}]::name[], attname)), '[]'::jsonb) AS types FROM pg_attribute WHERE attrelid = '${name}'::regclass AND attnum > 0 AND NOT attisdropped AND attname IN (${names}) \\gset`,
+      ...key.map(
+        (column, k) =>
+          `SELECT format_type(atttypid, atttypmod) AS ${typeVariable(k).slice(1)} FROM pg_attribute WHERE attrelid = '${name}'::regclass AND attnum > 0 AND NOT attisdropped AND attname = '${column}' \\gset`,
+      ),
       // Range count from the table's size; sample enough rows for that many boundaries.
       `SELECT ranges, least(100, greatest(0.0001, 100.0 * ranges * ${SAMPLE_PER_RANGE} / greatest(reltuples, relpages * 10, 1))) AS sample FROM (SELECT greatest(${streams * RANGES_PER_STREAM}, least(${MAX_RANGES}, ceil(pg_table_size(oid) / ${RANGE_TABLE_BYTES}.0)))::integer AS ranges, reltuples, relpages FROM pg_class WHERE oid = '${name}'::regclass) sized \\gset`,
-      `SELECT coalesce(jsonb_agg(jsonb_build_array(${key.map((column) => hex(`${quoted(column)}::text`)).join(", ")}) ORDER BY "R"), '[]'::jsonb) AS bounds FROM (SELECT ${columns}, row_number() OVER (ORDER BY ${columns}) AS "R", count(*) OVER () AS "N" FROM ONLY ${name} TABLESAMPLE SYSTEM (:sample) REPEATABLE (0)) sampled WHERE "R" % greatest("N" / :ranges, 1) = 0 \\gset`,
+      `SELECT coalesce(jsonb_agg(jsonb_build_array(${key.map((column) => hex(`${quoted(column)}::text`)).join(", ")}) ORDER BY "R"), '[]'::jsonb) AS bounds, coalesce(bool_and(ROW(${readBack.join(", ")}) IS NOT DISTINCT FROM ROW(${columns})), true) AS exact FROM (SELECT ${columns}, row_number() OVER (ORDER BY ${columns}) AS "R", count(*) OVER () AS "N" FROM ONLY ${name} TABLESAMPLE SYSTEM (:sample) REPEATABLE (0)) sampled WHERE "R" % greatest("N" / :ranges, 1) = 0 \\gset`,
       // Bound the plan's size: a table over its share is read in one stream.
       `SELECT octet_length(:'bounds') + octet_length(:'types') + octet_length(:'columns') > ${budget} AS oversized, CASE WHEN :'bounds' = '[]' THEN 'empty' ELSE '' END AS single \\gset`,
       "\\if :oversized",
       "SELECT '[]' AS bounds, '[]' AS types, 'size' AS single \\gset",
+      "\\endif",
+      "\\if :exact",
+      "\\else",
+      "SELECT '[]' AS bounds, '[]' AS types, 'lossy' AS single \\gset",
       "\\endif",
       "\\else",
       "SELECT '[]' AS bounds, '[]' AS types, 'nullable' AS single \\gset",
@@ -138,6 +153,11 @@ export function planScript(snapshot: string, tables: OrderedTable[], streams: nu
   }
   lines.push("COMMIT;", "");
   return lines.join("\n");
+}
+
+/** The psql variable holding key column `k`'s type name, with its modifier. */
+function typeVariable(k: number): string {
+  return `:key_type_${k}`;
 }
 
 export type TablePlan = {

@@ -176,7 +176,7 @@ integration(
           "-v",
           "ON_ERROR_STOP=1",
           "-c",
-          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i; CREATE TABLE notes (tag text, id integer); INSERT INTO notes SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE chr(97 + i % 26) END, i FROM generate_series(1, 500) i; CREATE TABLE multibyte (id text PRIMARY KEY, \"ñ\" integer); INSERT INTO multibyte SELECT repeat('å', 493) || lpad(i::text, 6, '0'), i FROM generate_series(1, 12000) i; CREATE TABLE ranked (rank integer PRIMARY KEY, total integer); INSERT INTO ranked SELECT i, i * 3 FROM generate_series(1, 5000) i;",
+          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i; CREATE TABLE notes (tag text, id integer); INSERT INTO notes SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE chr(97 + i % 26) END, i FROM generate_series(1, 500) i; CREATE TABLE multibyte (id text PRIMARY KEY, \"ñ\" integer); INSERT INTO multibyte SELECT repeat('å', 493) || lpad(i::text, 6, '0'), i FROM generate_series(1, 12000) i; CREATE TABLE ranked (rank integer PRIMARY KEY, total integer); INSERT INTO ranked SELECT i, i * 3 FROM generate_series(1, 5000) i; CREATE TABLE fixed (code char(2), flags bit(3), seq integer, PRIMARY KEY (code, flags, seq)); INSERT INTO fixed SELECT c, f, i FROM unnest(ARRAY['a', 'ab', 'ac']::char(2)[]) c CROSS JOIN unnest(ARRAY['001', '100', '101']::bit(3)[]) f CROSS JOIN generate_series(1, 8) i; CREATE TYPE grade AS ENUM ('low', 'mid', 'high'); CREATE FUNCTION grade_from_text(text) RETURNS grade LANGUAGE sql IMMUTABLE AS 'SELECT ''low''::grade'; CREATE CAST (text AS grade) WITH FUNCTION grade_from_text(text); CREATE TABLE graded (level grade, id integer, PRIMARY KEY (level, id)); INSERT INTO graded SELECT (ARRAY['low', 'mid', 'high']::grade[])[1 + i % 3], i FROM generate_series(1, 300) i;",
         ],
         pgEnv,
       );
@@ -203,6 +203,12 @@ integration(
                 { table: "public.multibyte", key: ["id"] },
                 // A key column named like the plan's own aliases.
                 { table: "public.ranked", key: ["rank"] },
+                // Key types with modifiers: a bare character or bit cast would
+                // cut boundaries to one character and reorder the ranges.
+                { table: "public.fixed", key: ["code", "flags", "seq"] },
+                // A key whose text form does not read back as the same value:
+                // read in one stream.
+                { table: "public.graded", key: ["level", "id"] },
               ],
             },
           ],
@@ -214,6 +220,9 @@ integration(
       expect(orderedRun.stdout).toContain(
         "Reading public.notes in one stream: a key column allows NULL",
       );
+      expect(orderedRun.stdout).toContain(
+        "Reading public.graded in one stream: a sampled boundary does not read back as the same key value",
+      );
       // Primary keys within the key identify each row; the nullable key does not.
       expect(orderedRun.stdout).toContain("The key of public.notes does not identify each row");
       expect(orderedRun.stdout).not.toContain("The key of public.events ");
@@ -223,7 +232,7 @@ integration(
       expect(
         Number(/Reading public\.events in (\d+) key ranges/.exec(orderedRun.stdout)?.[1]),
       ).toBeGreaterThan(20);
-      for (const table of ["ranked", "multibyte", "lines"])
+      for (const table of ["ranked", "multibyte", "lines", "fixed"])
         expect(
           Number(
             new RegExp(`Reading public\\.${table} in (\\d+) key ranges`).exec(
@@ -362,6 +371,14 @@ integration(
       const ranked = "SELECT count(*), sum(rank), sum(total) FROM ranked";
       expect(query("ordered", ranked)).toBe(query("source", ranked));
       expect(query("ordered", ranked)).toBe("5000|12502500|37507500");
+      const fixed =
+        "SELECT count(*), count(DISTINCT (code, flags, seq)), md5(string_agg(code || '/' || flags::text || '/' || seq, ',' ORDER BY code, flags, seq)) FROM fixed";
+      expect(query("ordered", fixed)).toBe(query("source", fixed));
+      expect(query("ordered", fixed)).toStartWith("72|72|");
+      const graded =
+        "SELECT count(*), count(DISTINCT (level, id)), md5(string_agg(level::text || '/' || id, ',' ORDER BY level, id)) FROM graded";
+      expect(query("ordered", graded)).toBe(query("source", graded));
+      expect(query("ordered", graded)).toStartWith("300|300|");
       expect(query("ordered", "SELECT count(*),sum(length(body)) FROM records")).toBe(
         query("source", "SELECT count(*),sum(length(body)) FROM records"),
       );

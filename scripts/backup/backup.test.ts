@@ -207,7 +207,22 @@ test("ordered table plans: one stream reads the whole table; several split the k
   expect(split).toContain("TABLESAMPLE SYSTEM (:sample)");
   // Names, types and values leave the database as hex of their bytes.
   expect(split).toContain(`encode(convert_to("order"::text, :'encoding'), 'hex')`);
-  expect(split).toContain(`encode(convert_to(format_type(atttypid, NULL), :'encoding'), 'hex')`);
+  // Key types keep their modifiers (character(2), not character).
+  expect(split).toContain(
+    `encode(convert_to(format_type(atttypid, atttypmod), :'encoding'), 'hex')`,
+  );
+  expect(split).not.toContain("format_type(atttypid, NULL)");
+  expect(split).toContain(
+    "SELECT format_type(atttypid, atttypmod) AS key_type_1 FROM pg_attribute WHERE attrelid = '\"public\".\"a\"'::regclass AND attnum > 0 AND NOT attisdropped AND attname = 'id' \\gset",
+  );
+  // Every boundary must read back as the sampled key, or one stream.
+  expect(split).toContain(
+    'coalesce(bool_and(ROW("order"::text::@key_type_0, "id"::text::@key_type_1) IS NOT DISTINCT FROM ROW("order", "id")), true) AS exact'.replaceAll(
+      "@",
+      ":",
+    ),
+  );
+  expect(split).toContain("'lossy' AS single");
   // Each table's line is bounded by its share of the plan's output limit.
   expect(split).toContain(`> ${Math.floor(PLAN_OUTPUT_LIMIT / 3) - 1024} AS oversized`);
   expect(split).toContain("'size' AS single");
