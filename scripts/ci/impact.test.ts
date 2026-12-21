@@ -415,6 +415,7 @@ describe("fail-closed change impact", () => {
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
       "packages/react/test/rolling-activity-reel.browser.e2e.ts",
+      "packages/react/test/shimmer-text.browser.e2e.ts",
       "packages/react/test/tailwind-bridge-host.browser.e2e.ts",
       "packages/react/test/timeline-search.browser.e2e.ts",
       "packages/runtime/test/litellm-gateway.e2e.ts",
@@ -1089,6 +1090,7 @@ describe("fail-closed change impact", () => {
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
       "packages/react/test/rolling-activity-reel.browser.e2e.ts",
+      "packages/react/test/shimmer-text.browser.e2e.ts",
       "packages/react/test/tailwind-bridge-host.browser.e2e.ts",
       "packages/react/test/timeline-search.browser.e2e.ts",
       "packages/runtime/test/litellm-gateway.e2e.ts",
