@@ -11,8 +11,15 @@
  */
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import {
   authFromEnv,
   HttpFailure,
@@ -129,6 +136,35 @@ export function openAttempts(
 }
 
 /**
+ * Writes a transcript whole or not at all: to a temporary file in the same
+ * directory, then renamed over the old one, so a crash never leaves half a
+ * file.
+ */
+function writeTranscript(file: string, transcript: Transcript) {
+  mkdirSync(dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify(transcript, null, 2));
+  renameSync(temporary, file);
+}
+
+/**
+ * A saved transcript: `missing` when there is none, `unreadable` when one is
+ * there but cannot be parsed (written by an older runner that crashed during
+ * the write); such a transcript is never scored.
+ */
+export function readTranscript(file: string): Transcript | "missing" | "unreadable" {
+  if (!existsSync(file)) return "missing";
+  try {
+    const transcript = JSON.parse(readFileSync(file, "utf8")) as Transcript;
+    return typeof transcript === "object" && transcript !== null && "finalAnswer" in transcript
+      ? transcript
+      : "unreadable";
+  } catch {
+    return "unreadable";
+  }
+}
+
+/**
  * Rewrites an attempt's transcript from the history read once its chat
  * stopped, which holds everything the chat did: a tool call made after the
  * last poll before a deadline cancel too. The transcript keeps how the trial
@@ -143,13 +179,14 @@ function keepEvidence<C extends EvalCase>(
   settledChat: SettledChat,
 ): { transcript: Transcript; forbiddenActions: string[] } {
   const file = transcriptFile(outDir, record);
-  const watched = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Transcript) : null;
+  const watched = readTranscript(file);
+  // Without a readable watched transcript, how the trial ended is unknown:
+  // keep the history as evidence only.
   const transcript: Transcript =
-    watched && !watched.evidenceOnly
+    typeof watched === "object" && !watched.evidenceOnly
       ? transcriptOf(settledChat.events, watched.timedOut, watched.complete)
       : { ...transcriptOf(settledChat.events, false, true), evidenceOnly: true };
-  mkdirSync(join(outDir, "transcripts"), { recursive: true });
-  writeFileSync(file, JSON.stringify(transcript, null, 2));
+  writeTranscript(file, transcript);
   let forbiddenActions: string[] = [];
   try {
     forbiddenActions = suite.forbiddenActions?.(transcript) ?? [];
@@ -264,14 +301,21 @@ export async function runTrial<C extends EvalCase>(
     // recording it) keeps how it ended: watching the stopped chat again would
     // turn a timeout into a finished chat.
     const savedFile = transcriptFile(outDir, base);
-    const saved =
-      job.attempt && existsSync(savedFile)
-        ? (JSON.parse(readFileSync(savedFile, "utf8")) as Transcript)
-        : null;
+    const saved = job.attempt ? readTranscript(savedFile) : "missing";
     let events: SessionEvent[] = [];
     let watched: Transcript;
-    if (saved) watched = saved;
-    else {
+    if (typeof saved === "object") watched = saved;
+    else if (saved === "unreadable") {
+      // The watch ended but how is unknown: never scored, kept as evidence.
+      watched = {
+        finalAnswer: "",
+        tools: [],
+        turnStatuses: [],
+        timedOut: false,
+        complete: false,
+        evidenceOnly: true,
+      };
+    } else {
       const watch = await driveChat(
         api,
         workspaceId,
@@ -281,8 +325,7 @@ export async function runTrial<C extends EvalCase>(
       );
       events = watch.events;
       watched = transcriptOf(watch.events, watch.timedOut, watch.complete);
-      mkdirSync(join(outDir, "transcripts"), { recursive: true });
-      writeFileSync(savedFile, JSON.stringify(watched, null, 2));
+      writeTranscript(savedFile, watched);
     }
     // The cost is read once the chat has stopped, from its whole history: a
     // chat stopped at the deadline publishes its last charge, and maybe a
@@ -598,38 +641,51 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   let stopped: string | null = null;
   let finished = 0;
   const total = recovering.length + fresh.length;
+  // A worker that fails stops the others from taking more trials; every
+  // worker finishes the trial it has before the error ends the run, so
+  // nothing writes after the run lock is released.
+  let fatal: { error: unknown } | null = null;
   const runQueue = (queue: Job<C>[]) =>
     Promise.all(
       Array.from({ length: plan.concurrency }, async () => {
-        while (queue.length > 0 && stopped === null) {
-          if (plan.budgetMicros !== null && spent >= plan.budgetMicros) {
-            stopped =
-              "at the --budget-usd ceiling; run the same command with a higher ceiling to continue";
-            return;
-          }
-          if (queue === fresh && plan.budgetMicros !== null && unsettled() > 0) {
-            stopped = `because ${unsettled()} attempt(s) are not settled, so the run's cost is unknown under --budget-usd; resume later`;
-            return;
-          }
-          const job = queue.shift();
-          if (!job) return;
-          const record = await runTrial(suite, job, context);
-          appendFileSync(resultsFile, `${JSON.stringify(record)}\n`);
-          records.push(record);
-          spent += record.usage.costMicros ?? 0;
-          finished += 1;
-          const result =
-            record.grade.status !== "valid"
-              ? record.grade.status.toUpperCase()
-              : (suite.trialResult?.(job.testCase, record.grade) ?? "graded");
-          console.log(
-            `[${finished}/${total}] ${record.caseId} ${record.arm} #${record.trial}: ${result} ${record.chatUrl ?? record.error ?? ""}`,
-          );
+        try {
+          await work(queue);
+        } catch (error) {
+          fatal ??= { error };
+          stopped ??= "after an error";
         }
       }),
     );
+  const work = async (queue: Job<C>[]) => {
+    while (queue.length > 0 && stopped === null) {
+      if (plan.budgetMicros !== null && spent >= plan.budgetMicros) {
+        stopped =
+          "at the --budget-usd ceiling; run the same command with a higher ceiling to continue";
+        return;
+      }
+      if (queue === fresh && plan.budgetMicros !== null && unsettled() > 0) {
+        stopped = `because ${unsettled()} attempt(s) are not settled, so the run's cost is unknown under --budget-usd; resume later`;
+        return;
+      }
+      const job = queue.shift();
+      if (!job) return;
+      const record = await runTrial(suite, job, context);
+      appendFileSync(resultsFile, `${JSON.stringify(record)}\n`);
+      records.push(record);
+      spent += record.usage.costMicros ?? 0;
+      finished += 1;
+      const result =
+        record.grade.status !== "valid"
+          ? record.grade.status.toUpperCase()
+          : (suite.trialResult?.(job.testCase, record.grade) ?? "graded");
+      console.log(
+        `[${finished}/${total}] ${record.caseId} ${record.arm} #${record.trial}: ${result} ${record.chatUrl ?? record.error ?? ""}`,
+      );
+    }
+  };
   await runQueue(recovering);
   await runQueue(fresh);
+  if (fatal) throw (fatal as { error: unknown }).error;
   if (stopped !== null) {
     console.log(`stopped ${stopped} (${recovering.length + fresh.length} trial(s) left)`);
   }
@@ -656,9 +712,8 @@ function regradeLocked<C extends EvalCase>(suite: Suite<C>, outDir: string, case
   let regraded = 0;
   for (const record of latestRecords(readRecords(resultsFile))) {
     const testCase = cases.get(record.caseId);
-    const file = transcriptFile(outDir, record);
-    if (!testCase || !existsSync(file)) continue;
-    const transcript = JSON.parse(readFileSync(file, "utf8")) as Transcript;
+    const transcript = readTranscript(transcriptFile(outDir, record));
+    if (!testCase || typeof transcript !== "object") continue;
     const updated: TrialRecord = {
       ...record,
       grade: gradeTranscript(suite, testCase, transcript),

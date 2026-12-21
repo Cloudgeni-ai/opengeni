@@ -113,6 +113,8 @@ type Behaviour = {
   incomplete?: boolean;
   /** Chats that are gone. */
   deleted?: string[];
+  /** Runs before each create is answered; may wait. */
+  beforeCreate?: () => Promise<void>;
 };
 
 /** An API that records every call and keeps which chats are working. */
@@ -132,6 +134,7 @@ function fakeApi(behaviour: Behaviour = {}) {
         return {};
       }
       createKeys.push(body.idempotencyKey ?? "");
+      await behaviour.beforeCreate?.();
       if (behaviour.createWorking) working.add("new-chat");
       const error = behaviour.createError?.();
       if (error) throw error;
@@ -470,6 +473,22 @@ describe("a chat the harness lost track of", () => {
     });
   });
 
+  test("a transcript cut short by a crash does not block resume and is never scored", async () => {
+    const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 100_000) });
+    const dir = runDir(manifest(), [], ["crashed"]);
+    mkdirSync(join(dir, "transcripts"));
+    writeFileSync(transcriptFile(dir, trialRecord({ attempt: "crashed" })), '{"finalAnswer": "hel');
+    await runSuite(plan(dir, api));
+    expect(createKeys).toEqual(["eval-word-crashed"]);
+    const record = readRecords(join(dir, "results.jsonl")).at(-1);
+    expect(record).toMatchObject({
+      attempt: "crashed",
+      grade: { status: "harness_error" },
+      settled: true,
+    });
+    expect(record?.usage.costMicros).toBe(100_000);
+  });
+
   test("an attempt replayed after a crash keeps its timeout", async () => {
     // The runner saved the timed-out transcript, then stopped before recording.
     const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 200_000) });
@@ -590,6 +609,37 @@ describe("one run directory, one run", () => {
     release();
     await runSuite(plan(dir, api));
     expect(createKeys).toHaveLength(1);
+  });
+
+  test("a failing worker lets the others finish before the run lets go of the lock", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    let creates = 0;
+    const { api } = fakeApi({
+      beforeCreate: async () => {
+        if (++creates === 2) await gate;
+      },
+      events: () => finishedChat("hello", 0),
+    });
+    const failing: Suite<WordCase> = {
+      ...suite,
+      trialResult: () => {
+        throw new Error("formatter bug");
+      },
+    };
+    const dir = runDir(manifest({ trials: 2 }), []);
+    const running = runSuite(plan(dir, api, { suite: failing, trials: 2, concurrency: 2 }));
+    let ended = false;
+    void running.catch(() => {}).finally(() => (ended = true));
+    while (readRecords(join(dir, "results.jsonl")).length === 0) await Bun.sleep(5);
+    await Bun.sleep(20);
+    // The first worker failed; the second is still in its create.
+    expect(ended).toBe(false);
+    expect(() => lockRun(dir)).toThrow(/in use/);
+    open();
+    await expect(running).rejects.toThrow(/formatter bug/);
+    expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(2);
+    lockRun(dir)();
   });
 
   test("a crashed holder frees the lock, and two contenders after it get one lock", async () => {
