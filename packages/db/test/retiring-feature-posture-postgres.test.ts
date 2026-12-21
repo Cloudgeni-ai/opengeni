@@ -41,6 +41,19 @@ realTest("the restricted inspector observes the contracted retired schema", asyn
     subscription: false,
     variableSets: false,
   });
+  // Migration 2011's GitHub webhook delivery state is still there, held to
+  // its full contract: readiness passes with it present.
+  expect(
+    posture.tables.find((table) => table.name === "github_webhook_delivery_states"),
+  ).toMatchObject({
+    rlsEnabled: true,
+    rlsForced: true,
+    select: true,
+    insert: true,
+    update: true,
+    delete: true,
+    truncate: false,
+  });
 });
 
 realTest(
@@ -81,6 +94,11 @@ realTest(
     expect(posture.tables.some((table) => (names as readonly string[]).includes(table.name))).toBe(
       false,
     );
+    expect(names).toContain("github_webhook_delivery_states");
+    const [webhookState] = await database!.admin<{ present: boolean }[]>`
+      select to_regclass(${`"${database!.schema}".github_webhook_delivery_states`}) is not null
+        as present`;
+    expect(webhookState!.present).toBe(false);
     // The embedded inspector exits before loading table posture, so its witness
     // must come from pg_catalog, never an empty or RLS-filtered application list.
     const scoped = await assertRuntimeDatabasePosture(client!.db, {

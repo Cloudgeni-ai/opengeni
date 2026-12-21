@@ -1255,6 +1255,11 @@ export const RETIRING_FEATURE_TABLES = {
     "workspace_variable_set_variables",
     "workspace_variable_sets",
   ],
+  // Migration 2011's GitHub webhook reconciler state (attempt ids rounded
+  // past 2^53). 2023's github_webhook_redelivery_states replaced it, and no
+  // release since reads or writes it. Drop it only once a production release
+  // contains this entry and the readiness baseline pin points at it.
+  githubWebhookDeliveryStates: ["github_webhook_delivery_states"],
 } as const;
 const RETIRING_FEATURE_TABLE_NAMES: ReadonlySet<string> = new Set(
   Object.values(RETIRING_FEATURE_TABLES).flat(),
@@ -2478,7 +2483,7 @@ export const FORCE_RLS_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
-  // 2011_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
+  // 2011_github_webhook_delivery_states: unused since 2023; retiring (RETIRING_FEATURE_TABLES).
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
@@ -3099,7 +3104,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
-  // 2011_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
+  // 2011_github_webhook_delivery_states: unused since 2023; retiring (RETIRING_FEATURE_TABLES).
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
