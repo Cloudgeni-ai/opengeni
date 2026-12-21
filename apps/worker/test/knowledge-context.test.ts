@@ -38,6 +38,8 @@ test("skip vague and excluded searches, bound the keyword conjunction", () => {
     "thanks",
     "hello",
     "only use my project docs",
+    "Please don't search Knowledge for client billing details",
+    "Please don’t search Knowledge for client billing details",
     "what about https://example.org?",
     "x".repeat(520),
   ])
@@ -57,6 +59,16 @@ test("overview uses selected source identities, no arbitrary names or empty gran
       { kind: "mcp", id: "attacker" },
     ]),
   ).toEqual(["Notion"]);
+  const limited = [{ ...configs[0]!, allowedTools: ["fetch"] }];
+  expect(selectedSources(limited, [{ kind: "mcp", id: "x", allowedTools: ["search"] }])).toEqual(
+    [],
+  );
+  expect(
+    selectedSources(limited, [{ kind: "mcp", id: "x", allowedTools: ["search", "fetch"] }]),
+  ).toEqual(["Notion"]);
+  expect(
+    selectedSources([{ ...configs[0]!, allowedTools: [] }], [{ kind: "mcp", id: "x" }]),
+  ).toEqual([]);
   expect(workspaceHints({ repositories: 0, skills: 0, sources: [], pointers: [] })).toBeNull();
 });
 test("use the verified eager first-party tool alone, skip approval and frozen attempts", async () => {

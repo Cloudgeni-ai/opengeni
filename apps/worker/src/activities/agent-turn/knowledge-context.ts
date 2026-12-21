@@ -4,7 +4,11 @@ import {
   type SessionEvent,
   type SessionTurn,
 } from "@opengeni/contracts";
-import { PrefixedMcpServer, type PreparedAgentTools } from "@opengeni/runtime";
+import {
+  effectiveMcpAllowedTools,
+  PrefixedMcpServer,
+  type PreparedAgentTools,
+} from "@opengeni/runtime";
 import type { Settings } from "@opengeni/config";
 import { z } from "zod";
 import { isDirectHumanTurnInitiation } from "./admission";
@@ -19,7 +23,7 @@ const filler = new Set(
 export function knowledgeQuery(text: string): string | null {
   if (
     text.length > 512 ||
-    /[`@{}]|:\/\/|\b(?:without|offline|skip|ignore|only|don't|never|not)\b/iu.test(text)
+    /[`@{}]|:\/\/|\b(?:without|offline|skip|ignore|only|don['’]t|never|not)\b/iu.test(text)
   )
     return null;
   const words = [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].filter(
@@ -159,15 +163,13 @@ const providers = new Map([
 ]);
 
 export function selectedSources(servers: Settings["mcpServers"], refs: SessionTurn["tools"]) {
-  const selected = new Set(
-    refs.filter((ref) => ref.allowedTools?.length !== 0).map((ref) => ref.id),
-  );
-  return [
-    ...new Set(
-      servers.flatMap((server) => {
-        const name = providers.get(server.url);
-        return name && selected.has(server.id) && server.allowedTools?.length !== 0 ? [name] : [];
-      }),
-    ),
-  ].sort();
+  const registry = new Map(servers.map((server) => [server.id, server]));
+  const labels = new Set<string>();
+  for (const ref of refs) {
+    const server = registry.get(ref.id);
+    if (!server) continue;
+    const name = providers.get(server.url);
+    if (name && effectiveMcpAllowedTools(server, ref)?.length !== 0) labels.add(name);
+  }
+  return [...labels].sort();
 }

@@ -6095,6 +6095,9 @@ source names are fixed labels for tool selections, never proof of account health
 or authorization. Repository and Skill counts come from the turn. Changes append
 before the user message, unchanged hints deduplicate, and retries reuse the
 frozen item. No titles, excerpts, queries or credentials go into that item.
+A standalone compaction preserves the latest hints without creating new ones.
+Both whole-session and message forks leave hints behind. The destination
+computes its own from its next turn's tool selection and access.
 
 ## Conversation, audit history and retained Knowledge
 

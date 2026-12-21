@@ -782,21 +782,27 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       }
     }
   }
-  const knowledgeHints = workspaceHints({
-    repositories: runtimeResources.filter((resource) => resource.kind === "repository").length,
-    skills: deps.skillCatalog.length,
-    sources: deps.knowledgeSources ?? [],
-    pointers:
-      session.agent?.capabilities.knowledge && turn.source === "user"
-        ? await lookupKnowledge({
-            turn,
-            trigger,
-            servers: preparedTools.mcpServers,
-            configs: mcpServers,
-            signal: cancellationSignal,
-          })
-        : [],
-  });
+  // A standalone checkpoint should preserve the latest hints without
+  // inventing a new selection for a turn with no user message.
+  const knowledgeHints =
+    turn.source === "compaction"
+      ? undefined
+      : workspaceHints({
+          repositories: runtimeResources.filter((resource) => resource.kind === "repository")
+            .length,
+          skills: deps.skillCatalog.length,
+          sources: deps.knowledgeSources ?? [],
+          pointers:
+            session.agent?.capabilities.knowledge && turn.source === "user"
+              ? await lookupKnowledge({
+                  turn,
+                  trigger,
+                  servers: preparedTools.mcpServers,
+                  configs: mcpServers,
+                  signal: cancellationSignal,
+                })
+              : [],
+        });
   // The Skill index, governance and the active workspace's layout reach the
   // model as durable history items before the first turn that sees a new
   // value, never in the system prompt, so a change (governance changes with
@@ -819,7 +825,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       // say there are none); an earlier non-empty index is still replaced.
       omitEmptyCatalog: session.agent != null && deps.skillCatalog.length === 0,
       governance: workspaceGovernance ?? null,
-      knowledgeHints,
+      ...(knowledgeHints !== undefined ? { knowledgeHints } : {}),
       // The person's own instructions, in their own item after governance
       // (which wins on conflict); another person starting a turn adds a short item.
       personalInstructions,
