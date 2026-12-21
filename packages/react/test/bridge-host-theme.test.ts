@@ -168,6 +168,22 @@ function namesRoot(selector: Selector): boolean {
   return found;
 }
 
+/** Opengeni's own theme context on one element: `[data-og-theme]` or `.og-light`. */
+function isThemeContext(selector: Selector): boolean {
+  let combinator = false;
+  let context = false;
+  selector.walkCombinators(() => {
+    combinator = true;
+  });
+  selector.walkAttributes((attribute) => {
+    if (attribute.attribute === "data-og-theme") context = true;
+  });
+  selector.walkClasses((className) => {
+    if (className.value === "og-light") context = true;
+  });
+  return context && !combinator;
+}
+
 /** An og-namespaced class or `data-og-*` attribute: markup only Opengeni renders. */
 function namesOgMarkup(selector: Selector): boolean {
   let found = false;
@@ -295,12 +311,14 @@ describe("Tailwind v4 bridge in a host with its own theme", () => {
     expect([...declared(compiled)].filter((name) => !inBridge.has(name))).toEqual([]);
   });
 
-  test("the session app's speaker palette is scoped to Opengeni's roots", () => {
+  test("the session app's speaker palette is scoped to Opengeni's roots and theme contexts", () => {
     const scopes: string[] = [];
     poisoned.walkDecls(/^--og-chart-\d$/u, (declaration) => {
       const rule = declaration.parent as Rule;
       for (const selector of selectorParser().astSync(rule.selector).nodes) {
-        if (!namesRoot(selector)) scopes.push(selector.toString().trim());
+        if (!namesRoot(selector) && !isThemeContext(selector)) {
+          scopes.push(selector.toString().trim());
+        }
       }
     });
     expect(scopes).toEqual([]);

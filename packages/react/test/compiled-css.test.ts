@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parse, type AtRule, type Declaration } from "postcss";
+import { parse, type AtRule, type Declaration, type Node } from "postcss";
 import selectorParser, { type Selector } from "postcss-selector-parser";
 
 import {
@@ -17,6 +17,7 @@ const compiled = await readFile(compiledPath, "utf8");
 const effectiveTokens = await readFile(join(packageRoot, "styles/effective-tokens.css"), "utf8");
 const tokens = await readFile(join(packageRoot, "styles/tokens.css"), "utf8");
 const sourceBridge = await readFile(join(packageRoot, "styles/index.css"), "utf8");
+const sessionApp = await readFile(join(packageRoot, "styles/session-app.css"), "utf8");
 const parsed = parse(compiled);
 
 function classesIn(node: { walkClasses(callback: (className: { value: string }) => void): void }) {
@@ -89,7 +90,8 @@ function hasTokenRule(property: string, context?: { attribute: string; value: st
     if (!rule.nodes.some((node) => node.type === "decl" && node.prop === property)) return;
     const selectors = selectorParser().astSync(rule.selector).nodes;
     for (const selector of selectors) {
-      if (!classesIn(selector).has("og-root")) continue;
+      // A theme or density context sets its tokens on the context element.
+      if (!context && !classesIn(selector).has("og-root")) continue;
       if (!context) {
         found = true;
         return;
@@ -279,6 +281,53 @@ describe("compiled CSS contract", () => {
     // like any host-page selector (root ancestor or root itself).
     expect(compiled).toContain(":where(.og-root) :where(");
     expect(() => assertScoped(compiled)).not.toThrow();
+  });
+
+  test("theme and density contexts never wait for a root inside them", () => {
+    // `:where([data-og-theme="light"]):has(.og-root)` restyled the context's
+    // whole subtree, often the entire host page, whenever the first root
+    // mounted or the last one unmounted. A context sets its inherited tokens
+    // on itself instead, and everything else stays inside roots.
+    for (const css of [compiled, sessionApp]) {
+      const rootConditions: string[] = [];
+      const contextsOutsideRoots: string[] = [];
+      parse(css).walkRules((rule) => {
+        // Nested rules (`&`) inherit their parent's scope; keyframes have none.
+        let nested = false;
+        for (let node: Node | undefined = rule.parent; node; node = node.parent) {
+          if (node.type === "rule") nested = true;
+          if (node.type === "atrule" && (node as AtRule).name.endsWith("keyframes")) nested = true;
+        }
+        for (const selector of selectorParser().astSync(rule.selector).nodes) {
+          selector.walkPseudos((pseudo) => {
+            if (pseudo.value === ":has" && classesIn(pseudo).has("og-root")) {
+              rootConditions.push(selector.toString().trim());
+            }
+          });
+          if (nested || classesIn(selector).has("og-root")) continue;
+          for (const node of rule.nodes) {
+            if (node.type === "decl" && !/^--_?og-/u.test(node.prop)) {
+              contextsOutsideRoots.push(`${selector.toString().trim()} { ${node.prop} }`);
+            }
+          }
+        }
+      });
+      expect(rootConditions).toEqual([]);
+      expect(contextsOutsideRoots).toEqual([]);
+      expect(() => assertScoped(css)).not.toThrow();
+    }
+    expect(compiled).toContain(':where([data-og-theme="light"]),:where( .og-light) {');
+    expect(sessionApp).toMatch(/:where\(\[data-og-theme="light"\]\),:where\(\s*\.og-light\) \{/u);
+
+    expect(() =>
+      assertScoped(
+        ':where([data-og-theme="light"]) { --og-color-bg: #fff; --_og-color-scheme: light }',
+      ),
+    ).not.toThrow();
+    // Only tokens may sit on a context outside a root, and only on the context itself.
+    expect(() => assertScoped(':where([data-og-theme="light"]) { color-scheme: light }')).toThrow();
+    expect(() => assertScoped(":where(.og-light) p { --og-color-bg: #fff }")).toThrow();
+    expect(() => assertScoped(":where(.host-panel) { --og-color-bg: #fff }")).toThrow();
   });
 
   test("nests only leading-& selectors so host bundlers lower them without :is()", () => {

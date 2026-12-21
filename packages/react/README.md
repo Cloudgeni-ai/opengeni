@@ -582,6 +582,12 @@ put that class on their standalone roots, including portalled menus, dialogs,
 tooltips, and lightboxes. The low-specificity scope covers both the root element
 itself and its descendants, so utilities work in either shape without resetting
 the host document or globally registering Tailwind's `--tw-*` custom properties.
+The one exception is a theme or density context (`data-og-theme`,
+`data-og-density`, `.og-light`, `.og-density-compact`): it sets its inherited
+`--og-*` tokens on the element that carries it, whether or not a root is
+inside yet, so mounting or unmounting a root restyles only that root, never
+the host page around it. Everything else a context sets, such as
+`color-scheme`, applies only inside roots.
 Tailwind runtime variables are initialized per element only inside those roots,
 in Tailwind's lowest cascade layer (`properties`), so host content rendered
 inside a root keeps the values its own layered utilities set, such as a
