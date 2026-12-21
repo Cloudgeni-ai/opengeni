@@ -10,6 +10,7 @@ import { AsyncResource } from "node:async_hooks";
 import { lookup as nodeLookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { isIP } from "node:net";
+import { trackConnectingSockets } from "./connecting-sockets";
 
 export * from "./json-base64";
 export * from "./mcp-oauth-discovery";
@@ -1097,15 +1098,15 @@ function createPinnedAgent(
   dialPinnedAddress = false,
 ): DispatcherLifecycle {
   const lookup = pinnedLookup(addresses);
-  const connector = dialPinnedAddress ? buildConnector({ lookup } as never) : undefined;
+  // The same connector undici builds from `{ lookup }` by default, tracked so
+  // that destroying this one-shot dispatcher also ends a connect in progress.
+  const connector = trackConnectingSockets(buildConnector({ lookup } as never) as never);
   const agent = new Agent({
-    connect: connector
-      ? (((options: Record<string, unknown>, callback: unknown) =>
-          connector(
-            { ...options, hostname: addresses[0]!.address } as never,
-            callback as never,
-          )) as never)
-      : { lookup },
+    connect: ((options: Record<string, unknown>, callback: never) =>
+      connector.connect(
+        dialPinnedAddress ? { ...options, hostname: addresses[0]!.address } : options,
+        callback,
+      )) as never,
   });
   return {
     dispatcher: agent,
@@ -1113,6 +1114,9 @@ function createPinnedAgent(
       await agent.close();
     },
     destroy: async (error) => {
+      connector.abandon(
+        error instanceof Error ? error : new Error("The pinned request was abandoned"),
+      );
       await agent.destroy(error instanceof Error ? error : null);
     },
   };

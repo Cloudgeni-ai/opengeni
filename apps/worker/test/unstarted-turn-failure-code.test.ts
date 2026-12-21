@@ -8,6 +8,7 @@ import {
   TurnExecutionPolicyModelUnavailableError,
 } from "@opengeni/config";
 import { ACCOUNT_DENIED_MESSAGE } from "@opengeni/db/account-denial";
+import { loadDirectModelProviderConnection } from "@opengeni/db";
 import { TurnAdmissionRefusedError } from "../src/activities/agent-turn";
 import {
   codedUnstartedTurnFailure,
@@ -70,6 +71,25 @@ describe("a typed refusal before turn.started keeps its code and origin", () => 
     expect(refusal).toBeInstanceOf(TurnExecutionPolicyModelUnavailableError);
     expect(workflowTurnFailure(throughTemporal(refusal))).toEqual({
       error: "Turn execution policy model is not present in the configured catalog",
+      failureCode: "model_unavailable",
+      failureOrigin: "customer_provider",
+    });
+  });
+
+  test("a deleted direct workspace connection fails as model_unavailable, owned by the customer", async () => {
+    const modelId = "workspace-compatible-0b6f3b52-5d0e-4d4c-9d8f-5f4b1d7c2a11/my-model";
+    const refusal = await loadDirectModelProviderConnection(
+      null as never,
+      getSettings({ OPENGENI_ENV: "test" }),
+      "workspace-1",
+      modelId,
+      [],
+    ).then(
+      () => new Error("expected a refusal"),
+      (error: Error) => error,
+    );
+    expect(workflowTurnFailure(throughTemporal(refusal))).toEqual({
+      error: "This model connection is no longer available",
       failureCode: "model_unavailable",
       failureOrigin: "customer_provider",
     });

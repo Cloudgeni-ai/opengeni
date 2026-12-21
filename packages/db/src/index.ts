@@ -1391,6 +1391,7 @@ import {
   type SandboxPlanLimit,
   type SandboxPlanLimits,
   type Settings,
+  TurnExecutionPolicyModelUnavailableError,
 } from "@opengeni/config";
 import { SandboxTransitionWaitBudget } from "./sandbox-transition-wait";
 import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
@@ -110418,7 +110419,14 @@ export async function loadDirectModelProviderConnection(
   const metadata = (
     connectionMetadata ?? (await listConnectionsMetadata(db, workspaceId, null))
   ).find((candidate) => directModelConnectionSpec(candidate)?.modelId === modelId);
-  if (!metadata) throw new Error("This model connection is no longer available");
+  // The chat's own model connection was removed: the same typed refusal as a
+  // model that left the catalog, so the failed turn records `model_unavailable`.
+  if (!metadata) {
+    throw new TurnExecutionPolicyModelUnavailableError(
+      "This model connection is no longer available",
+      modelId,
+    );
+  }
   const connection = await loadConnectionCredentialForBroker(db, settings, {
     workspaceId,
     connectionId: metadata.id,
