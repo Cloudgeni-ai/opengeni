@@ -1,6 +1,5 @@
 -- deployment-mode: rolling
--- online-safety-exception: explicit-lock: take only the trigger DDL locks, in deletion order with short retries, before installing the statement triggers and seeding workspaces.
--- online-safety-exception: unbatched-data: one empty coverage row per workspace, no scans of either source. The worker backfills independently after release.
+-- online-safety-exception: explicit-lock: take FK and trigger locks in deletion order in short attempts. No workspace scans under DDL locks.
 -- Roll back to the reader release that knows these signatures but uses the
 -- original sources. No billing data is changed. Leave invalidation installed
 -- across rollback so resumed readers cannot trust stale summaries.
@@ -10,7 +9,6 @@ BEGIN
     BEGIN
       PERFORM pg_catalog.set_config('lock_timeout','300ms',true);
       LOCK TABLE workspaces, model_call_facts, usage_events IN SHARE ROW EXCLUSIVE MODE;
-      PERFORM 1 FROM workspaces FOR KEY SHARE;
       EXIT;
     EXCEPTION WHEN lock_not_available THEN
       IF attempt=30 THEN RAISE; END IF;
@@ -21,9 +19,14 @@ END $lock$;
 CREATE TABLE opengeni_private.activity_scopes (
   workspace_id uuid PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
   account_id uuid NOT NULL,
-  through_hour timestamptz NOT NULL DEFAULT '-infinity'
+  through_hour timestamptz NOT NULL DEFAULT '-infinity',
+  retry_after timestamptz
 );
 CREATE INDEX activity_scopes_through ON opengeni_private.activity_scopes(through_hour,workspace_id);
+CREATE INDEX activity_retries ON opengeni_private.activity_scopes(retry_after) WHERE retry_after IS NOT NULL;
+CREATE TABLE opengeni_private.activity_seed (singleton boolean PRIMARY KEY CHECK(singleton), last_id uuid);
+REVOKE ALL ON opengeni_private.activity_seed FROM PUBLIC;
+INSERT INTO opengeni_private.activity_seed VALUES(true,NULL);
 
 -- Independent invalidations: no writer takes the maintenance lock or waits
 -- for another writer's upsert of the same workspace/hour.
@@ -374,8 +377,27 @@ BEGIN
       day_lo timestamptz; day_hi timestamptz;
       closed timestamptz := date_trunc('hour',statement_timestamp(),'UTC');
       advance boolean := false;
+      seed_after uuid; seeded uuid[];
     BEGIN
       PERFORM opengeni_private.session_variable_set_attachments_protocol_v1_active();
+      -- No source DDL locks while visiting old workspaces. Inserts after
+      -- activation have their own trigger, even behind this cursor. Never
+      -- skip a deleting workspace: its deletion could still roll back.
+      SELECT last_id INTO seed_after FROM opengeni_private.activity_seed FOR UPDATE SKIP LOCKED;
+      IF FOUND THEN
+        WITH page AS MATERIALIZED (
+          SELECT id,account_id FROM %1$I.workspaces WHERE seed_after IS NULL OR id>seed_after
+          ORDER BY id LIMIT 256 FOR KEY SHARE NOWAIT
+        ), added AS (
+          INSERT INTO opengeni_private.activity_scopes(workspace_id,account_id)
+          SELECT id,account_id FROM page ON CONFLICT DO NOTHING
+        ) SELECT array_agg(id ORDER BY id) INTO seeded FROM page;
+        IF cardinality(seeded)=256 THEN
+          UPDATE opengeni_private.activity_seed SET last_id=seeded[256];
+          RETURN true;
+        END IF;
+        DELETE FROM opengeni_private.activity_seed;
+      END IF;
       -- Take source locks before scope locks, including during TRUNCATE.
       LOCK TABLE %1$I.model_call_facts, %1$I.usage_events IN ACCESS SHARE MODE;
       -- Alternate the two queues under sustained corrections. A forward step
@@ -383,6 +405,7 @@ BEGIN
       IF random()<0.5 THEN
         SELECT s.account_id,s.workspace_id,s.through_hour INTO a,w,lo
         FROM opengeni_private.activity_scopes s WHERE s.through_hour<'infinity'
+          AND (s.retry_after IS NULL OR s.retry_after<=statement_timestamp())
         ORDER BY s.through_hour,s.workspace_id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
         advance:=FOUND;
       END IF;
@@ -402,15 +425,30 @@ BEGIN
         )
         SELECT s.account_id,s.workspace_id,k.hour INTO a,w,lo
         FROM keys k JOIN opengeni_private.activity_scopes s ON s.workspace_id=k.workspace_id
-        WHERE k.hour<s.through_hour ORDER BY k.depth LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED;
+        WHERE k.hour<s.through_hour AND (s.retry_after IS NULL OR s.retry_after<=statement_timestamp())
+        ORDER BY k.depth LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED;
+        -- A single failed scope can occupy all 32 keys. During cooldown
+        -- only, seek one dirty key per other workspace instead of scanning
+        -- the failed workspace's backlog of duplicate markers.
+        IF NOT FOUND AND EXISTS (SELECT FROM opengeni_private.activity_scopes WHERE retry_after>statement_timestamp()) THEN
+          SELECT s.account_id,s.workspace_id,k.hour INTO a,w,lo
+          FROM opengeni_private.activity_scopes s CROSS JOIN LATERAL (
+            SELECT d.hour FROM opengeni_private.activity_dirty_hours d
+            WHERE d.workspace_id=s.workspace_id AND d.account_id=s.account_id
+              AND d.hour<least(closed,s.through_hour) ORDER BY d.hour LIMIT 1
+          ) k WHERE s.retry_after IS NULL OR s.retry_after<=statement_timestamp()
+          LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED;
+        END IF;
         IF NOT FOUND THEN
           SELECT s.account_id,s.workspace_id,s.through_hour INTO a,w,lo
           FROM opengeni_private.activity_scopes s WHERE s.through_hour<'infinity'
+            AND (s.retry_after IS NULL OR s.retry_after<=statement_timestamp())
           ORDER BY s.through_hour,s.workspace_id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
           IF NOT FOUND THEN RETURN false; END IF;
           advance:=true;
         END IF;
       END IF;
+      BEGIN
       PERFORM set_config('opengeni.account_id',a::text,true),set_config('opengeni.workspace_id',w::text,true),
         set_config('opengeni.subject_id','',true),set_config('opengeni.initiating_human_subject_id','',true);
       INSERT INTO opengeni_private.insights_fact_read_runtime_capabilities
@@ -490,9 +528,8 @@ BEGIN
           AND c.session_id=m.session_id AND c.provider=m.provider AND c.model=m.model
           AND c.billing_path=m.billing_path AND c.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id;
       END IF;
-      IF advance THEN
-        UPDATE opengeni_private.activity_scopes SET through_hour=hi WHERE workspace_id=w AND account_id=a;
-      END IF;
+      UPDATE opengeni_private.activity_scopes SET through_hour=CASE WHEN advance THEN hi ELSE through_hour END,
+        retry_after=NULL WHERE workspace_id=w AND account_id=a AND (advance OR retry_after IS NOT NULL);
       DELETE FROM opengeni_private.insights_fact_read_runtime_capabilities
         WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id_if_assigned()
           AND capability_kind IN ('model_call_facts','usage_events');
@@ -500,6 +537,15 @@ BEGIN
         set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true),
         set_config('opengeni.subject_id',coalesce(previous_subject,''),true),
         set_config('opengeni.initiating_human_subject_id',coalesce(previous_human,''),true);
+      EXCEPTION WHEN query_canceled OR data_exception OR integrity_constraint_violation OR lock_not_available THEN
+        -- The inner subtransaction (including the capability and GUCs) has
+        -- rolled back. Commit only the cooldown; NULL tells the caller to
+        -- surface the failure *after* this transaction has committed.
+        UPDATE opengeni_private.activity_scopes SET retry_after=clock_timestamp()+interval '5 minutes'
+          WHERE workspace_id=w AND account_id=a;
+        RAISE WARNING 'Activity replacement deferred (SQLSTATE %%)', SQLSTATE;
+        RETURN NULL;
+      END;
       RETURN true;
     END $$
   $ddl$,data_schema);
@@ -576,7 +622,6 @@ CREATE TRIGGER activity_reset AFTER TRUNCATE ON model_call_facts
 REVOKE ALL ON FUNCTION opengeni_insights_internal.activity_new_scope() FROM PUBLIC;
 CREATE TRIGGER activity_new_scope AFTER INSERT ON workspaces
   FOR EACH ROW EXECUTE FUNCTION opengeni_insights_internal.activity_new_scope();
-INSERT INTO opengeni_private.activity_scopes(workspace_id,account_id) SELECT id,account_id FROM workspaces;
 
 DO $grant$
 DECLARE application_role text;

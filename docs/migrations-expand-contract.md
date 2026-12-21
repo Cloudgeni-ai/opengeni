@@ -354,8 +354,13 @@ creates and grants them together, only after both production and the pin
 contain #9017. The previous binary reads the original facts. New readers
 also use those facts for uncovered, dirty and partial hours. To roll back,
 return to the compatible binary and leave the tables and invalidation
-triggers in place. Re-run the new provisioner on a subsequent upgrade if
-the previous provisioner has withheld the grants again.
+triggers in place. If the previous provisioner withholds all three grants
+again, mixed replicas use original readers and pause folding. Re-run the
+new provisioner on upgrade. Verify the three grants together and check
+activity_scopes.retry_after and activity_dirty_hours before judging latency.
+The worker seeds existing workspaces by primary key after DDL commits. A
+failed replacement rolls back before the worker records a per-workspace
+cooldown; all affected intervals still use source data.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 Pin only the binary production really runs

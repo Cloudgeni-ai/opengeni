@@ -4489,6 +4489,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "activity_usage_hours",
     "activity_dirty_hours",
     "activity_scopes",
+    "activity_seed",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4541,9 +4542,14 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     expect(activity).toHaveLength(3);
     expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
     for (const entry of activity) entry.execute = false;
-    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual(
-      activity.map((entry) => `runtime role lacks EXECUTE on private routine ${entry.name}`),
+    const degraded = activity.map(
+      (entry) => `runtime role lacks EXECUTE on private routine ${entry.name}`,
     );
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual(degraded);
+    expect(runtimePosture.classifyRuntimeDatabasePosture(posture, eventOptions)).toEqual({
+      fatal: [],
+      degraded,
+    });
     posture.privateTables = posture.privateTables.filter(
       (table) => !table.name.startsWith("activity_"),
     );

@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 
 import type { Database } from "./database";
 import { rlsContextForWorkspace, withRlsContext } from "./database";
+import { withActivityProjection } from "./insights-activity-maintenance";
 import { INSIGHTS_WARM_GROUP_UUID_RE, type WarmGroupAggregate } from "./insights";
 
 export type WorkspaceInsightsUsageBundleInput = {
@@ -93,6 +94,16 @@ export async function readWorkspaceInsightsUsageBundle(
   db: Database,
   input: WorkspaceInsightsUsageBundleInput,
 ): Promise<WorkspaceInsightsUsageBundle> {
+  return await withActivityProjection(db, "usage", (available) =>
+    usageBundle(db, input, available),
+  );
+}
+
+async function usageBundle(
+  db: Database,
+  input: WorkspaceInsightsUsageBundleInput,
+  available: boolean,
+): Promise<WorkspaceInsightsUsageBundle> {
   const context = await rlsContextForWorkspace(db, input.workspaceId);
   // Group on the truncated timestamp; format only the grouped buckets.
   const unit = input.granularity === "hour" ? sql`'hour'` : sql`'day'`;
@@ -102,10 +113,13 @@ export async function readWorkspaceInsightsUsageBundle(
       ? sql`to_char(bucket, 'YYYY-MM-DD"T"HH24:00')`
       : sql`to_char(bucket, 'YYYY-MM-DD')`;
   const warmGroupLimit = Math.max(1, Math.min(input.warmGroupLimit ?? 24, 100));
+  const projection = available
+    ? sql`opengeni_private.activity_usage_hours_v1`
+    : sql`opengeni_private.complete_workspace_insights_usage_projection`;
   const currentProjection =
     input.granularity === "hour" && +input.until - +input.since >= 86_400_000
       ? sql`opengeni_private.complete_workspace_insights_usage_projection`
-      : sql`opengeni_private.activity_usage_hours_v1`;
+      : projection;
 
   return await withRlsContext(db, context, async (scopedDb) => {
     const [row] = await scopedDb.execute<RawUsageBundleRow>(sql`
@@ -150,7 +164,7 @@ export async function readWorkspaceInsightsUsageBundle(
           coalesce(sum(usage_row.quantity) filter (
             where usage_row.event_type = 'sandbox.warm_seconds'
           ), 0) as prior_warm_seconds
-        from opengeni_private.activity_usage_hours_v1(
+        from ${projection}(
           ${input.workspaceId},
           ${input.priorSince.toISOString()}::timestamp with time zone,
           ${input.priorUntil.toISOString()}::timestamp with time zone,
@@ -164,7 +178,7 @@ export async function readWorkspaceInsightsUsageBundle(
           coalesce(sum(usage_row.quantity) filter (
             where usage_row.event_type = 'agent_run.created'
           ), 0) as agent_runs_used
-        from opengeni_private.activity_usage_hours_v1(
+        from ${projection}(
           ${input.workspaceId},
           ${input.monthSince.toISOString()}::timestamp with time zone,
           'infinity'::timestamp with time zone,
@@ -178,7 +192,7 @@ export async function readWorkspaceInsightsUsageBundle(
         select warm_group_id as group_id, warm_seconds
         from current_grouped
         where not by_bucket and warm_group_id is not null
-        order by warm_seconds desc
+        order by warm_seconds desc, warm_group_id
         limit ${Math.max(warmGroupLimit * 4, warmGroupLimit)}
       )
       select

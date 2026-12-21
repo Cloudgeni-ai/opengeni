@@ -430,6 +430,7 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_chat_dims",
   ],
   "maintain_activity_hours_v1()": [
+    "opengeni_private.activity_seed",
     "opengeni_private.activity_model_hours",
     "opengeni_private.activity_usage_hours",
     "opengeni_private.activity_dirty_hours",

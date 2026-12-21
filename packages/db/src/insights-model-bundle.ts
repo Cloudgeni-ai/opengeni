@@ -3,6 +3,7 @@ import type { WorkspaceInsightsSnapshot } from "@opengeni/contracts";
 
 import type { Database } from "./database";
 import { rlsContextForWorkspace, withRlsContext } from "./database";
+import { withActivityProjection } from "./insights-activity-maintenance";
 import type {
   ModelCallFactAggregateRow,
   ModelCallFactSeriesAggregate,
@@ -314,6 +315,16 @@ export async function readWorkspaceInsightsModelBundle(
   db: Database,
   input: WorkspaceInsightsModelBundleInput,
 ): Promise<WorkspaceInsightsModelBundle> {
+  return await withActivityProjection(db, "model", (available) =>
+    modelBundle(db, input, available),
+  );
+}
+
+async function modelBundle(
+  db: Database,
+  input: WorkspaceInsightsModelBundleInput,
+  available: boolean,
+): Promise<WorkspaceInsightsModelBundle> {
   const context = await rlsContextForWorkspace(db, input.workspaceId);
   // Group on the truncated timestamp; format only the grouped buckets.
   const unit = input.granularity === "hour" ? sql`'hour'` : sql`'day'`;
@@ -330,7 +341,9 @@ export async function readWorkspaceInsightsModelBundle(
   // Today always spans less than 24h. Internal users requesting hourly
   // buckets across whole days must not consume daily totals.
   const perCall =
-    narrowed || (input.granularity === "hour" && +input.until - +input.since >= 86_400_000);
+    !available ||
+    narrowed ||
+    (input.granularity === "hour" && +input.until - +input.since >= 86_400_000);
   // Detail rows are separate from amounts (zero calls), so recent rows never
   // participate in grouping. A narrowed request retains the per-call reader.
   const factRows = (since: Date, until: Date, recent: boolean) =>

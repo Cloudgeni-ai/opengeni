@@ -293,6 +293,40 @@ function instrumentedDb(statements: string[]): { db: Database; close: () => Prom
 }
 
 describe("Workspace Insights usage bundle", () => {
+  test("equal warm groups use the same ID ordering before and after the candidate limit and folding", async () => {
+    if (!shared || !client) return;
+    const { workspaceId, ownerSubjectId, input } = await fixture();
+    const groups =
+      await shared.admin`with ids as materialized (select gen_random_uuid() as id from generate_series(1,160))
+      insert into sessions(id,account_id,workspace_id,initial_message,model,reasoning_effort,latency_mode,
+        sandbox_backend,sandbox_group_id,tool_policy,root_session_id,status,visibility)
+      select ids.id,w.account_id,w.id,'tie','test','medium','standard','none',ids.id,
+        '{"mode":"explicit","inheritedFromSessionId":null}',ids.id,'idle','workspace_shared'
+      from ids cross join workspaces w where w.id=${workspaceId} returning id`;
+    const ids = groups.map((group) => String(group.id)).sort();
+    const until = new Date(Date.now() - 86400000),
+      since = new Date(+until - 86400000);
+    await shared.admin`insert into usage_events(account_id,workspace_id,event_type,quantity,unit,session_id,
+        source_resource_id,idempotency_key,occurred_at)
+      select account_id,workspace_id,'sandbox.warm_seconds',600,'seconds',id,id::text||':1',id::text,
+        ${until}::timestamptz-interval '12 hours' from sessions where workspace_id=${workspaceId} and id in ${shared.admin(ids)}`;
+    const read = async () =>
+      withSessionRlsActorContext({ subjectId: ownerSubjectId }, async () =>
+        (
+          await readWorkspaceInsightsUsageBundle(client!.db, { ...input, since, until })
+        ).warmGroups.map((group) => group.groupId),
+      );
+    expect(await read()).toEqual(ids.slice(0, 24));
+    await shared.admin.begin(async (tx) => {
+      await tx`select set_config('opengeni.session_variable_set_attachments_v1','1',true)`;
+      await tx`select opengeni_private.maintain_activity_hours_v1() from generate_series(1,16)`;
+      const [row] = await tx`select count(*)::int as n from opengeni_private.activity_usage_hours
+        where workspace_id=${workspaceId} and not daily and quantity=600`;
+      expect(row?.n).toBe(160);
+    });
+    expect(await read()).toEqual(ids.slice(0, 24));
+  });
+
   test("Activity usage keeps complete amounts but only shows accessible warm groups", async () => {
     if (!shared || !client) return;
     const { workspaceId: w, ownerSubjectId } = await fixture();
