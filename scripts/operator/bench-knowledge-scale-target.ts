@@ -3,6 +3,7 @@
  * database from the shared test harness (the default), or a database the
  * operator names, such as staging. Never production.
  */
+import { databaseServiceName, writerApplicationName } from "@opengeni/db";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 
@@ -13,6 +14,12 @@ export type BenchTarget = {
   appUrl: string;
   /** The application role's name, for the timeout watchdog. */
   appRole: string;
+  /**
+   * The service name this run's application connections must use
+   * (`createDb(appUrl, { serviceName })`): unique to the run, so the timeout
+   * watchdog cancels this run's searches and nothing else on a shared database.
+   */
+  serviceName: string;
   /** A disposable database of its own, dropped by `release`. */
   disposable: boolean;
   /** The `search_path` to give application connections, when one was named. */
@@ -70,6 +77,58 @@ function userName(url: string): string {
   return decodeURIComponent(new URL(url).username);
 }
 
+/** A service name unique to this run; PGAPPNAME would replace it, so it is refused. */
+function runServiceName(): string {
+  const name = `knowledge-bench-${crypto.randomUUID().slice(0, 8)}`;
+  if (databaseServiceName(name) !== name)
+    throw new Error(
+      "PGAPPNAME is set: it would replace this run's application_name, which the timeout watchdog uses to find only this run's searches. Unset it.",
+    );
+  return name;
+}
+
+/**
+ * Proves that the privileged and the application URL reach the same database
+ * of the same server: the privileged connection takes an advisory lock on a
+ * random key, and the application connection must see exactly that lock, held
+ * by that backend, in its own database. Two servers that both have a database
+ * of the same name fail this, as do two databases of one server. `pg_locks` is
+ * readable by every role, so the check needs no privilege beyond logging in.
+ */
+export async function verifySameDatabase(
+  admin: postgres.Sql,
+  appUrl: string,
+  searchPath?: string,
+): Promise<void> {
+  const key = String(BigInt.asUintN(62, crypto.getRandomValues(new BigUint64Array(1))[0]!));
+  const holder = await admin.reserve();
+  const app = postgres(appUrl, {
+    max: 1,
+    onnotice: () => undefined,
+    connection: {
+      application_name: "knowledge-bench-target-check",
+      ...(searchPath ? { search_path: searchPath } : {}),
+    },
+  });
+  try {
+    const [held] = await holder<{ pid: number }[]>`
+      SELECT pg_backend_pid() AS pid FROM (SELECT pg_advisory_lock(${key}::bigint)) locked`;
+    const [seen] = await app<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM pg_locks
+      WHERE locktype = 'advisory' AND granted AND pid = ${held!.pid}
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        AND classid::bigint * 4294967296 + objid::bigint = ${key}::bigint`;
+    if (seen?.count !== 1)
+      throw new Error(
+        "--database-url and --app-database-url do not reach the same database: the application connection cannot see a lock the privileged connection holds. Check both URLs point at one server and one database.",
+      );
+  } finally {
+    await holder`SELECT pg_advisory_unlock(${key}::bigint)`.catch(() => undefined);
+    holder.release();
+    await app.end();
+  }
+}
+
 export async function openTarget(label: string, options: TargetOptions): Promise<BenchTarget> {
   if (options.databaseUrl) {
     if (!options.appDatabaseUrl)
@@ -81,15 +140,23 @@ export async function openTarget(label: string, options: TargetOptions): Promise
       );
     if (databaseName(options.appDatabaseUrl) !== name)
       throw new Error("--database-url and --app-database-url name different databases");
+    const serviceName = runServiceName();
     const admin = postgres(options.databaseUrl, {
       max: 4,
       onnotice: () => undefined,
       ...(options.searchPath ? { connection: { search_path: options.searchPath } } : {}),
     });
+    try {
+      await verifySameDatabase(admin, options.appDatabaseUrl, options.searchPath);
+    } catch (error) {
+      await admin.end();
+      throw error;
+    }
     return {
       admin,
       appUrl: options.appDatabaseUrl,
       appRole: userName(options.appDatabaseUrl),
+      serviceName,
       disposable: false,
       searchPath: options.searchPath,
       release: async () => {
@@ -99,6 +166,7 @@ export async function openTarget(label: string, options: TargetOptions): Promise
   }
   if (options.appDatabaseUrl || options.confirmWrite)
     throw new Error("--app-database-url and --confirm-write go with --database-url");
+  const serviceName = runServiceName();
   const shared = await acquireSharedTestDatabase(label);
   if (!shared)
     throw new Error(
@@ -108,6 +176,7 @@ export async function openTarget(label: string, options: TargetOptions): Promise
     admin: shared.admin,
     appUrl: shared.appUrl,
     appRole: userName(shared.appUrl),
+    serviceName,
     disposable: true,
     searchPath: undefined,
     release: () => shared.release(),
@@ -115,18 +184,20 @@ export async function openTarget(label: string, options: TargetOptions): Promise
 }
 
 /**
- * Cancels any search of the application role that has run longer than
- * `timeoutMs`, so one slow search cannot hold a benchmark for an hour. The
- * driver then rejects that search with SQLSTATE 57014, which
- * `isCancelledSearch` recognizes. Cancelling needs the privileged connection
- * to be a superuser, a member of the application role or of
- * `pg_signal_backend`; without that a timeout is only noticed when the search
- * returns.
+ * Cancels a search of this run that has run longer than `timeoutMs`, so one
+ * slow search cannot hold a benchmark for an hour. The driver then rejects
+ * that search with SQLSTATE 57014, which `isCancelledSearch` recognizes. Only
+ * this run's connections are candidates: they carry its `application_name`
+ * (from `target.serviceName`), so product searches on a shared database are
+ * never cancelled. Cancelling needs the privileged connection to be a
+ * superuser, a member of the application role or of `pg_signal_backend`;
+ * without that a timeout is only noticed when the search returns.
  */
 export function startSearchWatchdog(
-  target: Pick<BenchTarget, "admin" | "appRole">,
+  target: Pick<BenchTarget, "admin" | "appRole" | "serviceName">,
   timeoutMs: number,
 ): () => Promise<void> {
+  const applicationName = writerApplicationName(target.serviceName);
   const state = { running: true };
   const loop = (async () => {
     while (state.running) {
@@ -135,6 +206,7 @@ export function startSearchWatchdog(
       try {
         await target.admin`SELECT pg_cancel_backend(pid) FROM pg_stat_activity
           WHERE datname=current_database() AND usename=${target.appRole} AND state='active'
+            AND application_name=${applicationName}
             AND query_start < clock_timestamp() - make_interval(secs => ${timeoutMs / 1_000})
             AND query ILIKE '%knowledge_entry_read%'`;
       } catch {

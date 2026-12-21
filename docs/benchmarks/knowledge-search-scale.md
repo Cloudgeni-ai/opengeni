@@ -190,7 +190,8 @@ as the restricted application role. It is how a search redesign is measured: it 
   that already holds Knowledge);
 - p50, p95 and p99 of one whole search call for `keyword`, `vector` and `hybrid`, for
   each reader, with 3 passages per entry and 5 results, as the Knowledge tools ask;
-- searches per second and latency with 1, 4 and 16 searches at once, for one reader;
+- searches per second and latency with 1, 4 and 16 searches at once, for one reader
+  (`--concurrency-reader`, which must be one of `--readers`);
 - with `indexing`, how fast the real worker pass indexes queued jobs (below).
 
 A search that runs longer than `--timeout-seconds` (default 120) is cancelled by a
@@ -214,7 +215,9 @@ Each tier writes one JSON line per measurement to standard output; `--out` also
 writes `results.json` and `summary.md`. Options: `--help`.
 
 Against a staging database, give a privileged URL to seed with, the application
-role's URL to search with, and the database name again:
+role's URL to search with, and the database name again. Before writing anything the
+run checks that both URLs reach the same database: the privileged connection holds an
+advisory lock on a random key and the application connection must see it.
 
 ```sh
 bun scripts/operator/bench-knowledge-scale-tiers.ts search --tiers 1m \
@@ -242,7 +245,8 @@ back to the operating system only when nothing was written after them (see
 must be able to insert into the Knowledge tables under row-level security (the seeder sets the
 organization and workspace settings for each batch), and to cancel the application
 role's backends for the timeout watchdog (superuser, a member of the application
-role, or `pg_signal_backend`). Other organizations' Knowledge is in the same tables,
+role, or `pg_signal_backend`). The watchdog cancels only this run's searches, found
+by the `application_name` the run gives its connections, never product traffic. Other organizations' Knowledge is in the same tables,
 so on staging the table sizes are the difference the tier made, and the searches
 compete with real traffic. Never point it at production.
 

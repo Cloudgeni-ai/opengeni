@@ -10,7 +10,10 @@
  * Layout: `<dir>/<model>-<dims>/<shard>.keys` holds 32-byte SHA-256 keys and
  * `<shard>.f16` the vectors in the same order, little-endian float16. A write
  * appends the vector before its key, so a cut-off write leaves no key without
- * its vector; on load, a shard counts only records that have both.
+ * its vector. A shard counts only records that have both, and both files are
+ * cut back to those records when the cache opens and before every append: the
+ * bytes of a cut-off write are removed, so the next record's key can never be
+ * matched with an orphaned vector.
  */
 import { createHash } from "node:crypto";
 import {
@@ -22,6 +25,7 @@ import {
   readFileSync,
   readSync,
   statSync,
+  truncateSync,
 } from "node:fs";
 import { join } from "node:path";
 
@@ -127,6 +131,7 @@ export class EmbeddingCache {
           record,
         });
       this.counts[shard] = records;
+      this.repair(shard);
     }
   }
 
@@ -171,6 +176,7 @@ export class EmbeddingCache {
       unique.forEach((item, position) =>
         vectors.set(encodeFloat16(item.vector), position * this.recordBytes),
       );
+      this.repair(shard);
       appendFileSync(this.path(shard, "f16"), vectors);
       appendFileSync(
         this.path(shard, "keys"),
@@ -186,6 +192,21 @@ export class EmbeddingCache {
   close(): void {
     for (const descriptor of this.descriptors.values()) closeSync(descriptor);
     this.descriptors.clear();
+  }
+
+  /**
+   * Cuts both files of a shard back to its complete records, removing what a
+   * cut-off write left behind (a vector without its key, or part of either).
+   */
+  private repair(shard: number): void {
+    const records = this.counts[shard]!;
+    for (const [extension, bytes] of [
+      ["keys", records * 32],
+      ["f16", records * this.recordBytes],
+    ] as const) {
+      const file = this.path(shard, extension);
+      if (existsSync(file) && statSync(file).size > bytes) truncateSync(file, bytes);
+    }
   }
 
   private path(shard: number, extension: "keys" | "f16"): string {

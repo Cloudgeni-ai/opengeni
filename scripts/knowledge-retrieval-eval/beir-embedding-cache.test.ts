@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, statSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -109,5 +109,35 @@ describe("the on-disk cache", () => {
     const keys = join(root, "model-4", `${shard}.keys`);
     truncateSync(keys, statSync(keys).size - 1);
     expect(new EmbeddingCache(root, "model", 4).size).toBe(0);
+  });
+
+  test("a vector left without its key is removed, so the next key gets its own vector", () => {
+    const root = scratch();
+    const first = cacheKey("model", "first");
+    // A second text in the same shard, so both records share one pair of files.
+    let n = 0;
+    let second = cacheKey("model", `second ${n}`);
+    while (second.slice(0, 2) !== first.slice(0, 2)) second = cacheKey("model", `second ${++n}`);
+    const cache = new EmbeddingCache(root, "model", 4);
+    cache.putMany([{ key: first, vector: unit(4, 0) }]);
+    cache.close();
+    // A write that stopped after its vector and before its key.
+    const vectors = join(root, "model-4", `${first.slice(0, 2)}.f16`);
+    appendFileSync(vectors, encodeFloat16(unit(4, 3)));
+    appendFileSync(vectors, new Uint8Array([1, 2, 3]));
+
+    const reopened = new EmbeddingCache(root, "model", 4);
+    expect(reopened.size).toBe(1);
+    expect(statSync(vectors).size).toBe(4 * 2);
+    reopened.putMany([{ key: second, vector: unit(4, 2) }]);
+    const near = (actual: Float32Array | null, expected: number[]) =>
+      expected.forEach((value, index) => expect(actual![index]).toBeCloseTo(value, 2));
+    near(reopened.get(second), unit(4, 2));
+    near(reopened.get(first), unit(4, 0));
+    reopened.close();
+
+    const again = new EmbeddingCache(root, "model", 4);
+    near(again.get(second), unit(4, 2));
+    again.close();
   });
 });

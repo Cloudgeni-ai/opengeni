@@ -48,6 +48,7 @@ import { parseTierSizes, summarizeLatencies } from "../operator/bench-knowledge-
 import {
   checkBudget,
   costUsd,
+  countedTokens,
   DEFAULT_BUDGET_USD,
   pricePerMillion,
   SpendLedger,
@@ -359,26 +360,23 @@ async function fillCache(input: {
   const started = performance.now();
   const reserve = tokenPacer(local ? 0 : options.maxTokensPerMinute);
   await pool(batches, options.embedConcurrency, async (batch) => {
-    const estimate = local
-      ? 0
-      : costUsd(
-          batch.reduce((sum, [, text]) => sum + tokensOf(text), 0),
-          price,
-        );
+    const estimateTokens = local ? 0 : batch.reduce((sum, [, text]) => sum + tokensOf(text), 0);
+    const estimate = costUsd(estimateTokens, price);
     const check = checkBudget({
       spentUsd: ledger.total(),
       estimateUsd: estimate,
       budgetUsd: options.budgetUsd,
     });
     if (!check.allowed) throw new Error(check.message);
-    let reported: number | null = null;
+    // One entry per provider usage report; null when a response carried no count.
+    const reports: (number | null)[] = [];
     for (let attempt = 0; ; attempt += 1) {
       // Every attempt counts against the pace: a refused request was still sent.
-      await reserve(local ? 0 : batch.reduce((sum, [, text]) => sum + tokensOf(text), 0));
+      await reserve(estimateTokens);
       try {
         const vectors = await withEmbeddingUsageSink(
           (usage) => {
-            reported = (reported ?? 0) + (usage.inputTokens ?? 0);
+            reports.push(usage.inputTokens ?? null);
           },
           () => embedder.embedMany(batch.map(([, text]) => text)),
         );
@@ -391,15 +389,13 @@ async function fillCache(input: {
         await Bun.sleep(Math.min(60_000, 2_000 * 2 ** attempt));
       }
     }
-    const tokensCounted: number = local
-      ? 0
-      : (reported ?? Math.round((estimate / price) * 1_000_000));
-    const usd = costUsd(tokensCounted, price);
+    const counted = countedTokens(reports, estimateTokens);
+    const usd = local ? 0 : costUsd(counted.tokens, price);
     if (!local)
       ledger.record({
         model: cache.model,
-        tokens: tokensCounted,
-        counted: reported === null ? "estimate" : "provider",
+        tokens: counted.tokens,
+        counted: counted.counted,
         usd,
         note: input.label,
       });
@@ -634,6 +630,7 @@ async function main() {
 
   const target = await openTarget(`knowledge-beir-${options.dataset}`, {});
   const client = createDb(target.appUrl, {
+    serviceName: target.serviceName,
     max: Math.max(options.parallel, options.saveParallel, options.indexPasses * 2) + 2,
   });
   const stopWatchdog = startSearchWatchdog(target, options.timeoutMs);

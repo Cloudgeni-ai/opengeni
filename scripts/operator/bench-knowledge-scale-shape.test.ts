@@ -8,6 +8,7 @@ import {
   layoutBounds,
   layoutFraction,
   parseTierSizes,
+  pickReaders,
   percentile,
   SINGLE_WORKSPACE_LAYOUT,
   summarizeLatencies,
@@ -134,5 +135,26 @@ describe("latency summaries", () => {
     expect(keepSampling({ ...base, taken: 2, spentMs: 5_000 })).toBe(true);
     expect(keepSampling({ ...base, taken: 3, spentMs: 5_000 })).toBe(false);
     expect(keepSampling({ ...base, taken: 0, spentMs: 0, timedOut: true })).toBe(false);
+  });
+});
+
+describe("pickReaders", () => {
+  const names = ["large", "medium", "small", "tiny", "empty"];
+  test("defaults: every reader, the first one runs concurrently", () => {
+    expect(pickReaders(names, null, null)).toEqual({ readers: names, concurrencyReader: "large" });
+  });
+  test("readers keep layout order and the first timed reader is the default", () => {
+    expect(pickReaders(names, ["small", "medium"], null)).toEqual({
+      readers: ["medium", "small"],
+      concurrencyReader: "medium",
+    });
+    expect(pickReaders(names, ["small", "large"], "small").concurrencyReader).toBe("small");
+  });
+  test("a concurrency reader left out of --readers is refused, not swapped", () => {
+    expect(() => pickReaders(names, ["small"], "large")).toThrow(/not among --readers/);
+  });
+  test("unknown names are refused", () => {
+    expect(() => pickReaders(names, ["huge"], null)).toThrow(/no reader "huge"/);
+    expect(() => pickReaders(names, null, "huge")).toThrow(/no reader "huge"/);
   });
 });

@@ -167,6 +167,30 @@ export function visibleShares(layout: VisibilityLayout): { name: string; visible
   }));
 }
 
+/**
+ * The readers to time, in layout order, and the reader whose searches run
+ * concurrently. The concurrency reader must be one of the timed readers: its
+ * single-search p50 decides whether a mode's concurrency run is worth doing,
+ * so a reader left out of `--readers` would have no p50 to decide by. Default:
+ * the first timed reader.
+ */
+export function pickReaders(
+  layoutNames: readonly string[],
+  readers: readonly string[] | null,
+  concurrencyReader: string | null,
+): { readers: string[]; concurrencyReader: string } {
+  for (const name of [...(readers ?? []), ...(concurrencyReader ? [concurrencyReader] : [])])
+    if (!layoutNames.includes(name))
+      throw new Error(`no reader "${name}" in this layout: ${layoutNames.join(", ")}`);
+  const timed = layoutNames.filter((name) => !readers || readers.includes(name));
+  if (!timed.length) throw new Error("--readers names no reader");
+  if (concurrencyReader && !timed.includes(concurrencyReader))
+    throw new Error(
+      `--concurrency-reader ${concurrencyReader} is not among --readers (${timed.join(", ")}): add it, so its single-search p50 is measured, or pick one of them`,
+    );
+  return { readers: timed, concurrencyReader: concurrencyReader ?? timed[0]! };
+}
+
 export type LatencySummary = {
   samples: number;
   p50Ms: number;

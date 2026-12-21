@@ -34,6 +34,7 @@ import {
   SINGLE_WORKSPACE_LAYOUT,
   keepSampling,
   parseTierSizes,
+  pickReaders,
   summarizeLatencies,
   throughput,
   tierShape,
@@ -85,7 +86,8 @@ search:
   --cell-budget-seconds 180   Time per reader and mode before sampling stops early.
   --timeout-seconds 120       A search running longer is cancelled and counted as timed out.
   --concurrency 1,4,16        Searches at once, for the concurrency reader (default 1,4,16).
-  --concurrency-reader large  Whose searches run concurrently (default the first reader).
+  --concurrency-reader large  Whose searches run concurrently (default the first reader). It
+                              must be one of --readers: its single-search p50 gates the runs.
   --concurrency-rounds 4      Searches each concurrent caller makes (default 4).
   --concurrency-max-p50-ms 15000  Skip a mode's concurrency runs when its alone p50 is above this.
   --batch-entries 500         Entries per seed transaction.
@@ -219,10 +221,12 @@ function parseSearch(argv: string[]): SearchOptions {
     else if (flag === "--out") options.out = value;
     else throw new Error(`unknown option ${flag}`);
   }
-  const names = options.layout.workspaces.map((workspace) => workspace.name);
-  for (const reader of [...(options.readers ?? []), options.concurrencyReader ?? names[0]!])
-    if (!names.includes(reader))
-      throw new Error(`no reader "${reader}" in this layout: ${names.join(", ")}`);
+  const picked = pickReaders(
+    options.layout.workspaces.map((workspace) => workspace.name),
+    options.readers,
+    options.concurrencyReader,
+  );
+  options.concurrencyReader = picked.concurrencyReader;
   return options;
 }
 
@@ -354,6 +358,7 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
       });
 
       const client = createDb(target.appUrl, {
+        serviceName: target.serviceName,
         max: Math.max(4, ...options.concurrency),
         ...(target.searchPath ? { searchPath: target.searchPath } : {}),
       });
@@ -454,7 +459,7 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
                 : null,
             };
             emit(line);
-            if (reader.name === (options.concurrencyReader ?? readers[0]!.name))
+            if (reader.name === options.concurrencyReader)
               aloneP50.set(
                 mode,
                 timedOut || !times.length ? Infinity : (line as { p50Ms: number }).p50Ms,
@@ -462,8 +467,11 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
           }
         }
 
-        const concurrencyReader =
-          readers.find((reader) => reader.name === options.concurrencyReader) ?? readers[0]!;
+        const concurrencyReader = readers.find(
+          (reader) => reader.name === options.concurrencyReader,
+        );
+        if (!concurrencyReader)
+          throw new Error(`concurrency reader ${options.concurrencyReader} was not timed`);
         for (const mode of options.modes) {
           const p50 = aloneP50.get(mode) ?? Infinity;
           if (p50 > options.concurrencyMaxP50Ms) {
@@ -545,6 +553,7 @@ async function runIndexing(target: BenchTarget, options: IndexingOptions) {
     );
   const dimensions = 3072;
   const client = createDb(target.appUrl, {
+    serviceName: target.serviceName,
     max: Math.max(...options.passes) * 2 + 2,
   });
   try {

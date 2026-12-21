@@ -242,14 +242,17 @@ product's read path.
   text-embedding-3 models return when asked for fewer dimensions. Each size is indexed
   through the real indexing pass (a job indexed with another size is due again), so
   storage and search see vectors of that size. The cache needs about 6.2 KB per chunk:
-  0.45 GB for FiQA, 6.4 GB for Natural Questions at 1 million.
+  0.45 GB for FiQA, 6.4 GB for Natural Questions at 1 million. A write that stops
+  part way (a vector stored without its key) is cut off when the cache is next opened
+  or written, so a resumed run never reads one text's vector for another.
 - **The budget.** Before any paid call the uncached texts are counted with the
   cl100k_base tokenizer (`gpt-tokenizer`, the tokenizer of text-embedding-3) and
   priced (text-embedding-3-large $0.13 per million tokens; other models need
   `--price-per-million`). The run is refused when the spend already in
   `~/.cache/opengeni-knowledge-eval/spend-ledger.jsonl` plus the estimate would pass
   `--budget-usd` (default $25). Each paid request is added to that ledger with the
-  provider's token count, and checked again before it is sent. `--estimate-only`
+  provider's token count, or with the estimate when the provider leaves a count out,
+  and checked again before it is sent. `--estimate-only`
   prints the count and the price and calls nothing.
 
 Estimates for text-embedding-3-large, counted on 2026-12-19: FiQA 11.5 million tokens

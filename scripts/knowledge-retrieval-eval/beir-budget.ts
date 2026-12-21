@@ -40,6 +40,24 @@ export function costUsd(tokens: number, perMillion: number): number {
   return (tokens / 1_000_000) * perMillion;
 }
 
+/**
+ * The tokens to record for one paid request, from the provider's usage reports
+ * (one per provider call; `null` when a response carried no count) and this
+ * guard's estimate. All counts known: their sum, as the provider counted. Any
+ * count missing (or no report at all): the larger of the known part and the
+ * estimate, so a missing count never records less than the request was
+ * expected to cost and the budget is never undercounted.
+ */
+export function countedTokens(
+  reports: readonly (number | null)[],
+  estimateTokens: number,
+): { tokens: number; counted: LedgerLine["counted"] } {
+  const known = reports.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+  if (reports.length > 0 && reports.every((value) => value !== null))
+    return { tokens: known, counted: "provider" };
+  return { tokens: Math.max(known, estimateTokens), counted: "estimate" };
+}
+
 export type LedgerLine = {
   at: string;
   model: string;

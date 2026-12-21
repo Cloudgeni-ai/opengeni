@@ -17,6 +17,7 @@
     "bench-knowledge-scale-shape.test.ts",
     "bench-knowledge-scale-seed.ts",
     "bench-knowledge-scale-target.ts",
+    "bench-knowledge-scale-target.test.ts",
     "credit-promotion-policy.ts",
     "nango.ts",
     "connected-machine-load-profile.ts",

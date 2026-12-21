@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   checkBudget,
   costUsd,
+  countedTokens,
   ledgerTotal,
   parseLedger,
   pricePerMillion,
@@ -120,5 +121,25 @@ describe("tokenPacer", () => {
     const unpaced = tokenPacer(0, free);
     for (let index = 0; index < 5; index += 1) await unpaced(1_000_000);
     expect(free.slept).toEqual([]);
+  });
+});
+
+describe("counted tokens", () => {
+  test("the provider's counts when every report has one", () => {
+    expect(countedTokens([1_200, 800], 1_500)).toEqual({ tokens: 2_000, counted: "provider" });
+    expect(countedTokens([900], 1_500)).toEqual({ tokens: 900, counted: "provider" });
+  });
+  test("a report without a count falls back to the estimate, never to zero", () => {
+    expect(countedTokens([null], 1_500)).toEqual({ tokens: 1_500, counted: "estimate" });
+    expect(countedTokens([], 1_500)).toEqual({ tokens: 1_500, counted: "estimate" });
+  });
+  test("a partly counted request records at least the estimate", () => {
+    expect(countedTokens([400, null], 1_500)).toEqual({ tokens: 1_500, counted: "estimate" });
+    expect(countedTokens([2_000, null], 1_500)).toEqual({ tokens: 2_000, counted: "estimate" });
+  });
+  test("the budget sees the estimate when counts are missing", () => {
+    const spent = costUsd(countedTokens([null], 10_000_000).tokens, 0.13);
+    expect(spent).toBeCloseTo(1.3, 6);
+    expect(checkBudget({ spentUsd: spent, estimateUsd: 0.5, budgetUsd: 1.5 }).allowed).toBe(false);
   });
 });
