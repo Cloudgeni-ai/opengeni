@@ -1,7 +1,4 @@
-import {
-  TurnExecutionPolicyDefinitionMismatchError,
-  TurnExecutionPolicyModelUnavailableError,
-} from "@opengeni/config";
+import { TurnExecutionPolicyModelUnavailableError } from "@opengeni/config";
 import { failureOrigin, isConnectionOwnedModelId } from "@opengeni/observability";
 import { ApplicationFailure } from "@temporalio/activity";
 import type { TurnFailureDetail } from "../../turn-failure-detail";
@@ -9,18 +6,17 @@ import { TurnAdmissionRefusedError } from "./admission";
 
 /**
  * The code and origin of a typed refusal that can end a claimed attempt
- * before `turn.started`: the chat's model left the catalog, admission refused
- * the turn, or the provider definition changed under it. Null for anything
- * else, which keeps its uncoded record.
+ * before `turn.started`: the chat's model left the catalog or admission
+ * refused the turn. Null for anything else, which keeps its uncoded record.
+ * A provider definition that changed under the turn stays uncoded: released
+ * clients show uncoded failures as "The session stopped unexpectedly", while a
+ * coded one would put its internal message in the headline.
  */
 export function unstartedTurnFailureDetail(error: unknown): TurnFailureDetail | null {
   if (error instanceof TurnExecutionPolicyModelUnavailableError) {
     return detail(error.code, isConnectionOwnedModelId(error.modelId));
   }
   if (error instanceof TurnAdmissionRefusedError) return detail(error.code, false);
-  if (error instanceof TurnExecutionPolicyDefinitionMismatchError) {
-    return detail(error.code, false);
-  }
   return null;
 }
 

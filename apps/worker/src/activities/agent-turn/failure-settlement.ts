@@ -1700,9 +1700,6 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
             ? "TurnExecutionPolicyDefinitionMismatchError"
             : "SandboxCommandStartUnavailableError",
           nonRetryable: true,
-          ...(earlyDefinitionMismatch
-            ? { details: [unstartedTurnFailureDetail(error)].filter(Boolean) }
-            : {}),
         });
       }
     } catch (recoveryError) {

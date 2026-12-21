@@ -105,13 +105,19 @@ describe("a typed refusal before turn.started keeps its code and origin", () => 
     }
   });
 
-  test("a provider definition change stays a platform failure", () => {
-    expect(
-      workflowTurnFailure(throughTemporal(new TurnExecutionPolicyDefinitionMismatchError())),
-    ).toEqual({
+  test("a provider definition change stays uncoded, as released clients expect", () => {
+    const mismatch = new TurnExecutionPolicyDefinitionMismatchError();
+    expect(unstartedTurnFailureDetail(mismatch)).toBeNull();
+    // The early setup path's exhausted-recovery failure carries no detail.
+    const exhausted = asRunAgentTurnFailure(
+      ApplicationFailure.create({
+        message: mismatch.message,
+        type: "TurnExecutionPolicyDefinitionMismatchError",
+        nonRetryable: true,
+      }),
+    );
+    expect(workflowTurnFailure(exhausted)).toEqual({
       error: "Turn execution policy does not match the current provider definition",
-      failureCode: "turn_execution_policy_definition_mismatch",
-      failureOrigin: "platform",
     });
   });
 

@@ -4328,6 +4328,13 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
         "2025-04-01-preview";
       const apiKey = settings.voiceInputAzureApiKey ?? settings.azureOpenaiApiKey ?? null;
       const adToken = settings.voiceInputAzureAdToken ?? settings.azureOpenaiAdToken ?? null;
+      // No voice-specific Azure connection: endpoint, deployment and sign-in
+      // all come from the turn model's Azure settings.
+      const noVoiceAzureConnection =
+        !settings.voiceInputAzureEndpoint &&
+        !settings.voiceInputAzureDeployment &&
+        !settings.voiceInputAzureApiKey &&
+        !settings.voiceInputAzureAdToken;
       // Without a key or a fixed token, the deployment's own Microsoft Entra
       // identity signs in to a speech deployment named for voice input, as it
       // does for the recordings' Speech account.
@@ -4345,13 +4352,7 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
       }
       // When turn provider is OpenAI-only and no voice-specific Azure settings
       // were provided, skip ambient Azure leftovers.
-      if (
-        settings.openaiProvider !== "azure" &&
-        !settings.voiceInputAzureEndpoint &&
-        !settings.voiceInputAzureDeployment &&
-        !settings.voiceInputAzureApiKey &&
-        !settings.voiceInputAzureAdToken
-      ) {
+      if (settings.openaiProvider !== "azure" && noVoiceAzureConnection) {
         continue;
       }
       const model = settings.voiceInputAzureModel ?? deployment;
@@ -4363,11 +4364,8 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
         settings.voiceInputAzurePricingJson,
         model,
         // Only the turn model's Azure settings: voice was never set up here.
-        !settings.voiceInputAzureEndpoint &&
-          !settings.voiceInputAzureDeployment &&
+        noVoiceAzureConnection &&
           !settings.voiceInputAzureModel &&
-          !settings.voiceInputAzureApiKey &&
-          !settings.voiceInputAzureAdToken &&
           !settings.voiceInputAzurePricingJson,
       );
       if (!priced.usable) continue;
@@ -13840,7 +13838,10 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
   }
   const executable = resolveModelProvider(catalogSettings, parsed.productModelId);
   if (!executable) {
-    throw new Error("Turn execution policy model is no longer configured");
+    throw new TurnExecutionPolicyModelUnavailableError(
+      "Turn execution policy model is no longer configured",
+      parsed.productModelId,
+    );
   }
   // The definition the policy froze, in the policy's own id form.
   const resolved = claudeForms

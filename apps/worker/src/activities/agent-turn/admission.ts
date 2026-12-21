@@ -21,6 +21,7 @@ import {
   ownModelFunding,
   connectedSubscriptionsRefusedForOrigin,
   ownSubscriptionPlanAllows,
+  type AgentRunAdmissionDenial,
 } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices } from "../types";
 import {
@@ -67,16 +68,16 @@ export class TurnAdmissionRefusedError extends Error {
   }
 }
 
-/** Why admission refused a claimed turn. A closed vocabulary; readers tolerate new codes. */
+/**
+ * Why admission refused a claimed turn: the service admission vocabulary this
+ * check can produce, plus the token cap only it enforces. Readers tolerate
+ * new codes.
+ */
 export type TurnAdmissionRefusalCode =
-  | "subscription_api_unavailable"
-  | "account_denied"
-  | "insufficient_credits"
-  | "api_credits_required"
-  | "subscription_plan_required"
-  | "byok_paid_credit_required"
-  | "byok_upgrade_required"
-  | "monthly_agent_run_limit"
+  | Exclude<
+      AgentRunAdmissionDenial,
+      "subscription_unavailable" | "allowance_exhausted" | "monthly_model_cost_limit"
+    >
   | "monthly_token_limit";
 
 /**

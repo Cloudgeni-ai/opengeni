@@ -22,6 +22,7 @@ import type {
   OnePasswordVaultProviderFactory,
 } from "@opengeni/core";
 import type { BackgroundCommandCredentialsState } from "../background-command-credentials-contract";
+import type { TurnFailureDetail } from "../turn-failure-detail";
 
 // Signal (start-if-needed) a session's Temporal workflow so a queued turn it
 // cannot otherwise observe gets claimed. Used to wake a PARENT session's
@@ -345,7 +346,7 @@ export type FailSessionAttemptInput = {
    * histories omit it and record the failure uncoded, as before. */
   failureCode?: string;
   /** Added in v5, with `failureCode`: who that failure belongs to. */
-  failureOrigin?: "platform" | "customer_provider" | "customer_plan" | "customer_tool_server";
+  failureOrigin?: TurnFailureDetail["failureOrigin"];
 };
 
 export type FailSessionAttemptResult =
