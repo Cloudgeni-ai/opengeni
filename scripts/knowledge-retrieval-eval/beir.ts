@@ -29,12 +29,10 @@ import {
 } from "@opengeni/db";
 import {
   createDocumentEmbedder,
-  DeterministicEmbeddingProvider,
   knowledgeIndexChunks,
   type DocumentEmbedder,
   type DocumentServices,
 } from "../../packages/documents/src/index";
-import { withEmbeddingUsageSink } from "../../packages/documents/src/embedding-usage";
 import { projectKnowledgeToolResultForModel } from "../../packages/runtime/src/knowledge-model-projection";
 import { createKnowledgeIndexingActivities } from "../../apps/worker/src/activities/knowledge-indexing";
 import type { ControlActivityServices } from "../../apps/worker/src/activities/types";
@@ -48,7 +46,6 @@ import { parseTierSizes, summarizeLatencies } from "../operator/bench-knowledge-
 import {
   checkBudget,
   costUsd,
-  countedTokens,
   DEFAULT_BUDGET_USD,
   pricePerMillion,
   SpendLedger,
@@ -66,6 +63,7 @@ import {
   type Passage,
 } from "./beir-datasets";
 import { cacheKey, EmbeddingCache } from "./beir-embedding-cache";
+import { BandedDeterministicEmbedder, embedBatch } from "./beir-embed";
 import {
   ExactTopK,
   meanMetrics,
@@ -286,7 +284,7 @@ type Provider = { embedder: DocumentEmbedder; model: string };
 
 function configuredProvider(kind: Options["embeddings"]): Provider {
   if (kind === "deterministic") {
-    const embedder = new DeterministicEmbeddingProvider(FULL_DIMENSIONS);
+    const embedder = new BandedDeterministicEmbedder();
     return { embedder, model: embedder.model };
   }
   const settings = getSettings();
@@ -361,44 +359,23 @@ async function fillCache(input: {
   const reserve = tokenPacer(local ? 0 : options.maxTokensPerMinute);
   await pool(batches, options.embedConcurrency, async (batch) => {
     const estimateTokens = local ? 0 : batch.reduce((sum, [, text]) => sum + tokensOf(text), 0);
-    const estimate = costUsd(estimateTokens, price);
     const check = checkBudget({
       spentUsd: ledger.total(),
-      estimateUsd: estimate,
+      estimateUsd: costUsd(estimateTokens, price),
       budgetUsd: options.budgetUsd,
     });
     if (!check.allowed) throw new Error(check.message);
-    // One entry per provider usage report; null when a response carried no count.
-    const reports: (number | null)[] = [];
-    for (let attempt = 0; ; attempt += 1) {
-      // Every attempt counts against the pace: a refused request was still sent.
-      await reserve(estimateTokens);
-      try {
-        const vectors = await withEmbeddingUsageSink(
-          (usage) => {
-            reports.push(usage.inputTokens ?? null);
-          },
-          () => embedder.embedMany(batch.map(([, text]) => text)),
-        );
-        cache.putMany(batch.map(([key], index) => ({ key, vector: vectors[index]! })));
-        break;
-      } catch (error) {
-        const status = (error as { status?: unknown }).status;
-        const retryable = status === 429 || (typeof status === "number" && status >= 500);
-        if (!retryable || attempt >= 8) throw error;
-        await Bun.sleep(Math.min(60_000, 2_000 * 2 ** attempt));
-      }
-    }
-    const counted = countedTokens(reports, estimateTokens);
-    const usd = local ? 0 : costUsd(counted.tokens, price);
-    if (!local)
-      ledger.record({
-        model: cache.model,
-        tokens: counted.tokens,
-        counted: counted.counted,
-        usd,
-        note: input.label,
-      });
+    const usd = await embedBatch({
+      batch,
+      embedder,
+      store: (items) => cache.putMany(items),
+      ledger,
+      estimateTokens,
+      pricePerMillion: price,
+      local,
+      note: input.label,
+      reserve,
+    });
     spentUsd += usd;
     done += batch.length;
     if (done % 6_400 < batch.length || done === pending.length)
@@ -570,7 +547,7 @@ async function main() {
   // The model names the cache; the provider itself is built only when a text is missing.
   const cacheModel =
     options.embeddings === "deterministic"
-      ? new DeterministicEmbeddingProvider(FULL_DIMENSIONS).model
+      ? new BandedDeterministicEmbedder().model
       : getSettings().documentEmbeddingModel;
   const cache = new EmbeddingCache(options.cacheDir, cacheModel, FULL_DIMENSIONS);
   const ledger = new SpendLedger(join(options.cacheDir, "spend-ledger.jsonl"));

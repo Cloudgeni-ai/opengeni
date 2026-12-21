@@ -108,7 +108,9 @@ describe("the on-disk cache", () => {
     const shard = key.slice(0, 2);
     const keys = join(root, "model-4", `${shard}.keys`);
     truncateSync(keys, statSync(keys).size - 1);
-    expect(new EmbeddingCache(root, "model", 4).size).toBe(0);
+    const reopened = new EmbeddingCache(root, "model", 4);
+    expect(reopened.size).toBe(0);
+    reopened.close();
   });
 
   test("a vector left without its key is removed, so the next key gets its own vector", () => {
@@ -140,4 +142,52 @@ describe("the on-disk cache", () => {
     near(again.get(second), unit(4, 2));
     again.close();
   });
+
+  test("a second writer is refused while the first holds the cache", () => {
+    const root = scratch();
+    const first = new EmbeddingCache(root, "model", 4);
+    expect(() => new EmbeddingCache(root, "model", 4)).toThrow(/in use by another run/);
+    const key = cacheKey("model", "kept");
+    first.putMany([{ key, vector: unit(4, 1) }]);
+    first.close();
+    expect(() => first.putMany([{ key: cacheKey("model", "late"), vector: unit(4, 2) }])).toThrow(
+      /closed/,
+    );
+
+    // Released at close: the next writer opens it and sees the first one's record.
+    const second = new EmbeddingCache(root, "model", 4);
+    expect(second.size).toBe(1);
+    const stored = second.get(key)!;
+    unit(4, 1).forEach((value, index) => expect(stored[index]).toBeCloseTo(value, 2));
+    second.close();
+  });
+
+  test("another model's cache is not locked", () => {
+    const root = scratch();
+    const one = new EmbeddingCache(root, "model", 4);
+    const other = new EmbeddingCache(root, "other", 4);
+    one.close();
+    other.close();
+  });
+
+  test("a second process is refused while the first holds the cache", async () => {
+    const root = scratch();
+    const holder = new EmbeddingCache(root, "model", 4);
+    try {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { EmbeddingCache } from ${JSON.stringify(join(import.meta.dir, "beir-embedding-cache.ts"))};
+           try { new EmbeddingCache(${JSON.stringify(root)}, "model", 4); console.log("opened"); }
+           catch (error) { console.log(String(error.message)); }`,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(await new Response(child.stdout).text()).toContain("in use by another run");
+      await child.exited;
+    } finally {
+      holder.close();
+    }
+  }, 30_000);
 });

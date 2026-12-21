@@ -14,7 +14,14 @@
  * cut back to those records when the cache opens and before every append: the
  * bytes of a cut-off write are removed, so the next record's key can never be
  * matched with an orphaned vector.
+ *
+ * One process at a time: an open cache holds an exclusive lock on
+ * `<dir>/<model>-<dims>/lock.sqlite` until `close()`, and a second open of the
+ * same directory fails at once. Each open keeps its own index and record
+ * counts, so two writers would truncate each other's records. SQLite holds the
+ * lock through the operating system, so a killed run leaves no stale lock.
  */
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -107,6 +114,7 @@ export class EmbeddingCache {
   private readonly counts = new Array<number>(256).fill(0);
   private readonly descriptors = new Map<number, number>();
   private readonly recordBytes: number;
+  private lock: Database | null;
 
   constructor(
     root: string,
@@ -116,6 +124,16 @@ export class EmbeddingCache {
     this.directory = join(root, `${model.replace(/[^A-Za-z0-9._-]/g, "_")}-${dimensions}`);
     this.recordBytes = dimensions * 2;
     mkdirSync(this.directory, { recursive: true });
+    this.lock = lockDirectory(this.directory);
+    try {
+      this.load();
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
+  private load(): void {
     for (let shard = 0; shard < 256; shard += 1) {
       const keysPath = this.path(shard, "keys");
       const vectorsPath = this.path(shard, "f16");
@@ -160,6 +178,7 @@ export class EmbeddingCache {
 
   /** Stores vectors of full size. A key already stored is left as it is. */
   putMany(items: readonly { key: string; vector: readonly number[] }[]): void {
+    if (!this.lock) throw new Error("the embedding cache is closed");
     const byShard = new Map<number, { key: string; vector: readonly number[] }[]>();
     for (const item of items) {
       if (this.index.has(item.key)) continue;
@@ -189,9 +208,12 @@ export class EmbeddingCache {
     }
   }
 
+  /** Closes the files and releases the directory for another run. */
   close(): void {
     for (const descriptor of this.descriptors.values()) closeSync(descriptor);
     this.descriptors.clear();
+    this.lock?.close();
+    this.lock = null;
   }
 
   /**
@@ -211,5 +233,23 @@ export class EmbeddingCache {
 
   private path(shard: number, extension: "keys" | "f16"): string {
     return join(this.directory, `${shard.toString(16).padStart(2, "0")}.${extension}`);
+  }
+}
+
+/** Takes the directory's exclusive lock, or fails when another open cache holds it. */
+function lockDirectory(directory: string): Database {
+  const path = join(directory, "lock.sqlite");
+  const lock = new Database(path, { create: true });
+  try {
+    lock.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
+    return lock;
+  } catch (error) {
+    lock.close();
+    if ((error as { code?: string }).code === "SQLITE_BUSY")
+      throw new Error(
+        `The embedding cache ${directory} is in use by another run. Wait for it to finish, or give this run its own --cache-dir.`,
+        { cause: error },
+      );
+    throw error;
   }
 }

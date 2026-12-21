@@ -232,9 +232,11 @@ product's read path.
 - **Real embeddings** come from the deployment's configured provider and model
   (`OPENGENI_DOCUMENT_EMBEDDING_*`, and the OpenAI or Azure OpenAI settings it falls
   back to, read by `getSettings()`). The run stops when no provider is configured or it
-  has no credential. `--embeddings deterministic` swaps in the local token-hash vectors
-  to check the mechanics for free; its vector and hybrid numbers say nothing about
-  quality.
+  has no credential. `--embeddings deterministic` swaps in local token-hash vectors
+  (`deterministic-banded-3072`) to check the mechanics for free; its vector and hybrid
+  numbers say nothing about quality. Each token is hashed into the first 1,024, the next
+  512 and the last 1,536 values, and the first value carries a small bias, so a vector
+  cut to any size keeps a nonzero part.
 - **The cache.** Every text is embedded once at 3,072 dimensions and stored as float16
   under `~/.cache/opengeni-knowledge-eval/<model>-3072/`, keyed by SHA-256 of the model
   and the exact text, so reruns cost nothing. The 1,536 and 1,024 runs take the first
@@ -244,7 +246,10 @@ product's read path.
   storage and search see vectors of that size. The cache needs about 6.2 KB per chunk:
   0.45 GB for FiQA, 6.4 GB for Natural Questions at 1 million. A write that stops
   part way (a vector stored without its key) is cut off when the cache is next opened
-  or written, so a resumed run never reads one text's vector for another.
+  or written, so a resumed run never reads one text's vector for another. One run at a
+  time may open a model's cache: it holds an exclusive lock (`lock.sqlite` in that
+  directory) until it ends, and a second run on the same cache stops with an error
+  (give it its own `--cache-dir`). A killed run leaves no stale lock.
 - **The budget.** Before any paid call the uncached texts are counted with the
   cl100k_base tokenizer (`gpt-tokenizer`, the tokenizer of text-embedding-3) and
   priced (text-embedding-3-large $0.13 per million tokens; other models need
@@ -252,7 +257,8 @@ product's read path.
   `~/.cache/opengeni-knowledge-eval/spend-ledger.jsonl` plus the estimate would pass
   `--budget-usd` (default $25). Each paid request is added to that ledger with the
   provider's token count, or with the estimate when the provider leaves a count out,
-  and checked again before it is sent. `--estimate-only`
+  as soon as the provider answers (before the cache write, so a full disk cannot hide
+  a billed request), and checked again before it is sent. `--estimate-only`
   prints the count and the price and calls nothing.
 
 Estimates for text-embedding-3-large, counted on 2026-12-19: FiQA 11.5 million tokens
@@ -441,6 +447,7 @@ the laptop's disk was too full to save 300,000 passages after the scale tiers.
 - `beir-sampling.ts`: seeded query sampling and the nested corpora.
 - `beir-metrics.ts`: recall, nDCG, MRR and the exact in-memory reference.
 - `beir-embedding-cache.ts`: the float16 embedding cache and dimension truncation.
+- `beir-embed.ts`: embedding one batch with its spend recorded, and the free local embedder.
 - `beir-budget.ts`: token counting, prices, the spend ledger and the budget check.
 
 Each `beir-*.ts` file has a `.test.ts` next to it; none of them uses the network, a
