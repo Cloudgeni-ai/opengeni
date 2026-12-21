@@ -691,14 +691,21 @@ async function storedReconciliationPreview(
  * API sign-in app whose scopes leave one out, which only an admin can change.
  * Same comparison as the install check in `@opengeni/db`.
  */
-async function connectionScopeWarnings(
+export async function connectionScopeWarnings(
   deps: ApiRouteDeps,
   workspaceId: string,
   subjectId: string,
   preview: ApiIntegrationPreview,
   requiredScopes: readonly string[],
 ): Promise<string[]> {
-  if (!preview.connectionId || preview.auth.kind !== "oauth2" || requiredScopes.length === 0) {
+  // Only an OpenAPI description declares its scopes apart from the Connection;
+  // a GraphQL preview copies them from the Connection's own grant.
+  if (
+    preview.protocol !== "openapi" ||
+    !preview.connectionId ||
+    preview.auth.kind !== "oauth2" ||
+    requiredScopes.length === 0
+  ) {
     return [];
   }
   const connection = await getConnectionMetadata(
@@ -715,17 +722,27 @@ async function connectionScopeWarnings(
     (scope) => !granted.has(connectionScopeKey(connection.providerDomain, scope)),
   );
   if (missing.length === 0) return [];
-  const named = missing
-    .slice(0, 5)
-    .map((scope) => `"${scope.slice(0, 64)}"`)
-    .join(", ");
-  const more = missing.length > 5 ? ` and ${missing.length - 5} more` : "";
-  return [
-    `The signed-in account was not granted ${named}${more}, which this API requires, so it can't be installed with this account. Sign in again and allow them; if the sign-in never asks for them, an admin needs to add them to the sign-in app.`.slice(
-      0,
-      500,
-    ),
-  ];
+  return [missingScopeWarning(missing)];
+}
+
+const MAX_PREVIEW_WARNING_LENGTH = 500;
+
+/**
+ * The instructions always fit whole; the scope names fill what is left, and
+ * any that don't fit are counted.
+ */
+export function missingScopeWarning(missing: readonly string[]): string {
+  const prefix = "The signed-in account was not granted ";
+  const suffix =
+    ", which this API requires, so it can't be installed with this account. Sign in again and allow them; if the sign-in never asks for them, an admin needs to add them to the sign-in app.";
+  const names = missing.map((scope) => `"${scope.length > 64 ? `${scope.slice(0, 63)}…` : scope}"`);
+  const budget = MAX_PREVIEW_WARNING_LENGTH - prefix.length - suffix.length;
+  for (let shown = names.length; shown >= 1; shown -= 1) {
+    const omitted = names.length - shown;
+    const list = names.slice(0, shown).join(", ") + (omitted > 0 ? ` and ${omitted} more` : "");
+    if (list.length <= budget) return `${prefix}${list}${suffix}`;
+  }
+  return `${prefix}${names.length} scopes${suffix}`;
 }
 
 async function connectionCredentialPlacementWarnings(

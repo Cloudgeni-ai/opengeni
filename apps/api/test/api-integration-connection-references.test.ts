@@ -25,7 +25,11 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { sql } from "drizzle-orm";
 
-import { registerApiIntegrationRoutes } from "../src/routes/api-integrations";
+import {
+  connectionScopeWarnings,
+  missingScopeWarning,
+  registerApiIntegrationRoutes,
+} from "../src/routes/api-integrations";
 
 const delegationSecret = "connection-reference-test-secret";
 const encryptionKey = new Uint8Array(32).fill(29);
@@ -448,6 +452,38 @@ describe("API Integration connection reference rejection (real PostgreSQL)", () 
     expect(refused.status).toBe(422);
 
     expect((await preview(["items.read"])).preview.warnings).toEqual([]);
+
+    // A GraphQL preview copies its scopes from the Connection's own grant, so
+    // a grant that changed since then is not a missing scope.
+    const deps = { db: client!.db } as ApiRouteDeps;
+    expect(
+      await connectionScopeWarnings(
+        deps,
+        workspaceId,
+        subjectId,
+        { ...narrow.preview, protocol: "graphql" },
+        ["items.read"],
+      ),
+    ).toEqual([]);
+    expect(
+      await connectionScopeWarnings(deps, workspaceId, subjectId, narrow.preview, ["items.read"]),
+    ).toHaveLength(1);
+  });
+
+  test("a missing-scope warning keeps its instructions whole within the warning limit", () => {
+    const scopes = Array.from(
+      { length: 9 },
+      (_, index) => `api://${index}-${"a".repeat(80)}/.default`,
+    );
+    for (const count of [1, 5, 9]) {
+      const warning = missingScopeWarning(scopes.slice(0, count));
+      expect(warning.length).toBeLessThanOrEqual(500);
+      expect(warning).toEndWith("an admin needs to add them to the sign-in app.");
+      if (count > 3) expect(warning).toMatch(/ and \d+ more, which this API requires/);
+    }
+    expect(missingScopeWarning(["items.read", "items.write"])).toContain(
+      '"items.read", "items.write", which this API requires',
+    );
   });
 
   for (const [change, status, message] of [
