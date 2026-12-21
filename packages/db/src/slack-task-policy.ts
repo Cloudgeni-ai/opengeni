@@ -305,10 +305,14 @@ export async function saveSlackSharedTaskOrigin(
   input: Omit<SlackSharedTaskOrigin, "createdAt">,
 ): Promise<SlackSharedTaskOrigin> {
   return await withRlsContext(db, input, async (scopedDb) => {
+    // Every unique index arbitrates, not only the interaction key: racing
+    // saves of one interaction can both pass that key's check and then meet
+    // on the session index, which as a non-arbiter would raise instead of
+    // letting the loser replay the winner's row below.
     const [created] = await scopedDb
       .insert(schema.slackSharedTaskOrigins)
       .values(input)
-      .onConflictDoNothing({ target: schema.slackSharedTaskOrigins.interactionId })
+      .onConflictDoNothing()
       .returning();
     if (created) return originFromRow(created);
     const [existing] = await scopedDb
