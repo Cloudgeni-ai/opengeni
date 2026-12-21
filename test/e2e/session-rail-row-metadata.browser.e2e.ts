@@ -95,9 +95,11 @@ describe("Session rail row metadata in Chromium", () => {
       .waitFor();
   });
 
-  test("shows scheduled work and overdue rechecks, then clears waiting on completion", async () => {
-    const preview = page.getByTestId("wait-preview");
-    for (const width of [1280, 390]) {
+  // One test per width: each reloads the whole dev-server fixture (about a
+  // thousand modules), which is most of a test's default time limit.
+  for (const width of [1280, 390]) {
+    test(`shows scheduled work and overdue rechecks, then clears waiting on completion at ${width}px`, async () => {
+      const preview = page.getByTestId("wait-preview");
       await page.setViewportSize({ width, height: 850 });
       await page.reload({ waitUntil: "networkidle" });
       const waitChip = preview.getByTestId("session-chrome-wait");
@@ -130,9 +132,9 @@ describe("Session rail row metadata in Chromium", () => {
       expect(await preview.locator("[data-session-wait-badge]").count()).toBe(0);
       expect((await row.boundingBox())?.height).toBe(32);
       expect(await row.locator(".animate-og-tw-spin").count()).toBe(0);
-    }
-    await page.setViewportSize({ width: 1280, height: 800 });
-  });
+      await page.setViewportSize({ width: 1280, height: 800 });
+    });
+  }
 
   test("keeps compact-menu choices reachable on a coarse touch pointer", async () => {
     const touchPage = await browser.newPage({
