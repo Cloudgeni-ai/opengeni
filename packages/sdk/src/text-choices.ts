@@ -1023,6 +1023,8 @@ export class TextChoiceRequest {
           ...(this.hooks.existingSessionsOnly
             ? { sessionCreation: false, chatConnections: false }
             : {}),
+          ...(this.hooks.features?.enabled.includes("apps") ? { appPreviews: true } : {}),
+          ...(this.hooks.features?.enabled.includes("fileReads") ? { sandboxFiles: true } : {}),
           fileUploads: nested(r.fileUploads, "enabled", "maxSizeBytes"),
           ...(await this.catalog()),
         };

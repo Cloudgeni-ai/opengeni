@@ -180,8 +180,9 @@ function decoder(speeds: Speeds) {
         return catalog(r as TextChoiceCatalog, speeds);
       case "config": {
         const { models, defaultSelection } = catalog(r as TextChoiceCatalog, speeds);
+        const { appPreviews, ...config } = r;
         return {
-          ...r,
+          ...config,
           models,
           defaultModel: defaultSelection?.model ?? "",
           allowedModels: models.filter((m) => m.availability.selectable).map((m) => m.id),
@@ -189,8 +190,10 @@ function decoder(speeds: Speeds) {
           allowedReasoningEfforts: [local.reasoningEffort],
           modelSelection: models.length > 0,
           mcpServers: [],
-          sandboxFiles: false,
-          artifacts: false,
+          sandboxFiles: config.sandboxFiles === true,
+          // The stock conversation offers inline previews unless explicitly
+          // disabled. Never supply the live editor's socket or cache identity.
+          ...(appPreviews === true ? {} : { artifacts: false }),
           realtimeVoice: false,
         };
       }

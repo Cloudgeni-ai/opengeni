@@ -189,6 +189,26 @@ describe("text choices relay", () => {
     checkPublic(f.wire.join("\n"));
   });
 
+  test("stock chat offers file links and inline previews only for their own opt-ins, never the editor", async () => {
+    for (const feature of ["apps", "fileReads", "artifacts", null] as const) {
+      const f = setup(
+        () =>
+          Response.json({
+            ...internal,
+            sandboxFiles: true,
+            appPreviews: true,
+            artifacts: internal,
+          }),
+        feature ? { features: textChoiceFeatures(feature) } : {},
+      );
+      const config = await f.browser.getClientConfig();
+      expect(config.sandboxFiles).toBe(feature === "fileReads");
+      expect(config.artifacts).toBe(feature === "apps" ? undefined : false);
+      expect(config.chatConnections).toBe(false);
+      checkPublic(f.wire.join("\n"));
+    }
+  });
+
   test("app snapshots pin display HTML, without returning source, history or wrong-version data", async () => {
     const app = `${root}/published-artifacts/${turnId}`;
     const version = {
