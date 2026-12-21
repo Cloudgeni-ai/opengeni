@@ -35,7 +35,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@bufbuild/protobuf": "^2.2.0"
+    "@bufbuild/protobuf": "^2.17.0"
   },
   "devDependencies": {
     "ts-proto": "^2.7.7",

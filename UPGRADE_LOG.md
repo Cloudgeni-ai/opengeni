@@ -1,5 +1,28 @@
 # Dependency Upgrade Log
 
+## 2026-12-21: Root Bun workspace
+
+- Refresh compatible UI, fonts, document processing, storage, and MCP
+  dependencies from Dependabot #9187. Regenerate the API's embedded GitHub
+  page fonts from the updated web fonts.
+- Drizzle ORM 0.45.4 fixes explicitly prepared queries on the Postgres.js
+  adapter. The Postgres.js patch and version remain unchanged.
+- Keep React and React DOM aligned at their existing versions. Defer the
+  TanStack Router family (the error callback now accepts `unknown`), Chrome
+  types (new required `Tab.lastAccessed`), and PostCSS (its `important` type
+  now admits `undefined`). The modern MCP 2.6 client/server pair adds a
+  mandatory `Mcp-Name` header for Events calls; defer it for mixed-version
+  compatibility testing. Keep `docx` at 9.7.1: 9.17.0 emits a settings element
+  that the bounded DOCX importer rejects. Defer the Lucide React, PostHog,
+  Radix, resizable panels, TanStack Virtual, tailwind-merge, and Markdown/editor
+  upgrades after the wider candidate exceeded the production web bundle
+  budgets. Keep pg-boss at 12.41.0: the newer package expects schema 49 and
+  migration 2014 provisions schema 48 with automatic migration disabled.
+  Keep Bun, patch families, transitive overrides, the vendored visualization
+  and browser/build toolchain pins, mobile, and Cargo #9097 out of this batch.
+
+## Session-control cutover
+
 **Date:** 2026-07-14 (updated 2026-08-08)
 **Project:** Opengeni  
 **Language:** TypeScript  
