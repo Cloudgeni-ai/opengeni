@@ -1,5 +1,6 @@
 import { t } from "./console-text";
 import { buildTimeline, type TimelineItem } from "../../timeline";
+import { ACCEPTED_CREATE_MESSAGE_ID } from "../../timeline/own-send";
 import { parseProviderRecovery, type ProviderRecoveryFacts } from "../../lib/provider-recovery";
 import { presentFailure } from "../../lib/format";
 
@@ -40,7 +41,7 @@ export function projectSessionTimeline(
     return [
       {
         kind: "user-message",
-        id: "c",
+        id: ACCEPTED_CREATE_MESSAGE_ID,
         reconciliationKey,
         text: session.initialMessage,
         resources: session.resources,

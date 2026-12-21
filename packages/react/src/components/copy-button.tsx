@@ -169,7 +169,16 @@ export function CopyHoverFrame({
         }
       : undefined;
   return (
-    <div className={cn("group/copy", className)} onClick={onTap}>
+    <div
+      className={cn(
+        "group/copy",
+        // An end-aligned message keeps its right edge on the row's edge even
+        // when the footer under it (copy, actions, time) is wider than it.
+        align === "end" && "flex flex-col items-end",
+        className,
+      )}
+      onClick={onTap}
+    >
       {children}
       {/* Sit under the body — top-right overlay collided with the first line. */}
       <div
