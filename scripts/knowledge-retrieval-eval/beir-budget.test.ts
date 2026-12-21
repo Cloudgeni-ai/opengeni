@@ -173,10 +173,11 @@ describe("tokenPacer", () => {
     expect(clock.slept).toEqual([40_000]);
   });
 
-  test("lets a request larger than the limit go alone, and 0 never waits", async () => {
+  test("refuses a request larger than the whole limit, even into an empty minute, and 0 never waits", async () => {
     const clock = fakeClock();
     const reserve = tokenPacer(100, clock);
-    await reserve(500);
+    await expect(reserve(101)).rejects.toThrow(/about 101 tokens is over the limit of 100/);
+    await reserve(100);
     expect(clock.slept).toEqual([]);
     await reserve(1);
     expect(clock.time).toBe(60_000);

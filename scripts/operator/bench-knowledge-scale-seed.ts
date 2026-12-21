@@ -70,6 +70,37 @@ async function inTransaction(
     throw error;
   }
 }
+
+/**
+ * Runs `work` in a transaction that can see the benchmark organization's
+ * Knowledge rows. Those tables FORCE row-level security on the
+ * `opengeni.account_id` setting, which binds their owner too: a seed role
+ * without BYPASSRLS (a staging table owner) sees none of the rows outside a
+ * transaction that sets it, so its counts read zero and its deletes match
+ * nothing.
+ */
+export async function asBenchmarkAccount<T>(
+  admin: postgres.Sql,
+  accountId: string,
+  work: (tx: postgres.TransactionSql) => Promise<T>,
+): Promise<T> {
+  return (await admin.begin(async (tx) => {
+    await tx`SELECT set_config('opengeni.account_id',${accountId},true)`;
+    return work(tx);
+  })) as T;
+}
+
+/** The vectors stored for a benchmark organization. */
+export async function countSeededVectors(admin: postgres.Sql, accountId: string): Promise<number> {
+  const [row] = await asBenchmarkAccount(
+    admin,
+    accountId,
+    (tx) => tx<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM knowledge_entry_vectors WHERE account_id=${accountId}`,
+  );
+  return row?.count ?? 0;
+}
+
 const PARAGRAPHS = 4096;
 
 /** The SQL CASE that maps an entry's layout fraction to its layout index (-1: organization). */
@@ -320,20 +351,40 @@ export async function deleteBenchmarkOrganization(
   name: string,
 ): Promise<void> {
   const label = `deleting ${accountId}`;
-  await retryingLocks(
-    label,
-    () => admin`DELETE FROM knowledge_index_jobs WHERE account_id=${accountId}`,
+  // Every step sets the organization: see asBenchmarkAccount.
+  await retryingLocks(label, () =>
+    asBenchmarkAccount(
+      admin,
+      accountId,
+      (tx) => tx`DELETE FROM knowledge_index_jobs WHERE account_id=${accountId}`,
+    ),
   );
   for (;;) {
-    const deleted = await retryingLocks(
-      label,
-      () => admin`DELETE FROM knowledge_entries WHERE account_id=${accountId} AND id IN (
-        SELECT id FROM knowledge_entries WHERE account_id=${accountId} LIMIT 300)`,
+    const deleted = await retryingLocks(label, () =>
+      asBenchmarkAccount(
+        admin,
+        accountId,
+        (tx) => tx`DELETE FROM knowledge_entries WHERE account_id=${accountId} AND id IN (
+          SELECT id FROM knowledge_entries WHERE account_id=${accountId} LIMIT 300)`,
+      ),
     );
     if (deleted.count === 0) break;
   }
+  // The organization's delete would otherwise cascade to whatever the batches
+  // missed, in the one long transaction the batches exist to avoid.
+  const [rest] = await asBenchmarkAccount(
+    admin,
+    accountId,
+    (tx) => tx<{ jobs: number; entries: number }[]>`
+      SELECT (SELECT count(*)::int FROM knowledge_index_jobs WHERE account_id=${accountId}) AS jobs,
+        (SELECT count(*)::int FROM knowledge_entries WHERE account_id=${accountId}) AS entries`,
+  );
+  if ((rest?.jobs ?? 0) + (rest?.entries ?? 0) > 0)
+    throw new Error(
+      `organization ${accountId} still has ${rest?.entries} entries and ${rest?.jobs} index jobs after the batched delete`,
+    );
   await retryingLocks(label, () =>
-    admin.begin(async (tx) => {
+    asBenchmarkAccount(admin, accountId, async (tx) => {
       await tx`SET LOCAL lock_timeout = '20s'`;
       await tx`DELETE FROM managed_accounts WHERE id=${accountId} AND name=${name}`;
     }),

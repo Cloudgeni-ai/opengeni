@@ -11,6 +11,7 @@ import {
   embedBatch,
   fillCache,
   FillStopped,
+  packBatches,
   pool,
   type BatchInput,
   type FillOptions,
@@ -493,6 +494,85 @@ describe("filling the cache against a shared budget", () => {
     }
   });
 
+  test("no request goes over --max-tokens-per-minute, retries included", async () => {
+    const root = scratch();
+    const cache = new EmbeddingCache(root, "model-a", 4);
+    const ledger = new SpendLedger(join(root, "spend-ledger.jsonl"));
+    // Nineteen texts of 64 tokens: the reviewer's 1,216-token batch.
+    const words = Array.from({ length: 19 }, (_, index) => `${index}` + " zero".repeat(63));
+    const total = 1_216;
+    expect(words.map(tokensOf)).toEqual(new Array(19).fill(64));
+    const sent: number[] = [];
+    let failOnce = true;
+    const clock = {
+      time: 0,
+      now: () => clock.time,
+      sleep: async (ms: number) => (clock.time += ms),
+    };
+    try {
+      const result = await fillCache({
+        texts: texts(words),
+        cache,
+        options: { ...options(100_000), embedConcurrency: 1, maxTokensPerMinute: 1_000 },
+        ledger,
+        label: "paced",
+        sleep: async () => undefined,
+        pacerClock: clock,
+        embedder: () => {
+          const inner = provider("model-a");
+          return {
+            ...inner,
+            async embedMany(inputs, sendOptions) {
+              sent.push(inputs.reduce((sum, text) => sum + tokensOf(text), 0));
+              if (failOnce) {
+                failOnce = false;
+                throw Object.assign(new Error("rate limited"), { status: 429 });
+              }
+              return inner.embedMany(inputs, sendOptions);
+            },
+          };
+        },
+      });
+      expect(result.uncached).toBe(19);
+      // The first batch was sent twice (a 429, then its retry); none over the cap.
+      expect(sent.length).toBeGreaterThanOrEqual(3);
+      expect(Math.max(...sent)).toBeLessThanOrEqual(1_000);
+      expect(sent.slice(1).reduce((sum, size) => sum + size, 0)).toBe(total);
+      expect(ledger.total()).toBe(total);
+    } finally {
+      cache.close();
+    }
+  });
+
+  test("a text over --max-tokens-per-minute is refused before anything is held or sent", async () => {
+    const root = scratch();
+    const cache = new EmbeddingCache(root, "model-a", 4);
+    const ledger = new SpendLedger(join(root, "spend-ledger.jsonl"));
+    const long = Array.from({ length: 80 }, (_, word) => `w${word}`).join(" ");
+    let calls = 0;
+    try {
+      await expect(
+        fillCache({
+          texts: texts(["short", long]),
+          cache,
+          options: { ...options(100_000), maxTokensPerMinute: 50 },
+          ledger,
+          label: "oversized",
+          embedder: () => {
+            calls += 1;
+            return provider("model-a");
+          },
+        }),
+      ).rejects.toThrow(/over --max-tokens-per-minute 50/);
+      expect(calls).toBe(0);
+      expect(ledger.lines()).toEqual([]);
+      // The spend lock was never taken.
+      ledger.lockSpending().release();
+    } finally {
+      cache.close();
+    }
+  });
+
   test("a run with nothing to embed takes no lock", async () => {
     const root = mkdtempSync(join(tmpdir(), "beir-fill-test-"));
     directories.push(root);
@@ -513,6 +593,35 @@ describe("filling the cache against a shared budget", () => {
       held.release();
       cache.close();
     }
+  });
+});
+
+describe("packing requests", () => {
+  const items = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, index) => [String(index), `text ${index}`] as [string, string],
+    );
+
+  test("at most 64 texts a request, and no token limit at 0", () => {
+    expect(packBatches(items(130), 0, () => 1_000_000).map((packed) => packed.length)).toEqual([
+      64, 64, 2,
+    ]);
+  });
+
+  test("at most the token limit a request, in order", () => {
+    const batches = packBatches(items(10), 1_000, () => 300);
+    expect(batches.map((packed) => packed.length)).toEqual([3, 3, 3, 1]);
+    expect(batches.flat()).toEqual(items(10));
+    expect(packBatches(items(3), 1_000, () => 1_000).map((packed) => packed.length)).toEqual([
+      1, 1, 1,
+    ]);
+  });
+
+  test("refuses a single text over the limit", () => {
+    expect(() => packBatches(items(3), 1_000, (text) => (text === "text 1" ? 1_001 : 1))).toThrow(
+      /about 1001 tokens is over --max-tokens-per-minute 1000/,
+    );
   });
 });
 

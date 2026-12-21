@@ -307,7 +307,9 @@ due jobs), and needs disk for the cache plus about 13 GB of database per million
 `--timeout-seconds` (default 300; a cancelled search scores as returning nothing).
 
 - **Pacing.** `--max-tokens-per-minute` keeps the embedding requests under a token rate
-  in any 60 seconds; a refused request counts too. Set it below the deployment's limit,
+  in any 60 seconds; a refused request counts too. Requests are packed to at most that many
+  tokens (and 64 texts), so none goes over it alone, and a run with a single text over it
+  is refused before it sends anything. Set it below the deployment's limit,
   and use a deployment of its own: a 429 slows everyone on a shared deployment. A 429
   or 5xx is retried up to 8 times with backoff (2 s doubling, at most 60 s).
 - **Fill the cache first.** `--embed-only` embeds and stops, so a long paid fill can run

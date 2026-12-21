@@ -245,7 +245,9 @@ the 4 million tier took about 50 minutes on staging. The space the rows took is 
 back to the operating system only when nothing was written after them (see
 [the staging run](#staging-run-1-million-and-4-million-chunks)). The privileged role
 must be able to insert into the Knowledge tables under row-level security (the seeder sets the
-organization and workspace settings for each batch), and to cancel the application
+organization and workspace settings for each batch; the vector count after seeding and each
+delete batch set the organization too, so a table owner without `BYPASSRLS` sees its rows,
+and the delete stops if the batches left any entries or jobs behind), and to cancel the application
 role's backends for the timeout watchdog (superuser, a member of the application
 role, or `pg_signal_backend`). The watchdog cancels only this run's searches, found
 by the `application_name` the run gives its connections, never product traffic. Other organizations' Knowledge is in the same tables,

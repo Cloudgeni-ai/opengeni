@@ -1,5 +1,15 @@
-import { describe, expect, test } from "bun:test";
-import { checkTopicsFit } from "./bench-knowledge-scale-seed";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  acquireOwnerMigratedTestDatabase,
+  type OwnerMigratedTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import postgres from "postgres";
+import {
+  BENCHMARK_ORGANIZATION_NAME,
+  checkTopicsFit,
+  countSeededVectors,
+  deleteBenchmarkOrganization,
+} from "./bench-knowledge-scale-seed";
 import type { TierShape } from "./bench-knowledge-scale-shape";
 
 /** The shape `indexing --jobs 3 --entry notes` seeds: three one-chunk notes. */
@@ -21,5 +31,86 @@ describe("topics against entries", () => {
       /--topics 16 is more than the 3 entries/,
     );
     expect(() => checkTopicsFit({ shape: threeNotes, topics: 3 })).not.toThrow();
+  });
+});
+
+// A database owned by a role without BYPASSRLS, as a staging table owner is,
+// with the Knowledge tables' tenant policy forced on their owner. Skipped
+// without the shared test cluster.
+let database: OwnerMigratedTestDatabase | null = null;
+let owner: postgres.Sql | null = null;
+const benchmark = crypto.randomUUID();
+const other = crypto.randomUUID();
+
+beforeAll(async () => {
+  database = await acquireOwnerMigratedTestDatabase("bench_seed_rls");
+  if (!database) return;
+  owner = postgres(database.ownerUrl, { max: 2, onnotice: () => undefined });
+  // RESTRICT, not CASCADE: the organization's delete fails unless the batches
+  // removed its entries and jobs first.
+  await owner.unsafe(`
+    CREATE TABLE managed_accounts (id uuid PRIMARY KEY, name text NOT NULL);
+    CREATE TABLE knowledge_entries (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      account_id uuid NOT NULL REFERENCES managed_accounts ON DELETE RESTRICT);
+    CREATE TABLE knowledge_entry_vectors (
+      account_id uuid NOT NULL,
+      entry_id uuid NOT NULL REFERENCES knowledge_entries ON DELETE CASCADE);
+    CREATE TABLE knowledge_index_jobs (
+      account_id uuid NOT NULL REFERENCES managed_accounts ON DELETE RESTRICT,
+      entry_id uuid NOT NULL REFERENCES knowledge_entries ON DELETE RESTRICT);
+  `);
+  for (const table of ["knowledge_entries", "knowledge_entry_vectors", "knowledge_index_jobs"])
+    await owner.unsafe(`
+      ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;
+      CREATE POLICY knowledge_tenant ON ${table} USING
+        (account_id = (NULLIF(current_setting('opengeni.account_id', true), ''))::uuid);`);
+  for (const [accountId, entries] of [
+    [benchmark, 650],
+    [other, 5],
+  ] as const) {
+    await owner`INSERT INTO managed_accounts VALUES (${accountId}, ${BENCHMARK_ORGANIZATION_NAME})`;
+    await owner.begin(async (tx) => {
+      await tx`SELECT set_config('opengeni.account_id', ${accountId}, true)`;
+      await tx`INSERT INTO knowledge_entries(account_id)
+        SELECT ${accountId}::uuid FROM generate_series(1, ${entries}::int)`;
+      await tx`INSERT INTO knowledge_entry_vectors(account_id, entry_id)
+        SELECT account_id, id FROM knowledge_entries, generate_series(1, 2)`;
+      await tx`INSERT INTO knowledge_index_jobs(account_id, entry_id)
+        SELECT account_id, id FROM knowledge_entries`;
+    });
+  }
+}, 180_000);
+
+afterAll(async () => {
+  await owner?.end();
+  await database?.release();
+});
+
+describe("a seed role without BYPASSRLS", () => {
+  test("sees none of its rows outside the organization's setting", async () => {
+    if (!owner) return;
+    const [row] = await owner<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM knowledge_entry_vectors WHERE account_id=${benchmark}`;
+    expect(row?.count).toBe(0);
+  });
+
+  test("counts the seeded vectors", async () => {
+    if (!owner) return;
+    expect(await countSeededVectors(owner, benchmark)).toBe(1_300);
+  });
+
+  test("deletes the organization in batches and leaves the other one alone", async () => {
+    if (!owner || !database) return;
+    await deleteBenchmarkOrganization(owner, benchmark, BENCHMARK_ORGANIZATION_NAME);
+    const [left] = await database.admin<
+      { accounts: number; entries: number; vectors: number; jobs: number }[]
+    >`SELECT (SELECT count(*)::int FROM managed_accounts WHERE id=${benchmark}) AS accounts,
+        (SELECT count(*)::int FROM knowledge_entries WHERE account_id=${benchmark}) AS entries,
+        (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${benchmark}) AS vectors,
+        (SELECT count(*)::int FROM knowledge_index_jobs WHERE account_id=${benchmark}) AS jobs`;
+    expect(left).toEqual({ accounts: 0, entries: 0, vectors: 0, jobs: 0 });
+    expect(await countSeededVectors(owner, other)).toBe(10);
   });
 });

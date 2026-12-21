@@ -272,6 +272,8 @@ function endsMidLine(path: string): boolean {
 /**
  * Paces requests to at most `perMinute` tokens in any 60 seconds (0: no
  * pacing). `reserve` waits until a request of `tokens` fits, then counts it.
+ * A request larger than the whole limit never fits: it is refused, not sent
+ * (packBatches keeps every batch within the limit).
  */
 export function tokenPacer(
   perMinute: number,
@@ -283,12 +285,15 @@ export function tokenPacer(
   const window: { at: number; tokens: number }[] = [];
   return async function reserve(tokens: number): Promise<void> {
     if (perMinute <= 0) return;
+    if (tokens > perMinute)
+      throw new Error(
+        `a request of about ${tokens} tokens is over the limit of ${perMinute} tokens per minute`,
+      );
     for (;;) {
       const now = clock.now();
       while (window.length && now - window[0]!.at >= 60_000) window.shift();
       const used = window.reduce((sum, item) => sum + item.tokens, 0);
-      // A request larger than the whole limit goes alone.
-      if (used + tokens <= perMinute || window.length === 0) {
+      if (used + tokens <= perMinute) {
         window.push({ at: now, tokens });
         return;
       }

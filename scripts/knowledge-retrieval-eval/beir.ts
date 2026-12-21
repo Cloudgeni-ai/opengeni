@@ -91,10 +91,12 @@ const USAGE = `Knowledge retrieval eval on BEIR data (FiQA, Natural Questions).
   --price-per-million <usd>   Price for a model the guard does not know.
   --estimate-only             Count tokens and price the uncached texts; call nothing.
   --embed-only                Fill the cache; no database.
-  --embed-concurrency 4       Embedding requests at once (64 texts each).
+  --embed-concurrency 4       Embedding requests at once (at most 64 texts each).
   --max-tokens-per-minute 0   Pace embedding requests to at most this many tokens in any minute
                               (default 0, no pacing). Set it below the deployment's limit when
                               other work shares that deployment: a 429 slows everyone on it.
+                              No request carries more tokens than this, and a run with a
+                              single text over it is refused before it sends anything.
   --embeddings configured     Default: the provider and model of the deployment settings.
   --embeddings deterministic  Local token-hash vectors: free, and only a check of the mechanics.
                               Vector and hybrid numbers from it say nothing about quality.

@@ -181,6 +181,41 @@ export async function pool<T>(
   if (failures.length > 0) throw failures[0];
 }
 
+/** Texts per embedding request. */
+export const BATCH_TEXTS = 64;
+
+/**
+ * Splits texts into requests of at most `BATCH_TEXTS` texts and, when
+ * `maxTokens` is above 0, at most `maxTokens` estimated tokens, so no request
+ * goes over a `--max-tokens-per-minute` cap on its own. A single text over
+ * `maxTokens` is refused before anything is sent.
+ */
+export function packBatches<T extends [string, string]>(
+  items: T[],
+  maxTokens: number,
+  tokens: (text: string) => number = tokensOf,
+): T[][] {
+  const batches: T[][] = [];
+  let current: T[] = [];
+  let currentTokens = 0;
+  for (const item of items) {
+    const size = maxTokens > 0 ? tokens(item[1]) : 0;
+    if (maxTokens > 0 && size > maxTokens)
+      throw new Error(
+        `a text of about ${size} tokens is over --max-tokens-per-minute ${maxTokens}: raise the limit, or leave it at 0 for no pacing`,
+      );
+    if (current.length === BATCH_TEXTS || (maxTokens > 0 && currentTokens + size > maxTokens)) {
+      batches.push(current);
+      current = [];
+      currentTokens = 0;
+    }
+    current.push(item);
+    currentTokens += size;
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
 export type FillOptions = {
   /** Embeddings made in this process: no cost, no ledger, no lock. */
   local: boolean;
@@ -210,7 +245,10 @@ export async function fillCache(input: {
   ledger: SpendLedger;
   label: string;
   embedder: () => DocumentEmbedder;
+  /** Waits between retries. */
   sleep?: (ms: number) => Promise<unknown>;
+  /** The token pacer's clock (tests). */
+  pacerClock?: Parameters<typeof tokenPacer>[1];
 }): Promise<FillResult> {
   const { cache, options, ledger } = input;
   const { local } = options;
@@ -228,6 +266,9 @@ export async function fillCache(input: {
       if (!local) tokens += tokensOf(text);
     }
   const estimateUsd = costUsd(tokens, price);
+  // Packed before the budget check and the spend lock, so a text no request
+  // can carry stops the run before it sends or holds anything.
+  const batches = packBatches([...missing.entries()], local ? 0 : options.maxTokensPerMinute);
   const paid = !local && missing.size > 0 && !options.estimateOnly;
   // Held until every request this run sent has settled, so no other run spends meanwhile.
   const spending = paid ? ledger.lockSpending() : null;
@@ -264,14 +305,10 @@ export async function fillCache(input: {
       throw new Error(
         `the provider embeds with ${embedder.model}, the cache is for ${cache.model}`,
       );
-    const pending = [...missing.entries()];
-    const batches: [string, string][][] = [];
-    for (let start = 0; start < pending.length; start += 64)
-      batches.push(pending.slice(start, start + 64));
     let spentUsd = 0;
     let done = 0;
     const started = performance.now();
-    const reserve = tokenPacer(local ? 0 : options.maxTokensPerMinute);
+    const reserve = tokenPacer(local ? 0 : options.maxTokensPerMinute, input.pacerClock);
     await pool(batches, options.embedConcurrency, async (batch, stopped) => {
       const estimateTokens = local ? 0 : batch.reduce((sum, [, text]) => sum + tokensOf(text), 0);
       const batchUsd = await embedBatch({
@@ -288,9 +325,9 @@ export async function fillCache(input: {
       // waiting, and a batch finishing meanwhile would be overwritten.
       spentUsd += batchUsd;
       done += batch.length;
-      if (done % 6_400 < batch.length || done === pending.length)
+      if (done % 6_400 < batch.length || done === missing.size)
         console.error(
-          `${input.label}: embedded ${done} of ${pending.length} (${((performance.now() - started) / 1_000).toFixed(0)} s, $${spentUsd.toFixed(2)})`,
+          `${input.label}: embedded ${done} of ${missing.size} (${((performance.now() - started) / 1_000).toFixed(0)} s, $${spentUsd.toFixed(2)})`,
         );
     });
     return { texts, uncached: missing.size, tokens, estimateUsd, spentUsd, withinBudget: true };

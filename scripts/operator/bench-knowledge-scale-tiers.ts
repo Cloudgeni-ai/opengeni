@@ -42,7 +42,9 @@ import {
   type VisibilityLayout,
 } from "./bench-knowledge-scale-shape";
 import {
+  asBenchmarkAccount,
   BENCHMARK_ORGANIZATION_NAME,
+  countSeededVectors,
   deleteBenchmarkOrganization,
   seedTier,
 } from "./bench-knowledge-scale-seed";
@@ -328,15 +330,14 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
         {
           postgres: string;
           pgvector: string | null;
-          vectors: number;
           sharedBuffers: string;
         }[]
       >`SELECT current_setting('server_version') AS postgres,
         current_setting('shared_buffers') AS "sharedBuffers",
-        (SELECT extversion FROM pg_extension WHERE extname='vector') AS pgvector,
-        (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${seeded.accountId}) AS vectors`;
-      if (server?.vectors !== seeded.counts.chunks)
-        throw new Error(`seeded ${server?.vectors} vectors for ${seeded.counts.chunks} chunks`);
+        (SELECT extversion FROM pg_extension WHERE extname='vector') AS pgvector`;
+      const vectors = await countSeededVectors(target.admin, seeded.accountId);
+      if (vectors !== seeded.counts.chunks)
+        throw new Error(`seeded ${vectors} vectors for ${seeded.counts.chunks} chunks`);
       emit({
         kind: "load",
         tier,
@@ -648,11 +649,15 @@ async function runIndexing(target: BenchTarget, options: IndexingOptions) {
           }),
         );
         const elapsedMs = performance.now() - started;
-        const [state] = await target.admin<{ ready: number; unfinished: number; chunks: number }[]>`
-          SELECT count(*) FILTER (WHERE state='ready')::int AS ready,
-            count(*) FILTER (WHERE state NOT IN ('ready','obsolete'))::int AS unfinished,
-            (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${seeded.accountId}) AS chunks
-          FROM knowledge_index_jobs WHERE account_id=${seeded.accountId}`;
+        const [state] = await asBenchmarkAccount(
+          target.admin,
+          seeded.accountId,
+          (tx) => tx<{ ready: number; unfinished: number; chunks: number }[]>`
+            SELECT count(*) FILTER (WHERE state='ready')::int AS ready,
+              count(*) FILTER (WHERE state NOT IN ('ready','obsolete'))::int AS unfinished,
+              (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${seeded.accountId}) AS chunks
+            FROM knowledge_index_jobs WHERE account_id=${seeded.accountId}`,
+        );
         emit({
           kind: "indexing",
           entry: options.entry,
