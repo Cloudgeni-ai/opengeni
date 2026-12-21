@@ -749,7 +749,9 @@ export type AddRecordingImageOptions = {
 
 /**
  * Add an image to a meeting: reserve it, PUT its bytes straight to storage
- * and confirm. Safe to call again with the same `imageId` after a failure.
+ * and confirm. When the server can't read the bytes back yet, it confirms
+ * again a little later, uploading them once more before the last try.
+ * Safe to call again with the same `imageId` after a failure.
  */
 export async function addRecordingImage(
   options: AddRecordingImageOptions,
@@ -777,8 +779,9 @@ export async function addRecordingImage(
       ...(options.context ? { context: options.context } : {}),
     },
   );
-  if (!reserved.upload.uploaded && reserved.upload.url) {
-    const response = await (options.fetchImpl ?? fetch)(reserved.upload.url, {
+  const uploadUrl = reserved.upload.uploaded ? null : reserved.upload.url;
+  const put = async (url: string): Promise<void> => {
+    const response = await (options.fetchImpl ?? fetch)(url, {
       method: "PUT",
       headers: reserved.upload.headers,
       body: bytes as unknown as BodyInit,
@@ -790,12 +793,54 @@ export async function addRecordingImage(
         response.status,
       );
     }
+  };
+  if (uploadUrl) await put(uploadUrl);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await options.client.completeRecordingImage(
+        options.workspaceId,
+        options.recordingId,
+        imageId,
+      );
+    } catch (error) {
+      const wait = IMAGE_CONFIRM_RETRY_MILLISECONDS[attempt];
+      if (wait === undefined || !imageNotStoredYet(error)) throw error;
+      await waitFor(wait, options.signal);
+      // The last try sends the bytes again, in case the first upload was lost.
+      if (uploadUrl && attempt === IMAGE_CONFIRM_RETRY_MILLISECONDS.length - 1) {
+        await put(uploadUrl);
+      }
+    }
   }
-  return await options.client.completeRecordingImage(
-    options.workspaceId,
-    options.recordingId,
-    imageId,
+}
+
+/** Waits before confirming an image again after the server could not read it yet. */
+const IMAGE_CONFIRM_RETRY_MILLISECONDS = [500, 1_500] as const;
+
+function imageNotStoredYet(error: unknown): boolean {
+  return (
+    error instanceof OpenGeniApiError &&
+    error.status === 409 &&
+    error.retryable &&
+    error.details?.code === "image_not_uploaded"
   );
+}
+
+async function waitFor(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(done, milliseconds);
+    function done(): void {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      resolve();
+    }
+    function aborted(): void {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", aborted, { once: true });
+  });
 }
 
 /**
