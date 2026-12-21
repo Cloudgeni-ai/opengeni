@@ -430,6 +430,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
         client: route.client,
         provider: route.provider,
         model: turnExecutionPolicy.upstreamModelId,
+        ...(route.configured.claudeProfile
+          ? { claudeProfile: route.configured.claudeProfile }
+          : {}),
         maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
         ...(cancellationSignal ? { signal: cancellationSignal } : {}),
         onUsage: (usage) => recordCompactionUsage(usage, route),
@@ -494,6 +497,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       const measure = createAnthropicCompactionSizer(
         resolvedModel.provider,
         turnExecutionPolicy.upstreamModelId,
+        resolvedModel.configured.claudeProfile,
       );
       summarize.measureInputBytes = (s, items) =>
         measure(items, {

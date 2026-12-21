@@ -10756,6 +10756,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "setOrganizationProviderCustomModelDefinition",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models/:customModelId/definition",
+    "request": [
+      "SetCustomModelDefinitionRequest"
+    ],
+    "response": [
+      "OrganizationProviderCustomModel"
+    ]
+  },
+  {
     "id": "setOrganizationProviderCustomModelListPrice",
     "method": "PUT",
     "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models/:customModelId/list-price",
@@ -10871,6 +10882,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceArtifactMutationResponse"
+    ]
+  },
+  {
+    "id": "setWorkspaceCustomModelDefinition",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/model-providers/:providerKind/custom-models/:customModelId/definition",
+    "request": [
+      "SetCustomModelDefinitionRequest"
+    ],
+    "response": [
+      "WorkspaceGatewayCustomModel"
     ]
   },
   {

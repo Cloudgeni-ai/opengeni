@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -8,6 +8,7 @@ import {
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   VERCEL_AI_GATEWAY_CONNECTION_ROLE,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
+  configuredModels,
   resolveModelProvider,
 } from "@opengeni/config";
 import { signDelegatedAccessToken, type Permission } from "@opengeni/contracts";
@@ -15,6 +16,7 @@ import {
   createSessionForRequest,
   resolveCatalogSettings,
   resolveSessionAgentConfigForCreate,
+  resolveWorkspaceCatalogSettings,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
@@ -46,6 +48,7 @@ import {
   type AppDependencies,
 } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import * as codexRoutes from "../src/routes/codex";
 import { registerWorkspaceRoutes } from "../src/routes/workspaces";
 
 // Claude accounts and access policies are served by the shared core.
@@ -1910,4 +1913,193 @@ describe("workspace Gateway custom model API", () => {
       `workspace Gateway custom model history limit reached (${MAX_WORKSPACE_GATEWAY_CUSTOM_MODEL_RECORDS})`,
     );
   });
+});
+
+describe("custom model live definitions", () => {
+  const definition = {
+    label: "Claude Nova 9",
+    contextWindowTokens: 1_000_000,
+    maxOutputTokens: 128_000,
+    autoCompactTokenLimit: 600_000,
+    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    defaultReasoningEffort: "high",
+    claude: { prefixBoundThinking: true, progressUpdates: true, conversationSystemMessages: true },
+  };
+
+  test("a workspace Claude model created with a definition runs with it, and the definition can be replaced and cleared", async () => {
+    if (!client || !grant || !publicApp) throw new Error("Real database fixture required");
+    const path = "/model-providers/claude_subscription/custom-models";
+    const upstreamModelId = "claude-nova-9";
+    const invalid = await request(
+      path,
+      {
+        method: "POST",
+        body: {
+          operationId: crypto.randomUUID(),
+          upstreamModelId,
+          definition: { contextWindowTokens: 200_000, autoCompactTokenLimit: 200_000 },
+        },
+      },
+      publicApp,
+    );
+    expect(invalid.status).toBe(422);
+    expect(await invalid.text()).toContain("automatic compaction limit must be below");
+    const createBody = { operationId: crypto.randomUUID(), upstreamModelId, definition };
+    const created = await request(path, { method: "POST", body: createBody }, publicApp);
+    expect(created.status).toBe(201);
+    const model = await created.json();
+    expect(model).toMatchObject({ upstreamModelId, definition, version: 1 });
+    // The same request replays; another definition under the same operation conflicts.
+    expect((await request(path, { method: "POST", body: createBody }, publicApp)).status).toBe(201);
+    expect(
+      (
+        await request(
+          path,
+          {
+            method: "POST",
+            body: { ...createBody, definition: { ...definition, defaultReasoningEffort: "low" } },
+          },
+          publicApp,
+        )
+      ).status,
+    ).toBe(409);
+
+    const resolved = configuredModels(
+      (
+        await resolveWorkspaceCatalogSettings(client.db, settings, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+        })
+      ).settings,
+    ).find((candidate) => candidate.id === `workspace-claude-subscription/${upstreamModelId}`);
+    expect(resolved?.label).toBe("Claude Nova 9");
+    expect(resolved?.claudeProfile).toEqual({
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      defaultEffort: "high",
+      contextWindowTokens: 1_000_000,
+      maxOutputTokens: 128_000,
+      autoCompactTokenLimit: 600_000,
+      prefixBoundThinking: true,
+      progressUpdates: true,
+      conversationSystemMessages: true,
+    });
+
+    const definitionPath = `${path}/${model.id}/definition`;
+    const stale = await request(
+      definitionPath,
+      { method: "PUT", body: { expectedVersion: 7, definition: { label: "Nova" } } },
+      publicApp,
+    );
+    expect(stale.status).toBe(409);
+    const refused = await request(
+      definitionPath,
+      { method: "PUT", body: { expectedVersion: 1, definition: { reasoningEfforts: ["turbo"] } } },
+      publicApp,
+    );
+    expect(refused.status).toBe(422);
+    const replaced = await request(
+      definitionPath,
+      {
+        method: "PUT",
+        body: { expectedVersion: 1, definition: { ...definition, defaultReasoningEffort: "max" } },
+      },
+      publicApp,
+    );
+    expect(replaced.status).toBe(200);
+    expect(await replaced.json()).toMatchObject({
+      version: 2,
+      definition: { defaultReasoningEffort: "max" },
+    });
+    // Repeating the write that produced version 2 returns it.
+    const repeated = await request(
+      definitionPath,
+      {
+        method: "PUT",
+        body: { expectedVersion: 1, definition: { ...definition, defaultReasoningEffort: "max" } },
+      },
+      publicApp,
+    );
+    expect(repeated.status).toBe(200);
+    expect((await repeated.json()).version).toBe(2);
+    const cleared = await request(
+      definitionPath,
+      { method: "PUT", body: { expectedVersion: 2, definition: null } },
+      publicApp,
+    );
+    expect(cleared.status).toBe(200);
+    const clearedModel = await cleared.json();
+    expect(clearedModel.version).toBe(3);
+    expect(clearedModel.definition).toBeUndefined();
+    const readOnly = await request(
+      definitionPath,
+      {
+        method: "PUT",
+        permissions: ["workspace:read"],
+        body: { expectedVersion: 3, definition: { label: "x" } },
+      },
+      publicApp,
+    );
+    expect(readOnly.status).toBe(403);
+  });
+
+  test("an organization Claude model takes a definition at creation and through its setter", async () => {
+    if (!client || !grant || !publicApp) throw new Error("Real database fixture required");
+    const base = `http://x/v1/organizations/${grant.accountId}/model-providers/claude_subscription/custom-models`;
+    const headers = {
+      authorization: await bearer(["workspace:read", "workspace:admin"]),
+      "content-type": "application/json",
+      origin: new URL(settings.publicBaseUrl!).origin,
+      "sec-fetch-site": "same-origin",
+    };
+    // The organization routes take a signed-in owner; this fixture's owner
+    // stands in for the browser session.
+    const human = spyOn(codexRoutes, "requireOrganizationCodexHuman").mockResolvedValue({
+      subjectId: grant.subjectId,
+      browserSessionHash: "hash",
+    } as never);
+    try {
+      await organizationDefinitionFlow(base, headers);
+    } finally {
+      human.mockRestore();
+    }
+  });
+
+  async function organizationDefinitionFlow(base: string, headers: Record<string, string>) {
+    if (!publicApp) throw new Error("Real database fixture required");
+    const created = await publicApp.request(base, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        operationId: crypto.randomUUID(),
+        upstreamModelId: "claude-nova-org-9",
+        definition,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const model = await created.json();
+    expect(model.definition).toEqual(definition);
+    const invalid = await publicApp.request(`${base}/${model.id}/definition`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        expectedVersion: model.version,
+        definition: { maxOutputTokens: 300_000 },
+      }),
+    });
+    expect(invalid.status).toBe(422);
+    expect(await invalid.text()).toContain("output limit must be below the context window");
+    const updated = await publicApp.request(`${base}/${model.id}/definition`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        expectedVersion: model.version,
+        definition: { label: "Nova (organization)" },
+      }),
+    });
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({
+      version: model.version + 1,
+      definition: { label: "Nova (organization)" },
+    });
+  }
 });

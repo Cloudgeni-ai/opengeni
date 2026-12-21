@@ -526,6 +526,7 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
                   provider: binding.provider,
                   modelId: binding.modelId,
                   residency: inferenceResidencyRequirement(settings),
+                  ...(binding.claudeProfile ? { claudeProfile: binding.claudeProfile } : {}),
                 },
                 request,
                 input.onTextDelta ? { onTextDelta: input.onTextDelta } : {},

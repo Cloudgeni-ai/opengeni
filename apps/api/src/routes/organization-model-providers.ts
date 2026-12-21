@@ -19,6 +19,7 @@ import {
   OrganizationProviderCustomModel,
   OrganizationProviderCustomModelsResponse,
   RevokeOrganizationModelProviderConnectionRequest,
+  SetCustomModelDefinitionRequest,
   SetOrganizationCustomModelListPriceRequest,
   UpsertOrganizationModelProviderConnectionRequest,
   type ConnectedModelAzureDeployment,
@@ -42,6 +43,7 @@ import {
   OrganizationModelProviderLimitError,
   retireOrganizationModelProviderCustomModel,
   revokeOrganizationModelProviderConnection,
+  setOrganizationModelProviderCustomModelDefinition,
   setOrganizationModelProviderCustomModelListPrice,
   upsertOrganizationModelProviderConnection,
   type ConnectedModelListPricing,
@@ -53,6 +55,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
 import { offerClaudeDefaultModels } from "../claude-default-models";
+import { acceptedCustomModelDefinition } from "../custom-model-definitions";
 import { assertAnthropicApiKey } from "../claude-workspace-connection";
 import { requireOrganizationCodexHuman } from "./codex";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
@@ -192,14 +195,18 @@ export function modelJson(
     listPricing?: ConnectedModelListPricing | null;
     listPricingAzureDeployment?: ConnectedModelAzureDeployment | null;
     kind?: "chat" | "embedding";
+    definition?: Record<string, unknown> | null;
     version: number;
     createdAt: Date;
     updatedAt: Date;
   },
   pricing?: { settings: Settings; kind: string },
 ) {
+  const { definition, ...fields } = model;
   return OrganizationProviderCustomModel.parse({
-    ...model,
+    ...fields,
+    // Only a model with its own definition shows one.
+    ...(definition ? { definition } : {}),
     ...(pricing && isListPricedModelKind(pricing.kind)
       ? organizationConnectedModelListPrice(pricing.settings, pricing.kind, model)
       : {}),
@@ -458,6 +465,14 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
         });
       let settings: Settings | null = null;
       let listPrice: ReturnType<typeof detectedListPrice>;
+      const definition =
+        payload.definition === undefined
+          ? undefined
+          : acceptedCustomModelDefinition(
+              await listPriceSettings(deps),
+              { providerKind: kind, upstreamModelId: payload.upstreamModelId, kind: modelKind },
+              payload.definition,
+            );
       if (
         (kind === "anthropic" || kind === "claude_subscription") &&
         `${claudeProviderId(kind)}/${payload.upstreamModelId}`.length > 256
@@ -519,6 +534,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
           ...(payload.label === undefined ? {} : { label: payload.label }),
           ...(modelKind === "embedding" ? { kind: modelKind } : {}),
           ...(listPrice ? { listPrice } : {}),
+          ...(definition ? { definition } : {}),
         });
         return c.json(modelJson(model, settings ? { settings, kind } : undefined), 201);
       } catch (error) {
@@ -554,6 +570,58 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
           ...payload,
         });
         return c.json(modelJson(model, settings ? { settings, kind } : undefined));
+      } catch (error) {
+        conflict(error);
+      }
+    },
+  );
+
+  // Set (or with null, clear) a custom model's own live definition: its
+  // limits, reasoning efforts, capabilities, Claude features and labels.
+  app.put(
+    "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models/:customModelId/definition",
+    async (c) => {
+      c.header("cache-control", "private, no-store");
+      requireSameOriginBrowserMutation(c, deps);
+      const organizationId = parseOrganizationId(c.req.param("organizationId"));
+      const human = await requireOrganizationCodexHuman(c, deps, organizationId);
+      const kind = modelProviderKind(c.req.param("providerKind"));
+      const payload = await jsonBody(
+        c,
+        SetCustomModelDefinitionRequest,
+        "invalid organization custom model definition",
+      );
+      const customModelId = z.string().uuid().safeParse(c.req.param("customModelId"));
+      if (!customModelId.success) {
+        throw new HTTPException(422, { message: "invalid organization custom model id" });
+      }
+      const settings = await listPriceSettings(deps);
+      const current = (
+        await listOrganizationModelProviderCustomModels(deps.db, {
+          organizationId,
+          actorSubjectId: human.subjectId,
+          providerKind: kind,
+        })
+      ).find((model) => model.id === customModelId.data);
+      if (!current)
+        throw new HTTPException(404, { message: "organization custom model not found" });
+      const definition = acceptedCustomModelDefinition(
+        settings,
+        { providerKind: kind, upstreamModelId: current.upstreamModelId, kind: current.kind },
+        payload.definition,
+      );
+      try {
+        const model = await setOrganizationModelProviderCustomModelDefinition(deps.db, {
+          organizationId,
+          actorSubjectId: human.subjectId,
+          providerKind: kind,
+          customModelId: customModelId.data,
+          expectedVersion: payload.expectedVersion,
+          definition,
+        });
+        return c.json(
+          modelJson(model, isListPricedModelKind(kind) ? { settings, kind } : undefined),
+        );
       } catch (error) {
         conflict(error);
       }
