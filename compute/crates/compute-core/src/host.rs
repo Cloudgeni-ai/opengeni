@@ -916,6 +916,12 @@ impl Host {
         self.in_flight[step.index()]
     }
 
+    /// How many steps of kind `step` may run at once ([`HostPolicy::limits`]).
+    #[must_use]
+    pub fn limit(&self, step: Step) -> u32 {
+        self.policy.limits.get(step)
+    }
+
     /// Takes a sleep request for `sandbox`; see [`Input::Sleep`].
     fn asked_to_sleep(&mut self, sandbox: SandboxId, level: Level, keep: bool) {
         if let Some(slot) = self.sandboxes.get_mut(&sandbox) {
