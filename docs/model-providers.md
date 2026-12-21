@@ -3524,7 +3524,7 @@ accepted execution history. Connection/model allowlists still govern execution.
 
 Connecting a Claude account (an Anthropic API key, or a subscription by sign-in or
 setup token) adds the default models `CLAUDE_DEFAULT_CONNECTION_MODEL_IDS`
-(Opus 5.5, Sonnet 5.5 and Haiku 5.5) for that scope and connection kind, but only
+(Opus 5.6, Sonnet 5.6 and Haiku 5.5) for that scope and connection kind, but only
 when the scope has never had a model of that kind, active or removed. A configured
 or trimmed list is never changed, and a removed default stays removed. Migration
 `0684` adds Haiku 5.5 where Claude models of a kind were already in use and Haiku

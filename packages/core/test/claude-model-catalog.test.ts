@@ -208,6 +208,8 @@ test.each(["workspace", "organization"] as const)(
   "Claude native capabilities are per model on both connection kinds (%s)",
   (scope) => {
     const models = [
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
       "claude-opus-5-5",
       "claude-sonnet-5-5",
       "claude-opus-4-7",
@@ -228,11 +230,19 @@ test.each(["workspace", "organization"] as const)(
       const catalog = configuredModels(settings).filter(
         (model) => model.providerId === `${scope}-${kind}`,
       );
-      for (const [id, autoCompactTokenLimit] of [
-        ["claude-opus-5-5", 300_000],
-        ["claude-sonnet-5-5", 800_000],
+      for (const [id, autoCompactTokenLimit, label] of [
+        ["claude-opus-5-6", 300_000, "Claude Opus 5.6"],
+        ["claude-sonnet-5-6", 800_000, "Claude Sonnet 5.6"],
+        ["claude-opus-5-5", 300_000, "Claude Opus 5.5"],
+        ["claude-sonnet-5-5", 800_000, "Claude Sonnet 5.5"],
       ] as const) {
         const model = catalog.find((candidate) => candidate.upstreamModelId === id)!;
+        expect(model.label).toBe(label);
+        expect(claudeNativeModelProfile(id)).toMatchObject({
+          prefixBoundThinking: true,
+          progressUpdates: true,
+          conversationSystemMessages: true,
+        });
         expect(model.capabilities.reasoning).toMatchObject({
           runnable: true,
           efforts: ["low", "medium", "high", "xhigh", "max"],
