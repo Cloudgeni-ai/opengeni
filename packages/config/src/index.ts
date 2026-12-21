@@ -11542,7 +11542,8 @@ function isReviewedGptVisionModel(slug: string): boolean {
 
 /** Repair missing reviewed capabilities in live/stored Codex definitions.
  * GPT-6 models accept image input and JSON-schema output (`text.format`, as the
- * Codex CLI's `--output-schema` sends it; verified live). Explicit latency and
+ * Codex CLI's `--output-schema` sends it; verified live). GPT-6.3 Astra also
+ * takes audio in messages and tool results. Explicit latency and
  * structured-output restrictions and every unrelated catalog field remain
  * authoritative.
  */
@@ -11562,9 +11563,13 @@ function reviewedCodexCatalogCapabilities(
     ...(slug === GPT63_ASTRA_SLUG
       ? { reasoning: gpt63AstraReasoning(capabilities.reasoning) }
       : {}),
-    inputModalities: [...new Set([...capabilities.inputModalities, "image" as const])].filter(
-      (modality) => slug !== GPT63_ASTRA_SLUG || modality !== "audio",
-    ),
+    inputModalities: [
+      ...new Set([
+        ...capabilities.inputModalities,
+        "image" as const,
+        ...(slug === GPT63_ASTRA_SLUG ? (["audio"] as const) : []),
+      ]),
+    ],
     structuredOutput:
       capabilities.structuredOutput.upstream === "unknown"
         ? { upstream: "supported", runnable: true }

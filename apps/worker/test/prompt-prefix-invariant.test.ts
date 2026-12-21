@@ -537,14 +537,18 @@ for (const wire of WIRES) {
       }
     }, 60_000);
     test("recording media: dictations, fetched excerpts and omitted frames keep every earlier item, and expiry changes an excerpt once", async () => {
-      // On OpenAI, as a workspace's own connection: the route that hears audio.
-      const chat = prefixChat(wire, { directOpenAi: true });
+      // Exercise both proven routes, including the real subscription catalog.
+      const codex = wire.name === "codex-subscription";
+      const chat = prefixChat(
+        codex ? { ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] } : wire,
+        { directOpenAi: true },
+      );
       const recordingId = CALL_RECORDING_ID;
       const dictationId = "99999999-9999-4999-8999-999999999999";
       await chat.turn(INITIAL_STATE, MESSAGE);
       await chat.turn(INITIAL_STATE, CALL_HANDOFF);
       const hears = chat.recordingTools().includes("recording_audio");
-      expect(hears).toBe(wire.name === "openai");
+      expect(hears).toBe(wire.name === "openai" || codex);
       // The real recording tools, on the chat's in-memory call recording.
       await chat.addRecordingFrames("call-frames-1", {
         recordingId,
@@ -574,7 +578,11 @@ for (const wire of WIRES) {
       const kept = chat.requests.at(-1)!.prefix.items.join("\n");
       // The kept bytes, in each wire's own form (a data URL or inline data).
       expect(kept).toContain("/9j/");
-      if (hears) expect(kept).toContain(MP3_BASE64);
+      if (hears) {
+        expect(kept).toContain(MP3_BASE64);
+        expect(kept).toContain('"type":"input_audio"');
+        expect(kept).toContain('"audio_url":"data:audio/mpeg;base64,');
+      }
 
       // Many more frames: after an idle gap the oldest are omitted in a
       // batch, each result's first omitted frame becoming one note that says

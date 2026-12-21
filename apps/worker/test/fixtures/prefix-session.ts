@@ -636,7 +636,8 @@ function withRecordingInputs<T extends ReturnType<typeof resolveTurnModel>>(
   model: T,
   directOpenAi: boolean,
 ): T {
-  if (!model?.configured?.capabilities) return model;
+  // Exercise the actual subscription catalog, including its model-specific audio declaration.
+  if (!model?.configured?.capabilities || model.provider.kind === "codex-subscription") return model;
   return {
     ...model,
     // A workspace's own OpenAI connection: the route where audio is proven.

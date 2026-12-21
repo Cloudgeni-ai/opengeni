@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  assertTurnExecutionPolicyMatchesConfigV1,
   calculateModelUsageCostBreakdown,
   configuredAllowedModels,
   configuredModelListPricingSchedules,
@@ -58,9 +59,9 @@ describe("GPT-6.3 Astra", () => {
   });
 
   test.each([
-    // Audio input is declared only where it was measured (the OpenAI API).
+    // Both Responses routes accept audio in tool results.
     [astra, "openai", 272_000, 258_400, ["text", "image", "audio"]],
-    [codexAstra, "codex-subscription", 272_000, 258_400, ["text", "image"]],
+    [codexAstra, "codex-subscription", 272_000, 258_400, ["text", "image", "audio"]],
   ] as const)(
     "%s declares its route-specific limits and runnable capabilities",
     (id, providerId, raw, effective, inputModalities) => {
@@ -92,6 +93,27 @@ describe("GPT-6.3 Astra", () => {
       ).toThrow(UnsupportedLatencyModeError);
     },
   );
+
+  test("Codex turns accepted before audio keep their frozen policy", () => {
+    const request = {
+      modelId: codexAstra,
+      requestedModelId: codexAstra,
+      modelSource: "explicit",
+      reasoningEffort: "high",
+      reasoningSource: "explicit",
+      latencyMode: "standard",
+      latencyModeSource: "explicit",
+    } as const;
+    const current = resolveTurnExecutionPolicyV1(settings, request);
+    const accepted = {
+      ...current,
+      definitionVersion: "sha256:f4a601c20d0e7ad8985f29227784268c9c470270befb9e6dcc2aec3212f75ebf",
+    };
+    expect(current.definitionVersion).not.toBe(accepted.definitionVersion);
+    expect(assertTurnExecutionPolicyMatchesConfigV1(settings, accepted, request).model.id).toBe(
+      codexAstra,
+    );
+  });
 
   test("prices Standard at the published rates and Fast at 2×", () => {
     const schedule = defaultModelPricing[astra]!;
