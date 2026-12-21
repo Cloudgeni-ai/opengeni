@@ -536,6 +536,46 @@ for (const wire of WIRES) {
         expect(request.prefix.tools.join("\n")).not.toContain("recording_frames");
       }
     }, 60_000);
+    if (wire.name === "codex-subscription" || wire.name === "openai") {
+      test("recording media: inherited audio keeps its original projection when subscription audio arrives", async () => {
+        const codex = wire.name === "codex-subscription";
+        const chat = prefixChat(
+          codex ? { ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] } : wire,
+          { directOpenAi: true },
+        );
+        const args = { recordingId: CALL_RECORDING_ID, from: "1:30", to: "1:45" };
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        await chat.addRecordingAudio("legacy-retained", args, { legacy: true });
+        await chat.addRecordingAudio("legacy-inline", args, { legacy: true, inline: true });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        const previous = chat.requests.at(-1)!;
+        const inherited = previous.prefix.items.join("\n");
+        if (codex) {
+          expect(inherited).toContain(
+            "this model cannot take audio input here, so it is not included.",
+          );
+          expect(inherited).toContain(
+            "[File content omitted because the selected model does not support this file type.]",
+          );
+          expect(inherited).not.toContain(MP3_BASE64);
+        } else expect(inherited.match(/"type":"input_audio"/gu)).toHaveLength(2);
+        await chat.addRecordingAudio("fresh-retained", args);
+        await chat.addRecordingAudio("fresh-inline", args, { inline: true });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        const current = chat.requests.at(-1)!;
+        expect(prefixBreaks(previous, current)).toEqual([]);
+        const added = current.prefix.items.slice(previous.prefix.items.length).join("\n");
+        expect(added.match(/"type":"input_audio"/gu)).toHaveLength(2);
+        expect(added).not.toContain("recording-excerpt-v2");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const checkpoint = chat.requests.at(-1)!;
+        expect(checkpoint).not.toBe(current);
+        expect(prefixBreaks(current, checkpoint)).toEqual([]);
+        expect(checkpoint.prefix.items.join("\n").match(/"type":"input_audio"/gu)).toHaveLength(
+          codex ? 2 : 4,
+        );
+      }, 60_000);
+    }
     test("recording media: dictations, fetched excerpts and omitted frames keep every earlier item, and expiry changes an excerpt once", async () => {
       // Exercise both proven routes, including the real subscription catalog.
       const codex = wire.name === "codex-subscription";

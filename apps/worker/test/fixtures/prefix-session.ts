@@ -55,6 +55,7 @@ import {
   prepareAgentTools,
   prepareRunInput,
   projectHistoryForProvider,
+  projectModelInputForCapabilities,
   resolveTurnModel,
   runAgentStream,
   summarizeForCompaction,
@@ -78,7 +79,7 @@ import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-ca
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
   modelInputFileMediaTypesForTurn,
-  recordingMediaToolOfferForTurn,
+  recordingAudioReplayForTurn,
 } from "../../src/activities/agent-turn/recording-media-policy";
 import { createRecordingMediaToolDefinitions } from "../../src/activities/agent-turn/recording-media-tools";
 import { ffmpegPath, hasFfmpeg } from "../recording-audio-fixtures";
@@ -953,6 +954,7 @@ export function prefixChat(
     callId: string,
     toolName: string,
     args: Record<string, unknown>,
+    audio?: { legacy?: boolean; inline?: boolean },
   ) => {
     const recordingId = String(args.recordingId);
     callRecording ??= inMemoryCallRecording(recordingId);
@@ -1000,6 +1002,22 @@ export function prefixChat(
       toolName === contracts.RECORDING_AUDIO_TOOL_NAME,
     );
     const callArgs = { name: toolName, arguments: args };
+    if (audio?.legacy) {
+      // The SDK bridge replaces MCP audio blocks with SDK file blocks.
+      const blocks: readonly unknown[] = content;
+      for (const block of blocks) {
+        if (
+          block &&
+          typeof block === "object" &&
+          "file" in block &&
+          block.file &&
+          typeof block.file === "object" &&
+          "filename" in block.file
+        ) {
+          block.file.filename = "recording-excerpt.mp3";
+        }
+      }
+    }
     const [compacted] = compactRetainedScreenshotHistory(
       [
         await sdkFunctionCallResult(
@@ -1009,7 +1027,7 @@ export function prefixChat(
           content.length === 1 ? content[0] : content,
         ),
       ],
-      new Map([[callId, receipts]]),
+      audio?.inline ? new Map() : new Map([[callId, receipts]]),
     );
     store(
       turnIdOf(turns),
@@ -1620,11 +1638,14 @@ export function prefixChat(
           Record<string, unknown>
         >,
         now: new Date(clock),
-        audioInput: recordingMediaToolOfferForTurn(resolvedModel).audio,
+        audioInput: recordingAudioReplayForTurn(resolvedModel),
       });
       const prepared = await prepareRunInput(built.agent, {
         kind: "message",
-        historyItems: (await projector(materialized)) as AgentInputItem[],
+        historyItems: projectModelInputForCapabilities(await projector(materialized), {
+          supportsImageInput: true,
+          inputFileMediaTypes: modelInputFileMediaTypesForTurn([], resolvedModel),
+        }) as AgentInputItem[],
         ...(recordingContext ? { internalContext: recordingContext } : {}),
         modelInputAlreadyProjected: true,
       });
@@ -1803,8 +1824,12 @@ export function prefixChat(
       await fetchRecordingMedia(callId, contracts.RECORDING_FRAMES_TOOL_NAME, args);
     },
     /** The latest turn fetched a stretch of the call's audio with `recording_audio`. */
-    async addRecordingAudio(callId: string, args: Record<string, unknown>) {
-      await fetchRecordingMedia(callId, contracts.RECORDING_AUDIO_TOOL_NAME, args);
+    async addRecordingAudio(
+      callId: string,
+      args: Record<string, unknown>,
+      options?: { legacy?: boolean; inline?: boolean },
+    ) {
+      await fetchRecordingMedia(callId, contracts.RECORDING_AUDIO_TOOL_NAME, args, options);
     },
     /**
      * The workspace's recording retention passes: the reaper expires every

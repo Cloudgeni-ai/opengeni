@@ -108,6 +108,13 @@ export function recordingMediaToolOfferForWorkspace(
   return retention.record ? modelOffer : { audio: false, frames: false };
 }
 
+/** Direct Responses has always heard excerpts. Subscription requests must
+ * keep their old omission notes for excerpts fetched before audio support. */
+export function recordingAudioReplayForTurn(model: RecordingMediaModel): boolean | "v2" {
+  if (!recordingMediaToolOfferForTurn(model).audio) return false;
+  return recordingAudioRouteForTurn(model) === "codex_subscription" ? "v2" : true;
+}
+
 /** The media types of the audio excerpts the recording audio tool returns. */
 export const RECORDING_AUDIO_INPUT_FILE_MEDIA_TYPES = ["audio/mpeg", "audio/wav"] as const;
 
