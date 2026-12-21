@@ -1040,13 +1040,13 @@ const workspaceInsightsRoute = createRoute({
   component: Insights,
 });
 /** `?section=` names a Capabilities tab; `?kind=` narrows Ready-made. */
-function capabilitiesSearch(search: Record<string, unknown>): {
+function capabilitiesSearch(search: Record<string, unknown>): ReturnToSearch & {
   section?: CapabilitiesSection;
   kind?: ReadyMadeKind;
 } {
   const section = capabilitiesSectionFromSearch(search.section);
   const kind = section === "ready-made" ? readyMadeKindFromSearch(search.kind) : undefined;
-  return { ...(section ? { section } : {}), ...(kind ? { kind } : {}) };
+  return { ...(section ? { section } : {}), ...(kind ? { kind } : {}), ...parseReturnTo(search) };
 }
 const workspaceCapabilitiesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
@@ -1062,9 +1062,14 @@ const workspaceLegacyCapabilitiesRoute = createRoute({
 });
 const AUTOMATIONS_SEARCH_UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-type AutomationsSearch = { sourceSessionId?: string; taskId?: string; targetSessionId?: string };
+type AutomationsSearch = ReturnToSearch & {
+  sourceSessionId?: string;
+  taskId?: string;
+  targetSessionId?: string;
+};
 function automationsSearch(search: Record<string, unknown>): AutomationsSearch {
   return {
+    ...parseReturnTo(search),
     ...(typeof search.sourceSessionId === "string" &&
     AUTOMATIONS_SEARCH_UUID.test(search.sourceSessionId)
       ? { sourceSessionId: search.sourceSessionId }
@@ -1894,13 +1899,14 @@ function Capabilities() {
 
 function Automations() {
   const { workspaceId } = workspaceAutomationsRoute.useParams();
-  const { sourceSessionId, taskId, targetSessionId } = workspaceAutomationsRoute.useSearch();
+  const search = workspaceAutomationsRoute.useSearch();
   return (
     <LazyAutomationsRoute
       workspaceId={workspaceId}
-      sourceSessionId={sourceSessionId}
-      focusTaskId={taskId}
-      targetSessionId={targetSessionId}
+      sourceSessionId={search.sourceSessionId}
+      focusTaskId={search.taskId}
+      targetSessionId={search.targetSessionId}
+      returnTo={returnToOf(search)}
     />
   );
 }

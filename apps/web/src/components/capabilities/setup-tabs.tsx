@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
-import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
+import { returnToSearch, type ReturnTo } from "@opengeni/react/app/lib/return-to";
 import { listSearchKey } from "@opengeni/react/app/lib/list-search";
 import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
 import type { CapabilitiesSection } from "./capabilities-section";
@@ -44,8 +44,8 @@ export function SetupTabs({
   /** Adds the Automations tab, last. */
   automations?: boolean;
 }) {
-  const kept: Record<string, string> = {
-    ...(returnTo ? { from: returnTo.path, fromLabel: returnTo.label } : {}),
+  const kept = {
+    ...returnToSearch(returnTo),
     ...(search.q ? { q: search.q } : {}),
     ...(search.owner ? { owner: search.owner } : {}),
   };
@@ -64,7 +64,11 @@ export function SetupTabs({
       ))}
       {automations ? (
         <LineTabsLink asChild active={active === "automations"}>
-          <Link to="/workspaces/$workspaceId/automations" params={{ workspaceId }}>
+          <Link
+            to="/workspaces/$workspaceId/automations"
+            params={{ workspaceId }}
+            search={returnToSearch(returnTo)}
+          >
             Automations
           </Link>
         </LineTabsLink>

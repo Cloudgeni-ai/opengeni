@@ -80,6 +80,13 @@ const capabilities = [
 // Everything the pages read that this test doesn't describe answers "nothing".
 const known: Record<string, unknown> = {
   listCapabilities: async () => ({ items: capabilities }),
+  listScheduledTasks: async () => [],
+  listScheduledTaskAccessAttention: async () => [],
+  listAgents: async () => [],
+  listAgentTemplates: async () => [],
+  listLibrarySkills: async () => [
+    { id: "notes", name: "Release notes", enabled: true, metadata: {} },
+  ],
   listConnections: async () => [],
   connectTransport: () => ({ catalog: async () => [] }),
   tools: { forWorkspace: () => ({}) },
@@ -165,6 +172,8 @@ const { AppsRoute } = await import("@opengeni/react/app/routes/apps");
 const { TooltipProvider } = await import("@opengeni/react/ui/tooltip");
 const { EnableRoute } = await import("./enable");
 const { CapabilitiesRoute } = await import("./capabilities");
+const { AutomationsRoute } = await import("./automations");
+const { parseReturnTo, returnToOf } = await import("@opengeni/react/app/lib/return-to");
 const { ExternalKnowledge } = await import("@/components/knowledge/external-knowledge");
 const { enableHref, parseEnableSearch } = await import("@/components/enable/enable-subject");
 const { useNavigate, useLocation } = await import("@opengeni/react/app/lib/navigation");
@@ -386,7 +395,16 @@ test("Capabilities: Back after leaving, and switching tabs, keep the search and 
 const knowledge = `/workspaces/${workspaceId}/state`;
 const externalUrl = `${knowledge}?view=external`;
 const plugins = `/workspaces/${workspaceId}/plugins`;
+function Automations() {
+  const returnTo = returnToOf(parseReturnTo(useLocation().search));
+  return (
+    <TooltipProvider>
+      <AutomationsRoute workspaceId={workspaceId} returnTo={returnTo} />
+    </TooltipProvider>
+  );
+}
 const sourceRoutes = [
+  { path: "/workspaces/$workspaceId/automations", render: () => <Automations /> },
   {
     path: "/workspaces/$workspaceId/state",
     render: () => <ExternalKnowledge workspaceId={workspaceId} />,
@@ -414,6 +432,52 @@ test("Browse all capabilities keeps a way back to External knowledge on the list
     expect(view.text()).not.toContain("External knowledge");
     await view.leave(`${plugins}?from=//example.org&fromLabel=External+knowledge`);
     expect(view.text()).not.toContain("External knowledge");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Automations keeps the External knowledge link on its list and when returning to Connections", async () => {
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /Browse all capabilities/).click());
+    await settle();
+    await act(async () => button(view.container, /^Automations$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(`/workspaces/${workspaceId}/automations`);
+    expect(view.search().get("from")).toBe(externalUrl);
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+
+    await view.back();
+    await act(async () => button(view.container, /^Connections$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(plugins);
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("opening an added Ready-made skill keeps the way back to External knowledge", async () => {
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /Browse all capabilities/).click());
+    await settle();
+    await act(async () => button(view.container, /^Ready-made$/).click());
+    await settle();
+    await act(async () => button(view.container, /Release notes/).click());
+    await settle();
+    expect(view.search().get("section")).toBe("skills");
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
   } finally {
     await view.unmount();
   }

@@ -2271,6 +2271,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                       void navigate({
                         to: "/workspaces/$workspaceId/plugins",
                         params: { workspaceId },
+                        search: returnToSearch(returnTo),
                       });
                     }}
                   >
@@ -2558,6 +2559,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                         workspaceId={workspaceId}
                         query={query}
                         kind={readyMadeKind}
+                        returnTo={returnTo}
                         canInstallSkills={canManageSkills}
                         onSkillAdded={async () => {
                           setSkillsRevision((value) => value + 1);
