@@ -113,12 +113,22 @@ describe("approval card room", () => {
   }
 
   test("a review taller than the room scrolls its rows between the title and buttons", async () => {
-    const { page, metrics } = await open(short, "rows=6&long=1");
+    const { page, metrics } = await open(short, "rows=8&long=1");
     try {
       expect(metrics.body.scrollHeight).toBeGreaterThan(metrics.body.clientHeight + 20);
       // It took the whole room: the conversation above has given way.
       expect(metrics.timeline.height).toBeLessThan(2);
       expectInView(metrics);
+      // This host supplies the review but no Details view. Its last field
+      // must be reachable in the card without moving either decision.
+      const fields = page.locator("[data-og-review-field]");
+      expect(await fields.count()).toBe(8);
+      await fields.last().scrollIntoViewIfNeeded();
+      const last = (await fields.last().boundingBox())!;
+      const scrolled = (await page.evaluate(() => window.approvalRoom!.metrics()))!;
+      expect(last.y).toBeGreaterThanOrEqual(scrolled.body.top - 1);
+      expect(last.y + last.height).toBeLessThanOrEqual(scrolled.body.bottom + 1);
+      expectInView(scrolled);
     } finally {
       await page.close();
     }
