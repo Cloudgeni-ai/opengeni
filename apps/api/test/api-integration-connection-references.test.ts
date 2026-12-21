@@ -484,6 +484,17 @@ describe("API Integration connection reference rejection (real PostgreSQL)", () 
     expect(missingScopeWarning(["items.read", "items.write"])).toContain(
       '"items.read", "items.write", which this API requires',
     );
+    // Scopes that differ only at the end stay distinguishable.
+    const appUri = `api://contoso.onmicrosoft.com/${crypto.randomUUID()}`;
+    for (const scope of [`${appUri}/Orders.Read`, `${appUri}/Orders.Write`]) {
+      expect(missingScopeWarning([scope])).toContain(`"${scope}"`);
+    }
+    // A name too long to fit alone keeps its end.
+    const huge = `api://${"x".repeat(900)}/Orders.Write`;
+    const shortened = missingScopeWarning([huge, "items.read"]);
+    expect(shortened.length).toBeLessThanOrEqual(500);
+    expect(shortened).toContain('/Orders.Write" and 1 more, which this API requires');
+    expect(shortened).toEndWith("an admin needs to add them to the sign-in app.");
   });
 
   for (const [change, status, message] of [
