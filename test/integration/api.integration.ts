@@ -55,6 +55,7 @@ import {
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
 import { appendAndPublishEvents } from "@opengeni/events";
+import { S3_MAX_OBJECT_BYTES } from "@opengeni/storage";
 import {
   OPENGENI_API_CONTRACT_HEADER,
   OPENGENI_API_CONTRACT_REVISION,
@@ -5217,9 +5218,10 @@ describe("API component integration", () => {
     const payload = (await response.json()) as {
       fileUploads: { enabled: boolean; maxSizeBytes: number };
     };
+    // The backend's largest object: S3-compatible storage takes 5 TiB in parts.
     expect(payload.fileUploads).toEqual({
       enabled: true,
-      maxSizeBytes: 5_000_000_000,
+      maxSizeBytes: S3_MAX_OBJECT_BYTES,
     });
   });
 
@@ -8803,9 +8805,7 @@ async function hmacSha256Hex(secret: string, message: string): Promise<string> {
     ["sign"],
   );
   const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
-  return Array.from(new Uint8Array(signature))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return new Uint8Array(signature).toHex();
 }
 
 function workspacePath(workspaceId: string, path: string): string {

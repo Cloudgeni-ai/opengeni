@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MODEL_CONTEXT_LABEL, renderMessageSentAtForModel } from "@opengeni/contracts";
+import { isNoReplyText, NO_REPLY_SENTINEL } from "@opengeni/contracts/no-reply";
 import { and, asc, eq } from "drizzle-orm";
 
 import {
@@ -524,6 +525,30 @@ describe("session realtime transcript tail and continuity", () => {
       SESSION_REALTIME_CONTEXT_MAX_BYTES,
     );
     expect(rendered.includedEntryCount + rendered.omittedEntryCount).toBe(3);
+  });
+
+  test("the hand-off says the voice's replies were heard and ends quietly when nothing is left", () => {
+    // The voice answers the person live. Its replies in the tail were heard
+    // already, so the agent never answers them again, and when nothing was
+    // underway and nothing is left the chat shows nothing.
+    const instruction = SESSION_REALTIME_TAIL_INSTRUCTION;
+    expect(instruction).toContain(
+      "assistant lines are what the voice assistant already said to the user aloud",
+    );
+    expect(instruction).toContain(
+      "Never repeat, restate or answer again anything the voice assistant already answered",
+    );
+    expect(instruction).toContain(
+      "If nothing was underway and nothing is left to handle, make your entire final response exactly NO_REPLY",
+    );
+    expect(isNoReplyText(NO_REPLY_SENTINEL)).toBe(true);
+    // Work in flight is never dropped or silenced by the end of a call.
+    expect(instruction).toContain(
+      "If work was already underway, continue it from the current state.",
+    );
+    expect(instruction).toContain("Never answer NO_REPLY after you did work");
+    // An "acknowledge briefly" reply is what answered the call again.
+    expect(instruction).not.toContain("acknowledge briefly");
   });
 
   test("ending an empty realtime mode creates no backend turn", async () => {

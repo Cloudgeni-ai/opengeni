@@ -1,7 +1,6 @@
 import {
   APP_PACKAGE_MAX_BYTES,
   APP_PACKAGE_SNAPSHOTS_KEPT,
-  parseAppPackage,
   siteSqlDestructiveChanges,
   stableJson,
   type AccessGrant,
@@ -10,6 +9,7 @@ import {
   type AppPackageProblem,
   type AppPackageUpgradePlan,
   type AppPackageUpgradeResponse,
+  type AppServerManifest,
   type ToolGatewayIdentity,
 } from "@opengeni/contracts";
 import { siteViewerForGrant, type ApiRouteDeps } from "@opengeni/core";
@@ -21,6 +21,7 @@ import {
   getWorkspaceArtifactContentRef,
   getWorkspaceArtifactCurrent,
   getAppPackageSnapshot,
+  getAppServerManifest,
   normalizedSiteDataBadge,
   publishWorkspaceArtifactVersion,
   putAppPackageInstall,
@@ -66,6 +67,14 @@ import {
   type PackageSkillWriter,
 } from "./skills";
 import { addPackageAutomations } from "./automations";
+import {
+  checkPackageServerCode,
+  packageServerCodeIdentity,
+  parseAppPackageWithServer,
+  serverCodeIdentity,
+  storePackageServerCode,
+  type PackageServerCode,
+} from "./server";
 
 /**
  * Upgrading an app from a package (docs/app-packages.md#upgrade): a plan of
@@ -136,6 +145,8 @@ type Prepared = {
   sqlEnabled: boolean;
   /** The package's asset files, checked; null without any (or when they're invalid). */
   assets: DecodedSiteAssets | null;
+  /** The package's server code, checked, when it changes the app's; undefined keeps the app's. */
+  server: PackageServerCode | undefined;
   /** What came with the app from its package, or null when it wasn't installed from one. */
   install: AppPackageInstall | null;
   skills: PackageSkillPlan | null;
@@ -192,6 +203,11 @@ async function prepare(
   grant: AccessGrant,
   appId: string,
   raw: unknown,
+  /**
+   * Going back: the restored version's bound account routes (see
+   * upgradeAppFromPackage). Undefined for an ordinary package upgrade.
+   */
+  restore?: { accountRoutes: Readonly<Record<string, string>> | null },
 ): Promise<Prepared> {
   if (!deps.objectStorage)
     throw new AppPackageError("unavailable", "File storage isn't configured");
@@ -200,7 +216,7 @@ async function prepare(
       "too_large",
       `This package is over ${APP_PACKAGE_MAX_BYTES / (1024 * 1024)} MB`,
     );
-  const { package: pkg, problems } = parseAppPackage(raw);
+  const { package: pkg, problems, serverInvalid } = parseAppPackageWithServer(raw);
   const viewer = await siteViewerForGrant(deps.db, grant);
   const [artifact, ref] = await Promise.all([
     getWorkspaceArtifactCurrent(deps.db, grant.workspaceId, viewer, appId),
@@ -270,6 +286,66 @@ async function prepare(
     }
   const assets =
     assetIdentity(ref.assetManifest?.files ?? []) !== assetIdentity(decodedAssets?.decoded ?? []);
+  // Server code: a package without it keeps the app's. Code that changes is
+  // checked now as a publish would check it, so a dry run shows what stops it.
+  // An invalid bundle stops the upgrade: it isn't an older package without
+  // code, and applying it would pair the new page with the old code.
+  let server: PackageServerCode | undefined;
+  if (serverInvalid)
+    conflicts.push({
+      part: "version",
+      name: "server",
+      reason: `The package's server code is invalid (${serverInvalid}), so the upgrade would leave the app's code out of step with its page. Export the package again`,
+    });
+  else if (pkg.app.server) {
+    const current = await getAppServerManifest(deps.db, grant.workspaceId, appId, ref.version.id);
+    // Unchanged code needs no publish, so only changed code is checked. The
+    // comparison reads nothing else: a version keeps its code exactly as the
+    // package had it (with the account routes bound at install beside it), so
+    // a retry of an upgrade that published this code finds it unchanged even
+    // while the tools can't be read, and goes on with the remaining steps.
+    const codeChanged = packageServerCodeIdentity(pkg.app.server) !== serverCodeIdentity(current);
+    // Going back restores the saved version's bindings too: the same code
+    // may run a route on another connector now. A retry, once they are
+    // restored, finds them unchanged.
+    const routes = (manifest: AppServerManifest | null) =>
+      stableJson(manifest?.accountRoutes ?? {});
+    const bindingsChanged =
+      restore !== undefined &&
+      current !== null &&
+      stableJson(restore.accountRoutes ?? {}) !== routes(current);
+    if (codeChanged || bindingsChanged) {
+      const checked = await checkPackageServerCode(
+        deps,
+        grant,
+        pkg.app.server,
+        restore?.accountRoutes,
+      );
+      if (checked.ok) {
+        // Bindings the check settles as they already are need no publish.
+        if (codeChanged || routes(checked.code.manifest) !== routes(current)) server = checked.code;
+      }
+      // Going back that can't restore the saved version's code stops, even
+      // when the app has no code now: it would bring back the page without
+      // its backend, and use up the saved state.
+      else if (restore !== undefined)
+        conflicts.push({
+          part: "version",
+          name: "server",
+          reason: `${checked.reason.replace(/\.$/u, "")}. Going back would restore the saved version without its server code`,
+        });
+      // An app without code (an install left it out, say where server code
+      // can't run) upgrades without it too, as an install would; only code
+      // the app has stops the upgrade, since it would go out of step.
+      else if (current === null)
+        problems.push({
+          part: "version",
+          name: "server",
+          reason: `${checked.reason.replace(/\.$/u, "")}. The app upgrades without the package's server code, as it was installed`,
+        });
+      else conflicts.push({ part: "version", name: "server", reason: checked.reason });
+    }
+  }
 
   // Provenance: another app's package is confirmed like a destructive
   // change. An app made here has the id its exports carry; a package
@@ -284,11 +360,12 @@ async function prepare(
   const collections: AppPackageCollection[] = [];
   const plan: AppPackageUpgradePlan = {
     version: {
-      changed: html || source || toolsChanged || assets,
+      changed: html || source || toolsChanged || assets || server !== undefined,
       html,
       source,
       tools: toolsChanged,
       assets,
+      server: server !== undefined,
     },
     package: { id: pkg.packageId ?? null, current: currentPackageId },
     tools: { added, removed },
@@ -492,6 +569,7 @@ async function prepare(
     queries,
     sqlEnabled: sql.enabled,
     assets: decodedAssets,
+    server,
     install,
     skills,
   };
@@ -525,7 +603,10 @@ export function upgradePlanChanges(plan: AppPackageUpgradePlan): boolean {
  * gone back to, so a retry applies the same one) or, with `true`, the latest
  * not gone back to. Its package is the saved definitions plus the app's
  * files at the saved version. The app must be one the caller sees; the
- * upgrade itself checks they manage it.
+ * upgrade itself checks they manage it. `serverAccountRoutes` are the saved
+ * version's bound account routes, passed to the upgrade beside the package
+ * (never in it), so the restored code runs its routes on the connectors it
+ * ran them on.
  */
 export async function resolveAppUpgradeSource(
   deps: ApiRouteDeps,
@@ -537,8 +618,13 @@ export async function resolveAppUpgradeSource(
   },
   /** appRestoreRequestKey of this request, when it has an idempotency key. */
   restoreKey: string | null = null,
-): Promise<{ package: unknown; snapshotId: string | null }> {
-  if (!request.previous) return { package: request.package, snapshotId: null };
+): Promise<{
+  package: unknown;
+  snapshotId: string | null;
+  serverAccountRoutes: Readonly<Record<string, string>> | null;
+}> {
+  if (!request.previous)
+    return { package: request.package, snapshotId: null, serverAccountRoutes: null };
   const viewer = await siteViewerForGrant(deps.db, grant);
   await getWorkspaceArtifactCurrent(deps.db, grant.workspaceId, viewer, appId);
   const snapshot = await getAppPackageSnapshot(
@@ -555,8 +641,9 @@ export async function resolveAppUpgradeSource(
   const saved = snapshot.package as { app?: Record<string, unknown> };
   const files = await appPackageFilesAt(deps, grant, appId, snapshot.versionId);
   return {
-    package: { ...saved, app: { ...saved.app, ...files } },
+    package: { ...saved, app: { ...saved.app, ...files.app } },
     snapshotId: snapshot.id,
+    serverAccountRoutes: files.serverAccountRoutes,
   };
 }
 
@@ -585,9 +672,21 @@ export async function upgradeAppFromPackage(
     snapshotId?: string | null | undefined;
     /** appRestoreRequestKey of this request, kept on the saved state it applied. */
     restoreKey?: string | null | undefined;
+    /**
+     * Going back: the saved version's bound account routes
+     * (resolveAppUpgradeSource), which its code is checked against. Never
+     * from a request's package.
+     */
+    serverAccountRoutes?: Readonly<Record<string, string>> | null | undefined;
   },
 ): Promise<AppPackageUpgradeResponse> {
-  const prepared = await prepare(deps, grant, appId, input.package);
+  const prepared = await prepare(
+    deps,
+    grant,
+    appId,
+    input.package,
+    input.snapshotId ? { accountRoutes: input.serverAccountRoutes ?? null } : undefined,
+  );
   const { plan, pkg } = prepared;
   const upgraded: AppPackageUpgradeResponse["upgraded"] = {
     version: false,
@@ -644,7 +743,13 @@ export async function upgradeAppFromPackage(
       if (!before.currentVersion) throw new Error("The app has no published version");
       // Its files stay in the app's version history; only the definitions are saved.
       const exported = await exportAppPackage(deps, grant, appId, {}, { files: false });
-      const { html: _html, source: _source, assets: _assets, ...app } = exported.package.app;
+      const {
+        html: _html,
+        source: _source,
+        assets: _assets,
+        server: _server,
+        ...app
+      } = exported.package.app;
       await saveAppPackageSnapshot(deps.db, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
@@ -934,6 +1039,11 @@ async function publishVersion(
         prepared.assets ?? prepared.pkg.app.assets,
       )
     : null;
+  // Server code that changes; without it the version keeps the app's.
+  const serverManifest =
+    prepared.server === undefined
+      ? undefined
+      : await storePackageServerCode(deps, grant.workspaceId, prepared.server);
   const result = await publishWorkspaceArtifactVersion(deps.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
@@ -942,6 +1052,7 @@ async function publishVersion(
     expectedCurrentVersionId: prepared.currentVersionId,
     ...content,
     assetManifest,
+    ...(serverManifest === undefined ? {} : { serverManifest }),
     ...provenance,
   });
   await afterSiteArtifactMutation(deps, result, { scan: true });

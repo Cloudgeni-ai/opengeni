@@ -555,6 +555,37 @@ export async function removeTempDir(path: string): Promise<void> {
   await rm(path, { recursive: true, force: true });
 }
 
+/**
+ * Runs one test file in a `bun test` process of its own, from the repository
+ * root so the shared test preload applies, with `env` laid over this
+ * process's environment (an undefined value removes a variable). It passed
+ * only if it exited cleanly, ran at least one test and none failed.
+ *
+ * For tests of a library that keeps process-wide state no test can reset,
+ * such as MSAL's managed identity client, which keeps the identity source,
+ * endpoint and network client of the first client it creates: they then pass
+ * or fail the same way whichever test files share the parent process.
+ */
+export async function runTestFileInFreshProcess(
+  path: string,
+  options: { env?: Record<string, string | undefined>; timeoutMs?: number } = {},
+): Promise<{ passed: boolean; output: string }> {
+  const result = await runCommand([process.execPath, "test", path], {
+    cwd: join(import.meta.dir, "../../.."),
+    ...(options.env ? { env: options.env } : {}),
+    timeoutMs: options.timeoutMs ?? 60_000,
+  });
+  const output = `${result.stdout}${result.stderr}`;
+  return {
+    passed:
+      result.exitCode === 0 &&
+      !result.timedOut &&
+      /\b[1-9]\d* pass\b/u.test(output) &&
+      /\b0 fail\b/u.test(output),
+    output,
+  };
+}
+
 function compactEnv(env: Record<string, string | undefined>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),

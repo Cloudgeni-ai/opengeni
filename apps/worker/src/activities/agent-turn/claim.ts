@@ -76,7 +76,7 @@ import { createTurnMediaArtifacts } from "./media-artifacts";
 import { readTurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { readProviderRecoveryObservation } from "./provider-recovery-metrics";
-import { readProviderRecoveryStartedAt } from "./provider-recovery-policy";
+import { dependencyWaitStartedAt, readProviderRecoveryStartedAt } from "./provider-recovery-policy";
 
 import {
   credentialSubjectIdForTurnInitiator,
@@ -361,6 +361,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       : undefined;
   attempt.providerRecoveryObservation = readProviderRecoveryObservation(turn.metadata ?? {});
   attempt.providerRecoveryStartedAt = readProviderRecoveryStartedAt(turn.metadata);
+  attempt.dependencyWaitStartedAt = dependencyWaitStartedAt(turn.metadata ?? {});
   attempt.triggerEventId = turn.triggerEventId;
   attempt.subscriptionLeaseBusy = readSubscriptionLeaseBusyChain(turn.metadata);
   attempt.sandboxCapacityWait = sandboxCapacityWaitFromMetadata(turn.metadata) ?? undefined;

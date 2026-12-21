@@ -1371,6 +1371,9 @@ export const englishMessages = {
   "composerTranscriptionControl.startVoiceInput": "Start voice input",
   "composerTranscriptionControl.stopAndTranscribe": "Done, add to message",
   "composerTranscriptionControl.stopsAndTranscribesInSeconds": "Finishes in {seconds}s",
+  "composerTranscriptionControl.storageUnreachable": "Can't reach file storage",
+  "composerTranscriptionControl.storageUnreachableKept":
+    "Can't reach file storage. Your dictation is kept on this device and will be sent when storage is back.",
   "composerTranscriptionControl.theRecordingCouldNotBe":
     "The recording could not be read. Try again.",
   "composerTranscriptionControl.transcribeSavedRecording": "Transcribe saved recording",
@@ -1710,6 +1713,8 @@ export const englishMessages = {
   "counts.timelineAnnotations_other": "{count} timeline annotations",
   "counts.tools_one": "{count} tool",
   "counts.tools_other": "{count} tools",
+  "desktopDictation.host.cancelledKeptInRecent":
+    "Cancelled. Your speech is kept in Recent dictations.",
   "desktopDictation.host.cantRecord": "This computer can't record audio.",
   "desktopDictation.host.couldNotStart": "Dictation couldn't start. Try again.",
   "desktopDictation.host.microphoneBlocked": "{product} isn't allowed to use the microphone.",
@@ -1732,6 +1737,7 @@ export const englishMessages = {
   "desktopDictation.host.serviceOutOfCredit":
     "The speech service is out of credit. Your speech is saved.",
   "desktopDictation.host.stopped": "Dictation stopped. Try again.",
+  "desktopDictation.host.storageUnreachable": "Can't reach file storage. Kept on this computer.",
   "desktopDictation.host.tooLong": "Too long to transcribe. Try a shorter one.",
   "desktopDictation.host.transcriptionFailed": "Transcription failed. Your speech is saved.",
   "desktopDictation.host.unreadable": "The audio couldn't be read. Try again.",
@@ -1964,6 +1970,59 @@ export const englishMessages = {
   "enrollmentDeviceFlow.theOneLinerPrintsA": "The one-liner prints a short code. Open",
   "enrollmentDeviceFlow.theOnePrintedByThe": "— the one printed by the one-liner — at",
   "enrollmentDeviceFlow.waitingForApproval": "Waiting for approval",
+  /**
+   * Generic error copy (`formatErrorMessage` in the SDK) for a failed request, chosen by
+   * what failed. `{plan}` is the plan that adds a seat. An unexpected failure adds its
+   * support reference with `lib.format.messageReferenceCorrelationid`.
+   */
+  "errorMessage.requestNotCompleted": "The request could not be completed.",
+  "errorMessage.notConfirmed":
+    "The request could not be confirmed. Check its status before retrying.",
+  "errorMessage.serviceUpdating": "The service is updating. Try again in a moment.",
+  "errorMessage.privateConversationsUnavailable":
+    "Private conversations are unavailable. Ask an administrator to enable them.",
+  "errorMessage.siteNotAvailableForViewer":
+    "This app's assistant is not available for this viewer.",
+  "errorMessage.siteUsageLimitReached": "This app's assistant has reached its usage limit for now.",
+  "errorMessage.siteBusy": "This app's assistant is busy. Try again in a moment.",
+  "errorMessage.sitePausedForVisitors": "This app's assistant is paused for visitors right now.",
+  "errorMessage.usageLimitReached":
+    "Usage limit reached. Wait for the reset or ask an administrator for more usage.",
+  "errorMessage.organizationFullAskOwner":
+    "This organization is full. Ask an organization owner to upgrade.",
+  "errorMessage.askOwnerAboutPlan": "Ask an organization owner about {plan}.",
+  "errorMessage.askOwnerToUpgradeToPlan": "Ask an organization owner to upgrade to {plan}.",
+  "errorMessage.seatLimitReached":
+    "Your organization has reached its seat limit. Upgrade the plan to add people.",
+  "errorMessage.talkToUsAboutPlan": "Talk to us about {plan} to add more people.",
+  "errorMessage.upgradeToPlanForSeats": "Upgrade to {plan} to add more people.",
+  "errorMessage.conversationListChanged": "The conversation list changed. Refresh and try again.",
+  "errorMessage.signIn": "Sign in to continue.",
+  "errorMessage.subscriptionsAppsOnly":
+    "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.",
+  "errorMessage.noPermission": "You don’t have permission to do that.",
+  "errorMessage.itemUnavailable": "The requested item is unavailable.",
+  "errorMessage.apiCreditsRequired":
+    "API usage uses credits, not your plan credit. Add credits to continue.",
+  "errorMessage.upgradeForOwnKey": "Upgrade to Pro to use your own key.",
+  "errorMessage.addCreditsForOwnKey": "Add credits to use your own key.",
+  "errorMessage.upgradeForOwnSubscription": "Upgrade to Pro to use your own subscription.",
+  "errorMessage.notEnoughCredits": "There are not enough credits to continue.",
+  "errorMessage.tooManyRequests": "Too many requests. Wait a moment and try again.",
+  "errorMessage.requestUnavailable": "This request is unavailable. Ask an administrator for help.",
+  "errorMessage.conflict": "The request conflicts with the current state. Refresh and try again.",
+  "errorMessage.notAccepted": "The request could not be accepted. Check your input and try again.",
+  "errorMessage.connectionFailed": "The connection could not be completed. Try again later.",
+  "errorMessage.serviceTemporarilyUnavailable":
+    "The service is temporarily unavailable. Try again later.",
+  "errorMessage.serviceUnavailable": "The service is unavailable. Ask an administrator for help.",
+  "errorMessage.attachmentsRequireHttps":
+    "Attachments require HTTPS. Open this page over a secure connection.",
+  "errorMessage.attachmentsRequireSecureCrypto":
+    "Attachments require secure browser cryptography. Use a supported browser over HTTPS.",
+  "errorMessage.pageOutOfDate": "This page is out of date. Reload it before trying again.",
+  "errorMessage.liveConnectionLost":
+    "The live connection could not be restored. Refresh to check the latest state.",
   "field.optional": "Optional",
   "fileBrowser.actionsForName": "Actions for {name}",
   "fileBrowser.cancel": "Cancel",
@@ -2355,6 +2414,7 @@ export const englishMessages = {
     "A file from earlier in this conversation can't be read from storage",
   "lib.providerRecovery.opengeniToolServiceUnavailable":
     "Opengeni’s tool service is temporarily unavailable",
+  "lib.providerRecovery.opengeniFileStorageUnavailable": "File storage can’t be reached",
   "lib.providerRecovery.aRequiredMcpServerIs": "A required MCP server is unreachable",
   "lib.providerRecovery.aRequiredMcpServerIsn": "A required MCP server isn't responding",
   "lib.providerRecovery.aServiceThisTurnDepends":
@@ -7102,6 +7162,8 @@ export const englishMessages = {
     "This runs on your own account, so only you can approve it.",
   "toolActionReview.theDetailsOfThisOlder":
     "The details of this older request couldn't be recovered, so it can't be approved. Decline it to let the agent continue.",
+  /** A waiting action this card can only decline, when nothing says why. */
+  "toolActionReview.declineOnly": "This action can't be approved here. You can decline it.",
   "toolActionReview.theExactValuesSavedFor":
     "The exact values saved for this action. Passwords and keys stay hidden.",
   "toolActionReview.theToolOrAccountChanged":

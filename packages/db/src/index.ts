@@ -1,4 +1,5 @@
 export * from "./orchestrator-jobs";
+export * from "./connection-scopes";
 export * from "./billing-credit-notifications";
 export * from "./application-name";
 export {
@@ -134,6 +135,13 @@ export * from "./sandbox-stop-notice";
 export * from "./turn-timing-profile";
 export * from "./turn-timing-profile-store";
 export * from "./model-provider-execution-inputs";
+export {
+  listOrganizationDeploymentModelListPrices,
+  listOrganizationDeploymentModelListPricesForWorkspace,
+  listOrganizationDeploymentModelListPricesInScope,
+  setOrganizationDeploymentModelListPrice,
+  type OrganizationDeploymentModelListPrice,
+} from "./organization-deployment-model-list-prices";
 export * from "./workspace-model-catalog-inputs";
 import {
   modelCallTimingColumns,
@@ -578,7 +586,10 @@ import {
 import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "./voice-transcription-settlement";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
-import { fileReadableById } from "./file-read-authority";
+import {
+  assertReadThroughFilesHiddenFromEarlierReleases,
+  fileReadableById,
+} from "./file-read-authority";
 export {
   acceptSessionFileAttachments,
   readSessionFileAttachments,
@@ -833,6 +844,16 @@ export {
   scheduledTaskStartDelayCapMs,
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
+export {
+  CustomApiOAuthAppVersionConflictError,
+  deleteCustomApiOAuthApp,
+  getCustomApiOAuthApp,
+  listCustomApiOAuthApps,
+  lockCustomApiOAuthAppForSignIn,
+  saveCustomApiOAuthApp,
+  type SaveCustomApiOAuthAppInput,
+  type StoredCustomApiOAuthApp,
+} from "./custom-api-oauth-apps";
 export {
   claimModelRouteProbe,
   clearModelRouteExhaustion,
@@ -1702,6 +1723,7 @@ export * from "./session-realtime-staging";
 export * from "./session-realtime-billing";
 export * from "./new-session-drafts";
 export * from "./workspace-instruction-policies";
+export * from "./organization-instruction-policies";
 export * from "./company-profile";
 export * from "./company-profile-agent-policy";
 export * from "./company-profile-agent-admin";
@@ -1780,6 +1802,7 @@ export * from "./insights-model-bundle";
 export * from "./insights-usage-bundle";
 export * from "./insights-unified";
 export * from "./insights-usage-charge-rollups";
+export * from "./insights-activity-maintenance";
 export * from "./automation-run-metrics";
 export * from "./sandbox-viewer-only-drain";
 export * from "./sandbox-fleet-limits";
@@ -9632,6 +9655,8 @@ export async function createFileUpload(
     appShot?: AppShotCapture | null;
     /** A pasted text's line count, stored with the file once. */
     pastedTextLines?: number | null;
+    /** How the object is uploaded, when it was planned before the row. */
+    objectUpload?: FileUploadObjectPlan | null;
   },
 ): Promise<{ file: FileAsset; uploadId: string; expiresAt: string }> {
   return await withRlsContext(
@@ -9672,6 +9697,7 @@ export async function createFileUpload(
             privateFileOwnerSubjectId: input.privateOwnerSubjectId ?? null,
             status: "pending",
             expiresAt: input.expiresAt,
+            ...fileUploadObjectPlanColumns(input.objectUpload ?? null),
           })
           .returning({
             id: schema.fileUploads.id,
@@ -10825,6 +10851,9 @@ export async function prepareRetainedScreenshotArtifact(
           }
         }
 
+        if (input.followsChatVisibility) {
+          await assertReadThroughFilesHiddenFromEarlierReleases(tx);
+        }
         const [file] = await tx
           .insert(schema.files)
           .values({
@@ -11608,6 +11637,97 @@ function assertRetainedScreenshotReplayMatches(
   }
 }
 
+/**
+ * How a file upload's object is uploaded: one signed PUT, or parts the API
+ * joins (with the backend's part upload id, an S3 UploadId, where it has one).
+ * Completing or discarding the upload follows it, so a single PUT makes no
+ * part calls and nothing lists a bucket's unfinished uploads.
+ */
+export type FileUploadObjectPlan =
+  | { kind: "single" }
+  | { kind: "parts"; partUploadId: string | null };
+
+function fileUploadObjectPlanColumns(plan: FileUploadObjectPlan | null): {
+  objectUploadKind: string | null;
+  objectPartUploadId: string | null;
+  objectUploadedAt: null;
+} {
+  // A new plan has uploaded nothing yet.
+  if (!plan) return { objectUploadKind: null, objectPartUploadId: null, objectUploadedAt: null };
+  return plan.kind === "parts"
+    ? { objectUploadKind: "parts", objectPartUploadId: plan.partUploadId, objectUploadedAt: null }
+    : { objectUploadKind: "single", objectPartUploadId: null, objectUploadedAt: null };
+}
+
+/** Null (an upload planned before plans were recorded) was a single PUT. */
+function mapFileUploadObjectPlan(
+  kind: string | null,
+  partUploadId: string | null,
+): FileUploadObjectPlan | null {
+  if (kind === "parts") return { kind: "parts", partUploadId };
+  if (kind === "single") return { kind: "single" };
+  return null;
+}
+
+/**
+ * Record how a pending upload's object is uploaded, when it is planned (or
+ * planned again) after its row was created. Returns false when the upload is
+ * no longer pending.
+ */
+export async function recordFileUploadObjectPlan(
+  db: Database,
+  input: { workspaceId: string; uploadId: string; objectUpload: FileUploadObjectPlan },
+): Promise<boolean> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const rows = await scopedDb
+      .update(schema.fileUploads)
+      .set({ ...fileUploadObjectPlanColumns(input.objectUpload), updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.fileUploads.workspaceId, input.workspaceId),
+          eq(schema.fileUploads.id, input.uploadId),
+          eq(schema.fileUploads.status, "pending"),
+        ),
+      )
+      .returning({ id: schema.fileUploads.id });
+    return rows.length > 0;
+  });
+}
+
+/**
+ * Record that a verified upload of a pending upload's planned bytes finished,
+ * so only completing it remains: a later request then completes this plan
+ * instead of discarding it and uploading again. Only the exact plan given is
+ * marked, so a reader of an older plan cannot mark a newer one. Returns false
+ * when the upload is no longer pending or was planned again.
+ */
+export async function recordFileUploadObjectUploaded(
+  db: Database,
+  input: { workspaceId: string; uploadId: string; objectUpload: FileUploadObjectPlan | null },
+): Promise<boolean> {
+  const plan = fileUploadObjectPlanColumns(input.objectUpload);
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const rows = await scopedDb
+      .update(schema.fileUploads)
+      .set({ objectUploadedAt: sql`coalesce(${schema.fileUploads.objectUploadedAt}, now())` })
+      .where(
+        and(
+          eq(schema.fileUploads.workspaceId, input.workspaceId),
+          eq(schema.fileUploads.id, input.uploadId),
+          eq(schema.fileUploads.status, "pending"),
+          plan.objectUploadKind === null
+            ? isNull(schema.fileUploads.objectUploadKind)
+            : eq(schema.fileUploads.objectUploadKind, plan.objectUploadKind),
+          plan.objectPartUploadId === null
+            ? isNull(schema.fileUploads.objectPartUploadId)
+            : eq(schema.fileUploads.objectPartUploadId, plan.objectPartUploadId),
+        ),
+      )
+      .returning({ id: schema.fileUploads.id });
+    return rows.length > 0;
+  });
+}
+
 export async function getFileUpload(
   db: Database,
   workspaceId: string,
@@ -11616,6 +11736,10 @@ export async function getFileUpload(
   id: string;
   status: FileUploadStatus;
   expiresAt: Date;
+  /** Null for an upload planned before plans were recorded: a single PUT. */
+  objectUpload: FileUploadObjectPlan | null;
+  /** When a verified upload of the planned bytes finished, or null. */
+  objectUploadedAt: Date | null;
   file: FileAsset;
 } | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
@@ -11624,6 +11748,9 @@ export async function getFileUpload(
         id: schema.fileUploads.id,
         status: schema.fileUploads.status,
         expiresAt: schema.fileUploads.expiresAt,
+        objectUploadKind: schema.fileUploads.objectUploadKind,
+        objectPartUploadId: schema.fileUploads.objectPartUploadId,
+        objectUploadedAt: schema.fileUploads.objectUploadedAt,
         file: schema.files,
       })
       .from(schema.fileUploads)
@@ -11637,6 +11764,8 @@ export async function getFileUpload(
           id: row.id,
           status: row.status as FileUploadStatus,
           expiresAt: row.expiresAt,
+          objectUpload: mapFileUploadObjectPlan(row.objectUploadKind, row.objectPartUploadId),
+          objectUploadedAt: row.objectUploadedAt,
           file: mapFile(row.file),
         }
       : null;
@@ -11850,6 +11979,8 @@ export type ExpiredFileUploadCleanupClaim = {
   workspaceId: string;
   fileId: string;
   objectKey: string;
+  /** How its object was uploaded; null was a single PUT. */
+  objectUpload: FileUploadObjectPlan | null;
 };
 
 /**
@@ -11884,13 +12015,39 @@ export async function claimExpiredFileUploadCleanup(
       )
     `,
   );
-  return rows.map((row) => ({
-    uploadId: row.upload_id,
-    accountId: row.account_id,
-    workspaceId: row.workspace_id,
-    fileId: row.file_id,
-    objectKey: row.object_key,
-  }));
+  // The claim function's rows predate upload plans; read each claimed row's
+  // plan in its own account and workspace, as settling the claim does.
+  const claims: ExpiredFileUploadCleanupClaim[] = [];
+  for (const row of rows) {
+    const [plan] = await withRlsContext(
+      db,
+      { accountId: row.account_id, workspaceId: row.workspace_id },
+      async (tx) =>
+        await tx
+          .select({
+            kind: schema.fileUploads.objectUploadKind,
+            partUploadId: schema.fileUploads.objectPartUploadId,
+          })
+          .from(schema.fileUploads)
+          .where(
+            and(
+              eq(schema.fileUploads.accountId, row.account_id),
+              eq(schema.fileUploads.workspaceId, row.workspace_id),
+              eq(schema.fileUploads.id, row.upload_id),
+            ),
+          )
+          .limit(1),
+    );
+    claims.push({
+      uploadId: row.upload_id,
+      accountId: row.account_id,
+      workspaceId: row.workspace_id,
+      fileId: row.file_id,
+      objectKey: row.object_key,
+      objectUpload: plan ? mapFileUploadObjectPlan(plan.kind, plan.partUploadId) : null,
+    });
+  }
+  return claims;
 }
 
 /** Settle one successfully deleted cleanup claim. Idempotent on its terminal state. */
@@ -27017,7 +27174,16 @@ export async function materializeRigVersionForAttempt(
     attemptId: string;
     executionGeneration: number;
   },
-): Promise<{ rigName: string; version: RigVersion } | null> {
+): Promise<{
+  rigName: string;
+  version: RigVersion;
+  /**
+   * The workspace the version's rows live in (migration 2074). An
+   * organization or personal rig's version can live outside the chat's
+   * workspace. Absent from a database function before 2074.
+   */
+  homeWorkspaceId?: string;
+} | null> {
   return await withRlsContext(db, input, async (scopedDb) => {
     if (input.subjectId) {
       await setSubjectRlsContext(scopedDb, input.subjectId);
@@ -27026,7 +27192,7 @@ export async function materializeRigVersionForAttempt(
       )`);
     }
     const [row] = await rawRows<{
-      value: { rigName: string; version: RigVersion } | null;
+      value: { rigName: string; version: RigVersion; homeWorkspaceId?: string } | null;
     }>(
       scopedDb,
       sql`select materialize_scoped_rig_version_for_attempt(
@@ -48462,6 +48628,47 @@ export async function recordAbandonedDirectConnectedMachineCommand(
   );
 }
 
+/** Record one exact Connected Machine or compute operation the platform runs
+ * for itself, outside any turn: a workspace file transfer job whose launch
+ * yielded while the job keeps running. The reconciler stops (when
+ * `abandoned`, because its machine stopped answering) or settles it like any
+ * connected command, but its row has a `purpose`, so no model or person ever
+ * sees, reads, stops, counts or is woken by it (visibleBackgroundCommand),
+ * and its settlement appends no event or model input. Like an abandoned
+ * direct command it needs no turn fence; the workspace lifecycle locks order
+ * it against deletion. */
+export async function recordInternalConnectedMachineOperation(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    commandId: string;
+    controlWorkspaceId: string;
+    enrollmentId: string;
+    connectionInstanceId: string;
+    opId: string;
+    command: string;
+    purpose: "workspace_transfer";
+    abandoned?: boolean;
+  },
+) {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      await scopedDb.transaction(async (txRaw) => {
+        const tx = txRaw as unknown as Database;
+        await lockBackgroundCommandWorkspaceLifecycle(
+          tx,
+          [input.workspaceId, input.controlWorkspaceId],
+          "share",
+        );
+        return await insertConnectedMachineSessionBackgroundCommandInTransaction(tx, input);
+      }),
+  );
+}
+
 /** Transfer one exact managed retained process from a live turn attempt to its
  * session. Retaining the provider process and backgrounding it are deliberately
  * separate: a provider yield only preserves physical ownership; this adoption
@@ -69413,6 +69620,12 @@ export type SandboxRetainedProcess = {
     | "provider_instance_terminated"
     | null;
   reconcileProofObservedAt: string | null;
+  /** An internal process the platform owns (migration 2075): a workspace
+   * file transfer job, which the reconciler settles by sweeping the box. */
+  purpose?: "workspace_transfer" | null;
+  /** For a workspace import job: its partial file in the workspace, removed
+   * by the reconciler if the job is lost with its private directory. */
+  transferPartialPath?: string | null;
 };
 
 export type RetainedProcessProviderProof =
@@ -69762,6 +69975,8 @@ function mapRetainedProcess(
     reconcileProofReason:
       (row.reconcileProofReason as SandboxRetainedProcess["reconcileProofReason"]) ?? null,
     reconcileProofObservedAt: row.reconcileProofObservedAt?.toISOString() ?? null,
+    purpose: row.purpose ?? null,
+    transferPartialPath: row.transferPartialPath ?? null,
   };
 }
 
@@ -71278,6 +71493,13 @@ export async function retainWorkspaceMutationProcess(
     /** A Docker or local command under the in-sandbox supervisor: any worker
      * built with that supervisor can reach it, older ones cannot. */
     inSandboxSupervisor?: boolean;
+    /** An internal process the platform owns: a workspace file transfer
+     * job, which the reconciler settles by sweeping the box. */
+    purpose?: "workspace_transfer";
+    /** For such an import job: its partial file in the workspace (an
+     * absolute path in the box), which the reconciler removes if the job is
+     * lost together with its private directory. */
+    transferPartialPath?: string;
     owner:
       | {
           kind: "turn";
@@ -71525,6 +71747,10 @@ export async function retainWorkspaceMutationProcess(
               routeEpoch: Number(admission.route_epoch),
               providerSessionId: input.providerSessionId,
               reconcilerVersion: input.inSandboxSupervisor ? 2 : 1,
+              ...(input.purpose ? { purpose: input.purpose } : {}),
+              ...(input.purpose && input.transferPartialPath
+                ? { transferPartialPath: input.transferPartialPath }
+                : {}),
               // The retained process inherits the EXACT authority admitted with
               // its parent operation. It is copied, never re-resolved: the
               // process may outlive the request or turn behind it, and a later
@@ -76345,7 +76571,6 @@ export async function insertWorkspaceCapture(
     expectedEpoch: number;
     revision: number;
     manifestKey: string;
-    treeIndexKey: string;
     blobKeys: string[];
     sizeBytes: number;
     stats: Record<string, unknown>;
@@ -76355,6 +76580,8 @@ export async function insertWorkspaceCapture(
   return await commitWorkspaceCaptureRevision(db, {
     ...input,
     state: "available",
+    // The tree index is embedded in the manifest; no separate tree object.
+    treeIndexKey: null,
   });
 }
 
@@ -76595,6 +76822,159 @@ export async function planWorkspaceCaptureGc(
       ),
       input.keepN,
     );
+  });
+}
+
+/**
+ * Storage that older releases left on capture rows and that no reader uses:
+ *
+ * - `tree`: the separate tree-index object (`tree_index_key`). The same tree is
+ *   embedded in the manifest, which is the only thing readers load.
+ * - `failed_capture`: objects of a `failed` row whose manifest no reader can
+ *   load. The capture route never serves a failed row, and the file route only
+ *   parses manifests up to WORKSPACE_CAPTURE_MANIFEST_MAX_BYTES, so a failed
+ *   row whose manifest is larger (or gone) has no reachable object: its
+ *   manifest goes, and so do its blobs, except on the session's newest
+ *   revision, whose blobs the next capture may reuse. A failed row with a
+ *   readable manifest is left exactly as it is. Current releases write failed
+ *   rows with no keys at all.
+ *
+ * Keys any other kept row names are never planned for deletion.
+ */
+export type WorkspaceCaptureLegacyStorageReason = "tree" | "failed_capture";
+export type WorkspaceCaptureStorageRefRow = {
+  id: string;
+  revision: number;
+  state: "available" | "failed";
+  manifestKey: string | null;
+  treeIndexKey: string | null;
+  blobKeys: string[];
+};
+export type WorkspaceCaptureLegacyStorageClear = {
+  id: string;
+  clearTree: boolean;
+  clearManifest: boolean;
+  clearBlobs: boolean;
+  /** The row's keys as planned; the clear is skipped if they changed since. */
+  expected: { manifestKey: string | null; treeIndexKey: string | null; blobKeys: string[] };
+};
+export type WorkspaceCaptureLegacyStoragePlan = {
+  clears: WorkspaceCaptureLegacyStorageClear[];
+  deletes: Array<{ key: string; reason: WorkspaceCaptureLegacyStorageReason }>;
+  /** Every key some row still names after the plan is applied. */
+  keep: Set<string>;
+};
+
+export function computeWorkspaceCaptureLegacyStoragePlan(
+  rows: WorkspaceCaptureStorageRefRow[],
+  /** Whether readers can load this manifest (exists and within the reader cap). */
+  manifestReadable: (key: string) => boolean,
+): WorkspaceCaptureLegacyStoragePlan {
+  const newestRevision = rows.reduce((max, row) => Math.max(max, row.revision), -Infinity);
+  const keep = new Set<string>();
+  const clears: WorkspaceCaptureLegacyStorageClear[] = [];
+  const candidates = new Map<string, WorkspaceCaptureLegacyStorageReason>();
+  for (const row of rows) {
+    const unreadableFailed =
+      row.state === "failed" && !(row.manifestKey && manifestReadable(row.manifestKey));
+    const clearTree = row.treeIndexKey !== null;
+    const clearManifest = unreadableFailed && row.manifestKey !== null;
+    const clearBlobs =
+      unreadableFailed && row.revision !== newestRevision && row.blobKeys.length > 0;
+    if (row.treeIndexKey) candidates.set(row.treeIndexKey, "tree");
+    if (row.manifestKey) {
+      if (clearManifest) candidates.set(row.manifestKey, "failed_capture");
+      else keep.add(row.manifestKey);
+    }
+    for (const key of row.blobKeys) {
+      if (clearBlobs) candidates.set(key, "failed_capture");
+      else keep.add(key);
+    }
+    if (clearTree || clearManifest || clearBlobs) {
+      clears.push({
+        id: row.id,
+        clearTree,
+        clearManifest,
+        clearBlobs,
+        expected: {
+          manifestKey: row.manifestKey,
+          treeIndexKey: row.treeIndexKey,
+          blobKeys: row.blobKeys,
+        },
+      });
+    }
+  }
+  const deletes: WorkspaceCaptureLegacyStoragePlan["deletes"] = [];
+  for (const [key, reason] of candidates) {
+    if (!keep.has(key)) deletes.push({ key, reason });
+  }
+  return { clears, deletes, keep };
+}
+
+/** Every capture row of one session with the object keys it names. */
+export async function listWorkspaceCaptureStorageRefs(
+  db: Database,
+  input: { workspaceId: string; sessionId: string },
+): Promise<WorkspaceCaptureStorageRefRow[]> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const rows = await scopedDb.execute<{
+      id: string;
+      revision: number | string;
+      state: "available" | "failed";
+      manifest_key: string | null;
+      tree_index_key: string | null;
+      blob_keys: unknown;
+    }>(sql`
+      select id, revision, state, manifest_key, tree_index_key, blob_keys
+      from workspace_captures
+      where workspace_id = ${input.workspaceId} and session_id = ${input.sessionId}
+      order by revision desc
+    `);
+    return rows.map(
+      (row: {
+        id: string;
+        revision: number | string;
+        state: "available" | "failed";
+        manifest_key: string | null;
+        tree_index_key: string | null;
+        blob_keys: unknown;
+      }) => ({
+        id: row.id,
+        revision: Number(row.revision),
+        state: row.state,
+        manifestKey: row.manifest_key,
+        treeIndexKey: row.tree_index_key,
+        blobKeys: Array.isArray(row.blob_keys) ? (row.blob_keys as string[]) : [],
+      }),
+    );
+  });
+}
+
+/**
+ * Clear the legacy keys of one capture row, only when the row still names
+ * exactly the planned keys. Clearing a manifest or blobs applies to failed rows
+ * only.
+ * Returns whether the row was updated.
+ */
+export async function clearWorkspaceCaptureLegacyKeys(
+  db: Database,
+  input: { workspaceId: string } & WorkspaceCaptureLegacyStorageClear,
+): Promise<boolean> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const result = await scopedDb.execute<{ id: string }>(sql`
+      update workspace_captures
+      set tree_index_key = case when ${input.clearTree} then null else tree_index_key end,
+          manifest_key = case when ${input.clearManifest} then null else manifest_key end,
+          blob_keys = case when ${input.clearBlobs} then '[]'::jsonb else blob_keys end
+      where id = ${input.id}
+        and workspace_id = ${input.workspaceId}
+        and tree_index_key is not distinct from ${input.expected.treeIndexKey}
+        and manifest_key is not distinct from ${input.expected.manifestKey}
+        and blob_keys = ${JSON.stringify(input.expected.blobKeys)}::jsonb
+        and (not (${input.clearManifest} or ${input.clearBlobs}) or state = 'failed')
+      returning id
+    `);
+    return result.length === 1;
   });
 }
 
@@ -104928,7 +105308,10 @@ function backgroundCommandTerminalMutation(input: {
       // An operation abandoned on an unreachable machine already failed in the
       // turn that launched it; its later stop is audit, not new model input.
       const [stopRequest] = await tx
-        .select({ requestedBy: schema.sessionBackgroundCommands.cancelRequestedBy })
+        .select({
+          requestedBy: schema.sessionBackgroundCommands.cancelRequestedBy,
+          purpose: schema.sessionBackgroundCommands.purpose,
+        })
         .from(schema.sessionBackgroundCommands)
         .where(
           and(
@@ -104938,6 +105321,10 @@ function backgroundCommandTerminalMutation(input: {
           ),
         )
         .limit(1);
+      // An internal operation the platform owns (a workspace transfer job)
+      // settles silently: no session event, model input or wake. Whoever
+      // started it learns its result from the job itself.
+      if (stopRequest?.purpose) return;
       const abandonedOnUnreachableMachine =
         stopRequest?.requestedBy === UNREACHABLE_MACHINE_STOP_REQUESTER;
       const terminalOccurredAt = new Date(command.settledAt);
@@ -109618,6 +110005,7 @@ export {
   type ConnectionTokenResolverOptions,
   type CredentialReferenceResolution,
   type PermanentConnectionRefreshFailure,
+  type RefreshClientSources,
   type RefreshTransportOptions,
   type ResolveConnectionCredentialInput,
   type ResolveConnectionCredentialResult,

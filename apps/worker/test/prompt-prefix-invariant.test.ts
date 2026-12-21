@@ -18,11 +18,17 @@ import { describe, expect, test } from "bun:test";
 import {
   capacityWaitParentExplanation,
   childWaitingCapacitySummary,
+  renderSessionRealtimeTail,
   type SessionPromptEpoch,
 } from "@opengeni/db";
 import { NOT_STARTED_TOOL_CALL_RESULT_TEXT } from "../../../packages/db/src/session-tool-call-settlement";
-import { storedToolResultView } from "@opengeni/runtime";
+import {
+  COMPACTION_PROMPT,
+  PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION,
+  storedToolResultView,
+} from "@opengeni/runtime";
 import { PrefixedMcpServer, prepareAgentTools } from "@opengeni/runtime";
+import type { PromptEpochTool } from "@opengeni/runtime";
 import {
   SECRET_DELETE_DESCRIPTION,
   SecretDeleteInput,
@@ -53,6 +59,16 @@ import {
   responsesModel,
 } from "../../../packages/runtime/test/live-chat-fixture";
 import type { Settings } from "@opengeni/config";
+import {
+  browserDownloadSaveProgressMessage,
+  sandboxFilePublishProgressMessage,
+} from "@opengeni/contracts";
+import {
+  WORKSPACE_TRANSFER_LOST_MESSAGE,
+  workspaceFileChangedMessage,
+  workspaceTransferStalledMessage,
+  workspaceTransferUnreachableMessage,
+} from "@opengeni/runtime/sandbox";
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 
 /**
@@ -159,6 +175,80 @@ const CALL_HANDOFF: TurnTrigger = {
   recordingId: CALL_RECORDING_ID,
   atMs: 101_000,
 };
+/**
+ * The end of a call the voice answered itself, handed to the chat when the
+ * call ends: the hand-off's own instruction and the transcript tail, exactly
+ * as the end of the call renders them.
+ */
+const ENDED_CALL_HANDOFF: TurnTrigger = {
+  kind: "call_handoff",
+  ended: true,
+  text: renderSessionRealtimeTail(
+    [
+      { role: "user", text: "Can you hear me?", callClockMs: 12_000 },
+      { role: "assistant", text: "Yes, I heard you clearly.", callClockMs: 14_000 },
+    ].map((entry, index) => ({
+      id: `tail-${index}`,
+      realtimeId: "fixture-call",
+      sequence: index + 1,
+      role: entry.role,
+      text: entry.text,
+      payload: { turnId: `voice-${index}`, callClockMs: entry.callClockMs },
+    })),
+  ).context!,
+  recordingId: CALL_RECORDING_ID,
+  atMs: 14_000,
+};
+
+/**
+ * browser_debug, the runtime's own definition, in a chat whose tools are all
+ * listed in the request (no lazy tool search), so its prompt epoch holds it.
+ */
+const BROWSER_DEBUG = "interaction__browser_debug";
+const LISTED_INTERACTION_TOOLS = { lazyToolSearch: false, interactionTools: true } as const;
+
+/** The epoch this release's first request stores for a chat on `wire`. */
+async function renderedEpoch(wire: Wire): Promise<[string, SessionPromptEpoch]> {
+  const epochs = new Map<string, SessionPromptEpoch>();
+  await prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs }).turn(INITIAL_STATE, MESSAGE);
+  expect(epochs.size).toBe(1);
+  return [...epochs][0]!;
+}
+
+/**
+ * browser_debug as the release before the request kind rendered it: the same
+ * tool with four kinds (at most four of them) and its earlier description.
+ */
+function browserDebugBeforeRequestKind(tool: PromptEpochTool): PromptEpochTool {
+  const parameters = structuredClone(tool.parameters) as {
+    properties: { kinds: { maxItems: number; items: { enum: string[] } } };
+  };
+  const kinds = parameters.properties.kinds;
+  expect(kinds.items.enum).toEqual([
+    "console",
+    "page_error",
+    "failed_request",
+    "download",
+    "request",
+  ]);
+  expect(kinds.maxItems).toBe(5);
+  kinds.maxItems = 4;
+  kinds.items.enum = ["console", "page_error", "failed_request", "download"];
+  return {
+    ...tool,
+    description:
+      "Read bounded console errors, page errors, failed requests, and downloads for one exact browser tab.",
+    parameters,
+  };
+}
+
+/** Whether a request's browser_debug offers the request kind; null when it has none. */
+function offersRequestKind(request: CapturedRequest): boolean | null {
+  const tool = request.prefix.tools.find((entry) => entry.includes(BROWSER_DEBUG));
+  if (tool === undefined) return null;
+  expect(tool).toMatch(/"failed_request","download"/u);
+  return tool.includes('"failed_request","download","request"');
+}
 
 /**
  * A result too large to show whole reaches history as its view, rendered
@@ -195,6 +285,7 @@ export const TRANSITIONS: readonly Transition[] = [
   },
   { name: "a scheduled run wakes the chat", trigger: { kind: "scheduled", text: "Daily check." } },
   { name: "a recorded voice call hands off to the chat", trigger: CALL_HANDOFF },
+  { name: "a voice call ends and hands its last words to the chat", trigger: ENDED_CALL_HANDOFF },
   {
     name: "a child session's result wakes the chat",
     trigger: { kind: "child_result", text: "The report is ready." },
@@ -445,15 +536,76 @@ for (const wire of WIRES) {
         expect(request.prefix.tools.join("\n")).not.toContain("recording_frames");
       }
     }, 60_000);
+    if (wire.name === "codex-subscription") {
+      test("recording media: a recovered pre-audio subscription turn keeps its original tools", async () => {
+        const chat = prefixChat({ ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] });
+        // The fixture's actual subscription definition before recording audio.
+        const acceptedDefinitionVersion =
+          "sha256:9f14925d719d2dabf9c22af5c767a67867e8d7adc2ac2befa8162777e4f9e7d4";
+        await chat.turn(INITIAL_STATE, CALL_HANDOFF, { acceptedDefinitionVersion });
+        expect(chat.recordingTools()).not.toContain("recording_audio");
+        await chat.turn(INITIAL_STATE, MESSAGE, { acceptedDefinitionVersion, resume: true });
+        expect(chat.recordingTools()).not.toContain("recording_audio");
+        expect(chat.requests.at(-1)!.prefix.items.join("\n")).not.toContain("recording_audio");
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        expect(chat.recordingTools()).toContain("recording_audio");
+        for (let i = 1; i < chat.requests.length; i++)
+          expect(prefixBreaks(chat.requests[i - 1]!, chat.requests[i]!)).toEqual([]);
+      }, 60_000);
+    }
+    if (wire.name === "codex-subscription" || wire.name === "openai") {
+      test("recording media: inherited audio keeps its original projection when subscription audio arrives", async () => {
+        const codex = wire.name === "codex-subscription";
+        const chat = prefixChat(
+          codex ? { ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] } : wire,
+          { directOpenAi: true },
+        );
+        const args = { recordingId: CALL_RECORDING_ID, from: "1:30", to: "1:45" };
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        await chat.addRecordingAudio("legacy-retained", args, { legacy: true });
+        await chat.addRecordingAudio("legacy-inline", args, { legacy: true, inline: true });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        const previous = chat.requests.at(-1)!;
+        const inherited = previous.prefix.items.join("\n");
+        if (codex) {
+          expect(inherited).toContain(
+            "this model cannot take audio input here, so it is not included.",
+          );
+          expect(inherited).toContain(
+            "[File content omitted because the selected model does not support this file type.]",
+          );
+          expect(inherited).not.toContain(MP3_BASE64);
+        } else expect(inherited.match(/"type":"input_audio"/gu)).toHaveLength(2);
+        await chat.addRecordingAudio("fresh-retained", args);
+        await chat.addRecordingAudio("fresh-inline", args, { inline: true });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        const current = chat.requests.at(-1)!;
+        expect(prefixBreaks(previous, current)).toEqual([]);
+        const added = current.prefix.items.slice(previous.prefix.items.length).join("\n");
+        expect(added.match(/"type":"input_audio"/gu)).toHaveLength(2);
+        expect(added).not.toContain("recording-excerpt-v2");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const checkpoint = chat.requests.at(-1)!;
+        expect(checkpoint).not.toBe(current);
+        expect(prefixBreaks(current, checkpoint)).toEqual([]);
+        expect(checkpoint.prefix.items.join("\n").match(/"type":"input_audio"/gu)).toHaveLength(
+          codex ? 2 : 4,
+        );
+      }, 60_000);
+    }
     test("recording media: dictations, fetched excerpts and omitted frames keep every earlier item, and expiry changes an excerpt once", async () => {
-      // On OpenAI, as a workspace's own connection: the route that hears audio.
-      const chat = prefixChat(wire, { directOpenAi: true });
+      // Exercise both proven routes, including the real subscription catalog.
+      const codex = wire.name === "codex-subscription";
+      const chat = prefixChat(
+        codex ? { ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] } : wire,
+        { directOpenAi: true },
+      );
       const recordingId = CALL_RECORDING_ID;
       const dictationId = "99999999-9999-4999-8999-999999999999";
       await chat.turn(INITIAL_STATE, MESSAGE);
       await chat.turn(INITIAL_STATE, CALL_HANDOFF);
       const hears = chat.recordingTools().includes("recording_audio");
-      expect(hears).toBe(wire.name === "openai");
+      expect(hears).toBe(wire.name === "openai" || codex);
       // The real recording tools, on the chat's in-memory call recording.
       await chat.addRecordingFrames("call-frames-1", {
         recordingId,
@@ -483,7 +635,11 @@ for (const wire of WIRES) {
       const kept = chat.requests.at(-1)!.prefix.items.join("\n");
       // The kept bytes, in each wire's own form (a data URL or inline data).
       expect(kept).toContain("/9j/");
-      if (hears) expect(kept).toContain(MP3_BASE64);
+      if (hears) {
+        expect(kept).toContain(MP3_BASE64);
+        expect(kept).toContain('"type":"input_audio"');
+        expect(kept).toContain('"audio_url":"data:audio/mpeg;base64,');
+      }
 
       // Many more frames: after an idle gap the oldest are omitted in a
       // batch, each result's first omitted frame becoming one note that says
@@ -706,8 +862,8 @@ for (const wire of WIRES) {
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
-    // Gemini uses the portable Chat Completions checkpoint. The other native
-    // routes summarize on the agent's prefix.
+    // Every wire summarizes on the agent's prefix, Gemini and the other Chat
+    // Completions routes through the route's own chat model.
     if (wire.name === "antigravity-subscription") {
       test("a tool result appends to Gemini history under its original call id", async () => {
         const chat = prefixChat(wire);
@@ -721,51 +877,141 @@ for (const wire of WIRES) {
         expect(appended).toContain('"functionResponse":{"id":"call-status"');
         expect(appended).toContain("Two tasks are open.");
       });
-      test("portable Chat Completions checkpoint uses the same Gemini model and project with tool history", async () => {
+      test("a Gemini checkpoint repeats the previous request and appends only the summary instruction", async () => {
         const chat = prefixChat(wire);
         await chat.turn(INITIAL_STATE, MESSAGE);
         chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
         await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
         const [previous, checkpoint] = chat.requests.slice(-2);
-        expect(previous!.body.model).toBe("gemini-3-flash");
-        expect(previous!.body.project).toBe("project-fixture-first-credential");
-        expect(checkpoint!.body.model).toBe(previous!.body.model);
-        expect(checkpoint!.body.project).toBe(previous!.body.project);
-        expect(checkpoint!.prefix.items.join("\n")).toContain("Two tasks are open.");
-        expect(checkpoint!.prefix.tools).toEqual([]);
-      }, 60_000);
-    } else if (wire.name !== "chat-completions")
-      for (const [name, earlierPrompt] of [
-        ["a compaction checkpoint extends the previous request", false],
-        [
-          "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
-          true,
-        ],
-      ] as const) {
-        const known = expectedBreak(`${wire.name}: ${name}`, name);
-        (known ? test.failing : test)(
-          `${name}${known ? ` (${known})` : ""}`,
-          async () => {
-            const chat = prefixChat(wire);
-            await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
-            await chat.turn(INITIAL_STATE, MESSAGE);
-            // The reply called a tool; a new attempt continues that reply.
-            // With an earlier prompt, a release changed the system prompt in
-            // between, so the reply's earlier thinking records that prompt.
-            chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
-            if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
-            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
-            chat.transition(name);
-            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
-            const checkpoint = chat.requests.findIndex((request) => request.transition === name);
-            expect(checkpoint).toBeGreaterThan(0);
-            expect(
-              prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!),
-            ).toEqual([]);
-          },
-          60_000,
+        type GeminiBody = {
+          model: string;
+          project: string;
+          request: {
+            contents: Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+            systemInstruction?: unknown;
+            tools?: unknown[];
+            toolConfig?: unknown;
+            sessionId: string;
+          };
+        };
+        const before = previous!.body as unknown as GeminiBody;
+        const after = checkpoint!.body as unknown as GeminiBody;
+        // The whole request but its contents is the previous one: model,
+        // account, session, system instruction, declarations, tool choice and
+        // generation settings, output limit included. The CLI's trajectory
+        // facts (the request id and the step labels) are numbered from the
+        // contents, as on every ordinary request, so they follow the longer
+        // contents; they are request metadata, not part of the cached prompt.
+        const STEP_LABELS = ["inbound_edges", "last_execution_id", "last_step_index", "request_id"];
+        const stable = (body: GeminiBody) => {
+          const { requestId: _id, ...envelope } = body as GeminiBody & { requestId?: string };
+          const {
+            contents: _contents,
+            labels,
+            ...request
+          } = body.request as GeminiBody["request"] & {
+            labels: Record<string, string>;
+          };
+          const stableLabels = Object.fromEntries(
+            Object.entries(labels).filter(([key]) => !STEP_LABELS.includes(key)),
+          );
+          return JSON.stringify({ ...envelope, request: { ...request, labels: stableLabels } });
+        };
+        expect(stable(after)).toBe(stable(before));
+        const afterLabels = (after.request as unknown as { labels: Record<string, string> }).labels;
+        expect(afterLabels.last_step_index).toBe(String(after.request.contents.length - 1));
+        expect((after as unknown as { requestId: string }).requestId).toEndWith(
+          `/${after.request.contents.length}`,
         );
-      }
+        // Same model, account, conversation, system instruction and function
+        // declarations; the ordinary tool choice (no tool config) is kept.
+        expect(after.model).toBe(before.model);
+        expect(after.project).toBe(before.project);
+        expect(after.request.sessionId).toBe(before.request.sessionId);
+        expect(JSON.stringify(after.request.systemInstruction)).toBe(
+          JSON.stringify(before.request.systemInstruction),
+        );
+        expect(before.request.tools?.length).toBe(1);
+        expect(JSON.stringify(after.request.tools)).toBe(JSON.stringify(before.request.tools));
+        expect(before.request.toolConfig).toBeUndefined();
+        expect(after.request.toolConfig).toBeUndefined();
+        // Every content the previous request sent, byte for byte, then the
+        // reply it got, the checkpoint prompt and the text-only instruction.
+        expect(prefixBreaks(previous!, checkpoint!)).toEqual([]);
+        const sent = before.request.contents.length;
+        expect(JSON.stringify(after.request.contents.slice(0, sent))).toBe(
+          JSON.stringify(before.request.contents),
+        );
+        const appended = after.request.contents.slice(sent);
+        expect(appended.map((content) => content.role)).toEqual(["model", "user", "user"]);
+        expect(appended[0]!.parts).toEqual([{ text: `reply ${chat.requests.length - 1}` }]);
+        expect(appended[1]!.parts).toEqual([{ text: COMPACTION_PROMPT }]);
+        expect(appended[2]!.parts).toEqual([{ text: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION }]);
+      }, 60_000);
+    }
+    if (wire.name === "chat-completions") {
+      test("a Chat Completions checkpoint sends the previous body with only its messages extended", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2);
+        const { messages: beforeMessages, ...before } = previous!.body as {
+          messages: unknown[];
+        } & Record<string, unknown>;
+        const { messages: afterMessages, ...after } = checkpoint!.body as {
+          messages: unknown[];
+        } & Record<string, unknown>;
+        // Model, reasoning effort, output cap, cache key, tools, tool choice
+        // and stream options: everything but the messages is unchanged.
+        expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+        expect(before.tools).toBeDefined();
+        expect(JSON.stringify(afterMessages.slice(0, beforeMessages.length))).toBe(
+          JSON.stringify(beforeMessages),
+        );
+        expect(afterMessages.slice(beforeMessages.length)).toEqual([
+          {
+            role: "assistant",
+            content: [{ type: "text", text: `reply ${chat.requests.length - 1}` }],
+          },
+          { role: "user", content: COMPACTION_PROMPT },
+          { role: "user", content: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION },
+        ]);
+      }, 60_000);
+    }
+    for (const [name, earlierPrompt] of [
+      ["a compaction checkpoint extends the previous request", false],
+      [
+        "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
+        true,
+      ],
+    ] as const) {
+      const known = expectedBreak(`${wire.name}: ${name}`, name);
+      (known ? test.failing : test)(
+        `${name}${known ? ` (${known})` : ""}`,
+        async () => {
+          const chat = prefixChat(wire);
+          await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          // The reply called a tool; a new attempt continues that reply.
+          // With an earlier prompt, a release changed the system prompt in
+          // between, so the reply's earlier thinking records that prompt.
+          chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+          if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+          chat.transition(name);
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+          const checkpoint = chat.requests.findIndex((request) => request.transition === name);
+          expect(checkpoint).toBeGreaterThan(0);
+          expect(prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!)).toEqual(
+            [],
+          );
+        },
+        60_000,
+      );
+    }
     // A new turn appends to history; it never changes how the previous
     // request sent the reply before it, including that reply's thinking
     // issued under an earlier system prompt (a release in between).
@@ -879,6 +1125,186 @@ for (const wire of WIRES) {
       );
       // The tools a request declares never change for a loaded tool.
       expect(fifth!.prefix.tools).toEqual(first!.prefix.tools);
+    }, 60_000);
+    test("file transfer progress and failure results append after delivered items", async () => {
+      // Each result is built from the texts the tools really send.
+      const results: [string, string, string][] = [
+        [
+          "publish-reading",
+          "sandbox_file_publish",
+          JSON.stringify({
+            state: "reading",
+            sandboxPath: "/workspace/large.bin",
+            sizeBytes: 6_442_450_944,
+            transferredBytes: 1_073_741_824,
+            message: sandboxFilePublishProgressMessage({
+              state: "reading",
+              sizeBytes: 6_442_450_944,
+              transferredBytes: 1_073_741_824,
+            }),
+          }),
+        ],
+        [
+          "publish-uploading",
+          "sandbox_file_publish",
+          JSON.stringify({
+            state: "uploading",
+            sandboxPath: "/workspace/large.bin",
+            sizeBytes: 6_442_450_944,
+            transferredBytes: 2_147_483_648,
+            message: sandboxFilePublishProgressMessage({
+              state: "uploading",
+              sizeBytes: 6_442_450_944,
+              transferredBytes: 2_147_483_648,
+            }),
+          }),
+        ],
+        [
+          "save-uploading",
+          "browser_download_save",
+          JSON.stringify({
+            state: "uploading",
+            operationId: "11111111-1111-4111-8111-111111111111",
+            downloadId: "22222222-2222-4222-8222-222222222222",
+            transferredBytes: 1_000,
+            sizeBytes: 4_000,
+            message: browserDownloadSaveProgressMessage({
+              state: "uploading",
+              transferredBytes: 1_000,
+              sizeBytes: 4_000,
+            }),
+          }),
+        ],
+        [
+          "save-importing",
+          "browser_download_save",
+          JSON.stringify({
+            state: "importing",
+            operationId: "11111111-1111-4111-8111-111111111111",
+            downloadId: "22222222-2222-4222-8222-222222222222",
+            message: browserDownloadSaveProgressMessage({ state: "importing" }),
+          }),
+        ],
+        ["publish-stalled", "sandbox_file_publish", workspaceTransferStalledMessage(120)],
+        ["save-stalled", "browser_download_save", workspaceTransferStalledMessage(45)],
+        ["publish-unreachable", "sandbox_file_publish", workspaceTransferUnreachableMessage(30)],
+        [
+          "publish-changed-uploading",
+          "sandbox_file_publish",
+          workspaceFileChangedMessage("/workspace/large.bin", "uploading"),
+        ],
+        [
+          "publish-changed-after-read",
+          "sandbox_file_publish",
+          workspaceFileChangedMessage("/workspace/large.bin", "after_read"),
+        ],
+        [
+          "publish-unknown-size",
+          "sandbox_file_publish",
+          JSON.stringify({
+            state: "reading",
+            sandboxPath: "/workspace/large.bin",
+            sizeBytes: 0,
+            transferredBytes: 1_048_576,
+            message: sandboxFilePublishProgressMessage({
+              state: "reading",
+              sizeBytes: 0,
+              transferredBytes: 1_048_576,
+            }),
+          }),
+        ],
+        [
+          "save-no-state",
+          "browser_download_save",
+          JSON.stringify({
+            operationId: "11111111-1111-4111-8111-111111111111",
+            downloadId: "22222222-2222-4222-8222-222222222222",
+            message: browserDownloadSaveProgressMessage({}),
+          }),
+        ],
+        [
+          "save-unknown-size",
+          "browser_download_save",
+          JSON.stringify({
+            state: "uploading",
+            operationId: "11111111-1111-4111-8111-111111111111",
+            downloadId: "22222222-2222-4222-8222-222222222222",
+            transferredBytes: 1_000,
+            message: browserDownloadSaveProgressMessage({
+              state: "uploading",
+              transferredBytes: 1_000,
+            }),
+          }),
+        ],
+        ["publish-lost", "sandbox_file_publish", WORKSPACE_TRANSFER_LOST_MESSAGE],
+      ];
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      for (const [callId, name, output] of results) {
+        chat.addToolResult(callId, name, output);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+      }
+      const requests = chat.requests.slice(-(results.length + 1));
+      for (const [index, request] of requests.slice(1).entries()) {
+        const earlier = requests[index]!;
+        expect(prefixBreaks(earlier, request)).toEqual([]);
+        const [, , output] = results[index]!;
+        const marker = JSON.stringify(output).slice(1, -1);
+        expect(earlier.prefix.items.join("\n")).not.toContain(marker);
+        expect(request.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
+          marker.slice(0, 80),
+        );
+        expect(request.prefix.tools).toEqual(earlier.prefix.tools);
+      }
+    }, 60_000);
+    test("a release that adds browser_debug's request kind keeps a live chat's listed tool until its next epoch", async () => {
+      // A live chat's epoch holds what the previous release's first request
+      // sent: this release's rendering, but browser_debug without the request
+      // kind. Its next requests repeat that exactly; the new kind arrives
+      // with the next epoch, after compaction.
+      const [key, epoch] = await renderedEpoch(wire);
+      const tools = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const at = tools.findIndex((tool) => tool.name === BROWSER_DEBUG);
+      expect(at).toBeGreaterThanOrEqual(0);
+      tools[at] = browserDebugBeforeRequestKind(tools[at]!);
+      const earlier = new Map([[key, { ...epoch, tools: JSON.stringify(tools) }]]);
+      const chat = prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs: earlier });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("call-debug-1", BROWSER_DEBUG, '{"entries":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      for (const request of [first!, second!, third!])
+        expect(offersRequestKind(request)).toBe(false);
+      // The epoch kept the earlier tool rather than taking the new one in.
+      expect(JSON.parse(earlier.get(key)!.tools)[at]).toEqual(tools[at]);
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersRequestKind(chat.requests.at(-1)!)).toBe(true);
+    }, 60_000);
+    test("browser_debug loaded before its request kind replays as it was loaded", async () => {
+      // With lazy tool search the definition reaches the model in history,
+      // where it was stored when it was loaded.
+      const [, epoch] = await renderedEpoch(wire);
+      const current = (JSON.parse(epoch.tools) as PromptEpochTool[]).find(
+        (tool) => tool.name === BROWSER_DEBUG,
+      )!;
+      const chat = prefixChat(wire, { interactionTools: true });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersRequestKind(chat.requests[0]!)).toBeNull();
+      chat.addToolLoad("load-browser-debug", [browserDebugBeforeRequestKind(current)]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      const loaded = third!.prefix.items.slice(first!.prefix.items.length).join("\n");
+      // However the wire escapes the JSON: four kinds, never the fifth.
+      expect(loaded).toMatch(/failed_request\W+download\W+\]/u);
+      expect(loaded).not.toMatch(/download\W+request/u);
+      expect(third!.prefix.tools).toEqual(first!.prefix.tools);
     }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {

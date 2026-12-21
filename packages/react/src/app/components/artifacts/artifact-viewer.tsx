@@ -1,3 +1,8 @@
+import {
+  isTransientImageLoadError,
+  useAutomaticImageRetry,
+  useImageLoadRecovery,
+} from "../../../lib/image-load-recovery";
 import type { ArtifactCatalogItem, RetainedArtifactReference } from "@opengeni/sdk";
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, Loader2Icon, XIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
@@ -386,7 +391,7 @@ function useNoticeable(waiting: boolean) {
 type ImageState =
   | { kind: "loading" }
   | { kind: "ready"; artifact: RetainedArtifactReference }
-  | { kind: "failed" };
+  | { kind: "failed"; transient?: boolean };
 
 function usableImage(artifact: { available: boolean }, artifactId: string) {
   const reference = artifact as RetainedArtifactReference;
@@ -417,6 +422,10 @@ function ViewerImage({
       ? { kind: "ready", artifact: cached }
       : { kind: "loading" };
   });
+  // A server that couldn't be reached is asked again by itself.
+  useAutomaticImageRetry(state.kind === "failed" && state.transient === true, () =>
+    setRetry((value) => value + 1),
+  );
   useEffect(() => {
     let active = true;
     void sources
@@ -431,8 +440,8 @@ function ViewerImage({
               : { kind: "ready", artifact: artifact as RetainedArtifactReference },
         );
       })
-      .catch(() => {
-        if (active) setState({ kind: "failed" });
+      .catch((error: unknown) => {
+        if (active) setState({ kind: "failed", transient: isTransientImageLoadError(error) });
       });
     return () => {
       active = false;
@@ -500,7 +509,7 @@ function ZoomableImage({
   zoom: ZoomPanController;
 }) {
   const image = useRetainedImageObjectUrl(artifact, load);
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(image.kind === "ready" ? image.url : null);
   const noticeable = useNoticeable(image.kind === "loading");
   if (image.kind === "loading") return <ImageLoading visible={noticeable} />;
   if (image.kind !== "ready" || failed) return <ImageUnavailable title={alt} onRetry={onRetry} />;
@@ -510,7 +519,7 @@ function ZoomableImage({
       src={image.url}
       alt={alt}
       naturalSize={artifact.dimensions ?? null}
-      onError={() => setFailed(true)}
+      onError={onError}
       imageClassName="rounded-og-md shadow-og-lg"
     />
   );

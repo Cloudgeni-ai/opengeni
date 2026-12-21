@@ -52,6 +52,7 @@ import {
   appSyncRunEventSources,
   claimAppSyncRun,
   clearAppSyncKeys,
+  DatabaseTransactionError,
   deleteAppSyncKeys,
   eventSourceVisibleTo,
   getEventSource,
@@ -85,6 +86,7 @@ import {
   type SiteDataWriteOp,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
+import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
 import { writeSiteDataWithAccess } from "../site-data/operations";
 import {
   resolveSiteDataAccess,
@@ -155,6 +157,31 @@ const forbidden = (message: string) => new SiteDataError("forbidden", message);
 const invalid = (message: string, details?: Record<string, unknown>) =>
   new SiteDataError("validation", message, details);
 
+/** A run's error when the database failed it. */
+const SYNC_DATABASE_FAILURE = "The sync stopped on a database error. Try again later.";
+
+/**
+ * A database error, whose message quotes its SQL and values (the records
+ * being written: tool data), so it is never stored or shown as a run's error;
+ * also one a transaction failed with (getting a connection or committing).
+ */
+function isDatabaseFailure(error: unknown): boolean {
+  if (error instanceof DatabaseTransactionError) return true;
+  const name = errorCauseAttributes(error).causeName;
+  return name === "DrizzleQueryError" || name === "PostgresError";
+}
+
+/** What the server log keeps of a failure: its class and scrubbed cause, never SQL or values. */
+function failureFacts(error: unknown): Record<string, string | number | undefined> {
+  // A transaction's own error says only which stage failed; its cause says why.
+  const cause = error instanceof DatabaseTransactionError ? error.cause : error;
+  return {
+    error: errorText(error),
+    ...errorCauseAttributes(cause),
+    cause: errorCauseMessage(cause),
+  };
+}
+
 function errorText(error: unknown): string {
   if (error instanceof SiteDataError) return error.message;
   if (error instanceof HTTPException) {
@@ -166,6 +193,7 @@ function errorText(error: unknown): string {
     if (error.status === 404) return "The tool is no longer available on this connection.";
     return message || `The tool call failed (HTTP ${error.status}).`;
   }
+  if (isDatabaseFailure(error)) return SYNC_DATABASE_FAILURE;
   if (error instanceof Error) return error.message || error.name;
   return String(error);
 }
@@ -586,14 +614,12 @@ async function writeRecords(
 ): Promise<number> {
   let written = 0;
   for (let start = 0; start < records.length; start += WRITE_BATCH) {
-    const operations = records.slice(start, start + WRITE_BATCH).map(
-      (record): SiteDataWriteOp => ({
-        op: "put",
-        collection,
-        key: record.key,
-        data: record.data,
-      }),
-    );
+    const operations = records.slice(start, start + WRITE_BATCH).map((record): SiteDataWriteOp => ({
+      op: "put",
+      collection,
+      key: record.key,
+      data: record.data,
+    }));
     const result = await writeSiteDataWithAccess(deps, access, operations);
     written += result.results.length;
   }
@@ -1114,6 +1140,12 @@ async function runForPerson(
     return { summary, error: null };
   } catch (error) {
     if (error instanceof AppSyncLeaseLost) throw error;
+    if (isDatabaseFailure(error))
+      deps.observability?.warn?.("App data sync run failed on the database", {
+        taskId: task.id,
+        runId: context.runId,
+        ...failureFacts(error),
+      });
     return { summary, error: clip(errorText(error)) };
   }
 }
@@ -1302,7 +1334,7 @@ export async function drainAppSyncRuns(
     } catch (error) {
       deps.observability?.warn?.("App data sync run failed to settle", {
         runId: run.runId,
-        error: errorText(error),
+        ...failureFacts(error),
       });
     }
   }
@@ -1332,7 +1364,7 @@ export function startAppSyncPump(
       try {
         return (await drainAppSyncRuns(deps)).due >= APP_SYNC_DRAIN_PAGE;
       } catch (error) {
-        deps.observability?.warn?.("App data sync pass failed", { error: errorText(error) });
+        deps.observability?.warn?.("App data sync pass failed", failureFacts(error));
         return "failed";
       }
     },

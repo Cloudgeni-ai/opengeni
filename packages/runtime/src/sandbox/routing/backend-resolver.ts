@@ -129,6 +129,9 @@ export interface ActiveBackendResolverDeps {
   ) => Promise<{ commandId: string }>;
   /** See SelfhostedSessionDeps.abandonCommand: for callers without a turn. */
   selfhostedAbandonCommand?: SelfhostedSessionDeps["abandonCommand"];
+  /** See SelfhostedSessionDeps.retainInternalJob: custody of an internal job
+   * (a workspace file transfer) on a swap or pin target. */
+  selfhostedRetainInternalJob?: SelfhostedSessionDeps["retainInternalJob"];
   selfhostedCaptureBackgroundCommandOutput?: (
     commandId: string,
     frames: OpStreamOutputFrame[],
@@ -396,6 +399,9 @@ export function makeActiveBackendResolver(
           : {}),
         ...(deps.selfhostedAbandonCommand !== undefined
           ? { abandonCommand: deps.selfhostedAbandonCommand }
+          : {}),
+        ...(deps.selfhostedRetainInternalJob !== undefined
+          ? { retainInternalJob: deps.selfhostedRetainInternalJob }
           : {}),
         ...(deps.selfhostedSettleBackgroundCommand !== undefined
           ? { settleBackgroundCommand: deps.selfhostedSettleBackgroundCommand }

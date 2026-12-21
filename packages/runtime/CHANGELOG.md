@@ -1,5 +1,170 @@
 # @opengeni/runtime
 
+## 6.60.0
+
+### Minor Changes
+
+- 2d6cc67: Add organization instructions: one versioned instruction text that organization owners and admins set for every agent in every workspace of the organization. It is composed after the platform core prompt and before each workspace's own instructions, frozen per accepted turn like workspace governance, and given its own allowance on top of the composed governance size limit. New `GET`/`PUT /v1/organizations/:organizationId/instruction-policy`, `GET .../revisions/:revisionId` and `POST .../rollback` routes with matching SDK methods; agents can read it but never change it, and PostgreSQL refuses a write by anyone but the organization's owners and admins. Saves and rollbacks stay off until `OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED=true`, which an operator sets once every turn worker composes organization instructions.
+- 7686dd4: Files move in and out of browsers and file storage without Opengeni size caps. Only the limits of the systems underneath remain: disk space, the storage backend's largest object, and Chrome's one-megabyte native messaging message.
+
+  - Uploading into the person's own Chrome without the extension's file access has no 32 MiB limit. Bytes still go in chunks that fit Chrome's message limit, and the page now decodes them into one reused buffer and keeps the file as Blobs, so page memory stays flat however large the file is. The extension popup shows a "File uploads" section with a button to the extension's settings page when file access is off, since direct access is faster.
+  - Browser downloads have no 5 GiB per file and 10 GiB per session limits. A download that would fill the disk, or that Chrome stops for lack of space, fails with `download_disk_full`.
+  - Staging workspace files into a browser for upload has no 5 GB total and no fixed 18-minute limit. A transfer now fails only when it stops moving for two minutes, and the client joins it in bounded waits for as long as it moves. Staged files are deleted once the page that received them is gone. Saving a browser download to storage works the same way.
+  - An upload action's deadline follows the size of its files instead of always allowing the controller's 20-minute maximum.
+  - Sandbox file transfers (publishing a sandbox file, importing a file into a sandbox) run as jobs inside the sandbox that a repeated request joins, so no single API request is held open for a multi-gigabyte transfer. A job is an internal retained command of the sandbox: it keeps the sandbox in use while it runs, is never shown as a background command, and an abandoned one is stopped by the existing idle command containment. `POST .../artifacts/publish?respondAsync=true` answers 202 with `type: "sandbox_file_upload"` progress until the receipt is ready; the browser download save route answers 202 with state `importing`, and the recording save route with state `saving`, while they wait on such a job. The SDK follows all three.
+  - The `browser_download_save` tool no longer blocks for the whole transfer. Each step asks the route to wait only as long as the time left allows (the new `waitMs` query with `respondAsync=true`, at most 90 seconds, and the SDK option of the same name), so the call provably returns by its bound. After about 150 seconds it returns the save's progress with a message to call again with the same arguments, which joins the running save, as `sandbox_file_publish` does. The save route accepts `joinRunning=true` (with `respondAsync=true`) to follow a running save of the same request under another operation id, and the SDK's new `saveBrowserDownloadStep` makes one such bounded step.
+  - File storage takes files beyond one PUT's limit. `createUpload` plans S3 multipart uploads or Azure Blob blocks above a threshold (1 GiB by default) and `completeUpload` finishes them on the server; GCS keeps one signed PUT up to its 5 TiB maximum. Each upload records whether it was planned in parts, so a single-PUT upload makes no extra storage calls. Planning the same upload again reuses its part upload and signs every part again; parts already sent stay, and a part sent again replaces the earlier copy. Server-side streams use parts only above the backend's single-PUT limit, with fixed buffers, so their memory does not grow with size.
+  - `POST /v1/files/uploads` accepts `multipart: true` and returns `parts` for large files. Clients that do not send `multipart` get one PUT as before, and a 413 that says to send parts when a file is larger than one PUT. The SDK's `uploadFile` sends parts four at a time and resends a failed part after a randomized, growing pause.
+  - Browser download saves and sandbox file publishing upload in parts when the browser controller says it can send them; older controllers keep one PUT up to the backend's single-PUT limit. The upload reaper aborts the parts of an expired upload and deletes the object even if the abort fails.
+  - On AWS, the runtime role also needs `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`; the Terraform module grants them, and docs/deployment.md lists them for self-managed buckets.
+
+  Changes that API consumers must handle:
+
+  - The browser download failure code `download_quota_exceeded` is renamed `download_disk_full`, since the only remaining reason is a full disk. Clients that match on the old code must match the new one.
+  - `GET /v1/config` reports `fileUploads.maxSizeBytes` as the storage backend's largest object (5 TiB on S3-compatible storage and GCS, about 190 TiB on Azure Blob) instead of 5 GB. Files above the backend's single-PUT limit (5 GB on S3, 5000 MiB on Azure) must be uploaded with `multipart: true`.
+  - `browser_download_save` may now return a progress result (optional `state`, `operationId`, `downloadId`, optional `transferredBytes` and `sizeBytes`, and `message`) instead of the receipt; Code Mode and other tool callers that read `destinationPath` or `fileId` must check for `state` first.
+
+  During a rolling deploy, while replicas of the old and new versions both serve. The old version has no transfer jobs: it publishes a sandbox file and imports a browser download synchronously inside one request.
+
+  - Old replicas publish sandbox files with one PUT up to 5 GB and refuse larger files. A publish that lands on an old replica uploads the whole file again from the start under the same object key; the result is the same bytes.
+  - An upload planned in parts by a new replica cannot be completed by an old one; the next request on a new replica completes it.
+  - The old save route ignores `waitMs` and `joinRunning`. It imports synchronously, holding the request for the whole import, so a `browser_download_save` step that lands on an old replica can outlast the tool's bound, and a step that follows a running save under a new operation id starts a fresh save there instead of joining it.
+  - The old import writes its own temporary file (`.opengeni-download-<operation>-<frame>.tmp`) and commits it from the API, while a new replica's job writes `.opengeni-download-<operation>.tmp` and commits inside the job. If both run for the same save, the destination checks let only one write the file, and the other fails as if something else had created the destination.
+  - Old replicas and workers do not read the new `purpose` column. On Connected Machines and compute sandboxes they may list an internal transfer job as a background command, and an old worker may report its end like one and wake the session. Old workers also do not run a settled job's cleanup, so its job directory and any partial import file stay until a new replica's next launch or settle on that sandbox removes them.
+  - Migration 2075 adds `purpose` to retained processes and background commands, `internal_output_tail` to background commands, `transfer_partial_path` to retained processes, and the upload plan columns; old replicas ignore them.
+
+### Patch Changes
+
+- cb0301b: App packages now carry the app's server code. Export writes the current version's modules as `app.server` (the shape of a server upload, with its listed tools, outside hosts and vault references, never secret values). Install and upgrade publish it with the app's version after the same checks as an ordinary publish. Where it can't be published (no server code on the deployment, or vault secrets only a workspace admin may list), an install leaves it out and reports it in `notInstalled`; an upgrade with changed code stops with a conflict when the app has code, and otherwise upgrades without it, as the install did. An invalid bundle stops an upgrade. Tools the code names by a workspace's own account route are exported with their connector so another workspace can route them; an install keeps the code and its tools as they came and stores which connector each such route runs on there (`accountRoutes` on the version's server manifest), which runs and later exports use, so the installed app exports again with working calls. An install by a caller without a person (a workspace API key) leaves the code out, since its runs need a member who published it, and a replay of an install that already created the app runs no checks. `parseAppPackage` no longer reads `app.server`; the API parses it. The field is optional, so older packages stay valid and the package version stays 1; `installed.server` and `plan.version.server` are new optional response fields.
+
+  The bundled sites Skill gains `references/export-to-repository.md`: how an agent turns an app into its own repository (frontend, a small Node or Bun server for its server code, SQL migrations, Dockerfile, README), what replaces each `site.*` call outside Opengeni, and that it pushes to GitHub only when asked and never copies secret values.
+
+- 23ab07f: On macOS, computer use can now pick a file in a standard Open or Save panel without opening it or sending keystrokes. A list's rows that report whether they are selected (table and outline rows, list items, cells and icon-view icons) offer `select`, and so does a file dialog's file or folder name in such a row; it selects the row in the background, as a click would, and the driver confirms the selection. A selected row now shows as `selected`. An element that offers a press is still pressed, and a column-view item, whose list reports no selection to set, is not offered `select`.
+
+  Three results now say more when a window is read only in part or cannot be pictured, as large file dialogs often are:
+
+  - A click or key press the app did not confirm, on a window whose reading stopped early, says when what could be read of the window is the same as before, as it already did for a whole reading. Before, it read as a plain completed action.
+  - An element named by role, label or text that is not in a reading that stopped early is refused with a note that the element may be beyond where the reading stopped.
+  - When no usable picture of a window can be taken, the refusal includes the screen capture's own short reason (for example that its image does not fit the window's size), without file paths.
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [e8e86af]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/config@6.60.0
+  - @opengeni/sdk@6.60.0
+  - @opengeni/observability@6.60.0
+  - @opengeni/capabilities@6.60.0
+  - @opengeni/codemode@6.60.0
+  - @opengeni/codex@6.60.0
+  - @opengeni/decisions@6.60.0
+  - @opengeni/interaction@6.60.0
+  - @opengeni/tool-gateway@6.60.0
+  - @opengeni/vaults@6.60.0
+  - @opengeni/jev@6.60.0
+  - @opengeni/agent-proto@6.60.0
+  - @opengeni/antigravity-subscription@6.60.0
+  - @opengeni/network@6.60.0
+  - @opengeni/xai-subscription@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.59.1
+- @opengeni/antigravity-subscription@6.59.1
+- @opengeni/capabilities@6.59.1
+- @opengeni/codemode@6.59.1
+- @opengeni/codex@6.59.1
+- @opengeni/config@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/decisions@6.59.1
+- @opengeni/interaction@6.59.1
+- @opengeni/jev@6.59.1
+- @opengeni/network@6.59.1
+- @opengeni/observability@6.59.1
+- @opengeni/sdk@6.59.1
+- @opengeni/tool-gateway@6.59.1
+- @opengeni/vaults@6.59.1
+- @opengeni/xai-subscription@6.59.1
+
+## 6.59.0
+
+### Minor Changes
+
+- 95fbc4a: Browser diagnostics can now list a tab's finished requests, successful ones included. Ask `browser_debug` (or the diagnostics endpoint) for the new kind `request` to get the tab's page loads, fetch and XHR calls, each with its method, URL and HTTP status, in the order they ended. A request whose response arrived keeps its status even when the page stopped reading the body. Images, fonts, styles, scripts and the browser's own icon fetches are left out, and a failed one is still reported as a failed request. Requests are kept apart from errors and downloads (up to 500 per tab), so a busy page cannot push those out, and they are never returned unless asked for, so existing diagnostics read exactly as before.
+
+### Patch Changes
+
+- adace2c: Portable compaction on Chat Completions routes, including Gemini through Antigravity, now summarizes on the same prepared request as the chat's ordinary requests: the same system instruction, tool declarations, settings (output cap included) and history, with the checkpoint prompt and a text-only instruction appended. The checkpoint reads the prompt cache the chat already warmed instead of re-reading the whole conversation uncached. Its stored summary is held to the compaction output budget, and only a `stop` finish counts as a summary. A checkpoint inside a turn stores the same history as before. An idle or `/compact` checkpoint on these routes now prepares the agent first, as on Responses and Claude, so it stores the same form they do: the turn's current context items stay ahead of the summary.
+- 95fbc4a: A release that only widens a tool's parameters (an added enum value, or a looser length, count or numeric bound) no longer rewrites the tool list a live session already sent. The session's prompt epoch keeps the tool's earlier description and parameters, since every call they allow is one the current tool accepts, and the session sees the new values at its next epoch (after compaction or a model switch). Before, any change to the parameters replaced the tool's text in place and the session's whole prompt cache was written again on its next request. Other parameter changes are sent as before.
+- 9bc57aa: Under a model route fallback, a turn's model request events now name the route each request was sent on (the fallback route after the chosen route refused it), matching the usage they record. Calls of the same turn now follow the turn's probe of an exhausted route: a call made while the probe is in flight waits for its outcome, and a session title generated by its own workflow is routed after the turn's request instead of before it, so it no longer stays on the fallback route once the probe has switched the turn back.
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/sdk@6.59.0
+  - @opengeni/capabilities@6.59.0
+  - @opengeni/codemode@6.59.0
+  - @opengeni/codex@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/decisions@6.59.0
+  - @opengeni/interaction@6.59.0
+  - @opengeni/observability@6.59.0
+  - @opengeni/tool-gateway@6.59.0
+  - @opengeni/vaults@6.59.0
+  - @opengeni/jev@6.59.0
+  - @opengeni/agent-proto@6.59.0
+  - @opengeni/antigravity-subscription@6.59.0
+  - @opengeni/network@6.59.0
+  - @opengeni/xai-subscription@6.59.0
+
+## 6.58.0
+
+### Minor Changes
+
+- fb22da1: Let a chat's agent hear and see what happened in a voice call or a dictated message, when it decides it matters.
+
+  Recording calls is opt-in: off by default in `@opengeni/react` and `@opengeni/react-native`, so upgrading does not start recording anyone's calls. Turn it on with `callRecording: true` (React call controller, `SessionRealtimeControl`) or `recordCalls` on `NativeAgentCallProvider` (or `callRecording: true` on `useNativeSessionRealtime`); on Android also set the config plugin's `call.recordCalls: true`, which writes the manifest flag that lets the module install its recording tap on WebRTC's audio device. Without it the Android audio device is unchanged.
+
+  A recorded call (`purpose: "call"`) holds the caller's microphone for the whole call, including while muted, at about 32 kbit/s, and up to one frame a second of a shared camera or screen (a frame nearly identical to the last one is skipped, with at least one every ten seconds). It is stored in the workspace's object storage, private to the caller, and deleted a day after the server created it, never later than the workspace's `recordings.retention.audioDays` (with `0`, nothing is recorded). Upload is best-effort through `createCallRecorder`; only durations cross the wire (the client sends `startedMillisecondsAgo`, the server answers `{ recording, elapsedMilliseconds, created }`), so a device clock that is off moves nothing. A reload or second tab adopts the server's recording, call clock and chunk numbering. `chunks/complete` answers `refused` for a call's chunks it will never take, which the recorder drops at once; unconfirmed chunks are retried with backoff a few times, and uploads end at the flush deadline after the call. The recorder reports `interrupted` after repeated failed uploads or when an upload request has had no answer for 20 seconds (a request with no answer after a minute counts as a failed attempt), and the call controls in both libraries show a small recording mark, and "Recording interrupted" in words (`snapshot.recording`). The web recorder rotates `MediaRecorder` every two minutes with a one-second overlap and marks each run's first chunk `startsRun`. A call recording's duration and track counts follow its uploaded chunks.
+
+  Hand-off transcript lines carry times on the call's clock. Two unlisted tools, `recording_audio` and `recording_frames`, fetch exact stretches with stated costs and hard limits, offered only when the chat's model takes that input (audio only on routes with evidence, today the OpenAI API). An excerpt is cut once into an immutable file kept with the chat and replayed byte-identically; anyone who can read the chat can see or hear an excerpt the agent fetched, and it is served only through the chat, never as a workspace file, download link, search result or listing. With `audioDays` N it stores an expiry N days after it was fetched; shortening N or setting 0 expires older excerpts at the next reaper pass, while lengthening never extends one already kept, so an excerpt that is gone shows a short "no longer kept" note from then on.
+
+  Rollout window (accepted): an API pod still on the previous release does not know that an excerpt is read only through its chat, so for the few minutes of a rollout it could list or serve an excerpt cut meanwhile to another member of that workspace. It closes when the rollout finishes.
+
+  A dictation taken into a chat (`POST …/recordings/:recordingId/take`, `useVoiceInput`'s `sessionId`) is bound to the message that carries its id (`dictationRecordingIds`), which gets a reference to its audio. With `audioDays` 0 the take deletes the dictation and answers `taken: false`.
+
+  Possibly breaking for exhaustive switches: the SDK's `RetainedOutputKind` union gains `recording_audio` and `recording_frame`. Everything else is additive: new purpose, track source, chunk field `startsRun`, track field `nextChunkNumber`, routes, options and exports.
+
+### Patch Changes
+
+- 41f0038: Wait for a compute sandbox's confirmed remote disk fetch before treating its agent as offline. Concurrent operations share the wake and start only once the agent answers.
+- 296c064: A model route fallback now also moves a call when the provider opens a stream (HTTP 200 and its opening events such as `response.created`) and then fails it for exhausted credits or quota before any output, and records the route's exhaustion, as it already did for an HTTP 429. Non-streamed calls and session titles move on the same failures.
+- 7dcc7cc: Model provider HTTP calls now share one warm, multiplexed HTTP/2 connection per provider origin on Bun (`modelProviderFetch` and `withModelProviderConnections` in `@opengeni/network`). A cheap unauthenticated `HEAD /` keeps a recently used connection open across quiet spells shorter than the shortest provider idle cutoff, so the first call after a pause no longer pays a new TCP and TLS handshake. Origins that do not negotiate HTTP/2 fall back to pooled HTTP/1.1 before any request byte is sent. Request bodies, headers, streaming, cancellation, retries and error responses are unchanged. `OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED=false` sends every provider call over pooled HTTP/1.1.
+- Updated dependencies [fb22da1]
+- Updated dependencies [9719678]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6ff4131]
+- Updated dependencies [412fd9f]
+- Updated dependencies [7dcc7cc]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/sdk@6.58.0
+  - @opengeni/network@6.58.0
+  - @opengeni/capabilities@6.58.0
+  - @opengeni/codemode@6.58.0
+  - @opengeni/codex@6.58.0
+  - @opengeni/decisions@6.58.0
+  - @opengeni/interaction@6.58.0
+  - @opengeni/observability@6.58.0
+  - @opengeni/tool-gateway@6.58.0
+  - @opengeni/vaults@6.58.0
+  - @opengeni/xai-subscription@6.58.0
+  - @opengeni/jev@6.58.0
+  - @opengeni/agent-proto@6.58.0
+  - @opengeni/antigravity-subscription@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

@@ -2008,10 +2008,12 @@ describe("BrowserSession route discipline", () => {
     expect(route.indexOf("finalizeBrowserDownloadFile")).toBeLessThan(
       route.indexOf("dispatchBrowserDownloadSave"),
     );
+    // The import runs as a job that the route follows in bounded steps.
+    expect(route).not.toContain("service.importWorkspaceFile(");
     expect(route.indexOf("dispatchBrowserDownloadSave")).toBeLessThan(
-      route.indexOf("service.importWorkspaceFile"),
+      route.indexOf("service.beginWorkspaceFileImport"),
     );
-    expect(route.indexOf("service.importWorkspaceFile")).toBeLessThan(
+    expect(route.indexOf("service.beginWorkspaceFileImport")).toBeLessThan(
       route.indexOf("completeBrowserDownloadSave"),
     );
     expect(route).toContain('operation: "browser.download.save"');

@@ -98,8 +98,11 @@ function harness(
       version: 1,
       updatedAt: new Date(),
     }));
-  spy(core, "settingsWithInferenceResidency", async (_db: unknown, input: { settings: Settings }) =>
-    options.euOnly ? { ...input.settings, requiredModelGeography: "eu" } : input.settings,
+  spy(
+    core,
+    "settingsWithInferenceResidency",
+    async (_db: unknown, input: { settings: Settings }) =>
+      options.euOnly ? { ...input.settings, requiredModelGeography: "eu" } : input.settings,
   );
   spy(db, "loadOrganizationModelProviderCredential", async () =>
     options.credential === undefined

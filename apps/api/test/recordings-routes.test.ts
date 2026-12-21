@@ -508,6 +508,14 @@ describe("recording routes", () => {
     expect((await scope.other.call("GET", "/recordings")).body.recordings).toEqual([]);
 
     const audio = [new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1]), new Uint8Array([2, 3, 4])];
+    // A device whose earlier uploads to storage failed says how, for the audit record.
+    const storageFailure = {
+      failures: 3,
+      since: "2026-10-25T08:00:00.000Z",
+      at: "2026-10-25T08:00:09.000Z",
+      status: null,
+      error: "TypeError: network down",
+    };
     for (const trackNumber of [0, 1]) {
       const uploads = await scope.owner.call("POST", `/recordings/${recordingId}/uploads`, {
         trackNumber,
@@ -518,6 +526,7 @@ describe("recording routes", () => {
           startMilliseconds: chunkNumber * 1_000,
           durationMilliseconds: 1_000,
         })),
+        ...(trackNumber === 1 ? { lastStorageFailure: storageFailure } : {}),
       });
       expect(uploads.status).toBe(200);
       expect(uploads.body.uploads).toHaveLength(2);
@@ -630,6 +639,14 @@ describe("recording routes", () => {
     expect(issued.length).toBeGreaterThan(0);
     expect(JSON.stringify(issued)).not.toContain("storage.example");
     expect(JSON.stringify(issued)).not.toContain("workspaces/");
+    const reported = issued.filter(
+      (row) => (row.metadata as Record<string, unknown>).lastStorageFailure !== undefined,
+    );
+    expect(reported).toHaveLength(1);
+    expect(reported[0]!.metadata).toMatchObject({
+      trackNumber: 1,
+      lastStorageFailure: storageFailure,
+    });
     // Asking again while a version is still being made replaces it: the
     // pending one fails as superseded and the new one starts.
     const second = await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {});
@@ -1369,6 +1386,33 @@ describe("recording routes", () => {
     const completed = await scope.owner.call("POST", `${path}/${imageId}/complete`);
     expect(completed).toMatchObject({ status: 200, body: { image: { state: "uploaded" } } });
     expect(completed.body.image.url).toContain("signed=get");
+    // Storage that acknowledged a PUT before it can read the object back is waited for.
+    const lateId = crypto.randomUUID();
+    const lateBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 3]);
+    const late = await scope.owner.call("POST", path, {
+      ...request,
+      imageId: lateId,
+      byteLength: lateBytes.byteLength,
+      sha256: sha(lateBytes),
+    });
+    const lateKey = new URL(late.body.upload.url).pathname.slice(1);
+    setTimeout(() => scope.objects.set(lateKey, lateBytes), 300);
+    expect(await scope.owner.call("POST", `${path}/${lateId}/complete`)).toMatchObject({
+      status: 200,
+      body: { image: { id: lateId, state: "uploaded" } },
+    });
+    // Stored bytes of the wrong size are refused without waiting.
+    const shortId = crypto.randomUUID();
+    const short = await scope.owner.call("POST", path, { ...request, imageId: shortId });
+    scope.objects.set(new URL(short.body.upload.url).pathname.slice(1), new Uint8Array([1]));
+    const refusedAt = Date.now();
+    expect(await scope.owner.call("POST", `${path}/${shortId}/complete`)).toMatchObject({
+      status: 409,
+      body: { error: { details: { code: "image_not_uploaded" } } },
+    });
+    expect(Date.now() - refusedAt).toBeLessThan(150);
+    expect((await scope.owner.call("DELETE", `${path}/${lateId}`)).status).toBe(204);
+    expect((await scope.owner.call("DELETE", `${path}/${shortId}`)).status).toBe(204);
     // Reserving again after a lost answer gets the stored image and no new upload.
     expect(await scope.owner.call("POST", path, request)).toMatchObject({
       status: 200,

@@ -8,6 +8,10 @@ import {
   AddWorkspaceMemberRequest as ContractAddWorkspaceMemberRequest,
   IntegrationDefinitionSummary as ContractIntegrationDefinitionSummary,
   IntegrationPresentation as ContractIntegrationPresentation,
+  CustomApiOAuthApp as ContractCustomApiOAuthApp,
+  CustomApiOAuthStartRequest as ContractCustomApiOAuthStartRequest,
+  ListCustomApiOAuthAppsResponse as ContractListCustomApiOAuthAppsResponse,
+  SaveCustomApiOAuthAppRequest as ContractSaveCustomApiOAuthAppRequest,
   AttachViewerRequest as ContractAttachViewerRequest,
   AttachViewerResponse as ContractAttachViewerResponse,
   BeginSessionRealtimeRequest as ContractBeginSessionRealtimeRequest,
@@ -162,6 +166,10 @@ import type {
   AgentTopologyPageResponse,
   IntegrationDefinitionSummary,
   IntegrationPresentation,
+  CustomApiOAuthApp,
+  CustomApiOAuthStartRequest,
+  ListCustomApiOAuthAppsResponse,
+  SaveCustomApiOAuthAppRequest,
   ActivateCodexRealtimeConnectionRequest,
   AcknowledgeStreamResponse,
   PutOrganizationWorkspaceMemberRequest,
@@ -439,6 +447,38 @@ describe("SDK / contracts parity", () => {
       [acceptRequest, acceptPrepare, acceptMutation, acceptApproval, acceptList].every(
         (fn) => typeof fn === "function",
       ),
+    ).toBe(true);
+  });
+  test("custom API OAuth app shapes match the public contracts", () => {
+    const acceptApp = (value: z.infer<typeof ContractCustomApiOAuthApp>): CustomApiOAuthApp =>
+      value;
+    const acceptAppInput = (value: CustomApiOAuthApp): z.input<typeof ContractCustomApiOAuthApp> =>
+      value;
+    const acceptList = (
+      value: z.infer<typeof ContractListCustomApiOAuthAppsResponse>,
+    ): ListCustomApiOAuthAppsResponse => value;
+    const acceptSave = (
+      value: SaveCustomApiOAuthAppRequest,
+    ): z.input<typeof ContractSaveCustomApiOAuthAppRequest> => value;
+    const acceptSaveOutput = (
+      value: z.infer<typeof ContractSaveCustomApiOAuthAppRequest>,
+    ): SaveCustomApiOAuthAppRequest => value;
+    const acceptStart = (
+      value: CustomApiOAuthStartRequest,
+    ): z.input<typeof ContractCustomApiOAuthStartRequest> => value;
+    const acceptStartOutput = (
+      value: z.infer<typeof ContractCustomApiOAuthStartRequest>,
+    ): CustomApiOAuthStartRequest => value;
+    expect(
+      [
+        acceptApp,
+        acceptAppInput,
+        acceptList,
+        acceptSave,
+        acceptSaveOutput,
+        acceptStart,
+        acceptStartOutput,
+      ].every((fn) => typeof fn === "function"),
     ).toBe(true);
   });
   test("integration definition and presentation shapes match the public contracts", () => {

@@ -101,7 +101,7 @@ describe("audio blocks in MCP tool results", () => {
     };
     expect(withRecordingExcerptAudioForSdk(marked, true).content[0]).toEqual({
       type: "file",
-      file: { data: "SUQzBAAAAAAA", mediaType: "audio/mpeg", filename: "recording-excerpt.mp3" },
+      file: { data: "SUQzBAAAAAAA", mediaType: "audio/mpeg", filename: "recording-excerpt-v2.mp3" },
     });
     expect(withRecordingExcerptAudioForSdk(marked, false).content[0]).toEqual({
       type: "audio",
@@ -194,7 +194,7 @@ describe("audio blocks in MCP tool results", () => {
       {
         type: "input_file",
         file: "data:audio/mpeg;base64,SUQzBAAAAAAA",
-        filename: "recording-excerpt.mp3",
+        filename: "recording-excerpt-v2.mp3",
       },
     ]);
   });

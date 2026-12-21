@@ -12,6 +12,9 @@ default. A change to a default-on
 network call, an outbound host, or one of those defaults updates that page in
 the same change.
 
+Running on AKS? [Running on AKS](aks.md) says where agent sandboxes run (not
+inside the cluster), what each autoscaler covers, and how to size a pilot.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified
@@ -65,6 +68,50 @@ inventory during a rolling upgrade; no maintenance drain is required for these
 additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
+
+## Azure AI Foundry connections and endpoint request options (2080)
+
+The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
+`compatible_api_version`) to `organization_model_provider_connections` with check
+constraints that every existing row satisfies. See
+[Azure OpenAI and Azure AI Foundry on a self-hosted install](azure-foundry.md)
+for the connections themselves.
+
+**Rollout order.** The new **Send the key as** and **API version** options on
+OpenAI-compatible endpoints are saved by the API but applied by the workers.
+Finish rolling out the API, the control worker and the turn worker before
+anyone connects an endpoint with either option. Until then an older worker
+fails closed: it refuses to route a workspace endpoint saved with the options
+(its stricter metadata check rejects them), and it calls an organization
+endpoint without the `api-key` header and `api-version` query, which the
+endpoint refuses. The key only ever goes to the URL the administrator
+connected. Endpoints saved without the options behave exactly as before
+throughout the rollout.
+
+**Instance metadata endpoint.** With
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` (or
+`OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity` for the built-in provider),
+the API and both workers must reach Azure's instance metadata endpoint
+(`169.254.169.254`); sandboxes must not, because a process that reaches it gets
+tokens for every role the host's identity holds. Block it on every network
+attached to Docker sandbox containers (verify from a sandbox) or use a remote
+sandbox backend, keep the identity's roles minimal,
+and on an install serving more than one organization set
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES`
+([Sign in without keys](azure-foundry.md#sign-in-without-keys-managed-identity)).
+
+## Organization instructions (2077)
+
+`2077_organization_instruction_policy.sql` is rolling: it adds new FORCE-RLS
+tables that only this release reads and writes. Turn workers from before it
+never compose organization instructions, so the API refuses saves and
+rollbacks (409 `ORGANIZATION_INSTRUCTIONS_NOT_ENABLED`) until
+`OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED=true` (default false; the
+deployment artifacts render it explicitly). Set it on the API only once every
+turn worker, and every image a rollback could restore, runs this release or
+later. Reading stays available while it is off, and turning it off later stops
+new changes without removing text already saved. See
+[workspace instruction policies](workspace-instruction-policies.md#organization-instructions).
 
 ## Workspace list pages (1893, 1917)
 
@@ -2680,13 +2727,22 @@ storage account/container remains private and browser PUTs carry no storage
 credentials or cookies beyond that signed URL.
 
 The bucket's CORS rule must also allow the headers each signed upload requires
-(`requiredHeaders` in the upload response): `content-type` and the checksum
-metadata header, which is `x-amz-meta-sha256` on S3-compatible stores,
-`x-ms-meta-sha256` on Azure Blob Storage and `x-goog-meta-sha256` on Google
-Cloud Storage. Allowing `*` covers them. The checksum is always a signed
-header, never a URL query parameter, because some S3-compatible stores (for
-example Cloudflare R2) accept query-string metadata on a presigned `PUT` but
-don't store it.
+(`requiredHeaders` in the upload response): `content-type`, and the checksum
+metadata header `x-ms-meta-sha256` on Azure Blob Storage and
+`x-goog-meta-sha256` on Google Cloud Storage. Allowing `*` covers them. On AWS
+S3 and on S3-compatible stores that keep metadata sent in a presigned URL's
+query (for example Garage), the checksum stays in the signed URL and uploads
+need only `content-type`. Some S3-compatible stores (for example Cloudflare R2
+and SeaweedFS) accept that query metadata but don't store it. Each API and
+worker process checks its store once, before its first checksummed upload,
+with an empty probe object under `.opengeni/probes/presigned-query-metadata/`
+that it deletes again, and logs the result. On a store that drops the
+metadata it signs the checksum as the `x-amz-meta-sha256` header instead, so
+the CORS rule of such a bucket must allow that header too. The storage
+credentials need put, get (head) and delete access to `.opengeni/probes/`.
+If the probe can't run, uploads use the header and the process logs a warning
+and checks again a minute later. A probe object left behind, for example
+after a denied delete, is empty and harmless.
 
 API CORS has a separate trust boundary. Public API requests are available from
 any browser origin with explicit bearer credentials, so the SDK can be embedded
@@ -2738,6 +2794,26 @@ For Azure Blob, the blob-service CORS rule must allow origin `*`, method `PUT`
 (plus `GET`, `HEAD`, and `OPTIONS` for the complete file flow), and all request
 and exposed headers. S3/GCS equivalents must express the same wildcard-origin
 contract. Do not add each embedding application to an origin allowlist.
+
+Files have no Opengeni size limit; only the storage backend's own maximum
+applies (5 TiB on S3 and GCS, about 190 TiB on Azure Blob). Above 1 GiB, an
+uploader that can send parts (the web app, the SDK, browser downloads and
+sandbox file publishing) gets one signed URL per part: S3 multipart upload
+parts, or Azure Blob blocks that the API commits. GCS takes one signed `PUT`
+up to its maximum. Parts are ordinary `PUT`s, so the CORS rules above already
+cover them, and the API completes the upload server-side, so browsers need not
+read `ETag`. The API aborts a planned upload when it expires. For S3 and
+S3-compatible buckets you manage yourself, also add a lifecycle rule that
+aborts incomplete multipart uploads after more than seven days (the longest a
+signed upload URL lives), as the AWS Terraform root does; Azure discards
+uncommitted blocks on its own after seven days.
+
+On AWS S3 with an IAM policy you manage, the runtime role needs
+`s3:ListMultipartUploadParts` (the API checks a part upload's parts before
+completing it) and `s3:AbortMultipartUpload` (to discard an unfinished one) on
+the bucket's objects, besides `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`
+and `s3:ListBucket`. Uploads of one `PUT` use neither: the API records each
+upload's plan and calls the part actions only for uploads in parts.
 
 For S3-compatible storage on a split network, keep
 `OPENGENI_OBJECT_STORAGE_ENDPOINT` browser-reachable and set
@@ -4823,7 +4899,11 @@ Two chart defaults name services outside your cluster. Set both deliberately:
   or `selfhosted` when KVM isn't available. `none`
   runs no sandbox (several example values files and deployment profiles use it
   for smoke tests), and `selfhosted` makes
-  [Connected Machines](#connected-machines) the compute.
+  [Connected Machines](#connected-machines) the compute. On AKS and GKE no
+  backend runs isolated sandboxes inside the cluster itself; on AKS see
+  [where sandboxes run](aks.md#where-sandboxes-run). On EKS, compute hosts
+  can also run on a dedicated nested-virtualization node group,
+  [with conditions](../deploy/terraform/aws/README.md#sandbox-hosts-as-an-eks-node-group).
 - `desktop.imageRef` defaults to a public, digest-pinned image built from
   `docker/desktop.Dockerfile`, in a registry the Opengeni project runs (the
   chart's `values.yaml` has the exact reference). The chart only copies the
@@ -5103,6 +5183,12 @@ group. The API image now ships `operator:sandbox-archive-retirement-dry-run`
 and `operator:sandbox-archive-retirement-summary` (run them from `/app`), and
 each completed listing cycle publishes the
 `opengeni_sandbox_archive_storage_*` gauges.
+
+`2081_sandbox_archive_retirement_runtime_grant.sql` is rolling: it grants the
+runtime the six retirement definers 2036 created withheld. The sweep then
+works in `preview` and `enforce`, and the dry run and summary run as the
+runtime from an API pod. It enables nothing by itself: retirement stays off
+until `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT` says otherwise.
 
 ## Terraform Registry MCP Docs
 
@@ -6387,7 +6473,9 @@ an inventory count. See [launch monitoring](launch-monitoring.md#evidence-and-op
 
 ## Azure Reference
 
-The Azure Terraform root lives at `deploy/terraform/azure`.
+The Azure Terraform root lives at `deploy/terraform/azure`. For where agent
+sandboxes run beside AKS and how the release scales, see
+[Running on AKS](aks.md).
 
 It supports:
 

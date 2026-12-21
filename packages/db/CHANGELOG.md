@@ -1,5 +1,122 @@
 # @opengeni/db
 
+## 6.60.0
+
+### Minor Changes
+
+- fce46ac: Let an organization owner or admin price the models a deployment configures itself when the deployment gives them no price, such as Azure OpenAI deployments a self-hosted deployment serves by deployment name. `GET /v1/organizations/:id/deployment-models` lists them with `listPrice`, `listPriceKnown` and `deploymentPriced`, and `PUT /v1/organizations/:id/deployment-models/:modelId/list-price` with `{ expectedVersion, listPrice }` sets a base model (with an Azure deployment type) or the organization's own rate, the same shape as connected models. The price feeds usage estimates, Insights, task limits and allowances counting unbilled usage for that organization only. An operator `OPENGENI_MODEL_PRICING_JSON` entry, a registry or catalogue rate always comes first; the price never becomes debit authority or part of a model's definition, and usage already recorded keeps its cost. New SDK methods `listOrganizationDeploymentModels` and `setOrganizationDeploymentModelListPrice`. The console's price dialog also gains an optional cache-write rate, so every rate the price accepts can be set.
+- 2d6cc67: Add organization instructions: one versioned instruction text that organization owners and admins set for every agent in every workspace of the organization. It is composed after the platform core prompt and before each workspace's own instructions, frozen per accepted turn like workspace governance, and given its own allowance on top of the composed governance size limit. New `GET`/`PUT /v1/organizations/:organizationId/instruction-policy`, `GET .../revisions/:revisionId` and `POST .../rollback` routes with matching SDK methods; agents can read it but never change it, and PostgreSQL refuses a write by anyone but the organization's owners and admins. Saves and rollbacks stay off until `OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED=true`, which an operator sets once every turn worker composes organization instructions.
+
+### Patch Changes
+
+- 2d6de27: Turns refused together by a full sandbox fleet now all wait out their release line's pause. A refusal that slows its line used to take its ticket in one statement and slow the line in a second. In between, the line briefly admitted the refused ticket (at once on a new line, on credit on an idle one), so a refusal recorded at that moment saw a line moving with room ahead and came back after a few seconds instead of after the pause. Usually it then found its ticket still waiting and held again; if the slowing worker was held up longer, it could be released into the full fleet before the pause. A refusal that slows the line now takes its ticket in the same statement, whenever the line's pace has not changed since the refusal read it; otherwise it takes its ticket and decides again on the line as it stands, as before.
+- 9e517c7: Knowledge keyword search finds entries that hold any meaningful word of the query, not only entries that hold every word. Entries holding more of the query's words, and rarer ones, rank first, and an entry matching the whole query or a quoted phrase always ranks above a partial match. Excluded words and phrases (`-staging`, `-"staging environment"`) exclude exactly what they name. Words that a thousand or more of the entries you may read hold still count for ranking but no longer pull every such entry into the search; that count includes only entries you may read, so entries you cannot see never change your results. Keyword search now finds its candidates through the full-text index instead of checking every keyword row, and the excerpt it returns is the passage holding the most, and rarest, query words. Paging through keyword results keeps the first page's word weights, so an entry nobody changed never repeats or goes missing when others add or remove entries between pages. At most the 32 longest words of a query are used, so even the longest query a search accepts pages with cursors it accepts. A keyword-search cursor from before this change asks you to refresh the results instead of continuing. Access rules, review views, evidence filtering and result fields are unchanged.
+- 14ef71d: Concurrent retries of the same browser profile creation now return the same profile instead of sometimes reporting that its name is already in use.
+- e8e86af: An organization or personal Sandbox Environment's provider image is refreshed again when a chat in another workspace uses it. The refresh now reads the version in the workspace its rows live in, which the turn's materialized environment names (`homeWorkspaceId`). Before, it looked in the chat's workspace, never found the version, and asked again on the next turn every day. A verification whose version or change is not in its workspace now fails as `RigVerificationTargetNotFoundError`, whose wording the logs keep.
+
+  A scheduled run whose turn failed keeps the turn's failure code, its `recoveryHint`, a capacity wait's reason and, for a subscription refusal, its refusal class and model, in the new `scheduled_task_runs.turn_failure` column; `error` stays `scheduled_turn_failed`. A schedule whose turn found no subscription whose plan includes its model now pauses itself and tells its owner to choose another model or connect a subscription that includes it, since every later run fails the same way. Failures that clear by themselves, such as usage limits, keep the schedule running as before.
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [e8e86af]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/config@6.60.0
+  - @opengeni/observability@6.60.0
+  - @opengeni/codemode@6.60.0
+  - @opengeni/codex@6.60.0
+  - @opengeni/vaults@6.60.0
+  - @opengeni/antigravity-subscription@6.60.0
+  - @opengeni/network@6.60.0
+  - @opengeni/subscriptions@6.60.0
+  - @opengeni/xai-subscription@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/antigravity-subscription@6.59.1
+- @opengeni/codemode@6.59.1
+- @opengeni/codex@6.59.1
+- @opengeni/config@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/network@6.59.1
+- @opengeni/observability@6.59.1
+- @opengeni/subscriptions@6.59.1
+- @opengeni/vaults@6.59.1
+- @opengeni/xai-subscription@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- 12343f7: When a voice call ends, the hand-off of its last words no longer makes the agent answer again in text what the voice already answered. The hand-off now tells the agent that the transcript's assistant lines were already said aloud, to handle only what the voice left undone, and, when nothing was underway and nothing is left, to end with `NO_REPLY` so the chat shows only the hand-off notice. Work that was underway still continues.
+- c236bc7: Recording excerpts a chat's agent fetched are now hidden by the database from releases that predate the read-only-through-the-chat rule. A row-security policy on `files` admits an excerpt only to transactions that declare they apply the rule, which this release's tenant scope does, so an earlier API or worker, during a rolling upgrade, after a rollback or in a self-hosted rolling upgrade, never lists or serves one to a workspace member who cannot read the chat. Earlier releases answer 404 for an excerpt until the current release runs again. Excerpts are kept only once the policy exists. No setting or flag is involved.
+- d8f8390: A turn whose history needs a stored file (an uploaded image, a pasted text or a retained screenshot) now waits while Opengeni's own object storage can't be reached, instead of failing the chat after five quick retries. A store that is down or restarting (connection refused, a timeout, a DNS failure, an HTTP 5xx or throttling) is a dependency wait like Opengeni's own tool service: no retry budget, retries that settle at one a minute, and the chat shows that it is waiting for file storage. A read that can never succeed (the object is missing, its bytes no longer match their checksum, or storage refuses access or is not configured) now fails the turn at once with `retained_attachment_unreadable` and says retrying won't help. A read whose cause can't be told keeps the five retries it had.
+
+  Images in the web and desktop app (agent icons, avatars, logos, attachment thumbnails and previews) that failed to load while their server was unreachable now load again by themselves once it is back, without a page reload: they show their fallback and are tried again after growing pauses, and at once when the page comes back into view, the connection returns or another image recovers.
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/codemode@6.59.0
+  - @opengeni/codex@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/observability@6.59.0
+  - @opengeni/vaults@6.59.0
+  - @opengeni/antigravity-subscription@6.59.0
+  - @opengeni/network@6.59.0
+  - @opengeni/subscriptions@6.59.0
+  - @opengeni/xai-subscription@6.59.0
+
+## 6.58.0
+
+### Minor Changes
+
+- fb22da1: Let a chat's agent hear and see what happened in a voice call or a dictated message, when it decides it matters.
+
+  Recording calls is opt-in: off by default in `@opengeni/react` and `@opengeni/react-native`, so upgrading does not start recording anyone's calls. Turn it on with `callRecording: true` (React call controller, `SessionRealtimeControl`) or `recordCalls` on `NativeAgentCallProvider` (or `callRecording: true` on `useNativeSessionRealtime`); on Android also set the config plugin's `call.recordCalls: true`, which writes the manifest flag that lets the module install its recording tap on WebRTC's audio device. Without it the Android audio device is unchanged.
+
+  A recorded call (`purpose: "call"`) holds the caller's microphone for the whole call, including while muted, at about 32 kbit/s, and up to one frame a second of a shared camera or screen (a frame nearly identical to the last one is skipped, with at least one every ten seconds). It is stored in the workspace's object storage, private to the caller, and deleted a day after the server created it, never later than the workspace's `recordings.retention.audioDays` (with `0`, nothing is recorded). Upload is best-effort through `createCallRecorder`; only durations cross the wire (the client sends `startedMillisecondsAgo`, the server answers `{ recording, elapsedMilliseconds, created }`), so a device clock that is off moves nothing. A reload or second tab adopts the server's recording, call clock and chunk numbering. `chunks/complete` answers `refused` for a call's chunks it will never take, which the recorder drops at once; unconfirmed chunks are retried with backoff a few times, and uploads end at the flush deadline after the call. The recorder reports `interrupted` after repeated failed uploads or when an upload request has had no answer for 20 seconds (a request with no answer after a minute counts as a failed attempt), and the call controls in both libraries show a small recording mark, and "Recording interrupted" in words (`snapshot.recording`). The web recorder rotates `MediaRecorder` every two minutes with a one-second overlap and marks each run's first chunk `startsRun`. A call recording's duration and track counts follow its uploaded chunks.
+
+  Hand-off transcript lines carry times on the call's clock. Two unlisted tools, `recording_audio` and `recording_frames`, fetch exact stretches with stated costs and hard limits, offered only when the chat's model takes that input (audio only on routes with evidence, today the OpenAI API). An excerpt is cut once into an immutable file kept with the chat and replayed byte-identically; anyone who can read the chat can see or hear an excerpt the agent fetched, and it is served only through the chat, never as a workspace file, download link, search result or listing. With `audioDays` N it stores an expiry N days after it was fetched; shortening N or setting 0 expires older excerpts at the next reaper pass, while lengthening never extends one already kept, so an excerpt that is gone shows a short "no longer kept" note from then on.
+
+  Rollout window (accepted): an API pod still on the previous release does not know that an excerpt is read only through its chat, so for the few minutes of a rollout it could list or serve an excerpt cut meanwhile to another member of that workspace. It closes when the rollout finishes.
+
+  A dictation taken into a chat (`POST …/recordings/:recordingId/take`, `useVoiceInput`'s `sessionId`) is bound to the message that carries its id (`dictationRecordingIds`), which gets a reference to its audio. With `audioDays` 0 the take deletes the dictation and answers `taken: false`.
+
+  Possibly breaking for exhaustive switches: the SDK's `RetainedOutputKind` union gains `recording_audio` and `recording_frame`. Everything else is additive: new purpose, track source, chunk field `startsRun`, track field `nextChunkNumber`, routes, options and exports.
+
+- c762352: Workspace captures no longer write a separate tree-index object next to each manifest. Nothing read it: the manifest carries the same tree and is what every reader loads. A new operator command, `bun run operator:workspace-capture-storage-sweep`, reports (and with `--apply` removes) capture objects no reader can reach: tree-index objects from older releases, objects of failed captures, and objects no capture row names that are older than a day. Keys an available capture names are never deleted. See docs/workspace-capture-storage.md.
+
+### Patch Changes
+
+- 6309d81: Restoring an archived chat that a schedule posted into no longer fails. The archive keeps a scheduled run's occurrence updates and the history they delivered, and the restore offered those rows to the insert again; PostgreSQL runs BEFORE INSERT triggers before `ON CONFLICT`, so the occurrence acceptance check refused them because their run had long finished, and the chat stayed read-only. The restore now inserts only the rows that are missing and leaves every acceptance check unchanged. Chats whose restore already failed are restored by the next retry or maintenance pass.
+- 412fd9f: `secret_delete` with `erase: true` no longer erases an item that a schedule, app sync, event trigger or credential profile names when an earlier release saved that reference. Releases before migration 2060 store these references without marking the item archive-only, so during a rolling update, or on a self-hosted install running or rolled back to an earlier release, a chat could erase an item a schedule still needed. Just before erasing, the erase now reads the references to the item that this workspace stored since it was created, and archives the item when one names it. When that read fails, it archives the item and says it couldn't confirm that nothing saved for later still uses it.
+
+  Editing a schedule's event triggers now also marks the items their references name as archive-only, as creating them already did.
+
+  Migrations 2061 and 2062 add an index on the chat origins' account and one on schedules by workspace and last change, so saving a reference for later and the erase-time read stay fast as data grows.
+
+- 4a00a0b: New sessions store tool catalog entries as references to one copy per workspace, and migration 2064 grants the workspace content collector to the runtime role.
+- 340e61e: Every session event writer now takes its next sequence from the session's event cursor and no longer writes the old `sessions.last_sequence` projection itself. Writers that only appended events stop issuing a separate update of the wide session row, and raw event appends never touch it. The orchestrator's Temporal migration sweep reads a session's activity from its event cursor, like the session lists. This is the expand step for removing the per-event session row write; the event cursor trigger still keeps the projection for the previous release until the follow-up contract migration drops it.
+- d87cd55: OAuth connect flows (MCP OAuth with a configured client, Integration provider OAuth and Fiken) no longer store a copy of the configured client secret with the connection; refresh reads it from settings through the connection's `oauth_client` binding. Upgrade from a release that has migration 1886 (as the production baseline does): a release from before it refreshes only from that copy, so it must not serve alongside this one. The connection OAuth client backfill is optional: connections it never bound keep refreshing as before, and running it (it is idempotent) removes the secret copies older releases left in stored credentials. `legacyOperatorClientSecretCopy` is removed from `@opengeni/db`.
+- 4a00a0b: The session content collector reads one tool catalog per distinct entry list instead of every attempt's catalog (migrations 2065-2070 add a derived `entry_set_digest` and fill it for stored catalogs in batches).
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+- Updated dependencies [7dcc7cc]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/network@6.58.0
+  - @opengeni/codemode@6.58.0
+  - @opengeni/codex@6.58.0
+  - @opengeni/observability@6.58.0
+  - @opengeni/vaults@6.58.0
+  - @opengeni/xai-subscription@6.58.0
+  - @opengeni/antigravity-subscription@6.58.0
+  - @opengeni/subscriptions@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

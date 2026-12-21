@@ -17,6 +17,7 @@ import {
 } from "@opengeni/contracts";
 import { and, eq, getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 import { anyOf } from "./sql-arrays";
+import { visibleBackgroundCommandAs } from "./session-background-commands";
 import type { Database, SessionActivityDatabase } from "./database";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
@@ -1837,6 +1838,7 @@ async function stoppingBackgroundCommandCounts(
       from ${schema.sessionBackgroundCommands} command
       where command.workspace_id = ${workspaceId}
         and command.state = 'stopping'
+        and ${visibleBackgroundCommandAs("command")}
     ),
     ${openSettlementAncestorsSql(workspaceId, sql`stopping`)}
     select target.id as "sessionId", count(distinct command.id)::integer as "commandCount"
@@ -2018,6 +2020,7 @@ async function loadSingleTargetControlRow(
         and command.workspace_id = ${workspaceId}
         and command.session_id = target.id
         and command.state = 'stopping'
+        and ${visibleBackgroundCommandAs("command")}
     ) commands
   `);
   return rows[0];
@@ -3264,6 +3267,7 @@ async function sessionPauseEffectsNeeded(
       join scoped_sessions session on session.id = command.session_id
       where command.workspace_id = ${input.workspaceId}
         and command.state = 'running'
+        and ${visibleBackgroundCommandAs("command")}
     ) as needed
   `);
   return rows[0]?.needed ?? false;
@@ -3297,6 +3301,7 @@ async function workspacePauseEffectsNeeded(
       from ${schema.sessionBackgroundCommands} command
       where command.workspace_id = ${input.workspaceId}
         and command.state = 'running'
+        and ${visibleBackgroundCommandAs("command")}
     ) as needed
   `);
   return rows[0]?.needed ?? false;
@@ -4053,7 +4058,8 @@ export async function sessionWorkstreamHasActiveWork(
               and goal.status = 'active')
           or exists (select 1 from ${schema.sessionBackgroundCommands} command
             where command.workspace_id = session.workspace_id and command.session_id = session.id
-              and command.state in ('running', 'stopping'))
+              and command.state in ('running', 'stopping')
+              and ${visibleBackgroundCommandAs("command")})
         )
     ) as active
   `);

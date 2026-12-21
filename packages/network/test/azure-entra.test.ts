@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { runTestFileInFreshProcess } from "@opengeni/testing/process";
 import {
   AZURE_COGNITIVE_SERVICES_SCOPE,
   AzureEntraTokenError,
@@ -351,4 +353,42 @@ describe("Microsoft Entra ID access tokens", () => {
       }),
     ).not.toBe(assigned);
   });
+
+  // The real managed identity client keeps process-wide state, so each
+  // identity source runs in a process of its own.
+  const identityVariables = {
+    IDENTITY_ENDPOINT: undefined,
+    IDENTITY_HEADER: undefined,
+    IDENTITY_SERVER_THUMBPRINT: undefined,
+    IMDS_ENDPOINT: undefined,
+    MSI_ENDPOINT: undefined,
+    MSI_SECRET: undefined,
+    AZURE_POD_IDENTITY_AUTHORITY_HOST: undefined,
+  };
+  test.each([
+    [
+      "app_service",
+      {
+        IDENTITY_ENDPOINT: "http://127.0.0.1:1/identity",
+        IDENTITY_HEADER: "fake-identity-header",
+      },
+    ],
+    ["imds", {}],
+  ] as const)(
+    "a managed identity the %s endpoint refuses is a rejection; an outage stays temporary",
+    async (source, variables) => {
+      const { passed, output } = await runTestFileInFreshProcess(
+        join(import.meta.dir, "azure-entra-managed-identity.msal.ts"),
+        {
+          env: {
+            ...identityVariables,
+            ...variables,
+            OPENGENI_TEST_MANAGED_IDENTITY_SOURCE: source,
+          },
+        },
+      );
+      if (!passed) throw new Error(output);
+    },
+    90_000,
+  );
 });

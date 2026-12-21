@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 
 const root = resolve(import.meta.dir, "..");
 const read = (path: string) => readFile(resolve(root, path), "utf8");
@@ -220,7 +220,7 @@ test("every workflow builder runs the pinned BuildKit", async () => {
   );
   const builders: string[] = [];
   for (const file of files) {
-    const workflow = parse(await read(`.github/workflows/${file}`)) as Workflow;
+    const workflow = YAML.parse(await read(`.github/workflows/${file}`)) as Workflow;
     for (const [job, { steps = [] }] of Object.entries(workflow.jobs ?? {})) {
       for (const step of steps) {
         if (!step.uses?.startsWith("docker/setup-buildx-action@")) continue;

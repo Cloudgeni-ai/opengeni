@@ -678,6 +678,8 @@ export {
   OpenGeniSessionListCursorError,
   OpenGeniStreamError,
   formatErrorMessage,
+  describeErrorMessage,
+  englishErrorMessages,
   isMaintenanceError,
   isApprovalRequiresAccountOwnerError,
   APPROVAL_REQUIRES_ACCOUNT_OWNER_CODE,
@@ -688,7 +690,11 @@ export {
   NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE,
   isNativePushUnavailableError,
 } from "./errors";
-export type { OpenGeniSecureContextRequiredReason } from "./errors";
+export type {
+  ErrorMessageDescription,
+  ErrorMessageId,
+  OpenGeniSecureContextRequiredReason,
+} from "./errors";
 export { isTransientRequestError } from "./read-retry";
 export type { OpenGeniReadRetryOptions } from "./read-retry";
 export {
@@ -1371,9 +1377,18 @@ export type {
   SetOrganizationCustomModelListPriceRequest,
   SetWorkspaceModelKeyListPriceRequest,
   ModelPriceBasisModelsResponse,
+  OrganizationDeploymentModel,
+  OrganizationDeploymentModelsResponse,
+  SetOrganizationDeploymentModelListPriceRequest,
   WorkspaceModelAccessPolicy,
   OrganizationModelDefaults,
   UpdateOrganizationModelDefaultsRequest,
+  OrganizationInstructionPolicy,
+  OrganizationInstructionPolicyActivationEvent,
+  OrganizationInstructionPolicyRevision,
+  OrganizationInstructionPolicyRevisionSummary,
+  SaveOrganizationInstructionPolicyRequest,
+  RollbackOrganizationInstructionPolicyRequest,
   ModelAccountRotationMode,
   ModelAccountSettingKey,
   ModelAccountSettingSource,
@@ -2096,6 +2111,11 @@ export type {
   IntegrationDefinitionSummary,
   ApiIntegrationPreview,
   ApiIntegrationOAuthStartRequest,
+  CustomApiOAuthApp,
+  CustomApiOAuthStartRequest,
+  CustomApiOAuthTokenEndpointAuthMethod,
+  ListCustomApiOAuthAppsResponse,
+  SaveCustomApiOAuthAppRequest,
   ApiIntegrationProtocol,
   IntegrationSource,
   ApiIntegrationToolPreview,

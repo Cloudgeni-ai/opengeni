@@ -133,7 +133,6 @@ export const CAPTURE_PHASES = [
   "file_read",
   "content_upload",
   "tree_index",
-  "tree_upload",
   "manifest_upload",
   "database_commit",
   "garbage_collection",
@@ -974,11 +973,13 @@ async function runCapture(
   const tree = await timings.time("tree_index", () => buildTreeIndex(svc, startedAt, signal));
   throwIfCaptureAborted(signal);
 
-  // ── 6. PUT blobs + tree + manifest (F9: all writes BEFORE any delete) ──────
-  // Key manifest/tree by the turn (one capture per turn) so the key is known
+  // ── 6. PUT blobs + manifest (F9: all writes BEFORE any delete) ─────────────
+  // Key the manifest by the turn (one capture per turn) so the key is known
   // before commit. Unique capture namespaces make late deletes safe across workers.
+  // The tree index travels inside the manifest (`treeIndex`), which is what every
+  // reader uses, so no separate tree object is written. Rows from older releases
+  // may still carry a tree_index_key; GC and account deletion keep removing those.
   const turnKey = `${input.turnId}/${captureId}`;
-  const treeKey = `workspace-captures/${input.workspaceId}/${input.sessionId}/trees/${turnKey}.json`;
   const manifestKey = `workspace-captures/${input.workspaceId}/${input.sessionId}/manifests/${turnKey}.json`;
 
   // ── 7. serialize the exact uploaded after-images ──────────────────────────
@@ -1008,20 +1009,6 @@ async function runCapture(
     files,
     stats,
   };
-  const treeBytes = utf8(
-    JSON.stringify({
-      version: 1,
-      root: tree.root,
-      truncated: tree.truncated,
-      entryCount: tree.entryCount,
-    }),
-  );
-  stage.value = "tree_upload";
-  ownedKeys.add(treeKey);
-  await timings.time("tree_upload", () =>
-    storage.putObject({ key: treeKey, contentType: "application/json", body: treeBytes }),
-  );
-  throwIfCaptureAborted(signal);
   stats.durationMs = Date.now() - startedAt;
   const manifestBytes = serializeCaptureManifest(manifest);
   if (!manifestBytes) {
@@ -1047,7 +1034,7 @@ async function runCapture(
     }),
   );
   throwIfCaptureAborted(signal);
-  const sizeBytes = totalBytes + treeBytes.byteLength + manifestBytes.byteLength;
+  const sizeBytes = totalBytes + manifestBytes.byteLength;
 
   // ── 8. epoch-fenced insert (superseded lease → zero rows) ─────────────────
   stage.value = "database_commit";
@@ -1065,7 +1052,6 @@ async function runCapture(
       expectedEpoch: input.leaseEpoch,
       revision,
       manifestKey,
-      treeIndexKey: treeKey,
       blobKeys: [...blobKeys],
       sizeBytes,
       stats,
@@ -1087,7 +1073,7 @@ async function runCapture(
       name: "opengeni_workspace_capture_total",
       labels: { result: "superseded" },
     });
-    await safeDelete(storage, [manifestKey, treeKey], observability, signal);
+    await safeDelete(storage, [manifestKey], observability, signal);
     return "superseded";
   }
 

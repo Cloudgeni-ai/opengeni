@@ -81,7 +81,12 @@ receipts and paginated details. Web owns navigation, not a separate renderer.
 
 A waiting action can always be declined. An older request whose saved
 arguments cannot be recovered offers Decline only: it cannot be approved, but
-declining resumes the turn so the session is never stuck. A Block reports its
+declining resumes the turn so the session is never stuck. The review card
+explains a Decline-only review only from what it states (`approvedBy` for
+an account owner, a host's plain `reason` without `reasonCode`, otherwise a
+neutral line, since a coded policy reason says why the action asks first, not
+why it can't be approved), never by guessing that the action is old; the web surface says a request's details couldn't be recovered only when it
+has neither a review nor the call's arguments. A Block reports its
 own reason, including a conflict between two equally specific settings.
 
 Primary fields are bounded summaries; the full selection remains accessible in

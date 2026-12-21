@@ -112,6 +112,8 @@ export type AttemptIdentityState = {
   /** Durable recovery policy reason; never inferred from display wording. */
   providerRecoveryPolicyCode?: string | undefined;
   providerRecoveryStartedAt?: number | undefined;
+  /** When the turn's current wait on Opengeni's own dependencies began, if it is in one. */
+  dependencyWaitStartedAt?: number | undefined;
   providerRecoveryObservation?:
     | import("./provider-recovery-metrics").ProviderRecoveryObservation
     | undefined;

@@ -153,6 +153,7 @@ import {
   interactionControlRequestFor,
   type InteractionControlRequest,
   legacyInteractionCapacityError,
+  legacyUnreadableWindowError,
 } from "../http/interaction-control-error";
 import {
   createInteractionFrameProxyAttachment,
@@ -2439,6 +2440,8 @@ export function computerRouteError(
   }
   const legacyCapacity = legacyInteractionCapacityError(error, "computer");
   if (legacyCapacity) return legacyCapacity;
+  const legacyUnreadableWindow = legacyUnreadableWindowError(error);
+  if (legacyUnreadableWindow) return legacyUnreadableWindow;
   if (error instanceof BrowserControlRequestError) {
     return new HTTPException(error.status as ContentfulStatusCode, {
       message: error.error.message,

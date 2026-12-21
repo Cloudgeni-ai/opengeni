@@ -1,6 +1,7 @@
 import { QUESTION_NAV_MARGIN_PX, questionNavTarget } from "../timeline/question-nav-model";
 import { timelineGroupIndexAtSequence } from "../timeline/focus-sequence";
 import { displayedUserMessageText } from "../timeline/file-only-message";
+import { isOwnSendItem } from "../timeline/own-send";
 import { RollingActivity } from "../timeline/rolling-activity";
 import {
   clusterIsSettled,
@@ -1008,9 +1009,12 @@ export function MessageTimeline({
   // post-commit settle (two rAFs). That absorbs sync late layout while hidden
   // so load/remount does not ease into the tip — live tip-follow is unchanged
   // once revealed. A flash of the window's TOP is still structurally impossible.
-  // The accepted-create handoff uses the reserved local id "c" so its known
-  // first message is visible immediately; loaded histories still park first.
-  const [revealed, setRevealed] = useState(resolvedItems[0]?.id === "c");
+  // A timeline that opens with a message the person just sent here (the
+  // accepted-create handoff, a prompt shown while its chat is created or
+  // loaded, a send into an empty chat) has no history to settle, so it shows
+  // in its first frame; loaded histories still park first.
+  const opensWithOwnSend = isOwnSendItem(resolvedItems[0]);
+  const [revealed, setRevealed] = useState(opensWithOwnSend);
   // Mirror `pinned` into a ref, written ONLY by applyPinned, so the
   // ResizeObserver rAF (a stable closure) reads the live value and a snap can
   // never race a just-unpinned reader across a pending React commit.
@@ -2372,6 +2376,11 @@ export function MessageTimeline({
       }
     };
     park();
+    if (opensWithOwnSend) {
+      // Revealed in this commit, before the browser paints it.
+      setRevealed(true);
+      return;
+    }
     const frame1 = requestFrame(() => {
       if (cancelled) {
         return;
@@ -2392,7 +2401,7 @@ export function MessageTimeline({
         cancelFrame(frame2);
       }
     };
-  }, [revealed, allGroups.length, autoFollow, snapToBottom]);
+  }, [revealed, allGroups.length, autoFollow, snapToBottom, opensWithOwnSend]);
 
   // A cleared timeline (stream identity change) re-arms the reveal + prefetch
   // gate and returns to bottom-follow for the next session's first paint.

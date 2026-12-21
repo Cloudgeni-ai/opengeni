@@ -87,6 +87,8 @@ ExecStart=/usr/local/bin/compute-host --socket /run/compute-host.sock serve \\
 Restart=always
 RestartSec=1
 KillMode=process
+# Saving the VMs as the machine goes down (ADR 50), and the rest of the stop.
+TimeoutStopSec=90s
 UNIT
 systemctl daemon-reload
 systemctl start compute-guard.service compute-host.service

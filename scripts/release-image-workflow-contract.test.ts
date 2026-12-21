@@ -1724,8 +1724,9 @@ describe("release image workflow contract", () => {
         /push: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}/g,
       ),
     ).toHaveLength(9);
-    // The app runtime smoke test runs the pushed canary by digest.
-    expect(images.match(/:canary-sha-\{0\}', github\.sha\)/g)).toHaveLength(9);
+    // The app runtime smoke test runs the pushed canary by digest, and the
+    // materializer's launcher start-up check runs its pushed canary.
+    expect(images.match(/:canary-sha-\{0\}', github\.sha\)/g)).toHaveLength(10);
     expect(images).not.toMatch(/format\('ghcr\.io\/cloudgeni-ai\/opengeni-[^']+:sha-\{0\}'/);
     // Nine roles plus the never-pushed batch API image.
     expect(images.split(`org.opencontainers.image.revision=${exactCiSource}`).length - 1).toBe(10);
@@ -2652,7 +2653,7 @@ ${parser}`,
       {
         jobName: "artifact-materializer-image",
         name: "Build artifact materializer image",
-        fingerprint: "d48fd8d6def9eef0220db58e7accfcca977aa6e78bd55c3b3fe33292e3e49656",
+        fingerprint: "455cdc5a5b4540aa1f630f7170387ac39c142f4c93327b39bb89fcde1d59e71f",
       },
       {
         jobName: "artifact-outbox-dispatcher-image",

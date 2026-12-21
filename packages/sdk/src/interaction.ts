@@ -754,10 +754,12 @@ export type BrowserRecordingSaveResponse = {
 };
 
 /** A save still in progress (HTTP 202): `uploading` while the recording
- * moves off its browser host, `encoding` while its video is made. The SDK
- * repeats the request with the same operationId after `retryAfterMs`. */
+ * moves off its browser host, `encoding` while its video is made, `saving`
+ * while the sandbox downloads it into the workspace and uploads the video as
+ * an artifact. The SDK repeats the request with the same operationId after
+ * `retryAfterMs`. */
 export type BrowserRecordingSaveProgress = {
-  state: "uploading" | "encoding";
+  state: "uploading" | "encoding" | "saving";
   recording: BrowserRecordingSummary;
   retryAfterMs: number;
 };
@@ -844,7 +846,12 @@ export type BrowserObservation = {
   observedAt: string;
 };
 
-export type BrowserDiagnosticKind = "console" | "page_error" | "failed_request" | "download";
+export type BrowserDiagnosticKind =
+  | "console"
+  | "page_error"
+  | "failed_request"
+  | "download"
+  | "request";
 
 export type BrowserDiagnosticEntry = {
   sequence: number;
@@ -1464,6 +1471,11 @@ export type ComputerActionReceipt = {
   /** The action sent raw input (a click or a key press) that its driver
    * reported as delivered without any confirmation that the app acted on it. */
   unconfirmedInput?: true | undefined;
+  /** The action wrote a value or typed text that its driver could not
+   * confirm the app took: "not_committed" when the edit could not be ended or
+   * the app replaced the value when it ended, "unproven" when nothing but the
+   * field reading the value back shows the app took it. */
+  valueCommit?: "not_committed" | "unproven" | undefined;
 };
 
 /** An action that named a button or link by role and name, when nothing of

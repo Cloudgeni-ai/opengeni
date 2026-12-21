@@ -16,6 +16,7 @@ import {
   createEventSource,
   createOrganizationApiKey,
   createScheduledTask,
+  DatabaseTransactionError,
   createScheduledTaskRun,
   createSession,
   EVENT_AUTOMATION_MAX_CHAIN_DEPTH,
@@ -413,6 +414,73 @@ test("a failing tool fails the run in history and shows as the App's last sync e
   expect(status.json.syncs[0].lastRun.error).toContain("rate limited");
   const listed = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
   expect(listed.json.syncs[0].lastRun.error).toContain("rate limited");
+});
+
+test("a run the database fails records a plain error, never the SQL or the records' values", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, { accessMode: "shared" });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  // The record write fails in the database, as a real failure would.
+  const name = `fail_records_${f.workspace.id.replaceAll("-", "")}`;
+  await shared.admin.unsafe(
+    `create function ${name}() returns trigger language plpgsql security definer as $$
+      begin raise exception 'injected record write failure'; end $$`,
+  );
+  await shared.admin.unsafe(
+    `create trigger ${name} before insert or update on site_data_records for each row
+      when (new.workspace_id = '${f.workspace.id}') execute function ${name}()`,
+  );
+  const marker = `tool-data-${crypto.randomUUID()}`;
+  const logged: unknown[] = [];
+  const deps = {
+    ...f.deps,
+    observability: {
+      ...f.deps.observability,
+      warn: (...args: unknown[]) => void logged.push(args),
+    },
+  } as typeof f.deps;
+  try {
+    const fake = fakeTool(() => [{ id: "o-1", note: marker }]);
+    const run = await runAppSyncNow(deps, f.owner.grant, f.siteId, syncId, fake.callTool);
+    expect(run.lastRun.status).toBe("failed");
+    expect(run.lastRun.error).toBe("The sync stopped on a database error. Try again later.");
+  } finally {
+    await shared.admin.unsafe(`drop trigger ${name} on site_data_records`);
+    await shared.admin.unsafe(`drop function ${name}()`);
+  }
+  // Stored and shown without the SQL or values; the log keeps the database's own message.
+  const runs = await listScheduledTaskRuns(f.deps.db, f.workspace.id, syncId);
+  expect(runs.map((run) => run.status)).toEqual(["failed"]);
+  const status = await f.request(f.alice, "GET", `/${f.siteId}/data/syncs`);
+  for (const shown of [JSON.stringify(runs), JSON.stringify(status.json)]) {
+    expect(shown).not.toContain(marker);
+    expect(shown).not.toContain("site_data_records");
+  }
+  expect(JSON.stringify(logged)).toContain("injected record write failure");
+  expect(JSON.stringify(logged)).not.toContain(marker);
+
+  // A transaction that failed to get a connection or commit reads the same.
+  const lost = fakeTool(
+    () =>
+      new DatabaseTransactionError(
+        "settlement",
+        Object.assign(new Error("terminating connection due to administrator command"), {
+          name: "PostgresError",
+          code: "57P01",
+        }),
+      ),
+  );
+  const again = await runAppSyncNow(deps, f.owner.grant, f.siteId, syncId, lost.callTool);
+  expect(again.lastRun.error).toBe("The sync stopped on a database error. Try again later.");
+  expect(JSON.stringify(logged.at(-1))).toContain("terminating connection");
 });
 
 test("a personal sync fills only the opted-in person's own records", async () => {

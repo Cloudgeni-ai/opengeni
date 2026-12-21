@@ -121,6 +121,8 @@ describe("owner-bound Connect state", () => {
     expect(offenders).toEqual([]);
     expect(ownerStateModules).toEqual(
       expect.arrayContaining([
+        // Custom API sign-in: owner-bound personal or workspace Connections.
+        "src/integrations/custom-api-oauth.ts",
         "src/integrations/fiken.ts",
         "src/integrations/slack-install.ts",
         "src/integrations/social-oauth.ts",

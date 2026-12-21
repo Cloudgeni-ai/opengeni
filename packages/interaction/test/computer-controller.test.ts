@@ -10,6 +10,7 @@ import {
 } from "@opengeni/contracts";
 import {
   COMPUTER_UNCONFIRMED_INPUT_TRACE,
+  COMPUTER_VALUE_COMMIT_TRACE,
   ComputerInteractionController,
   InteractionControllerError,
   recoverComputerOperationJournalRecord,
@@ -190,6 +191,36 @@ describe("ComputerInteractionController", () => {
     expect(both.roleStandIns).toEqual([standIn]);
     traced = [];
     expect((await controller.run(command(3))).unconfirmedInput).toBeUndefined();
+  });
+
+  test("a receipt says a written value is not known to have been taken, the weaker of its writes", async () => {
+    const standIn = { actionIndex: 0, requestedRole: "button", role: "link", name: "Continue" };
+    let traced: unknown[] = [];
+    const controller = new ComputerInteractionController({
+      computerSessionId,
+      controllerGeneration,
+      driver: driver(new Map([["window:42", target()]]), async (_command, trace) => {
+        for (const item of traced) trace?.record(item);
+        return observation(target());
+      }),
+    });
+    traced = [COMPUTER_VALUE_COMMIT_TRACE.unproven];
+    const unproven = await controller.run(command(1));
+    expect(unproven.valueCommit).toBe("unproven");
+    expect(unproven.unconfirmedInput).toBeUndefined();
+    expect(unproven.roleStandIns).toBeUndefined();
+    traced = [
+      COMPUTER_VALUE_COMMIT_TRACE.unproven,
+      standIn,
+      COMPUTER_VALUE_COMMIT_TRACE.not_committed,
+      COMPUTER_UNCONFIRMED_INPUT_TRACE,
+    ];
+    const all = await controller.run(command(2));
+    expect(all.valueCommit).toBe("not_committed");
+    expect(all.unconfirmedInput).toBe(true);
+    expect(all.roleStandIns).toEqual([standIn]);
+    traced = [];
+    expect((await controller.run(command(3))).valueCommit).toBeUndefined();
   });
 
   test("replays computer receipts through durable storage without repeating native input", async () => {

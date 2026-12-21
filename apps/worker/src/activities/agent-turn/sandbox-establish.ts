@@ -1370,6 +1370,7 @@ export async function bindLazySandboxProvisioner(
               publish: async (events) => {
                 // The restart guard counts these events: an unrecorded
                 // restart could repeat, so no publisher means no restart.
+                // eslint-disable-next-line preserve-caught-error -- runs later as a callback, not a rethrow of the enclosing catch
                 if (!eventing.publish) throw new Error("no event publisher for this turn");
                 await eventing.publish(events, true);
               },

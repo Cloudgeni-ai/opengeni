@@ -84,8 +84,11 @@ stored once per workspace by content
   runs code without tools or secrets with no viewer, is refused code with
   them, and doesn't see their run output.
 
-App packages don't carry server code yet: installing one drops it, and the
-installer publishes the code again.
+[App packages](app-packages.md#server-code) carry the version's code as an
+upload bundle (vault references, never their values). Install and upgrade
+publish it through the same checks as a publish; where it can't be published
+(no server code on the deployment, or secrets only an admin may list), an
+install leaves it out and reports why, and an upgrade stops with a conflict.
 
 ## Running a request
 
@@ -98,35 +101,71 @@ installer publishes the code again.
    inserted as `running` (per app 300 a minute, per viewer 60, all guests together 150; a guest's
    runs also count against the guest write limit per visitor and client
    address). It checks the deployer's authority (below), loads the current
-   version's manifest and files (checking each SHA-256), mints a run token
-   bound to the account, workspace, app, version, run id and deadline (HMAC
-   keyed from the gateway secret), and posts the run, code included, to the
-   gateway's signed internal route `/_og/internal/app-server/<siteId>/run`.
-3. The gateway loads the code with the Worker Loader, keyed by app, version
+   version's manifest, mints a run token bound to the account, workspace,
+   app, version, run id and deadline (HMAC keyed from the gateway secret),
+   and posts the run to the gateway's signed internal route
+   `/_og/internal/app-server/<siteId>/run`, without the code.
+3. The gateway keeps the code of runs that carried it (16 MB, least recently
+   used first out), keyed by app, version and digest. For a run whose code it
+   doesn't hold it runs nothing and answers 409 `code_required`; the API then
+   reads the version's files (checking each SHA-256) and posts the run again
+   with them. A gateway that predates this refuses a run without code with
+   400 `invalid_request` (before it runs anything); the API posts it again
+   with the code and, once that runs, sends the code with every run for 5
+   minutes. Any other refusal is the gateway's own failure and isn't sent
+   again.
+4. The gateway loads the code with the Worker Loader, keyed by app, version
    and digest. The isolate has `globalOutbound: null` (no network), a CPU
    limit and a wall-clock deadline. Its only binding is `HOST`, a loopback
-   entrypoint pinned to that app and version.
-4. Inside, a setup module (evaluated before the app's modules) routes
+   entrypoint pinned to that app and version. (A Worker Loader entry whose
+   load failed stays failed, which is why the gateway asks the API for code
+   instead of asking the loader for code it doesn't have.)
+5. Inside, a setup module (evaluated before the app's modules) routes
    `console` and the global `fetch` to the request being served; a wrapper
    builds `env` for the request (`viewer`, `app`, `trigger`, `runId`,
    `syncRunId` only for [syncs](app-sync.md) to deduplicate retries,
    `tools`, `data`, `fetch`) and answers with the logs so far at the
    deadline. These in-isolate limits are advisory, since the app's code runs
    in the same isolate: the gateway and the API read the result bounded.
-5. Each call goes through `HOST` to the API's
+6. Each call goes through `HOST` to the API's
    `POST /app-server/<siteId>/<versionId>/host` on the sites apex, with the
    run token. The API checks the token matches the app and version, counts
    the call on the live run (refusing it once the run has ended or made 50
    calls), checks the version is still current and the deployer's authority
    (kept for the run on the API process that started it), then runs the call.
-6. The API finishes the run's row (status, HTTP status, duration, error,
-   logs) and returns the response to the page. `Set-Cookie` and hop-by-hop
-   headers are dropped.
+7. The API finishes the run's row (status, HTTP status, duration, error,
+   logs), meters it ([Usage](#usage)) and returns the response to the
+   page. `Set-Cookie` and hop-by-hop headers are dropped.
 
 The viewer the code sees (`env.viewer`) is who called: `user:<subject>` for a
 signed-in person or `guest:<visitor>` for a public visitor, with their kind
 (`member`, `invited`, `user`, `guest`). Only their identity reaches the code;
 their credentials never do.
+
+## Usage
+
+Server code runs on the operator's compute and its fetches leave from the
+API, so every run is metered per workspace, guests' runs and a
+[shared data sync's](app-sync.md#server-code) scheduled runs included, on
+three [Site platform meters](published-sites.md#platform-usage):
+`server_run_ms` (the wall-clock time the code may have run, from the gateway
+dispatch that ran it to its answer or deadline, an upper bound on its CPU
+time, which Dynamic Workers don't report per request; a run refused or failed
+before the gateway ran its code adds nothing, though its own duration still
+records the whole time), `server_host_calls` (its calls back to Opengeni,
+refused ones included) and `server_outbound_bytes` (what its fetches sent and
+received). The run is metered once, when it ends; a fetch still running then
+is metered when it finishes. A failed usage write never leaves the run
+`running`: the run is ended again with its usage written apart, and is never
+metered twice. If that write fails too, the amounts are logged, not recorded.
+
+These meters are recorded and shown only (in the `recorded` list of
+`GET /v1/workspaces/:workspaceId/site-platform-usage`, apart from the
+charged `meters`, and "Not charged" in workspace usage). They have no
+allowance or price, are never charged in shadow or credits mode, never
+refuse a run (or anything else), and are left out of the estimate the
+Opengeni-wide platform brake compares with its limit; the brake doesn't stop
+server code runs. Who may run server code is unchanged: the rate limits above and the deployer's authority below.
 
 ## Authority
 
@@ -198,7 +237,10 @@ shows managers one line per affected collection or database.
   `tools` (separate from the page's `requestedTools`, which run as the
   viewer), routed to a connector account shared with the workspace. A
   personal account route is redirected to the shared one; without a shared
-  account the call fails with `shared_account_required`. A server without
+  account the call fails with `shared_account_required`. Another
+  workspace's account route in code installed from an app package runs on
+  the connector its version's `accountRoutes` binds it to
+  ([app packages](app-packages.md#server-code)). A server without
   accounts is allowed only when the workspace configures it with no
   connection at all: first-party servers (Opengeni, files, docs),
   host-authority connections and servers enabled from the capability
@@ -252,6 +294,9 @@ shows managers one line per affected collection or database.
   recent runs with logs and errors. For a version whose code uses tools or
   secrets, a manager who can't use each of them (the stored tool data rule)
   gets the runs without logs, errors or the request's path and query.
+  A run refused before its code ran keeps the refusal's message; one stopped
+  by an internal failure (a database or storage error) records `The app's
+  server code could not run`, and the cause goes to the server log.
 - Agent tools: `app_server_runs` (status and runs) and `app_server_run`
   (one manual request as the calling manager, with its logs).
 - SDK: `getAppServerStatus`, `listAppServerRuns`; in the page,

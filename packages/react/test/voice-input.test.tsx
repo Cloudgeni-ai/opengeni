@@ -721,6 +721,53 @@ describe("useVoiceInput: dictations as recordings", () => {
     await offered.hook.unmount();
   });
 
+  test("storage that can't be reached is said while saving, and Cancel keeps the dictation here", async () => {
+    const server = new FakeServer();
+    server.storageDown = true;
+    const { platform } = fakePlatform(server, {
+      chunks: [new Uint8Array([1, 2])],
+      elapsedMilliseconds: 6_000,
+      uploadOnStop: true,
+    });
+    const { hook } = await renderDurable(server, platform);
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    const id = hook.result.current.recordingId!;
+    await act(async () => {
+      hook.result.current.stop();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("saving");
+    // Not at the first failed upload: only once storage keeps refusing while the server answers.
+    expect(hook.result.current.storageUnreachable).toBe(false);
+    await waitFor(() => hook.result.current.storageUnreachable, 8_000);
+    expect(hook.result.current.storageUnreachable).toBe(true);
+    expect(hook.result.current.status).toBe("saving");
+
+    // Nothing else keeps its speech here, so Cancel keeps the dictation instead of deleting it.
+    await act(async () => {
+      hook.result.current.cancel();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("recovered");
+    expect(hook.result.current.hasRecoverableRecording).toBe(true);
+    expect(hook.result.current.storageUnreachable).toBe(false);
+    expect(server.recordings.has(id)).toBe(true);
+
+    // Storage is back: the kept dictation is sent and finished, and still offered here.
+    server.storageDown = false;
+    await act(async () => {
+      globalThis.dispatchEvent(new Event("online"));
+      await settle();
+    });
+    await waitFor(() => server.recordings.get(id)?.state !== "capturing", 8_000);
+    expect(server.recordings.get(id)?.state).not.toBe("capturing");
+    expect(server.recordings.has(id)).toBe(true);
+    expect(hook.result.current.hasRecoverableRecording).toBe(true);
+    await hook.unmount();
+  }, 20_000);
+
   test("a host that keeps speech gets a cancelled dictation's copy before it is deleted", async () => {
     const chunks = [new Uint8Array([1, 2]), new Uint8Array([3])];
     for (const when of ["recording", "transcribing"] as const) {
@@ -1095,6 +1142,64 @@ describe("composer dictation", () => {
     expect(draft).toBe("from mic");
     expect(sends).toHaveLength(0);
   });
+
+  test("a dictation whose uploads can't reach storage says so instead of a shimmer", async () => {
+    const server = new FakeServer();
+    server.storageDown = true;
+    const { platform } = fakePlatform(server, {
+      chunks: [new Uint8Array([1, 2])],
+      elapsedMilliseconds: 6_000,
+      uploadOnStop: true,
+    });
+
+    function Harness() {
+      const [value, setValue] = useState("");
+      return (
+        <ChatComposer
+          composer={composerState(value, setValue, [])}
+          transcription={{
+            client: { transcribeAudio: async () => ({ text: "", languages: [] }) },
+            recordings: server.client,
+            platform,
+            workspaceId: "ws-1",
+            capability: resumableCapability,
+            workspaceEnabled: true,
+          }}
+        />
+      );
+    }
+
+    mounted = await renderComponent(<Harness />);
+    await act(async () => {
+      mounted?.container
+        .querySelector<HTMLButtonElement>("[aria-label='Start voice input']")
+        ?.click();
+      await settle();
+    });
+    await act(async () => {
+      mounted?.container
+        .querySelector<HTMLButtonElement>("[aria-label='Done, add to message']")
+        ?.click();
+      await settle();
+    });
+    const selector = "[data-og-dictation-storage-unreachable]";
+    expect(mounted.container.querySelector(selector)).toBeNull();
+    await waitFor(() => mounted?.container.querySelector(selector) != null, 8_000);
+    const notice = mounted.container.querySelector(selector);
+    expect(notice?.textContent).toBe("Can't reach file storage");
+    expect(notice?.getAttribute("title")).toBe(
+      "Can't reach file storage. Your dictation is kept on this device and will be sent when storage is back.",
+    );
+
+    // Storage is back: the notice goes away as the dictation is sent.
+    server.storageDown = false;
+    await act(async () => {
+      globalThis.dispatchEvent(new Event("online"));
+      await settle();
+    });
+    await waitFor(() => mounted?.container.querySelector(selector) == null, 8_000);
+    expect(mounted.container.querySelector(selector)).toBeNull();
+  }, 20_000);
 
   test("text heard during a send waits until the composer is free", async () => {
     const server = new FakeServer();

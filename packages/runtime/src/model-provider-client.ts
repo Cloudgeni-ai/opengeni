@@ -7,8 +7,9 @@ import {
 } from "./inference-residency";
 import {
   configuredModels,
-  azureOpenAIDeploymentIdentityAvailable,
   deploymentAzureEntraCredential,
+  deploymentAzureOpenAIIdentityCredential,
+  deploymentAzureOpenAIIdentityAllowsEndpoint,
   isDirectOpenAiApiBaseUrl,
   opperMaxOutputTokens,
   type ResolvedModelProvider,
@@ -39,7 +40,11 @@ import {
   sharedAzureEntraAccessTokenSource,
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
-import { modelEndpointFetch } from "@opengeni/network";
+import {
+  modelEndpointFetch,
+  modelProviderFetch,
+  withModelProviderConnections,
+} from "@opengeni/network";
 import {
   COMPATIBLE_MODEL_NO_API_KEY,
   googleServiceAccountKeyOf,
@@ -289,7 +294,7 @@ const providerClientCache = new Map<string, OpenAI>();
 let codexWebSocketTransport: CodexResponsesTransport | undefined;
 function sharedCodexWebSocketTransport(): CodexResponsesTransport {
   codexWebSocketTransport ??= codexResponsesTransport((input, init) =>
-    globalThis.fetch(input, init),
+    modelProviderFetch(input, init),
   );
   return codexWebSocketTransport;
 }
@@ -299,10 +304,14 @@ function sharedCodexWebSocketTransport(): CodexResponsesTransport {
 // other request, and any other host, goes over HTTP.
 let openaiWebSocketTransport: CodexResponsesTransport | undefined;
 function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
-  if (!settings.openaiResponsesWebSocketEnabled) return globalThis.fetch;
-  openaiWebSocketTransport ??= responsesTransport((input, init) => globalThis.fetch(input, init), {
-    endpoint: OPENAI_RESPONSES_WEBSOCKET_ENDPOINT,
-  });
+  if (!settings.openaiResponsesWebSocketEnabled)
+    return withModelProviderConnections(globalThis.fetch);
+  openaiWebSocketTransport ??= responsesTransport(
+    (input, init) => modelProviderFetch(input, init),
+    {
+      endpoint: OPENAI_RESPONSES_WEBSOCKET_ENDPOINT,
+    },
+  );
   return openaiWebSocketTransport as unknown as typeof globalThis.fetch;
 }
 
@@ -435,6 +444,7 @@ function providerClientCacheKey(
           builtin: provider.builtin,
           baseUrl: provider.baseUrl ?? null,
           apiKeyDigest,
+          compatibleAuthHeader: provider.compatibleAuthHeader ?? null,
           defaultQuery: sortedRecord(provider.defaultQuery),
           defaultHeaders: sortedRecord(provider.defaultHeaders),
           publicDefaultQueryNames: [...(provider.publicDefaultQueryNames ?? [])].sort(),
@@ -550,7 +560,8 @@ function withoutAuthenticationHeaders(inner: typeof fetch): typeof fetch {
 /**
  * Send the key as Azure OpenAI's documented `api-key` header instead of the
  * SDK's bearer, the same authentication the setup check uses, so a verified
- * organization deployment is called exactly as it was checked.
+ * organization deployment (or an OpenAI-compatible endpoint that takes its
+ * key this way) is called exactly as it was checked.
  */
 function azureApiKeyHeaderFetch(inner: typeof fetch): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -584,10 +595,13 @@ function organizationAzureEntraTokenSource(
       clientSecret: credential.clientSecret,
     });
   }
-  const identity = azureOpenAIDeploymentIdentityAvailable(settings)
-    ? deploymentAzureEntraCredential(settings)
-    : null;
-  return identity ? sharedAzureEntraAccessTokenSource(identity) : null;
+  // The deployment's identity: its Entra app, or the host's managed identity
+  // when the operator chose that. Null while it isn't offered.
+  // Nor for a resource the operator didn't allow it to serve.
+  const identity = deploymentAzureOpenAIIdentityCredential(settings);
+  if (!identity || !deploymentAzureOpenAIIdentityAllowsEndpoint(settings, provider.baseUrl))
+    return null;
+  return sharedAzureEntraAccessTokenSource(identity);
 }
 
 /**
@@ -677,7 +691,8 @@ function vertexAiAccessTokenSource(
  * The fetch that carries a workspace's or organization's OpenAI-compatible
  * endpoint requests over its pinned transport, signed the way the endpoint
  * signs in: a Google access token for Vertex AI (renewed before it expires),
- * the endpoint's own key as the SDK set it, or no Authorization at all for an
+ * the endpoint's own key as the SDK set it (a bearer) or, for an endpoint
+ * that takes it so, as an `api-key` header, or no Authorization at all for an
  * endpoint connected without a key (the SDK's no-key marker never reaches the
  * wire).
  */
@@ -693,8 +708,10 @@ export function compatibleEndpointFetch(
       vertexAiTokenSource,
       vertexAiSignInRefusedResponse,
     );
-  return provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
-    ? withoutAuthenticationHeaders(transport)
+  if (provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY)
+    return withoutAuthenticationHeaders(transport);
+  return provider.compatibleAuthHeader === "api_key_header"
+    ? azureApiKeyHeaderFetch(transport)
     : transport;
 }
 
@@ -724,7 +741,7 @@ function vertexAiSignInRefusedResponse(): Response {
 export function organizationDirectProviderFetch(
   provider: ResolvedModelProvider,
   settings: Settings,
-  inner: typeof fetch = globalThis.fetch,
+  inner: typeof fetch = withModelProviderConnections(globalThis.fetch),
 ): typeof fetch {
   const withHeaders = (headersToSet: Record<string, string>): typeof fetch =>
     (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -938,7 +955,7 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                 provider.id,
                 settings.codexResponsesWebSocketEnabled
                   ? (sharedCodexWebSocketTransport() as unknown as typeof globalThis.fetch)
-                  : globalThis.fetch,
+                  : withModelProviderConnections(globalThis.fetch),
                 settings.codexResponsesWebSocketEnabled,
                 residency,
               ),
@@ -967,7 +984,12 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
               maxRetries: 0,
               timeout: XAI_RESPONSE_SDK_OUTER_TIMEOUT_MS,
               fetch: xaiSubscriptionFetch(
-                instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+                instrumentedModelFetch(
+                  provider.id,
+                  withModelProviderConnections(globalThis.fetch),
+                  false,
+                  residency,
+                ),
               ),
             },
             {
@@ -1039,7 +1061,7 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                   provider.bedrock && provider.api === "chat"
                     ? instrumentedModelFetch(
                         provider.id,
-                        bedrockChatFetch(provider, globalThis.fetch),
+                        bedrockChatFetch(provider, withModelProviderConnections(globalThis.fetch)),
                         false,
                         residency,
                       )
@@ -1048,12 +1070,22 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                       // anything that reaches this client unsigned carries none.
                       anonymousProvider || provider.bedrock
                       ? withoutAuthenticationHeaders(
-                          instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+                          instrumentedModelFetch(
+                            provider.id,
+                            withModelProviderConnections(globalThis.fetch),
+                            false,
+                            residency,
+                          ),
                         )
                       : gatewayProvider
                         ? vercelGatewayRoutingFetch(
                             provider.kind as "vercel-gateway-managed" | "vercel-gateway-workspace",
-                            instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+                            instrumentedModelFetch(
+                              provider.id,
+                              withModelProviderConnections(globalThis.fetch),
+                              false,
+                              residency,
+                            ),
                             gatewayPolicies,
                           )
                         : provider.kind === "direct-azure-organization"

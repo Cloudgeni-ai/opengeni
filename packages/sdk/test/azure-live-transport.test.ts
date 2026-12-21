@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { AzureLiveDataChannel } from "../src/azure-live-transport";
+import { createCodexRealtimeV3Bridge } from "../src/codex-realtime-v3";
 import { parseCodexRealtimeV3Event } from "../src/codex-realtime-v3-wire";
+import type { SyncSessionRealtimeLedgerRequest } from "../src/types";
 class Wire extends EventTarget {
   readyState = "open";
   sent: Record<string, unknown>[] = [];
@@ -216,4 +218,56 @@ test("a sharing change during standby is sent as the current state on resume", (
   raw.emit({ type: "session.resumed" });
   expect(raw.sent).toHaveLength(2);
   channel.close();
+});
+test("the caller's first spoken request on a new connection reaches the agent", async () => {
+  // Whether the provider announces the delegation before or after the
+  // caller's words, the channel hands the bridge their words first, so the
+  // bridge never mistakes a spoken request for the conversation the call
+  // started with.
+  for (const order of ["delegation first", "words first"] as const) {
+    const { raw, channel } = fixture(5_000, { initialMs: 30, settleMs: 30, maxMs: 300 });
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      events: channel.asRtcDataChannel(),
+      connectionId: "44444444-4444-4444-8444-444444444444",
+      connectionEpoch: 1,
+      startupFenceSequence: 0,
+      modeVersion: 1,
+      owner: {
+        browserInstanceId: "browser-test",
+        ownerKey: "owner-key-test-11111111-1111-4111-8111-111111111111",
+        expectedVersion: 1,
+      },
+      sync: async (request) => {
+        requests.push(request);
+        return { accepted: [], outbound: [] };
+      },
+      unheardDelegationWaitMs: 10_000,
+    });
+    const delegation = {
+      type: "session.delegation.created",
+      delegation: { id: "delegation-1", target: "client" },
+      offset_ms: 5,
+    };
+    const words = [
+      { type: "session.input_transcript.delta", delta: "What's on my ", start_ms: 0, end_ms: 10 },
+      { type: "session.input_transcript.delta", delta: "calendar?", start_ms: 10, end_ms: 20 },
+    ];
+    if (order === "delegation first") raw.emit(delegation);
+    for (const word of words) {
+      raw.emit(word);
+      await sleep(10);
+    }
+    if (order === "words first") raw.emit(delegation);
+    await sleep(80);
+
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.map((entry) => entry.kind)).toEqual(["user_transcript", "delegation_call"]);
+    expect(entries[1]).toMatchObject({ delegationItemId: "delegation-1" });
+    expect(entries[1]!.text).toContain("<input>What's on my calendar?</input>");
+    expect(bridge.snapshot().unheardDelegationRefusals).toBe(0);
+    expect(raw.sent).toEqual([]);
+    bridge.close();
+    channel.close();
+  }
 });

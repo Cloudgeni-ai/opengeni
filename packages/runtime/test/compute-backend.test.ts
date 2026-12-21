@@ -1985,6 +1985,36 @@ describe("compute sandbox client", () => {
     expect(bound.backendId).toBe("compute");
   });
 
+  test("a workspace transfer job yields into the turn's internal custody, never a visible command", async () => {
+    const { client, plane } = setup();
+    const created = await client.create(undefined, { opengeniCreateIdentity: identity });
+    const internal: Array<{ opId: string; purpose: string }> = [];
+    const session = created.bindTurn({
+      adoptBackgroundCommand: async () => {
+        throw new Error("never a visible command");
+      },
+      retainInternalJob: async (input) => {
+        internal.push({ opId: input.opId, purpose: input.purpose });
+        return { commandId: "internal-transfer" };
+      },
+    });
+    // The box's agent answers, then holds the transfer job running.
+    expect((await session.exec({ cmd: "echo ready" })).exitCode).toBe(0);
+    const agentId = session.state.enrollmentId;
+    const runner = (
+      plane as unknown as { runner(agentId: string, instance: string): FakeOpRunner }
+    ).runner(agentId, plane.sessions.get(agentId)!);
+    runner.script("call_compute_transfer:0", { frames: [], live: true, holdUntilCancel: true });
+    const startedAt = Date.now();
+    const result = await runWithToolCallCorrelation("call_compute_transfer", () =>
+      session.execRetainedJob({ cmd: "bash run.sh", yieldTimeMs: 50 }),
+    );
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(result).toMatchObject({ exitCode: null, backgroundCommandId: "internal-transfer" });
+    expect(internal).toEqual([{ opId: "call_compute_transfer:0", purpose: "workspace_transfer" }]);
+    expect(runner.runs.get("call_compute_transfer:0")?.exit.cancelled).toBe(false);
+  });
+
   test("large writes are machine-addressed transactions under one exact epoch", async () => {
     const { client, plane } = setup();
     plane.transactional = true;

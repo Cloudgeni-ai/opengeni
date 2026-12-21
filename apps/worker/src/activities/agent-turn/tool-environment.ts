@@ -1624,9 +1624,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   const recordingMediaToolNames = recordingMediaTools.map(
     (tool) => tool.modelName as RecordingMediaToolName,
   );
-  // Excerpt audio in history is inlined only where this turn's model and
-  // route take it; elsewhere it stays a short text note.
-  media.modelCanReceiveRetainedAudio = modelRecordingOffer.audio;
   const recordingMediaContext =
     recordingSubjectId && recordingMediaToolNames.length > 0
       ? async (context: { trigger: { occurredAt: string }; earlierTexts: readonly string[] }) =>

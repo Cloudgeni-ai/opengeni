@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "fef297e23975534f449864eaa3a99c473f661dc215671529f25bdfb855bbc8b4"
+      "sha256": "e5e27f31977fe8ef1989b5d6f58062b6e2bda701613ddf6e8c2969db90b9595d"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -186,7 +186,7 @@
     },
     {
       "path": ".github/workflows/runtime-posture-compatibility.yml",
-      "sha256": "80ebf66ec57d4054e2e7e613865905c189530e4fa8e9cc25721ffccaf16d0623"
+      "sha256": "cd469ebb6ed69b4ab63bfb0bc3741f286fe5e0030f07323ae0cbf54e145e339b"
     },
     {
       "path": ".github/workflows/seal-release-head.yml",
@@ -884,6 +884,12 @@
       "job": "app-runtime-image",
       "step": "Smoke test logs",
       "sha256": "3470e3d5c80c6314dd34ae7700512a4b9184d7e2b9fb1585a99b93e471f729f5"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "artifact-materializer-image",
+      "step": "Start the codec child through the production launcher",
+      "sha256": "839f7a67bf76f556d70feff544994f69c969c6bc8552e78ab39f3643a1fbbe23"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -2900,6 +2906,12 @@
       "job": "compatibility",
       "step": "Migrate, provision restricted roles and run pinned readiness",
       "sha256": "e0bdb8e121d2550455a25cf91f6439dacb93f5d10851582147f385eacb2e9844"
+    },
+    {
+      "workflow": ".github/workflows/runtime-posture-compatibility.yml",
+      "job": "compatibility",
+      "step": "Previous release's API never reads a file read only through its chat",
+      "sha256": "0e793d25502ff77b8e0d3f3d20d54d6bffd3eea32e4511be54ce12a8c0fff5b1"
     },
     {
       "workflow": ".github/workflows/runtime-posture-compatibility.yml",

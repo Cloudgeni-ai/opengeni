@@ -1,3 +1,4 @@
+import { useImageLoadRecovery } from "../../../lib/image-load-recovery";
 import { useNavigate, useStringifySearch } from "../../lib/navigation";
 import type { ArtifactCatalogItem } from "@opengeni/sdk";
 import {
@@ -1060,15 +1061,15 @@ function EditablePicture({
   placeholder: ReactNode;
 }) {
   const src = useEditablePicture(workspaceId, item);
-  const [failed, setFailed] = useState<string | null>(null);
-  if (!src || failed === src) return placeholder;
+  const { failed, onError } = useImageLoadRecovery(src);
+  if (!src || failed) return placeholder;
   return (
     <img
       src={src}
       alt=""
       aria-hidden
       draggable={false}
-      onError={() => setFailed(src)}
+      onError={onError}
       className={cn(
         "absolute inset-0 size-full bg-white object-cover og-dark:brightness-[0.88]",
         // A sheet reads from its top-left cell; a page or slide from its top centre.

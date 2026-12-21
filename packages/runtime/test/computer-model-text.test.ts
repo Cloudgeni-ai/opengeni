@@ -4,6 +4,7 @@ import {
   computerObservationDiff,
   computerObservationText,
   computerOpenText,
+  computerReadingUnchanged,
   computerTargetsText,
   type ComputerTextNode,
   type ComputerTextObservation,
@@ -626,6 +627,149 @@ describe("computerObservationDiff", () => {
         unconfirmedInput: true as const,
       }),
     ).not.toContain(line);
+  });
+
+  test("a value or text its app is not known to have taken says so, even when the field reads it back", () => {
+    const filled = {
+      ...computerObservationDiff(
+        reading("o_1", [node("e1", "textbox", "Name", { value: "" }), ...ribbon]),
+        reading("o_2", [node("e1", "textbox", "Name", { value: "Ada" }), ...ribbon]),
+      )!,
+      capturedFrame: undefined,
+    };
+    const receipt = {
+      operationId: "op-1",
+      targetId: "window:1",
+      state: "completed",
+      error: null,
+      observation: filled,
+    };
+    const notCommitted =
+      "The app did not keep what this action wrote: its edit could not be ended, or the app replaced the value when it ended, even if the field shows it. Check what the app shows before writing it again.";
+    const unproven =
+      "Nothing shows the app took what this action wrote beyond the field reading it back. Check what the app shows before writing it again.";
+    expect(
+      computerActionText({ ...receipt, valueCommit: "not_committed" as const })
+        .split("\n")
+        .slice(0, 2),
+    ).toEqual(["Action completed on window:1 (operation op-1).", notCommitted]);
+    expect(
+      computerActionText({ ...receipt, valueCommit: "unproven" as const })
+        .split("\n")
+        .slice(0, 2),
+    ).toEqual(["Action completed on window:1 (operation op-1).", unproven]);
+    // A committed or unreported write, and a failed action, keep their text.
+    const plain = computerActionText(receipt);
+    expect(plain).not.toContain(notCommitted);
+    expect(plain).not.toContain(unproven);
+    expect(
+      computerActionText({
+        ...receipt,
+        state: "outcome_unknown",
+        error: { code: "driver_failed", message: "failed", retryable: false },
+        valueCommit: "not_committed" as const,
+      }),
+    ).not.toContain(notCommitted);
+    const completed = { operationId: "op-1", state: "completed", error: null };
+    const batch = {
+      type: "batch" as const,
+      targetId: "window:1",
+      actionCount: 2,
+      steps: [completed, completed],
+      observation: filled,
+    };
+    expect(
+      computerActionText({ ...batch, valueCommit: "unproven" as const })
+        .split("\n")
+        .slice(0, 2),
+    ).toEqual([
+      "Batch completed on window:1: 2 actions.",
+      "Nothing shows the app took what an action of this batch wrote beyond the field reading it back. Check what the app shows before writing it again.",
+    ]);
+    expect(
+      computerActionText({ ...batch, valueCommit: "not_committed" as const }).split("\n")[1],
+    ).toBe(
+      "The app did not keep what an action of this batch wrote: its edit could not be ended, or the app replaced the value when it ended, even if the field shows it. Check what the app shows before writing it again.",
+    );
+    expect(computerActionText(batch)).not.toContain("wrote");
+  });
+
+  test("readings that stopped early are compared whole when no diff can be made", () => {
+    const partial = (id: string, roots: ComputerTextNode[]) => {
+      const base = reading(id, roots);
+      return {
+        ...base,
+        semantic: {
+          kind: "snapshot" as const,
+          roots,
+          nodeCount: roots.length,
+          incomplete: { reason: "time_budget" as const, unreadCount: 9 },
+        },
+      };
+    };
+    const before = partial("o_1", ribbon);
+    expect(computerObservationDiff(before, partial("o_2", ribbon))).toBeNull();
+    expect(computerReadingUnchanged(before, partial("o_2", ribbon))).toBe(true);
+    // Bounds alone do not count as a change.
+    const moved = ribbon.map((item) => ({ ...item, bounds: { x: 1, y: 2, width: 3, height: 4 } }));
+    expect(computerReadingUnchanged(before, partial("o_2", moved))).toBe(true);
+    // A changed, added or missing element does; so does the same reading.
+    expect(
+      computerReadingUnchanged(
+        before,
+        partial("o_2", [{ ...ribbon[0]!, value: "1" }, ...ribbon.slice(1)]),
+      ),
+    ).toBe(false);
+    expect(computerReadingUnchanged(before, partial("o_2", ribbon.slice(1)))).toBe(false);
+    expect(
+      computerReadingUnchanged(before, partial("o_2", [...ribbon, node("e99", "button", "OK")])),
+    ).toBe(false);
+    expect(computerReadingUnchanged(before, before)).toBe(false);
+    // A reading with no elements proves nothing.
+    expect(computerReadingUnchanged(partial("o_1", []), partial("o_2", []))).toBe(false);
+    // Nested elements: a child that only moved reads the same; a child whose
+    // value or states changed does not.
+    const tree = (child: ComputerTextNode) => [
+      { ...node("e1", "list", "Files"), children: [child, node("e3", "row", "beta.txt")] },
+    ];
+    const alpha = node("e2", "row", "alpha.txt");
+    const nestedBefore = partial("o_1", tree(alpha));
+    expect(
+      computerReadingUnchanged(
+        nestedBefore,
+        partial("o_2", tree({ ...alpha, bounds: { x: 9, y: 9, width: 9, height: 9 } })),
+      ),
+    ).toBe(true);
+    expect(
+      computerReadingUnchanged(nestedBefore, partial("o_2", tree({ ...alpha, value: "x" }))),
+    ).toBe(false);
+    expect(
+      computerReadingUnchanged(
+        nestedBefore,
+        partial("o_2", tree({ ...alpha, states: ["selected"] })),
+      ),
+    ).toBe(false);
+    const completed = { operationId: "op-1", state: "completed", error: null };
+    const read = { ...partial("o_2", ribbon), capturedFrame: undefined };
+    const line =
+      "The app did not confirm this input, and what could be read of the window is the same as before, so it may not have taken effect: check the window before sending it again.";
+    const batch = {
+      type: "batch" as const,
+      targetId: "window:1",
+      actionCount: 2,
+      steps: [completed, completed],
+      observation: read,
+    };
+    expect(
+      computerActionText({
+        ...batch,
+        unconfirmedInput: true as const,
+        readsAsBefore: true as const,
+      })
+        .split("\n")
+        .slice(0, 2),
+    ).toEqual(["Batch completed on window:1: 2 actions.", line]);
+    expect(computerActionText({ ...batch, readsAsBefore: true as const })).not.toContain(line);
   });
 
   test("keeps the whole reading when a diff would not help or could mislead", () => {

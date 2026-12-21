@@ -57,6 +57,9 @@ import {
   estimateTokens,
   RETAINED_REPLY_TURN_FIELD,
   SUMMARY_PREFIX,
+  summarizeForCompaction,
+  COMPACTION_PROMPT,
+  PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION,
   TRIMMED_CONTEXT_NOTICE,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
@@ -74,6 +77,74 @@ import {
   settleFailedContextCompactionLandmark,
   type CompactionSummarizer,
 } from "../src/activities/context-compaction";
+
+/**
+ * Every registry route summarizes on the agent's prepared request (see the
+ * prompt-prefix invariant suite); only a turn without a registry route still
+ * sends the standalone summary request. These lifecycle tests drive that
+ * standalone request: the turn resolves no route, and the summary goes through
+ * the fake Chat Completions client and provider the given runtime declares,
+ * so its request, its answer and its failures reach the provider exactly as a
+ * standalone chat checkpoint does.
+ */
+function standaloneChatCompaction(runtime: OpenGeniRuntime): {
+  runtime: OpenGeniRuntime;
+  summarizeContextForCompaction: typeof summarizeForCompaction;
+} {
+  const route = (
+    runtime.resolveTurnModel as () => ReturnType<OpenGeniRuntime["resolveTurnModel"]>
+  )();
+  if (!route || route.provider.api !== "chat") throw new Error("Expected a fake chat route");
+  return {
+    runtime: { ...runtime, resolveTurnModel: () => null },
+    summarizeContextForCompaction: (settings, input, options) =>
+      summarizeForCompaction(settings, input, {
+        ...options,
+        api: "chat",
+        client: route.client,
+        provider: route.provider,
+      }),
+  };
+}
+
+/**
+ * The production runtime with a recording sandbox client, and the built
+ * agent's function tools counting their invocations. A checkpoint prepares the
+ * agent's ordinary request (it enters the run with the model step withheld),
+ * but must never start a sandbox or execute a tool.
+ */
+function recordingCheckpointRuntime(model: ScriptedModel) {
+  const sandboxStarts: string[] = [];
+  const toolCalls: string[] = [];
+  const sandboxClient = {
+    backendId: "checkpoint-recorder",
+    create: async () => {
+      sandboxStarts.push("create");
+      throw new Error("a checkpoint started a sandbox");
+    },
+    resume: async () => {
+      sandboxStarts.push("resume");
+      throw new Error("a checkpoint resumed a sandbox");
+    },
+  };
+  const production = createProductionAgentRuntime({ model, sandboxClient });
+  const runtime: OpenGeniRuntime = {
+    ...production,
+    buildAgent: (...args) => {
+      const agent = production.buildAgent(...args);
+      for (const tool of agent.tools) {
+        if (tool.type !== "function") continue;
+        const invoke = tool.invoke.bind(tool);
+        tool.invoke = async (...invocation) => {
+          toolCalls.push(tool.name);
+          return await invoke(...invocation);
+        };
+      }
+      return agent;
+    },
+  };
+  return { runtime, sandboxStarts, toolCalls };
+}
 
 async function claimCompactionForAttempt(
   db: Parameters<typeof claimSessionWorkForAttempt>[0],
@@ -1061,200 +1132,261 @@ describe("standalone context compaction execution", () => {
     ).rejects.toMatchObject({ limitKind: "pending_approval_items" });
   });
 
-  test("compacts idle history without preparing tools, input, or a sandbox", async () => {
-    const suffix = crypto.randomUUID();
-    const access = await bootstrapWorkspace(client.db, {
-      accountExternalSource: "test",
-      accountExternalId: `account-${suffix}`,
-      accountName: "Compaction activity test",
-      workspaceExternalSource: "test",
-      workspaceExternalId: `workspace-${suffix}`,
-      workspaceName: "Compaction activity test",
-      subjectId: `subject-${suffix}`,
-    });
-    const grant = access.workspaceGrants[0]!;
-    const session = await createSession(client.db, {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId!,
-      initialMessage: "initial",
-      resources: [],
-      metadata: {},
-      model: "scripted-compactor",
-      reasoningEffort: "medium",
-      latencyMode: "standard",
-      sandboxBackend: "none",
-    });
-    await withWorkspaceRls(client.db, grant.workspaceId!, async (db) => {
-      await db.insert(schema.sessionHistoryItems).values([
-        {
-          accountId: grant.accountId,
-          workspaceId: grant.workspaceId!,
-          sessionId: session.id,
-          position: 0,
-          item: {
-            type: "message",
-            role: "user",
-            content: "build the queue correctly",
-          },
-        },
-        {
-          accountId: grant.accountId,
-          workspaceId: grant.workspaceId!,
-          sessionId: session.id,
-          position: 1,
-          item: {
-            type: "message",
-            role: "assistant",
-            status: "completed",
-            content: [
-              {
-                type: "output_text",
-                text: "working notes that should be summarized ".repeat(1_000),
-              },
-            ],
-          },
-        },
-      ]);
-    });
-    await requestSessionCompaction(client.db, grant.workspaceId!, session.id);
-
-    let compactionCalls = 0;
-    let forbiddenRuntimeCalls = 0;
-    const forbid = () => {
-      forbiddenRuntimeCalls += 1;
-      throw new Error("standalone compaction entered the agent/sandbox runtime");
-    };
-    let compactionRequest: { messages?: Array<{ role?: string; content?: string }> } | undefined;
-    const fakeClient = {
-      chat: {
-        completions: {
-          create: async (request: { messages?: Array<{ role?: string; content?: string }> }) => {
-            compactionRequest = request;
-            compactionCalls += 1;
-            return {
-              id: "chatcmpl-compaction",
-              usage: {
-                prompt_tokens: 1_234,
-                completion_tokens: 56,
-                total_tokens: 1_290,
-              },
-              choices: [
-                {
-                  message: {
-                    content:
-                      "The user is building a correct queue and the implementation is in progress.",
-                  },
-                  finish_reason: "stop",
-                },
-              ],
-            };
-          },
-        },
-      },
-    };
-    const runtime = {
-      configure: () => undefined,
-      resolveTurnModel: () => ({
-        client: fakeClient,
-        provider: {
-          id: "test-chat",
-          kind: "api-key",
-          api: "chat",
-          builtin: false,
-        },
-        configured: {
-          id: "scripted-compactor",
-          contextWindowTokens: 250_000,
-          effectiveContextWindowTokens: 250_000,
-          autoCompactLimitTokens: 225_000,
-          hostedWebSearch: false,
-          // The summarizer's route; its claim is recorded on the usage event.
-          residency: {
-            geography: "eu",
-            deploymentType: "self_hosted",
-            regions: [],
-            evidence: {
-              source: "operator_declaration",
-              reference: "compactor on internal-host-1",
-              verifiedAt: null,
+  test.each(["chat", "responses"] as const)(
+    "an idle checkpoint on a %s route summarizes on the prepared agent request without running a model turn",
+    async (api) => {
+      const suffix = crypto.randomUUID();
+      const access = await bootstrapWorkspace(client.db, {
+        accountExternalSource: "test",
+        accountExternalId: `account-${suffix}`,
+        accountName: "Compaction activity test",
+        workspaceExternalSource: "test",
+        workspaceExternalId: `workspace-${suffix}`,
+        workspaceName: "Compaction activity test",
+        subjectId: `subject-${suffix}`,
+      });
+      const grant = access.workspaceGrants[0]!;
+      const session = await createSession(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId!,
+        initialMessage: "initial",
+        resources: [],
+        metadata: {},
+        model: "scripted-compactor",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      });
+      await withWorkspaceRls(client.db, grant.workspaceId!, async (db) => {
+        await db.insert(schema.sessionHistoryItems).values([
+          {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId!,
+            sessionId: session.id,
+            position: 0,
+            item: {
+              type: "message",
+              role: "user",
+              content: "build the queue correctly",
             },
           },
-        },
-      }),
-      buildAgent: forbid,
-      prepareTools: forbid,
-      prepareInput: forbid,
-      runStream: forbid,
-      serializeApprovals: forbid,
-    } as unknown as OpenGeniRuntime;
-    const bus = new MemoryEventBus();
-    const activities = createActivityTestHarness({
-      settings: testSettings({
-        databaseUrl: shared.appUrl,
-        openaiModel: "scripted-compactor",
-        sandboxBackend: "none",
-      }),
-      db: client.db,
-      bus,
-      runtime,
-    });
+          {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId!,
+            sessionId: session.id,
+            position: 1,
+            item: {
+              type: "message",
+              role: "assistant",
+              status: "completed",
+              content: [
+                {
+                  type: "output_text",
+                  text: "working notes that should be summarized ".repeat(1_000),
+                },
+              ],
+            },
+          },
+        ]);
+      });
+      await requestSessionCompaction(client.db, grant.workspaceId!, session.id);
 
-    const attemptId = crypto.randomUUID();
-    const result = await activities.runAgentTurn({
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId!,
-      sessionId: session.id,
-      workflowId: `session-${session.id}`,
-      workflowRunId: crypto.randomUUID(),
-      attemptId,
-      trigger: { kind: "next" },
-    });
-
-    expect(result).toMatchObject({ status: "idle", attemptId });
-    if (result.status === "unclaimed") throw new Error("Compaction was not claimed");
-    const turn = await getSessionTurn(client.db, grant.workspaceId!, result.turnId);
-    expect(turn?.source).toBe("compaction");
-    expect(compactionCalls).toBe(1);
-    expect(compactionRequest?.messages?.[0]).toMatchObject({ role: "system" });
-    expect(compactionRequest?.messages?.at(-1)).toMatchObject({ role: "user" });
-    expect(forbiddenRuntimeCalls).toBe(0);
-    expect(await isSessionCompactionRequested(client.db, grant.workspaceId!, session.id)).toBe(
-      false,
-    );
-    expect(turn?.status).toBe("completed");
-    const activeHistory = await getActiveSessionHistoryItems(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-    );
-    expect(activeHistory.map((row) => row.item)).toEqual([
-      { type: "message", role: "user", content: "build the queue correctly" },
-      expect.objectContaining({
-        type: "message",
-        role: "user",
-        content: expect.stringContaining("The user is building a correct queue"),
-      }),
-    ]);
-    const events = await listSessionEvents(client.db, grant.workspaceId!, session.id, {
-      after: 0,
-      limit: 100,
-    });
-    expect(events.map((event) => event.type)).toContain("session.context.compaction.requested");
-    expect(events.map((event) => event.type)).toContain("session.context.compaction.started");
-    expect(events.map((event) => event.type)).toContain("session.context.compacted");
-    expect(events.map((event) => event.type)).toContain("turn.completed");
-    expect(events.filter((event) => event.type === "agent.model.usage")).toEqual([
-      expect.objectContaining({
-        payload: expect.objectContaining({
-          sourceKey: "chatcmpl-compaction",
+      // The idle checkpoint prepares the agent's ordinary request (instructions
+      // and tools) and summarizes on exactly that prefix, so it reads the chat's
+      // warm prompt cache; a chat route sends it through the route's own model.
+      // No ordinary model turn runs: the agent's model is never called. Both
+      // wires store the same compacted history.
+      const agentModel = new ScriptedModel("an idle checkpoint must not run a model turn");
+      const summaryText =
+        "The user is building a correct queue and the implementation is in progress.";
+      const summaryModel = new ScriptedModel([
+        {
+          id: "chatcmpl-compaction",
           inputTokens: 1_234,
-          outputTokens: 56,
-          processingResidency: { geography: "eu", deploymentType: "self_hosted", regions: [] },
+          outputText: summaryText,
+          // The route's chat model reports the finish reason; only `stop` is a summary.
+          providerData: { finish_reason: "stop" },
+        },
+      ]);
+      const responsesCheckpoints: Array<{ input: unknown[]; prepared: boolean }> = [];
+      const recorded = recordingCheckpointRuntime(agentModel);
+      const productionRuntime = recorded.runtime;
+      const runtime: OpenGeniRuntime = {
+        ...productionRuntime,
+        configure: () => undefined,
+        resolveTurnModel: () => ({
+          client: {} as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"],
+          model: summaryModel,
+          provider: {
+            id: "test-chat",
+            label: "Test chat",
+            kind: "api-key",
+            api,
+            builtin: false,
+          },
+          configured: {
+            id: "scripted-compactor",
+            label: "Scripted compactor",
+            providerId: "test-chat",
+            providerLabel: "Test chat",
+            api,
+            contextWindowTokens: 250_000,
+            effectiveContextWindowTokens: 250_000,
+            autoCompactTokenLimit: 225_000,
+            reasoningEffort: false,
+            hostedWebSearch: false,
+            // A Responses route reads its declared capabilities to build the agent.
+            ...(api === "responses"
+              ? {
+                  capabilities: {
+                    inputModalities: ["text"],
+                    latencyModes: [],
+                    reasoning: { runnable: false, efforts: [], summaries: [] },
+                    hostedTools: { imageGeneration: { runnable: false } },
+                  },
+                }
+              : {}),
+            // The summarizer's route; its claim is recorded on the usage event.
+            residency: {
+              geography: "eu",
+              deploymentType: "self_hosted",
+              regions: [],
+              evidence: {
+                source: "operator_declaration",
+                reference: "compactor on internal-host-1",
+                verifiedAt: null,
+              },
+            },
+          },
         }),
-      }),
-    ]);
-    expect(JSON.stringify(events)).not.toContain("internal-host-1");
-  });
+      };
+      const bus = new MemoryEventBus();
+      const activities = createActivityTestHarness({
+        settings: testSettings({
+          databaseUrl: shared.appUrl,
+          openaiModel: "scripted-compactor",
+          sandboxBackend: "none",
+        }),
+        db: client.db,
+        bus,
+        runtime,
+        // The Responses checkpoint request itself is covered by the prompt-prefix
+        // invariant suite; here it only has to answer with the same summary.
+        ...(api === "responses"
+          ? {
+              summarizeContextForCompaction: async (
+                _settings: unknown,
+                input: unknown[],
+                options: { preparedRequest?: unknown },
+              ) => {
+                responsesCheckpoints.push({
+                  input,
+                  prepared: options.preparedRequest !== undefined,
+                });
+                return "The user is building a correct queue and the implementation is in progress.";
+              },
+            }
+          : {}),
+      });
+
+      const attemptId = crypto.randomUUID();
+      const result = await activities.runAgentTurn({
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId!,
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+        trigger: { kind: "next" },
+      });
+
+      expect(result).toMatchObject({ status: "idle", attemptId });
+      if (result.status === "unclaimed") throw new Error("Compaction was not claimed");
+      const turn = await getSessionTurn(client.db, grant.workspaceId!, result.turnId);
+      expect(turn?.source).toBe("compaction");
+      expect(agentModel.calls).toBe(0);
+      // No sandbox started and no tool executed.
+      expect(recorded.sandboxStarts).toEqual([]);
+      expect(recorded.toolCalls).toEqual([]);
+      if (api === "responses") {
+        expect(summaryModel.calls).toBe(0);
+        expect(responsesCheckpoints).toHaveLength(1);
+        expect(responsesCheckpoints[0]!.prepared).toBe(true);
+        expect(responsesCheckpoints[0]!.input.at(-1)).toMatchObject({
+          role: "user",
+          content: COMPACTION_PROMPT,
+        });
+      } else {
+        expect(summaryModel.calls).toBe(1);
+        const compactionRequest = summaryModel.requests[0]!;
+        // The agent's own prefix: its instructions and tool surface.
+        expect(typeof compactionRequest.systemInstructions).toBe("string");
+        expect(String(compactionRequest.systemInstructions).length).toBeGreaterThan(0);
+        const compactionInput = compactionRequest.input as Array<Record<string, unknown>>;
+        expect(compactionInput[0]).toMatchObject({
+          role: "user",
+          content: "build the queue correctly",
+        });
+        // The ordinary request's input (stored history, then this turn's own
+        // continuation and context items), then the checkpoint prompt and, with
+        // tools, the text-only instruction.
+        expect(compactionRequest.tools.length).toBeGreaterThan(0);
+        expect(compactionInput.slice(-2)).toEqual([
+          { type: "message", role: "user", content: COMPACTION_PROMPT },
+          { type: "message", role: "user", content: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION },
+        ]);
+      }
+      expect(await isSessionCompactionRequested(client.db, grant.workspaceId!, session.id)).toBe(
+        false,
+      );
+      expect(turn?.status).toBe("completed");
+      const activeHistory = await getActiveSessionHistoryItems(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+      );
+      // The turn's context items, recorded before the checkpoint, stay ahead of
+      // the retained request and the summary, as on every prepared route.
+      expect(activeHistory.map((row) => row.item)).toEqual([
+        expect.objectContaining({
+          type: "message",
+          role: "developer",
+          content: expect.stringContaining("<opengeni_workspace_governance>"),
+        }),
+        expect.objectContaining({
+          type: "message",
+          role: "developer",
+          content: expect.stringContaining("<opengeni_skill_catalog>"),
+        }),
+        { type: "message", role: "user", content: "build the queue correctly" },
+        expect.objectContaining({
+          type: "message",
+          role: "user",
+          content: expect.stringContaining("The user is building a correct queue"),
+        }),
+      ]);
+      const events = await listSessionEvents(client.db, grant.workspaceId!, session.id, {
+        after: 0,
+        limit: 100,
+      });
+      expect(events.map((event) => event.type)).toContain("session.context.compaction.requested");
+      expect(events.map((event) => event.type)).toContain("session.context.compaction.started");
+      expect(events.map((event) => event.type)).toContain("session.context.compacted");
+      expect(events.map((event) => event.type)).toContain("turn.completed");
+      if (api === "chat")
+        expect(events.filter((event) => event.type === "agent.model.usage")).toEqual([
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              sourceKey: "chatcmpl-compaction",
+              inputTokens: 1_234,
+              outputTokens: summaryText.length,
+              processingResidency: { geography: "eu", deploymentType: "self_hosted", regions: [] },
+            }),
+          }),
+        ]);
+      expect(JSON.stringify(events)).not.toContain("internal-host-1");
+    },
+  );
 
   test("uses the injected summarizer when model resolution is unavailable", async () => {
     const suffix = crypto.randomUUID();
@@ -1788,7 +1920,7 @@ describe("standalone context compaction execution", () => {
       }),
       db: client.db,
       bus,
-      runtime,
+      ...standaloneChatCompaction(runtime),
     });
 
     const attemptId = crypto.randomUUID();
@@ -1841,6 +1973,172 @@ describe("standalone context compaction execution", () => {
         }),
       }),
     );
+  });
+
+  test("a prepared chat checkpoint that ends without a stop finish preserves active history", async () => {
+    const suffix = crypto.randomUUID();
+    const access = await bootstrapWorkspace(client.db, {
+      accountExternalSource: "test",
+      accountExternalId: `account-${suffix}`,
+      accountName: "Failed prepared chat compaction test",
+      workspaceExternalSource: "test",
+      workspaceExternalId: `workspace-${suffix}`,
+      workspaceName: "Failed prepared chat compaction test",
+      subjectId: `subject-${suffix}`,
+    });
+    const grant = access.workspaceGrants[0]!;
+    const session = await createSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      initialMessage: "initial",
+      resources: [],
+      metadata: {},
+      model: "scripted-compactor",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const originalItems = [
+      { type: "message", role: "user", content: "preserve this request" },
+      {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        // Short enough that trimming cannot shrink it, so the failure stands.
+        content: [{ type: "output_text", text: "work in progress" }],
+      },
+    ];
+    await withWorkspaceRls(client.db, grant.workspaceId!, async (db) => {
+      await db.insert(schema.sessionHistoryItems).values(
+        originalItems.map((item, position) => ({
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId!,
+          sessionId: session.id,
+          position,
+          item,
+        })),
+      );
+    });
+    await requestSessionCompaction(client.db, grant.workspaceId!, session.id);
+
+    // The route's chat model answers the prepared checkpoint with text that a
+    // content filter stopped: not a summary, whatever text came before it.
+    const agentModel = new ScriptedModel("a checkpoint must not run a model turn");
+    const summaryModel = new ScriptedModel([
+      {
+        id: "chatcmpl-filtered",
+        inputTokens: 100,
+        outputText: "A partial summary the filter cut off",
+        providerData: { finish_reason: "content_filter" },
+      },
+    ]);
+    const recorded = recordingCheckpointRuntime(agentModel);
+    const productionRuntime = recorded.runtime;
+    const runtime: OpenGeniRuntime = {
+      ...productionRuntime,
+      configure: () => undefined,
+      resolveTurnModel: () => ({
+        client: {} as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"],
+        model: summaryModel,
+        provider: {
+          id: "test-chat",
+          label: "Test chat",
+          kind: "api-key",
+          api: "chat",
+          builtin: false,
+        },
+        configured: {
+          id: "scripted-compactor",
+          label: "Scripted compactor",
+          providerId: "test-chat",
+          providerLabel: "Test chat",
+          api: "chat",
+          contextWindowTokens: 250_000,
+          effectiveContextWindowTokens: 250_000,
+          autoCompactTokenLimit: 225_000,
+          reasoningEffort: false,
+          hostedWebSearch: false,
+        },
+      }),
+    };
+    const activities = createActivityTestHarness({
+      settings: testSettings({
+        databaseUrl: shared.appUrl,
+        openaiModel: "scripted-compactor",
+        sandboxBackend: "none",
+      }),
+      db: client.db,
+      bus: new MemoryEventBus(),
+      runtime,
+    });
+
+    const attemptId = crypto.randomUUID();
+    const result = await activities.runAgentTurn({
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      trigger: { kind: "next" },
+    });
+
+    expect(result).toMatchObject({ status: "idle", attemptId });
+    if (result.status === "unclaimed") throw new Error("Compaction was not claimed");
+    // The checkpoint ran once on the prepared prefix, through the route's model.
+    expect(summaryModel.calls).toBe(1);
+    expect(summaryModel.requests[0]!.tools.length).toBeGreaterThan(0);
+    expect(agentModel.calls).toBe(0);
+    expect(recorded.sandboxStarts).toEqual([]);
+    expect(recorded.toolCalls).toEqual([]);
+    expect(await isSessionCompactionRequested(client.db, grant.workspaceId!, session.id)).toBe(
+      false,
+    );
+    // The active history is unchanged. As on every prepared route, the turn's
+    // context items were recorded before the checkpoint and stay after it.
+    expect(
+      (await getActiveSessionHistoryItems(client.db, grant.workspaceId!, session.id)).map(
+        (row) => row.item,
+      ),
+    ).toEqual([
+      ...originalItems,
+      expect.objectContaining({
+        type: "message",
+        role: "developer",
+        content: expect.stringContaining("<opengeni_workspace_governance>"),
+      }),
+      expect.objectContaining({
+        type: "message",
+        role: "developer",
+        content: expect.stringContaining("<opengeni_skill_catalog>"),
+      }),
+    ]);
+    const turn = await getSessionTurn(client.db, grant.workspaceId!, result.turnId);
+    expect(turn).toMatchObject({ source: "compaction", status: "failed" });
+    const events = await listSessionEvents(client.db, grant.workspaceId!, session.id, {
+      after: 0,
+      limit: 100,
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.context.compaction.skipped",
+        payload: { reason: "summarization_failed" },
+      }),
+    );
+    expect(
+      events.filter((event) => event.type === "session.context.compaction.requested"),
+    ).toHaveLength(1);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "turn.failed",
+        payload: expect.objectContaining({
+          code: "context_compaction_failed",
+          retryable: false,
+          recovery: "user_message",
+        }),
+      }),
+    );
+    expect(JSON.stringify(events)).not.toContain("A partial summary the filter cut off");
   });
 
   test("a definitive provider rejection trims history, or persists its record and message on the failure when trimming cannot help", async () => {
@@ -1960,7 +2258,7 @@ describe("standalone context compaction execution", () => {
         }),
         db: client.db,
         bus: new MemoryEventBus(),
-        runtime,
+        ...standaloneChatCompaction(runtime),
       });
       const attemptId = crypto.randomUUID();
       const result = await activities.runAgentTurn({
@@ -2153,7 +2451,7 @@ describe("standalone context compaction execution", () => {
       settings,
       db: client.db,
       bus,
-      runtime: makeRuntime(true),
+      ...standaloneChatCompaction(makeRuntime(true)),
       observability,
     });
 
@@ -2201,7 +2499,7 @@ describe("standalone context compaction execution", () => {
       settings,
       db: client.db,
       bus,
-      runtime: makeRuntime(false),
+      ...standaloneChatCompaction(makeRuntime(false)),
       observability,
     }).runAgentTurn({
       accountId: grant.accountId,
@@ -2327,7 +2625,7 @@ describe("standalone context compaction execution", () => {
       }),
       db: client.db,
       bus,
-      runtime,
+      ...standaloneChatCompaction(runtime),
     });
 
     const attemptId = crypto.randomUUID();
@@ -2491,7 +2789,7 @@ describe("standalone context compaction execution", () => {
       }),
       db: client.db,
       bus,
-      runtime,
+      ...standaloneChatCompaction(runtime),
     });
 
     const attemptId = crypto.randomUUID();
@@ -2682,37 +2980,21 @@ describe("standalone context compaction execution", () => {
           ? { error: sizeError() }
           : { outputText: "The accepted task is complete after checkpoint recovery." },
       ]);
-      let summaryCalls = 0;
       // The workspace preference must reach both the first run and the same-
       // turn continuation without reusing the pre-checkpoint usage anchor.
       await updateWorkspaceSettings(client.db, grant.workspaceId!, {
         modelCompactionThresholds: { "scripted-model": 95_000 },
       });
-      const summarizerClient = {
-        chat: {
-          completions: {
-            create: async () => {
-              summaryCalls += 1;
-              return {
-                id: "chatcmpl-post-compaction-checkpoint",
-                usage: {
-                  prompt_tokens: 321,
-                  completion_tokens: 12,
-                  total_tokens: 333,
-                },
-                choices: [
-                  {
-                    message: {
-                      content: "The active task and its durable completed work must continue.",
-                    },
-                    finish_reason: "stop",
-                  },
-                ],
-              };
-            },
-          },
+      // A chat route summarizes on the agent's prepared request through the
+      // route's own model.
+      const summaryModel = new ScriptedModel([
+        {
+          id: "chatcmpl-post-compaction-checkpoint",
+          inputTokens: 321,
+          outputText: "The active task and its durable completed work must continue.",
+          providerData: { finish_reason: "stop" },
         },
-      } as unknown as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"];
+      ]);
       const productionRuntime = createProductionAgentRuntime({ model: scriptedModel });
       let runStreamCalls = 0;
       const runtime: OpenGeniRuntime = {
@@ -2726,8 +3008,8 @@ describe("standalone context compaction execution", () => {
             api: "chat",
             builtin: false,
           },
-          client: summarizerClient,
-          model: scriptedModel,
+          client: {} as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"],
+          model: summaryModel,
           configured: {
             id: "scripted-model",
             label: "Scripted model",
@@ -2785,7 +3067,7 @@ describe("standalone context compaction execution", () => {
         });
         if (result.status === "unclaimed") throw new Error("User turn was not claimed");
         expect(runStreamCalls).toBe(2);
-        expect(summaryCalls).toBe(1);
+        expect(summaryModel.calls).toBe(1);
         expect(await getSessionTurn(client.db, grant.workspaceId!, result.turnId)).toMatchObject({
           source: "user",
           status: continuation === "byte" ? "completed" : "failed",
@@ -2827,7 +3109,7 @@ describe("standalone context compaction execution", () => {
       });
       if (result.status === "unclaimed") throw new Error("User turn was not claimed");
       expect(runStreamCalls).toBe(2);
-      expect(summaryCalls).toBe(1);
+      expect(summaryModel.calls).toBe(1);
       expect(await getSessionTurn(client.db, grant.workspaceId!, result.turnId)).toMatchObject({
         source: "user",
         status: "recovering",
@@ -3057,7 +3339,7 @@ describe("standalone context compaction execution", () => {
       }),
       db: client.db,
       bus,
-      runtime,
+      ...standaloneChatCompaction(runtime),
     });
 
     const attemptId = crypto.randomUUID();
@@ -3304,7 +3586,7 @@ describe("standalone context compaction execution", () => {
       }),
       db: client.db,
       bus: new MemoryEventBus(),
-      runtime,
+      ...standaloneChatCompaction(runtime),
     });
     const attemptId = crypto.randomUUID();
     const result = await activities.runAgentTurn({
@@ -4933,7 +5215,7 @@ describe("standalone context compaction execution", () => {
         }),
         db: client.db,
         bus: new MemoryEventBus(),
-        runtime,
+        ...standaloneChatCompaction(runtime),
       });
 
       const result = await activities.runAgentTurn({

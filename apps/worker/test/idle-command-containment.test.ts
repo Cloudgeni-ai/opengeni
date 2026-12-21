@@ -9,6 +9,7 @@ import { getSettings, type Settings } from "@opengeni/config";
 import {
   acquireLease,
   advanceWorkspaceGeneration,
+  advanceWorkspaceGenerationForDirectRequest,
   claimSessionWorkForAttempt,
   confirmDrainCold,
   createDb,
@@ -314,6 +315,98 @@ async function idleFixture(
   });
   await finishTurn(attempt);
   return { ...fixture, admission };
+}
+
+/** A singleton sandbox group whose only work is a workspace file transfer
+ * job an API request started and nobody follows any more: direct-owned, not
+ * a model-visible background command, under its own process holder. */
+async function directTransferJobFixture() {
+  const fixture = await idleFixture({ backend: "docker" });
+  // Settle the turn's own command, so only the transfer job remains.
+  const settled = await getRetainedProcess(db, {
+    workspaceId: fixture.workspaceId,
+    sessionId: fixture.attempt.sessionId,
+    processId: fixture.processId,
+  });
+  await settleRetainedProcess(db, {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sessionId: fixture.attempt.sessionId,
+    processId: fixture.processId,
+    expected: retainedProcessSettlementIdentity(settled!),
+    outcome: "exited",
+    exitCode: 0,
+    reason: "provider_exit_banner",
+    idleGraceMs: SETTINGS.sandboxIdleGraceMs,
+  });
+  const requestId = crypto.randomUUID();
+  const holderId = `direct:${requestId}`;
+  await admin`insert into sandbox_lease_holders
+    (account_id, lease_id, workspace_id, kind, holder_id, subject_id, last_heartbeat_at)
+    values (${fixture.accountId}, ${fixture.leaseId}, ${fixture.workspaceId}, 'direct',
+      ${holderId}, ${fixture.attempt.sessionId}, now())`;
+  await admin`update sandbox_leases set refcount = refcount + 1, liveness = 'warm'
+    where id = ${fixture.leaseId}`;
+  const direct = {
+    requestId,
+    holderId,
+    initiatorSubjectId: "subject-transfer",
+    sandboxGroupId: fixture.sandboxGroupId,
+    expectedEpoch: EPOCH,
+    expectedInstanceId: fixture.instanceId,
+    routeTargetId: null,
+    routeEpoch: 0,
+  };
+  const admission = await advanceWorkspaceGenerationForDirectRequest(db, {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sessionId: fixture.attempt.sessionId,
+    ...direct,
+    operation: "exec",
+  });
+  const jobId = crypto.randomUUID();
+  await retainWorkspaceMutationProcess(db, {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sessionId: fixture.attempt.sessionId,
+    processId: jobId,
+    providerSessionId: 9,
+    admissionId: admission.id,
+    admittedWorkspaceGeneration: admission.workspaceGeneration,
+    operation: "exec",
+    owner: { kind: "direct", ...direct },
+  });
+  await admin`update sandbox_retained_processes set
+    last_reconcile_outcome = 'provider_running', reconcile_attempts = 3
+    where id = ${jobId}`;
+  // The request that started the job ends; the job keeps running.
+  await releaseLeaseHolder(db, {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sandboxGroupId: fixture.sandboxGroupId,
+    kind: "direct",
+    holderId,
+    idleGraceMs: SETTINGS.sandboxIdleGraceMs,
+  });
+  return { ...fixture, jobId };
+}
+
+/** One poll of the job: a direct request that holds the box while it reads. */
+async function pollTransferJob(fixture: Awaited<ReturnType<typeof directTransferJobFixture>>) {
+  const holderId = `direct:${crypto.randomUUID()}`;
+  await admin`insert into sandbox_lease_holders
+    (account_id, lease_id, workspace_id, kind, holder_id, subject_id, last_heartbeat_at)
+    values (${fixture.accountId}, ${fixture.leaseId}, ${fixture.workspaceId}, 'direct',
+      ${holderId}, ${fixture.attempt.sessionId}, now())`;
+  await admin`update sandbox_leases set refcount = refcount + 1 where id = ${fixture.leaseId}`;
+  await releaseLeaseHolder(db, {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sandboxGroupId: fixture.sandboxGroupId,
+    kind: "direct",
+    holderId,
+    idleGraceMs: SETTINGS.sandboxIdleGraceMs,
+  });
 }
 
 /** Move every durable idleness fact of the fixture's group back in time. */
@@ -697,6 +790,43 @@ describe("idle command containment", () => {
       );
       expect(await enrollRetainedCommandContainment(db, scope(fixture))).toBeNull();
     }
+  }, 180_000);
+
+  test("an abandoned API-direct transfer job keeps its box past the holder TTL and is contained only after the idle window", async () => {
+    const fixture = await directTransferJobFixture();
+    // Every request holder is long stale; the job's process holder is not
+    // reaped and keeps the box warm.
+    await admin`update sandbox_lease_holders set last_heartbeat_at = now() - interval '10 minutes'
+      where lease_id = ${fixture.leaseId}`;
+    const drainable = await reapStaleLeaseHoldersGlobal(db, {
+      viewerHolderTtlMs: SETTINGS.sandboxViewerHolderTtlMs,
+      idleGraceMs: SETTINGS.sandboxIdleGraceMs,
+    });
+    expect(drainable).not.toContainEqual(
+      expect.objectContaining({ sandboxGroupId: fixture.sandboxGroupId }),
+    );
+    const [held] = await admin<{ liveness: string; holders: number }[]>`
+      select lease.liveness, (select count(*)::int from sandbox_lease_holders holder
+        where holder.lease_id = lease.id and holder.kind = 'process') as holders
+      from sandbox_leases lease where lease.id = ${fixture.leaseId}`;
+    expect(held).toEqual({ liveness: "warm", holders: 1 });
+
+    // Recently used: not contained.
+    expect(await enrollRetainedCommandContainment(db, scope(fixture))).toBeNull();
+    // Idle for the window, but a poll just now counts as use.
+    await idleFor(fixture, 31);
+    await pollTransferJob(fixture);
+    expect(await enrollRetainedCommandContainment(db, scope(fixture))).toBeNull();
+    // Nobody uses the session for the whole window: the existing idle
+    // containment stops the abandoned job's box, with no other bound.
+    await idleFor(fixture, 31);
+    const enrolled = await enrollRetainedCommandContainment(db, scope(fixture));
+    expect(enrolled?.mode).toBe("idle");
+    // The drain it enrolled is the transfer job's, the only active command.
+    expect(
+      (await readLease(db, fixture.workspaceId, fixture.sandboxGroupId))
+        ?.unobservableCommandDrainIds,
+    ).toEqual([fixture.jobId]);
   }, 180_000);
 
   test("paused recovery still keeps active attempts and recent activity", async () => {

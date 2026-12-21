@@ -75,6 +75,7 @@ import {
   type ModelsScopeLabels,
 } from "@opengeni/react/app/components/models/models-ui";
 import { OpenGeniCreditsRow } from "@/components/models/opengeni-credits-row";
+import { OrganizationDeploymentModelPrices } from "@/components/models/deployment-model-prices";
 import type { OpenGeniCredits } from "@/lib/opengeni-credits";
 import { ORGANIZATION_PROVIDER_META } from "@/components/models/provider-metadata";
 import {
@@ -369,9 +370,15 @@ export function OrganizationModelsList({
   onOpenAccount,
   onOpenWorkspace,
   onConnect,
+  deploymentModelPrices = false,
 }: {
   client: ChatClient<OpenGeniBrowserClient>;
   organizationId?: string | undefined;
+  /**
+   * Offer prices for the deployment's own unpriced models (owners and admins
+   * still only); off on a deployment that bills Opengeni credits.
+   */
+  deploymentModelPrices?: boolean;
   /** The defaults every workspace follows; owners and admins only, otherwise null. */
   organizationDefaults: OrganizationModelDefaultsState | null;
   /** The organization's account rules and every workspace's; owners and admins only, otherwise null. */
@@ -874,6 +881,10 @@ export function OrganizationModelsList({
           </p>
         )}
       </Section>
+
+      {administrator && organizationId && deploymentModelPrices ? (
+        <OrganizationDeploymentModelPrices client={client} organizationId={organizationId} />
+      ) : null}
 
       {organizationDefaults ? (
         <OrganizationDefaultsSection

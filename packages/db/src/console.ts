@@ -843,8 +843,8 @@ export async function consoleSessionCounts(
       await scopeWorkspace(tx, workspaceId);
       const [row] = await rawRows<{ sessions: string; last_at: Date | null }>(
         tx,
-        // Activity is the event cursor's (1878): an event does not advance
-        // sessions.updated_at (2074).
+        // Read the same activity as the session list, even when an event
+        // advances only the cursor and leaves sessions.updated_at alone.
         sql`select count(*) filter (where c.activity_at >= ${window.since}::timestamptz)::text as sessions,
             max(c.activity_at) as last_at
           from sessions s ${SESSION_ACTIVITY_JOIN}

@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 
 const root = resolve(import.meta.dir, "..");
 const signingKey = "synthetic-signing-key";
@@ -715,7 +715,7 @@ describe("exact-source canary interaction bundle", () => {
   });
 
   test("the image completeness gate rejects every missing cohort asset or sidecar", async () => {
-    const workflow = parse(await readFile(join(root, ".github/workflows/ci.yml"), "utf8"));
+    const workflow = YAML.parse(await readFile(join(root, ".github/workflows/ci.yml"), "utf8"));
     const step = workflow.jobs["api-image"].steps.find(
       (entry: { name?: string }) => entry.name === "Require complete exact-SHA canary agent bake",
     );
@@ -745,7 +745,7 @@ describe("exact-source canary interaction bundle", () => {
   });
 
   test("the approved API job stages only the exact unsigned bakes built before approval", async () => {
-    const workflow = parse(await readFile(join(root, ".github/workflows/ci.yml"), "utf8"));
+    const workflow = YAML.parse(await readFile(join(root, ".github/workflows/ci.yml"), "utf8"));
     const pack = workflow.jobs["api-agent-bake"].steps.find(
       (entry: { id?: string }) => entry.id === "pack",
     );

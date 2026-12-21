@@ -144,6 +144,7 @@ export type ComputeTurnDeps = Pick<
   | "terminalScopeId"
   | "adoptBackgroundCommand"
   | "abandonCommand"
+  | "retainInternalJob"
   | "settleBackgroundCommand"
   | "captureBackgroundCommandOutput"
   | "onOp"
@@ -1018,6 +1019,7 @@ export class ComputeSandboxSession extends SelfhostedSession {
         ? { adoptBackgroundCommand: turn.adoptBackgroundCommand }
         : {}),
       ...(turn.abandonCommand ? { abandonCommand: turn.abandonCommand } : {}),
+      ...(turn.retainInternalJob ? { retainInternalJob: turn.retainInternalJob } : {}),
       ...(turn.settleBackgroundCommand
         ? { settleBackgroundCommand: turn.settleBackgroundCommand }
         : {}),

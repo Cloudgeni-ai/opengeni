@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createZstdCompress, createZstdDecompress } from "node:zlib";
 import { readCompressedJsonLines, writeCompressedJsonLines } from "../src/compressed-json-lines";
 
 describe("compressed JSON lines", () => {
@@ -53,6 +57,55 @@ describe("compressed JSON lines", () => {
       );
       const read: string[] = [];
       for await (const line of readCompressedJsonLines(outer.path)) read.push(line);
+      expect(read).toEqual(lines);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("content repeated far apart is stored about once, and a default decoder reads it back", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "compressed-json-lines-"));
+    try {
+      // About 8 MiB of incompressible lines, written twice: the second copy starts
+      // further back than a level 9 default window reaches.
+      const block = Array.from({ length: 3072 }, () =>
+        JSON.stringify({ chunk: randomBytes(2048).toString("base64") }),
+      );
+      const lines = [...block, ...block];
+      const spool = await writeCompressedJsonLines(join(directory, "far.zst"), async (write) => {
+        for (const line of lines) await write(line);
+      });
+      const oneCopy = block.reduce((sum, line) => sum + line.length + 1, 0);
+      expect(spool.byteSize).toBeLessThan(oneCopy * 1.1);
+
+      const read: string[] = [];
+      for await (const line of readCompressedJsonLines(spool.path)) read.push(line);
+      expect(read).toEqual(lines);
+
+      // A decoder with default settings (as any other reader would use) accepts it.
+      const plain = join(directory, "far.jsonl");
+      await pipeline(
+        createReadStream(spool.path),
+        createZstdDecompress(),
+        createWriteStream(plain),
+      );
+      expect(await Bun.file(plain).text()).toBe(`${lines.join("\n")}\n`);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("files written with the previous settings still read back", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "compressed-json-lines-"));
+    try {
+      const lines = Array.from({ length: 500 }, (_, i) => JSON.stringify({ i }));
+      const path = join(directory, "old.zst");
+      const compress = createZstdCompress();
+      const done = pipeline(compress, createWriteStream(path));
+      compress.end(`${lines.join("\n")}\n`);
+      await done;
+      const read: string[] = [];
+      for await (const line of readCompressedJsonLines(path)) read.push(line);
       expect(read).toEqual(lines);
     } finally {
       await rm(directory, { recursive: true, force: true });
