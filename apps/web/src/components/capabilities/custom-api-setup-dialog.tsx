@@ -4,19 +4,24 @@ import {
   CheckCircle2Icon,
   ChevronDownIcon,
   KeyRoundIcon,
+  LogInIcon,
   Loader2Icon,
   SearchIcon,
   ShieldCheckIcon,
 } from "lucide-react";
-import type { FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
 import {
   customApiAuthenticationStepRequired,
   compatibleCustomApiConnections,
   customApiConnectionLabel,
   customApiPreviewDiff,
+  customApiSignInDomainBeforePreview,
+  customApiSignInRenewal,
+  connectionOwnership,
   type CustomApiFlowState,
 } from "@/components/capabilities/custom-api-flow";
+import { CustomApiOAuthAppForm } from "@/components/capabilities/custom-api-oauth-app-form";
 import { Badge } from "@opengeni/react/ui/badge";
 import { Button } from "@opengeni/react/ui/button";
 import {
@@ -30,7 +35,30 @@ import {
 import { Input } from "@opengeni/react/ui/input";
 import { Label } from "@opengeni/react/ui/label";
 import { cn } from "@opengeni/react/app/lib/utils";
-import type { ConnectionMetadata } from "@opengeni/react/app/types";
+import type {
+  ConnectionMetadata,
+  CustomApiOAuthApp,
+  SaveCustomApiOAuthAppRequest,
+} from "@opengeni/react/app/types";
+
+/**
+ * Signing in to a custom API with the member's own account, through the sign-in
+ * app an administrator set up for its provider domain.
+ */
+export type CustomApiSignIn = {
+  /** Apps by provider domain; null while not loaded (or not readable). */
+  apps: readonly CustomApiOAuthApp[] | null;
+  redirectUri: string | null;
+  /** Whether this person may set up or change sign-in apps (`capabilities:manage`). */
+  canConfigure: boolean;
+  signingIn: boolean;
+  savingApp: boolean;
+  onSignIn: (providerDomain: string) => void;
+  /** Stop waiting for the sign-in window (the person closed it or gave up). */
+  onCancelSignIn?: () => void;
+  onSaveApp: (providerDomain: string, request: SaveCustomApiOAuthAppRequest) => Promise<boolean>;
+  onDeleteApp: (app: CustomApiOAuthApp) => Promise<boolean>;
+};
 
 export function CustomApiSetupDialog({
   state,
@@ -43,10 +71,12 @@ export function CustomApiSetupDialog({
   onInstall,
   onBack,
   onToggleTool,
+  signIn,
 }: {
   state: CustomApiFlowState;
   connections: ConnectionMetadata[] | null;
   canManage: boolean;
+  signIn?: CustomApiSignIn | undefined;
   onOpenChange: (open: boolean) => void;
   onDraftChange: (patch: Partial<CustomApiFlowState["draft"]>) => void;
   onPreview: () => void;
@@ -55,10 +85,20 @@ export function CustomApiSetupDialog({
   onBack: () => void;
   onToggleTool: (toolId: string, selected: boolean) => void;
 }) {
-  const busy = ["previewing", "creating_connection", "installing"].includes(state.phase);
+  const busy =
+    ["previewing", "creating_connection", "installing"].includes(state.phase) ||
+    Boolean(signIn?.signingIn);
   const preview = state.preview;
-  const authNeeded = customApiAuthenticationStepRequired(state);
-  const providerDomain = preview?.providerDomain ?? domainFromDraft(state);
+  // A pending sign-in (including the preview that follows it) keeps the
+  // authentication step and its Cancel in control: the source cannot change
+  // under it, and no review of an older preview appears.
+  const signingIn = Boolean(signIn?.signingIn);
+  const authNeeded = customApiAuthenticationStepRequired(state) || signingIn;
+  const providerDomain = preview?.providerDomain ?? customApiSignInDomainBeforePreview(state);
+  // On Reconnect, the sign-in Connection that Sign in renews (its ownership is fixed).
+  const renewing = providerDomain
+    ? customApiSignInRenewal(state, connections, providerDomain)
+    : null;
   const knownConnections = state.connection
     ? [
         ...(connections ?? []).filter((connection) => connection.id !== state.connection?.id),
@@ -112,7 +152,7 @@ export function CustomApiSetupDialog({
           </div>
         ) : null}
 
-        {state.phase === "source" || state.phase === "previewing" ? (
+        {(state.phase === "source" || state.phase === "previewing") && !signingIn ? (
           <form className="grid gap-5" onSubmit={submitSource}>
             <div className="grid gap-1.5">
               <Label htmlFor="custom-api-url">API URL or domain</Label>
@@ -222,6 +262,9 @@ export function CustomApiSetupDialog({
             compatible={compatible}
             busy={busy}
             canManage={canManage}
+            providerDomain={providerDomain}
+            signIn={signIn}
+            renewing={renewing}
             onDraftChange={onDraftChange}
             onAuthenticate={onAuthenticate}
             onBack={onBack}
@@ -250,6 +293,9 @@ function AuthenticationStep({
   compatible,
   busy,
   canManage,
+  providerDomain,
+  signIn,
+  renewing,
   onDraftChange,
   onAuthenticate,
   onBack,
@@ -258,11 +304,18 @@ function AuthenticationStep({
   compatible: ConnectionMetadata[];
   busy: boolean;
   canManage: boolean;
+  providerDomain: string | null;
+  signIn: CustomApiSignIn | undefined;
+  renewing: ConnectionMetadata | null;
   onDraftChange: (patch: Partial<CustomApiFlowState["draft"]>) => void;
   onAuthenticate: () => void;
   onBack: () => void;
 }) {
   const preview = state.preview;
+  // While a sign-in is pending its ownership and credential source are fixed:
+  // the Connection it creates must be the one Install then uses, and Cancel
+  // must stay in reach until it settles.
+  const signingIn = Boolean(signIn?.signingIn);
   const detected = preview
     ? authDescription(preview)
     : "Authentication is needed before GraphQL introspection can finish.";
@@ -287,12 +340,14 @@ function AuthenticationStep({
               title="Personal"
               description="Your messages and personal automations"
               onClick={() => onDraftChange({ ownership: "personal", existingConnectionId: "" })}
+              disabled={signingIn}
             />
             <Choice
               selected={state.draft.ownership === "workspace"}
               title="Workspace"
               description="Authorized workspace members"
               onClick={() => onDraftChange({ ownership: "workspace", existingConnectionId: "" })}
+              disabled={signingIn}
             />
           </div>
         </fieldset>
@@ -304,6 +359,7 @@ function AuthenticationStep({
             title="Create a new Connection"
             description="Default and safest: never overwrite or silently reuse a sibling account"
             onClick={() => onDraftChange({ connectionMode: "new", existingConnectionId: "" })}
+            disabled={signingIn}
           />
           {compatible.length > 0 ? (
             <Choice
@@ -311,6 +367,7 @@ function AuthenticationStep({
               title="Use a compatible existing Connection"
               description="Only after you explicitly choose the exact visible account below"
               onClick={() => onDraftChange({ connectionMode: "existing" })}
+              disabled={signingIn}
             />
           ) : null}
         </fieldset>
@@ -321,6 +378,7 @@ function AuthenticationStep({
             <select
               id="custom-existing-connection"
               value={state.draft.existingConnectionId}
+              disabled={signingIn}
               onChange={(event) => onDraftChange({ existingConnectionId: event.target.value })}
               className="h-9 rounded-md border border-border bg-transparent px-3 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-input/30"
             >
@@ -334,8 +392,28 @@ function AuthenticationStep({
           </div>
         ) : null}
 
+        {signIn?.signingIn ? (
+          // A pending sign-in keeps its status and Cancel whatever else
+          // changes meanwhile: the found Connection switching the credential
+          // mode, the app list refreshing, or the preview that follows.
+          <PendingSignIn onCancel={signIn.onCancelSignIn} />
+        ) : state.draft.connectionMode === "new" && signIn && providerDomain ? (
+          <SignInPanel
+            state={state}
+            providerDomain={providerDomain}
+            signIn={signIn}
+            renewing={renewing}
+            busy={busy}
+            canManage={canManage}
+          />
+        ) : null}
+
         {state.draft.connectionMode === "new" ? (
-          <NewCredentialFields state={state} onDraftChange={onDraftChange} />
+          // Locked while a sign-in is pending: changing the method would hide
+          // the sign-in panel and its Cancel while the attempt keeps running.
+          <fieldset disabled={signingIn} className="min-w-0">
+            <NewCredentialFields state={state} onDraftChange={onDraftChange} />
+          </fieldset>
         ) : null}
       </div>
 
@@ -359,6 +437,137 @@ function AuthenticationStep({
             : "Retry preview with this Connection"}
         </Button>
       </DialogFooter>
+    </div>
+  );
+}
+
+/**
+ * Sign in with your own account, when an administrator set up a sign-in app for
+ * this API's provider domain (or set one up, for an administrator). Only an
+ * OAuth-shaped API offers it: a declared OAuth scheme, or a bearer token
+ * before the API could be read.
+ */
+/** A sign-in in progress: its status and the attempt's own Cancel. */
+function PendingSignIn({ onCancel }: { onCancel: (() => void) | undefined }) {
+  return (
+    <div className="grid gap-3 border-t border-border pt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" disabled>
+          <Loader2Icon className="animate-spin" />
+          Waiting for sign-in…
+        </Button>
+        {onCancel ? (
+          <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+            Cancel
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function SignInPanel({
+  state,
+  providerDomain,
+  signIn,
+  renewing,
+  busy,
+  canManage,
+}: {
+  state: CustomApiFlowState;
+  providerDomain: string;
+  signIn: CustomApiSignIn;
+  renewing: ConnectionMetadata | null;
+  busy: boolean;
+  canManage: boolean;
+}) {
+  const [configuring, setConfiguring] = useState(false);
+  const auth = state.preview?.auth;
+  const oauthShaped = auth ? auth.kind === "oauth2" : state.draft.authMethod === "bearer";
+  if (!oauthShaped || signIn.apps === null) return null;
+  const app =
+    signIn.apps.find((candidate) => candidate.providerDomain === providerDomain.toLowerCase()) ??
+    null;
+  if (!app && !signIn.canConfigure) return null;
+  if (configuring) {
+    return (
+      <CustomApiOAuthAppForm
+        providerDomain={providerDomain}
+        app={app}
+        redirectUri={signIn.redirectUri}
+        declaredScopes={auth?.kind === "oauth2" ? auth.scopes : []}
+        busy={signIn.savingApp}
+        onSave={(request) =>
+          void signIn.onSaveApp(providerDomain, request).then((saved) => {
+            if (saved) setConfiguring(false);
+          })
+        }
+        onDelete={async (stored) => {
+          const deleted = await signIn.onDeleteApp(stored);
+          if (deleted) setConfiguring(false);
+          return deleted;
+        }}
+        onCancel={() => setConfiguring(false)}
+      />
+    );
+  }
+  return (
+    <div className="grid gap-3 border-t border-border pt-4">
+      {app ? (
+        <>
+          <p className="text-xs leading-5 text-fg-muted">
+            {renewing
+              ? `Sign in again to renew ${customApiConnectionLabel(renewing)}. It stays ${
+                  connectionOwnership(renewing) === "personal"
+                    ? "your personal Connection"
+                    : "a workspace Connection"
+                }; use the same account. To use another account, paste a token below.`
+              : state.draft.ownership === "personal"
+                ? `Sign in to ${providerDomain} with your own account. Only you can use this Connection.`
+                : `Sign in to ${providerDomain} with an account the whole workspace will use.`}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              onClick={() => signIn.onSignIn(providerDomain)}
+              disabled={!canManage || busy}
+            >
+              <LogInIcon />
+              Sign in
+            </Button>
+            {signIn.canConfigure ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => setConfiguring(true)}
+              >
+                <KeyRoundIcon />
+                Sign-in app settings
+              </Button>
+            ) : null}
+          </div>
+          <p className="text-2xs leading-4 text-fg-subtle">Or paste a token below.</p>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs leading-5 text-fg-muted">
+            Let members sign in to {providerDomain} with their own accounts instead of pasting
+            tokens.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => setConfiguring(true)}
+          >
+            <KeyRoundIcon />
+            Set up sign-in
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -705,20 +914,23 @@ function Choice({
   title,
   description,
   onClick,
+  disabled = false,
 }: {
   selected: boolean;
   title: string;
   description: string;
   onClick: () => void;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={selected}
+      disabled={disabled}
       onClick={onClick}
       className={cn(
-        "rounded-xl border p-3 text-left",
+        "rounded-xl border p-3 text-left disabled:cursor-not-allowed disabled:opacity-60",
         selected ? "border-brand bg-brand/5" : "border-border bg-bg/50 hover:border-border-strong",
       )}
     >
@@ -778,16 +990,4 @@ function credentialValueLabel(
   if (auth?.kind === "oauth2") return "Bearer access token";
   if (auth?.kind === "http") return `${auth.scheme} credential`;
   return method === "api_key" ? "API credential value" : "Bearer token";
-}
-
-function domainFromDraft(state: CustomApiFlowState): string | null {
-  const raw = state.draft.graphqlEndpoint || state.draft.openApiUrl || state.draft.url;
-  if (!raw.trim()) return null;
-  try {
-    return new URL(
-      /^[a-z][a-z0-9+.-]*:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`,
-    ).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
 }

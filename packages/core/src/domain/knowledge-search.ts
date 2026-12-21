@@ -98,7 +98,9 @@ export async function searchKnowledgeEntries(
   }
   // Hybrid queries are natural language, not a conjunction of every synonym.
   // Keep lexical recall useful when embeddings or vector indexing are unavailable.
-  // Explicit keyword syntax and keyword-mode queries retain their exact semantics.
+  // Explicit keyword syntax and keyword-mode queries pass through unchanged; the
+  // keyword reader itself matches any meaningful word and ranks entries holding
+  // more, and rarer, query words first.
   const lexicalQuery =
     /^[\p{L}\p{N}\s]+$/u.test(request.query) && !/\bOR\b/i.test(request.query)
       ? [...new Set(request.query.trim().split(/\s+/u))].map((term) => `"${term}"`).join(" OR ")

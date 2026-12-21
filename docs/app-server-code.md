@@ -84,8 +84,11 @@ stored once per workspace by content
   runs code without tools or secrets with no viewer, is refused code with
   them, and doesn't see their run output.
 
-App packages don't carry server code yet: installing one drops it, and the
-installer publishes the code again.
+[App packages](app-packages.md#server-code) carry the version's code as an
+upload bundle (vault references, never their values). Install and upgrade
+publish it through the same checks as a publish; where it can't be published
+(no server code on the deployment, or secrets only an admin may list), an
+install leaves it out and reports why, and an upgrade stops with a conflict.
 
 ## Running a request
 
@@ -198,7 +201,10 @@ shows managers one line per affected collection or database.
   `tools` (separate from the page's `requestedTools`, which run as the
   viewer), routed to a connector account shared with the workspace. A
   personal account route is redirected to the shared one; without a shared
-  account the call fails with `shared_account_required`. A server without
+  account the call fails with `shared_account_required`. Another
+  workspace's account route in code installed from an app package runs on
+  the connector its version's `accountRoutes` binds it to
+  ([app packages](app-packages.md#server-code)). A server without
   accounts is allowed only when the workspace configures it with no
   connection at all: first-party servers (Opengeni, files, docs),
   host-authority connections and servers enabled from the capability

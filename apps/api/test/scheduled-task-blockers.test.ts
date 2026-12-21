@@ -264,6 +264,85 @@ describe("decideScheduledTaskBlocker", () => {
     expect(decision.message).not.toContain("waiting for a model account");
   });
 
+  test("a turn no subscription plan can run pauses at once, even after the owner was told", () => {
+    const planBlocked = {
+      code: "subscription_account_refused",
+      recoveryHint: "user" as const,
+      waitReason: null,
+      refusal: "entitlement",
+      model: "gpt-5.5",
+    };
+    const failed = run("failed", { error: "scheduled_turn_failed", turnFailure: planBlocked });
+    const decision = decideScheduledTaskBlocker(facts([run("succeeded"), failed]));
+    expect(decision).toMatchObject({
+      kind: "block",
+      state: "paused",
+      reason: "subscription_plan_excludes_model",
+      blockedRunId: failed.id,
+      notice: { payload: { title: "Schedule paused itself" } },
+    });
+    if (decision.kind !== "block") throw new Error("expected a block");
+    expect(decision.message).toBe(
+      "Its model isn't in the plan of any subscription it can use. Choose another model or connect a subscription whose plan includes it, then resume the schedule.",
+    );
+    // An owner already told about earlier failed runs is told again, now that
+    // the run says only a person can fix it.
+    const earlier = run("failed", { error: "scheduled_turn_failed" });
+    const later = run("failed", { error: "scheduled_turn_failed", turnFailure: planBlocked });
+    expect(
+      decideScheduledTaskBlocker(
+        facts([earlier, later], {
+          task: { schedule: daily },
+          review: review("notified", earlier.id),
+        }),
+      ),
+    ).toMatchObject({ kind: "block", state: "paused", reason: "subscription_plan_excludes_model" });
+  });
+
+  test("a turn failure that may clear by itself never pauses the schedule", () => {
+    const user = { recoveryHint: "user" as const, waitReason: null };
+    for (const turnFailure of [
+      // The one account it ran on refused; a later run may get another.
+      { ...user, code: "subscription_account_refused", refusal: "entitlement", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "sign_in", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "forbidden", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "access_lost", model: null },
+      { ...user, code: "codex_plan_entitlement", refusal: null, model: "gpt-5.5" },
+      // Its producer does not say a person must act.
+      {
+        code: "subscription_account_refused",
+        recoveryHint: null,
+        waitReason: null,
+        refusal: "entitlement",
+        model: "gpt-5.5",
+      },
+      {
+        code: "codex_usage_limit_reached",
+        recoveryHint: "reset" as const,
+        waitReason: null,
+        refusal: null,
+        model: null,
+      },
+      {
+        code: "provider_rate_limited",
+        recoveryHint: "wait" as const,
+        waitReason: "rate_limited",
+        refusal: null,
+        model: null,
+      },
+    ]) {
+      const failed = run("failed", { error: "scheduled_turn_failed", turnFailure });
+      expect(
+        decideScheduledTaskBlocker(
+          facts([run("succeeded"), failed], { task: { schedule: daily } }),
+        ),
+      ).toMatchObject({ kind: "block", state: "notified" });
+      expect(decideScheduledTaskBlocker(facts([run("succeeded"), failed]))).toMatchObject({
+        kind: "none",
+      });
+    }
+  });
+
   test("a daily, weekly or one-time schedule tells the owner on its first failed run", () => {
     for (const schedule of [
       daily,

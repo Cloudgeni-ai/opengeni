@@ -20,6 +20,7 @@ import type {
 
 import { type ConnectionUseAttribution } from "@opengeni/contracts/connection-authority";
 import {
+  CUSTOM_API_OAUTH_CREDENTIAL_ROLE,
   containsSecretReference,
   credentialHeadersHaveSecretReferences,
   isVaultCredentialConnection,
@@ -70,7 +71,14 @@ import { encryptEnvironmentValue } from "./environment-crypto";
 import type { Database } from "./database";
 import { withConnectionRefreshLock } from "./connection-refresh-lock";
 import {
+  loadCustomApiAppRefreshClient,
+  type CustomApiAppRefreshClient,
+} from "./custom-api-oauth-apps";
+import {
+  connectionGrantTokenEndpoint,
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
   effectiveConnectionOAuthClient,
+  formEncodedBasicAuthorization,
   isOperatorOAuthClientMaterial,
   operatorOAuthClient,
   storedOAuthClientValues,
@@ -962,11 +970,35 @@ export function buildConnectionTokenResolver(
     if (!key) {
       throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
     }
-    const refreshed = await measureMcpPhase("oauth_refresh", () =>
-      isIdJagCredential(cred.credential)
-        ? refreshAutoConnectedCredential(lockedDb, settings, cred, ref, options.refreshTransport)
-        : deps.refresh(cred, ref, settings, options.refreshTransport),
-    );
+    const refreshed = await measureMcpPhase("oauth_refresh", async () => {
+      if (isIdJagCredential(cred.credential))
+        return refreshAutoConnectedCredential(
+          lockedDb,
+          settings,
+          cred,
+          ref,
+          options.refreshTransport,
+        );
+      // A custom API sign-in refreshes with its app's current client, read
+      // here under the refresh lock: never a copy stored with the connection.
+      const binding =
+        cred.kind === "oauth2" ? effectiveConnectionOAuthClient(settings, cred) : null;
+      const customApiApp =
+        binding?.source === "custom_api_app"
+          ? await loadCustomApiAppRefreshClient(lockedDb, key, {
+              accountId: cred.accountId,
+              workspaceId: cred.workspaceId,
+              providerDomain: binding.providerDomain,
+            })
+          : undefined;
+      return deps.refresh(
+        cred,
+        ref,
+        settings,
+        options.refreshTransport,
+        customApiApp === undefined ? {} : { customApiApp },
+      );
+    });
     const refreshRecord: ConnectionTokenRefreshInput = {
       id: cred.id,
       version: cred.version,
@@ -1128,9 +1160,7 @@ export function buildConnectionTokenResolver(
   const checkGrantSiblings = async (cred: ConnectionCredentialForBroker): Promise<void> => {
     if (!deps.findGrantReauthSiblings) return;
     // The endpoint and client the refresh itself used.
-    const family = oauthGrantFamilyForTokenEndpoint(
-      stringValue(cred.credential.token_endpoint) ?? stringValue(cred.metadata.tokenEndpoint),
-    );
+    const family = oauthGrantFamilyForTokenEndpoint(connectionGrantTokenEndpoint(settings, cred));
     const clientId = stringValue(cred.credential.client_id) ?? stringValue(cred.metadata.clientId);
     if (!family || !clientId) return;
     const siblings = await deps.findGrantReauthSiblings(db, {
@@ -1852,6 +1882,7 @@ export async function refreshOAuthConnectionCredential(
   ref: McpServerConnectionRef,
   settings: Settings,
   transportOptions: RefreshTransportOptions = {},
+  clients: RefreshClientSources = {},
 ): Promise<{
   credential: Record<string, unknown>;
   expiresAt: Date | null;
@@ -1875,7 +1906,7 @@ export async function refreshOAuthConnectionCredential(
   // The client this refresh authenticates as decides the secret, the auth
   // method and where they may be sent. A stored client ID alone never selects
   // a deployment client: an authorization server can hand out any client ID.
-  const client = personalGitHub ? null : refreshClient(settings, cred, stored);
+  const client = personalGitHub ? null : refreshClient(settings, cred, stored, clients);
   const tokenEndpoint = personalGitHub ? PERSONAL_GITHUB_TOKEN_URL : client?.tokenEndpoint;
   if (!refreshToken || !tokenEndpoint) {
     throw new ConnectionNotRefreshableError("connection has no refresh token endpoint");
@@ -1935,7 +1966,12 @@ export async function refreshOAuthConnectionCredential(
   if (clientSecret && authMethod === "client_secret_post") {
     body.set("client_secret", clientSecret);
   } else if (clientId && clientSecret && authMethod === "client_secret_basic") {
-    headers.authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    // A custom API sign-in app is a client an administrator registered with
+    // an arbitrary server: encode as RFC 6749 section 2.3.1 says. Deployment
+    // clients keep the encoding their providers already accept.
+    headers.authorization = client?.formEncodedBasic
+      ? formEncodedBasicAuthorization(clientId, clientSecret)
+      : `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
   }
   const resource =
     ref.resource ?? stringValue((cred.credential as { resource?: unknown }).resource);
@@ -1951,7 +1987,14 @@ export async function refreshOAuthConnectionCredential(
   // A grant whose provider needs the scope again on refresh (Microsoft Entra
   // ID refresh tokens span resources) recorded it when it was authorized.
   const refreshScope = stringValue((cred.credential as { refresh_scope?: unknown }).refresh_scope);
-  if (ref.scopes?.length && scopeParameterSupported) {
+  // A custom API sign-in asks again for exactly the scopes it was signed in
+  // with (its app's, such as offline_access openid profile beside the API's
+  // own). The reference names only the scopes the API document declares;
+  // sending those alone would drop the rest from the refreshed grant.
+  const customApiSignIn = cred.metadata.credentialRole === CUSTOM_API_OAUTH_CREDENTIAL_ROLE;
+  if (customApiSignIn && refreshScope && scopeParameterSupported) {
+    body.set("scope", refreshScope);
+  } else if (ref.scopes?.length && scopeParameterSupported) {
     body.set("scope", ref.scopes.join(" "));
   } else if (refreshScope && scopeParameterSupported) {
     body.set("scope", refreshScope);
@@ -1993,7 +2036,11 @@ export async function refreshOAuthConnectionCredential(
   }
   const expiresAt = expiresAtFromTokenResponse(payload, cred.expiresAt);
   const scopeText = stringValue(payload.scope);
-  const returnedScopes = scopeText?.split(/[\s,]+/).filter(Boolean) ?? [];
+  // RFC 6749 section 3.3 separates scopes with spaces and allows a comma in a
+  // name. A custom API sign-in follows it exactly; other providers keep the
+  // comma splitting some of them rely on.
+  const returnedScopes =
+    scopeText?.split(customApiSignIn ? /\s+/u : /[\s,]+/).filter(Boolean) ?? [];
   // A successful Microsoft refresh proves offline access, although Microsoft
   // reports only access-token permissions in the response's scope field.
   if (
@@ -2033,6 +2080,10 @@ export async function refreshOAuthConnectionCredential(
         }
       : {}),
     ...(refreshTokenExpiresAt ? { refresh_token_expires_at: refreshTokenExpiresAt } : {}),
+    // A custom API sign-in's credential names no real token endpoint, so a
+    // release that reads no binding never refreshes it; this repairs one an
+    // unreleased build of #9111 wrote with the app's endpoint.
+    ...(client?.customApiApp ? { token_endpoint: CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT } : {}),
   };
   return {
     credential: nextCredential,
@@ -2163,6 +2214,22 @@ type RefreshClient = {
   clientSecret?: string;
   authMethod?: string;
   tokenEndpoint?: string;
+  /** HTTP Basic with each part form-encoded first (RFC 6749 section 2.3.1). */
+  formEncodedBasic?: boolean;
+  /** The workspace's custom API sign-in app (`custom_api_app`). */
+  customApiApp?: true;
+};
+
+/**
+ * Clients a refresh may need that live in the database rather than settings,
+ * read by the caller under the refresh lock.
+ */
+export type RefreshClientSources = {
+  /**
+   * The workspace's custom API sign-in app for a connection bound to one
+   * (`custom_api_app`): null when the app is gone, absent when not read.
+   */
+  customApiApp?: CustomApiAppRefreshClient | null;
 };
 
 /**
@@ -2182,8 +2249,40 @@ function refreshClient(
   settings: Settings,
   cred: ConnectionCredentialForBroker,
   stored: StoredOAuthClientValues,
+  clients: RefreshClientSources,
 ): RefreshClient {
   const binding = effectiveConnectionOAuthClient(settings, cred);
+  if (binding.source === "custom_api_app") {
+    const app = clients.customApiApp;
+    if (app === undefined) {
+      throw new ConnectionRefreshHttpError(
+        503,
+        "client_unavailable",
+        "the custom API sign-in app was not read for this refresh",
+      );
+    }
+    // The administrator removed the app (even if they set it up again, with
+    // the same client or not), or replaced its client or token endpoint: this
+    // refresh token belongs to a client that is gone, and only a new sign-in
+    // helps.
+    if (
+      app === null ||
+      app.generation !== binding.appGeneration ||
+      binding.providerDomain !== cred.providerDomain.toLowerCase() ||
+      app.clientId !== binding.clientId ||
+      app.tokenEndpoint !== binding.tokenEndpoint
+    ) {
+      throw new ConnectionRefreshHttpError(401, "client_unavailable");
+    }
+    return {
+      clientId: app.clientId,
+      ...(app.clientSecret ? { clientSecret: app.clientSecret } : {}),
+      authMethod: app.authMethod,
+      tokenEndpoint: binding.tokenEndpoint,
+      formEncodedBasic: true,
+      customApiApp: true,
+    };
+  }
   if (binding.source === "connection") {
     const deploymentMaterial = isOperatorOAuthClientMaterial(settings, stored);
     return {

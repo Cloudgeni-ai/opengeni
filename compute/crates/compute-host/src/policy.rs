@@ -132,6 +132,32 @@ pub(super) fn memory_total_mib(
     Ok(Some(mib))
 }
 
+/// How many seconds an agent asked to stop as its machine goes down
+/// spends saving its sandboxes' VMs at most, unless the operator chooses
+/// (ADR 50). 100 sandboxes of 512 MiB reached Saved in 30.7 s on the
+/// measured nested host and 3.8 s on bare metal (docs/measurements.md),
+/// about 1.6 and 13 GiB of guest memory a second, so a minute saves some
+/// 100 GiB on the slower host, and leaves room under the unit's
+/// 90-second stop timeout for the rest of the agent's stop.
+pub(super) const GOING_DOWN_SAVE_SECS: u64 = 60;
+
+/// The seconds an agent asked to stop as its machine goes down spends
+/// saving VMs at most: `--going-down-save-secs` where given, else
+/// `COMPUTE_GOING_DOWN_SAVE_SECS` (`env`) where that is set and not empty,
+/// as a fleet host's `host.env` may set it, else
+/// [`GOING_DOWN_SAVE_SECS`]. 0 saves none, as before ADR 50.
+pub(super) fn going_down_save_secs(flag: Option<u64>, env: Option<&str>) -> anyhow::Result<u64> {
+    if let Some(secs) = flag {
+        return Ok(secs);
+    }
+    let Some(text) = env.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(GOING_DOWN_SAVE_SECS);
+    };
+    text.parse::<u64>().with_context(|| {
+        format!("COMPUTE_GOING_DOWN_SAVE_SECS={text} is not a whole number of seconds")
+    })
+}
+
 /// Bytes of guest memory the host promises its sandboxes at once:
 /// `capacity_mib` if given, else the huge-page pool where guest memory
 /// lives in it (nothing else on the host uses it), else the `total` bytes
@@ -770,6 +796,24 @@ mod tests {
         assert_eq!(vm_oom_score_adj(None, None).unwrap(), None);
         for wrong in ["1001", "-1000", "abc", "1e3", "500.5"] {
             assert!(vm_oom_score_adj(None, Some(wrong)).is_err(), "{wrong}");
+        }
+    }
+    /// Saving before the machine goes down takes the flag's budget, else
+    /// `host.env`'s line, which left blank keeps the default; 0 turns it
+    /// off, and anything but a whole number of seconds is an error.
+    #[test]
+    fn the_going_down_save_is_the_flag_else_a_set_host_env_line_else_a_minute() {
+        assert_eq!(going_down_save_secs(Some(5), Some("120")).unwrap(), 5);
+        assert_eq!(going_down_save_secs(Some(0), Some("120")).unwrap(), 0);
+        assert_eq!(going_down_save_secs(None, Some("120")).unwrap(), 120);
+        assert_eq!(going_down_save_secs(None, Some(" 120\n")).unwrap(), 120);
+        assert_eq!(going_down_save_secs(None, Some("0")).unwrap(), 0);
+        assert_eq!(going_down_save_secs(None, Some("")).unwrap(), 60);
+        assert_eq!(going_down_save_secs(None, Some("  ")).unwrap(), 60);
+        assert_eq!(going_down_save_secs(None, None).unwrap(), 60);
+        assert_eq!(GOING_DOWN_SAVE_SECS, 60);
+        for wrong in ["abc", "-1", "1.5", "60s", "1e3"] {
+            assert!(going_down_save_secs(None, Some(wrong)).is_err(), "{wrong}");
         }
     }
 }

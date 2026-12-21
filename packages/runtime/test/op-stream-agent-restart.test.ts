@@ -39,7 +39,7 @@ function rig(
     defaultScript?: (exec: ExecRequest) => FakeOpScript;
     /** "turn": a turn's ledger adoption; "direct": a caller without a turn
      * records only abandoned commands; "failing": recording fails. */
-    ledger?: "turn" | "direct" | "failing";
+    ledger?: "turn" | "direct" | "internal" | "failing";
     /** Delay of the nth admission (0-based). */
     admissionDelayMs?: (call: number) => number;
     /** The connection generation the nth admission (0-based) reads; 1. */
@@ -138,7 +138,12 @@ function rig(
       return { data: ControlResponse.encode(response).finish() };
     },
   }));
-  const adoptions: { connectionInstanceId: string; opId: string; abandoned?: boolean }[] = [];
+  const adoptions: {
+    connectionInstanceId: string;
+    opId: string;
+    abandoned?: boolean;
+    purpose?: string;
+  }[] = [];
   const record = async (input: (typeof adoptions)[number]) => {
     if (options.ledger === "failing") throw new Error("ledger unavailable");
     adoptions.push(input);
@@ -198,7 +203,18 @@ function rig(
     },
     ...(options.ledger === "direct"
       ? { abandonCommand: async (input) => await record({ ...input }) }
-      : { adoptBackgroundCommand: record }),
+      : options.ledger === "internal"
+        ? {
+            // Internal job custody only: a visible ledger row would fail.
+            retainInternalJob: async (input) => await record({ ...input }),
+            adoptBackgroundCommand: async () => {
+              throw new Error("never a visible command");
+            },
+            abandonCommand: async () => {
+              throw new Error("never a visible command");
+            },
+          }
+        : { adoptBackgroundCommand: record }),
     opStream: { transport, ackIntervalMs: 20, silenceTimeoutMs: 120, reconnectHoldMs: 600 },
   });
   /** A client on the old connection, as the session's recovery reads use. */
@@ -304,6 +320,40 @@ describe("an exec whose agent restarts", () => {
       expect.objectContaining({ connectionInstanceId: OLD, opId, abandoned: true }),
     ]);
     // Never repeated on the new agent.
+    expect(runners.get(NEW)!.runs.has(opId)).toBe(false);
+  });
+
+  test("an internal transfer job whose agent is replaced stays internal, never a visible command", async () => {
+    let restarted = false;
+    const context = rig({
+      ledger: "internal",
+      onRequest: (request) => {
+        if (request.op?.$case === "opAttach" && !restarted) {
+          restarted = true;
+          context.restart();
+        }
+      },
+    });
+    const { session, runners, adoptions } = context;
+    const opId = "call_restart_transfer:0";
+    runners.get(OLD)!.script(opId, { frames: [], live: true, holdUntilCancel: true });
+
+    const error = await runWithToolCallCorrelation("call_restart_transfer", () =>
+      session.execRetainedJob({ cmd: "bash run.sh", yieldTimeMs: 5_000 }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expectOutcomeUnknown(error, { startConfirmed: true, stopRequested: true });
+    // Handed over once, to internal custody, with the stop request.
+    expect(adoptions).toEqual([
+      expect.objectContaining({
+        connectionInstanceId: OLD,
+        opId,
+        abandoned: true,
+        purpose: "workspace_transfer",
+      }),
+    ]);
     expect(runners.get(NEW)!.runs.has(opId)).toBe(false);
   });
 

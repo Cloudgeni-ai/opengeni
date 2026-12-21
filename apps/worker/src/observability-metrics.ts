@@ -2743,6 +2743,9 @@ export const RETAINED_PROCESS_RECONCILIATION_OUTCOMES = [
   "quarantined_binding_missing",
   "quarantined_binding_mismatch",
   "defer_failed",
+  "workspace_transfer_completed",
+  "workspace_transfer_mismatch",
+  "workspace_transfer_not_a_dispatched_save",
 ] as const;
 
 export type RetainedProcessReconciliationOutcome =

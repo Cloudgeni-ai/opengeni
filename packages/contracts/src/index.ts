@@ -63,7 +63,10 @@ import {
   AzureOpenAIEndpoint,
   CompatibleModelApi,
   CompatibleModelApiKey,
+  CompatibleModelApiVersion,
+  CompatibleModelAuthHeader,
   CompatibleModelBaseUrl,
+  compatibleModelRequestOptionsRefusal,
   CompatibleModelName,
   DirectModelName,
   CompatibleModelReasoning,
@@ -4350,6 +4353,64 @@ export const ModelPriceBasisModelsResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type ModelPriceBasisModelsResponse = z.infer<typeof ModelPriceBasisModelsResponse>;
 
+/**
+ * A model the deployment itself configures (its built-in OpenAI or Azure
+ * OpenAI route, or a deployment registry provider), with the price the
+ * organization gave it. The organization's price is used only while the
+ * deployment leaves the model unpriced (`deploymentPriced: false`); it
+ * feeds usage estimates, Insights, task limits and allowances counting
+ * unbilled usage, and is never a charge.
+ */
+export const OrganizationDeploymentModel = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The product model id, such as an Azure deployment name. */
+    id: primitives.string,
+    label: primitives.string,
+    upstreamModelId: primitives.string,
+    /** Served by Azure OpenAI: a base-model price may name a deployment type. */
+    azureOpenAI: z.boolean(),
+    /**
+     * The deployment prices the model itself (an operator
+     * `OPENGENI_MODEL_PRICING_JSON` entry, a registry or catalogue rate), so
+     * the organization's price is not used.
+     */
+    deploymentPriced: z.boolean(),
+    /** The organization's price, or null. */
+    listPrice: ConnectedModelListPrice.nullable(),
+    /** Whether the model's usage gets a cost estimate. */
+    listPriceKnown: z.boolean(),
+    /** The version a price change names; 0 when the organization never priced it. */
+    version: primitives.nonnegativeInteger,
+  }),
+);
+export type OrganizationDeploymentModel = z.infer<typeof OrganizationDeploymentModel>;
+export const OrganizationDeploymentModelsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    models: z.array(OrganizationDeploymentModel),
+    /** Catalogue models with a known list rate that a model can be priced from. */
+    priceBasisModelIds: z.array(primitives.string),
+  }),
+);
+export type OrganizationDeploymentModelsResponse = z.infer<
+  typeof OrganizationDeploymentModelsResponse
+>;
+/**
+ * Set or clear (null) what the organization's usage of a deployment model
+ * costs. `expectedVersion` is the model's `version` as last read (0 before
+ * its first price).
+ */
+export const SetOrganizationDeploymentModelListPriceRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      expectedVersion: primitives.nonnegativeInteger,
+      listPrice: ConnectedModelListPrice.nullable(),
+    })
+    .strict(),
+);
+export type SetOrganizationDeploymentModelListPriceRequest = z.infer<
+  typeof SetOrganizationDeploymentModelListPriceRequest
+>;
+
 export const OrganizationModelProviderKind = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "vercel_gateway",
@@ -4574,6 +4635,13 @@ export const OrganizationCompatibleEndpoint = /* @__PURE__ */ defineSchema(() =>
     label: primitives.nullableString,
     /** Whether requests carry an API key; false for an endpoint that needs none. */
     hasKey: z.boolean(),
+    /**
+     * How requests carry the key: `Authorization: Bearer` (the default) or
+     * an `api-key` header. Absent from older servers, which send a bearer.
+     */
+    authHeader: CompatibleModelAuthHeader.optional(),
+    /** The `api-version` query parameter every request carries; null when none. */
+    apiVersion: primitives.nullableString.optional(),
     /** The endpoint's active models. */
     models: z.array(OrganizationCompatibleEndpointModel),
     createdAt: primitives.dateTime,
@@ -4600,7 +4668,10 @@ export type OrganizationCompatibleEndpointsResponse = z.infer<
  * Ollama or LM Studio server: its requests then carry no Authorization
  * header. `baseUrl` must be public HTTPS unless the deployment allows
  * private network targets (self-host), where http and private, LAN and
- * localhost addresses work too.
+ * localhost addresses work too. `authHeader: "api_key_header"` sends the key
+ * as an `api-key` header instead of `Authorization: Bearer`, and
+ * `apiVersion` adds an `api-version` query parameter to every request, as
+ * Azure AI Foundry's model inference endpoints expect.
  */
 export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -4617,8 +4688,15 @@ export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defin
         .regex(/^[^\r\n|]+$/)
         .optional(),
       reasoning: CompatibleModelReasoning.nullable().optional(),
+      authHeader: CompatibleModelAuthHeader.optional(),
+      apiVersion: CompatibleModelApiVersion.optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine((value, ctx) => {
+      const refusal = compatibleModelRequestOptionsRefusal(value.baseUrl, value);
+      if (refusal)
+        ctx.addIssue({ code: "custom", path: [refusal.field], message: refusal.message });
+    }),
 );
 export type CreateOrganizationCompatibleEndpointRequest = z.input<
   typeof CreateOrganizationCompatibleEndpointRequest
@@ -8531,18 +8609,48 @@ export const CreateFileUploadRequest = /* @__PURE__ */ defineSchema(() =>
      * Ignored for anything that isn't text.
      */
     pastedText: PastedTextInfo.optional(),
+    /**
+     * The uploader can send the file in signed parts. A large file then gets
+     * `parts` in the response instead of one PUT, so it can exceed what one
+     * PUT to the storage backend accepts (5 GB on S3) and a failed part can be
+     * sent again on its own.
+     */
+    multipart: primitives.boolean.optional(),
   }),
 );
 export type CreateFileUploadRequest = z.infer<typeof CreateFileUploadRequest>;
+
+/** One signed part PUT of a file upload: the file's bytes from `offset` for
+ * `sizeBytes`, sent with `requiredHeaders`. */
+export const FileUploadPart = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    partNumber: primitives.positiveInteger,
+    offset: primitives.nonnegativeInteger,
+    sizeBytes: primitives.positiveInteger,
+    url: z.string().url(),
+    requiredHeaders: z.record(primitives.string, primitives.string),
+  }),
+);
+export type FileUploadPart = z.infer<typeof FileUploadPart>;
 
 export const CreateFileUploadResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     fileId: primitives.uuid,
     uploadId: primitives.uuid,
+    /** The one PUT that uploads the file. With `parts`, the first part's URL:
+     * upload every part instead. */
     putUrl: z.string().url(),
     requiredHeaders: z.record(primitives.string, primitives.string),
     expiresAt: primitives.string,
+    /** The largest file this upload accepts: what the storage backend stores
+     * per object for an uploader that sends parts, else one PUT's limit. */
     maxSizeBytes: primitives.positiveInteger,
+    /**
+     * Present only when the request set `multipart` and the file is large
+     * enough to upload in parts: PUT each part's byte range to its URL (in
+     * any order, any part again after a failure), then complete the upload.
+     */
+    parts: z.array(FileUploadPart).optional(),
     /** Who will be able to open the file once it is uploaded. */
     access: FileAccess.optional(),
   }),
@@ -17880,6 +17988,97 @@ export const ApiIntegrationOAuthStartRequest = /* @__PURE__ */ defineSchema(() =
 );
 export type ApiIntegrationOAuthStartRequest = z.infer<typeof ApiIntegrationOAuthStartRequest>;
 
+/**
+ * A custom API's own OAuth 2.0 authorization-code app, configured by a
+ * workspace administrator per API provider domain (docs/capabilities.md,
+ * "Custom API sign-in"). Members then sign in to the API with their own
+ * account. The client secret is write-only: responses say only whether one is
+ * stored.
+ */
+export const CustomApiOAuthTokenEndpointAuthMethod = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["client_secret_post", "client_secret_basic", "none"]),
+);
+export type CustomApiOAuthTokenEndpointAuthMethod = z.infer<
+  typeof CustomApiOAuthTokenEndpointAuthMethod
+>;
+
+export const CUSTOM_API_OAUTH_CREDENTIAL_ROLE = "custom_api_oauth" as const;
+
+export const CustomApiOAuthApp = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    providerDomain: z.string().min(1).max(253),
+    authorizationUrl: z.string().url().max(2048),
+    tokenUrl: z.string().url().max(2048),
+    clientId: z.string().min(1).max(512),
+    /** Whether a client secret is stored. The secret itself is never returned. */
+    hasClientSecret: z.boolean(),
+    tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod,
+    scopes: z.array(z.string().min(1).max(512)).min(1).max(64),
+    /** Whether sign-in and refresh send the RFC 8707 `resource` parameter. */
+    sendResourceParameter: z.boolean(),
+    resource: z.string().url().max(2048).nullable(),
+    /** The callback URL to register with the authorization server. */
+    redirectUri: z.string().url(),
+    version: z.number().int().positive(),
+    createdAt: primitives.string,
+    updatedAt: primitives.string,
+  }),
+);
+export type CustomApiOAuthApp = z.infer<typeof CustomApiOAuthApp>;
+
+export const ListCustomApiOAuthAppsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    apps: z.array(CustomApiOAuthApp),
+    /** The callback URL to register with every app's authorization server. */
+    redirectUri: z.string().url(),
+  }),
+);
+export type ListCustomApiOAuthAppsResponse = z.infer<typeof ListCustomApiOAuthAppsResponse>;
+
+export const SaveCustomApiOAuthAppRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      authorizationUrl: z.string().url().max(2048),
+      tokenUrl: z.string().url().max(2048),
+      clientId: z.string().trim().min(1).max(512),
+      /**
+       * A new client secret. Omit to keep the stored one when editing; a
+       * public client (`tokenEndpointAuthMethod: "none"`) stores none.
+       */
+      clientSecret: z.string().min(1).max(4096).optional(),
+      tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod,
+      scopes: z.array(z.string().trim().min(1).max(512)).min(1).max(64),
+      sendResourceParameter: z.boolean(),
+      /** The RFC 8707 resource indicator; required when it is sent. */
+      resource: z.string().url().max(2048).optional(),
+      /** The version read before editing; omit to create a new app only. */
+      expectedVersion: z.number().int().positive().optional(),
+    })
+    .strict()
+    .refine((value) => !value.sendResourceParameter || Boolean(value.resource), {
+      message: "resource is required when sendResourceParameter is true",
+      path: ["resource"],
+    })
+    .refine((value) => !(value.tokenEndpointAuthMethod === "none" && value.clientSecret), {
+      message: 'a public client (tokenEndpointAuthMethod "none") has no client secret',
+      path: ["clientSecret"],
+    }),
+);
+export type SaveCustomApiOAuthAppRequest = z.infer<typeof SaveCustomApiOAuthAppRequest>;
+
+export const CustomApiOAuthStartRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      providerDomain: z.string().min(1).max(253),
+      /** Required for a new Connection; a reconnect keeps the existing one's. */
+      ownership: ConnectionOwnership.optional(),
+      connectionId: primitives.optionalUuid,
+      returnPath: z.string().min(1).max(2048).optional(),
+    })
+    .strict(),
+);
+export type CustomApiOAuthStartRequest = z.infer<typeof CustomApiOAuthStartRequest>;
+
 export const API_INTEGRATION_OAUTH_CREDENTIAL_ROLE = "api_integration_oauth" as const;
 
 export const ApiIntegrationOAuthConnectionMetadata = /* @__PURE__ */ defineSchema(() =>
@@ -26248,6 +26447,7 @@ export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
 export * from "./workspace-governance-context";
 export * from "./personal-instructions";
+export * from "./organization-instruction-policies";
 export * from "./personal-instructions-context";
 export * from "./workspace-filesystem-context";
 export * from "./agent-instructions-context";

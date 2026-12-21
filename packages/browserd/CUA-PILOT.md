@@ -1,9 +1,10 @@
 # CUA desktop adapter
 
-The macOS and Linux adapters use CUA Driver source revision
-`473b859de3e2b1c313d8764acc22e610605cb407`: upstream `cua-driver-rs-v0.37.0`
-(`2d2f9922`, including its non-invalidating preview capture and cursor support)
-plus two Linux X11 coordinate fixes, a macOS per-action overhead fix (a hidden
+The macOS, Linux and Windows adapters use CUA Driver source revision
+`2e54c2e8548274a296cbb873701a77e055d0c762`: upstream `cua-driver-rs-v0.81.1`
+(`feb50f0d`) merged with the fork's own changes on its `opengeni/upstream-0.81`
+line, whose history lists them. They include two Linux X11 coordinate fixes, a
+macOS per-action overhead fix (a hidden
 cursor no longer glides; Electron detection no longer spawns `ps`), `run_steps`
 step reports that keep the windows each step opened, and a `run_steps` option
 (`refind_stale:false`) that stops a batch at a stale element token instead of
@@ -241,9 +242,9 @@ element hosting a WKWebView's web content, which made the first read of such
 a window omit the whole page. The window-number request made of each of the
 app's windows while finding the target window is bounded by the same deadline,
 and none is made once it has passed: the windows left count as unread.
-`@trycua/cua-driver` 0.37.0
+`@trycua/cua-driver` 0.81.1
 supplies the private-worker transport; the source-built executable performs
-desktop operations. Windows uses the published SDK's native runtime in process.
+desktop operations on every platform (`cua-driver.exe` on Windows).
 A `computer_act` batch runs as one `run_steps` call only where the worker offers
 `refind_stale`, so every step stays bound to the observation the batch was
 checked against. The exception is a later action whose role, label or text
@@ -324,6 +325,46 @@ development libraries; execution requires Xvfb, an accessibility-enabled desktop
 DBus, XFWM4, xterm, x11vnc and util-linux `setsid`. The Linux test checks two
 independent displays, cursor and clipboard state, native batches, viewer captures
 and cleanup of a launched non-GUI process. CI builds and runs it on x64 and arm64.
+
+### Isolated Linux desktops on a connected machine
+
+On Linux, use a signed agent release (`agent-vX.Y.Z`) for CUA. By default,
+`install.sh` prefers the agent built into the server image when one is present.
+That build only includes the native backend. Selecting `isolated_linux` on it
+without specifying a backend selects CUA, and the first computer session fails
+because the SDK is missing. Ordinary Linux host desktops use the native backend.
+The compute sandbox and desktop images also explicitly select `native`.
+
+On an already connected machine, set `OPENGENI_API_URL` to your deployment's
+HTTPS origin and `AGENT_VERSION` to the published release number (`X.Y.Z`,
+without `agent-v`). Run as the user who installed the agent. Replacing the
+binary can restart the service, so do this when the machine is idle.
+
+```sh
+curl -fsSL "${OPENGENI_API_URL:?}/install.sh" | OPENGENI_AGENT_VERSION="${AGENT_VERSION:?}" sh
+systemctl --user edit opengeni-agent.service
+```
+
+In the editor, add the following drop-in. If the service explicitly sets
+`OPENGENI_BROWSERD_COMPUTER_BACKEND=native`, remove that override to use CUA.
+
+```ini
+[Service]
+Environment=OPENGENI_BROWSERD_COMPUTER_ENVIRONMENT_MODE=isolated_linux
+```
+
+Save, then run `systemctl --user restart opengeni-agent.service`. For a system
+service, use `sudo systemctl` without `--user` for both commands. Screen control
+must be enabled for the machine.
+
+A pinned install fetches the signed release assets, never the server's own
+build. Automatic updates and **Update now** also fetch signed releases. Pin the
+version again whenever you rerun the installer to avoid replacing the CUA build.
+
+The host needs the execution dependencies above and the libraries the controller
+names when one is missing (libX11, libXi, libXtst and libxkbcommon). Release
+builds compile the CUA worker on Ubuntu 24.04 and link it dynamically against the
+host's glibc.
 
 ## Current limits
 
@@ -428,11 +469,11 @@ Viewer pointer input takes a fresh capture under the serialized worker queue,
 translates coordinates, and refuses resized windows. The adapter requests structured elements
 for semantic observations. Unknown input outcomes are never automatically replayed.
 
-[Pinned source](https://github.com/Cloudgeni-ai/cua/tree/473b859de3e2b1c313d8764acc22e610605cb407/libs/cua-driver).
-The two commits on top of upstream carry the X11 coordinate corrections proposed in
-[CUA #4890](https://github.com/trycua/cua/pull/4890), rebased onto 0.37: only
+[Pinned source](https://github.com/Cloudgeni-ai/cua/tree/2e54c2e8548274a296cbb873701a77e055d0c762/libs/cua-driver).
+The fork keeps the X11 coordinate corrections proposed in
+[CUA #4890](https://github.com/trycua/cua/pull/4890): only
 Chromium's renderer-local frame is rebased, and GTK4 windows without client-side
-decorations rebuild element bounds from Window coordinates. Upstream 0.37 does
+decorations rebuild element bounds from Window coordinates. Upstream 0.81 does
 not include them; without them GTK4 controls are misplaced after a window move,
 which the isolated Linux end-to-end tests catch.
 

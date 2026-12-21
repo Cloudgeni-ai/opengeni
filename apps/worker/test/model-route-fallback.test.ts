@@ -289,6 +289,7 @@ async function runFallbackAttempt(input: {
   const titleAdmissions: Array<
     Parameters<typeof independentTitle.admitIndependentSessionTitle>[0]
   > = [];
+  let titleCountDuringResponse = 0;
   const checkpoint = [{ type: "message", role: "user", content: "hello" }];
   const spies = [
     spyOn(runInput, "turnInput").mockResolvedValue({
@@ -307,6 +308,11 @@ async function runFallbackAttempt(input: {
     spyOn(db, "sessionTurnHasFinalReplyNudge").mockResolvedValue(false),
     spyOn(modelUsage, "processModelResponseTerminalEvent").mockImplementation(async (call) => {
       terminalCalls.push(call);
+      if (input.title) {
+        // Let independent admission run while this response is still open.
+        await Bun.sleep(0);
+        titleCountDuringResponse = titleAdmissions.length;
+      }
       throw stopped;
     }),
     spyOn(independentTitle, "admitIndependentSessionTitle").mockImplementation(async (call) => {
@@ -416,7 +422,15 @@ async function runFallbackAttempt(input: {
   } finally {
     for (const spy of spies) spy.mockRestore();
   }
-  return { terminalCalls, runStreamOptions, published, titleAdmissions, prepared, settings };
+  return {
+    terminalCalls,
+    runStreamOptions,
+    published,
+    titleAdmissions,
+    titleCountDuringResponse,
+    prepared,
+    settings,
+  };
 }
 
 /** The run's model sends the request on `route`, through the transport. */
@@ -569,39 +583,74 @@ describe("an independent title under a route fallback", () => {
     expect(titleAdmissions[0]!.policy.productModelId).toBe(OPENAI_MODEL);
   });
 
-  test("a title admitted with a probe the chosen route refuses again runs on the fallback route", async () => {
-    const { store } = probeDueStore();
-    // OpenAI's answer when the account's prepaid credits are used up.
-    const refusal = APIError.generate(
-      429,
-      {
-        error: {
-          message: "You exceeded your current quota, please check your plan and billing details.",
-          type: "insufficient_quota",
-          code: "insufficient_quota",
+  test.each(["first request", "recovery probe"] as const)(
+    "a refused %s admits one title on the route that answers",
+    async (phase) => {
+      const { store, rows } = probeDueStore();
+      if (phase === "first request") rows.clear();
+      // OpenAI's answer when the account's prepaid credits are used up.
+      const refusal = APIError.generate(
+        429,
+        {
+          error: {
+            message: "You exceeded your current quota, please check your plan and billing details.",
+            type: "insufficient_quota",
+            code: "insufficient_quota",
+          },
         },
-      },
-      undefined,
-      new Headers(),
-    );
+        undefined,
+        new Headers(),
+      );
+      const { titleAdmissions, titleCountDuringResponse } = await runFallbackAttempt({
+        settings: titleSettings(),
+        store,
+        title: true,
+        script: async function* (options) {
+          const fallback = options.modelRouteFallback as TurnModelRouteFallback["fallback"];
+          const stream = fallback.stream(async function* (route) {
+            await sendOn(options, route);
+            yield { type: "response_started" };
+            await Bun.sleep(0);
+            if (route.providerId === ORGANIZATION_OPENAI_PROVIDER_ID) throw refusal;
+            yield { type: "output_text_delta", delta: "Hi" };
+          });
+          for await (const event of stream) yield new RunRawModelStreamEvent(event as never);
+        },
+      });
+      expect(titleCountDuringResponse).toBe(1);
+      expect(titleAdmissions).toHaveLength(1);
+      expect(titleAdmissions[0]!.route.resolvedModel?.provider.id).toBe(
+        ORGANIZATION_AZURE_OPENAI_PROVIDER_ID,
+      );
+      expect(titleAdmissions[0]!.policy.productModelId).toBe(AZURE_MODEL);
+    },
+  );
+
+  test("a turn that never dispatches still admits no title", async () => {
     const { titleAdmissions } = await runFallbackAttempt({
       settings: titleSettings(),
-      store,
+      title: true,
+      script: async function* () {
+        yield responseDone();
+      },
+    });
+    expect(titleAdmissions).toHaveLength(0);
+  });
+
+  test("a dispatched turn ending without output does not strand its title", async () => {
+    const { titleAdmissions } = await runFallbackAttempt({
+      settings: titleSettings(),
       title: true,
       script: async function* (options) {
         const fallback = options.modelRouteFallback as TurnModelRouteFallback["fallback"];
         yield* fallback.stream(async function* (route) {
           await sendOn(options, route);
-          await Bun.sleep(5);
-          if (route.providerId === ORGANIZATION_OPENAI_PROVIDER_ID) throw refusal;
-          yield new RunRawModelStreamEvent({ type: "output_text_delta", delta: "Hi" } as never);
+          yield { type: "response_started" };
+          throw new Error("transport ended");
         });
       },
     });
     expect(titleAdmissions).toHaveLength(1);
-    expect(titleAdmissions[0]!.route.resolvedModel?.provider.id).toBe(
-      ORGANIZATION_AZURE_OPENAI_PROVIDER_ID,
-    );
-    expect(titleAdmissions[0]!.policy.productModelId).toBe(AZURE_MODEL);
+    expect(titleAdmissions[0]!.policy.productModelId).toBe(OPENAI_MODEL);
   });
 });

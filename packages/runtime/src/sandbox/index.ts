@@ -404,6 +404,7 @@ export {
   BROWSER_CONTROL_ADMIN_TOKEN_FILE,
   BrowserControlActionDeadlineError,
   BrowserControlClient,
+  BrowserControlDeadlineError,
   BrowserControlProtocolError,
   BrowserControlRequestError,
   BrowserControlSessionClient,
@@ -620,6 +621,13 @@ export { SynchronousCommandOutcomeUnknownError } from "./synchronous-command";
 export {
   SandboxChannelAService,
   WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
+  WORKSPACE_TRANSFER_LOST_MESSAGE,
+  WORKSPACE_TRANSFER_STALL_SECONDS,
+  WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS,
+  workspaceTransferStalledMessage,
+  workspaceTransferUnreachableMessage,
+  workspaceFileChangedMessage,
+  WorkspaceTransferGoneError,
   ChannelAPartialMutationError,
   ChannelAValidationError,
   ChannelASymlinkPathError,
@@ -649,12 +657,29 @@ export {
   type SandboxChannelAServiceOptions,
   type SandboxFilePathOptions,
   type SandboxFilePathScope,
+  type WorkspaceTransferRunning,
+  type WorkspaceFileImportOptions,
+  type WorkspaceFileImportStep,
+  type WorkspaceFileExportStep,
+  type WorkspaceFileDigestStep,
   type FsWriteFilesRequest,
   type FsWriteFilesResponse,
   type RepositoryDiscoveryDegradedReason,
   type RepositoryDiscoveryResult,
   type NumstatEntry,
 } from "./channel-a";
+// Settling an internal file transfer job once its process is gone: the
+// reconciler sweeps the box and records any import's result from its receipt.
+export {
+  WORKSPACE_TRANSFER_RECEIPT_MARKER,
+  parseWorkspaceTransferReceipt,
+  parseWorkspaceTransferReceipts,
+  workspaceDestinationPathSha256,
+  workspaceTransferDirectory,
+  workspaceTransferRemoveScript,
+  workspaceTransferSettleScript,
+  type WorkspaceTransferReceipt,
+} from "./workspace-transfer-job";
 
 // The selfhosted (bring-your-own-compute) control surface (M3). The NATS-backed
 // `SelfhostedSession` presents the SAME structural exec/fs/git surface as Modal

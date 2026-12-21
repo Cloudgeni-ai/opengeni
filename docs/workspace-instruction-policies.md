@@ -299,15 +299,16 @@ For an exact attempt, the worker combines the policy snapshot and the existing
 preference-registry descriptor snapshot. Automatic model context follows this
 order after the non-bypassable platform CORE:
 
-1. organization preference descriptors;
-2. workspace charter;
-3. workspace global policy;
-4. workspace preference descriptors;
-5. immutable initiating-user preference descriptors;
-6. matching session role policy;
-7. durable session instructions;
-8. selected skills and repository/tool substrate;
-9. bounded retrieved memory/knowledge.
+1. organization instructions (see [Organization instructions](#organization-instructions));
+2. organization preference descriptors;
+3. workspace charter;
+4. workspace global policy;
+5. workspace preference descriptors;
+6. immutable initiating-user preference descriptors;
+7. matching session role policy;
+8. durable session instructions;
+9. selected skills and repository/tool substrate;
+10. bounded retrieved memory/knowledge.
 
 Per-message `modelContext` is outside this authority block. It enters only as ordinary chronological user-role content attached to its accepted message and cannot modify governance or the persistent instruction prefix.
 
@@ -328,9 +329,116 @@ proposals are not prompt-policy authorities and never enter this block unless an
 authorized activation first creates an immutable policy or preference revision.
 
 The complete governance block is deterministic and fails closed above 131,072
-UTF-8 bytes. Evidence includes snapshot IDs/hashes, revision IDs/hashes,
+UTF-8 bytes, plus the organization instructions section when one is present
+(it has its own allowance; see [Organization instructions](#organization-instructions)). Evidence includes snapshot IDs/hashes, revision IDs/hashes,
 ordering, role source, descriptor counts, truncation, provenance, and retrieval
 handles without copying private full preference content.
+
+## Organization instructions
+
+An organization can set one instruction text that every agent in every
+workspace of the organization follows (Organization settings > General >
+Instructions).
+
+**What goes where.** Keep organization instructions to short rules that apply
+to every agent in the organization, such as "Never commit secrets" or "Every
+pull request needs a passing security scan". Put long guidance (procedures,
+checklists, style guides) in an organization Skill, which agents load only when
+it is relevant, and put rules for one workspace in that workspace's
+instructions. Every turn carries the whole organization text, so each byte
+there costs every turn in every workspace.
+
+**Precedence.** Organization instructions come first and take precedence over
+the workspace's charter, global policy and role policy, which in turn take
+precedence over session instructions and Skills. CORE stays above all of them
+and cannot be overridden. A workspace can add to the organization's rules or be
+stricter; where they conflict, the organization's rule wins.
+
+Migration `2077_organization_instruction_policy.sql` stores it:
+
+- `organization_instruction_policy_revisions` holds every saved text as an
+  immutable revision (number, SHA-256, author, optional reason). Text is at
+  most 32,768 UTF-8 bytes; blank text is stored as `''` and clears the
+  instructions without deleting history.
+- `organization_instruction_policy_heads` names the active revision with a
+  monotonic `activation_version`; `organization_instruction_policy_activation_events`
+  records every activation and rollback append-only.
+- `organization_instruction_policy_snapshots` records, per exact turn attempt,
+  which revision that attempt composed.
+
+All four tables are FORCE RLS. Revisions, heads and events are readable in the
+organization's scope (`account_read`); snapshots are scoped to the workspace and
+also carry the session-visibility restriction. The runtime role may insert and
+read revisions, events and snapshots and may update only the head; an
+immutability trigger refuses every update or delete of history except the
+cascade from deleting the organization or the chat.
+
+**Authority.** Only an organization owner or admin signed in as themselves, or
+a credential holding `account:admin` for the organization, reads or changes
+the text. Every write takes the organization-membership advisory fence shared,
+sets the administration subject and checks it
+(`assertOrganizationAdministrationAuthority`, SQLSTATE 42501 otherwise). The
+tables enforce it again on every row: the insert and update policies on
+revisions, activation events and the head admit a row only when
+`opengeni_private.subscription_organization_admin` recognizes the
+transaction's subject as an active owner or admin (or as holding the request's
+proven `account:admin` capability) and the row names that same subject as its
+author. A member, an outsider, a service subject, an agent turn's worker or
+another organization's admin is therefore refused by PostgreSQL even on a
+direct write, not only by the route. Agents never change it: the
+write routes refuse an agent acting as a person and an agent turn's own
+credential, and there is no agent tool for it. Writes are compare-and-swap on
+`expectedActivationVersion`; a stale version answers 409 with the current
+state.
+
+**Placement.** The text is the first section of the governance developer item,
+after the non-bypassable CORE prompt and before organization preference
+descriptors and the workspace's own charter and policies. Its header tells the
+agent it is set by the organization's owners and admins for every workspace and
+takes precedence over the workspace sections. It has its own allowance on top
+of the 131,072-byte composed governance limit (the limit grows by the rendered
+organization section), so an organization save never pushes a workspace that
+fits today over the limit; the limit still fails closed, and its error names
+the organization allowance. With no text (or cleared text) the governance item
+is byte-identical to one without the feature.
+
+**Freezing.** The worker asks for one snapshot per exact attempt, alongside the
+workspace policy and company-profile snapshots. A trigger on insert locks the
+workspace, chat, turn and attempt rows with the workspace snapshot routine's
+fence (`FOR KEY SHARE` of the workspace, `FOR SHARE` of the chat and turn,
+`FOR UPDATE` of the attempt) until the inserting transaction ends, so an
+attempt cannot be replaced while its snapshot is uncommitted. It then verifies
+the exact live attempt (stale or replaced attempts are refused) and resolves it
+from the organization's active head, the same way as workspace governance: a replacement attempt of a logical turn copies
+the earlier attempt's snapshot, unless that attempt only waited for capacity, in
+which case it resolves the then-current activation. A new turn, goal
+continuation, child or compaction sees the text active when it first runs.
+Because the governance item is appended as a developer history item, a change
+reaches a running chat as a new item before its next turn and never rewrites the
+prompt already sent.
+
+**API.** `GET` and `PUT /v1/organizations/:organizationId/instruction-policy`,
+`GET .../instruction-policy/revisions/:revisionId` and
+`POST .../instruction-policy/rollback` (rollback activates an earlier revision
+as a new activation). The SDK exposes `getOrganizationInstructionPolicy`,
+`getOrganizationInstructionPolicyRevision`, `saveOrganizationInstructionPolicy`
+and `rollbackOrganizationInstructionPolicy`. The read answers `changesEnabled`
+so the console can tell whether this deployment accepts changes yet.
+
+**Rollout.** Turn workers from before organization instructions never compose
+them. Saves and rollbacks therefore answer 409
+`ORGANIZATION_INSTRUCTIONS_NOT_ENABLED` until an operator sets
+`OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED=true` (default false; reading
+stays available). Turn it on only once every turn worker, and every image a
+rollback could restore, runs a release that composes organization
+instructions. Turning it off again stops new changes; text already saved keeps
+applying.
+
+Canonical implementation: `packages/contracts/src/organization-instruction-policies.ts`,
+`packages/db/src/organization-instruction-policies.ts`,
+`apps/api/src/routes/organization-instruction-policy.ts`,
+`apps/web/src/components/organization/organization-instructions.tsx`, and the
+composition in `packages/runtime/src/workspace-governance.ts`.
 
 ## Personal instructions
 

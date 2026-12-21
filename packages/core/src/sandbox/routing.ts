@@ -45,6 +45,7 @@ import {
 import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
 import {
   backgroundCommandWakeSender,
+  directRequestInternalJobCustody,
   type BackgroundCommandWakeSignal,
 } from "./agent-background-commands";
 import {
@@ -97,16 +98,19 @@ type DirectRetainedProcessRoute = {
   routeEpoch: number;
 };
 
-/** Inline filesystem subprocesses stay durably retained for cancellation and
+/** Why an internal API-direct process runs: an inline filesystem subprocess,
+ * or a workspace file transfer job that outlives its request. */
+export type DirectRetainedProcessPurpose = "synchronous_filesystem" | "workspace_transfer";
+
+/** Internal processes (inline filesystem subprocesses and workspace file
+ * transfer jobs) stay durably retained for cancellation, settlement and
  * recovery, but are not model-visible session background commands. */
 export function directRetainedProcessBackgroundCommand(
   process: Pick<RoutingRetainedProcess, "id">,
   operation: string,
-  purpose?: "synchronous_filesystem",
+  purpose?: DirectRetainedProcessPurpose,
 ): { commandId: string; command: string } | undefined {
-  return purpose === "synchronous_filesystem"
-    ? undefined
-    : { commandId: process.id, command: operation };
+  return purpose ? undefined : { commandId: process.id, command: operation };
 }
 
 /** API-direct requests always use active-route authority. The default active
@@ -437,11 +441,13 @@ export function wrapChannelABoxWithRouting(
   const { db, settings, bus } = services;
   const homeLease = ids.homeLease;
   const abandonCommand = directRequestAbandonCommand(db, ids);
+  const retainInternalJob = directRequestInternalJobCustody(db, ids);
   // A compute home runs the same agent protocol as a Connected Machine, so a
-  // command it abandons enters the same ledger.
+  // command it abandons enters the same ledger, and an internal job it runs
+  // the same internal custody.
   const homeSession = (
     established.session instanceof ComputeSandboxSession
-      ? established.session.bindTurn({ abandonCommand })
+      ? established.session.bindTurn({ abandonCommand, retainInternalJob })
       : established.session
   ) as RoutableBackendSession;
   let machineAuthority: Promise<ChannelAMachineAuthority> | undefined;
@@ -512,6 +518,7 @@ export function wrapChannelABoxWithRouting(
         outcome,
         retainedProcess,
         retainedProcessPurpose,
+        transferPartialPath,
       }: {
         op: string;
         backend: ResolvedActiveBackend;
@@ -519,7 +526,8 @@ export function wrapChannelABoxWithRouting(
         outcome: "resolved" | "rejected" | "outcome_unknown";
         result?: unknown;
         retainedProcess?: RoutingRetainedProcess;
-        retainedProcessPurpose?: "synchronous_filesystem";
+        retainedProcessPurpose?: DirectRetainedProcessPurpose;
+        transferPartialPath?: string;
       }): Promise<void> => {
         if (admission === null) return;
         if (
@@ -565,6 +573,14 @@ export function wrapChannelABoxWithRouting(
               retainedProcess.providerSessionId,
             ),
             ...(backgroundCommand ? { backgroundCommand } : {}),
+            // The reconciler that settles a transfer job sweeps what it left
+            // and, for an import, the partial file it writes in the workspace.
+            ...(retainedProcessPurpose === "workspace_transfer"
+              ? {
+                  purpose: "workspace_transfer" as const,
+                  ...(transferPartialPath ? { transferPartialPath } : {}),
+                }
+              : {}),
             owner: {
               kind: "direct",
               requestId: ids.directRequest.requestId,
@@ -778,6 +794,7 @@ export function wrapChannelABoxWithRouting(
     selfhostedTimeoutMs: settings.sandboxSelfhostedControlTimeoutMs,
     selfhostedExecTimeoutMs: settings.sandboxSelfhostedExecTimeoutMs,
     selfhostedAbandonCommand: abandonCommand,
+    selfhostedRetainInternalJob: retainInternalJob,
     ...(ids.pinnedSelfhosted
       ? {
           pinnedSelfhosted: {

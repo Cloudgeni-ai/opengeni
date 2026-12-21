@@ -59,6 +59,16 @@ import {
   responsesModel,
 } from "../../../packages/runtime/test/live-chat-fixture";
 import type { Settings } from "@opengeni/config";
+import {
+  browserDownloadSaveProgressMessage,
+  sandboxFilePublishProgressMessage,
+} from "@opengeni/contracts";
+import {
+  WORKSPACE_TRANSFER_LOST_MESSAGE,
+  workspaceFileChangedMessage,
+  workspaceTransferStalledMessage,
+  workspaceTransferUnreachableMessage,
+} from "@opengeni/runtime/sandbox";
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 
 /**
@@ -1050,6 +1060,137 @@ for (const wire of WIRES) {
       );
       // The tools a request declares never change for a loaded tool.
       expect(fifth!.prefix.tools).toEqual(first!.prefix.tools);
+    }, 60_000);
+    test("file transfer progress and failure results append after delivered items", async () => {
+      // Each result is built from the texts the tools really send.
+      const results: [string, string, string][] = [
+        [
+          "publish-reading",
+          "sandbox_file_publish",
+          JSON.stringify({
+            state: "reading",
+            sandboxPath: "/workspace/large.bin",
+            sizeBytes: 6_442_450_944,
+            transferredBytes: 1_073_741_824,
+            message: sandboxFilePublishProgressMessage({
+              state: "reading",
+              sizeBytes: 6_442_450_944,
+              transferredBytes: 1_073_741_824,
+            }),
+          }),
+        ],
+        [
+          "publish-uploading",
+          "sandbox_file_publish",
+          JSON.stringify({
+            state: "uploading",
+            sandboxPath: "/workspace/large.bin",
+            sizeBytes: 6_442_450_944,
+            transferredBytes: 2_147_483_648,
+            message: sandboxFilePublishProgressMessage({
+              state: "uploading",
+              sizeBytes: 6_442_450_944,
+              transferredBytes: 2_147_483_648,
+            }),
+          }),
+        ],
+        [
+          "save-uploading",
+          "browser_download_save",
+          JSON.stringify({
+            state: "uploading",
+            operationId: "11111111-1111-4111-8111-111111111111",
+            downloadId: "22222222-2222-4222-8222-222222222222",
+            transferredBytes: 1_000,
+            sizeBytes: 4_000,
+            message: browserDownloadSaveProgressMessage({
+              state: "uploading",
+              transferredBytes: 1_000,
+              sizeBytes: 4_000,
+            }),
+          }),
+        ],
+        [
+          "save-importing",
+          "browser_download_save",
+          JSON.stringify({
+            state: "importing",
+            operationId: "11111111-1111-4111-8111-111111111111",
+            downloadId: "22222222-2222-4222-8222-222222222222",
+            message: browserDownloadSaveProgressMessage({ state: "importing" }),
+          }),
+        ],
+        ["publish-stalled", "sandbox_file_publish", workspaceTransferStalledMessage(120)],
+        ["save-stalled", "browser_download_save", workspaceTransferStalledMessage(45)],
+        ["publish-unreachable", "sandbox_file_publish", workspaceTransferUnreachableMessage(30)],
+        [
+          "publish-changed-uploading",
+          "sandbox_file_publish",
+          workspaceFileChangedMessage("/workspace/large.bin", "uploading"),
+        ],
+        [
+          "publish-changed-after-read",
+          "sandbox_file_publish",
+          workspaceFileChangedMessage("/workspace/large.bin", "after_read"),
+        ],
+        [
+          "publish-unknown-size",
+          "sandbox_file_publish",
+          JSON.stringify({
+            state: "reading",
+            sandboxPath: "/workspace/large.bin",
+            sizeBytes: 0,
+            transferredBytes: 1_048_576,
+            message: sandboxFilePublishProgressMessage({
+              state: "reading",
+              sizeBytes: 0,
+              transferredBytes: 1_048_576,
+            }),
+          }),
+        ],
+        [
+          "save-no-state",
+          "browser_download_save",
+          JSON.stringify({
+            operationId: "11111111-1111-4111-8111-111111111111",
+            downloadId: "22222222-2222-4222-8222-222222222222",
+            message: browserDownloadSaveProgressMessage({}),
+          }),
+        ],
+        [
+          "save-unknown-size",
+          "browser_download_save",
+          JSON.stringify({
+            state: "uploading",
+            operationId: "11111111-1111-4111-8111-111111111111",
+            downloadId: "22222222-2222-4222-8222-222222222222",
+            transferredBytes: 1_000,
+            message: browserDownloadSaveProgressMessage({
+              state: "uploading",
+              transferredBytes: 1_000,
+            }),
+          }),
+        ],
+        ["publish-lost", "sandbox_file_publish", WORKSPACE_TRANSFER_LOST_MESSAGE],
+      ];
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      for (const [callId, name, output] of results) {
+        chat.addToolResult(callId, name, output);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+      }
+      const requests = chat.requests.slice(-(results.length + 1));
+      for (const [index, request] of requests.slice(1).entries()) {
+        const earlier = requests[index]!;
+        expect(prefixBreaks(earlier, request)).toEqual([]);
+        const [, , output] = results[index]!;
+        const marker = JSON.stringify(output).slice(1, -1);
+        expect(earlier.prefix.items.join("\n")).not.toContain(marker);
+        expect(request.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
+          marker.slice(0, 80),
+        );
+        expect(request.prefix.tools).toEqual(earlier.prefix.tools);
+      }
     }, 60_000);
     test("a release that adds browser_debug's request kind keeps a live chat's listed tool until its next epoch", async () => {
       // A live chat's epoch holds what the previous release's first request

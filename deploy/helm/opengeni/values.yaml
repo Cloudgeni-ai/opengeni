@@ -744,6 +744,9 @@ artifactMaterializer:
   childMemoryBytes: 1073741824
   childCpuMs: 60000
   childOpenFiles: 64
+  # Tasks (processes and threads) of each codec child, counted inside its own
+  # user namespace, so the materializer's threads and other children don't use
+  # it up. At least 20.
   childProcesses: 64
   childFileBytes: 536870912
   wallMs: 120000

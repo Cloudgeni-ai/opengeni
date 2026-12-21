@@ -458,6 +458,15 @@ export interface SelfhostedSessionDeps {
   abandonCommand?: (
     input: Omit<SelfhostedBackgroundCommandAdoption, "abandoned">,
   ) => Promise<{ commandId: string }>;
+  /** Durable custody of an internal job the platform runs for itself (a
+   * workspace file transfer job, see {@link SelfhostedSession.execRetainedJob})
+   * once its launch yields, or, with `abandoned`, once its machine stopped
+   * answering. Never a model-visible session background command: its record
+   * has a purpose, and the reconciler settles it without events or wakes.
+   * Without it, an internal job cannot start on this machine. */
+  retainInternalJob?: (
+    input: SelfhostedBackgroundCommandAdoption & { purpose: "workspace_transfer" },
+  ) => Promise<{ commandId: string }>;
   captureBackgroundCommandOutput?: (
     commandId: string,
     frames: OpStreamOutputFrame[],
@@ -756,6 +765,7 @@ export class SelfhostedSession {
     | SelfhostedSessionDeps["adoptBackgroundCommand"]
     | undefined;
   private readonly abandonCommand: SelfhostedSessionDeps["abandonCommand"] | undefined;
+  private readonly retainInternalJob: SelfhostedSessionDeps["retainInternalJob"] | undefined;
   private readonly settleBackgroundCommand:
     | SelfhostedSessionDeps["settleBackgroundCommand"]
     | undefined;
@@ -840,6 +850,7 @@ export class SelfhostedSession {
     this.abandonCommand =
       deps.abandonCommand ??
       (adopt ? async (command) => await adopt({ ...command, abandoned: true }) : undefined);
+    this.retainInternalJob = deps.retainInternalJob;
     this.settleBackgroundCommand = deps.settleBackgroundCommand;
     this.captureBackgroundCommandOutput = deps.captureBackgroundCommandOutput;
     // A pre-admission tombstone is safe only for a static connection. Dynamic
@@ -1379,14 +1390,29 @@ export class SelfhostedSession {
 
   /** Channel-A `exec`: run a command on the machine and return its output. */
   async exec(args: SelfhostedExecArgs): Promise<SelfhostedExecResult> {
-    return await this.execInternal(args, false);
+    return await this.execInternal(args, "terminal");
   }
 
   /** Structured counterpart of execCommand: a bounded observation may yield
    * only after the existing session ledger accepts custody. Never a process
    * deadline. Callers without adoption hooks remain terminal. */
   async execWithYield(args: SelfhostedExecArgs): Promise<SelfhostedExecResult> {
-    return await this.execInternal(args, true);
+    return await this.execInternal(args, "session");
+  }
+
+  /**
+   * Start an internal job the platform runs for itself, such as a workspace
+   * file transfer, that outlives the request starting it. Like
+   * {@link execWithYield}, it returns once `yieldTimeMs` passes while the job
+   * keeps running (exitCode null), or its result if it finished sooner; but
+   * custody passes to `retainInternalJob`, never to the session's visible
+   * command ledger, and its output is not recorded. The reconciler settles the
+   * job's exit or loss like any connected command, silently. Never a blocking
+   * exec: without that custody this refuses before anything runs.
+   */
+  async execRetainedJob(args: SelfhostedExecArgs): Promise<SelfhostedExecResult> {
+    if (!this.retainInternalJob) throw internalJobCustodyUnavailable();
+    return await this.execInternal(args, "internal");
   }
 
   /** Internal controller transport: stream private request bytes over the
@@ -1397,12 +1423,12 @@ export class SelfhostedSession {
     if (args.stdin.byteLength > SELFHOSTED_PLACEMENT_PRIVATE_MAX_BYTES) {
       throw new RangeError("controller command input is too large");
     }
-    return await this.execInternal(args, false, args.stdin.slice());
+    return await this.execInternal(args, "terminal", args.stdin.slice());
   }
 
   private async execInternal(
     args: SelfhostedExecArgs,
-    allowBackground: boolean,
+    custody: SelfhostedExecCustody,
     stdin: Uint8Array = new Uint8Array(0),
   ): Promise<SelfhostedExecResult> {
     // Mint once before local preflight so a proven refusal can settle exactly
@@ -1411,7 +1437,7 @@ export class SelfhostedSession {
     const stopping = new AbortController();
     this.commandsStopping.set(opId, stopping);
     try {
-      return await this.execAdmitted(args, allowBackground, stdin, opId, stopping.signal);
+      return await this.execAdmitted(args, custody, stdin, opId, stopping.signal);
     } finally {
       if (this.commandsStopping.get(opId) === stopping) this.commandsStopping.delete(opId);
     }
@@ -1419,7 +1445,7 @@ export class SelfhostedSession {
 
   private async execAdmitted(
     args: SelfhostedExecArgs,
-    allowBackground: boolean,
+    custody: SelfhostedExecCustody,
     stdin: Uint8Array,
     opId: string,
     stopped: AbortSignal,
@@ -1553,7 +1579,7 @@ export class SelfhostedSession {
           admission,
           execReq,
           executionTimeoutMs,
-          allowBackground
+          custody !== "terminal"
             ? Math.min(
                 SELFHOSTED_BACKGROUND_MAX_YIELD_MS,
                 Math.max(1, Math.trunc(args.yieldTimeMs ?? SELFHOSTED_BACKGROUND_DEFAULT_YIELD_MS)),
@@ -1562,6 +1588,7 @@ export class SelfhostedSession {
           args.cmd,
           opId,
           readmissions,
+          custody,
         );
         return ghWithoutProxy ? { ...result, ghWithoutProxy: true } : result;
       } catch (error) {
@@ -1614,6 +1641,9 @@ export class SelfhostedSession {
      * again, not reported as a failed operation; a success after them is
      * reported as recovered. */
     readmissions: number,
+    /** Who takes custody once it yields or its machine stops answering: the
+     * session's visible command ledger, or (`internal`) retainInternalJob. */
+    custody: SelfhostedExecCustody,
   ): Promise<SelfhostedExecResult> {
     const startedAt = Date.now();
     const readmitsReplacedStart = readmissions < SELFHOSTED_EXEC_READMISSIONS_MAX;
@@ -1632,15 +1662,30 @@ export class SelfhostedSession {
     };
     this.inFlightOpStreamClients.set(opId, client);
     this.inFlightOpStreamOutput.set(opId, retainedOutput);
-    const yieldBackground = backgroundYieldMs > 0 && this.adoptBackgroundCommand !== undefined;
+    const internalJob = custody === "internal";
+    const retainInternalJob = this.retainInternalJob;
+    // An internal job is recorded only as internal, never as a visible command.
+    const recordAbandoned: SelfhostedSessionDeps["abandonCommand"] = internalJob
+      ? retainInternalJob
+        ? async (abandoned) =>
+            await retainInternalJob({
+              ...abandoned,
+              purpose: "workspace_transfer",
+              abandoned: true,
+            })
+        : undefined
+      : this.abandonCommand;
+    const yieldBackground =
+      backgroundYieldMs > 0 &&
+      (internalJob ? retainInternalJob !== undefined : this.adoptBackgroundCommand !== undefined);
     const earlyYield = new AbortController();
     const abandon = async (): Promise<void> => {
       if (adoptedCommandId) return;
-      if (!this.abandonCommand) throw new Error("No durable command custody is available");
+      if (!recordAbandoned) throw new Error("No durable command custody is available");
       abandonment ??= (async () => {
         notifyDurableOpOwnershipTransferStarted(opId);
         try {
-          const abandoned = await this.abandonCommand!({
+          const abandoned = await recordAbandoned({
             controlWorkspaceId: admission.controlWorkspaceId,
             enrollmentId: this.agentId,
             connectionInstanceId: admission.connectionInstanceId,
@@ -1676,7 +1721,7 @@ export class SelfhostedSession {
           ownershipTransferPending
         )
           return false;
-        if (!this.abandonCommand) return false;
+        if (!recordAbandoned) return false;
         // The command's original consumer has ended, or is ending with its
         // worker. Reuse its exact launch identity even if the machine never
         // answers again or an earlier adoption failed. No OpStart, route
@@ -1713,7 +1758,8 @@ export class SelfhostedSession {
             yieldMs: backgroundYieldMs,
             yieldSignal: earlyYield.signal,
             captureOutput: async (frames) => {
-              if (adoptedCommandId)
+              // An internal job's output is nobody's to read.
+              if (adoptedCommandId && !internalJob)
                 await this.captureBackgroundCommandOutput?.(adoptedCommandId, frames);
             },
             onYield: async () => {
@@ -1723,6 +1769,22 @@ export class SelfhostedSession {
               if (adoptedCommandId) return;
               ownershipTransferPending = true;
               notifyDurableOpOwnershipTransferStarted(opId);
+              if (internalJob) {
+                // Internal custody: the reconciler settles it silently, and
+                // no model reads it, so it gets no output reader.
+                const retained = await retainInternalJob!({
+                  controlWorkspaceId: admission.controlWorkspaceId,
+                  enrollmentId: this.agentId,
+                  connectionInstanceId: admission.connectionInstanceId,
+                  opId,
+                  command,
+                  purpose: "workspace_transfer",
+                });
+                adoptedCommandId = retained.commandId;
+                ownershipTransferPending = false;
+                notifyDurableOpOwnershipTransferred(opId);
+                return;
+              }
               const adopted = await this.adoptBackgroundCommand!({
                 controlWorkspaceId: admission.controlWorkspaceId,
                 enrollmentId: this.agentId,
@@ -1945,7 +2007,7 @@ export class SelfhostedSession {
         !adoptedCommandId &&
         !controlError.neverSent &&
         (machineStoppedAnswering(controlError) || controlError.connectionReplaced) &&
-        this.abandonCommand
+        recordAbandoned
       ) {
         // The machine went away mid-operation, or its agent came back on a new
         // connection. The command may still run on the old one (a new
@@ -3052,6 +3114,7 @@ export class SelfhostedSandboxClient {
     | SelfhostedSessionDeps["adoptBackgroundCommand"]
     | undefined;
   private readonly abandonCommand: SelfhostedSessionDeps["abandonCommand"] | undefined;
+  private readonly retainInternalJob: SelfhostedSessionDeps["retainInternalJob"] | undefined;
   private readonly settleBackgroundCommand:
     | SelfhostedSessionDeps["settleBackgroundCommand"]
     | undefined;
@@ -3094,6 +3157,7 @@ export class SelfhostedSandboxClient {
     resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
     adoptBackgroundCommand?: SelfhostedSessionDeps["adoptBackgroundCommand"];
     abandonCommand?: SelfhostedSessionDeps["abandonCommand"];
+    retainInternalJob?: SelfhostedSessionDeps["retainInternalJob"];
     settleBackgroundCommand?: SelfhostedSessionDeps["settleBackgroundCommand"];
     captureBackgroundCommandOutput?: SelfhostedSessionDeps["captureBackgroundCommandOutput"];
     /** The run's declared sandbox environment, threaded into every bound session's
@@ -3133,6 +3197,7 @@ export class SelfhostedSandboxClient {
     this.resolveOperationAdmission = opts.resolveOperationAdmission;
     this.adoptBackgroundCommand = opts.adoptBackgroundCommand;
     this.abandonCommand = opts.abandonCommand;
+    this.retainInternalJob = opts.retainInternalJob;
     this.settleBackgroundCommand = opts.settleBackgroundCommand;
     this.captureBackgroundCommandOutput = opts.captureBackgroundCommandOutput;
     this.environment = opts.environment;
@@ -3186,6 +3251,9 @@ export class SelfhostedSandboxClient {
         ? { adoptBackgroundCommand: this.adoptBackgroundCommand }
         : {}),
       ...(this.abandonCommand !== undefined ? { abandonCommand: this.abandonCommand } : {}),
+      ...(this.retainInternalJob !== undefined
+        ? { retainInternalJob: this.retainInternalJob }
+        : {}),
       ...(this.settleBackgroundCommand !== undefined
         ? { settleBackgroundCommand: this.settleBackgroundCommand }
         : {}),
@@ -3313,6 +3381,7 @@ export interface SelfhostedSessionBuild {
   resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
   adoptBackgroundCommand?: SelfhostedSessionDeps["adoptBackgroundCommand"];
   abandonCommand?: SelfhostedSessionDeps["abandonCommand"];
+  retainInternalJob?: SelfhostedSessionDeps["retainInternalJob"];
   settleBackgroundCommand?: SelfhostedSessionDeps["settleBackgroundCommand"];
   captureBackgroundCommandOutput?: SelfhostedSessionDeps["captureBackgroundCommandOutput"];
   /** The per-op observer (out-of-band telemetry). Absent ⇒ no-op. */
@@ -3377,6 +3446,7 @@ export async function buildSelfhostedBackendSession(
       ? { adoptBackgroundCommand: deps.adoptBackgroundCommand }
       : {}),
     ...(deps.abandonCommand !== undefined ? { abandonCommand: deps.abandonCommand } : {}),
+    ...(deps.retainInternalJob !== undefined ? { retainInternalJob: deps.retainInternalJob } : {}),
     ...(deps.settleBackgroundCommand !== undefined
       ? { settleBackgroundCommand: deps.settleBackgroundCommand }
       : {}),
@@ -3483,6 +3553,23 @@ async function untilStopped<T>(work: Promise<T>, stopped: AbortSignal): Promise<
     if (onAbort) stopped.removeEventListener("abort", onAbort);
     void work.catch(() => {});
   }
+}
+
+/** Who takes custody of an exec that outlives its bounded wait: nobody (it
+ * runs to its end), the session's visible command ledger, or the platform's
+ * internal job custody. */
+type SelfhostedExecCustody = "terminal" | "session" | "internal";
+
+/** An internal job (a workspace file transfer) needs durable custody to start:
+ * it is never run as an exec its request waits on to the end. */
+function internalJobCustodyUnavailable(): SelfhostedControlError {
+  return new SelfhostedControlError({
+    message:
+      "This request cannot keep a file transfer running on this machine after it returns, so the transfer was not started.",
+    code: ErrorCode.ERROR_CODE_UNSUPPORTED,
+    reason: null,
+    retryable: false,
+  });
 }
 
 function execRequiresOpStream(cause?: OpStreamUnavailableError): SelfhostedControlError {

@@ -95,6 +95,7 @@ const NO_RECORD_READ = [
   "setOrganizationClaudeSubscriptionRotationSettings",
   "setOrganizationCompatibleEndpointModelListPrice",
   "setOrganizationCompatibleEndpointModelReasoning",
+  "setOrganizationDeploymentModelListPrice",
   "setOrganizationProviderCustomModelListPrice",
   "setOrganizationSuperGrokAccountAllocator",
   "setOrganizationSuperGrokRotationSettings",

@@ -2,6 +2,15 @@ import { describe, expect, test } from "bun:test";
 import type { Settings } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
+  connectionGrantTokenEndpoint,
+  effectiveConnectionOAuthClient,
+} from "../src/connection-oauth-client";
+import {
+  GOOGLE_OAUTH_GRANT_FAMILY,
+  oauthGrantFamilyForTokenEndpoint,
+} from "../src/oauth-grant-siblings";
+import {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,
   refreshOAuthConnectionCredential,
@@ -498,5 +507,210 @@ describe("refreshing stores no deployment client secret", () => {
     );
     expect(sentSecret(endpoint.requests[0]!)).toBe("dynamics-secret-current");
     expect(refreshed.credential).not.toHaveProperty("client_secret");
+  });
+});
+
+describe("a custom API sign-in bound to its workspace's app", () => {
+  const CUSTOM_TOKEN_ENDPOINT = "https://login.custom-api.example/oauth2/token";
+  const binding = {
+    source: "custom_api_app" as const,
+    providerDomain: "mcp.example",
+    appGeneration: "generation-1",
+    clientId: "custom-client",
+    tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+  };
+  const signIn = (bundle: Record<string, unknown> = {}) =>
+    credential(
+      {
+        // As the sign-in stores it: the token endpoint only in the binding.
+        token_endpoint: CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
+        client_id: "custom-client",
+        refresh_scope: "api://custom/read offline_access openid profile",
+        ...bundle,
+      },
+      { oauthClient: binding, metadata: { credentialRole: "custom_api_oauth" } },
+    );
+  // The reference a custom API install builds names only the API document's scopes.
+  const installRef = { ...ref, scopes: ["api://custom/read"] };
+
+  test("refresh sends the app's current secret, never a stored copy, and the signed-in scopes", async () => {
+    const endpoint = fakeTokenEndpoint();
+    const refreshed = await refreshOAuthConnectionCredential(
+      signIn({ client_secret: "stale-copy" }),
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+      {
+        customApiApp: {
+          generation: "generation-1",
+          clientId: "custom-client",
+          clientSecret: "rotated-current",
+          authMethod: "client_secret_post",
+          tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+        },
+      },
+    );
+    expect(endpoint.requests[0]!.url).toBe(CUSTOM_TOKEN_ENDPOINT);
+    expect(sentSecret(endpoint.requests[0]!)).toBe("rotated-current");
+    expect(endpoint.requests[0]!.body.get("scope")).toBe(
+      "api://custom/read offline_access openid profile",
+    );
+    expect(refreshed.credential).not.toHaveProperty("client_secret", "rotated-current");
+  });
+
+  test("HTTP Basic form-encodes the app's client ID and secret", async () => {
+    const endpoint = fakeTokenEndpoint();
+    await refreshOAuthConnectionCredential(
+      signIn(),
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+      {
+        customApiApp: {
+          generation: "generation-1",
+          clientId: "custom-client",
+          clientSecret: "a+b c%",
+          authMethod: "client_secret_basic",
+          tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+        },
+      },
+    );
+    const decoded = Buffer.from(
+      endpoint.requests[0]!.authorization!.slice("Basic ".length),
+      "base64",
+    ).toString();
+    expect(decoded).toBe("custom-client:a%2Bb+c%25");
+    expect(endpoint.requests[0]!.body.has("client_secret")).toBe(false);
+  });
+
+  test("a removed app, one set up again, or one with another client or token endpoint, needs a new sign-in", async () => {
+    const current = {
+      generation: "generation-1",
+      clientId: "custom-client",
+      clientSecret: "s",
+      authMethod: "client_secret_post" as const,
+      tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+    };
+    for (const customApiApp of [
+      null,
+      // Removed and set up again with the very same client and token endpoint.
+      { ...current, generation: "generation-2" },
+      { ...current, clientId: "replacement-client" },
+      { ...current, tokenEndpoint: "https://login.custom-api.example/v2/token" },
+    ]) {
+      const endpoint = fakeTokenEndpoint();
+      const error = await refreshOAuthConnectionCredential(
+        signIn(),
+        installRef,
+        settingsWith(),
+        endpoint.transport,
+        { customApiApp },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ConnectionRefreshHttpError);
+      expect((error as ConnectionRefreshHttpError).httpStatus).toBe(401);
+      expect(endpoint.requests).toHaveLength(0);
+    }
+  });
+
+  test("a refresh that did not read the app sends nothing", async () => {
+    const endpoint = fakeTokenEndpoint();
+    const error = await refreshOAuthConnectionCredential(
+      signIn(),
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ConnectionRefreshHttpError);
+    expect((error as ConnectionRefreshHttpError).httpStatus).toBe(503);
+    expect(endpoint.requests).toHaveLength(0);
+  });
+
+  test("the binding holds while the credential names its client, and no other token endpoint", () => {
+    const settings = settingsWith();
+    expect(effectiveConnectionOAuthClient(settings, signIn())).toEqual(binding);
+    // A credential saved by a build that stored the endpoint there.
+    expect(
+      effectiveConnectionOAuthClient(settings, signIn({ token_endpoint: CUSTOM_TOKEN_ENDPOINT })),
+    ).toEqual(binding);
+    // Metadata never unbinds the app, wherever it points.
+    expect(
+      effectiveConnectionOAuthClient(settings, {
+        ...signIn(),
+        metadata: {
+          credentialRole: "custom_api_oauth",
+          tokenEndpoint: "https://attacker.example/token",
+          clientId: "attacker-client",
+        },
+      }),
+    ).toEqual(binding);
+    // A credential some other write replaced is the connection's own client.
+    for (const replaced of [
+      { client_id: "another-client" },
+      { token_endpoint: "https://login.custom-api.example/v2/token" },
+      { token_endpoint: undefined },
+    ]) {
+      expect(effectiveConnectionOAuthClient(settings, signIn(replaced)).source).toBe("connection");
+    }
+  });
+
+  test("a release that reads no binding finds nothing to refresh with and sends nothing", async () => {
+    // The release before custom API sign-in parses `custom_api_app` as no
+    // binding and falls back to the connection's own client.
+    const endpoint = fakeTokenEndpoint();
+    const error = await refreshOAuthConnectionCredential(
+      { ...signIn(), oauthClient: null },
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ConnectionNotRefreshableError);
+    expect(endpoint.requests).toHaveLength(0);
+  });
+
+  test("a refresh replaces a real token endpoint in the credential with the marker", async () => {
+    // As an unreleased build of #9111 stored it: a rollback would refresh
+    // that without the app's secret.
+    const endpoint = fakeTokenEndpoint();
+    const refreshed = await refreshOAuthConnectionCredential(
+      signIn({ token_endpoint: CUSTOM_TOKEN_ENDPOINT }),
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+      {
+        customApiApp: {
+          generation: "generation-1",
+          clientId: "custom-client",
+          clientSecret: "current",
+          authMethod: "client_secret_post",
+          tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+        },
+      },
+    );
+    expect(endpoint.requests[0]!.url).toBe(CUSTOM_TOKEN_ENDPOINT);
+    expect(refreshed.credential.token_endpoint).toBe(CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT);
+  });
+
+  test("revocation and the shared-grant check find the grant at the binding's endpoint", () => {
+    const settings = settingsWith();
+    const atGoogle = {
+      ...signIn(),
+      oauthClient: { ...binding, tokenEndpoint: GOOGLE_TOKEN_ENDPOINT },
+    };
+    expect(connectionGrantTokenEndpoint(settings, atGoogle)).toBe(GOOGLE_TOKEN_ENDPOINT);
+    expect(oauthGrantFamilyForTokenEndpoint(connectionGrantTokenEndpoint(settings, atGoogle))).toBe(
+      GOOGLE_OAUTH_GRANT_FAMILY,
+    );
+    // Not from metadata, and the marker alone names no grant.
+    expect(
+      connectionGrantTokenEndpoint(settings, {
+        ...atGoogle,
+        metadata: { tokenEndpoint: "https://login.custom-api.example/other" },
+      }),
+    ).toBe(GOOGLE_TOKEN_ENDPOINT);
+    expect(
+      oauthGrantFamilyForTokenEndpoint(
+        connectionGrantTokenEndpoint(settings, { ...atGoogle, oauthClient: null }),
+      ),
+    ).toBeUndefined();
   });
 });

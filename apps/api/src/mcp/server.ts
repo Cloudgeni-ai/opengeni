@@ -294,6 +294,7 @@ import {
 import { isVaultError, vaultErrorFromDatabase } from "@opengeni/db";
 import {
   FIRST_PARTY_TOOL_AUTHORIZATION,
+  sandboxFilePublishProgressMessage,
   type FirstPartyToolAuthorization,
 } from "@opengeni/contracts";
 import {
@@ -508,6 +509,7 @@ import {
   changeWorkspaceFileVisibility,
   codemodeCallExecutionMachine,
   publishSandboxFileArtifact,
+  SANDBOX_FILE_PUBLISH_TOOL_WAIT_MS,
 } from "../sandbox-file-artifacts";
 import { changeSiteAudienceForAgent } from "../site-audience-change";
 import {
@@ -3429,13 +3431,26 @@ function registerSandboxFileArtifactTool(
             ? operationId
             : null,
       });
+      // A large file uploads from the sandbox as a job that outlives this
+      // call; a call that would outlast the tool call's own time limit
+      // returns its progress, and calling again follows the same upload.
       const receipt = await publishSandboxFileArtifact(deps, {
         grant,
         session,
         path: path!,
         visibility,
         executionMachine,
+        waitMs: SANDBOX_FILE_PUBLISH_TOOL_WAIT_MS,
       });
+      if (receipt.type === "sandbox_file_upload") {
+        return json({
+          state: receipt.state,
+          sandboxPath: receipt.sandboxPath,
+          sizeBytes: receipt.sizeBytes,
+          transferredBytes: receipt.transferredBytes,
+          message: sandboxFilePublishProgressMessage(receipt),
+        });
+      }
       return json({
         ...receipt,
         artifactReference: `[Open file](artifact:${receipt.artifact.artifactId})`,

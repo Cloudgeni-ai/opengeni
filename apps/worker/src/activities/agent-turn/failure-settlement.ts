@@ -1733,9 +1733,12 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
               providerRecovery: {
                 failureCode: recoveryCode ?? "provider_unavailable",
                 providerRecoveryCount: nextProviderRecoveryCount,
+                // Workers from before the storage wait reject a delay on any
+                // other code and would fail or strand the turn mid-rollout. A
+                // storage wait sent without one retries on the workflow's own
+                // backoff, which every version accepts.
                 ...(recoveryCode === PROVIDER_OVERLOAD_RECOVERY_CODE ||
-                recoveryCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE ||
-                recoveryCode === OBJECT_STORAGE_UNAVAILABLE_CODE
+                recoveryCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE
                   ? { continueDelayMs: recoveryResult.continueDelayMs }
                   : {}),
               },

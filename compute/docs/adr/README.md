@@ -54,6 +54,7 @@ old one; old records stay as history.
 | 47 | [A sandbox's disk passes its guest's flushes on](0047-a-sandboxs-disk-passes-its-guests-flushes-on.md) | Accepted |
 | 48 | [A scratch sandbox's disk takes no flushes](0048-a-scratch-sandboxs-disk-takes-no-flushes.md) | Accepted |
 | 49 | [A disk grows where its sandbox runs](0049-a-disk-grows-where-its-sandbox-runs.md) | Accepted |
+| 50 | [A machine going down saves its VMs first](0050-a-machine-going-down-saves-its-vms-first.md) | Accepted |
 
 ## Format
 

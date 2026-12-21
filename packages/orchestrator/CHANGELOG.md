@@ -1,5 +1,44 @@
 # @opengeni/orchestrator
 
+## 6.60.0
+
+### Patch Changes
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [2d6de27]
+- Updated dependencies [fce46ac]
+- Updated dependencies [9e517c7]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [14ef71d]
+- Updated dependencies [e8e86af]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/db@6.60.0
+  - @opengeni/config@6.60.0
+  - @opengeni/observability@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/config@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/db@6.59.1
+- @opengeni/observability@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+- Updated dependencies [12343f7]
+- Updated dependencies [c236bc7]
+- Updated dependencies [d8f8390]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/db@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/observability@6.59.0
+
 ## 6.58.0
 
 ### Patch Changes

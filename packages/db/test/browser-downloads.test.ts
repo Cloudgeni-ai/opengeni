@@ -15,6 +15,7 @@ import {
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
   findBrowserDownloadSave,
+  findRunningBrowserDownloadSave,
   getRetainedBrowserDownload,
   InteractionResourceConflictError,
   InteractionResourceStateError,
@@ -23,6 +24,8 @@ import {
   prepareBrowserSessionCreate,
   recordRetainedBrowserDownload,
   settleBrowserDownloadSaveFailure,
+  settleBrowserDownloadSaveFromImport,
+  browserDownloadDestinationPathSha256,
   getBrowserDownloadPrivateOwner,
   BrowserDownloadOwnerUnavailableError,
   withSessionRlsActorContext,
@@ -183,6 +186,7 @@ async function fixture(visibility: "user_private" | "workspace_shared" = "worksp
 function preparation(
   scope: Awaited<ReturnType<typeof fixture>>,
   operationId = crypto.randomUUID(),
+  destinationPath = "downloads/report.pdf",
 ) {
   const fileId = crypto.randomUUID();
   const safeFilename = "report.pdf";
@@ -190,7 +194,7 @@ function preparation(
     ...scope,
     request: {
       operationId,
-      destinationPath: "downloads/report.pdf",
+      destinationPath,
       overwrite: false,
     },
     fileId,
@@ -301,6 +305,147 @@ describe("browser download saves", () => {
         actorSubjectId: `${input.actorSubjectId}:other`,
       }),
     ).rejects.toBeInstanceOf(InteractionResourceConflictError);
+  });
+
+  test("a request that joins follows the same request's running save, never a finished one", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const first = preparation(scope);
+    const created = await prepareBrowserDownloadSave(client.db, first);
+    // Another call for the same request under its own operation id.
+    const second = preparation(scope);
+    expect(await findRunningBrowserDownloadSave(client.db, second)).toMatchObject({
+      operationId: first.request.operationId,
+      uploadId: created.uploadId,
+      state: "prepared",
+    });
+    expect(
+      await prepareBrowserDownloadSave(client.db, { ...second, joinRunning: true }),
+    ).toMatchObject({
+      operationId: first.request.operationId,
+      uploadId: created.uploadId,
+      dispatchedNow: false,
+    });
+    // Another path, overwrite choice or actor is another request.
+    for (const other of [
+      { ...second, request: { ...second.request, destinationPath: "other/report.pdf" } },
+      { ...second, request: { ...second.request, overwrite: true } },
+      { ...second, actorSubjectId: `${second.actorSubjectId}:other` },
+    ]) {
+      expect(await findRunningBrowserDownloadSave(client.db, other)).toBeNull();
+    }
+    await dispatchBrowserDownloadSave(client.db, first);
+    expect(await findRunningBrowserDownloadSave(client.db, second)).toMatchObject({
+      operationId: first.request.operationId,
+      state: "dispatched",
+    });
+    await completeBrowserDownloadSave(client.db, first);
+    expect(await findRunningBrowserDownloadSave(client.db, second)).toBeNull();
+    // With nothing running, joining starts its own save.
+    const own = await prepareBrowserDownloadSave(client.db, { ...second, joinRunning: true });
+    expect(own).toMatchObject({ operationId: second.request.operationId, state: "prepared" });
+    await settleBrowserDownloadSaveFailure(client.db, {
+      ...second,
+      state: "failed",
+      errorCode: "destination_conflict",
+    });
+    expect(await findRunningBrowserDownloadSave(client.db, preparation(scope))).toBeNull();
+  });
+
+  test("two requests that join at once start one save", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const [left, right] = await Promise.all([
+      prepareBrowserDownloadSave(client.db, { ...preparation(scope), joinRunning: true }),
+      prepareBrowserDownloadSave(client.db, { ...preparation(scope), joinRunning: true }),
+    ]);
+    expect(left.operationId).toBe(right.operationId);
+    expect(left.uploadId).toBe(right.uploadId);
+  });
+
+  test("an import job's receipt settles its dispatched save exactly once, and only a matching one", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const input = preparation(scope);
+    // The receipt names the destination by the sha256 of its path.
+    const receipt = {
+      destinationPathSha256: browserDownloadDestinationPathSha256(input.request.destinationPath),
+      sizeBytes: scope.download.receivedBytes,
+      sha256: scope.download.sha256,
+    };
+    const settle = (operationId: string, value = receipt) =>
+      settleBrowserDownloadSaveFromImport(client.db, {
+        workspaceId: scope.workspaceId,
+        operationId,
+        receipt: value,
+      });
+    await prepareBrowserDownloadSave(client.db, input);
+    // Not dispatched yet: nothing to settle.
+    expect(await settle(input.request.operationId)).toEqual({ kind: "not_a_dispatched_save" });
+    await dispatchBrowserDownloadSave(client.db, input);
+    const completed = await settle(input.request.operationId);
+    expect(completed).toMatchObject({
+      kind: "completed",
+      response: {
+        operationId: input.request.operationId,
+        destinationPath: input.request.destinationPath,
+        fileId: input.fileId,
+        replayed: false,
+      },
+    });
+    // The same response a request's own completion gives, as a replay.
+    expect(await completeBrowserDownloadSave(client.db, input)).toEqual({
+      ...(completed as { response: object }).response,
+      replayed: true,
+    } as never);
+    expect(await settle(input.request.operationId)).toMatchObject({
+      kind: "completed",
+      response: { replayed: true },
+    });
+
+    // A receipt for other bytes never completes the save.
+    const other = preparation(scope);
+    await prepareBrowserDownloadSave(client.db, other);
+    await dispatchBrowserDownloadSave(client.db, other);
+    expect(await settle(other.request.operationId, { ...receipt, sha256: "b".repeat(64) })).toEqual(
+      { kind: "mismatch" },
+    );
+    const [row] = await shared!.admin<
+      Array<{ state: string; error_code: string | null }>
+    >`select state, error_code from interaction_resource_operations where operation_id = ${other.request.operationId}`;
+    expect(row).toEqual({
+      state: "outcome_unknown",
+      error_code: "workspace_import_receipt_mismatch",
+    });
+
+    // A receipt for another destination never completes the save either.
+    const elsewhere = preparation(scope);
+    await prepareBrowserDownloadSave(client.db, elsewhere);
+    await dispatchBrowserDownloadSave(client.db, elsewhere);
+    expect(
+      await settle(elsewhere.request.operationId, {
+        ...receipt,
+        destinationPathSha256: browserDownloadDestinationPathSha256("downloads/other.pdf"),
+      }),
+    ).toEqual({ kind: "mismatch" });
+
+    // A destination path near the longest allowed (4096 characters) settles
+    // like any other: the receipt carries its digest, not the path.
+    const longPath = `${"d".repeat(200)}/`.repeat(20) + "r".repeat(60) + ".pdf";
+    expect(longPath.length).toBeGreaterThan(4_000);
+    expect(longPath.length).toBeLessThanOrEqual(4_096);
+    const long = preparation(scope, crypto.randomUUID(), longPath);
+    await prepareBrowserDownloadSave(client.db, long);
+    await dispatchBrowserDownloadSave(client.db, long);
+    expect(
+      await settle(long.request.operationId, {
+        ...receipt,
+        destinationPathSha256: browserDownloadDestinationPathSha256(longPath),
+      }),
+    ).toMatchObject({ kind: "completed", response: { destinationPath: longPath } });
+
+    // An operation that is no save at all is left alone.
+    expect(await settle(crypto.randomUUID())).toEqual({ kind: "not_a_dispatched_save" });
   });
 });
 

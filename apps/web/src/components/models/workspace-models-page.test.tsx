@@ -1612,6 +1612,41 @@ describe("Models list", () => {
       await cleanup(view);
     }
   });
+
+  test("an invalid API version hidden by a Vertex AI base URL does not block Connect", async () => {
+    asOrganizationAdmin();
+    const view = await render();
+    try {
+      await act(async () => button(view.container, /Connect provider/)!.click());
+      await flush();
+      const row = [...view.container.querySelectorAll<HTMLElement>("[data-slot=list-row]")].find(
+        (candidate) => candidate.textContent?.startsWith("Custom endpoint"),
+      )!;
+      await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
+      await flush();
+      const baseUrl = view.container.querySelector<HTMLInputElement>(
+        'input[placeholder="https://api.example.com/v1"]',
+      )!;
+      await typeIntoField(baseUrl, "https://models.example.com/v1");
+      await typeIntoField(
+        view.container.querySelector<HTMLInputElement>('input[placeholder="provider/model-name"]')!,
+        "acme/coder-1",
+      );
+      await typeIntoField(
+        view.container.querySelector<HTMLInputElement>('input[aria-label="API version"]')!,
+        "2024 05",
+      );
+      expect(button(view.container, "Connect endpoint")!.disabled).toBe(true);
+      await typeIntoField(
+        baseUrl,
+        "https://aiplatform.googleapis.com/v1/projects/acme-models/locations/global/endpoints/openapi",
+      );
+      expect(view.container.querySelector('input[aria-label="API version"]')).toBeNull();
+      expect(button(view.container, "Connect endpoint")!.disabled).toBe(false);
+    } finally {
+      await cleanup(view);
+    }
+  });
 });
 
 test("Claude workspace reauthentication returns Back and Cancel to its account", async () => {

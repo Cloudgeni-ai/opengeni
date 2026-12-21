@@ -146,6 +146,7 @@ import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { SubscriptionUsageCell } from "@opengeni/react/app/components/models/subscription-usage";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { offersDeploymentModelPrices } from "@/components/models/deployment-model-prices";
 import { billingClassForModel, payerSummaryForModel } from "@opengeni/react/app/lib/model-policy";
 import {
   accountKey,
@@ -1611,6 +1612,7 @@ export function WorkspaceModelsPageBody({
           onOpenAccount={(target) => nav.openAccount(target)}
           onOpenWorkspace={(id, target) => nav.openWorkspace(id, target)}
           onConnect={() => nav.openView("connect")}
+          deploymentModelPrices={offersDeploymentModelPrices(clientConfig)}
         />
       </>
     );

@@ -16,38 +16,23 @@ import {
   readRuntimePostureBaseline,
 } from "../../../scripts/runtime-posture-baseline";
 
-// A recording excerpt is read only through its chat. The previous release
-// (the pinned production baseline) predates that rule: its API lists and
-// serves workspace files on workspace membership alone. It runs here
-// unchanged, from its own tree with its own dependencies, against this
-// release's schema, as it does during a rollout, after a rollback or in a
-// rolling self-hosted upgrade. Its file routes must never list or serve an
-// excerpt this release kept, to a member who cannot read the chat or to
-// anyone else, while they still serve an ordinary file of the same workspace
-// to that member (so no refusal here is vacuous). The current release's own
-// routes, which serve the excerpt through its chat to people who can read
-// the chat, are covered in apps/api/test/slack-private-session-files-postgres.test.ts.
+// Run both the rolling production baseline and the last pinned API that
+// relied on workspace membership alone. Newer APIs enforce the chat rule
+// themselves, so only the historical API can prove the effect of the
+// database policy in isolation. This commit is in main's full history.
+const BEFORE_EXCERPT_RULE = "9153b7106c3fa06de6cd0c3447dcd97c7aa86da4";
 
 const enabled = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const SECRET = "previous-release-excerpt-secret";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
-let previous: Awaited<ReturnType<typeof materializeRuntimePostureBaseline>> | null = null;
 
 beforeAll(async () => {
   // Explicit opt-in, like the previous-binary readiness test: the isolated
   // unit runner may discover and skip this suite.
   if (!enabled) return;
-  const root = resolve(import.meta.dir, "../../..");
-  const pin = await readRuntimePostureBaseline(root);
-  console.log(
-    `previous release: ${pin.status} ${pin.sourceCommit} (${pin.release ?? "unreleased"})`,
-  );
-  [previous, shared] = await Promise.all([
-    materializeRuntimePostureBaseline(root, pin.sourceCommit),
-    acquireSharedTestDatabase("previous-release-excerpts"),
-  ]);
+  shared = await acquireSharedTestDatabase("previous-release-excerpts");
   if (!shared) throw new Error("PostgreSQL unavailable");
   client = createDb(shared.appUrl, { max: 4 });
 }, 600_000);
@@ -55,7 +40,6 @@ beforeAll(async () => {
 afterAll(async () => {
   await client?.close();
   await shared?.release();
-  await previous?.cleanup();
 }, 120_000);
 
 async function fixture() {
@@ -166,21 +150,24 @@ type DriverResult = {
 };
 
 /** Run the previous release's own API file routes against this database. */
-async function previousReleaseFileRoutes(input: {
-  accountId: string;
-  workspaceId: string;
-  readers: { name: string; subjectId: string; principalKind: "human_session" | "service" }[];
-  requests: { method: "GET" | "POST"; path: string }[];
-}): Promise<DriverResult> {
+async function previousReleaseFileRoutes(
+  tree: string,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    readers: { name: string; subjectId: string; principalKind: "human_session" | "service" }[];
+    requests: { method: "GET" | "POST"; path: string }[];
+  },
+): Promise<DriverResult> {
   const driver = Bun.spawn(
     ["bun", join(import.meta.dir, "previous-release/file-routes-driver.ts")],
     {
-      cwd: join(previous!.root, "apps/api"),
+      cwd: join(tree, "apps/api"),
       env: {
         ...process.env,
         PREVIOUS_RELEASE_INPUT: JSON.stringify({
           ...input,
-          tree: previous!.root,
+          tree,
           databaseUrl: shared!.appUrl,
           secret: SECRET,
         }),
@@ -199,82 +186,98 @@ async function previousReleaseFileRoutes(input: {
   return JSON.parse(line) as DriverResult;
 }
 
-test.skipIf(!enabled)(
-  "the previous release's API never lists or serves an excerpt this release kept",
-  async () => {
-    const f = await fixture();
-    const base = `/v1/workspaces/${f.scope.workspaceId}`;
-    const byId = (fileId: string) =>
-      [
-        { method: "GET", path: `${base}/files/${fileId}` },
-        { method: "POST", path: `${base}/files/${fileId}/download-url` },
-        { method: "GET", path: `${base}/artifacts/${fileId}` },
-        { method: "GET", path: `${base}/artifacts/${fileId}/content` },
-        { method: "POST", path: `${base}/artifacts/${fileId}/playback-source` },
-      ] as const;
-    const throughChat = [
-      { method: "GET", path: `${base}/sessions/${f.chat.id}/artifacts/${f.excerpt}` },
-      { method: "GET", path: `${base}/sessions/${f.chat.id}/artifacts/${f.excerpt}/content` },
+async function checkFileAccess(tree: string, f: Awaited<ReturnType<typeof fixture>>) {
+  const base = `/v1/workspaces/${f.scope.workspaceId}`;
+  const byId = (fileId: string) =>
+    [
+      { method: "GET", path: `${base}/files/${fileId}` },
+      { method: "POST", path: `${base}/files/${fileId}/download-url` },
+      { method: "GET", path: `${base}/artifacts/${fileId}` },
+      { method: "GET", path: `${base}/artifacts/${fileId}/content` },
+      { method: "POST", path: `${base}/artifacts/${fileId}/playback-source` },
     ] as const;
-    const result = await previousReleaseFileRoutes({
-      ...f.scope,
-      readers: [
-        { name: "colleague", subjectId: f.colleague, principalKind: "human_session" },
-        { name: "owner", subjectId: f.owner, principalKind: "human_session" },
-        {
-          name: "files:read key",
-          subjectId: `apikey:${crypto.randomUUID()}`,
-          principalKind: "service",
-        },
-      ],
-      requests: [...byId(f.ordinary), ...byId(f.excerpt), ...throughChat],
+  const throughChat = [
+    { method: "GET", path: `${base}/sessions/${f.chat.id}/artifacts/${f.excerpt}` },
+    { method: "GET", path: `${base}/sessions/${f.chat.id}/artifacts/${f.excerpt}/content` },
+  ] as const;
+  const result = await previousReleaseFileRoutes(tree, {
+    ...f.scope,
+    readers: [
+      { name: "colleague", subjectId: f.colleague, principalKind: "human_session" },
+      { name: "owner", subjectId: f.owner, principalKind: "human_session" },
+      {
+        name: "files:read key",
+        subjectId: `apikey:${crypto.randomUUID()}`,
+        principalKind: "service",
+      },
+    ],
+    requests: [...byId(f.ordinary), ...byId(f.excerpt), ...throughChat],
+  });
+
+  // The previous release's routes work: the colleague lists and opens the
+  // ordinary file.
+  expect(result.listed.colleague).toContain(f.ordinary);
+  expect(result.statuses.colleague![`GET ${base}/files/${f.ordinary}`]).toBe(200);
+  expect(result.statuses.colleague![`POST ${base}/files/${f.ordinary}/download-url`]).toBe(200);
+
+  // The excerpt: a member who cannot read the chat neither lists it nor
+  // reaches it by id or through the chat; neither does anyone else by id.
+  for (const reader of ["colleague", "owner", "files:read key"]) {
+    expect({ reader, listed: result.listed[reader]!.includes(f.excerpt) }).toEqual({
+      reader,
+      listed: false,
     });
-
-    // The previous release's routes work: the colleague lists and opens the
-    // ordinary file.
-    expect(result.listed.colleague).toContain(f.ordinary);
-    expect(result.statuses.colleague![`GET ${base}/files/${f.ordinary}`]).toBe(200);
-    expect(result.statuses.colleague![`POST ${base}/files/${f.ordinary}/download-url`]).toBe(200);
-
-    // The excerpt: a member who cannot read the chat neither lists it nor
-    // reaches it by id or through the chat; neither does anyone else by id.
-    for (const reader of ["colleague", "owner", "files:read key"]) {
-      expect({ reader, listed: result.listed[reader]!.includes(f.excerpt) }).toEqual({
-        reader,
-        listed: false,
-      });
-      for (const { method, path } of byId(f.excerpt)) {
-        const status = result.statuses[reader]![`${method} ${path}`];
-        expect(`${reader} ${method} ${path}: ${status}`).toBe(`${reader} ${method} ${path}: 404`);
-      }
+    for (const { method, path } of byId(f.excerpt)) {
+      const status = result.statuses[reader]![`${method} ${path}`];
+      expect(`${reader} ${method} ${path}: ${status}`).toBe(`${reader} ${method} ${path}: 404`);
     }
-    for (const { method, path } of throughChat) {
-      const status = result.statuses.colleague![`${method} ${path}`];
-      expect(`colleague ${method} ${path}: ${status}`).toBe(`colleague ${method} ${path}: 404`);
-    }
-    expect(result.signed.filter((key) => key.includes(f.excerpt))).toEqual([]);
+  }
+  for (const { method, path } of throughChat) {
+    const status = result.statuses.colleague![`${method} ${path}`];
+    expect(`colleague ${method} ${path}: ${status}`).toBe(`colleague ${method} ${path}: 404`);
+  }
+  expect(result.signed.filter((key) => key.includes(f.excerpt))).toEqual([]);
+}
 
-    // What the previous release does on a schema without that rule: it lists
-    // and serves the excerpt to the colleague. This shows the refusals above
-    // come from the database rule alone. This database is this suite's own
-    // clone.
-    const [policy] = await shared!.admin<{ qual: string }[]>`
+async function checkHistoricalControl(tree: string, f: Awaited<ReturnType<typeof fixture>>) {
+  // Only on the suite's own clone, remove the database rule and prove the
+  // same historical reader now lists and serves the very same excerpt.
+  const base = `/v1/workspaces/${f.scope.workspaceId}`;
+  const [policy] = await shared!.admin<{ qual: string }[]>`
       select qual from pg_policies
       where tablename = 'files' and policyname = 'files_read_through_session'`;
-    expect(policy?.qual).toBeTruthy();
-    await shared!.admin.unsafe("ALTER POLICY files_read_through_session ON files USING (true)");
-    try {
-      const without = await previousReleaseFileRoutes({
-        ...f.scope,
-        readers: [{ name: "colleague", subjectId: f.colleague, principalKind: "human_session" }],
-        requests: [{ method: "GET", path: `${base}/files/${f.excerpt}` }],
-      });
-      expect(without.listed.colleague).toContain(f.excerpt);
-      expect(without.statuses.colleague![`GET ${base}/files/${f.excerpt}`]).toBe(200);
-    } finally {
-      await shared!.admin.unsafe(
-        `ALTER POLICY files_read_through_session ON files USING (${policy!.qual})`,
-      );
+  expect(policy?.qual).toBeTruthy();
+  await shared!.admin.unsafe("ALTER POLICY files_read_through_session ON files USING (true)");
+  try {
+    const without = await previousReleaseFileRoutes(tree, {
+      ...f.scope,
+      readers: [{ name: "colleague", subjectId: f.colleague, principalKind: "human_session" }],
+      requests: [{ method: "GET", path: `${base}/files/${f.excerpt}` }],
+    });
+    expect(without.listed.colleague).toContain(f.excerpt);
+    expect(without.statuses.colleague![`GET ${base}/files/${f.excerpt}`]).toBe(200);
+  } finally {
+    await shared!.admin.unsafe(
+      `ALTER POLICY files_read_through_session ON files USING (${policy!.qual})`,
+    );
+  }
+}
+
+test.skipIf(!enabled)(
+  "the pinned and pre-rule APIs keep excerpts out of workspace file access",
+  async () => {
+    const root = resolve(import.meta.dir, "../../..");
+    const pin = await readRuntimePostureBaseline(root);
+    const f = await fixture();
+    for (const source of new Set([pin.sourceCommit, BEFORE_EXCERPT_RULE])) {
+      console.log(`Testing file routes from ${source}`);
+      const reader = await materializeRuntimePostureBaseline(root, source);
+      try {
+        await checkFileAccess(reader.root, f);
+        if (source === BEFORE_EXCERPT_RULE) await checkHistoricalControl(reader.root, f);
+      } finally {
+        await reader.cleanup();
+      }
     }
   },
   300_000,

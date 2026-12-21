@@ -73,3 +73,33 @@ test("progress for another operation is not polled", async () => {
     client.saveBrowserDownload(workspaceId, browserSessionId, downloadId, save),
   ).rejects.toThrow();
 });
+
+test("one save step answers once, joining a running save of the same request when asked", async () => {
+  const running = "55555555-5555-4555-8555-555555555555";
+  const queries: Array<Record<string, string>> = [];
+  const client = new OpenGeniClient({
+    baseUrl: "https://api.example.test",
+    apiKey: "synthetic",
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      queries.push(Object.fromEntries(new URL(request.url).searchParams));
+      return Response.json(
+        { state: "importing", operationId: running, downloadId, retryAfterMs: 2_000 },
+        { status: 202 },
+      );
+    }) as typeof fetch,
+  });
+  expect(
+    await client.saveBrowserDownloadStep(workspaceId, browserSessionId, downloadId, save, {
+      joinRunning: true,
+    }),
+  ).toMatchObject({ state: "importing", operationId: running });
+  // Without joining, a step for another operation is refused.
+  await expect(
+    client.saveBrowserDownloadStep(workspaceId, browserSessionId, downloadId, save),
+  ).rejects.toThrow("another operation binding");
+  expect(queries).toEqual([
+    { respondAsync: "true", joinRunning: "true" },
+    { respondAsync: "true" },
+  ]);
+});

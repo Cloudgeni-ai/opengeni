@@ -124,6 +124,7 @@ impl Command {
             | Self::HandOff { .. }
             | Self::Reconcile { .. }
             | Self::Inspect { .. }
+            | Self::GoingDown(_)
             | Self::Owned { .. } => None,
         }
     }
@@ -162,6 +163,7 @@ impl Command {
                 let _ = reply.send(None);
             }
             Self::Traced(_, command) => command.refuse(error),
+            Self::GoingDown(ask) => ask.refuse(error),
             Self::Release { .. }
             | Self::Status { .. }
             | Self::Inventory { .. }

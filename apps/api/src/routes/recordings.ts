@@ -1536,6 +1536,8 @@ export function registerRecordingRoutes(
           trackNumber: body.trackNumber,
           chunkNumbers: issued.map((upload) => upload.chunkNumber),
           expiresAt: issued[0]!.expiresAt,
+          // Why this device's earlier uploads to storage failed, as it saw them.
+          ...(body.lastStorageFailure ? { lastStorageFailure: body.lastStorageFailure } : {}),
         },
       });
     }
