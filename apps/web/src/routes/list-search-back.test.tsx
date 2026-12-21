@@ -81,6 +81,8 @@ const capabilities = [
 const known: Record<string, unknown> = {
   listCapabilities: async () => ({ items: capabilities }),
   listScheduledTasks: async () => [],
+  listOwnConnectionAccounts: async () => [],
+  listSessionPage: async () => ({ pinned: [], sessions: [], nextCursor: null }),
   listScheduledTaskAccessAttention: async () => [],
   listAgents: async () => [],
   listAgentTemplates: async () => [],
@@ -127,7 +129,15 @@ const context = {
   personalGitHubCatalogReady: true,
   current: null,
   workspaces: [{ id: workspaceId, accountId, name: "Acme", kind: "shared", settings: {} }],
-  clientConfig: { fileUploads: { enabled: false }, features: {} },
+  clientConfig: {
+    fileUploads: { enabled: false },
+    features: {},
+    mcpServers: [],
+    defaultSandboxBackend: "none",
+  },
+  workspaceCapabilityCatalog: [],
+  workspaceDefaultToolIds: [],
+  selectedCapabilityToolIds: new Set<string>(),
   managedSelfContext: null,
   accessContext: {
     mode: "managed",
@@ -140,6 +150,7 @@ const context = {
         subjectId: "person",
         permissions: [
           "sessions:create",
+          "scheduled_tasks:manage",
           "sessions:read",
           "artifacts:read",
           "artifacts:publish",
@@ -167,12 +178,17 @@ mock.module("@opengeni/react/app/app-context", () => ({
   useAppContext: () => contextProxy,
 }));
 
+mock.module("@opengeni/react/app/lib/use-workspace-machines", () => ({
+  useWorkspaceMachines: () => ({ machines: [], loading: false }),
+}));
+
+mock.module("@/components/schedules/schedule-composer", () => ({ ComposerField: () => null }));
 const { mountListRoutes, settle } = await import("@/lib/list-search-test-router");
 const { AppsRoute } = await import("@opengeni/react/app/routes/apps");
 const { TooltipProvider } = await import("@opengeni/react/ui/tooltip");
 const { EnableRoute } = await import("./enable");
 const { CapabilitiesRoute } = await import("./capabilities");
-const { AutomationsRoute } = await import("./automations");
+const { AutomationsRoute, AutomationFormRoute } = await import("./automations");
 const { parseReturnTo, returnToOf } = await import("@opengeni/react/app/lib/return-to");
 const { ExternalKnowledge } = await import("@/components/knowledge/external-knowledge");
 const { enableHref, parseEnableSearch } = await import("@/components/enable/enable-subject");
@@ -404,6 +420,14 @@ function Automations() {
   );
 }
 const sourceRoutes = [
+  {
+    path: "/workspaces/$workspaceId/automations/new",
+    render: () => (
+      <TooltipProvider>
+        <AutomationFormRoute workspaceId={workspaceId} mode={{ kind: "create" }} />
+      </TooltipProvider>
+    ),
+  },
   { path: "/workspaces/$workspaceId/automations", render: () => <Automations /> },
   {
     path: "/workspaces/$workspaceId/state",
@@ -455,6 +479,34 @@ test("Automations keeps the External knowledge link on its list and when returni
     await act(async () => button(view.container, /^Connections$/).click());
     await settle();
     expect(view.router.state.location.pathname).toBe(plugins);
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("New automation Back and Cancel both restore the External knowledge link", async () => {
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /Browse all capabilities/).click());
+    await settle();
+    await act(async () => button(view.container, /^Automations$/).click());
+    await settle();
+    const list = `/workspaces/${workspaceId}/automations`;
+    for (const back of [/^Automations$/, /^Cancel$/]) {
+      await act(async () => button(view.container, /^New automation$/).click());
+      await settle();
+      expect(view.router.state.location.pathname).toBe(`${list}/new`);
+      expect(view.search().has("from")).toBe(false);
+      await act(async () => button(view.container, back).click());
+      await settle();
+      expect(view.router.state.location.pathname).toBe(list);
+      expect(view.search().get("from")).toBe(externalUrl);
+      expect(view.search().get("fromLabel")).toBe("External knowledge");
+    }
     await act(async () => button(view.container, /^External knowledge$/).click());
     await settle();
     expect(view.router.state.location.pathname).toBe(knowledge);

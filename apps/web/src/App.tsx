@@ -109,6 +109,7 @@ import {
   parseCheckoutOutcome,
   type CheckoutOutcome,
 } from "@opengeni/react/app/lib/routes";
+import { automationPageReturn, type AutomationReturnSearch } from "@/lib/automation-return";
 import { parseCheckoutSessionId } from "@/lib/checkout-session-id";
 import {
   parseReturnTo,
@@ -1088,7 +1089,7 @@ function automationsSearch(search: Record<string, unknown>): AutomationsSearch {
 // Template ids and source kinds are only shape-checked here; the pages ignore
 // one they don't know, so the router never keeps a second list of them.
 const AUTOMATIONS_SEARCH_SLUG = /^[a-z][a-z0-9-]{0,39}$/u;
-type NewAutomationSearch = {
+type NewAutomationSearch = AutomationReturnSearch & {
   template?: string;
   from?: string;
   sourceSessionId?: string;
@@ -1105,6 +1106,7 @@ type NewAutomationSearch = {
 };
 function newAutomationSearch(search: Record<string, unknown>): NewAutomationSearch {
   return {
+    ...automationPageReturn(search),
     // A built-in template's id, or the id of one saved in the workspace.
     ...(typeof search.template === "string" &&
     (AUTOMATIONS_SEARCH_SLUG.test(search.template) || AUTOMATIONS_SEARCH_UUID.test(search.template))
@@ -1149,35 +1151,44 @@ const workspaceAutomationNewRoute = createRoute({
 const workspaceAutomationDetailRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/$automationId",
+  validateSearch: automationPageReturn,
   component: AutomationDetail,
 });
 const workspaceAutomationEditRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/$automationId/edit",
+  validateSearch: automationPageReturn,
   component: AutomationEdit,
 });
 const workspaceEventSourcesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/sources",
+  validateSearch: automationPageReturn,
   component: EventSources,
 });
 const workspaceEventSourceNewRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/sources/new",
-  validateSearch: (search: Record<string, unknown>): { kind?: string } =>
-    typeof search.kind === "string" && AUTOMATIONS_SEARCH_SLUG.test(search.kind)
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): AutomationReturnSearch & { kind?: string } => ({
+    ...automationPageReturn(search),
+    ...(typeof search.kind === "string" && AUTOMATIONS_SEARCH_SLUG.test(search.kind)
       ? { kind: search.kind }
-      : {},
+      : {}),
+  }),
   component: EventSourceNew,
 });
 const workspaceEventSourceDetailRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/sources/$sourceId",
+  validateSearch: automationPageReturn,
   component: EventSourceDetail,
 });
 const workspaceAutomationTemplatesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/templates",
+  validateSearch: automationPageReturn,
   component: AutomationTemplates,
 });
 const workspaceAgentsRoute = createRoute({
