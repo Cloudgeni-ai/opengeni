@@ -6792,6 +6792,52 @@
     },
     {
       "method": "GET",
+      "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps",
+      "sdk": [
+        "listCustomApiOAuthApps"
+      ],
+      "request": [],
+      "response": [
+        "ListCustomApiOAuthAppsResponse"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+      "sdk": [
+        "deleteCustomApiOAuthApp"
+      ],
+      "request": [],
+      "response": []
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+      "sdk": [
+        "saveCustomApiOAuthApp"
+      ],
+      "request": [
+        "SaveCustomApiOAuthAppRequest"
+      ],
+      "response": [
+        "CustomApiOAuthApp"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth/start",
+      "sdk": [
+        "startCustomApiOAuth"
+      ],
+      "request": [
+        "CustomApiOAuthStartRequest"
+      ],
+      "response": [
+        "OAuthStartResponse"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/workspaces/:workspaceId/integrations/definitions",
       "sdk": [
         "OpenGeniClient.listIntegrationDefinitions"
@@ -20635,6 +20681,49 @@
         "$.webhook": "ref(WorkspaceWebhook)!"
       }
     },
+    "CustomApiOAuthApp": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.authorizationUrl": "string!",
+        "$.clientId": "string!",
+        "$.createdAt": "string!",
+        "$.hasClientSecret": "boolean!",
+        "$.providerDomain": "string!",
+        "$.redirectUri": "string!",
+        "$.resource": "string! null",
+        "$.scopes": "array!",
+        "$.scopes[]": "string",
+        "$.sendResourceParameter": "boolean!",
+        "$.tokenEndpointAuthMethod": "ref(CustomApiOAuthTokenEndpointAuthMethod)!",
+        "$.tokenUrl": "string!",
+        "$.updatedAt": "string!",
+        "$.version": "integer!"
+      }
+    },
+    "CustomApiOAuthStartRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.connectionId": "string?",
+        "$.ownership": "ref(ConnectionOwnership)?",
+        "$.providerDomain": "string!",
+        "$.returnPath": "string?"
+      }
+    },
+    "CustomApiOAuthTokenEndpointAuthMethod": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"client_secret_basic\\\"\",\"\\\"client_secret_post\\\"\",\"\\\"none\\\"\"]"
+      }
+    },
     "DeactivatePreferenceRegistryRequest": {
       "io": [
         "input"
@@ -25421,6 +25510,17 @@
         "$": "object",
         "$.connections": "array!",
         "$.connections[]": "ref(ConnectionMetadata)"
+      }
+    },
+    "ListCustomApiOAuthAppsResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.apps": "array!",
+        "$.apps[]": "ref(CustomApiOAuthApp)",
+        "$.redirectUri": "string!"
       }
     },
     "ListDocumentAuthorityReclassificationsResponse": {
@@ -31807,6 +31907,24 @@
         "$.resources": "array!",
         "$.resources[]": "ref(ResourceRef)",
         "$.text": "string!"
+      }
+    },
+    "SaveCustomApiOAuthAppRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.authorizationUrl": "string!",
+        "$.clientId": "string!",
+        "$.clientSecret": "string?",
+        "$.expectedVersion": "integer?",
+        "$.resource": "string?",
+        "$.scopes": "array!",
+        "$.scopes[]": "string",
+        "$.sendResourceParameter": "boolean!",
+        "$.tokenEndpointAuthMethod": "ref(CustomApiOAuthTokenEndpointAuthMethod)!",
+        "$.tokenUrl": "string!"
       }
     },
     "SaveGoogleDriveIntegrationSourceRequest": {
@@ -41938,6 +42056,9 @@
       "CredentialProviderResponse": "type",
       "CurrentOrOpenBrowserOptions": "type",
       "CurrentOrOpenComputerOptions": "type",
+      "CustomApiOAuthApp": "type",
+      "CustomApiOAuthStartRequest": "type",
+      "CustomApiOAuthTokenEndpointAuthMethod": "type",
       "DeactivatePreferenceRegistryRequest": "type",
       "DecisionAnswer": "type",
       "DecisionAnswerFor": "type",
@@ -42381,6 +42502,7 @@
       "listCompanyBrainContextReceipts": "value",
       "listCompanyBrainKnowledgeProposals": "value",
       "ListConnectionsResponse": "type",
+      "ListCustomApiOAuthAppsResponse": "type",
       "ListEventDeliveriesResponse": "type",
       "ListEventSourcesResponse": "type",
       "ListEventTypesResponse": "type",
@@ -42948,6 +43070,7 @@
       "sanitizeOpenGeniSiteToolCallRequest": "value",
       "SaveAgentLearningSettingsRequest": "type",
       "SaveComposerDraftRequest": "type",
+      "SaveCustomApiOAuthAppRequest": "type",
       "SaveGoogleDriveIntegrationSourceRequest": "type",
       "SaveGoogleDriveSourceRequest": "type",
       "SaveNewSessionDraftRequest": "type",
@@ -44020,6 +44143,12 @@
       "SteerMessageResult": "type",
       "TranscribeAudioInput": "type",
       "WorkspaceControlEventPage": "type"
+    },
+    "@opengeni/sdk/custom-api-oauth": {
+      "deleteCustomApiOAuthApp": "value",
+      "listCustomApiOAuthApps": "value",
+      "saveCustomApiOAuthApp": "value",
+      "startCustomApiOAuth": "value"
     },
     "@opengeni/sdk/document-authority": {
       "DocumentAuthorityReclassification": "type",

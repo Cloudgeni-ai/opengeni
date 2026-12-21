@@ -500,3 +500,118 @@ describe("refreshing stores no deployment client secret", () => {
     expect(refreshed.credential).not.toHaveProperty("client_secret");
   });
 });
+
+describe("a custom API sign-in bound to its workspace's app", () => {
+  const CUSTOM_TOKEN_ENDPOINT = "https://login.custom-api.example/oauth2/token";
+  const binding = {
+    source: "custom_api_app" as const,
+    providerDomain: "mcp.example",
+    appGeneration: "generation-1",
+    clientId: "custom-client",
+    tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+  };
+  const signIn = (bundle: Record<string, unknown> = {}) =>
+    credential(
+      {
+        token_endpoint: CUSTOM_TOKEN_ENDPOINT,
+        client_id: "custom-client",
+        refresh_scope: "api://custom/read offline_access openid profile",
+        ...bundle,
+      },
+      { oauthClient: binding, metadata: { credentialRole: "custom_api_oauth" } },
+    );
+  // The reference a custom API install builds names only the API document's scopes.
+  const installRef = { ...ref, scopes: ["api://custom/read"] };
+
+  test("refresh sends the app's current secret, never a stored copy, and the signed-in scopes", async () => {
+    const endpoint = fakeTokenEndpoint();
+    const refreshed = await refreshOAuthConnectionCredential(
+      signIn({ client_secret: "stale-copy" }),
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+      {
+        customApiApp: {
+          generation: "generation-1",
+          clientId: "custom-client",
+          clientSecret: "rotated-current",
+          authMethod: "client_secret_post",
+          tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+        },
+      },
+    );
+    expect(endpoint.requests[0]!.url).toBe(CUSTOM_TOKEN_ENDPOINT);
+    expect(sentSecret(endpoint.requests[0]!)).toBe("rotated-current");
+    expect(endpoint.requests[0]!.body.get("scope")).toBe(
+      "api://custom/read offline_access openid profile",
+    );
+    expect(refreshed.credential).not.toHaveProperty("client_secret", "rotated-current");
+  });
+
+  test("HTTP Basic form-encodes the app's client ID and secret", async () => {
+    const endpoint = fakeTokenEndpoint();
+    await refreshOAuthConnectionCredential(
+      signIn(),
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+      {
+        customApiApp: {
+          generation: "generation-1",
+          clientId: "custom-client",
+          clientSecret: "a+b c%",
+          authMethod: "client_secret_basic",
+          tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+        },
+      },
+    );
+    const decoded = Buffer.from(
+      endpoint.requests[0]!.authorization!.slice("Basic ".length),
+      "base64",
+    ).toString();
+    expect(decoded).toBe("custom-client:a%2Bb+c%25");
+    expect(endpoint.requests[0]!.body.has("client_secret")).toBe(false);
+  });
+
+  test("a removed app, one set up again, or one with another client or token endpoint, needs a new sign-in", async () => {
+    const current = {
+      generation: "generation-1",
+      clientId: "custom-client",
+      clientSecret: "s",
+      authMethod: "client_secret_post" as const,
+      tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
+    };
+    for (const customApiApp of [
+      null,
+      // Removed and set up again with the very same client and token endpoint.
+      { ...current, generation: "generation-2" },
+      { ...current, clientId: "replacement-client" },
+      { ...current, tokenEndpoint: "https://login.custom-api.example/v2/token" },
+    ]) {
+      const endpoint = fakeTokenEndpoint();
+      const error = await refreshOAuthConnectionCredential(
+        signIn(),
+        installRef,
+        settingsWith(),
+        endpoint.transport,
+        { customApiApp },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ConnectionRefreshHttpError);
+      expect((error as ConnectionRefreshHttpError).httpStatus).toBe(401);
+      expect(endpoint.requests).toHaveLength(0);
+    }
+  });
+
+  test("a refresh that did not read the app sends nothing", async () => {
+    const endpoint = fakeTokenEndpoint();
+    const error = await refreshOAuthConnectionCredential(
+      signIn(),
+      installRef,
+      settingsWith(),
+      endpoint.transport,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ConnectionRefreshHttpError);
+    expect((error as ConnectionRefreshHttpError).httpStatus).toBe(503);
+    expect(endpoint.requests).toHaveLength(0);
+  });
+});

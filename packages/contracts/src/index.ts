@@ -17973,6 +17973,97 @@ export const ApiIntegrationOAuthStartRequest = /* @__PURE__ */ defineSchema(() =
 );
 export type ApiIntegrationOAuthStartRequest = z.infer<typeof ApiIntegrationOAuthStartRequest>;
 
+/**
+ * A custom API's own OAuth 2.0 authorization-code app, configured by a
+ * workspace administrator per API provider domain (docs/capabilities.md,
+ * "Custom API sign-in"). Members then sign in to the API with their own
+ * account. The client secret is write-only: responses say only whether one is
+ * stored.
+ */
+export const CustomApiOAuthTokenEndpointAuthMethod = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["client_secret_post", "client_secret_basic", "none"]),
+);
+export type CustomApiOAuthTokenEndpointAuthMethod = z.infer<
+  typeof CustomApiOAuthTokenEndpointAuthMethod
+>;
+
+export const CUSTOM_API_OAUTH_CREDENTIAL_ROLE = "custom_api_oauth" as const;
+
+export const CustomApiOAuthApp = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    providerDomain: z.string().min(1).max(253),
+    authorizationUrl: z.string().url().max(2048),
+    tokenUrl: z.string().url().max(2048),
+    clientId: z.string().min(1).max(512),
+    /** Whether a client secret is stored. The secret itself is never returned. */
+    hasClientSecret: z.boolean(),
+    tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod,
+    scopes: z.array(z.string().min(1).max(512)).min(1).max(64),
+    /** Whether sign-in and refresh send the RFC 8707 `resource` parameter. */
+    sendResourceParameter: z.boolean(),
+    resource: z.string().url().max(2048).nullable(),
+    /** The callback URL to register with the authorization server. */
+    redirectUri: z.string().url(),
+    version: z.number().int().positive(),
+    createdAt: primitives.string,
+    updatedAt: primitives.string,
+  }),
+);
+export type CustomApiOAuthApp = z.infer<typeof CustomApiOAuthApp>;
+
+export const ListCustomApiOAuthAppsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    apps: z.array(CustomApiOAuthApp),
+    /** The callback URL to register with every app's authorization server. */
+    redirectUri: z.string().url(),
+  }),
+);
+export type ListCustomApiOAuthAppsResponse = z.infer<typeof ListCustomApiOAuthAppsResponse>;
+
+export const SaveCustomApiOAuthAppRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      authorizationUrl: z.string().url().max(2048),
+      tokenUrl: z.string().url().max(2048),
+      clientId: z.string().trim().min(1).max(512),
+      /**
+       * A new client secret. Omit to keep the stored one when editing; a
+       * public client (`tokenEndpointAuthMethod: "none"`) stores none.
+       */
+      clientSecret: z.string().min(1).max(4096).optional(),
+      tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod,
+      scopes: z.array(z.string().trim().min(1).max(512)).min(1).max(64),
+      sendResourceParameter: z.boolean(),
+      /** The RFC 8707 resource indicator; required when it is sent. */
+      resource: z.string().url().max(2048).optional(),
+      /** The version read before editing; omit to create a new app only. */
+      expectedVersion: z.number().int().positive().optional(),
+    })
+    .strict()
+    .refine((value) => !value.sendResourceParameter || Boolean(value.resource), {
+      message: "resource is required when sendResourceParameter is true",
+      path: ["resource"],
+    })
+    .refine((value) => !(value.tokenEndpointAuthMethod === "none" && value.clientSecret), {
+      message: 'a public client (tokenEndpointAuthMethod "none") has no client secret',
+      path: ["clientSecret"],
+    }),
+);
+export type SaveCustomApiOAuthAppRequest = z.infer<typeof SaveCustomApiOAuthAppRequest>;
+
+export const CustomApiOAuthStartRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      providerDomain: z.string().min(1).max(253),
+      /** Required for a new Connection; a reconnect keeps the existing one's. */
+      ownership: ConnectionOwnership.optional(),
+      connectionId: primitives.optionalUuid,
+      returnPath: z.string().min(1).max(2048).optional(),
+    })
+    .strict(),
+);
+export type CustomApiOAuthStartRequest = z.infer<typeof CustomApiOAuthStartRequest>;
+
 export const API_INTEGRATION_OAUTH_CREDENTIAL_ROLE = "api_integration_oauth" as const;
 
 export const ApiIntegrationOAuthConnectionMetadata = /* @__PURE__ */ defineSchema(() =>

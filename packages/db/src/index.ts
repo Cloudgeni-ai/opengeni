@@ -844,6 +844,16 @@ export {
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
 export {
+  CustomApiOAuthAppVersionConflictError,
+  deleteCustomApiOAuthApp,
+  getCustomApiOAuthApp,
+  listCustomApiOAuthApps,
+  lockCustomApiOAuthAppForSignIn,
+  saveCustomApiOAuthApp,
+  type SaveCustomApiOAuthAppInput,
+  type StoredCustomApiOAuthApp,
+} from "./custom-api-oauth-apps";
+export {
   claimModelRouteProbe,
   clearModelRouteExhaustion,
   readEffectiveModelFallbackOrder,
@@ -109994,6 +110004,7 @@ export {
   type ConnectionTokenResolverOptions,
   type CredentialReferenceResolution,
   type PermanentConnectionRefreshFailure,
+  type RefreshClientSources,
   type RefreshTransportOptions,
   type ResolveConnectionCredentialInput,
   type ResolveConnectionCredentialResult,

@@ -89,11 +89,12 @@ export function planConnectionOAuthClient(
   const oauthClient = effectiveConnectionOAuthClient(settings, input);
   const stored = storedOAuthClientValues(input.credential, input.metadata);
   const deploymentMaterial = isOperatorOAuthClientMaterial(settings, stored);
-  // A configured client's secret lives only in settings. A row bound to its
-  // own client keeps its own secret unless it is a configured client's.
+  // A configured client's secret lives only in settings, and a custom API
+  // sign-in app's only in its app row. A row bound to its own client keeps its
+  // own secret unless it is a configured client's.
   const dropSecret =
     "client_secret" in input.credential &&
-    (oauthClient.source === "operator" || deploymentMaterial);
+    (oauthClient.source !== "connection" || deploymentMaterial);
   let credential: Record<string, unknown> | null = null;
   if (dropSecret) {
     const { client_secret: _dropped, ...rest } = input.credential;

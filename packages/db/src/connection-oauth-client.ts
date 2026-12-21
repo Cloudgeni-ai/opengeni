@@ -18,6 +18,13 @@ import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/conf
  *   with it; it never receives a deployment client's secret.
  *   The binding records the client ID and token endpoint the credential had
  *   when it was bound.
+ * - `custom_api_app`: the custom API sign-in app a workspace administrator
+ *   configures for the connection's provider domain (`custom_api_oauth_apps`,
+ *   docs/capabilities.md, "Custom API sign-in"). Like `operator`, no secret is
+ *   stored with the connection: every refresh reads the app's current secret,
+ *   so rotating it needs no reconnect, and refresh fails closed (the person
+ *   signs in again) once the app is removed or names a different client ID or
+ *   token endpoint than the one the sign-in used.
  *
  * Either binding holds only while it still describes the stored credential: a
  * release from before `oauth_client` can replace the credential without
@@ -26,7 +33,10 @@ import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/conf
  * A row without a value predates this column: `inferOperatorOAuthClient`
  * decides it, and the backfill stores the result.
  */
-export type ConnectionOAuthClient = OperatorConnectionOAuthClient | OwnConnectionOAuthClient;
+export type ConnectionOAuthClient =
+  | OperatorConnectionOAuthClient
+  | OwnConnectionOAuthClient
+  | CustomApiAppConnectionOAuthClient;
 
 export type OperatorConnectionOAuthClient = {
   source: "operator";
@@ -41,6 +51,60 @@ export type OwnConnectionOAuthClient = {
   clientId?: string;
   tokenEndpoint?: string;
 };
+
+/**
+ * The workspace's custom API sign-in app for `providerDomain` (the
+ * connection's own provider domain and workspace), with the app generation,
+ * client ID and token endpoint the sign-in used. A refresh needs all three to
+ * still describe the live app.
+ */
+export type CustomApiAppConnectionOAuthClient = {
+  source: "custom_api_app";
+  providerDomain: string;
+  appGeneration: string;
+  clientId: string;
+  tokenEndpoint: string;
+};
+
+/** A binding to the workspace's custom API sign-in app for this provider domain. */
+export function customApiAppConnectionOAuthClient(input: {
+  providerDomain: string;
+  appGeneration: string;
+  clientId: string;
+  tokenEndpoint: string;
+}): CustomApiAppConnectionOAuthClient {
+  return {
+    source: "custom_api_app",
+    providerDomain: input.providerDomain,
+    appGeneration: input.appGeneration,
+    clientId: input.clientId,
+    tokenEndpoint: input.tokenEndpoint,
+  };
+}
+
+/** Whether two custom API sign-in bindings name the same app generation and client. */
+export function sameCustomApiAppClient(
+  a: ConnectionOAuthClient | null | undefined,
+  b: CustomApiAppConnectionOAuthClient,
+): boolean {
+  return (
+    a?.source === "custom_api_app" &&
+    a.providerDomain === b.providerDomain &&
+    a.appGeneration === b.appGeneration &&
+    a.clientId === b.clientId &&
+    a.tokenEndpoint === b.tokenEndpoint
+  );
+}
+
+/**
+ * HTTP Basic client authentication as RFC 6749 section 2.3.1 defines it: the
+ * client ID and secret are each `application/x-www-form-urlencoded` first,
+ * so an ID or secret holding `:`, `+`, `%` or spaces reaches the server intact.
+ */
+export function formEncodedBasicAuthorization(clientId: string, clientSecret: string): string {
+  const encode = (value: string) => new URLSearchParams([["", value]]).toString().slice(1);
+  return `Basic ${Buffer.from(`${encode(clientId)}:${encode(clientSecret)}`).toString("base64")}`;
+}
 
 export type OAuthTokenEndpointAuthMethod = "none" | "client_secret_post" | "client_secret_basic";
 
@@ -207,6 +271,22 @@ export function parseConnectionOAuthClient(value: unknown): ConnectionOAuthClien
       tokenEndpoint: stringValue(record.tokenEndpoint),
     });
   }
+  if (record.source === "custom_api_app") {
+    const providerDomain = stringValue(record.providerDomain);
+    const clientId = stringValue(record.clientId);
+    const tokenEndpoint = stringValue(record.tokenEndpoint);
+    // A binding without a generation still names the app, and matches no
+    // live one, so its refresh fails closed instead of falling back to the
+    // connection's own client.
+    return providerDomain && clientId && tokenEndpoint
+      ? customApiAppConnectionOAuthClient({
+          providerDomain,
+          appGeneration: stringValue(record.appGeneration) ?? "",
+          clientId,
+          tokenEndpoint,
+        })
+      : null;
+  }
   if (record.source !== "operator") return null;
   const key = stringValue(record.key);
   const clientId = stringValue(record.clientId);
@@ -325,7 +405,8 @@ export function operatorBindingMatchesCredential(
  * bindings existed.
  *
  * A binding to the connection's own client must equal the stored client ID
- * and token endpoint exactly, including both being absent.
+ * and token endpoint exactly, including both being absent; so must a binding
+ * to a custom API sign-in app.
  */
 export function bindingMatchesCredential(
   binding: ConnectionOAuthClient,
