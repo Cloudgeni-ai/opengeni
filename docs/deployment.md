@@ -69,6 +69,37 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## Azure AI Foundry connections and endpoint request options (2080)
+
+The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
+`compatible_api_version`) to `organization_model_provider_connections` with check
+constraints that every existing row satisfies. See
+[Azure OpenAI and Azure AI Foundry on a self-hosted install](azure-foundry.md)
+for the connections themselves.
+
+**Rollout order.** The new **Send the key as** and **API version** options on
+OpenAI-compatible endpoints are saved by the API but applied by the workers.
+Finish rolling out the API, the control worker and the turn worker before
+anyone connects an endpoint with either option. Until then an older worker
+fails closed: it refuses to route a workspace endpoint saved with the options
+(its stricter metadata check rejects them), and it calls an organization
+endpoint without the `api-key` header and `api-version` query, which the
+endpoint refuses. The key only ever goes to the URL the administrator
+connected. Endpoints saved without the options behave exactly as before
+throughout the rollout.
+
+**Instance metadata endpoint.** With
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` (or
+`OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity` for the built-in provider),
+the API and both workers must reach Azure's instance metadata endpoint
+(`169.254.169.254`); sandboxes must not, because a process that reaches it gets
+tokens for every role the host's identity holds. Block it on every network
+attached to Docker sandbox containers (verify from a sandbox) or use a remote
+sandbox backend, keep the identity's roles minimal,
+and on an install serving more than one organization set
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES`
+([Sign in without keys](azure-foundry.md#sign-in-without-keys-managed-identity)).
+
 ## Organization instructions (2077)
 
 `2077_organization_instruction_policy.sql` is rolling: it adds new FORCE-RLS

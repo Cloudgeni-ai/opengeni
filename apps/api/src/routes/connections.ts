@@ -400,7 +400,12 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
         // doesn't set them, come from the endpoint's own model listing.
         if (config.data.provider === "openai_compatible" && config.data.reasoning === undefined) {
           const reasoning = await discoverCompatibleModelReasoning(
-            { baseUrl: directModelBaseUrl(config.data), model: config.data.model },
+            {
+              baseUrl: directModelBaseUrl(config.data),
+              model: config.data.model,
+              authHeader: config.data.authHeader,
+              apiVersion: config.data.apiVersion,
+            },
             payload.credential.apiKey as string,
             modelFetch,
           );

@@ -17947,6 +17947,15 @@
         "$": "enum=[\"\\\"chat\\\"\",\"\\\"responses\\\"\"]"
       }
     },
+    "CompatibleModelAuthHeader": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"api_key_header\\\"\",\"\\\"authorization_bearer\\\"\"]"
+      }
+    },
     "CompatibleModelReasoning": {
       "io": [
         "input",
@@ -19779,6 +19788,8 @@
         "$": "object",
         "$.api": "enum?=[\"\\\"chat\\\"\",\"\\\"responses\\\"\"]",
         "$.apiKey": "string?",
+        "$.apiVersion": "string?",
+        "$.authHeader": "ref(CompatibleModelAuthHeader)?",
         "$.baseUrl": "string!",
         "$.label": "string?",
         "$.model": "string!",
@@ -27726,6 +27737,8 @@
       "shape": {
         "$": "object",
         "$.api": "ref(CompatibleModelApi)!",
+        "$.apiVersion": "string? null",
+        "$.authHeader": "ref(CompatibleModelAuthHeader)?",
         "$.baseUrl": "string!",
         "$.createdAt": "string!",
         "$.hasKey": "boolean!",

@@ -16394,6 +16394,12 @@ export const organizationModelProviderConnections = pgTable(
     compatibleApi: text("compatible_api").$type<"chat" | "responses">(),
     /** OpenAI-compatible endpoints only: an optional display name. */
     label: text("label"),
+    /** OpenAI-compatible endpoints only: how requests carry the key; null means a bearer. */
+    compatibleAuthHeader: text("compatible_auth_header").$type<
+      "authorization_bearer" | "api_key_header"
+    >(),
+    /** OpenAI-compatible endpoints only: the `api-version` query parameter; null for none. */
+    compatibleApiVersion: text("compatible_api_version"),
     /**
      * Anthropic API connections only: the organization's further API keys.
      * The connection's own key is the first member.

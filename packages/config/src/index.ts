@@ -97,6 +97,8 @@ import {
   personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import {
+  compatibleModelDefaultQuery,
+  CompatibleModelAuthHeader,
   directModelConnectionSpec,
   vertexAiEndpointOf,
   isDirectModelProviderId,
@@ -505,6 +507,31 @@ const EnvGoalIdleBackoffMs = z.preprocess((value) => {
     return trimmed === "" ? Number.NaN : Number(trimmed);
   });
 }, z.array(z.number().int().nonnegative()).min(1, "OPENGENI_GOAL_IDLE_BACKOFF_MS must list at least one delay in milliseconds").readonly());
+
+/**
+ * Comma-separated Azure OpenAI resource names (the NAME in
+ * `NAME.openai.azure.com`). Blank or unset leaves the list unset.
+ */
+const EnvAzureOpenAIResourceNames = z.preprocess(
+  (value) => {
+    if (typeof value !== "string") return value;
+    const source = value.trim();
+    if (!source) return undefined;
+    return source.split(",").map((entry) => entry.trim().toLowerCase());
+  },
+  z
+    .array(
+      z
+        .string()
+        .regex(
+          /^[a-z0-9][a-z0-9-]{0,62}$/u,
+          "Azure OpenAI resource names are letters, digits and dashes, like contoso-ai",
+        ),
+    )
+    .min(1)
+    .readonly()
+    .optional(),
+);
 
 /** Comma-separated Modal region selectors (for example `eu` or
  * `us-east-1,us-west-2`). Blank or unset keeps Modal's own placement. */
@@ -2173,6 +2200,25 @@ const SettingsSchema = z.object({
    * AZURE_CLIENT_SECRET.
    */
   azureOpenaiDeploymentIdentityEnabled: EnvBoolean.default(false), // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED
+  /**
+   * Which identity serves organizations that connect Azure OpenAI as this
+   * deployment's own identity: `deployment_identity` (the default) is the
+   * Microsoft Entra app above, with a federated token file or client secret;
+   * `managed_identity` is the host's Azure managed identity (an Azure VM, VM
+   * scale set, App Service or AKS node), user-assigned when AZURE_CLIENT_ID is
+   * set and system-assigned otherwise. One is chosen explicitly; a failure of
+   * one never falls back to the other.
+   */
+  azureOpenaiDeploymentIdentityAuth: z
+    .enum(["deployment_identity", "managed_identity"])
+    .default("deployment_identity"), // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH
+  /**
+   * The Azure OpenAI resources organizations may connect as this
+   * deployment's own identity, by resource name. Unset allows any resource
+   * the identity can reach. Checked when an organization saves the
+   * connection and again on every model request.
+   */
+  azureOpenaiDeploymentIdentityAllowedResources: EnvAzureOpenAIResourceNames, // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES
   /** Microsoft Entra ID application identity, as the Azure SDKs read it. */
   azureTenantId: z.string().trim().min(1).optional(),
   azureClientId: z.string().trim().min(1).optional(),
@@ -5167,6 +5213,9 @@ const RegistryProviderSchema = z
     apiKeyEnv: z.string().optional(), // ... OR name of the env var holding the key (preferred)
     // Organization Azure OpenAI only: Microsoft Entra ID instead of a key.
     azureEntra: AzureEntraProviderCredential.optional(),
+    // A workspace's or organization's own OpenAI-compatible endpoint only:
+    // the header that carries `apiKey`. Omitted means `Authorization: Bearer`.
+    compatibleAuthHeader: CompatibleModelAuthHeader.optional(),
     defaultQuery: z.record(z.string(), z.string()).optional(),
     defaultHeaders: z.record(z.string(), z.string()).optional(),
     publicDefaultQueryNames: z.array(z.string().min(1)).optional(),
@@ -5209,6 +5258,17 @@ const RegistryProviderSchema = z
             message: `${provider.kind} providers use a reviewed built-in residency rule and cannot declare their own`,
           });
         }
+      });
+    }
+    if (
+      provider.compatibleAuthHeader !== undefined &&
+      provider.kind !== "direct-compatible-workspace" &&
+      provider.kind !== "direct-compatible-organization"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["compatibleAuthHeader"],
+        message: "only a workspace's or organization's own OpenAI-compatible endpoint sets this",
       });
     }
     if (provider.azureEntra !== undefined) {
@@ -6209,6 +6269,8 @@ export interface ResolvedModelProvider {
   apiKey?: string | undefined;
   /** Organization Azure OpenAI signed in with Microsoft Entra ID instead of `apiKey`. */
   azureEntra?: AzureEntraProviderCredential | undefined;
+  /** An own OpenAI-compatible endpoint: the header that carries `apiKey` (default a bearer). */
+  compatibleAuthHeader?: CompatibleModelAuthHeader | undefined;
   defaultQuery?: Record<string, string> | undefined;
   defaultHeaders?: Record<string, string> | undefined;
   publicDefaultQueryNames?: string[] | undefined;
@@ -8114,6 +8176,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     azureOpenaiAuthMode: optional("OPENGENI_AZURE_OPENAI_AUTH_MODE"),
     azureOpenaiDeploymentIdentityEnabled: optional(
       "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED",
+    ),
+    azureOpenaiDeploymentIdentityAuth: optional("OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH"),
+    azureOpenaiDeploymentIdentityAllowedResources: optional(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES",
     ),
     azureTenantId: optional("AZURE_TENANT_ID"),
     azureClientId: optional("AZURE_CLIENT_ID"),
@@ -10391,6 +10457,22 @@ function bedrockChatModelDefinition(
 }
 
 /**
+ * The registry fields of an own OpenAI-compatible endpoint's request options:
+ * the `api-key` header in place of a bearer, and a public `api-version`
+ * query parameter on every request. Nothing for an endpoint that set neither.
+ */
+function compatibleEndpointRequestOptions(options: {
+  authHeader?: CompatibleModelAuthHeader | null | undefined;
+  apiVersion?: string | null | undefined;
+}): Pick<RegistryProvider, "compatibleAuthHeader" | "defaultQuery" | "publicDefaultQueryNames"> {
+  const defaultQuery = compatibleModelDefaultQuery(options.apiVersion);
+  return {
+    ...(options.authHeader === "api_key_header" ? { compatibleAuthHeader: "api_key_header" } : {}),
+    ...(defaultQuery ? { defaultQuery, publicDefaultQueryNames: ["api-version"] } : {}),
+  };
+}
+
+/**
  * Customer-owned OpenAI, Azure OpenAI and OpenAI-compatible routes, each bound
  * to one immutable workspace connection identity.
  */
@@ -10427,6 +10509,7 @@ export function withDirectModelProviders(
         api: spec.api ?? "chat",
         wireProfile: "openai",
         baseUrl: spec.baseUrl,
+        ...compatibleEndpointRequestOptions(spec),
         ...(connection.apiKey ? { apiKey: connection.apiKey } : {}),
         models: [
           {
@@ -10952,6 +11035,10 @@ export type OrganizationCompatibleEndpointOverlay = {
     label?: string | null;
     reasoning?: CompatibleModelReasoning | null;
   } & ConnectedModelListPrice)[];
+  /** How requests carry the key; omitted means a bearer. */
+  authHeader?: CompatibleModelAuthHeader | null;
+  /** The `api-version` query parameter every request carries. */
+  apiVersion?: string | null;
   /** Present only at execution, after the worker decrypts the endpoint's key. */
   apiKey?: string;
 };
@@ -11004,6 +11091,7 @@ export function withOrganizationCompatibleProviders(
       api: endpoint.api,
       wireProfile: "openai",
       baseUrl: endpoint.baseUrl,
+      ...compatibleEndpointRequestOptions(endpoint),
       ...(endpoint.apiKey ? { apiKey: endpoint.apiKey } : {}),
       models,
     });
@@ -11044,25 +11132,71 @@ export function deploymentAzureEntraCredential(
   };
 }
 
+/** The identity organization Azure OpenAI connections sign in as when they use the deployment's. */
+export type DeploymentAzureOpenAIIdentity =
+  | NonNullable<ReturnType<typeof deploymentAzureEntraCredential>>
+  | { source: "managed_identity"; clientId?: string };
+
+type DeploymentAzureOpenAIIdentitySettings = Pick<
+  Settings,
+  | "azureOpenaiDeploymentIdentityEnabled"
+  | "azureOpenaiDeploymentIdentityAuth"
+  | "azureTenantId"
+  | "azureClientId"
+  | "azureFederatedTokenFile"
+  | "azureClientSecret"
+  | "azureAuthorityHost"
+>;
+
+/**
+ * The identity organizations connected with `entra_deployment_identity`
+ * sign in as, or null while the operator doesn't offer one (turned off, or
+ * the chosen identity isn't configured). It is the host's managed identity
+ * when the operator chose `managed_identity`, otherwise the deployment's
+ * Microsoft Entra app; never one in place of the other.
+ */
+export function deploymentAzureOpenAIIdentityCredential(
+  settings: DeploymentAzureOpenAIIdentitySettings,
+): DeploymentAzureOpenAIIdentity | null {
+  if (settings.azureOpenaiDeploymentIdentityEnabled !== true) return null;
+  if (settings.azureOpenaiDeploymentIdentityAuth === "managed_identity")
+    return {
+      source: "managed_identity",
+      ...(settings.azureClientId ? { clientId: settings.azureClientId } : {}),
+    };
+  return deploymentAzureEntraCredential(settings);
+}
+
+/**
+ * Whether the deployment's own identity may serve this organization Azure
+ * OpenAI endpoint: true unless the operator listed the resources it may
+ * serve and this endpoint's resource is not one of them. An endpoint that
+ * names no Azure OpenAI resource is refused while a list is set.
+ */
+export function deploymentAzureOpenAIIdentityAllowsEndpoint(
+  settings: Pick<Settings, "azureOpenaiDeploymentIdentityAllowedResources">,
+  endpoint: string | null | undefined,
+): boolean {
+  const allowed = settings.azureOpenaiDeploymentIdentityAllowedResources;
+  if (!allowed) return true;
+  let host: string;
+  try {
+    host = new URL(endpoint ?? "").hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const resource = /^([a-z0-9][a-z0-9-]*)\.openai\.azure\.com$/u.exec(host)?.[1];
+  return resource !== undefined && allowed.includes(resource);
+}
+
 /**
  * Whether organizations may connect Azure OpenAI as this deployment's own
  * identity: the operator turned it on and the identity is configured.
  */
 export function azureOpenAIDeploymentIdentityAvailable(
-  settings: Pick<
-    Settings,
-    | "azureOpenaiDeploymentIdentityEnabled"
-    | "azureTenantId"
-    | "azureClientId"
-    | "azureFederatedTokenFile"
-    | "azureClientSecret"
-    | "azureAuthorityHost"
-  >,
+  settings: DeploymentAzureOpenAIIdentitySettings,
 ): boolean {
-  return (
-    settings.azureOpenaiDeploymentIdentityEnabled === true &&
-    deploymentAzureEntraCredential(settings) !== null
-  );
+  return deploymentAzureOpenAIIdentityCredential(settings) !== null;
 }
 
 /** Secret-free organization Vercel AI Gateway catalog overlay. */
@@ -12523,6 +12657,9 @@ export function configuredProviders(
     baseUrl: provider.baseUrl,
     apiKey: resolveProviderApiKey(provider, source),
     ...(provider.azureEntra ? { azureEntra: provider.azureEntra } : {}),
+    ...(provider.compatibleAuthHeader
+      ? { compatibleAuthHeader: provider.compatibleAuthHeader }
+      : {}),
     defaultQuery: provider.defaultQuery,
     defaultHeaders: provider.defaultHeaders,
     publicDefaultQueryNames: provider.publicDefaultQueryNames,
@@ -17877,9 +18014,29 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       );
     }
   }
-  if (settings.azureOpenaiDeploymentIdentityEnabled && !deploymentAzureEntraCredential(settings)) {
+  if (
+    settings.azureOpenaiDeploymentIdentityEnabled &&
+    settings.azureOpenaiDeploymentIdentityAuth !== "managed_identity" &&
+    !deploymentAzureEntraCredential(settings)
+  ) {
     throw new Error(
-      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED needs AZURE_TENANT_ID and AZURE_CLIENT_ID with AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET",
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED needs AZURE_TENANT_ID and AZURE_CLIENT_ID with AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET, or OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity to sign in as the host's managed identity",
+    );
+  }
+  if (
+    settings.azureOpenaiDeploymentIdentityAuth === "managed_identity" &&
+    !settings.azureOpenaiDeploymentIdentityEnabled
+  ) {
+    throw new Error(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity has no effect without OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true",
+    );
+  }
+  if (
+    settings.azureOpenaiDeploymentIdentityAllowedResources &&
+    !settings.azureOpenaiDeploymentIdentityEnabled
+  ) {
+    throw new Error(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES has no effect without OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true",
     );
   }
   // The Modal token is a both-or-neither pair regardless of the active backend
