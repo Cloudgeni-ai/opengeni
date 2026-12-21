@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
+import { DrizzleQueryError } from "drizzle-orm";
 import {
   APP_SERVER_MAX_TOTAL_BYTES,
   APP_SERVER_CODE_REQUIRED_CODE,
@@ -2378,6 +2379,70 @@ test("only a gateway that asks for the code, or predates leaving it out, gets th
   );
   expect((await runAppServer(fixed.deps, input)).status).toBe(200);
   expect(fixed.carried()).toEqual([false, true]);
+});
+
+test("a run stopped by an internal failure records a plain error, never the failure's SQL or values", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const marker = `value-${crypto.randomUUID()}`;
+  // What a query that failed while loading the deployer's access throws.
+  const failure = new DrizzleQueryError(
+    'select "role" from "workspace_members" where "subject_id" = $1',
+    [marker],
+    Object.assign(new Error("canceling statement due to statement timeout"), {
+      name: "PostgresError",
+      code: "57014",
+      severity: "ERROR",
+    }),
+  );
+  const input = {
+    scope: f.scope,
+    siteId: f.siteId,
+    viewer: null,
+    trigger: "request" as const,
+    request: { path: "/" },
+  };
+  const before = f.runs.length;
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    // The caller still gets the failure itself, as before.
+    await expect(
+      runAppServer(
+        {
+          ...f.deps,
+          appServerDeployerGrant: async () => {
+            throw failure;
+          },
+        },
+        input,
+      ),
+    ).rejects.toBe(failure);
+    // The server log has the database's own message, not the SQL or its values.
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("canceling statement due to statement timeout");
+    expect(logged).not.toContain(marker);
+    expect(logged).not.toContain("workspace_members");
+  } finally {
+    warn.mockRestore();
+  }
+  expect(f.runs.length).toBe(before);
+  const runs = await f.request(f.owner, "GET", `/${f.siteId}/server/runs`);
+  expect(runs.status, JSON.stringify(runs.json)).toBe(200);
+  expect(runs.json.runs[0]).toMatchObject({
+    status: "error",
+    error: "The app's server code could not run",
+  });
+  expect(JSON.stringify(runs.json)).not.toContain(marker);
+  expect(JSON.stringify(runs.json)).not.toContain("workspace_members");
+
+  // A refusal keeps its own message, which is written for the app's managers.
+  await expect(
+    runAppServer({ ...f.deps, appServerDeployerGrant: async () => null }, input),
+  ).rejects.toThrow(AppServerError);
+  const refused = await f.request(f.owner, "GET", `/${f.siteId}/server/runs`);
+  expect(refused.json.runs[0].status).toBe("error");
+  expect(refused.json.runs[0].error).toContain("manage");
 });
 
 test("server code runs are metered under the workspace's Site platform usage", async () => {
