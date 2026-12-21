@@ -5309,6 +5309,8 @@ export type ClientModel = {
   credentialSource?: ModelCredentialSourceV1 | undefined;
   billing?: ModelBillingAttributionV1 | undefined;
   cost?: ModelCostClassV1 | undefined;
+  /** Local speed controls for a public choice without a model capability record. */
+  choiceSpeeds?: LatencyMode[] | undefined;
   capabilities?: ModelCapabilitiesV1 | undefined;
   pricing?: ModelPricingScheduleV1 | undefined;
   definitionVersion?: string | undefined;

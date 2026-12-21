@@ -1,5 +1,14 @@
 import type { OpenGeniEmbeddingClient } from "./embedding-client";
 import { TextChoiceRequest, textChoiceRoute, type TextChoices } from "./text-choices";
+import {
+  siteFrameFromHeaders,
+  siteFrameOperation,
+  SITE_FRAME_HEADER,
+  SITE_FRAME_ID_HEADER,
+  SITE_ID_HEADER,
+  SITE_VERSION_HEADER,
+} from "@opengeni/contracts/site-session-http";
+import { allowsChatRoute } from "./text-choice-routes";
 export type {
   TextChoices,
   TextChoiceCatalog,
@@ -142,7 +151,7 @@ export type SessionProxyRoute = {
    * workspace itself, `["sessions", "<id>", "archive"]` for a chat's archive.
    */
   segments: readonly string[];
-  /** The chat a `sessions/{id}/...` route acts on, else the chat named in `x-opengeni-session-id`. */
+  /** The chat in the path, a public relay's scoped query or intervention, or x-opengeni-session-id. */
   sessionId?: string | undefined;
 };
 
@@ -289,8 +298,8 @@ export type SessionProxyToolServer = {
 
 export type SessionProxyHandlerOptions = {
   /**
-   * Opt into a text-only public wire contract at /v1/text-choices/… . Requires
-   * createSession. Use createTextChoiceFetch in the web or native client.
+   * Opt into a public wire contract at /v1/text-choices/… . Requires
+   * createSession or existingSessionsOnly. Use createTextChoiceFetch in the web or native client.
    * The normal /v1 routes are not served by this handler in this mode.
    */
   textChoices?: TextChoices | undefined;
@@ -592,9 +601,17 @@ export function createSessionProxyHandler(
   const heartbeatMs = options.heartbeatMs ?? SESSION_PROXY_DEFAULT_HEARTBEAT_MS;
   const serverOwnsSetup = options.createSession !== undefined;
   const choices = options.textChoices;
-  if (choices && (!serverOwnsSetup || options.modelSelection !== undefined)) {
-    throw new TypeError("textChoices requires createSession and replaces modelSelection.");
+  if (
+    choices &&
+    (serverOwnsSetup === (choices.existingSessionsOnly === true) ||
+      options.modelSelection !== undefined)
+  ) {
+    throw new TypeError(
+      "textChoices requires createSession or existingSessionsOnly and replaces modelSelection.",
+    );
   }
+  if (serverOwnsSetup && choices?.features?.enabled.includes("sharing"))
+    throw new TypeError("Sharing requires existingSessionsOnly; createSession owns visibility.");
   const chats = options.chats ?? "private";
   const defaults = chatDefaults(chats);
   const toolServer = options.toolServer ? normalizeToolServer(options.toolServer) : undefined;
@@ -784,6 +801,28 @@ export function createSessionProxyHandler(
       // Chat ids are opaque tokens; `authorizeSession` never sees other text.
       if (inSession && !SEGMENT.test(route[1]!)) return notAllowed();
       let sessionId = inSession ? route[1] : undefined;
+      // Some workspace reads name a chat in the query rather than the path.
+      const scopeQuery =
+        text?.route === "browsers"
+          ? "associatedSessionId"
+          : text && ["machines", "file", "download"].includes(text.route)
+            ? "sessionId"
+            : undefined;
+      if (scopeQuery && url.searchParams.has(scopeQuery)) {
+        const ids = url.searchParams.getAll(scopeQuery);
+        const header = request.headers.get(SESSION_SCOPE_HEADER)?.trim();
+        if (ids.length !== 1 || !SEGMENT.test(ids[0]!) || (header && header !== ids[0]))
+          return notAllowed();
+        sessionId = ids[0];
+      }
+      if (text?.route === "intervention-resolve") {
+        // The id in the URL is an intervention, not a chat. Bind both host
+        // hooks to its immutable origin before any approval can be accepted.
+        const origin = await choices!.features!.browserInterventionOrigin(context, route[1]!);
+        const header = request.headers.get(SESSION_SCOPE_HEADER)?.trim();
+        if (!origin || (header && header !== origin)) return notAllowed();
+        sessionId = origin;
+      }
       if (!sessionId) {
         const named = request.headers.get(SESSION_SCOPE_HEADER)?.trim();
         if (named) {
@@ -844,6 +883,14 @@ export function createSessionProxyHandler(
       }`;
       const forward = async (body?: Record<string, unknown>): Promise<Response> => {
         const headers = forwardedHeaders(request, body !== undefined);
+        if (text?.frame) {
+          headers.set(SITE_FRAME_HEADER, "1");
+          headers.set(SITE_FRAME_ID_HEADER, text.frame.frameId!);
+          if (text.frame.siteId) {
+            headers.set(SITE_ID_HEADER, text.frame.siteId);
+            headers.set(SITE_VERSION_HEADER, text.frame.versionId!);
+          }
+        }
         if (attachmentOrigin) headers.set("x-opengeni-interaction-viewer-origin", attachmentOrigin);
         const send = async () =>
           await client.fetchApi(client.apiUrl(`${path}${url.search}`), {
@@ -860,7 +907,8 @@ export function createSessionProxyHandler(
         // first outcome, so when this hop cannot tell whether the first attempt
         // landed (the connection failed, or Opengeni answered 408 or 5xx) the
         // relay sends it once more instead of losing or doubling it.
-        const retryable = body !== undefined && actionKey(body) !== undefined;
+        const retryable =
+          text?.route !== "app-tools" && body !== undefined && actionKey(body) !== undefined;
         let upstream: Response;
         try {
           upstream = await send();
@@ -877,6 +925,26 @@ export function createSessionProxyHandler(
         const answered = await options.afterForward?.(routeInfo, relayed, context);
         return (answered as Response | undefined) ?? relayed;
       };
+
+      if (text?.route === "app-tools") {
+        const prepared = await text.prepareTool(
+          reading ? undefined : await readJsonBody(request, maxBodyBytes),
+        );
+        if (!prepared) return notAllowed();
+        if (prepared.stale)
+          return json(
+            {
+              error: {
+                code: "conflict",
+                details: { code: "tool_definition_stale" },
+                retryable: true,
+                outcomeUnknown: false,
+              },
+            },
+            409,
+          );
+        return await forward(prepared.body);
+      }
 
       // --- Server-owned additions: the few routes whose body the relay reads.
 
@@ -1264,6 +1332,8 @@ export function createSessionProxyHandler(
     // resultMode=compact is a single audit result, not a compact event page.
     if (
       !route ||
+      (route === "create" && choices.existingSessionsOnly === true) ||
+      !allowsChatRoute(route, choices.features?.enabled, url.searchParams) ||
       (route === "approval-policy" && !choices.approvalServerIds?.includes(path[5]!)) ||
       (route === "events" &&
         ["resultMode", "result"].some((key) =>
@@ -1272,11 +1342,54 @@ export function createSessionProxyHandler(
     )
       return notAllowed();
     const text = new TextChoiceRequest(choices, route, path, options.authorizeSession);
+    // Never turn a frame request into an ordinary viewer request. The API must
+    // still check the pinned version, session origin and permitted body fields.
+    const frame = siteFrameFromHeaders((name) => request.headers.get(name));
+    if (frame) {
+      if (
+        !choices.features?.enabled.includes("apps") ||
+        frame.marker !== "1" ||
+        !frame.frameId ||
+        !SEGMENT.test(frame.frameId) ||
+        (frame.siteId === null) !== (frame.versionId === null) ||
+        (frame.siteId && (!SEGMENT.test(frame.siteId) || !SEGMENT.test(frame.versionId!))) ||
+        !siteFrameOperation(
+          request.method,
+          `/v1/${path.map(encodeURIComponent).join("/")}`,
+          path[1]!,
+          frame.siteId,
+        )
+      )
+        return notAllowed();
+      text.frame = frame;
+    } else if (
+      route.startsWith("app-") &&
+      !["app-html", "app-content", "app-tools"].includes(route)
+    ) {
+      return notAllowed();
+    }
     const response = await serve(request, text);
+    const execution = route === "app-tools" && (path[3] === "invoke" || path[3] === "calls");
+    // A tool may already have run even if the transport or the host's result
+    // projection fails. A missing result is never permission to execute again.
+    const unconfirmed = () =>
+      json(
+        {
+          error: {
+            code: "invalid_response",
+            message: "The tool result could not be confirmed.",
+            retryable: false,
+            outcomeUnknown: true,
+          },
+        },
+        502,
+      );
     try {
+      if (execution && (response.status === 204 || response.status === 205)) return unconfirmed();
       return await text.response(response, (body) => withHeartbeat(body, heartbeatMs));
     } catch {
       void response.body?.cancel().catch(() => undefined);
+      if (execution) return unconfirmed();
       return errorJson(502, "invalid_response", "Unable to read the conversation.");
     }
   };

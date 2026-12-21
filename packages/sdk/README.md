@@ -230,7 +230,14 @@ The Next adapter passes the full URL, including any `basePath`; the Node
 middleware rebuilds it from `originalUrl`, streams bodies and SSE, and aborts
 the request when the client disconnects.
 
-The proxy is a relay: it passes Opengeni's own routes through as the resolved
+For an embed that keeps inference settings and usage off the wire, use the
+[public text choices contract](../../docs/embedding.md#public-text-choices)
+instead of a general relay. Choose `createSession` or `existingSessionsOnly`,
+opt into companion routes with `@opengeni/sdk/text-choice-features` on the
+server, and give the web and native clients the same `createTextChoiceFetch`
+speed mappings. The server still owns authorization and retry receipts.
+
+By default the proxy is a relay: it passes Opengeni's own routes through as the resolved
 user, so the browser can use everything Opengeni lets that user do in that
 workspace (chats and their history, queue, goals, approvals and human input,
 files, artifacts and Sites, voice, schedules, Knowledge) with the same
