@@ -2,22 +2,28 @@
  * Filling the BEIR embedding cache within the budget, and the free local
  * embedder.
  *
- * - A paid fill holds the spend ledger's lock from its budget check to its
- *   last record, so two runs (of any models) never both pass a check against
- *   the same remaining budget.
+ * - A paid fill holds the spend ledger's lock from its budget check until
+ *   every request it sent has settled, so two runs (of any models) never both
+ *   spend against the same remaining budget.
+ * - Every request, retries included, holds its estimate on the budget
+ *   immediately before it is sent (`SpendGuard`): a request that would cross
+ *   the budget is refused. The hold is in the ledger before the request
+ *   leaves, so a run killed mid-request still counts it.
  * - Every request goes through the token pacer: the provider's client is
  *   called with `retry: false`, and rate limits, server errors and dropped
  *   connections are retried here, each attempt paced again.
- * - Spend is recorded for every request the provider may have billed, before
- *   its vectors are written to the cache, so a failed cache write (a full
- *   disk) or a response that fails validation never hides tokens.
+ * - A request's hold is settled with what it cost before its vectors are
+ *   written to the cache, so a failed cache write (a full disk) or a response
+ *   that fails validation never hides tokens.
+ * - When one batch fails, no further request is sent, and the fill returns
+ *   (releasing the lock) only after every request already sent has settled.
  */
 import type { DocumentEmbedder } from "../../packages/documents/src/index";
 import { withEmbeddingUsageSink } from "../../packages/documents/src/embedding-usage";
 import {
   checkBudget,
   costUsd,
-  countedTokens,
+  SpendGuard,
   tokenPacer,
   tokensOf,
   type SpendLedger,
@@ -76,21 +82,30 @@ export type BatchInput = {
   embedder: DocumentEmbedder;
   /** Stores the batch's vectors (the cache). */
   store: (items: { key: string; vector: readonly number[] }[]) => void;
-  ledger: Pick<SpendLedger, "record">;
+  /** The budget each request holds before it is sent; null for a local embedder. */
+  spend: Pick<SpendGuard, "hold"> | null;
   /** Estimated tokens of the batch; 0 for a local embedder. */
   estimateTokens: number;
-  pricePerMillion: number;
-  local: boolean;
-  note: string;
   /** Waits until the batch fits the token pace. */
   reserve: (tokens: number) => Promise<void>;
+  /** True once the run has failed: no further request is sent. */
+  stopped?: () => boolean;
   sleep?: (ms: number) => Promise<unknown>;
 };
 
+/** Thrown instead of sending once the run has failed elsewhere. */
+export class FillStopped extends Error {
+  constructor() {
+    super("stopped: another batch of this run failed");
+  }
+}
+
 /**
  * Embeds one batch, retrying rate limits, server errors and dropped
- * connections, records what each attempt may have cost, then stores the
- * vectors. Returns the dollars recorded.
+ * connections. Each attempt is paced, then holds its estimate on the budget
+ * immediately before it is sent, and settles that hold with what it cost
+ * before anything else happens. The vectors are stored last. Returns the
+ * dollars settled.
  */
 export async function embedBatch(input: BatchInput): Promise<number> {
   const sleep = input.sleep ?? ((ms: number) => Bun.sleep(ms));
@@ -98,9 +113,12 @@ export async function embedBatch(input: BatchInput): Promise<number> {
   for (let attempt = 0; ; attempt += 1) {
     // Every attempt counts against the pace: a refused request was still sent.
     await input.reserve(input.estimateTokens);
+    if (input.stopped?.()) throw new FillStopped();
+    // No await between the hold and the send: nothing else can spend in between.
+    const hold = input.spend?.hold(input.estimateTokens) ?? null;
     // One entry per provider usage report; null when a response carried no count.
     const reports: (number | null)[] = [];
-    let vectors: number[][] | null = null;
+    let vectors: number[][];
     try {
       vectors = await withEmbeddingUsageSink(
         (usage) => {
@@ -115,15 +133,15 @@ export async function embedBatch(input: BatchInput): Promise<number> {
       );
     } catch (error) {
       const dropped = droppedConnection(error);
-      // A dropped connection may have been answered and billed: count the estimate.
-      spent += settle(input, reports, dropped ? "maybe" : "no");
+      // A dropped connection may have been answered and billed: it settles at the estimate.
+      spent += hold?.settle(reports, dropped ? "maybe" : "no") ?? 0;
       const status = (error as { status?: unknown }).status;
       const retryable = dropped || status === 429 || (typeof status === "number" && status >= 500);
       if (!retryable || attempt >= 8) throw error;
       await sleep(Math.min(60_000, 2_000 * 2 ** attempt));
       continue;
     }
-    spent += settle(input, reports, "yes");
+    spent += hold?.settle(reports, "yes") ?? 0;
     input.store(input.batch.map(([key], index) => ({ key, vector: vectors[index]! })));
     return spent;
   }
@@ -136,40 +154,31 @@ function droppedConnection(error: unknown): boolean {
 }
 
 /**
- * Records one attempt: every usage the provider reported, or the estimate
- * when it answered (or may have) without a count. A refused request that
- * reported nothing was not billed and records nothing.
+ * Runs `work` over `items`, at most `limit` at once. On the first failure no
+ * further item starts and `stopped()` turns true for work already running;
+ * the call settles only after every started item has, then throws that first
+ * failure, so nothing is left running behind it.
  */
-function settle(
-  input: BatchInput,
-  reports: (number | null)[],
-  answered: "yes" | "maybe" | "no",
-): number {
-  if (input.local || (reports.length === 0 && answered === "no")) return 0;
-  const counted = countedTokens(reports, input.estimateTokens);
-  const usd = costUsd(counted.tokens, input.pricePerMillion);
-  input.ledger.record({
-    model: input.embedder.model,
-    tokens: counted.tokens,
-    counted: counted.counted,
-    usd,
-    note: input.note,
-  });
-  return usd;
-}
-
-/** Runs `work` over `items`, at most `limit` at once. */
 export async function pool<T>(
   items: readonly T[],
   limit: number,
-  work: (item: T) => Promise<void>,
+  work: (item: T, stopped: () => boolean) => Promise<void>,
 ): Promise<void> {
   let next = 0;
+  const failures: unknown[] = [];
+  const stopped = () => failures.length > 0;
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) await work(items[next++]!);
+      while (!stopped() && next < items.length) {
+        try {
+          await work(items[next++]!, stopped);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
     }),
   );
+  if (failures.length > 0) throw failures[0];
 }
 
 export type FillOptions = {
@@ -218,11 +227,20 @@ export async function fillCache(input: {
     }
   const estimateUsd = costUsd(tokens, price);
   const paid = !local && missing.size > 0 && !options.estimateOnly;
-  // Held from the check below to the last record, so no other run spends meanwhile.
+  // Held until every request this run sent has settled, so no other run spends meanwhile.
   const spending = paid ? ledger.lockSpending() : null;
   try {
+    // Read under the lock: from here only this run writes the ledger.
+    const guard = paid
+      ? new SpendGuard(ledger, {
+          budgetUsd: options.budgetUsd,
+          pricePerMillion: price,
+          model: cache.model,
+          note: input.label,
+        })
+      : null;
     const decision = checkBudget({
-      spentUsd: ledger.total(),
+      spentUsd: guard?.committedUsd ?? ledger.total(),
       estimateUsd,
       budgetUsd: options.budgetUsd,
     });
@@ -242,37 +260,21 @@ export async function fillCache(input: {
     for (let start = 0; start < pending.length; start += 64)
       batches.push(pending.slice(start, start + 64));
     let spentUsd = 0;
-    // Estimates of this run's batches that are sent but not yet recorded.
-    let inFlightUsd = 0;
     let done = 0;
     const started = performance.now();
     const reserve = tokenPacer(local ? 0 : options.maxTokensPerMinute);
-    await pool(batches, options.embedConcurrency, async (batch) => {
+    await pool(batches, options.embedConcurrency, async (batch, stopped) => {
       const estimateTokens = local ? 0 : batch.reduce((sum, [, text]) => sum + tokensOf(text), 0);
-      const estimate = costUsd(estimateTokens, price);
-      const check = checkBudget({
-        spentUsd: ledger.total() + inFlightUsd,
-        estimateUsd: estimate,
-        budgetUsd: options.budgetUsd,
+      spentUsd += await embedBatch({
+        batch,
+        embedder,
+        store: (items) => cache.putMany(items),
+        spend: guard,
+        estimateTokens,
+        reserve,
+        stopped,
+        ...(input.sleep ? { sleep: input.sleep } : {}),
       });
-      if (!check.allowed) throw new Error(check.message);
-      inFlightUsd += estimate;
-      try {
-        spentUsd += await embedBatch({
-          batch,
-          embedder,
-          store: (items) => cache.putMany(items),
-          ledger,
-          estimateTokens,
-          pricePerMillion: price,
-          local,
-          note: input.label,
-          reserve,
-          ...(input.sleep ? { sleep: input.sleep } : {}),
-        });
-      } finally {
-        inFlightUsd -= estimate;
-      }
       done += batch.length;
       if (done % 6_400 < batch.length || done === pending.length)
         console.error(

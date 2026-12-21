@@ -77,6 +77,13 @@ export type LedgerLine = {
   counted: "provider" | "estimate";
   usd: number;
   note: string;
+  /**
+   * Written before a request is sent, at its estimate. It counts until a line
+   * that `settles` it replaces it, so a run killed mid-request still counts.
+   */
+  hold?: string;
+  /** The hold this line replaces: what the request cost, once known. */
+  settles?: string;
 };
 
 /**
@@ -101,8 +108,10 @@ export function parseLedger(text: string): LedgerLine[] {
   });
 }
 
+/** The ledger's spend: every line, except a hold that a later line settles. */
 export function ledgerTotal(lines: readonly LedgerLine[]): number {
-  return lines.reduce((sum, line) => sum + line.usd, 0);
+  const settled = new Set(lines.flatMap((line) => (line.settles ? [line.settles] : [])));
+  return lines.reduce((sum, line) => sum + (line.hold && settled.has(line.hold) ? 0 : line.usd), 0);
 }
 
 export type BudgetDecision = {
@@ -164,6 +173,85 @@ export class SpendLedger {
     } finally {
       closeSync(descriptor);
     }
+  }
+}
+
+/** One request's hold on the budget. */
+export type Hold = {
+  /**
+   * Records what the request cost: the provider's counts, or the estimate when
+   * it answered (or may have) without one. A refused request that reported
+   * nothing cost nothing. Returns the dollars.
+   */
+  settle: (reports: readonly (number | null)[], answered: "yes" | "maybe" | "no") => number;
+};
+
+/**
+ * The budget of one paid fill, held under the ledger's lock. Every request
+ * takes a hold before it is sent: refused when the spend so far plus every
+ * open hold plus its estimate would cross the budget, else written to the
+ * ledger at its estimate. The provider's count replaces the estimate when
+ * the request settles. A request can only cross the budget by costing more
+ * than its estimate, and the next hold counts that.
+ */
+export class SpendGuard {
+  private committed: number;
+
+  constructor(
+    private readonly ledger: SpendLedger,
+    private readonly terms: {
+      budgetUsd: number;
+      pricePerMillion: number;
+      model: string;
+      note: string;
+    },
+  ) {
+    this.committed = ledger.total();
+  }
+
+  /** Spent so far plus every open hold, in dollars. */
+  get committedUsd(): number {
+    return this.committed;
+  }
+
+  hold(estimateTokens: number): Hold {
+    const { budgetUsd, pricePerMillion: price, model, note } = this.terms;
+    const estimateUsd = costUsd(estimateTokens, price);
+    const decision = checkBudget({ spentUsd: this.committed, estimateUsd, budgetUsd });
+    if (!decision.allowed) throw new Error(decision.message);
+    const id = crypto.randomUUID();
+    this.ledger.record({
+      model,
+      tokens: estimateTokens,
+      counted: "estimate",
+      usd: estimateUsd,
+      note,
+      hold: id,
+    });
+    this.committed += estimateUsd;
+    let settled = false;
+    return {
+      settle: (reports, answered) => {
+        if (settled) throw new Error("a hold settles once");
+        settled = true;
+        const counted =
+          reports.length === 0 && answered === "no"
+            ? { tokens: 0, counted: "provider" as const }
+            : countedTokens(reports, estimateTokens);
+        const usd = costUsd(counted.tokens, price);
+        // Counted before the write: if the write fails, this run still stops short.
+        this.committed += usd - estimateUsd;
+        this.ledger.record({
+          model,
+          tokens: counted.tokens,
+          counted: counted.counted,
+          usd,
+          note,
+          settles: id,
+        });
+        return usd;
+      },
+    };
   }
 }
 

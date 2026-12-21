@@ -14,6 +14,7 @@ import {
   CHUNK_SIZE,
   CHUNK_STEP,
   layoutBounds,
+  topicExpression,
   type TierShape,
   type VisibilityLayout,
 } from "./bench-knowledge-scale-shape";
@@ -87,6 +88,11 @@ function scopeCase(layout: VisibilityLayout): string {
 
 export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promise<SeededTier> {
   const { shape, layout, topics, dimensions } = options;
+  // Every topic needs entries, or its queries match nothing and the match rate drifts.
+  if (topics > shape.entries)
+    throw new Error(
+      `--topics ${topics} is more than the ${shape.entries} entries of this tier: some topics would have none`,
+    );
   const accountId = options.accountId ?? crypto.randomUUID();
   const workspaceIds = layout.workspaces.map(() => crypto.randomUUID());
   const span = shape.documentChunks.max - shape.documentChunks.min + 1;
@@ -126,10 +132,12 @@ export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promi
       FROM generate_series(0, ${topics - 1}::int) k`;
     await conn`CREATE UNIQUE INDEX ON bench_topics(topic)`;
     // Entries 1..documents are long documents, the rest one-chunk notes. The
-    // products are bigint: from the 4M tier on, n * 40503 passes 2^31.
+    // products are bigint: from the 4M tier on, n * 40503 passes 2^31. The
+    // stride shares no factor with the topic count (topicOf), so every topic
+    // gets entries.
     await conn.unsafe(`CREATE TEMP TABLE bench_entries AS
       SELECT b.n, gen_random_uuid() AS id, gen_random_uuid() AS revision_id,
-        ((b.n::bigint * 40503) % ${topics})::int AS topic,
+        ${topicExpression("b.n", topics)} AS topic,
         CASE WHEN b.n <= ${shape.documents} THEN ${shape.documentChunks.min} + ((b.n::bigint * 7919) % ${span})::int ELSE 1 END AS chunks,
         ${scopeCase(layout)} AS place
       FROM generate_series(1, ${shape.entries}) b(n)`);

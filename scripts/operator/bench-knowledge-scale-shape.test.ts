@@ -14,6 +14,9 @@ import {
   summarizeLatencies,
   throughput,
   tierShape,
+  TOPIC_STRIDE,
+  topicOf,
+  topicStride,
   visibleShares,
 } from "./bench-knowledge-scale-shape";
 
@@ -156,5 +159,27 @@ describe("pickReaders", () => {
   test("unknown names are refused", () => {
     expect(() => pickReaders(names, ["huge"], null)).toThrow(/no reader "huge"/);
     expect(() => pickReaders(names, null, "huge")).toThrow(/no reader "huge"/);
+  });
+});
+
+describe("topics", () => {
+  test("any run of `topics` consecutive entries covers every topic", () => {
+    // 300, 3, 69, 587 and 1,761 share a factor with 40,503 (3 x 23 x 587).
+    for (const topics of [1, 2, 3, 7, 69, 256, 300, 587, 1_761, 1_000, 40_503]) {
+      const seen = new Set<number>();
+      for (let n = 1; n <= topics; n += 1) seen.add(topicOf(n, topics));
+      expect(seen.size).toBe(topics);
+      // From a later start too: the seed numbers entries from 1, a resumed range does not.
+      const later = new Set<number>();
+      for (let n = 12_345; n < 12_345 + topics; n += 1) later.add(topicOf(n, topics));
+      expect(later.size).toBe(topics);
+    }
+  });
+
+  test("a topic count without a shared factor keeps the original stride", () => {
+    expect(topicStride(256)).toBe(TOPIC_STRIDE);
+    expect(topicStride(7)).toBe(TOPIC_STRIDE);
+    expect(topicStride(300)).not.toBe(TOPIC_STRIDE);
+    expect(() => topicStride(0)).toThrow();
   });
 });

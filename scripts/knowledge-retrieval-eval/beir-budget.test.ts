@@ -9,6 +9,7 @@ import {
   ledgerTotal,
   parseLedger,
   pricePerMillion,
+  SpendGuard,
   SpendLedger,
   tokenPacer,
   tokensOf,
@@ -89,6 +90,49 @@ describe("the budget guard", () => {
     ledger.record({ model: "m", tokens: 10, counted: "provider", usd: 2, note: "after" });
     expect(() => ledger.total()).toThrow(/line 2 is not a whole record/);
     expect(readFileSync(path, "utf8").split("\n")[2]).toMatch(/"usd":2/);
+  });
+  test("a hold counts until it is settled, also when its run was killed", () => {
+    const hold = { model: "m", counted: "estimate" as const, note: "n", at: "t" };
+    // Settled: the actual cost replaces the estimate.
+    expect(
+      ledgerTotal([
+        { ...hold, tokens: 40, usd: 4, hold: "a" },
+        { ...hold, tokens: 25, usd: 2.5, counted: "provider", settles: "a" },
+      ]),
+    ).toBe(2.5);
+    // Never settled (the run stopped mid-request): the estimate stays.
+    expect(
+      ledgerTotal([
+        { ...hold, tokens: 40, usd: 4, hold: "b" },
+        { ...hold, tokens: 1, usd: 1 },
+      ]),
+    ).toBe(5);
+  });
+  test("the guard refuses a hold that would cross the budget, counting open holds", () => {
+    const directory = mkdtempSync(join(tmpdir(), "beir-ledger-test-"));
+    directories.push(directory);
+    const ledger = new SpendLedger(join(directory, "spend.jsonl"));
+    ledger.record({ model: "m", tokens: 1, counted: "provider", usd: 1, note: "earlier" });
+    // One dollar a token, a $5 budget with $1 already spent.
+    const guard = new SpendGuard(ledger, {
+      budgetUsd: 5,
+      pricePerMillion: 1_000_000,
+      model: "m",
+      note: "n",
+    });
+    const first = guard.hold(2);
+    const second = guard.hold(2);
+    expect(guard.committedUsd).toBe(5);
+    expect(() => guard.hold(1)).toThrow(/^Refused/);
+    expect(ledger.total()).toBe(5);
+    // Settling below the estimate frees the difference.
+    expect(first.settle([1], "yes")).toBe(1);
+    expect(second.settle([], "no")).toBe(0);
+    expect(guard.committedUsd).toBe(2);
+    expect(ledger.total()).toBe(2);
+    expect(() => first.settle([1], "yes")).toThrow(/settles once/);
+    guard.hold(3);
+    expect(() => guard.hold(1)).toThrow(/^Refused/);
   });
   test("the spending lock admits one holder at a time", () => {
     const directory = mkdtempSync(join(tmpdir(), "beir-ledger-test-"));

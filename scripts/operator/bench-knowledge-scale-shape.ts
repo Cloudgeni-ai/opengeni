@@ -76,6 +76,39 @@ export function documentChunkCount(n: number, shape: TierShape): number {
   return shape.documentChunks.min + ((n * 7919) % span);
 }
 
+/** Spreads consecutive entries (documents, then notes) over the topics. */
+export const TOPIC_STRIDE = 40_503;
+
+function gcd(a: number, b: number): number {
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+/**
+ * The stride the seed multiplies an entry's number by to pick its topic: the
+ * first number from `TOPIC_STRIDE` up that shares no factor with `topics`, so
+ * any `topics` consecutive entries cover every topic once. 40,503 is 3 x 23 x
+ * 587: a topic count with one of those factors (300, 3, 69) gets the next
+ * coprime number, every other count keeps 40,503.
+ */
+export function topicStride(topics: number): number {
+  if (!Number.isInteger(topics) || topics < 1)
+    throw new Error("topics must be a whole number above 0");
+  let stride = TOPIC_STRIDE;
+  while (gcd(stride, topics) !== 1) stride += 1;
+  return stride;
+}
+
+/** The seed's SQL for the topic of the entry numbered by `column`; `topicOf` in SQL. */
+export function topicExpression(column: string, topics: number): string {
+  return `((${column}::bigint * ${topicStride(topics)}) % ${topics})::int`;
+}
+
+/** The topic of entry `n` (1-based), as the SQL seed computes it. */
+export function topicOf(n: number, topics: number): number {
+  return Number((BigInt(n) * BigInt(topicStride(topics))) % BigInt(topics));
+}
+
 /** Characters of content that cut into exactly `chunks` chunks. */
 export function contentLengthForChunks(chunks: number): number {
   return chunks <= 1 ? 700 : CHUNK_STEP * (chunks - 1) + CHUNK_SIZE - 100;

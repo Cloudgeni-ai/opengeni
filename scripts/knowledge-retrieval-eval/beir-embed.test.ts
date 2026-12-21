@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reportEmbeddingUsage } from "../../packages/documents/src/embedding-usage";
 import type { DocumentEmbedder } from "../../packages/documents/src/index";
-import { SpendLedger, tokensOf, type LedgerLine } from "./beir-budget";
+import { SpendGuard, SpendLedger, tokensOf } from "./beir-budget";
 import {
   bandedEmbedding,
   BandedDeterministicEmbedder,
   embedBatch,
   fillCache,
+  FillStopped,
+  pool,
   type BatchInput,
   type FillOptions,
 } from "./beir-embed";
@@ -19,6 +21,11 @@ const directories: string[] = [];
 afterAll(() => {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 });
+function scratch(): string {
+  const directory = mkdtempSync(join(tmpdir(), "beir-embed-test-"));
+  directories.push(directory);
+  return directory;
+}
 
 const batch = [
   ["a".repeat(64), "first text"],
@@ -47,55 +54,77 @@ function stub(inputTokens: number | null, outcome: "answer" | Error): DocumentEm
   };
 }
 
-function run(embedder: DocumentEmbedder, overrides: Partial<BatchInput> = {}) {
-  const lines: Omit<LedgerLine, "at">[] = [];
+/**
+ * One batch with a 40-token estimate against a real ledger. At the default
+ * price of one dollar a token, dollars equal tokens.
+ */
+function run(
+  embedder: DocumentEmbedder,
+  overrides: Partial<BatchInput> = {},
+  terms: { budgetUsd?: number; pricePerMillion?: number } = {},
+) {
+  const ledger = new SpendLedger(join(scratch(), "spend.jsonl"));
+  const spend = new SpendGuard(ledger, {
+    budgetUsd: terms.budgetUsd ?? 1_000_000,
+    pricePerMillion: terms.pricePerMillion ?? 1_000_000,
+    model: "model",
+    note: "test",
+  });
   const stored: string[] = [];
   const result = embedBatch({
     batch,
     embedder,
     store: (items) => stored.push(...items.map((item) => item.key)),
-    ledger: { record: (line) => lines.push(line) },
+    spend,
     estimateTokens: 40,
-    pricePerMillion: 1_000_000,
-    local: false,
-    note: "test",
     reserve: async () => undefined,
     sleep: async () => undefined,
     ...overrides,
   });
-  return { result, lines, stored };
+  /** What each request cost, as settled. */
+  const settled = () => ledger.lines().filter((line) => line.settles);
+  return { result, ledger, settled, stored };
 }
 
 describe("embedding a batch", () => {
-  test("records the provider's count, then stores the vectors", async () => {
-    const { result, lines, stored } = run(stub(25, "answer"));
+  test("holds the estimate before sending, then settles at the provider's count", async () => {
+    const atSend: number[] = [];
+    const { result, ledger, settled, stored } = run({
+      ...stub(25, "answer"),
+      async embedMany(texts) {
+        // A run killed now would still have counted this request.
+        atSend.push(ledger.total());
+        return stub(25, "answer").embedMany(texts);
+      },
+    });
     expect(await result).toBe(25);
-    expect(lines).toEqual([
-      { model: "model", tokens: 25, counted: "provider", usd: 25, note: "test" },
-    ]);
+    expect(atSend).toEqual([40]);
+    expect(settled()).toMatchObject([{ tokens: 25, counted: "provider", usd: 25 }]);
+    expect(ledger.lines()).toHaveLength(2);
+    expect(ledger.total()).toBe(25);
     expect(stored).toEqual([batch[0][0], batch[1][0]]);
   });
 
   test("a failed cache write still leaves the billed request in the ledger", async () => {
-    const { result, lines } = run(stub(25, "answer"), {
+    const { result, ledger } = run(stub(25, "answer"), {
       store: () => {
         throw new Error("ENOSPC: no space left on device");
       },
     });
     await expect(result).rejects.toThrow(/ENOSPC/);
-    expect(lines.map((line) => line.tokens)).toEqual([25]);
+    expect(ledger.total()).toBe(25);
   });
 
   test("a response that reported usage and then failed is recorded", async () => {
-    const { result, lines } = run(stub(25, new Error("embedding response has 1 vectors for 2")));
+    const { result, ledger } = run(stub(25, new Error("embedding response has 1 vectors for 2")));
     await expect(result).rejects.toThrow(/vectors/);
-    expect(lines.map((line) => line.tokens)).toEqual([25]);
+    expect(ledger.total()).toBe(25);
   });
 
   test("an answer without a count records the estimate", async () => {
-    const { result, lines } = run(stub(null, "answer"));
+    const { result, settled } = run(stub(null, "answer"));
     await result;
-    expect(lines).toMatchObject([{ tokens: 40, counted: "estimate" }]);
+    expect(settled()).toMatchObject([{ tokens: 40, counted: "estimate" }]);
   });
 
   test("a 429 is retried by the harness alone, each attempt paced again", async () => {
@@ -109,7 +138,7 @@ describe("embedding a batch", () => {
       },
     };
     let reservations = 0;
-    const { result, lines } = run(refusedOnce, {
+    const { result, settled } = run(refusedOnce, {
       reserve: async () => {
         reservations += 1;
       },
@@ -119,7 +148,7 @@ describe("embedding a batch", () => {
     expect(sent).toEqual([{ retry: false }, { retry: false }]);
     expect(reservations).toBe(2);
     // The refusal reported no usage, so it was not billed.
-    expect(lines.map((line) => line.tokens)).toEqual([25]);
+    expect(settled().map((line) => line.usd)).toEqual([0, 25]);
   });
 
   test("a dropped connection is retried and counted at the estimate", async () => {
@@ -133,12 +162,31 @@ describe("embedding a batch", () => {
         return stub(25, "answer").embedMany(texts);
       },
     };
-    const { result, lines } = run(droppedOnce);
+    const { result, settled, ledger } = run(droppedOnce);
     expect(await result).toBe(65);
-    expect(lines).toMatchObject([
+    expect(settled()).toMatchObject([
       { tokens: 40, counted: "estimate" },
       { tokens: 25, counted: "provider" },
     ]);
+    expect(ledger.total()).toBe(65);
+  });
+
+  test("a retry that would cross the cap is refused before it is sent", async () => {
+    class APIConnectionError extends Error {}
+    let calls = 0;
+    const dropping: DocumentEmbedder = {
+      ...stub(40, "answer"),
+      async embedMany() {
+        calls += 1;
+        throw new APIConnectionError("socket hang up");
+      },
+    };
+    // A $1 cap and a batch estimated at $1: the dropped first request may have cost
+    // that dollar, so a second could only cross the cap.
+    const { result, ledger } = run(dropping, {}, { budgetUsd: 1, pricePerMillion: 25_000 });
+    await expect(result).rejects.toThrow(/^Refused/);
+    expect(calls).toBe(1);
+    expect(ledger.total()).toBeCloseTo(1, 9);
   });
 
   test("another error is not retried", async () => {
@@ -154,11 +202,57 @@ describe("embedding a batch", () => {
     expect(calls).toBe(1);
   });
 
+  test("a stopped run sends nothing", async () => {
+    let calls = 0;
+    const counting: DocumentEmbedder = {
+      ...stub(25, "answer"),
+      async embedMany(texts) {
+        calls += 1;
+        return stub(25, "answer").embedMany(texts);
+      },
+    };
+    const { result, ledger } = run(counting, { stopped: () => true });
+    await expect(result).rejects.toBeInstanceOf(FillStopped);
+    expect(calls).toBe(0);
+    expect(ledger.lines()).toEqual([]);
+  });
+
   test("a local embedder records nothing", async () => {
-    const { result, lines, stored } = run(stub(null, "answer"), { local: true, estimateTokens: 0 });
+    const { result, ledger, stored } = run(stub(null, "answer"), {
+      spend: null,
+      estimateTokens: 0,
+    });
     expect(await result).toBe(0);
-    expect(lines).toEqual([]);
+    expect(ledger.lines()).toEqual([]);
     expect(stored).toHaveLength(2);
+  });
+});
+
+describe("the worker pool", () => {
+  test("after a failure it starts nothing new, and settles only when started work has", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const started: number[] = [];
+    let heldFinished = false;
+    let settled = false;
+    const running = pool([0, 1, 2, 3], 2, async (item, stopped) => {
+      started.push(item);
+      if (item === 0) {
+        await gate;
+        heldFinished = true;
+        expect(stopped()).toBe(true);
+        return;
+      }
+      throw new Error(`item ${item} failed`);
+    }).finally(() => {
+      settled = true;
+    });
+    await Bun.sleep(20);
+    expect(settled).toBe(false);
+    open();
+    await expect(running).rejects.toThrow(/item 1 failed/);
+    expect(heldFinished).toBe(true);
+    expect(started).toEqual([0, 1]);
   });
 });
 
@@ -260,6 +354,55 @@ describe("filling the cache against a shared budget", () => {
     } finally {
       cacheA.close();
       cacheB.close();
+    }
+  });
+
+  test("a failed batch keeps the lock until every request already sent has settled", async () => {
+    const root = scratch();
+    const cache = new EmbeddingCache(root, "model-a", 4);
+    const path = join(root, "spend-ledger.jsonl");
+    const ledger = new SpendLedger(path);
+    // Three batches of 64; two run at once.
+    const words = Array.from({ length: 64 * 3 }, (_, index) => `text ${index}`);
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    let calls = 0;
+    const held = provider("model-a", gate);
+    const embedder: DocumentEmbedder = {
+      ...held,
+      async embedMany(inputs, sendOptions) {
+        calls += 1;
+        if (calls === 2) throw Object.assign(new Error("bad request"), { status: 400 });
+        return held.embedMany(inputs, sendOptions);
+      },
+    };
+    let settled = false;
+    try {
+      const running = fillCache({
+        texts: texts(words),
+        cache,
+        options: options(1_000_000),
+        ledger,
+        label: "a",
+        embedder: () => embedder,
+      }).finally(() => {
+        settled = true;
+      });
+      await Bun.sleep(30);
+      // The 400 has happened, but the first request is still out: the run waits for it.
+      expect(calls).toBe(2);
+      expect(settled).toBe(false);
+      expect(() => new SpendLedger(path).lockSpending()).toThrow(/Another run/);
+      open();
+      await expect(running).rejects.toThrow(/bad request/);
+      // The held request settled before the lock was released; the third batch was never sent.
+      expect(calls).toBe(2);
+      expect(ledger.lines().filter((line) => line.settles)).toHaveLength(2);
+      expect(ledger.lines().filter((line) => line.hold)).toHaveLength(2);
+      expect(cache.size).toBe(64);
+      new SpendLedger(path).lockSpending().release();
+    } finally {
+      cache.close();
     }
   });
 

@@ -172,7 +172,9 @@ as the restricted application role. It is how a search redesign is measured: it 
   offsets `knowledgeIndexChunks` uses, and an index job marked ready. The text is
   filler words from a pool of paragraphs; a topic's two marker words open every fourth
   paragraph. Vectors are the topic's centre plus noise. With 256 topics, a topic's
-  query matches about 1 entry in 256 by keyword and by meaning.
+  query matches about 1 entry in 256 by keyword and by meaning. Entry `n` gets topic
+  `n × stride mod topics`, with a stride that shares no factor with `--topics`, so every
+  topic has entries whatever the count.
 - **Who sees what.** One organization: 10% of entries are organization-wide, the rest
   are in workspaces holding 60%, 20%, 9% and 1%, and one workspace holds nothing. A
   member of a workspace sees its entries plus the organization's, so the readers

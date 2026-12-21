@@ -259,18 +259,25 @@ product's read path.
   priced (text-embedding-3-large $0.13 per million tokens; other models need
   `--price-per-million`). The run is refused when the spend already in
   `~/.cache/opengeni-knowledge-eval/spend-ledger.jsonl` plus the estimate would pass
-  `--budget-usd` (default $25). Each paid request is checked again before it is sent,
-  counting this run's requests still in flight, and is added to that ledger (synced
-  to disk) as soon as the provider answers, before the cache write, so a full disk
-  cannot hide a billed request. It records the provider's token count, or the
-  estimate when the provider leaves a count out or the connection dropped before an
-  answer. One ledger serves every model, so a run that calls the provider holds the
-  ledger's lock from its budget check to its last record, and a second paying run
-  stops with an error instead of spending the same remaining budget. Every request
-  goes through the token pace: the client does not retry on its own, and rate
-  limits, server errors and dropped connections are retried by the eval. A ledger
-  line cut off by a crash stops later runs with its line number, because its amount
-  is unknown. `--estimate-only` prints the count and the price and calls nothing.
+  `--budget-usd` (default $25). Then every request, retries included, holds its
+  estimate immediately before it is sent: it is refused when the spend so far plus
+  every open hold plus its estimate would pass the budget, and otherwise the hold is
+  written to the ledger (synced to disk) before the request leaves. When the provider
+  answers, a settling line replaces the hold with the provider's token count, or with
+  the estimate when the provider leaves a count out or the connection dropped before
+  an answer, before the vectors are cached, so a full disk cannot hide a billed
+  request. A run killed mid-request leaves its hold, which keeps counting at the
+  estimate: remove that line by hand only if you know the request was not billed.
+  The budget can be passed only by a request that costs more than its estimate, and
+  the next hold counts that. One ledger serves every model, so a run that calls the
+  provider holds the ledger's lock from its first check until every request it sent
+  has settled, also when a batch fails (no further request is sent; the run waits
+  for those already out). A second paying run stops with an error instead of
+  spending the same remaining budget. Every request goes through the token pace: the
+  client does not retry on its own, and rate limits, server errors and dropped
+  connections are retried by the eval. A ledger line cut off by a crash stops later
+  runs with its line number, because its amount is unknown. `--estimate-only`
+  prints the count and the price and calls nothing.
 
 Estimates for text-embedding-3-large, counted on 2026-12-19: FiQA 11.5 million tokens
 ($1.50); Natural Questions with 300 queries up to 1 million passages 111 million tokens
