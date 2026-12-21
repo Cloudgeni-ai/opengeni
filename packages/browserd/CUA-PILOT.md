@@ -326,6 +326,44 @@ DBus, XFWM4, xterm, x11vnc and util-linux `setsid`. The Linux test checks two
 independent displays, cursor and clipboard state, native batches, viewer captures
 and cleanup of a launched non-GUI process. CI builds and runs it on x64 and arm64.
 
+### Isolated Linux desktops on a connected machine
+
+Only signed agent releases (`agent-v<version>`) carry the CUA runtime on Linux.
+A deployment's own installer, `curl https://<deployment>/install.sh | sh`, installs
+the agent baked into that server's image when it has one, and that agent is
+native-only. The compute sandbox
+and desktop images also build native-only controllers and pin
+`OPENGENI_BROWSERD_COMPUTER_BACKEND=native`. Selecting `isolated_linux` with a
+native-only agent fails when the first computer session opens, because its
+controller has no CUA SDK. Host desktops are unaffected: they use the native
+backend either way.
+
+To use CUA's isolated desktops on a connected Linux host, install a published
+release and select the mode on the agent's service. Set the version on the `sh`
+side of the pipe:
+
+```sh
+curl -fsSL https://<deployment>/install.sh | OPENGENI_AGENT_VERSION=<published version> sh
+systemctl --user edit opengeni-agent.service
+# [Service]
+# Environment=OPENGENI_BROWSERD_COMPUTER_ENVIRONMENT_MODE=isolated_linux
+systemctl --user restart opengeni-agent.service
+```
+
+`<published version>` is the `X.Y.Z` of an existing `agent-vX.Y.Z` release. A
+deployment serves a pinned version from that release's signed assets, never from
+its own build. For an agent running as a system service, use `sudo systemctl`
+without `--user`. Screen control must be turned on for the machine;
+without it the agent starts no computer backend. Automatic updates and
+**Update now** also install signed releases, so they keep the runtime. Pin the
+version again whenever you rerun the installer: without it, the deployment serves
+its native-only build.
+
+The host needs the execution dependencies above and the libraries the controller
+names when one is missing (libX11, libXi, libXtst and libxkbcommon). Release
+builds compile the CUA worker on Ubuntu 24.04 and link it dynamically against the
+host's glibc.
+
 ## Current limits
 
 - Mac background drag is refused before input. The legacy action projection remains
