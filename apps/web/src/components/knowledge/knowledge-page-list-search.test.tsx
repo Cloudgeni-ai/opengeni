@@ -140,3 +140,49 @@ test("Knowledge: an entry's Back and ← Knowledge return to the Library's searc
     await view.unmount();
   }
 });
+
+test("External knowledge loads on open and settles an unverified account without a spinner", async () => {
+  const listCapabilities = mock(async (_workspace: string) => ({
+    items: [
+      {
+        id: "notion",
+        kind: "mcp",
+        name: "Notion",
+        enabled: true,
+        metadata: {},
+        providerDomain: "notion.com",
+        mcpUrl: "https://mcp.notion.com/mcp",
+        connectionRef: { kind: "oauth2", providerDomain: "notion.com", connectionId: "account" },
+      },
+    ],
+  }));
+  const inventory = mock(async () => {
+    throw new Error("Inventory unavailable");
+  });
+  const reads = {
+    listCapabilities,
+    listOwnConnectionAccounts: inventory,
+    listConnections: async () => [],
+    connectTransport: () => ({ catalog: async () => [] }),
+    catalogAssetUrl: () => null,
+  };
+  const permissions = context.accessContext.workspaceGrants[0]!.permissions;
+  permissions.push("connections:read");
+  Object.assign(known, reads);
+  const view = await mountListRoutes(routes, statePath);
+  try {
+    expect(listCapabilities).not.toHaveBeenCalled();
+    await view.leave(statePath + "?view=external");
+    await waitFor(() => view.text().includes("Notion"));
+    expect(listCapabilities).toHaveBeenCalledWith(workspaceId);
+    expect(inventory).toHaveBeenCalled();
+    expect(view.text()).toContain("Notion");
+    expect(view.text()).toContain("Status unavailable");
+    expect(view.text()).not.toContain("Loading sources");
+    expect(listCapabilities).toHaveBeenCalledTimes(1);
+  } finally {
+    await view.unmount();
+    permissions.pop();
+    for (const key of Object.keys(reads)) delete known[key];
+  }
+});

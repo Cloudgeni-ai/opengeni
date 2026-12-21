@@ -18,7 +18,6 @@ function rows(...items: CapabilityCatalogItem[]) {
     connections: [],
     socialConnections: [],
     connectionsAccessDenied: false,
-    connectionsLoadFailed: false,
   });
 }
 
@@ -51,4 +50,22 @@ test("Capabilities can return to the external tab", () => {
   expect(url.searchParams.get("open")).toBe("item:files");
   const from = new URL(url.searchParams.get("from")!, url);
   expect(parseKnowledgeSearch(Object.fromEntries(from.searchParams))).toEqual({ view: "external" });
+});
+
+test("denied connection reads keep their restricted status", () => {
+  const connector = item("files", drive, true);
+  connector.connectionRef = {
+    kind: "oauth2",
+    providerDomain: "drivemcp.googleapis.com",
+    connectionId: "account",
+  } as CapabilityCatalogItem["connectionRef"];
+  const sources = externalSources({
+    items: [connector],
+    nativeConnectCatalog: { status: "ready", providers: [] },
+    accounts: null,
+    connections: null,
+    socialConnections: [],
+    connectionsAccessDenied: true,
+  });
+  expect(sources[0]?.status).toBe("Access restricted");
 });

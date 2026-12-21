@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowRightIcon } from "lucide-react";
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -43,7 +44,6 @@ export function externalSources(
     | "socialConnections"
     | "accounts"
     | "connectionsAccessDenied"
-    | "connectionsLoadFailed"
   >,
 ) {
   return sources.flatMap((source) => {
@@ -62,8 +62,9 @@ export function externalSources(
       capabilityStateChip(item, health),
       catalog.connectionsAccessDenied,
     );
-    const status =
-      chip.label === "Loading" && catalog.connectionsLoadFailed ? "Status unavailable" : chip.label;
+    // The list is only shown after both reads settle. An unavailable account
+    // inventory can leave health unverified even when connections loaded.
+    const status = chip.label === "Loading" ? "Status unavailable" : chip.label;
     return [{ ...source, item, status }];
   });
 }
@@ -72,6 +73,12 @@ export function ExternalKnowledge({ workspaceId }: { workspaceId: string }) {
   const { client } = useAppContext();
   const navigate = useNavigate();
   const catalog = useCapabilitiesCatalog(workspaceId);
+  const { refresh, authorityKey } = catalog;
+  useEffect(() => {
+    void refresh();
+    // The hook creates a fresh callback each render. Reload only for a new read scope.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, workspaceId, authorityKey]);
   const rows = externalSources(catalog);
   const open = (id: string | null) =>
     void navigate({
