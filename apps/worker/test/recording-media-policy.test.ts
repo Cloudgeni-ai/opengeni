@@ -18,7 +18,7 @@ type Provider = {
   baseUrl: string | null;
 };
 
-function model(provider: Partial<Provider>, inputModalities?: string[]) {
+function model(provider: Partial<Provider>, inputModalities?: string[], upstreamModelId = "other") {
   return {
     provider: {
       id: "custom",
@@ -29,7 +29,7 @@ function model(provider: Partial<Provider>, inputModalities?: string[]) {
       baseUrl: "https://models.example.test/v1",
       ...provider,
     },
-    configured: inputModalities ? { capabilities: { inputModalities } } : {},
+    configured: inputModalities ? { upstreamModelId, capabilities: { inputModalities } } : {},
   } as never;
 }
 
@@ -73,7 +73,7 @@ describe("recording tool offer", () => {
     const on = Object.entries(RECORDING_AUDIO_ROUTE_EVIDENCE)
       .filter(([, entry]) => entry.audio)
       .map(([route]) => route);
-    expect(on).toEqual(["openai_api_responses"]);
+    expect(on).toEqual(["openai_api_responses", "codex_subscription"]);
     for (const entry of Object.values(RECORDING_AUDIO_ROUTE_EVIDENCE)) {
       expect(entry.evidence.length).toBeGreaterThan(10);
     }
@@ -86,7 +86,14 @@ describe("recording tool offer", () => {
         frames: true,
       },
     );
-    // The same model on a route without evidence.
+    const codex = { kind: "codex-subscription" };
+    expect(
+      recordingMediaToolOfferForTurn(model(codex, ["text", "image", "audio"], "gpt-6.3-astra")),
+    ).toEqual({ audio: true, frames: true });
+    expect(
+      recordingMediaToolOfferForTurn(model(codex, ["text", "image"], "gpt-6.3-astra")).audio,
+    ).toBe(false);
+    // A catalog cannot opt another Codex model into unproven audio delivery.
     expect(
       recordingMediaToolOfferForTurn(
         model({ kind: "codex-subscription" }, ["text", "image", "audio"]),

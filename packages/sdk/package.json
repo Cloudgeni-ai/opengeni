@@ -214,6 +214,10 @@
       "types": "./src/session-proxy.ts",
       "default": "./src/session-proxy.ts"
     },
+    "./text-choice-features": {
+      "types": "./src/text-choice-features.ts",
+      "default": "./src/text-choice-features.ts"
+    },
     "./tool-auth": {
       "types": "./src/tool-auth.ts",
       "default": "./src/tool-auth.ts"

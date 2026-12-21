@@ -3,7 +3,9 @@ import {
   COMPUTER_SCREENSHOT_MAX_DIMENSION,
   COMPUTER_SCREENSHOT_MAX_PIXELS,
   COMPUTER_SCREENSHOT_RETENTION_MS,
+  MODEL_FILE_OMITTED_TEXT,
   PROMPT_CACHE_IDLE_GAP_MS,
+  RECORDING_AUDIO_V2_FILENAMES,
   RECORDING_EXCERPT_MAX_BYTES,
   RECORDING_FRAMES_TOOL_NAME,
   RetainedArtifactMetadataSchema,
@@ -1375,9 +1377,10 @@ export async function materializeRetainedScreenshotHistory(input: {
   now?: Date;
   /**
    * Whether this request's model and route take audio input. Without it a
-   * retained audio excerpt projects as a short text receipt.
+   * retained audio excerpt projects as a short text receipt. `v2` keeps
+   * the old projection for files from before subscription audio support.
    */
-  audioInput?: boolean;
+  audioInput?: boolean | "v2";
 }): Promise<Array<Record<string, unknown>>> {
   return await materializeRetainedScreenshotHistoryWithCache(input, new Map());
 }
@@ -1414,7 +1417,7 @@ async function materializeRetainedScreenshotHistoryWithCache(
     sessionId: string;
     history: Array<Record<string, unknown>>;
     now?: Date;
-    audioInput?: boolean;
+    audioInput?: boolean | "v2";
   },
   // A null entry records an image whose pixels this requester cannot receive:
   // file authority withholds it, or it is no longer retained.
@@ -1588,7 +1591,19 @@ async function materializeRetainedScreenshotHistoryWithCache(
     return `[${noun} ${receipt.artifactId} is no longer kept. If its recording is still kept, fetch that stretch from it again.]`;
   };
   const unrecoverableReceiptText = requesterUnavailableReceiptText("Image: retained", "image");
+  const hearsAudio = (entry: unknown) => {
+    if (input.audioInput !== "v2") return input.audioInput === true;
+    const filename = (entry as Record<string, unknown>).filename;
+    return (
+      filename === RECORDING_AUDIO_V2_FILENAMES["audio/mpeg"] ||
+      filename === RECORDING_AUDIO_V2_FILENAMES["audio/wav"]
+    );
+  };
   const materializeEntry = async (entry: unknown, callId: string | null): Promise<unknown> => {
+    // An excerpt that couldn't be retained stayed inline. Before the
+    // upgrade the file projection replaced it with this exact note.
+    if (input.audioInput === "v2" && isInlineAudioFile(entry) && !hearsAudio(entry))
+      return { type: "input_text", text: MODEL_FILE_OMITTED_TEXT };
     if (isRetainedAudioEntry(entry)) {
       const receipt = await receiptForMarker(historyEntryFile(entry), callId);
       if (!receipt) return entry;
@@ -1598,7 +1613,7 @@ async function materializeRetainedScreenshotHistoryWithCache(
           text: requesterUnavailableReceiptText("Audio: retained", "audio"),
         };
       }
-      if (!input.audioInput) return { type: "input_text", text: unheardAudioText(receipt) };
+      if (!hearsAudio(entry)) return { type: "input_text", text: unheardAudioText(receipt) };
       const dataUrl = await dataUrlForReceipt(receipt);
       if (dataUrl !== null) return { ...(entry as Record<string, unknown>), file: dataUrl };
       return {
@@ -1637,7 +1652,7 @@ async function materializeRetainedScreenshotHistoryWithCache(
     }
     for (const entry of historyOutputEntries(item) ?? []) {
       if (isRetainedAudioEntry(entry)) {
-        if (input.audioInput) noteReceipt(await receiptForMarker(historyEntryFile(entry), callId));
+        if (hearsAudio(entry)) noteReceipt(await receiptForMarker(historyEntryFile(entry), callId));
         continue;
       }
       noteReceipt(await receiptForMarker(historyEntryImage(entry), callId));
@@ -1865,17 +1880,21 @@ function isInlineMediaContent(entry: unknown): boolean {
   return isInlineImageContent(entry) || isInlineAudioContent(entry);
 }
 
-/**
- * An inline audio excerpt, as the SDK carries it (`input_file` with an
- * audio data URL) or as an MCP audio block.
- */
+function isInlineAudioFile(entry: unknown): boolean {
+  const file = historyEntryFile(entry);
+  return (
+    typeof file === "string" &&
+    file.startsWith("data:audio/") &&
+    (entry as Record<string, unknown>).type === "input_file"
+  );
+}
+
+/** An inline audio excerpt, as an SDK file or as an MCP audio block. */
 function isInlineAudioContent(entry: unknown): boolean {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
   const record = entry as Record<string, unknown>;
   return (
-    (record.type === "input_file" &&
-      typeof record.file === "string" &&
-      record.file.startsWith("data:audio/")) ||
+    isInlineAudioFile(record) ||
     (record.type === "audio" &&
       typeof record.data === "string" &&
       typeof record.mimeType === "string" &&

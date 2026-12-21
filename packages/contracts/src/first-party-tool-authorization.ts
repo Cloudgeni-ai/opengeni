@@ -322,6 +322,7 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   artifacts_restore: { sessionRequired: true, allOf: ["artifacts:publish"] },
   app_data_describe: { sessionRequired: true, allOf: ["artifacts:read"] },
   app_data_define_collection: { sessionRequired: true, allOf: ["artifacts:publish"] },
+  app_data_set_audience: { sessionRequired: true, allOf: ["artifacts:publish"] },
   app_data_query: { sessionRequired: true, allOf: ["artifacts:read"] },
   app_data_write: { sessionRequired: true, allOf: ["artifacts:publish"] },
   app_data_import: { sessionRequired: true, allOf: ["artifacts:publish"] },

@@ -14,12 +14,14 @@ import { rawRows, type Database } from "./database";
 // attempt it started from, and redelivery_scan_from how far back the first
 // scan reads. github_webhook_redelivery_states keeps, per delivery that failed
 // or was redelivered, what its attempts read so far say, with exact attempt
-// ids. settled_before is still written for the previous release.
+// ids. settled_before is still written, because releases before 2023 read it
+// as their position, and a claim reads it to take over a receiver change
+// one of their replicas recorded.
 //
-// Migration 2011's scan columns and github_webhook_delivery_states are the
-// release before's (it saved attempt ids rounded past 2^53); this release
-// neither reads nor writes them, so that release's replicas, still running
-// during a rolling update, can't disturb this one's state.
+// Migration 2011's scan columns and github_webhook_delivery_states held the
+// earlier design's state (attempt ids rounded past 2^53). Nothing reads or
+// writes them; readiness lets the table be absent (RETIRING_FEATURE_TABLES),
+// and a later release drops them.
 
 export type GitHubWebhookReconciliationClaim = {
   generation: number;

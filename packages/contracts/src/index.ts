@@ -1399,6 +1399,7 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "artifacts_restore",
   "app_data_describe",
   "app_data_define_collection",
+  "app_data_set_audience",
   "app_data_query",
   "app_data_write",
   "app_data_import",
@@ -8418,6 +8419,9 @@ export type FileResourceRef = z.infer<typeof FileResourceRef>;
  * reconstruct the same typed attachment input after a model switch or retry.
  */
 export const MODEL_ATTACHMENT_REFS_FIELD = "opengeni_attachment_refs" as const;
+/** Stable projection of an input file on a route that cannot take it. */
+export const MODEL_FILE_OMITTED_TEXT =
+  "[File content omitted because the selected model does not support this file type.]";
 /** Private marker for the compact attachment-reference carrier created by compaction. */
 export const MODEL_ATTACHMENT_CATALOG_MARKER = "opengeni_attachment_catalog" as const;
 /**

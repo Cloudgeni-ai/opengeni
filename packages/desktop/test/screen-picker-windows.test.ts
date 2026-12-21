@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,8 +44,17 @@ const picture = (bytes: number[]) => ({
 
 const realGetSources = electronStub.desktopCapturer.getSources;
 const folders: string[] = [];
+const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+
+// These tests are about which windows count as the app's own. On macOS the
+// picker also asks the system for Screen Recording and its window list, which
+// a test machine answers for itself, so they run as on Linux everywhere.
+beforeEach(() => {
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+});
 
 afterEach(() => {
+  if (realPlatform) Object.defineProperty(process, "platform", realPlatform);
   electronStub.desktopCapturer.getSources = realGetSources;
   for (const window of FakeBaseWindow.made) window.destroyed = true;
   FakeBaseWindow.made.length = 0;
@@ -81,7 +90,7 @@ describe("the app's own windows by default", () => {
     const main = new MainWindow();
     const shownDuringCapture: boolean[] = [];
     electronStub.desktopCapturer.getSources = async () => {
-      shownDuringCapture.push(process.platform === "linux" ? main.visible : main.opacity > 0);
+      shownDuringCapture.push(main.visible);
       return [
         {
           id: "screen:1:0",

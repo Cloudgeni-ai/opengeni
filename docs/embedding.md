@@ -77,8 +77,10 @@ flows can still compose the individual hooks and components.
 ### Public text choices
 
 If the product offers its own choices rather than a model picker, mount a
-dedicated `createSessionProxyHandler` with `createSession` and `textChoices`
-instead of `modelSelection`. This is a **text conversation** endpoint, not a
+dedicated `createSessionProxyHandler` with `textChoices` instead of `modelSelection`.
+Supply either `createSession` or `textChoices.existingSessionsOnly: true` if
+the product already creates chats on its own server. The latter refuses all
+creation through this mount. This is a **text conversation** endpoint, not a
 filter on a general-purpose API. It serves `/v1/text-choices/…` only. Point
 both the SDK and `createTextChoiceFetch` from `@opengeni/sdk/browser` at the
 same base URL (the mount, without `/v1`), passing the adapter as the SDK's
@@ -118,8 +120,8 @@ The SDK doesn't store receipts or guarantee idempotency for unkeyed requests.
 
 The public response contains choices, conversation fields, files and action
 reviews, not inference policy, telemetry or raw failures. The adapter uses the
-public ID as the local model key with one inert effort (`low`) and speed
-(`standard`); configure any custom picker levels with these display values.
+public ID as the local model key with one inert effort (`low`) and an ordinary
+speed (`standard`); configure custom picker levels with these display values.
 It does not change event data. Unshown events keep their sequence with empty
 payloads. Even forensic replay is a projection, not an exact audit export.
 This protects **service metadata**, not words in titles, user/agent messages,
@@ -130,7 +132,62 @@ arguments or output here. Configure a review loader for approvals; access
 upgrades, secret and Skill questions, and MCP elicitation are outside this
 contract. Don't enable tools that require those flows on a text-only client.
 
+To offer speeds, list each variant as its own stable public choice in `catalog`.
+The client groups those IDs under levels. Both the web and native level controls
+read their availability from this catalog. For example, with `thorough` and
+`rush` in the catalog:
+
+```ts
+import { createTextChoiceFetch } from "@opengeni/sdk/browser";
+
+const fetchChat = createTextChoiceFetch({
+  baseUrl,
+  fetch: authenticatedFetch,
+  speedChoices: [{ levelId: "thorough", choiceId: "rush", speed: "ultrafast" }],
+});
+```
+
+Selecting that speed sends only `choiceId: "rush"`. A normal selection sends
+`"thorough"`; no selection (including an empty local ID at standard speed)
+inherits. Use `levelId: null` for a separate choice with a nonstandard speed
+and no explicit level. The default must be a level, not a variant. Always ship
+the historical mapping, including after retirement: a retry can happen before
+the first catalog fetch. The host still authorizes each choice and supplies
+the exact original settings. A display speed is not an inference setting.
+
 Optional `textChoices` settings:
+
+- `features` enables companion routes individually. Import `textChoiceFeatures`
+  from `@opengeni/sdk/text-choice-features` **on the server** and pass, for
+  example, `features: textChoiceFeatures("artifacts", "fileReads", "machines",
+  "sharing", "browserViewer", "connections", "apps")`. Omit any arguments
+  you don't need. These are retained files and screenshots, scoped file reads,
+  the machine picker and its grants, visibility changes (only with
+  `existingSessionsOnly`), browser sessions and interventions, the Connect
+  account panel, and app snapshots and frames. These routes still run as the
+  resolved user; keep the same `authorizeSession`, `refuse`, mutation, origin,
+  admission and `afterForward` hooks. Set `interactionViewerOrigin` for a
+  viewer. A browser intervention is authorized against its actual originating
+  session, not a client-supplied ID. The Connect panel does not add credential
+  or capability setup cards to the conversation.
+- `apps` uses `getWorkspaceArtifact` and version-pinned `html` or `content`
+  reads for display only, never editing or source export. Give `createSiteToolBridge`
+  the same client and authenticated fetch adapter, forwarding its frame headers.
+  The API enforces the frame's own chat scope and pinned app. The page can use
+  its records, sync status, files, named SQL queries, server code and notifications.
+  App HTML, records, server responses, files, clipboard contents and browser
+  pages are user content, not filtered service metadata.
+- With `apps`, optionally supply `appTools.identities(context)` returning an
+  array of exact `{serverId, toolName}` pairs whose definitions and schemas are
+  public. `appTools.project(identity, result, context)` must explicitly select
+  public `{text?, structuredContent?}` for **each** result, including failures.
+  Never return the raw result. Returning null withholds the response; it does
+  not undo the call. If the result cannot be confirmed, the relay reports
+  `outcomeUnknown: true` and `retryable: false`. Reconcile the operation before
+  attempting another write. No tool gateway routes open without these hooks. Targeted
+  calls resolve as the viewer and bind to that definition before running.
+  Readiness accepts exact identities. The relay does not mint or relay approval
+  tokens, expose declarations, or give pages administrative routes.
 
 - `admissionCodes` lists public refusal codes from `beforeForwardMessage`.
   Only the code survives, never a private explanation. An upstream failure
@@ -194,7 +251,7 @@ attention, pins, archive, existing-chat drafts, queue, turns, control, retry,
 approvals and review details, ordinary questions, goal and lineage reads,
 message events, SSE, replay and file transfers. Workspace bootstrap and live
 invalidation hints support the existing-session provider. The full sessions
-index's new-chat draft storage, admin, connections and voice are outside this
+index's new-chat draft storage, admin, editable-artifact sockets and voice are outside this
 mount. Use `compact=1` for coalesced event pages; `resultMode=compact`
 (also `result=compact`) is a separate, unsupported audit read.
 A direct media connection is

@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
-import {
-  requireToolDataReader,
-  resetToolData,
-  siteToolDataTarget,
-  toolDataReaderOf,
-} from "../site-tool-data";
+import { requireAppDataReader } from "../app-data-audience";
+import { resetToolData, siteToolDataTarget, toolDataReaderOf } from "../site-tool-data";
 import { SITE_DB_OPERATION_METRIC, SITE_TIMING_BUCKETS } from "../site-live/metrics";
 import {
   compileSiteSql,
@@ -58,7 +54,7 @@ import {
   recordSitePlatformUsageInTransaction,
   recordSiteSqlUsage,
   recordUsageEvent,
-  setSiteSqlEnabled,
+  updateSiteSqlSettings,
   SiteDataError,
   siteSqlMigrationBytes,
   siteSqlMigrationQuotaError,
@@ -67,6 +63,7 @@ import {
   withSiteSqlDatabaseLock,
   type Database,
   type SitePlatformUsageRecord,
+  type SiteDataAudience,
   type SiteSqlDatabase,
   type SiteSqlScope,
   type SiteSqlStoredMigration,
@@ -378,14 +375,32 @@ function unavailable(): SiteSqlError {
  * inspect, dropping the data) only needs the gateway, so data can always
  * leave even after the flag is turned off.
  */
-/** Stored shared-account tool data is read only by members who may use it (site-tool-data.ts). */
+/**
+ * Stored shared-account tool data is read only by members who may use it
+ * (site-tool-data.ts), and a members-only database only by live members
+ * (app-data-audience.ts): the whole database, since SQL can join any table.
+ */
 async function requireSqlReader(deps: SiteSqlDeps, resolved: Resolved): Promise<void> {
-  await requireToolDataReader(deps, {
+  const database = await getSiteSqlDatabase(deps.db, resolved.scope);
+  await requireAppDataReader(deps, {
     scope: { accountId: resolved.scope.accountId, workspaceId: resolved.scope.workspaceId },
     siteId: resolved.scope.siteId,
     target: siteToolDataTarget("sql"),
+    audience: database?.audience ?? "app",
+    name: "This app's database",
     reader: resolved.guest ? { subjectId: null } : toolDataReaderOf(resolved.access),
   });
+}
+
+const SHARED_DATA_NEEDS_MEMBERS =
+  "This app's database isn't for workspace members only, so data from the workspace's shared accounts can't be stored in it. Set its audience to members with app_data_set_audience, then try again.";
+
+/** Shared-account data goes only into a members-only database. */
+function requireMembersDatabase(database: SiteSqlDatabase): void {
+  if (database.audience !== "members")
+    throw new SiteSqlError("forbidden", SHARED_DATA_NEEDS_MEMBERS, {
+      reason: "audience_too_broad",
+    });
 }
 
 function requireGateway(
@@ -643,6 +658,8 @@ export async function describeSiteSql(
       siteId,
       available: resolved.offered,
       enabled: database?.enabled ?? false,
+      // Left out while none was chosen (read as app).
+      ...(database?.audience ? { audience: database.audience } : {}),
       migrations: migrations.map(publicMigration),
       queries: queries.map(publicQuery),
       usage: {
@@ -655,19 +672,83 @@ export async function describeSiteSql(
   });
 }
 
-/** Turn Site SQL on or off for one Site. Turning it off keeps the data and definitions. */
+/**
+ * Turn Site SQL on or off for one Site, and set who its database is for.
+ * Turning it off keeps the data and definitions. A members-only database's
+ * audience is widened only while no table holds rows: they may be data from
+ * the workspace's shared accounts. Shared-account writes hold the same
+ * database row lock, so none lands between the check and the change. Both
+ * settings change in one transaction: a refused change changes neither, nor
+ * creates the database.
+ */
 export async function setSiteSqlSettings(
   deps: SiteSqlDeps,
   authority: SiteSqlAuthority,
   siteId: string,
-  request: { enabled: boolean },
+  request: { enabled?: boolean | undefined; audience?: SiteDataAudience | undefined },
 ): Promise<SiteSqlDescribeResponse> {
   await guarded(async () => {
     const resolved = await resolve(deps, authority, siteId, { management: true });
     if (request.enabled) requireGateway(resolved);
-    await setSiteSqlEnabled(deps.db, resolved.scope, request.enabled, resolved.access.caller.actor);
+    const actor = resolved.access.caller.actor;
+    try {
+      await updateSiteSqlSettings(deps.db, resolved.scope, request, actor, async () => {
+        const gateway = requireGateway(resolved, "configured");
+        const inspected = await callSiteDb<SiteDbInspectResponse>(
+          gateway,
+          siteId,
+          "inspect",
+          {},
+          siteSqlTransport.fetch,
+        );
+        const held = inspected.tables.filter(
+          (table) => table.type === "table" && table.rowCount > 0,
+        );
+        if (held.length > 0)
+          throw new SiteSqlError(
+            "conflict",
+            `This app's database is for workspace members only and ${held.map((table) => table.name).join(", ")} ${held.length === 1 ? "holds" : "hold"} rows, so its audience can't be widened. Reset the database first, or keep it members-only.`,
+            { reason: "audience_locked" },
+          );
+      });
+    } catch (error) {
+      if (error instanceof SiteSqlStoreError && error.code === "not_found")
+        throw new SiteSqlError("disabled", error.message);
+      throw error;
+    }
   });
   return describeSiteSql(deps, authority, siteId);
+}
+
+/**
+ * Rows the app's database holds across its tables, for a manager planning a
+ * change of its audience (app packages): null when it has no database or the
+ * gateway can't be reached, so a plan never assumes it is empty.
+ */
+export async function countSiteSqlRows(
+  deps: SiteSqlDeps,
+  authority: SiteSqlAuthority,
+  siteId: string,
+): Promise<number | null> {
+  return guarded(async () => {
+    const resolved = await resolve(deps, authority, siteId, { management: true });
+    if (!resolved.gateway) return null;
+    if (!(await getSiteSqlDatabase(deps.db, resolved.scope))) return null;
+    try {
+      const inspected = await callSiteDb<SiteDbInspectResponse>(
+        resolved.gateway,
+        siteId,
+        "inspect",
+        {},
+        siteSqlTransport.fetch,
+      );
+      return inspected.tables
+        .filter((table) => table.type === "table")
+        .reduce((total, table) => total + table.rowCount, 0);
+    } catch {
+      return null;
+    }
+  });
 }
 
 /** Create, replace or delete (`request` null) a named query. */
@@ -1304,6 +1385,8 @@ export async function requireSiteSqlForSync(
   deps: SiteSqlDeps,
   access: SiteDataAccess,
   siteId: string,
+  /** It would store the workspace's shared-account data: only a members-only database holds it. */
+  options: { sharedAccount: boolean },
 ): Promise<void> {
   await guarded(async () => {
     const resolved = syncResolved(deps, access, siteId);
@@ -1312,7 +1395,12 @@ export async function requireSiteSqlForSync(
         "unavailable",
         "This deployment has no app SQL, so a sync can't fill a table. Sync into a collection instead.",
       );
-    await requireDatabase(deps, resolved, { enabled: true });
+    const database = await requireDatabase(deps, resolved, { enabled: true });
+    // None chosen yet: the sync's first run makes it members-only (markTarget).
+    if (options.sharedAccount && database.audience === "app")
+      throw new SiteSqlError("forbidden", SHARED_DATA_NEEDS_MEMBERS, {
+        reason: "audience_too_broad",
+      });
   });
 }
 
@@ -1332,7 +1420,9 @@ export async function upsertSiteSqlRowsForSync(
     if (request.rows.length === 0) return { rowsWritten: 0 };
     const resolved = syncResolved(deps, access, siteId);
     const gateway = requireGateway(resolved);
-    await requireDatabase(deps, resolved, { enabled: true });
+    const sharedAccount = access.caller.sharedAccount === true;
+    const database = await requireDatabase(deps, resolved, { enabled: true });
+    if (sharedAccount) requireMembersDatabase(database);
     await requireSitePlatformOpen(deps, "sql_write");
     await requirePlatformQuota(deps, resolved, true);
     const limits = await limitsFor(deps, resolved.scope);
@@ -1340,24 +1430,34 @@ export async function upsertSiteSqlRowsForSync(
     const usage = newUsage();
     let rowsWritten = 0;
     try {
-      for (let start = 0; start < request.rows.length; start += SYNC_UPSERT_ROWS) {
-        const response = await callSiteDb<SiteDbMeter>(
-          gateway,
-          siteId,
-          "insert",
-          {
-            table: request.table,
-            columns: request.columns,
-            rows: request.rows.slice(start, start + SYNC_UPSERT_ROWS),
-            onConflict: "update",
-            conflictColumn: request.keyColumn,
-            maxDatabaseBytes: limits.storageBytesPerSite,
-          },
-          siteSqlTransport.fetch,
-        );
-        addUsage(usage, response);
-        rowsWritten += response.rowsWritten;
-      }
+      const upsert = async () => {
+        for (let start = 0; start < request.rows.length; start += SYNC_UPSERT_ROWS) {
+          const response = await callSiteDb<SiteDbMeter>(
+            gateway,
+            siteId,
+            "insert",
+            {
+              table: request.table,
+              columns: request.columns,
+              rows: request.rows.slice(start, start + SYNC_UPSERT_ROWS),
+              onConflict: "update",
+              conflictColumn: request.keyColumn,
+              maxDatabaseBytes: limits.storageBytesPerSite,
+            },
+            siteSqlTransport.fetch,
+          );
+          addUsage(usage, response);
+          rowsWritten += response.rowsWritten;
+        }
+      };
+      // Shared-account rows land only while the database stays members-only:
+      // widening its audience takes the same row lock.
+      if (sharedAccount)
+        await withSiteSqlDatabaseLock(deps.db, resolved.scope, async (_tx, locked) => {
+          requireMembersDatabase(locked);
+          await upsert();
+        });
+      else await upsert();
     } finally {
       await meter(deps, resolved, usage, { countTowardCaps: false });
       if (usage.rowsWritten > 0)

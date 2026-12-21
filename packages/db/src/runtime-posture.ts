@@ -244,12 +244,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-  // Register before creation: an older role provisioner grants all private
-  // functions except its own deferral list. Even ungranted definitions would
-  // break rollback if that provisioner ran again.
-  "maintain_activity_hours_v1()",
-  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
-  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -429,6 +423,7 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_chat_dims",
   ],
   "maintain_activity_hours_v1()": [
+    "opengeni_private.activity_seed",
     "opengeni_private.activity_model_hours",
     "opengeni_private.activity_usage_hours",
     "opengeni_private.activity_dirty_hours",
@@ -1248,6 +1243,11 @@ export const RETIRING_FEATURE_TABLES = {
     "workspace_variable_set_variables",
     "workspace_variable_sets",
   ],
+  // Migration 2011's GitHub webhook reconciler state (attempt ids rounded
+  // past 2^53). 2023's github_webhook_redelivery_states replaced it, and no
+  // release since reads or writes it. Drop it only once a production release
+  // contains this entry and the readiness baseline pin points at it.
+  githubWebhookDeliveryStates: ["github_webhook_delivery_states"],
 } as const;
 const RETIRING_FEATURE_TABLE_NAMES: ReadonlySet<string> = new Set(
   Object.values(RETIRING_FEATURE_TABLES).flat(),
@@ -2323,6 +2323,8 @@ export const FORCE_RLS_TABLES = [
   "app_package_exports",
   "app_package_installs",
   "app_package_snapshots",
+  // 2088_app_data_audience_and_server_grants: server code granted to the app's principal.
+  "app_server_grants",
   "app_server_runs",
   "app_sync_keys",
   "app_sync_queue",
@@ -2471,7 +2473,7 @@ export const FORCE_RLS_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
-  // 2011_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
+  // 2011_github_webhook_delivery_states: unused since 2023; retiring (RETIRING_FEATURE_TABLES).
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
@@ -3092,7 +3094,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
-  // 2011_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
+  // 2011_github_webhook_delivery_states: unused since 2023; retiring (RETIRING_FEATURE_TABLES).
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
@@ -3488,6 +3490,8 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "agent_revisions",
   // 1543_app_webhooks_and_notifications: app notifications, delivered by an owner trigger.
   "app_notifications",
+  // 2088_app_data_audience_and_server_grants: server code granted to the app's principal.
+  "app_server_grants",
   "billing_auto_top_up_mutations",
   "browser_revision_components",
   "browser_revisions",

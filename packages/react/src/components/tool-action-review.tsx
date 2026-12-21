@@ -339,8 +339,9 @@ function ReviewFacts({
 }) {
   const t = useOpenGeniText();
   const canOpen = Boolean(onViewDetails && review.detailsAvailable);
-  const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } =
-    reviewFacts(review);
+  const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } = reviewFacts(
+    canOpen ? review : { ...review, detailsAvailable: false },
+  );
   // A decided action says what became of it; a waiting one what approving does.
   const statusNote = showStatusDetail
     ? review.status === "blocked"
@@ -487,8 +488,8 @@ function ReviewFacts({
         <p className="m-0 text-og-xs text-og-fg-muted">
           {hiddenFields === 1
             ? t("toolActionReview.n1MoreValue")
-            : t("toolActionReview.hiddenfieldsMoreValues", { hiddenFields })}{" "}
-          {t("toolActionReview.inDetails")}
+            : t("toolActionReview.hiddenfieldsMoreValues", { hiddenFields })}
+          {canOpen ? ` ${t("toolActionReview.inDetails")}` : null}
         </p>
       ) : null}
     </div>
@@ -712,11 +713,19 @@ export function ToolActionReviewCard({
         ) : undefined
       }
     >
-      {actionable && !canApprove ? (
+      {/* Why only Decline is offered, from what the review states. Offering
+          just Decline says nothing about the action's age. `approvedBy` names
+          the account owner; a host's own plain reason (no `reasonCode`, shown
+          beside Decline) stands alone. A coded policy reason says why the
+          action asks first, not why it can't be approved, so it gets the
+          neutral line, as does a review with no reason. */}
+      {actionable &&
+      !canApprove &&
+      (review.approvedBy === "account_owner" || review.reasonCode || !reason) ? (
         <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
           {review.approvedBy === "account_owner"
             ? ACCOUNT_OWNER_TEXT(t, review.accountOwnerLabel)
-            : UNRECOVERABLE_TEXT(t)}
+            : t("toolActionReview.declineOnly")}
         </p>
       ) : null}
       {actionable && canApprove && review.approvedBy === "you" ? (
@@ -731,7 +740,7 @@ export function ToolActionReviewCard({
       ) : null}
       <ReviewFacts
         review={review}
-        onViewDetails={onViewDetails}
+        onViewDetails={loading ? undefined : onViewDetails}
         showStatusDetail={review.status !== "pending"}
       />
       {actionable && notice ? (

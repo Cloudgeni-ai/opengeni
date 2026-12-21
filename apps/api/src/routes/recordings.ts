@@ -2038,7 +2038,7 @@ export function registerRecordingRoutes(
     const imageId = imageIdParam(c);
     const image = await guard(() => getRecordingImage(db, { ...actor, recordingId, imageId }));
     if (image.state !== "uploaded") {
-      const size = await storedSize(storage(), image.objectKey);
+      const size = await settledStoredSize(storage(), image.objectKey);
       if (size !== image.byteLength) {
         throw new ApiHttpError(409, {
           code: "conflict",
@@ -2604,6 +2604,31 @@ async function storedSize(
   }
   const stored = await objects.getObjectBytes(key);
   return stored ? stored.bytes.byteLength : null;
+}
+
+/**
+ * Waits this long between looks for an object the client has just written.
+ * Replicated storage may acknowledge a PUT before every replica can read it
+ * back, so "not found" straight after an upload is usually only late.
+ */
+const JUST_WRITTEN_RECHECK_MILLISECONDS = [150, 350, 700, 1_000] as const;
+
+/**
+ * The stored size of an object the client says it has just written, looking
+ * again for about two seconds while storage reports it missing. A stored
+ * object of the wrong size is answered at once.
+ */
+async function settledStoredSize(
+  objects: NonNullable<ApiRouteDeps["objectStorage"]>,
+  key: string,
+): Promise<number | null> {
+  let size = await storedSize(objects, key);
+  for (const wait of JUST_WRITTEN_RECHECK_MILLISECONDS) {
+    if (size !== null) break;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    size = await storedSize(objects, key);
+  }
+  return size;
 }
 
 function notFound(message = "Recording not found"): ApiHttpError {

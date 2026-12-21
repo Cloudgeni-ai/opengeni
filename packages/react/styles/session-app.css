@@ -6,8 +6,6 @@
    (styles.css imports this file). app.css's page-wide theme, `dark` variant
    and utilities are left out: the components use og-prefixed names. */
 :where(.og-root),:where(
-[data-og-theme="dark"]):where(.og-root),:where(
-[data-og-theme="dark"]):has(:where(.og-root)),:where(.og-root) :where(
 [data-og-theme="dark"]) {
   --og-chart-input: #3987e5;
   --og-chart-cache-read: #199e70;
@@ -21,9 +19,7 @@
   --og-chart-6: #9085e9;
 }
 
-:where([data-og-theme="light"]):where(.og-root),:where([data-og-theme="light"]):has(:where(.og-root)),:where(.og-root) :where([data-og-theme="light"]),:where(
-.og-light):where(.og-root),:where(
-.og-light):has(:where(.og-root)),:where(.og-root) :where(
+:where([data-og-theme="light"]),:where(
 .og-light) {
   --og-chart-input: #2a78d6;
   --og-chart-cache-read: #1baf7a;

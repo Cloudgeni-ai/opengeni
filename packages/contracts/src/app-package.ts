@@ -12,7 +12,7 @@ import {
 } from "./artifacts";
 import { SiteAssetBundle } from "./app-assets";
 import type { AppServerBundle } from "./app-server";
-import { SiteDataCollectionDefinitionRequest } from "./site-data";
+import { SiteDataAudience, SiteDataCollectionDefinitionRequest } from "./site-data";
 import {
   SITE_SQL_IDENTIFIER,
   SITE_SQL_NAME,
@@ -225,7 +225,12 @@ export type AppPackage = {
   /** The tools the app declares; installers connect their own accounts. */
   tools: ToolGatewayIdentity[];
   data: { collections: AppPackageCollection[] };
-  sql: { migrations: AppPackageMigration[]; queries: AppPackageQuery[] };
+  sql: {
+    migrations: AppPackageMigration[];
+    queries: AppPackageQuery[];
+    /** Who the app's database is for; absent in older packages (app). */
+    audience?: SiteDataAudience | undefined;
+  };
   syncs: AppPackageSync[];
   /** The app's links in the exporting workspace's default sidebar. */
   sidebar?: AppPackageSidebarItem[] | undefined;
@@ -346,12 +351,18 @@ export const AppPackageUpgradeRequest = /* @__PURE__ */ defineSchema(() =>
       package: z
         .record(primitives.string, z.unknown())
         .optional()
-        .describe("The package file's JSON. Give it, or `previous`."),
+        .describe("The package file's JSON. Give it, `previous` or `skipPrevious`."),
       previous: z
         .union([primitives.boolean, primitives.string.uuid()])
         .optional()
         .describe(
           "Go back to a saved earlier state of the app instead of a package: its id (from the app's status `previous.id`, so a retry applies the same one), or true for the latest.",
+        ),
+      skipPrevious: primitives.string
+        .uuid()
+        .optional()
+        .describe(
+          "Move past a saved earlier state that would change nothing now, without applying it: its id. Refused if going back to it would change the app.",
         ),
       dryRun: primitives.boolean.optional().describe("Only return the plan; nothing changes."),
       allowDestructive: primitives.boolean
@@ -366,10 +377,18 @@ export const AppPackageUpgradeRequest = /* @__PURE__ */ defineSchema(() =>
         .optional()
         .describe("Required to apply; the same key and package apply once."),
     })
-    .refine((value) => (value.package === undefined) !== !value.previous, {
-      message: "Give exactly one of package or previous",
-      path: ["package"],
-    }),
+    .refine(
+      (value) =>
+        [
+          value.package !== undefined,
+          Boolean(value.previous),
+          value.skipPrevious !== undefined,
+        ].filter(Boolean).length === 1,
+      {
+        message: "Give exactly one of package, previous or skipPrevious",
+        path: ["package"],
+      },
+    ),
 );
 export type AppPackageUpgradeRequest = z.infer<typeof AppPackageUpgradeRequest>;
 
@@ -412,6 +431,13 @@ export type AppPackageUpgradePlan = {
     removed: string[];
     unchanged: string[];
   };
+  /**
+   * The app's database audience now and after the upgrade, when the package
+   * changes it (absent otherwise and from older servers); `current` is null
+   * while none was chosen (read as app, and a shared sync may still fill it).
+   * It is set on the database the app has; it never turns one on or creates one.
+   */
+  sqlAudience?: { current: SiteDataAudience | null; next: SiteDataAudience };
   syncs: {
     added: string[];
     changed: string[];
@@ -638,6 +664,9 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
   const sql = record(root.sql);
   const migrations = list(sql?.migrations, AppPackageMigration, "migration", "sql.migrations");
   const queries = list(sql?.queries, AppPackageQuery, "query", "sql.queries");
+  const sqlAudience = SiteDataAudience.safeParse(sql?.audience);
+  if (sql?.audience !== undefined && !sqlAudience.success)
+    problems.push({ part: "sql", reason: "The database audience was invalid and left out" });
   const syncs = list(root.syncs, AppPackageSync, "sync", "syncs");
   if (syncs.length > APP_PACKAGE_SYNCS_MAX) {
     problems.push({
@@ -774,7 +803,11 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       },
       tools,
       data: { collections },
-      sql: { migrations, queries },
+      sql: {
+        migrations,
+        queries,
+        ...(sqlAudience.success ? { audience: sqlAudience.data } : {}),
+      },
       syncs,
       ...(sidebar.length > 0 ? { sidebar } : {}),
       ...(skills.length > 0 ? { skills } : {}),

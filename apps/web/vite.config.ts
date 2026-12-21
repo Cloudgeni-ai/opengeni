@@ -562,15 +562,25 @@ const config = defineConfig({
               priority: 16,
             },
             {
-              // Skill frontmatter parsing and the app-package reader it serves
-              // pull in the YAML parser (about 100 KB). Only Skill and app
-              // pages call them, but the contracts index reaches both, so
-              // entry-aware grouping put them (and YAML) beside always-loaded
-              // list helpers and every first load downloaded the parser.
+              // Skill frontmatter parsing pulls in the YAML parser (about
+              // 100 KB). Only Skill and app pages call it, but the contracts
+              // index reaches it, so entry-aware grouping put it (and YAML)
+              // beside always-loaded list helpers and every first load
+              // downloaded the parser.
               // The Console agent file helpers (YAML export) load on demand
               // and join the parser here.
               name: "skill-frontmatter",
-              test: /(?:(?:node_modules|\.bun)[\\/]yaml(?:@|[\\/])|packages[\\/]contracts[\\/]src[\\/](?:skill-metadata|app-package)\.tsx?$|apps[\\/]web[\\/]src[\\/]lib[\\/]organization-agent-files\.ts$)/,
+              test: /(?:(?:node_modules|\.bun)[\\/]yaml(?:@|[\\/])|packages[\\/]contracts[\\/]src[\\/]skill-metadata\.tsx?$|apps[\\/]web[\\/]src[\\/]lib[\\/]organization-agent-files\.ts$)/,
+              includeDependenciesRecursively: false,
+              priority: 23,
+            },
+            {
+              // The app-package reader and upgrade plan (packages, saved
+              // states, who data is for): only the Apps page and app menus
+              // use it. Beside the Skill frontmatter parser, which a new chat
+              // loads, every new chat downloaded it too.
+              name: "app-package-reader",
+              test: /packages[\\/]contracts[\\/]src[\\/]app-package\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 23,
             },

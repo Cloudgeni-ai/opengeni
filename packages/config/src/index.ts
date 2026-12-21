@@ -11560,7 +11560,8 @@ function isReviewedGptVisionModel(slug: string): boolean {
 
 /** Repair missing reviewed capabilities in live/stored Codex definitions.
  * GPT-6 models accept image input and JSON-schema output (`text.format`, as the
- * Codex CLI's `--output-schema` sends it; verified live). Explicit latency and
+ * Codex CLI's `--output-schema` sends it; verified live). GPT-6.3 Astra also
+ * takes audio in messages and tool results. Explicit latency and
  * structured-output restrictions and every unrelated catalog field remain
  * authoritative.
  */
@@ -11580,9 +11581,13 @@ function reviewedCodexCatalogCapabilities(
     ...(slug === GPT63_ASTRA_SLUG
       ? { reasoning: gpt63AstraReasoning(capabilities.reasoning) }
       : {}),
-    inputModalities: [...new Set([...capabilities.inputModalities, "image" as const])].filter(
-      (modality) => slug !== GPT63_ASTRA_SLUG || modality !== "audio",
-    ),
+    inputModalities: [
+      ...new Set([
+        ...capabilities.inputModalities,
+        "image" as const,
+        ...(slug === GPT63_ASTRA_SLUG ? (["audio"] as const) : []),
+      ]),
+    ],
     structuredOutput:
       capabilities.structuredOutput.upstream === "unknown"
         ? { upstream: "supported", runnable: true }
@@ -12428,6 +12433,16 @@ function acceptedDefinitionVersionMatches(
   provider: ResolvedModelProvider,
   policy: TurnExecutionPolicyV1,
 ): boolean {
+  if (matchesDefinitionForm(model, provider, policy)) return true;
+  const historical = structuredOutputPreEnablementModel(model, provider);
+  return historical !== null && matchesDefinitionForm(historical, provider, policy);
+}
+
+function matchesDefinitionForm(
+  model: ConfiguredModel,
+  provider: ResolvedModelProvider,
+  policy: TurnExecutionPolicyV1,
+): boolean {
   return (
     policy.definitionVersion === model.definitionVersion ||
     policy.definitionVersion === legacyFrozenAutoCompactDefinitionVersionFor(model, provider) ||
@@ -12583,9 +12598,9 @@ function matchesWebSearchEnablementDefinitionVersion(
 
 /**
  * The executable model an accepted turn runs: the current definition, except
- * that a turn frozen before hosted web search was enabled keeps its frozen
- * tool set (no web_search) on every recovery attempt. Only the next accepted
- * logical turn resolves the newly enabled tool. Call only with a policy that
+ * that a turn frozen before hosted web search or subscription recording audio
+ * was enabled keeps its frozen tool set on every recovery attempt. Only the
+ * next accepted logical turn resolves the new tool. Call only with a policy that
  * already passed assertTurnExecutionPolicyMatchesConfigV1.
  */
 export function configuredModelForAcceptedTurnExecutionPolicy(
@@ -12593,14 +12608,32 @@ export function configuredModelForAcceptedTurnExecutionPolicy(
   provider: ResolvedModelProvider,
   policy: TurnExecutionPolicyV1,
 ): ConfiguredModel {
+  if (policy.definitionVersion === model.definitionVersion) return model;
+  // Audio enables a tool, not just a new input format. A worker recovering
+  // a pre-upgrade Codex turn must not emit clips an older worker would omit.
   if (
-    policy.definitionVersion === model.definitionVersion ||
-    // Runtime test doubles may resolve a partial shape; a model without a
-    // runnable web-search declaration has nothing to withhold.
-    model.capabilities?.hostedTools?.webSearch?.runnable !== true
+    provider.kind === "codex-subscription" &&
+    model.upstreamModelId === GPT63_ASTRA_SLUG &&
+    model.capabilities?.inputModalities?.includes("audio")
   ) {
-    return model;
+    const capabilities = {
+      ...model.capabilities,
+      inputModalities: model.capabilities.inputModalities.filter((input) => input !== "audio"),
+    };
+    // Reuse admission's historical forms: an older turn may also predate
+    // Fast, structured output or the larger inline tool-output limit.
+    const withoutAudio = {
+      ...model,
+      capabilities,
+      definitionVersion: definitionVersionFor({ ...model, capabilities }, provider),
+    };
+    const matches = (candidate: ConfiguredModel | null) =>
+      candidate !== null && acceptedDefinitionVersionMatches(candidate, provider, policy);
+    if (matches(withoutAudio) || matches(preLosslessToolOutputDefinition(withoutAudio, provider))) {
+      return { ...withoutAudio, definitionVersion: policy.definitionVersion };
+    }
   }
+  if (model.capabilities?.hostedTools?.webSearch?.runnable !== true) return model;
   if (!matchesWebSearchEnablementDefinitionVersion(model, provider, policy)) {
     const historical = preLosslessToolOutputDefinition(model, provider);
     if (!historical || !matchesWebSearchEnablementDefinitionVersion(historical, provider, policy)) {
@@ -13855,13 +13888,8 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
   // executable-definition change remain fail-closed. A model whose structured
   // output was enabled after acceptance is also checked in its one
   // pre-enablement form.
-  const matchesDefinition = (model: ConfiguredModel) => {
-    if (acceptedDefinitionVersionMatches(model, resolved.provider, parsed)) return true;
-    const historical = structuredOutputPreEnablementModel(model, resolved.provider);
-    return (
-      historical !== null && acceptedDefinitionVersionMatches(historical, resolved.provider, parsed)
-    );
-  };
+  const matchesDefinition = (model: ConfiguredModel) =>
+    acceptedDefinitionVersionMatches(model, resolved.provider, parsed);
   const definitionVersionMatches =
     matchesDefinition(resolved.model) ||
     matchesUncappedAstraDefinition(catalogSettings, resolved.model, resolved.provider, parsed) ||
