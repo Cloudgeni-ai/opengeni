@@ -690,6 +690,21 @@ cursor. A later page's window is therefore page one's
 window minus the entries that have become ineligible, and nothing else. An entry
 edited between pages is scored on its current revision, as in today's exact search.
 
+**A paid search stores no window.** Opengeni does not continue a paid semantic
+search: core refuses a paid request that carries a cursor with
+`pagination_unavailable` before calling the database, because every page would
+embed and charge the query again (`packages/core/src/domain/knowledge-search.ts:168`
+on main at `cb0301bfa8`). This design keeps that billing rule. For a paid request,
+core passes `windowStore: false` in the database request. Core sets it and never
+takes it from the caller, whose list request is strict. The first page runs the same
+bounded retrieval and ranking but writes no row and puts no handle in its cursor.
+The response is otherwise unchanged: today's paid first page returns a `nextCursor`
+that core refuses, and it still does. A handle-less retrieval cursor that does reach
+the database (the workspace stopped paying for embeddings between pages) answers
+"This search changed. Refresh the results to continue." Continuing paid searches
+would need a durable query-vector cache so that later pages charge nothing. That is
+a billing change outside this design.
+
 **Why the ids, and not a boundary.** An earlier revision of this design recorded
 boundaries: the number of index tuples the first walk read, the `(d_K, id_K)` of its
 last kept entry, the keyword retriever's `(r_K, id_K)` and the dropped terms. Later
@@ -799,8 +814,8 @@ Each point the design has to hold:
   against the entries, which are gone. The sweep removes them within 24 hours plus
   one interval. A window holds entry ids only, never content.
 - **Size.** A row is about 3.3 KB at 200 ids and is written only for a retrieval
-  search whose first page has more results, never for the exact path, keyword mode
-  or a single-page result. 100,000 such searches a day hold about 330 MB at most.
+  search whose first page has more results, never for the exact path, keyword mode,
+  a paid search or a single-page result. 100,000 such searches a day hold about 330 MB at most.
 
 The cases this has to handle:
 
@@ -1102,6 +1117,18 @@ because the function's signature and result contract do not change.
    a rollback to 4a reruns 4a's provisioner, which revokes the deferred routine: 4a
    stays ready and its sweep goes dormant, while no window exists yet.
 
+   Once 4c has written windows, 4b is the rollback floor. The repository guarantees
+   compatibility with the previous release only
+   ([expand and contract](../migrations-expand-contract.md)), and 4b is the oldest
+   release that sweeps. A deeper rollback to 4a stays safe but leaves rows behind:
+   4a's provisioner revokes the routine, so the windows 4c wrote stay, expired ones
+   included. They are unusable, because 4a's API never sends `windowVersion` and a
+   later page needs the cursor's exact handle, reader and query. They are bounded by
+   what 4c wrote while it ran, at about 3.3 KB a window. The first sweep after 4b or
+   a later release is redeployed deletes them. Neither alternative works. A 4a sweep
+   cannot run without the grant, because the runtime role cannot touch the table. A
+   4b migration that deletes expired rows runs once, before 4c has written anything.
+
    Verified on 2026-12-21 with the repository's own `migrate()`, `provisionRoles()`
    and readiness and strict posture checks, connected as `opengeni_app`, embedded
    schema, on PostgreSQL 16.14 and 18.6 (main at `cb0301bfa8` with three posture
@@ -1117,6 +1144,9 @@ because the function's signature and result contract do not change.
    - 4c writing windows with only 4b control workers: a 4b sweep deletes the 3
      expired windows of 5; rolled back to 4b with its provisioner rerun, `EXECUTE`
      stays, 4b is ready, and the sweep deletes the other 2 once they expire;
+   - rolled back from 4c through 4b to 4a with 4 windows left, 2 of them expired:
+     4a is ready with clean posture, its sweep reports unavailable, and all 4 stay;
+     once 4b is redeployed, its sweep deletes all 4 after they expire;
    - the runtime role is refused a direct read of the table (42501);
    - the review's order (create in 4a, grant in 4b) for comparison: before the grant
      every binary is ready; after it, 4a and 4b are ready and the binary before 4a is
@@ -1126,8 +1156,13 @@ because the function's signature and result contract do not change.
 
    Its tests cover:
    - **posture across the three releases:** the states above as a real-PostgreSQL
-     test, before and after the grant, including both rollbacks with their
-     provisioner rerun;
+     test, before and after the grant, including the rollbacks to 4b and to 4a with
+     4c's windows outstanding, each with its provisioner rerun, and the sweep after 4b
+     is redeployed;
+   - **a paid search:** a paid vector and a paid hybrid first page with more results
+     write no window and return a cursor with no handle; core refuses that cursor with
+     `pagination_unavailable`, and the database answers "This search changed" if the
+     cursor reaches it;
    - **a new API with only previous-release control workers:** windows written by
      the 4c binary are deleted by a 4b control worker's sweep, and a 4a sweep on a
      database without the grant deletes nothing and reports unavailable;
