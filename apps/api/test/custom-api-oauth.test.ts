@@ -724,6 +724,24 @@ describe("custom API sign-in", () => {
     expect(await expanded.reconnect()).toBe("unavailable");
     expect(await expanded.storedRefreshToken()).toBeUndefined();
 
+    // An administrator starts sending a resource indicator, with the same
+    // client and scopes. The earlier refresh token was granted without it
+    // and may not renew it (RFC 8707 section 2.2), so the reconnect drops it.
+    const retargeted = await signedIn(true);
+    expect(
+      (
+        await putApp(retargeted.workspace, {
+          ...unchangedClient,
+          sendResourceParameter: true,
+          resource: "https://api.example-resource.test",
+          expectedVersion: 1,
+        })
+      ).status,
+    ).toBe(200);
+    retargeted.fixture.setIssueRefreshToken(false);
+    expect(await retargeted.reconnect()).toBe("unavailable");
+    expect(await retargeted.storedRefreshToken()).toBeUndefined();
+
     // An administrator moves the app to another token endpoint. The earlier
     // refresh token belongs to the old one, so the reconnect drops it.
     const { clientSecret: _kept, ...sameClient } = appBody();

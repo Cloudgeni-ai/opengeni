@@ -622,9 +622,11 @@ export async function completeCustomApiOAuth(
     // A provider may omit a new refresh token on a repeated sign-in. The
     // reconnected Connection keeps its earlier one only when that token
     // belongs to the same client (same app generation, client ID and token
-    // endpoint) and the same verified account, and its grant covers every
-    // scope granted now (a refresh asks for them, and RFC 6749 section 6
-    // refuses more than the refresh token was granted). Otherwise it is saved
+    // endpoint) and the same verified account, its grant covers every scope
+    // granted now (a refresh asks for them, and RFC 6749 section 6 refuses
+    // more than the refresh token was granted), and it was granted for the
+    // same resource indicator a refresh now sends (RFC 8707 section 2.2 lets
+    // a server limit a refresh to the resources first granted). Otherwise it is saved
     // without one, and the member signs in again when the access token expires.
     let refreshToken = token.refreshToken;
     if (!refreshToken && existing) {
@@ -641,6 +643,13 @@ export async function completeCustomApiOAuth(
       const previousScopes = new Set(
         typeof previousGrant === "string" ? customApiScopeNames(previousGrant) : [],
       );
+      // The resource each grant names on refresh (none when not sent).
+      const previousResource =
+        previous?.credential.resource_parameter_supported === true &&
+        typeof previous.credential.resource === "string"
+          ? previous.credential.resource
+          : null;
+      const currentResource = app.sendResourceParameter && app.resource ? app.resource : null;
       if (
         previous &&
         typeof stored === "string" &&
@@ -652,7 +661,8 @@ export async function completeCustomApiOAuth(
         typeof previousPrincipal === "string" &&
         previousPrincipal !== "" &&
         identity?.principalId === previousPrincipal &&
-        grantedScopes.every((scope) => previousScopes.has(scope))
+        grantedScopes.every((scope) => previousScopes.has(scope)) &&
+        previousResource === currentResource
       ) {
         refreshToken = stored;
       }
