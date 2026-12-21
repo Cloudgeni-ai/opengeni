@@ -381,3 +381,53 @@ test("Capabilities: Back after leaving, and switching tabs, keep the search and 
     await view.unmount();
   }
 });
+
+test("Confluence Back honors External knowledge and otherwise opens the Atlassian group", async () => {
+  const { ExternalKnowledge } = await import("@/components/knowledge/external-knowledge");
+  const atlassian = (id: string, url: string) => ({
+    ...capability(id, "Confluence", "Pages and spaces.", "atlassian.com"),
+    endpointUrl: url,
+    mcpUrl: url,
+  });
+  const previousCatalog = known.listCapabilities;
+  known.listCapabilities = async () => ({
+    items: [
+      atlassian("current", "https://mcp.atlassian.com/v2/mcp?tools=all"),
+      atlassian("legacy", "https://mcp.atlassian.com/v1/mcp/authv2"),
+    ],
+  });
+  const knowledge = `/workspaces/${workspaceId}/state`;
+  const plugins = `/workspaces/${workspaceId}/plugins`;
+  const previousUrl = window.location.href;
+  const view = await mountListRoutes(
+    [
+      {
+        path: "/workspaces/$workspaceId/state",
+        render: () => <ExternalKnowledge workspaceId={workspaceId} />,
+      },
+      { path: "/workspaces/$workspaceId/plugins", render: () => <Capabilities /> },
+    ],
+    `${knowledge}?view=external`,
+  );
+  try {
+    await act(async () => button(view.container, /^Connect Confluence$/).click());
+    await settle();
+    expect(view.search().get("open")).toBe("item:mcp:current");
+    await act(async () => button(view.container, /External knowledge/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+
+    // The provider navigation reads the browser address as well as the router.
+    const direct = `${plugins}?open=item:mcp:current`;
+    window.history.replaceState(null, "", direct);
+    await view.leave(direct);
+    await act(async () => button(view.container, /Jira & Confluence/).click());
+    await settle();
+    expect(view.search().get("open")).toBe("service:atlassian");
+  } finally {
+    await view.unmount();
+    window.history.replaceState(null, "", previousUrl);
+    known.listCapabilities = previousCatalog;
+  }
+});

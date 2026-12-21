@@ -418,7 +418,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const navigate = useNavigate();
   const searchStr = useLocation({ select: (location) => location.searchStr });
   const openKey = new URLSearchParams(searchStr).get("open");
-  // Opened from a page's Connect step (Enable, Get started): Back, and a
+  // Opened from a page's Connect step (Enable, Get started, Knowledge): Back, and a
   // finished sign-in, return there.
   const returnTo = useMemo(
     () => returnToOf(parseReturnTo(Object.fromEntries(new URLSearchParams(searchStr)))),
@@ -1981,12 +1981,13 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         service.options.length > 1 && service.options.some((option) => option.id === optionId),
     ) ?? null;
   const backFrom = (optionId: string) => {
+    if (returnTo) {
+      return { label: returnTo.label, onBack: () => void navigate({ href: returnTo.path }) };
+    }
     const service = serviceOf(optionId);
     return service
       ? { label: service.name, onBack: () => goTo(`service:${service.id}`) }
-      : returnTo
-        ? { label: returnTo.label, onBack: () => void navigate({ href: returnTo.path }) }
-        : { label: "Capabilities", onBack: () => goTo(null) };
+      : { label: "Capabilities", onBack: () => goTo(null) };
   };
   const servicePage = openService
     ? (allConnectionServices.find(
