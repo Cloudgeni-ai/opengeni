@@ -417,21 +417,33 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   // search and scroll position.
   const navigate = useNavigate();
   const searchStr = useLocation({ select: (location) => location.searchStr });
-  const openKey = new URLSearchParams(searchStr).get("open");
-  // Opened from a page's Connect step (Enable, Get started, Knowledge): Back, and a
-  // finished sign-in, return there.
+  const pageParams = useMemo(() => new URLSearchParams(searchStr), [searchStr]);
+  const openKey = pageParams.get("open");
+  // An outer Connect link (Enable, Get started, Knowledge) is distinct
+  // from the catalog list or provider that opened an option inside it.
   const returnTo = useMemo(
-    () => returnToOf(parseReturnTo(Object.fromEntries(new URLSearchParams(searchStr)))),
-    [searchStr],
+    () => returnToOf(parseReturnTo(Object.fromEntries(pageParams))),
+    [pageParams],
   );
+  const parent = pageParams.get("catalogParent");
+  const catalogParent = returnTo && (parent === "provider" || parent === "list") ? parent : null;
   const goTo = useCallback(
     (key: string | null, replace = false) => {
       const url = new URL(window.location.href);
+      const current = url.searchParams.get("open");
+      if (current !== key) {
+        url.searchParams.delete("catalogParent");
+        const openingOption = key?.startsWith("item:") || key?.startsWith("integration:");
+        if (returnTo && !replace && openingOption) {
+          if (current?.startsWith("service:")) url.searchParams.set("catalogParent", "provider");
+          else if (!current) url.searchParams.set("catalogParent", "list");
+        }
+      }
       if (key) url.searchParams.set("open", key);
       else url.searchParams.delete("open");
       void navigate({ href: `${url.pathname}${url.search}${url.hash}`, replace });
     },
-    [navigate],
+    [navigate, returnTo],
   );
   // Strip one-shot return parameters (OAuth outcomes) but keep the tab and the open page.
   // `search` puts that in the search box instead (a deep link that found nothing).
@@ -443,6 +455,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         "section",
         "kind",
         "open",
+        "catalogParent",
         "from",
         "fromLabel",
         ...CAPABILITIES_LIST_PARAMS,
@@ -1360,9 +1373,10 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
           connectReturnUrl: window.location.href,
           returnPathFor: (id) => {
             returnItemId = id;
-            // Back to this item, keeping the way back to Enable.
+            // Keep both levels of Back navigation when sign-in reopens this item.
             const path = catalogConnectReturnPath(window.location.pathname, id);
             const back = new URLSearchParams(returnToSearch(returnTo) as Record<string, string>);
+            if (catalogParent) back.set("catalogParent", catalogParent);
             return back.size > 0 ? `${path}&${back.toString()}` : path;
           },
           redirect: (url) => {
@@ -1981,10 +1995,10 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         service.options.length > 1 && service.options.some((option) => option.id === optionId),
     ) ?? null;
   const backFrom = (optionId: string) => {
-    if (returnTo) {
+    if (returnTo && !catalogParent) {
       return { label: returnTo.label, onBack: () => void navigate({ href: returnTo.path }) };
     }
-    const service = serviceOf(optionId);
+    const service = catalogParent === "list" ? null : serviceOf(optionId);
     return service
       ? { label: service.name, onBack: () => goTo(`service:${service.id}`) }
       : { label: "Capabilities", onBack: () => goTo(null) };
@@ -2009,6 +2023,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
           bindings={slackInstallationBindings}
           refresh={refresh}
           onRuntimeChanged={onRuntimeChanged}
+          backLabel={back.label}
           onBack={back.onBack}
         />
       ) : (

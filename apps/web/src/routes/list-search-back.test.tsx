@@ -604,7 +604,7 @@ test("opening an added Ready-made skill keeps the way back to External knowledge
   }
 });
 
-test("Confluence Back honors External knowledge and otherwise opens the Atlassian group", async () => {
+test("Confluence Back distinguishes direct setup from an option opened through its provider", async () => {
   const atlassian = (id: string, url: string) => ({
     ...capability(id, "Confluence", "Pages and spaces.", "atlassian.com"),
     endpointUrl: url,
@@ -615,6 +615,7 @@ test("Confluence Back honors External knowledge and otherwise opens the Atlassia
     items: [
       atlassian("current", "https://mcp.atlassian.com/v2/mcp?tools=all"),
       atlassian("legacy", "https://mcp.atlassian.com/v1/mcp/authv2"),
+      capability("notion", "Notion", "Pages and notes.", "notion.so"),
     ],
   });
   const previousUrl = window.location.href;
@@ -628,7 +629,32 @@ test("Confluence Back honors External knowledge and otherwise opens the Atlassia
     expect(view.router.state.location.pathname).toBe(knowledge);
     expect(view.search().get("view")).toBe("external");
 
-    // The provider navigation reads the browser address as well as the router.
+    // Keep the browser address in sync with the memory router for the
+    // catalog's in-page navigation, which also reads window.location.
+    async function clickCatalog(label: RegExp) {
+      window.history.replaceState(null, "", view.router.state.location.href);
+      await act(async () => button(view.container, label).click());
+      await settle();
+    }
+    await clickCatalog(/Browse all capabilities/);
+    await clickCatalog(/Jira & Confluence/);
+    expect(view.search().get("open")).toBe("service:atlassian");
+    await clickCatalog(/Let agents work in Jira and Confluence/);
+    expect(view.search().get("open")).toMatch(/^item:mcp:/);
+    await clickCatalog(/^Jira & Confluence$/);
+    expect(view.search().get("open")).toBe("service:atlassian");
+    await clickCatalog(/^Capabilities$/);
+    expect(view.search().has("open")).toBe(false);
+
+    // A single-option row goes back to the list without reopening the provider.
+    await clickCatalog(/Notion/);
+    expect(view.search().get("open")).toBe("item:mcp:notion");
+    await clickCatalog(/^Capabilities$/);
+    expect(view.search().has("open")).toBe(false);
+    await clickCatalog(/^External knowledge$/);
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+
     const direct = `${plugins}?open=item:mcp:current`;
     window.history.replaceState(null, "", direct);
     await view.leave(direct);

@@ -56,6 +56,7 @@ export function SlackConnectionsPage(props: {
   bindings: SlackInstallationBinding[];
   refresh: () => Promise<void>;
   onRuntimeChanged: () => void;
+  backLabel?: string;
   onBack: () => void;
 }) {
   const context = useAppContext();
@@ -254,7 +255,7 @@ export function SlackConnectionsPage(props: {
           title="Slack"
           mark={<CapabilityMark name="Slack" src={SLACK_LOGO_URL} />}
           onBack={props.onBack}
-          backLabel="Capabilities"
+          backLabel={props.backLabel ?? "Capabilities"}
           meta={["Bots and personal accounts"]}
         >
           {installFailure ? (
