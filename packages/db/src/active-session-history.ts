@@ -263,7 +263,11 @@ async function resolveStoredTranscriptBounds(
       where marker.workspace_id = ${workspaceId}
         and marker.session_id = ${sessionId}
         and marker.turn_id is null
-        and marker.item = ${CLEARED_CONTEXT_MARKER_JSON}::jsonb
+        -- The marker is a few dozen bytes. The stored size comes from the
+        -- value's header, so large rows are skipped without being parsed.
+        and case when octet_length(marker.item_ordered::text) <= 4096
+          then marker.item_ordered::jsonb = ${CLEARED_CONTEXT_MARKER_JSON}::jsonb
+          else false end
         and not ${compactionRowFilter("marker", compactionRows)}
     `,
   );
@@ -567,9 +571,10 @@ export async function readActiveSessionHistory(
                  least(coalesce(sum(properties), 0), ${limits.jsonProperties + 1})::text
                    as properties
           from (
-            select ${jsonbNodeCountSql(sql`history.item`)} as nodes,
-                   ${jsonbPropertyCountSql(sql`history.item`)} as properties
+            select ${jsonbNodeCountSql(sql`decoded.item`)} as nodes,
+                   ${jsonbPropertyCountSql(sql`decoded.item`)} as properties
             from session_history_items history
+            cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
             where history.workspace_id = ${workspaceId}
               and history.session_id = ${sessionId}
               and ${historyRowsFilter("history", rowsMode)}
@@ -665,10 +670,11 @@ async function measureActiveHistoryRows(
             'g'
           )
         )::text as elided_bytes,
-        ${jsonbNodeCountSql(sql`history.item`)}::text as nodes,
-        ${jsonbPropertyCountSql(sql`history.item`)}::text as properties,
-        coalesce(history.item->>'type' = 'message', false) as message
+        ${jsonbNodeCountSql(sql`decoded.item`)}::text as nodes,
+        ${jsonbPropertyCountSql(sql`decoded.item`)}::text as properties,
+        coalesce(decoded.item->>'type' = 'message', false) as message
       from session_history_items history
+      cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
       where history.workspace_id = ${workspaceId}
         and history.session_id = ${sessionId}
         and ${historyRowsFilter("history", rowsMode)}

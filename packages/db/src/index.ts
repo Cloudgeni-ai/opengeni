@@ -11153,10 +11153,10 @@ function retainedScreenshotSessionArtifactPredicate(
             where h.workspace_id = ${workspaceId} and h.session_id = ${sessionId}
               and h.turn_id is null
               and (
-                h.item @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
-                or h.item @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
-                or h.item @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
-                or h.item @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
+                h.item_ordered::jsonb @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
+                or h.item_ordered::jsonb @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
+                or h.item_ordered::jsonb @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
+                or h.item_ordered::jsonb @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
               )
           )
       )`,
@@ -50347,11 +50347,12 @@ export async function appendSessionHistoryItemsInTransaction(
             item: schema.sessionHistoryItems.item,
             itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
             // Measured exactly as the active-history guard measures:
-            // bytes of the ordered JSON text, shape of the jsonb projection
-            // the insert trigger maintains.
+            // bytes of the ordered JSON text, shape of its jsonb decoding.
+            // Both read the ordered column so the footprint never depends on
+            // the legacy jsonb mirror.
             jsonBytes: sql<string>`octet_length(${schema.sessionHistoryItems.item}::text)`,
-            jsonNodes: jsonbNodeCountSql(sql`session_history_items.item`),
-            jsonProperties: jsonbPropertyCountSql(sql`session_history_items.item`),
+            jsonNodes: jsonbNodeCountSql(sql`(session_history_items.item_ordered::jsonb)`),
+            jsonProperties: jsonbPropertyCountSql(sql`(session_history_items.item_ordered::jsonb)`),
           });
   // Rows skipped by ON CONFLICT were already stored, so only fresh inserts
   // add to the active footprint.
@@ -53104,12 +53105,13 @@ export async function convertSessionToPortableCompactionForModelSwitch(
     }
     const checkpoint = sql`exists (
       select 1 from session_history_items history
+      cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
       where history.workspace_id = ${workspaceId}
         and history.session_id = ${sessionId}
         and history.active = true
-        and history.item ->> 'type' = 'compaction'
-        and jsonb_typeof(history.item -> 'encrypted_content') = 'string'
-        and history.item ->> 'encrypted_content' <> ''
+        and decoded.item ->> 'type' = 'compaction'
+        and jsonb_typeof(decoded.item -> 'encrypted_content') = 'string'
+        and decoded.item ->> 'encrypted_content' <> ''
     )`;
     const [converted] = await scopedDb
       .update(schema.sessions)

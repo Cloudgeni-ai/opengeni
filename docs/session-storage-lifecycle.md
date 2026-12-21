@@ -64,6 +64,41 @@ Sets are introduced expand/contract, because binaries that predate migration
    the operating system, rewrite `sessions` afterwards (see "Returning disk
    space" below).
 
+## Model history stored once
+
+`session_history_items` keeps each model history item twice:
+`item_ordered` (json, the exact bytes the model is sent, keys in their
+original order) and `item`, a jsonb mirror that the
+`a_sync_ordered_model_history` trigger keeps equal to `item_ordered::jsonb`.
+The mirror holds nothing of its own. Measured on a restored production copy,
+it is about 40% of the table, and it grows by about as many bytes a day as
+`item_ordered`.
+
+The mirror goes away in three rolling steps:
+
+1. Migration 2084 moves every reader to `item_ordered`. The application never
+   reads `item`: Drizzle's `sessionHistoryItems.item` already maps to
+   `item_ordered`. Raw SQL that used `item` now decodes `item_ordered::jsonb`
+   once per row (a `LATERAL ... OFFSET 0` subquery), or uses json operators
+   where they agree exactly with jsonb (top-level `->>`, including the last of
+   duplicate keys). That covers the active-history shape counts and message
+   flag, the footprint an append reports, the retained-artifact probe, the
+   compaction checkpoint probe, tool
+   identities, `fork_session_content`, the `tool_call_id` trigger and the
+   provider-artifact CHECK. The cleared-context marker lookup skips rows over
+   4 KB by their stored size before decoding, so it is cheaper than before.
+   Writes are unchanged.
+2. The next release stops writing the mirror: `item` becomes nullable and
+   the trigger clears it on every insert and update. Once the release with
+   2084 is the previous one, no running binary reads `item`.
+3. A later release drops the column. Existing rows keep their mirror bytes on
+   disk until the table is rewritten (see "Returning disk space" below).
+
+`session-history-mirror-independence-postgres.test.ts` reads a chat's active
+history in every mode (complete, bounded recovery by bytes, nodes and
+properties, and the stored transcript from the latest context clear), clears
+the mirror, and requires byte-identical results.
+
 ## Content-addressed session content
 
 `session_content_blobs` stores large JSON values once per session, keyed by

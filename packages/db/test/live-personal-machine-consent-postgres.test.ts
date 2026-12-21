@@ -1480,7 +1480,7 @@ describe("messages from other people on a personal machine", () => {
     const ownerFollowUp = await claimTurn(f.workspaceId, session.id);
     expect(ownerFollowUp.turn.id).toBe(followUp.turnId);
     const history = await shared.admin<Array<{ turn_id: string; item: string }>>`
-      select turn_id, item::text as item from session_history_items
+      select turn_id, item_ordered::text as item from session_history_items
       where session_id = ${session.id} and turn_id in ${shared.admin([
         message.turnId,
         steer.turnId,

@@ -91,7 +91,7 @@ try {
     `,
       sql`
       select count(*)::int as active_items,
-             coalesce(sum(octet_length(item::text)), 0)::int as serialized_bytes
+             coalesce(sum(octet_length(item_ordered::text)), 0)::int as serialized_bytes
       from session_history_items
       where session_id = ${sessionId} and active = true
     `,

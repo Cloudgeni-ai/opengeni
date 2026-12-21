@@ -1223,7 +1223,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     expect((await fork(events[0]!)).copiedHistoryItemCount).toBe(2);
     const switched = await fork();
     expect(switched.copiedHistoryItemCount).toBe(4);
-    const rows = await shared.admin`select item from session_history_items
+    const rows = await shared.admin`select item_ordered::jsonb as item from session_history_items
       where session_id = ${switched.sessionId} order by position`;
     expect(rows.filter((row) => row.item.type === "unknown").map((row) => row.item)).toEqual(
       controls,
@@ -1293,7 +1293,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     expect((await fork(events[0]!)).copiedHistoryItemCount).toBe(2);
     const switched = await fork();
     expect(switched.copiedHistoryItemCount).toBe(4);
-    const rows = await shared.admin`select item from session_history_items
+    const rows = await shared.admin`select item_ordered::jsonb as item from session_history_items
       where session_id = ${switched.sessionId} order by position`;
     expect(
       rows.filter((row) => readSkillCatalogContext(row.item) !== null).map((row) => row.item),
@@ -1606,7 +1606,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     });
     expect(postCompactionFork.copiedHistoryItemCount).toBe(2);
     const postCompactionHistory = await shared.admin<Array<{ active: boolean; item: unknown }>>`
-      select active, item from session_history_items
+      select active, item_ordered::jsonb as item from session_history_items
       where session_id = ${postCompactionFork.sessionId} order by position`;
     expect(postCompactionHistory.every((row) => row.active)).toBe(true);
     expect(JSON.stringify(postCompactionHistory)).not.toContain("Retained answer");
@@ -1679,7 +1679,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     for (const eventId of [userEventId, replyEventId]) {
       const idleFork = await fork(eventId);
       expect(idleFork.copiedHistoryItemCount).toBe(eventId === userEventId ? 1 : 2);
-      const rows = await shared.admin`select item from session_history_items
+      const rows = await shared.admin`select item_ordered::jsonb as item from session_history_items
         where session_id = ${idleFork.sessionId} order by position`;
       expect(rows).toHaveLength(idleFork.copiedHistoryItemCount);
       expect(JSON.stringify(rows)).not.toContain("Later secret");
@@ -1741,7 +1741,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       const compactedFork = await fork(eventId);
       expect(compactedFork.copiedHistoryItemCount).toBe(eventId === nextUserEventId ? 2 : 3);
       const rows = await shared.admin<Array<{ active: boolean; item: unknown }>>`
-        select active, item from session_history_items
+        select active, item_ordered::jsonb as item from session_history_items
         where session_id = ${compactedFork.sessionId} order by position`;
       expect(rows.every((row) => row.active)).toBe(true);
       expect(JSON.stringify(rows)).not.toContain("Earlier answer");
@@ -1853,7 +1853,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     const forkedHistory = async (sourceEventId: string) => {
       const forked = await fork(sourceEventId);
       const rows = await admin<Array<{ active: boolean; item: Record<string, unknown> }>>`
-        select active, item from session_history_items
+        select active, item_ordered::jsonb as item from session_history_items
         where session_id = ${forked.sessionId} order by position`;
       expect(rows).toHaveLength(forked.copiedHistoryItemCount);
       expect(rows.every((row) => row.active)).toBe(true);
@@ -1955,7 +1955,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     const fork = await forkSessionContent(client.db, input);
     expect(fork.copiedHistoryItemCount).toBe(2);
     const rows =
-      await shared.admin`select item from session_history_items where session_id = ${fork.sessionId} order by position`;
+      await shared.admin`select item_ordered::jsonb as item from session_history_items where session_id = ${fork.sessionId} order by position`;
     expect(rows).toHaveLength(2);
     expect(JSON.stringify(rows)).not.toContain("Later answer");
     expect((await forkSessionContent(client.db, input)).sessionId).toBe(fork.sessionId);
@@ -2122,7 +2122,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     // The user message, the earlier tool exchange, and the wait call with its result.
     expect(fork.copiedHistoryItemCount).toBe(5);
     const rows =
-      await shared.admin`select item from session_history_items where session_id = ${fork.sessionId} order by position`;
+      await shared.admin`select item_ordered::jsonb as item from session_history_items where session_id = ${fork.sessionId} order by position`;
     expect(JSON.stringify(rows)).toContain("Queued. The batch lands");
     expect(JSON.stringify(rows)).not.toContain("Later work");
     // A reply that no wait call in its turn carries still has no boundary.

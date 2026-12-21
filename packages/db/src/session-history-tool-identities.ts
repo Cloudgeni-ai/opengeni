@@ -56,8 +56,9 @@ export async function readSessionHistoryToolIdentities(
         )
       ) as item
     from session_history_items history
+    cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
     cross join lateral jsonb_to_record(
-      case when jsonb_typeof(history.item) in ('object', 'null') then history.item else '{}'::jsonb end
+      case when jsonb_typeof(decoded.item) in ('object', 'null') then decoded.item else '{}'::jsonb end
     ) as identity(type jsonb, "callId" jsonb, call_id jsonb, id jsonb, "providerData" jsonb)
     where history.workspace_id = ${scope.workspaceId}::uuid
       and history.session_id = ${scope.sessionId}::uuid

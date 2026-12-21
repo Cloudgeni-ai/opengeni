@@ -1,0 +1,201 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  bootstrapWorkspace,
+  clearedContextMarkerItem,
+  createDb,
+  createSession,
+  readActiveSessionHistory,
+  withWorkspaceRls,
+} from "../src/index";
+import * as schema from "../src/schema";
+
+// session_history_items keeps the model history twice: item_ordered (the bytes
+// the model is sent) and item, a jsonb mirror. Every reader must work from
+// item_ordered alone, so a later release can stop writing the mirror without
+// changing anything a model request is built from.
+
+let shared: SharedTestDatabase;
+let client: ReturnType<typeof createDb>;
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("session-history-mirror-independence");
+  if (!acquired) throw new Error("Restricted PostgreSQL fixture required");
+  shared = acquired;
+  client = createDb(shared.appUrl, { max: 2 });
+}, 180_000);
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+});
+
+function screenshot(bytes: number): string {
+  return `data:image/png;base64,${"A".repeat(bytes)}`;
+}
+
+async function sessionFixture() {
+  const id = crypto.randomUUID();
+  const {
+    workspaceGrants: [grant],
+  } = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: id,
+    accountName: "History mirror",
+    workspaceExternalSource: "test",
+    workspaceExternalId: id,
+    workspaceName: "History mirror",
+    subjectId: id,
+  });
+  if (!grant) throw new Error("Missing fixture grant");
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    initialMessage: "",
+    resources: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  return { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId: session.id };
+}
+
+/** History that exercises every reader input: messages, a context clear, images
+ * to elide, tool exchanges, reasoning, stored key order that jsonb would sort,
+ * and text jsonb would normalize. */
+function transcript(): Array<{ item: Record<string, unknown>; active: boolean }> {
+  const rows: Array<{ item: Record<string, unknown>; active: boolean }> = [
+    { item: { type: "message", role: "user", content: "before the clear" }, active: false },
+    { item: clearedContextMarkerItem(), active: true },
+    {
+      item: {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: 'Fill in the form: «ø» \u2028 "quoted" \\ end' },
+          { type: "input_image", image: screenshot(6_000) },
+        ],
+      },
+      active: true,
+    },
+  ];
+  for (let step = 0; step < 5; step += 1) {
+    const callId = `call_${step}`;
+    rows.push({
+      item: {
+        type: "function_call",
+        callId,
+        name: "browser_screenshot",
+        arguments: "{}",
+        status: "completed",
+      },
+      active: true,
+    });
+    rows.push({
+      item: {
+        type: "function_call_result",
+        callId,
+        name: "browser_screenshot",
+        status: "completed",
+        output: [
+          { type: "input_text", text: `step ${step}` },
+          { type: "input_image", image: screenshot(6_000) },
+        ],
+      },
+      active: true,
+    });
+  }
+  rows.push({
+    item: {
+      type: "reasoning",
+      id: "rs_1",
+      content: [],
+      providerData: { encryptedContent: "QUJD".repeat(500) },
+    },
+    active: true,
+  });
+  // Keys out of jsonb's sort order, a duplicate-free nested object and numbers
+  // jsonb would print differently (1.0, 1e2): only item_ordered keeps them.
+  rows.push({
+    item: { zeta: 1, type: "message", alpha: { b: 2, a: 1 }, role: "assistant", content: "done" },
+    active: true,
+  });
+  return rows;
+}
+
+async function reads(fixture: Awaited<ReturnType<typeof sessionFixture>>) {
+  const scope = [client.db, fixture.workspaceId, fixture.sessionId] as const;
+  const complete = await readActiveSessionHistory(...scope);
+  const out: Record<string, unknown> = { complete };
+  out.bytes = await readActiveSessionHistory(...scope, {
+    limits: { jsonBytes: Math.floor(complete.footprint.jsonBytes * 0.6) },
+    overLimit: "bounded_recovery",
+  });
+  out.tightBytes = await readActiveSessionHistory(...scope, {
+    limits: { jsonBytes: 4_000 },
+    overLimit: "bounded_recovery",
+  });
+  out.nodes = await readActiveSessionHistory(...scope, {
+    limits: { jsonNodes: Math.floor(complete.footprint.jsonNodes * 0.6) },
+    overLimit: "bounded_recovery",
+  });
+  out.properties = await readActiveSessionHistory(...scope, {
+    limits: { jsonProperties: Math.floor(complete.footprint.jsonProperties * 0.6) },
+    overLimit: "bounded_recovery",
+  });
+  out.transcript = await readActiveSessionHistory(...scope, { rows: "stored_transcript" });
+  return JSON.stringify(out);
+}
+
+describe("model history readers", () => {
+  test("read identical bytes, footprints and recovery plans with the jsonb mirror cleared", async () => {
+    const fixture = await sessionFixture();
+    const rows = transcript();
+    await withWorkspaceRls(client.db, fixture.workspaceId, async (db) => {
+      await db.insert(schema.sessionHistoryItems).values(
+        rows.map((row, position) => ({
+          accountId: fixture.accountId,
+          workspaceId: fixture.workspaceId,
+          sessionId: fixture.sessionId,
+          turnId: null,
+          position,
+          item: row.item,
+          active: row.active,
+        })),
+      );
+    });
+    const withMirror = await reads(fixture);
+    // The fixture exercises the paths it claims to.
+    const parsed = JSON.parse(withMirror) as Record<
+      string,
+      { recovery: unknown; items: unknown[] }
+    >;
+    for (const mode of ["bytes", "tightBytes", "nodes", "properties"]) {
+      expect(parsed[mode]!.recovery).not.toBeNull();
+    }
+    expect(parsed.transcript!.items.length).toBe(rows.length - 1);
+    expect(withMirror).toContain('"zeta":1,"type":"message","alpha":{"b":2,"a":1}');
+
+    await shared.admin`alter table session_history_items alter column item drop not null`;
+    try {
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_history_items set item = null
+          where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}`;
+      });
+      const [mirror] = await shared.admin<{ cleared: number; rows: number }[]>`
+        select count(*) filter (where item is null)::int as cleared, count(*)::int as rows
+        from session_history_items
+        where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}`;
+      expect(mirror).toEqual({ cleared: rows.length, rows: rows.length });
+
+      expect(await reads(fixture)).toBe(withMirror);
+    } finally {
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_history_items set item = item_ordered::jsonb where item is null`;
+      });
+      await shared.admin`alter table session_history_items alter column item set not null`;
+    }
+  });
+});
