@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
 import { hostingWrites } from "./grading";
@@ -470,6 +470,28 @@ describe("a chat the harness lost track of", () => {
     });
   });
 
+  test("an attempt replayed after a crash keeps its timeout", async () => {
+    // The runner saved the timed-out transcript, then stopped before recording.
+    const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 200_000) });
+    const dir = runDir(manifest(), [], ["crashed"]);
+    const saved: Transcript = {
+      finalAnswer: "",
+      tools: [],
+      turnStatuses: [],
+      timedOut: true,
+      complete: true,
+    };
+    mkdirSync(join(dir, "transcripts"));
+    writeFileSync(transcriptFile(dir, trialRecord({ attempt: "crashed" })), JSON.stringify(saved));
+    await runSuite(plan(dir, api));
+    expect(createKeys).toEqual(["eval-word-crashed"]);
+    expect(readRecords(join(dir, "results.jsonl")).at(-1)).toMatchObject({
+      attempt: "crashed",
+      grade: { status: "timeout" },
+      settled: true,
+    });
+  });
+
   test("a charge published after the deadline cancel is read", async () => {
     // The turn's $1.20 appears only once the cancel has landed.
     const { api } = fakeApi({
@@ -568,16 +590,34 @@ describe("one run directory, one run", () => {
     release();
     await runSuite(plan(dir, api));
     expect(createKeys).toHaveLength(1);
-    expect(existsSync(join(dir, "run.lock"))).toBe(false);
   });
 
-  test("a lock left by a process that is gone is taken over", () => {
+  test("a crashed holder frees the lock, and two contenders after it get one lock", async () => {
     const dir = runDir(manifest(), []);
-    writeFileSync(join(dir, "run.lock"), JSON.stringify({ pid: 2 ** 22 + 7, host: hostname() }));
-    const release = lockRun(dir);
-    expect(JSON.parse(readFileSync(join(dir, "run.lock"), "utf8")).pid).toBe(process.pid);
-    release();
-  });
+    const runner = join(import.meta.dir, "runner.ts");
+    // Holds the lock, says so, and waits to be killed or to finish.
+    const contender = (holdMs: number) =>
+      Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `const { lockRun } = await import(${JSON.stringify(runner)});
+           try { lockRun(${JSON.stringify(dir)}); console.log("won"); }
+           catch { console.log("busy"); process.exit(0); }
+           await Bun.sleep(${holdMs});`,
+        ],
+        { stdout: "pipe" },
+      );
+    const crashed = contender(60_000);
+    const reader = crashed.stdout.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("won");
+    crashed.kill("SIGKILL");
+    await crashed.exited;
+
+    const pair = [contender(1_000), contender(1_000)];
+    const said = await Promise.all(pair.map((child) => new Response(child.stdout).text()));
+    expect(said.map((text) => text.trim()).sort()).toEqual(["busy", "won"]);
+  }, 30_000);
 });
 
 describe("regrading", () => {

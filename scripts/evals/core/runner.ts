@@ -9,18 +9,16 @@
  * skipped and harness errors are retried, but only with the settings it
  * started with.
  */
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { hostname } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { authFromEnv, HttpFailure, OpengeniApi } from "../../integration-eval/api";
+import {
+  authFromEnv,
+  HttpFailure,
+  OpengeniApi,
+  type SessionEvent,
+} from "../../integration-eval/api";
 import { parseReceipts } from "../../integration-eval/receipts";
 import { gradeTranscript } from "./grading";
 import { latestAttempts, latestRecords, renderSummary, summarize, trialKey } from "./report";
@@ -164,44 +162,28 @@ function keepEvidence<C extends EvalCase>(
 /**
  * Holds `run.lock` in the run directory for one run or regrade at a time, so
  * two invocations never read the same manifest and both start a trial. The
- * lock names its process; one left by a process that is gone is taken over.
- * Returns the release.
+ * lock is a SQLite write transaction, so the operating system releases it
+ * when the process ends, even in a crash: there is no stale lock to take
+ * over (the pattern of scripts/dev-stack-lock.ts). Returns the release.
  */
 export function lockRun(outDir: string): () => void {
   mkdirSync(outDir, { recursive: true });
-  const file = join(outDir, "run.lock");
-  const owner = JSON.stringify({ pid: process.pid, host: hostname() });
-  for (let tries = 0; tries < 2; tries += 1) {
-    try {
-      writeFileSync(file, owner, { flag: "wx" });
-      return () => rmSync(file, { force: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    let holder: { pid?: number; host?: string } = {};
-    try {
-      holder = JSON.parse(readFileSync(file, "utf8"));
-    } catch {
-      // Unreadable: treat as held.
-    }
-    if (holder.host === hostname() && typeof holder.pid === "number" && !processAlive(holder.pid)) {
-      rmSync(file, { force: true });
-      continue;
-    }
-    throw new Error(
-      `${outDir} is in use by another eval run (${readFileSync(file, "utf8")}); wait for it, or delete ${file} if that run is gone`,
-    );
-  }
-  throw new Error(`could not lock ${outDir}`);
-}
-
-function processAlive(pid: number): boolean {
+  const db = new Database(join(outDir, "run.lock"), { create: true });
   try {
-    process.kill(pid, 0);
-    return true;
+    db.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    db.close();
+    if ((error as { code?: string }).code === "SQLITE_BUSY") {
+      throw new Error(`${outDir} is in use by another eval run; wait for it to finish`, {
+        cause: error,
+      });
+    }
+    throw error;
   }
+  return () => {
+    db.exec("ROLLBACK");
+    db.close();
+  };
 }
 
 /** A create the server refused outright; any other failure may have created the chat. */
@@ -278,16 +260,30 @@ export async function runTrial<C extends EvalCase>(
       ),
     );
     sessionId = session.id;
-    const { events, timedOut, complete } = await driveChat(
-      api,
-      workspaceId,
-      session.id,
-      options.timeoutMs,
-      context.pollMs,
-    );
-    const watched = transcriptOf(events, timedOut, complete);
-    mkdirSync(join(outDir, "transcripts"), { recursive: true });
-    writeFileSync(transcriptFile(outDir, base), JSON.stringify(watched, null, 2));
+    // A replayed attempt whose watch already ended (the runner stopped before
+    // recording it) keeps how it ended: watching the stopped chat again would
+    // turn a timeout into a finished chat.
+    const savedFile = transcriptFile(outDir, base);
+    const saved =
+      job.attempt && existsSync(savedFile)
+        ? (JSON.parse(readFileSync(savedFile, "utf8")) as Transcript)
+        : null;
+    let events: SessionEvent[] = [];
+    let watched: Transcript;
+    if (saved) watched = saved;
+    else {
+      const watch = await driveChat(
+        api,
+        workspaceId,
+        session.id,
+        options.timeoutMs,
+        context.pollMs,
+      );
+      events = watch.events;
+      watched = transcriptOf(watch.events, watch.timedOut, watch.complete);
+      mkdirSync(join(outDir, "transcripts"), { recursive: true });
+      writeFileSync(savedFile, JSON.stringify(watched, null, 2));
+    }
     // The cost is read once the chat has stopped, from its whole history: a
     // chat stopped at the deadline publishes its last charge, and maybe a
     // last tool call, afterwards.

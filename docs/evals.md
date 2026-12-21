@@ -110,7 +110,10 @@ The chat client and event parsing are shared with the integration eval
 
 A run can stop at any point. The same command resumes it: recorded trials are
 skipped and harness errors run again. One run or regrade works on a run
-directory at a time (`run.lock`).
+directory at a time: `run.lock` is a SQLite write lock the operating system
+releases when the process ends, so a crashed run never leaves a stale lock.
+An attempt replayed after a crash whose transcript was already saved is
+settled, not watched again, so it keeps how it ended.
 
 - `run.json` records what the trials ran with (workspace, model, effort,
   limits, each arm and a hash of each case's chat). A resume that would
@@ -196,8 +199,11 @@ independent results.
 - A case's value for a metric is the mean over its valid trials.
 - An arm's value is the mean over cases, with a 95% bootstrap interval that
   resamples cases.
-- A rate metric also reports consistency: cases that scored in every trial
-  (pass^k, what an unattended agent needs) and in at least one (pass@k).
+- A rate metric also reports consistency among valid trials: cases that
+  scored in every valid trial (pass^k over valid trials) and in at least one
+  (pass@k). A timeout or failed turn is not a valid trial, so it does not
+  break "every valid trial"; read those columns with the unscored-trial
+  counts beside them.
 - A comparison pairs arms case by case: the mean of (arm − baseline) over
   cases both arms scored, with its own interval, and the cases whose primary
   metric changed.

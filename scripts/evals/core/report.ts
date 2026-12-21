@@ -52,7 +52,10 @@ export type MetricResult = {
   cases: number;
   value: number | null;
   interval: [number, number] | null;
-  /** Rate metrics: cases that scored 1 in every trial (pass^k) and in at least one (pass@k). */
+  /**
+   * Rate metrics, among valid trials only: cases that scored 1 in every
+   * valid trial (pass^k) and in at least one (pass@k).
+   */
   everyTrial: number | null;
   atLeastOnce: number | null;
 };
@@ -298,7 +301,7 @@ export function renderSummary<C extends EvalCase>(
       "",
       `## ${primary.label}: consistency`,
       "",
-      "| Arm | Every trial | At least once |",
+      "| Arm | Every valid trial | At least one valid trial |",
       "|---|---|---|",
     );
     for (const arm of summary.arms) {
