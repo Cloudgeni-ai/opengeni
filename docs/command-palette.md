@@ -34,7 +34,7 @@ Code wins over this doc. The canonical sources are:
   `CompactSessionContextRequest`.
 - `packages/db/src/sessions/context-compaction.ts` — `clearSessionContext` (the audited DB clear),
   and `packages/db/src/sessions/compaction-requests.ts` — `requestSessionCompaction`.
-- `packages/db/src/schema.ts` — the `sessions.compact_requested` column.
+- `packages/db/src/schema/sessions.ts` — the `sessions.compact_requested` column.
 
 This palette lives in the **shared** `@opengeni/react` `ChatComposer`, so both
 the Opengeni web console and the Geni product app get it from one component.

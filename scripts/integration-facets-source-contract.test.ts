@@ -61,7 +61,10 @@ test("Integration Facets are the only production sub-capability authority", () =
   expect(violations).toEqual([]);
 
   const contracts = readFileSync(join(repositoryRoot, "packages/contracts/src/index.ts"), "utf8");
-  const schema = readFileSync(join(repositoryRoot, "packages/db/src/schema.ts"), "utf8");
+  const schema = readFileSync(
+    join(repositoryRoot, "packages/db/src/schema/capabilities.ts"),
+    "utf8",
+  );
   const routes = readFileSync(
     join(repositoryRoot, "apps/api/src/routes/integration-facets.ts"),
     "utf8",
