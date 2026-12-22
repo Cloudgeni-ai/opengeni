@@ -7,7 +7,6 @@ import type {
   ToolGatewayCatalogEntry,
   ToolGatewayDeclarationsResponse,
   ToolGatewayIdentity,
-  ToolGatewayResult,
   ToolGatewayTarget,
   ToolGatewayResolvedTool,
   ToolGatewayInvokeRequest,
