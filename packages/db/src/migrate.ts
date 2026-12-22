@@ -89,7 +89,45 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "2068_session_attempt_tool_catalogs_entry_set_backfill.sql": {
     "opengeni.tool_catalog_entry_set_backfill": "1",
   },
+  // The app data tables', schedules' and apps' owner-only
+  // app_data_audience_backfill policies (2093-2099); 2102-2108 drop them.
+  "2100_app_data_audience_backfill.sql": {
+    "opengeni.app_data_audience_backfill": "1",
+  },
 };
+/**
+ * Shipped files whose own body must not run on a database that has not
+ * applied them yet, each mapped to the later shipped file that replaces it.
+ * Migration files never change once merged (migration-immutability), so a
+ * defect such as a long lock in a file that already shipped cannot be fixed in
+ * place, and a later migration alone comes too late for a database still
+ * about to apply it. When such a file is pending and its replacement ships in
+ * the same directory, the runner executes the replacement's body in its
+ * place, at its position, and records it under its own name; the
+ * replacement then runs again at its own position. A replacement is
+ * therefore idempotent and reproduces the superseded file's schema, so files
+ * between the two find what they expect and a database that applied the
+ * original converges to the same state. A directory without the replacement
+ * (an older chain) runs the original. See docs/migrations-expand-contract.md,
+ * "Superseded migrations".
+ */
+export const SUPERSEDED_MIGRATIONS: Readonly<Record<string, string>> = {
+  // Its backfill held ACCESS EXCLUSIVE on seven FORCE-RLS tables, including
+  // scheduled_tasks and workspace_artifacts, for the whole scan; 2092 is its
+  // schema alone and 2093-2108 backfill in batches.
+  "2088_app_data_audience_and_server_grants.sql": "2092_app_data_audience_schema.sql",
+};
+
+/** The body the runner executes for a pending `file` of `migrationsDir`. */
+async function pendingMigrationSource(
+  migrationsDir: string,
+  file: string,
+  shipped: ReadonlySet<string>,
+): Promise<string> {
+  const replacement = SUPERSEDED_MIGRATIONS[file];
+  const source = replacement !== undefined && shipped.has(replacement) ? replacement : file;
+  return await readFile(join(migrationsDir, source), "utf8");
+}
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
   /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s*\.\s*)?/is;
@@ -730,9 +768,13 @@ export async function migrate(
       });
     }
     const pendingMigrationSources = new Map<string, string>();
+    const shipped = new Set(files);
     for (const file of files) {
       if (!applied.has(file)) {
-        pendingMigrationSources.set(file, await readFile(join(migrationsDir, file), "utf8"));
+        pendingMigrationSources.set(
+          file,
+          await pendingMigrationSource(migrationsDir, file, shipped),
+        );
       }
     }
     const phases = phasesForMigrationSources(pendingMigrationSources);
@@ -904,9 +946,10 @@ export async function planMigrations(
   }
   const pending: MigrationPlan["pending"] = [];
   const sources = new Map<string, string>();
+  const shipped = new Set(files);
   for (const file of files) {
     if (applied.has(file)) continue;
-    const sqlText = await readFile(join(migrationsDir, file), "utf8");
+    const sqlText = await pendingMigrationSource(migrationsDir, file, shipped);
     sources.set(file, sqlText);
     pending.push({
       name: file,

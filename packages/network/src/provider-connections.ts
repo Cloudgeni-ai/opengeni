@@ -25,6 +25,25 @@ import { AsyncResource } from "node:async_hooks";
  * Outside Bun, or for non-HTTPS URLs, every call is a plain pass-through.
  */
 
+/**
+ * The codes Bun's fetch reports when the other side ended an HTTP/2 request
+ * that was already open: it reset this request's stream (`HTTP2StreamReset`,
+ * or `HTTP2RefusedStream` once a response had started), or it closed the whole
+ * connection with an error (`HTTP2GoAway`, which every call on that connection
+ * gets). They say what `ECONNRESET` says over HTTP/1.1: the response was lost,
+ * and the provider may have processed the request. Bun itself already resends
+ * a request the provider declared unprocessed, so none of these codes means
+ * "safe to send again without asking".
+ *
+ * Protocol violations (`HTTP2FrameSizeError`, `HTTP2ProtocolError` and the
+ * like) are not here: they are faults to look at, not a lost connection.
+ */
+export const HTTP2_CONNECTION_LOST_CODES = [
+  "HTTP2StreamReset",
+  "HTTP2RefusedStream",
+  "HTTP2GoAway",
+] as const;
+
 export type ModelProviderConnectionOptions = {
   /** Negotiate HTTP/2. When false every origin uses pooled HTTP/1.1. Default true. */
   http2?: boolean;

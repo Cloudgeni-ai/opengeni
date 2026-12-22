@@ -33,6 +33,7 @@ import {
 import {
   createObservability,
   installCpuSamplingSignal,
+  installEventLoopBlockLog,
   logStartupDependencyRetry,
   type Observability,
 } from "@opengeni/observability";
@@ -1472,6 +1473,10 @@ export async function startWorker() {
   installCpuSamplingSignal({
     log: (message, attributes) => observability.info(message, attributes),
   });
+  // A long block of the event loop is logged with the step that was running.
+  installEventLoopBlockLog({
+    log: (message, attributes) => observability.warn(message, attributes),
+  });
   // The Agents SDK also listens for unhandled rejections and exits the process.
   // Keep detached SDK/transport promises observational here: durable turn
   // activity boundaries own failures, while process exit causes cross-session
@@ -1534,7 +1539,10 @@ export async function startWorker() {
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          controlSignedEventBusOptions(settings, observabilityEventBusOptions(observability)),
+          controlSignedEventBusOptions(settings, {
+            ...observabilityEventBusOptions(observability),
+            ...(settings.natsClusterSize ? { clusterSize: settings.natsClusterSize } : {}),
+          }),
         ),
       { ...retryOptions, onRetry },
     );

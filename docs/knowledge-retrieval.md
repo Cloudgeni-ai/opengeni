@@ -21,7 +21,7 @@ Canonical implementation:
 - wire envelope: `packages/contracts/src/knowledge.ts`
 - authorization, ranking, fetch, and browsing: `packages/documents/src/index.ts`
 - first-party agent tools: `apps/api/src/mcp/documents.ts`
-- built-in tool allowlist: `packages/config/src/index.ts`
+- built-in tool allowlist: `packages/config/src/settings/access-fields.ts`
 
 ## Strict envelope, flexible content
 

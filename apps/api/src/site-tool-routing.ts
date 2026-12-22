@@ -28,7 +28,7 @@ import {
   readPersonalGitHubToolsAuthority,
 } from "./personal-github-tools";
 import { exactAgentAttemptClaims } from "./sandbox/agent-fleet-context";
-import { allGatewayToolRefs } from "./workspace-tool-gateway";
+import { allGatewayToolRefs } from "./workspace-tool-gateway/prepare";
 
 /**
  * How a Site's declared tools reach the person viewing it.

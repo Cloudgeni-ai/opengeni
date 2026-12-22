@@ -195,7 +195,7 @@ import {
 } from "@/lib/desktop-connect-watch";
 import { catalogConnectReturnPath } from "@/lib/integrations-callback-return";
 import { Button } from "@opengeni/react/ui/button";
-import { DetailPage } from "@opengeni/react/ui/detail-page";
+import { BackLink, DetailPage } from "@opengeni/react/ui/detail-page";
 import { DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { ErrorText } from "@opengeni/react/ui/error-text";
@@ -354,6 +354,15 @@ export function apiIntegrationAccess(
   };
 }
 
+// A direct Connect link returns to its origin. An option opened inside the
+// catalog keeps that outer link for after the provider and list, even across OAuth.
+function catalogNavigation(params: URLSearchParams) {
+  const returnTo = returnToOf(parseReturnTo(Object.fromEntries(params)));
+  const parent = params.get("catalogParent");
+  const catalogParent = returnTo && (parent === "provider" || parent === "list") ? parent : null;
+  return { returnTo, catalogParent, directReturnTo: catalogParent ? null : returnTo } as const;
+}
+
 type CapabilitiesRouteProps = {
   workspaceId: string;
   initialSection?: CapabilitiesSection | undefined;
@@ -455,21 +464,29 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   // search and scroll position.
   const navigate = useNavigate();
   const searchStr = useLocation({ select: (location) => location.searchStr });
-  const openKey = new URLSearchParams(searchStr).get("open");
-  // Opened from a page's Connect step (Enable, Get started): Back, and a
-  // finished sign-in, return there.
-  const returnTo = useMemo(
-    () => returnToOf(parseReturnTo(Object.fromEntries(new URLSearchParams(searchStr)))),
-    [searchStr],
+  const pageParams = useMemo(() => new URLSearchParams(searchStr), [searchStr]);
+  const openKey = pageParams.get("open");
+  const { returnTo, catalogParent, directReturnTo } = useMemo(
+    () => catalogNavigation(pageParams),
+    [pageParams],
   );
   const goTo = useCallback(
     (key: string | null, replace = false) => {
       const url = new URL(window.location.href);
+      const current = url.searchParams.get("open");
+      if (current !== key) {
+        url.searchParams.delete("catalogParent");
+        const openingOption = key?.startsWith("item:") || key?.startsWith("integration:");
+        if (returnTo && !replace && openingOption) {
+          if (current?.startsWith("service:")) url.searchParams.set("catalogParent", "provider");
+          else if (!current) url.searchParams.set("catalogParent", "list");
+        }
+      }
       if (key) url.searchParams.set("open", key);
       else url.searchParams.delete("open");
       void navigate({ href: `${url.pathname}${url.search}${url.hash}`, replace });
     },
-    [navigate],
+    [navigate, returnTo],
   );
   // Strip one-shot return parameters (OAuth outcomes) but keep the tab and the open page.
   // `search` puts that in the search box instead (a deep link that found nothing).
@@ -481,6 +498,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         "section",
         "kind",
         "open",
+        "catalogParent",
         "from",
         "fromLabel",
         ...CAPABILITIES_LIST_PARAMS,
@@ -1690,9 +1708,10 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
           connectReturnUrl: window.location.href,
           returnPathFor: (id) => {
             returnItemId = id;
-            // Back to this item, keeping the way back to Enable.
+            // Keep both levels of Back navigation when sign-in reopens this item.
             const path = catalogConnectReturnPath(window.location.pathname, id);
             const back = new URLSearchParams(returnToSearch(returnTo) as Record<string, string>);
+            if (catalogParent) back.set("catalogParent", catalogParent);
             return back.size > 0 ? `${path}&${back.toString()}` : path;
           },
           redirect: (url) => {
@@ -1915,7 +1934,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       setDesktopWatch(null);
     }
     if (outcome === "success") {
-      const backTo = returnToOf(parseReturnTo(Object.fromEntries(params)));
+      const { directReturnTo: backTo } = catalogNavigation(params);
       void resumeOAuthConnect(
         itemId,
         connectionId,
@@ -2311,12 +2330,16 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         service.options.length > 1 && service.options.some((option) => option.id === optionId),
     ) ?? null;
   const backFrom = (optionId: string) => {
-    const service = serviceOf(optionId);
+    if (directReturnTo) {
+      return {
+        label: directReturnTo.label,
+        onBack: () => void navigate({ href: directReturnTo.path }),
+      };
+    }
+    const service = catalogParent === "list" ? null : serviceOf(optionId);
     return service
       ? { label: service.name, onBack: () => goTo(`service:${service.id}`) }
-      : returnTo
-        ? { label: returnTo.label, onBack: () => void navigate({ href: returnTo.path }) }
-        : { label: "Capabilities", onBack: () => goTo(null) };
+      : { label: "Capabilities", onBack: () => goTo(null) };
   };
   const servicePage = openService
     ? (allConnectionServices.find(
@@ -2338,6 +2361,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
           bindings={slackInstallationBindings}
           refresh={refresh}
           onRuntimeChanged={onRuntimeChanged}
+          backLabel={back.label}
           onBack={back.onBack}
         />
       ) : (
@@ -2540,6 +2564,14 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
               this tree (portaled out) and take the bar.
             */}
             <WindowBarTitleBoundary fallback>
+              {!pageOpen && returnTo ? (
+                <BackLink
+                  back={{
+                    label: returnTo.label,
+                    onClick: () => void navigate({ href: returnTo.path }),
+                  }}
+                />
+              ) : null}
               <PageHeader
                 icon={<PlugIcon />}
                 title="Capabilities"
@@ -2559,6 +2591,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                     <SetupTabs
                       workspaceId={workspaceId}
                       active={activeTab}
+                      returnTo={returnTo}
                       search={{ q: query, owner: listSearch.values.owner }}
                       automations={automationsTab}
                     />
@@ -2591,6 +2624,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                       void navigate({
                         to: "/workspaces/$workspaceId/plugins",
                         params: { workspaceId },
+                        search: returnToSearch(returnTo),
                       });
                     }}
                   >
@@ -2878,6 +2912,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                         workspaceId={workspaceId}
                         query={query}
                         kind={readyMadeKind}
+                        returnTo={returnTo}
                         canInstallSkills={canManageSkills}
                         onSkillAdded={async () => {
                           setSkillsRevision((value) => value + 1);

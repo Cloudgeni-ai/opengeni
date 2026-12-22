@@ -18,9 +18,15 @@ export function useSubscriptionCatalog(
   }>({ ownerKey: "", catalog: null, error: null });
   const [revision, setRevision] = useState(0);
   const hasPlan = Boolean(plan);
+  // A plan change (an upgrade, a downgrade taking effect) reads the catalog
+  // again: it carries what this organization pays on its plan.
+  const planKey = plan?.key ?? null;
   useEffect(() => {
     let active = true;
-    setState({ ownerKey, catalog: null, error: null });
+    // The same organization keeps its catalog on screen while it is read again.
+    setState((previous) =>
+      previous.ownerKey === ownerKey ? previous : { ownerKey, catalog: null, error: null },
+    );
     if (!hasPlan) return;
     void client.getBillingSubscriptionPlans({ accountId }).then(
       (catalog) => {
@@ -38,7 +44,7 @@ export function useSubscriptionCatalog(
     return () => {
       active = false;
     };
-  }, [client, accountId, ownerKey, hasPlan, revision]);
+  }, [client, accountId, ownerKey, hasPlan, planKey, revision]);
   return {
     catalog: hasPlan && state.ownerKey === ownerKey ? state.catalog : null,
     error: hasPlan && state.ownerKey === ownerKey ? state.error : null,

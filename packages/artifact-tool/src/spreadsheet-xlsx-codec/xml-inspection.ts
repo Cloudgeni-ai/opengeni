@@ -1,0 +1,91 @@
+import type { SaxesTagNS } from "saxes";
+import type { SpreadsheetOpaqueRelationship } from "../spreadsheet-xlsx-api";
+import { securityError } from "./package-parts";
+
+export type ContentTypeDeclaration =
+  | { kind: "default"; extension: string; contentType: string }
+  | { kind: "override"; partName: string; contentType: string };
+
+export type InspectedRelationship = SpreadsheetOpaqueRelationship & {
+  id: string;
+  kind: string;
+  opaque: boolean;
+};
+
+export type WorkbookSheetBinding = { name: string; relationshipId: string };
+
+export type LegacyCommentRecord = { cell: string; text: string };
+
+export type XmlInspection = {
+  attributes: number;
+  elements: number;
+  textCharacters: number;
+  worksheetCells: number;
+  /** Cells covered by merged ranges, which ExcelJS materializes as real cells. */
+  worksheetMergeCells: number;
+  /** Addresses covered by data-validation ranges, which ExcelJS expands into map entries. */
+  worksheetValidationAddresses: number;
+  formulas: number;
+  formulaBytes: number;
+  sharedStrings: number;
+  cellStyles: number;
+  styleRecords: number;
+  workbookSheets: WorkbookSheetBinding[];
+  comments: LegacyCommentRecord[];
+  relationships: InspectedRelationship[];
+  contentTypes: ContentTypeDeclaration[];
+  opaqueFeatures: string[];
+};
+
+export const SUPPORTED_CONDITIONAL_FORMAT_RULE_TYPES = new Set([
+  "cellis",
+  "expression",
+  "colorscale",
+  "databar",
+  "iconset",
+  "containstext",
+  "notcontainstext",
+  "beginswith",
+  "endswith",
+  "containsblanks",
+  "notcontainsblanks",
+  "containserrors",
+  "notcontainserrors",
+  "duplicatevalues",
+  "uniquevalues",
+  "timeperiod",
+  "top10",
+  "aboveaverage",
+]);
+
+export function localAttributes(tag: SaxesTagNS, entryName: string): Map<string, string> {
+  const attributes = new Map<string, string>();
+  for (const attribute of Object.values(tag.attributes)) {
+    const name = attribute.local;
+    if (attributes.has(name)) {
+      throw securityError("OOXML element has duplicate local attributes", "unsafe-xml", entryName);
+    }
+    attributes.set(name, attribute.value);
+  }
+  return attributes;
+}
+
+export function isTruthyXml(value: string | undefined): boolean {
+  return value === "1" || value?.toLowerCase() === "true";
+}
+
+export function positiveXmlNumber(value: string | undefined): boolean {
+  if (value === undefined) return false;
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0;
+}
+
+export function xmlAttributesEqual(
+  actual: ReadonlyMap<string, string>,
+  expected: Readonly<Record<string, string>>,
+): boolean {
+  const entries = Object.entries(expected);
+  return (
+    actual.size === entries.length && entries.every(([name, value]) => actual.get(name) === value)
+  );
+}

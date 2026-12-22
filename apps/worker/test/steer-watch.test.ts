@@ -87,3 +87,29 @@ test("re-arming with no Steer waiting keeps the watch listening", async () => {
   await bus.publish(ids.workspaceId, ids.sessionId, steerRequested);
   await until(() => watch!.signal().aborted);
 });
+
+test("a Steer whose live event was dropped is noticed when the bus recovers", async () => {
+  let pending = false;
+  const read = spyOn(opengeniDb, "hasPendingSteerForTurn").mockImplementation(async () => pending);
+  restore = () => read.mockRestore();
+  const bus = new MemoryEventBus();
+  watch = await startSteerWatch({
+    db: {} as opengeniDb.Database,
+    bus,
+    ...ids,
+    onPending: () => {},
+  });
+  // The Steer is durable but its live event never arrived (a broken NATS
+  // route drops it without disconnecting anyone).
+  pending = true;
+  bus.emitSessionEventRecovery();
+  await until(() => watch!.signal().aborted, 500);
+  expect(watch.signal().reason).toBeInstanceOf(ModelPreemption);
+
+  // A closed watch stops listening for recoveries.
+  watch.close();
+  const reads = read.mock.calls.length;
+  bus.emitSessionEventRecovery();
+  await Bun.sleep(10);
+  expect(read.mock.calls.length).toBe(reads);
+});

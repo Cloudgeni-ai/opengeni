@@ -21,6 +21,7 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const routesSrc = readFileSync(resolve(here, "..", "src", "routes", "insights.ts"), "utf8");
 const appSrc = readFileSync(resolve(here, "..", "src", "app.ts"), "utf8");
+const routeLabelsSrc = readFileSync(resolve(here, "..", "src", "http", "route-labels.ts"), "utf8");
 
 describe("insights route discipline", () => {
   test("requires workspace administration (admin or Personal owner) before aggregating", () => {
@@ -200,7 +201,7 @@ describe("insights route discipline", () => {
 
   test("is registered on the API app and access-key catalog", () => {
     expect(appSrc).toContain("registerInsightsRoutes(app, routeDeps)");
-    expect(appSrc).toContain('label: "/v1/workspaces/:workspaceId/insights"');
+    expect(routeLabelsSrc).toContain('label: "/v1/workspaces/:workspaceId/insights"');
   });
 
   test("does not accept sessions:read as sufficient", () => {

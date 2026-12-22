@@ -1123,6 +1123,12 @@ function placeOn(
   });
 }
 
+/** Bun's fetch error for a request whose HTTP/2 stream or connection the provider ended. */
+const http2Lost = (code: string) =>
+  Object.assign(new Error(`${code} fetching "https://provider.example.test/v1/messages"`), {
+    code,
+  });
+
 describe("an interrupted response recovers within the turn on every core provider", () => {
   const interruptions = {
     Claude: [
@@ -1141,6 +1147,9 @@ describe("an interrupted response recovers within the turn on every core provide
             "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
           ),
       ],
+      ["a reset HTTP/2 stream", () => http2Lost("HTTP2StreamReset")],
+      ["an HTTP/2 stream refused midway", () => http2Lost("HTTP2RefusedStream")],
+      ["an HTTP/2 connection closed with an error", () => http2Lost("HTTP2GoAway")],
       ["a mid-stream server error", () => anthropic(500, "api_error")],
     ],
     SuperGrok: [
@@ -1162,6 +1171,9 @@ describe("an interrupted response recovers within the turn on every core provide
             "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
           ),
       ],
+      ["a reset HTTP/2 stream", () => http2Lost("HTTP2StreamReset")],
+      ["an HTTP/2 stream refused midway", () => http2Lost("HTTP2RefusedStream")],
+      ["an HTTP/2 connection closed with an error", () => http2Lost("HTTP2GoAway")],
     ],
   } as const;
   for (const provider of ["Claude", "SuperGrok"] as const) {
@@ -1220,15 +1232,15 @@ describe("an interrupted response recovers within the turn on every core provide
       });
     });
 
-    test(`${provider}: an interruption with a lost lease stays terminal`, async () => {
+    test.each([
+      ["a stream that ended early", interruptions.Claude[1][1]],
+      ["a reset HTTP/2 stream", () => http2Lost("HTTP2StreamReset")],
+    ])(`${provider}: %s with a lost lease stays terminal`, async (_name, error) => {
       coreRuntime({});
       const recovery = spy(db, "requestSessionTurnRecovery");
       spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
       const lane = await interruptedLane([]);
-      const { deps } = failureDeps(
-        new AnthropicStreamInterruptedError("Claude stream ended without message_stop"),
-        null,
-      );
+      const { deps } = failureDeps(error(), null);
       placeOn(deps, provider, core({ requests: lane, titleRequests: undefined }));
       (deps.leases[provider === "Claude" ? "claude" : "xai"] as { lost: boolean }).lost = true;
       await settleTurnFailure(deps as never).catch(() => undefined);

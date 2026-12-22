@@ -872,4 +872,7 @@ const CODED_FAILURE_TEXT: Readonly<
   subscription_core_unsupported: subscriptionFailureText,
   codex_usage_limit_reached: subscriptionFailureText,
   codex_included_usage_exhausted: subscriptionFailureText,
+  // The recorded text keeps the limit's value; it stays behind Details.
+  monthly_agent_run_limit: (t) => t("lib.format.monthlyAgentRunLimitReached"),
+  monthly_token_limit: (t) => t("lib.format.monthlyTokenLimitReached"),
 };

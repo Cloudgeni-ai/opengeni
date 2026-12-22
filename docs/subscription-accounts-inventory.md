@@ -363,7 +363,7 @@ Scope: every place outside the chat-turn path (`apps/worker/src/activities/agent
 - Asymmetry: Codex is funded-without-credits only if a workspace Codex account is live-active (workspace-level, no subject); SuperGrok/Claude are funded-without-credits from the static model overlay (`resolvedModel.cost !== "credits"`) with no live account check (comment `limits.ts:74-77`). Neither consults the session's accepted pool.
 
 ##### EP-N20 — Usage attribution
-- Refs: `packages/db/src/schema.ts:12307` `modelCallFacts` has `provider`, `model`, `billingPath`, initiator fields but **no credential/connection id**; `packages/db/src/insights.ts:1233-1238` labels subscription calls `billingPath = "external"`.
+- Refs: `packages/db/src/schema/usage.ts` `modelCallFacts` has `provider`, `model`, `billingPath`, initiator fields but **no credential/connection id**; `packages/db/src/insights.ts:1233-1238` labels subscription calls `billingPath = "external"`.
 - Gap: Insights cannot attribute usage to a specific subscription account or pool. Account attribution exists only in lease rows and session "last account" fields (chat path).
 
 #### Quota observers and refreshers outside turns
@@ -432,7 +432,7 @@ selection/pin/lease · failure + settlement · durable wait/recovery · status s
 Note: `subscription-pool-access.ts` registers **no routes**; it only holds the helpers above.
 
 ##### EP-S01 — Codex workspace connect (device code)
-- Consumer: web `useCodexSubscriptions` (`apps/web/src/components/codex-connection.tsx:701`), SDK `codexConnectStart/Poll` (`packages/sdk/src/client.ts:9324`, `:9332`).
+- Consumer: web `useCodexSubscriptions` (`apps/web/src/components/codex-connection.tsx:701`), SDK `codexConnectStart/Poll` (`packages/sdk/src/client/subscription-accounts.ts`).
 - Providers: Codex.
 - Routes:
 
@@ -677,7 +677,7 @@ Background facts:
 
 #### SDK, React and web
 
-##### EP-S26 — SDK (`packages/sdk/src/client.ts`, types in `packages/sdk/src/types.ts`)
+##### EP-S26 — SDK (`packages/sdk/src/client/subscription-accounts.ts`, types in `packages/sdk/src/types/subscription-accounts.ts`)
 
 | Area | Codex | Claude | SuperGrok |
 |---|---|---|---|
@@ -1176,7 +1176,7 @@ Where the code is:
 - Call site: `turncap.ts:479-532`, once per `selectCodexTurnCapacity` (proactive admission only), after the lease is acquired and the selection receipt written.
 - Payload builder and publisher: removed (`publishCodexFleetShadowDecisionV1`, `buildCodexFleetShadowPayloadV1`, `compareDecision`).
 - Pure policy, record and replay: `packages/contracts/src/codex-fleet-policy.ts` (`createCodexFleetReplayRecordV1` `277`, `replayCodexFleetDecisionV1` `298`, `readCodexFleetReplayRecordV1` `338`, `evaluateCodexFleetDecisionV1` `391`, `DEFAULT_CODEX_FLEET_POLICY_V1` `161`).
-- Persistence: the attempt-fenced `eventing.publish` (session event, workspace RLS); SDK type at `packages/sdk/src/types.ts:2217`; a React timeline projection. Tests: `packages/contracts/test/codex-fleet-policy.test.ts`, `packages/db/test/codex-fleet-shadow-events.test.ts`. The repo has no offline replay script or job; `replayCodexFleetDecisionV1` is only called from tests.
+- Persistence: the attempt-fenced `eventing.publish` (session event, workspace RLS); SDK type at `packages/sdk/src/types/session-event-payloads.ts`; a React timeline projection. Tests: `packages/contracts/test/codex-fleet-policy.test.ts`, `packages/db/test/codex-fleet-shadow-events.test.ts`. The repo has no offline replay script or job; `replayCodexFleetDecisionV1` is only called from tests.
 
 What it records (`CodexFleetShadowPayloadV1`):
 
@@ -1209,7 +1209,7 @@ Could it serve as a shadow-comparison harness for cutover to a shared core?
 
 ## Part 4. Data-model inventory
 
-Migrations live in `packages/db/drizzle/NNNN_*.sql` (cited as `0NNN`). Drizzle schema: `packages/db/src/schema.ts` (cited `schema.ts:LINE`).
+Migrations live in `packages/db/drizzle/NNNN_*.sql` (cited as `0NNN`). Drizzle schema: `packages/db/src/schema/` (cited `schema.ts:LINE` as it was then).
 "DEFINER" = `SECURITY DEFINER`. `wrv(a,w)` = `opengeni_private.workspace_rls_visible(account_id, workspace_id)`.
 `scope_visible(a)` / `admin_visible(a)` = `opengeni_private.codex_organization_scope_visible` / `codex_organization_admin_visible` (Codex-named, reused by xAI and Claude).
 Items marked **uncertain** were not confirmed by reading every caller or by running the code.

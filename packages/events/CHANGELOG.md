@@ -1,5 +1,36 @@
 # @opengeni/events
 
+## 6.61.1
+
+### Patch Changes
+
+- Updated dependencies [e4c9e6f]
+  - @opengeni/db@6.61.1
+  - @opengeni/contracts@6.61.1
+
+## 6.61.0
+
+### Patch Changes
+
+- Updated dependencies [ec86ecf]
+- Updated dependencies [b6c33b5]
+- Updated dependencies [c979328]
+- Updated dependencies [03ad2ad]
+- Updated dependencies [e78588c]
+- Updated dependencies [2b3ea24]
+- Updated dependencies [b4ecf03]
+- Updated dependencies [6058c5a]
+- Updated dependencies [9327051]
+- Updated dependencies [e0a076c]
+- Updated dependencies [afce87f]
+- Updated dependencies [c8e46bb]
+- Updated dependencies [f7df82d]
+- Updated dependencies [1c5b98f]
+- Updated dependencies [6796821]
+- Updated dependencies [d8cff18]
+  - @opengeni/db@6.61.0
+  - @opengeni/contracts@6.61.0
+
 ## 6.60.0
 
 ### Patch Changes

@@ -40,7 +40,7 @@ describe("web search provider catalog", () => {
 
   test("the deployment generator passes every variable through", () => {
     const deployment = readFileSync(
-      new URL("../../deployment/src/index.ts", import.meta.url),
+      new URL("../../deployment/src/environment-names.ts", import.meta.url),
       "utf8",
     );
     const passthrough = /WEB_SEARCH_PROVIDER_PASSTHROUGH_ENV[^=]*=\s*\[([^\]]*)\]/u.exec(

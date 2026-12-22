@@ -751,6 +751,7 @@ test("files upload, list, download and delete with shared and private scope", as
 const SITE_DATA_TOOLS = [
   "app_data_describe",
   "app_data_define_collection",
+  "app_data_set_audience",
   "app_data_query",
   "app_data_write",
   "app_data_import",
@@ -1036,6 +1037,101 @@ test("an agent defines and feeds a collection the way a schedule would", async (
       "site_data.write",
       "site_data.write_bytes",
     ]);
+  } finally {
+    await mcp.close();
+  }
+});
+
+test("an agent sets only who a collection is for with app_data_set_audience", async () => {
+  const f = await fixture();
+  const created = await f.publish("Audiences");
+  const { mcp, callTool } = await agentTools(f);
+  try {
+    const listed = (await mcp.listTools()).tools;
+    // The definition tool keeps its shape; the audience has its own tool.
+    const define = listed.find((tool) => tool.name === "app_data_define_collection")!;
+    expect(Object.keys(define.inputSchema.properties ?? {})).not.toContain("audience");
+    const setAudience = listed.find((tool) => tool.name === "app_data_set_audience")!;
+    expect(setAudience.inputSchema.required).toEqual(["siteId", "target", "audience"]);
+
+    const defined = await callTool("app_data_define_collection", {
+      siteId: created.id,
+      name: "orders",
+      accessMode: "shared_read",
+      guestAccess: "read",
+      indexedFields: ["status"],
+      badge: { count: { where: [{ field: "status", op: "eq", value: "open" }] } },
+    });
+    expect(defined.isError, JSON.stringify(defined.value)).toBe(false);
+    const row = async () =>
+      (
+        await shared.admin<Record<string, unknown>[]>`
+          select access_mode, private_records, guest_access, audience, json_schema,
+            indexed_fields, unique_fields, badge
+          from site_data_collections where site_id = ${created.id} and name = 'orders'`
+      )[0]!;
+    const before = await row();
+    const narrowed = await callTool("app_data_set_audience", {
+      siteId: created.id,
+      target: "collection:orders",
+      audience: "members",
+    });
+    expect(narrowed.isError, JSON.stringify(narrowed.value)).toBe(false);
+    expect(narrowed.value).toEqual({ target: "collection:orders", audience: "members" });
+    // Only the audience changed.
+    expect(await row()).toEqual({ ...before, audience: "members" });
+
+    // Widened while empty; narrowed again, it holds records and stays.
+    const empty = await callTool("app_data_set_audience", {
+      siteId: created.id,
+      target: "collection:orders",
+      audience: "app",
+    });
+    expect(empty.value).toEqual({ target: "collection:orders", audience: "app" });
+    await callTool("app_data_set_audience", {
+      siteId: created.id,
+      target: "collection:orders",
+      audience: "members",
+    });
+    const wrote = await callTool("app_data_write", {
+      siteId: created.id,
+      operations: [{ op: "put", collection: "orders", key: "o1", data: { status: "open" } }],
+    });
+    expect(wrote.isError, JSON.stringify(wrote.value)).toBe(false);
+    const locked = await callTool("app_data_set_audience", {
+      siteId: created.id,
+      target: "collection:orders",
+      audience: "app",
+    });
+    expect(locked.isError).toBe(true);
+    expect(locked.value.error).toMatchObject({
+      code: "conflict",
+      details: { reason: "audience_locked" },
+    });
+    expect((await row()).audience).toBe("members");
+
+    // A collection that doesn't exist, the database of an app without one,
+    // and a target of neither kind are refused.
+    const missing = await callTool("app_data_set_audience", {
+      siteId: created.id,
+      target: "collection:nothing",
+      audience: "members",
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.value.error.code).toBe("not_found");
+    const noDatabase = await callTool("app_data_set_audience", {
+      siteId: created.id,
+      target: "sql",
+      audience: "members",
+    });
+    expect(noDatabase.isError).toBe(true);
+    expect(JSON.stringify(noDatabase.value)).toContain("app_sql_enable");
+    const neither = await callTool("app_data_set_audience", {
+      siteId: created.id,
+      target: "orders",
+      audience: "members",
+    });
+    expect(neither.isError).toBe(true);
   } finally {
     await mcp.close();
   }

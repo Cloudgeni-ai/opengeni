@@ -211,7 +211,7 @@ decimal token namespaces, relevance ceilings and the later gate-object contract.
 
 `session_event_cursors` transactionally verifies appends/monotonic sequencing/public
 `lastSequence`, and carries the session's activity (`activity_at`,
-`activity_xid`); `sessions` has no sequence column (migration 2091). Semantic
+`activity_xid`); `sessions` has no sequence column (migration 2113). Semantic
 writers lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
 hold session `FOR KEY SHARE`, serialize cursors, never update sessions. Legacy
 SQL rebases at the DB boundary; late raw events roll back/retry semantic admission
@@ -884,7 +884,7 @@ and Models → Context & compaction page expose the same default/override/effect
 values without changing immutable model definitions or frozen compaction modes.
 Per-model PATCH/reset is atomic in the workspace settings store; request-byte
 guards remain independent of the token preference.
-The shared `claudeNativeModelProfile` in `packages/config/src/index.ts` owns
+The shared `claudeNativeModelProfile` in `packages/config/src/models/claude-models.ts` owns
 native model effort vocabularies, defaults, context windows and output ceilings;
 both catalog projection and request shaping consume it.
 Accepted turns freeze provider identity, not cost; drain/fence before changing
@@ -925,7 +925,7 @@ subscription readiness; see [HTTP catalog resources](http-model-catalog-resource
 Enums remain additive within major releases;
 parity tests pin mirrors.
 
-Canonical: `packages/contracts/src/index.ts`, `packages/config/src/index.ts`,
+Canonical: `packages/contracts/src/models/`, `packages/config/src/models/`,
 `packages/core/src/model-catalog.ts`, `packages/core/src/default-session-model.ts`,
 [`model-providers.md`](model-providers.md),
 [`model-connection-access.md`](model-connection-access.md),
@@ -1092,7 +1092,7 @@ so it can run elsewhere. Agent steers for anyone but the owner are refused up
 front. See [Connected Machines](connected-machines.md).
 
 Modal recovery: singleton human consent (`packages/core/src/application/sandbox-recovery.ts`)
-or proved provider loss (`packages/db/src/index.ts`): the quiescent group restores a
+or proved provider loss (`packages/db/src/sandbox/`): the quiescent group restores a
 verified checkpoint, else continues empty, warning every member; never replays.
 See migrations 0495/0526/0548, [run lifecycle](run-lifecycle.md).
 Operator reauthorization supersedes verified public recovery;
@@ -1267,7 +1267,7 @@ configuration. Fleet, swaps, viewers, API operations and worker turns share that
 
 The contracts enum and provider registry own backend membership and ordering.
 
-Canonical: `packages/contracts/src/index.ts`,
+Canonical: `packages/contracts/src/sandbox/backends.ts`,
 `packages/runtime/src/sandbox/providers/index.ts`,
 `packages/runtime/src/sandbox/routing/`,
 `apps/worker/src/activities/sandbox-lease.ts`, and
@@ -1309,8 +1309,10 @@ stay safe for old open browser bundles. Admitted fields execute regardless of
 the local switch; activation switches gate producers, not consumers.
 
 Canonical: `packages/sdk/src/`, `packages/react/src/`,
-`packages/contracts/src/index.ts`, `packages/sdk/test/contract-parity.test.ts`,
-and `scripts/public-api/`.
+`packages/contracts/src/`, `packages/sdk/test/contract-parity.test.ts`,
+and `scripts/public-api/`. A client method lives in the class of its API area
+(`packages/sdk/src/client/<area>.ts`, over the shared `client/transport.ts`), its
+wire types in `packages/sdk/src/types/<area>.ts`.
 
 `embedding-client.ts` adds administration; `/browser` and `/artifacts` stay
 narrow. `/session-proxy` adds grants, transactional source authorization, session-bound
@@ -1322,7 +1324,12 @@ policy and responses, and `text-choice-event.ts` for both history and streams.
 `text-choice-tools.ts` projects optional host effects after a server-only
 event read (`packages/db/src/session-tool-event-bindings.ts`) matches the
 accepted connection and the exact attempt's catalog, including resumed approvals.
-Only `text-choice-fetch.ts` adapts this wire format for the existing composer.
+Only `text-choice-fetch.ts` adapts this wire format for the existing composer,
+including stable public IDs for level and speed combinations. Optional companion
+projections live behind the server-only `@opengeni/sdk/text-choice-features`
+entry so the browser does not load the contracts runtime. `text-choice-apps.ts`
+projects pinned display documents and app data; `text-choice-app-tools.ts` binds
+gateway invocations to allowed definitions and host-selected public results.
 
 ### 3.11 Work discovery remains advisory and permission-first
 
@@ -1340,7 +1347,7 @@ revisions. Search excludes opening prompts, instructions, resources, tools, file
 and full history; agents need not search before working.
 
 Canonical: `packages/contracts/src/work-claims.ts`,
-`packages/db/src/work-claims.ts`, `packages/db/src/index.ts`, and
+`packages/db/src/work-claims.ts`, `packages/db/src/sessions/discovery.ts`, and
 [`work-discovery.md`](work-discovery.md).
 
 ### 3.12 Usage allowances constrain debits, not authority
@@ -1530,6 +1537,13 @@ semantics. Embedded API/core/worker hosts preserve these boundaries.
 
 Console appearance: `packages/react/src/app/lib/appearance.tsx`; pre-paint bootstrap: `apps/web/index.html`.
 Managed/broker sign-in: `apps/web/src/components/signed-out-page.tsx`; authentication unchanged.
+Its general pitch is the same on Sign in and Sign up (only the form changes): one headline and
+the three engineering jobs. Below 721px it shows only a smaller headline above the form, and a
+mouse or trackpad focuses the first field without scrolling the headline away. The page has no
+Appearance control: while it shows, `useSystemAppearance` follows the system's light or dark
+without changing the saved choice, which comes back after signing in. A host theme (Excel) still
+wins. A footer shows only the operator's legal and support links, or Console's own line; with
+neither there is none.
 Workspace management: `packages/react/src/app/lib/workspace-management-location.tsx`; lazy settings
 shell: `components/settings/workspace-settings-shell.tsx`, loaded only for management
 destinations.
@@ -1723,7 +1737,8 @@ is active, not admission-blocked, the message is not waiting for a machine owner
 and either a turn is active or a runnable queued turn is about to start; in that
 "just starting" case the Steer is ordered behind the first runnable turn (and any
 Steers already behind it) so that turn claims first and hands over at its first
-model step. Otherwise it is a plain Send: an idle session starts a turn and a
+model step, or as soon as it stops in an approval, question or capacity wait
+before one. Otherwise it is a plain Send: an idle session starts a turn and a
 paused one queues without being resumed. Only the resolved `steer` or `send` is
 recorded on the event, turn and routing; the request hash keeps `steer_or_send`,
 so an exact retry replays the first decision and the same key with another
@@ -2122,7 +2137,10 @@ sent with, so earlier request bytes never change. See
 [desktop app](design/desktop-app.md#app-shots).
 
 Knowledge is the product destination for retained sources and findings, with
-Library, Instructions and Review tabs on the Knowledge page (`/state`).
+Library, External knowledge, Instructions and Review tabs on the Knowledge page (`/state`).
+External knowledge (`?view=external`) uses the authorized Capabilities catalog and its
+account setup pages. Connecting a source provides on-demand tool access within
+the chat’s permissions and does not import documents into the Library.
 `apps/web/src/components/knowledge/knowledge-page.tsx` owns that page's
 navigation, including old Files, Skills, Memory and Documents links (a Documents
 `?authority=` link keeps its scope as the Library filter). Agent learning has one
@@ -2320,7 +2338,8 @@ reads 30-day private observation/call history; `packages/subscriptions/src/pool-
 owns pure weighting and reset-aware forecasts. Organization and workspace API
 reads expose percentages and relative weights only. See
 [pooled limits](model-providers.md#pooled-subscription-limits) for estimates,
-retention and incomplete-history behavior.
+retention, incomplete-history behavior and the inbox notice that the control worker
+opens from the same forecast before a pool runs out.
 
 Codex requires exact live credential leases and frozen accepted source/rotation
 policy; recovery preserves that policy while current health governs capacity.
@@ -2415,7 +2434,7 @@ behind a generic 500, so its session lookups run through
 | `packages/vaults-bitwarden` | `@opengeni/vaults-bitwarden` | Bitwarden and Vaultwarden vault provider over the server's client API with the account's personal API key; decrypts locally, keeps no values, loaded only by dynamic import from the API and worker |
 | `packages/codemode` | `@opengeni/codemode` | Attempt-frozen programmatic tool catalog and execution client |
 | `packages/ogtool` | `@opengeni/ogtool` | CLI over the Codemode catalog and journal |
-| `packages/cli` | `opengeni` | `opengeni` command-line interface: `agents deploy` (YAML agent files to an organization, through `PUT .../agents/by-key/:key/apply`) and `agents export`; ships the agent file JSON Schema (`schemas/agent.schema.json`, generated from `OrgAgentFile`) |
+| `packages/cli` | `opengeni` | `opengeni` command-line interface: `agents deploy` (YAML agent files to an organization, through `PUT .../agents/by-key/:key/apply`), `agents export`, and `agents enable`/`disable` (Available in, through `PATCH .../agents/:agentId` with `expectedVersion`); ships the agent file JSON Schema (`schemas/agent.schema.json`, generated from `OrgAgentFile`) |
 | `packages/codex` | `@opengeni/codex` | Codex subscription authentication, transport, and provider normalization |
 | `packages/xai-subscription` | `@opengeni/xai-subscription` | SuperGrok/xAI subscription authentication and transport |
 | `packages/antigravity-subscription` | `@opengeni/antigravity-subscription` | Google Antigravity subscription request context and Gemini transport |
@@ -2436,6 +2455,13 @@ behind a generic 500, so its session lookups run through
 | `packages/observability` | `@opengeni/observability` | Structured logs, traces, metrics, and Prometheus exposition |
 | `packages/deployment` | `@opengeni/deployment` | Typed deployment profiles, preflight, plans, and generated runtime artifacts |
 | `packages/testing` | `@opengeni/testing` | Shared test services, fixtures, scripted models, and sandbox helpers; import the package's leaf exports so pure tests do not initialize unrelated services or schema graphs |
+
+Database code is grouped by domain in `packages/db/src/<domain>/` (`sessions/`,
+`sandbox/`, `machines/`, `connections/`, `workspaces/`, `subscriptions/`, ...).
+A folder's `index.ts` lists what the package exports; anything else its modules
+share stays internal. `packages/db/src/index.ts` only re-exports. Modules import
+each other directly, never through an `index.ts`, and domain modules have no
+import cycles (`packages/db/test/module-layout.test.ts`).
 
 ### 6.3 Examples
 
@@ -2533,6 +2559,13 @@ before deliberate restarts.
 
 Workers supply frozen authority and durable sinks. Runtime must not invent
 tenancy/persistence authority from in-memory agent context.
+
+Runtime code is grouped by what it does: `agent/` builds the agent and its
+instructions, `runs/` prepares and streams a run, `tools/` admits, approves and
+resolves tool calls, `mcp/` owns server connections and their errors,
+`compaction/`, `repositories/` and `git/` are what they say, and
+`sandbox-setup/` prepares a box for an agent. `packages/runtime/src/index.ts`
+only exports, and the agent-loop-free leaf `sandbox/` never imports these folders.
 
 Canonical: `apps/worker/src/workflows/`,
 `apps/worker/src/activities/agent-turn/`, and `packages/runtime/src/`.
@@ -2785,7 +2818,7 @@ per-command pass the worker and `run_on` mint. Canonical:
 `apps/api/src/routes/personal-github-git-broker.ts`,
 `apps/api/src/routes/personal-github-gateway.ts`,
 `apps/api/src/integrations/github-gateway-requests.ts`, the `gh` wrapper in
-`packages/runtime/src/index.ts`, `packages/core/src/git-credentials/` and
+`packages/runtime/src/git/gh-gateway.ts`, `packages/core/src/git-credentials/` and
 `agent/crates/opengeni-agent-platform/src/github_gateway.rs`; see
 [`personal-github.md`](personal-github.md).
 
@@ -3547,7 +3580,8 @@ and provider identities out of prompt history when a provider-neutral receipt su
 Search resolves authorized organization/workspace/user scope before ranking;
 ACL tags and relevance never replace access control.
 
-Canonical: `packages/db/src/schema.ts`, `packages/db/src/runtime-posture.ts`,
+Canonical: `packages/db/src/schema/` (one module per table area),
+`packages/db/src/runtime-posture.ts`,
 `packages/storage/src/index.ts`, `packages/documents/src/index.ts`,
 [`knowledge.md`](knowledge.md), and
 [`force-rls-migration-backfills.md`](force-rls-migration-backfills.md).
@@ -3700,7 +3734,7 @@ Topics: [`README.md`](README.md).
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |
-| Approval or structured human input | `apps/worker/src/activities/agent-turn/stream-attempt.ts`, `apps/api/src/routes/sessions.ts` | [`human-input.md`](human-input.md) |
+| Approval or structured human input | `apps/worker/src/activities/agent-turn/stream-attempt.ts`, `apps/api/src/routes/sessions/` | [`human-input.md`](human-input.md) |
 | Schedules | `packages/core/src/domain/scheduled-tasks.ts`, `apps/api/src/temporal-schedule-sync.ts`, `apps/worker/src/activities/scheduled-tasks.ts` | [`reliability-fixes.md`](reliability-fixes.md), [`scheduled-task-access.md`](scheduled-task-access.md), [`slack-bot.md`](slack-bot.md) |
 | Event-triggered automations | `packages/core/src/domain/event-triggers/` | [`automations-and-events.md`](design/automations-and-events.md) |
 | Child sessions or depth policy | `packages/core/src/domain/sessions.ts`, `packages/core/src/session-authorization.ts` | [`nested-agent-depth.md`](nested-agent-depth.md) |
@@ -3722,11 +3756,11 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Change area | Canonical source | Read first |
 | --- | --- | --- |
 | Wire type, enum, permission, or event | `packages/contracts/src/` | §3.7 and contract-parity tests |
-| Setting, default, or boot validation | `packages/config/src/index.ts` | [`deployment.md`](deployment.md) when operator-visible |
+| Setting, default, or boot validation | `packages/config/src/settings/` | [`deployment.md`](deployment.md) when operator-visible |
 | Authentication or workspace grants | `packages/core/src/access/index.ts`, `apps/api/src/http/auth.ts` | [`../SECURITY.md`](../SECURITY.md) |
 | Managed browser login actors or session sets | `packages/contracts/src/managed-auth-session-sets.ts`, `packages/core/src/managed-auth-session-sets.ts`, `apps/api/src/routes/managed-auth-session-sets.ts` | [`browser-login-session-sets.md`](browser-login-session-sets.md) |
 | Agent access to peer sessions or memory scope | `packages/core/src/session-authorization.ts`, `test/session-agent-access-contract-surface.test.ts` | [`agent-session-authority.md`](agent-session-authority.md) |
-| Advisory work discovery or durable work claims | `packages/contracts/src/work-claims.ts`, `packages/db/src/work-claims.ts`, `packages/db/src/index.ts`, `apps/api/src/` | [`work-discovery.md`](work-discovery.md), [`agent-session-authority.md`](agent-session-authority.md) |
+| Advisory work discovery or durable work claims | `packages/contracts/src/work-claims.ts`, `packages/db/src/work-claims.ts`, `packages/db/src/sessions/discovery.ts`, `apps/api/src/` | [`work-discovery.md`](work-discovery.md), [`agent-session-authority.md`](agent-session-authority.md) |
 | Schema, repository, RLS, or migration | `packages/db/src/`, `packages/db/drizzle/` | [`force-rls-migration-backfills.md`](force-rls-migration-backfills.md) |
 | Organization, personal resources, or private sessions | `packages/db/src/`, `packages/core/src/access/` | [`organization-tenancy.md`](organization-tenancy.md) |
 | Human account deletion | `apps/api/src/routes/account-deletion.ts`, `apps/worker/src/workflows/account-deletion.ts`, `packages/db/src/account-deletion.ts` | [`account-deletion.md`](account-deletion.md) |
@@ -3735,26 +3769,26 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Organization recovery custody or workspace ownership | `packages/contracts/src/organization-recovery.ts`, `packages/db/src/organization-recovery.ts`, `apps/api/src/routes/organization-recovery.ts` | [`organization-recovery.md`](organization-recovery.md), [`organization-tenancy.md`](organization-tenancy.md) |
 | Vaults, `{{secret:…}}` references, secret delivery, or secret reads | `packages/contracts/src/vaults.ts`, `packages/core/src/domain/vaults/`, `packages/db/src/vaults.ts`, `packages/vaults/`, `apps/api/src/routes/vaults.ts` | [`secrets.md`](secrets.md) |
 | Credential profiles (per-command CLI credentials) | `packages/contracts/src/credential-profiles.ts`, `packages/core/src/domain/credential-profiles.ts`, `packages/db/src/credential-profiles.ts`, `packages/runtime/src/sandbox/credential-profile-delivery.ts`, `apps/api/src/routes/credential-profiles.ts` | [`secrets.md`](secrets.md#credential-profiles) |
-| Connections and credential ownership | `apps/api/src/routes/connections.ts`, `packages/db/src/connection-token-resolver.ts` | [`credentials.md`](credentials.md) |
+| Connections and credential ownership | `apps/api/src/routes/connections/`, `packages/db/src/connection-token-resolver.ts` | [`credentials.md`](credentials.md) |
 | Integration policy | `packages/db/src/organization-integration-policy.ts`, `apps/api/src/routes/organization-integration-policy.ts` | [`organization-integration-policy.md`](organization-integration-policy.md) |
 
 ### Models, tools, and compute
 
 | Change area | Canonical source | Read first |
 | --- | --- | --- |
-| Model registry, routing, pricing, provider identity, OpenAI-compatible or Claude inference | `packages/config/src/index.ts`, `packages/runtime/src/model-provider*.ts`, `packages/runtime/src/chat-reasoning.ts`, `packages/runtime/src/anthropic-messages.ts` | [`model-providers.md`](model-providers.md) (start at Configuring inference) |
+| Model registry, routing, pricing, provider identity, OpenAI-compatible or Claude inference | `packages/config/src/models/`, `packages/config/src/billing/`, `packages/runtime/src/model-provider*.ts`, `packages/runtime/src/chat-reasoning.ts`, `packages/runtime/src/anthropic-messages.ts` | [`model-providers.md`](model-providers.md) (start at Configuring inference) |
 | Claude sign-in, renewal or quota | apps/api/src/routes/claude-subscription-accounts.ts, packages/db/src/claude-subscription-account-tokens.ts | [model-providers.md](model-providers.md#claude-subscription-usage) |
 | Codex subscription authority or capacity | `packages/codex/`, `apps/worker/src/activities/agent-turn/codex-core-capacity.ts`, `packages/db/src/subscription-core-codex.ts`, `packages/db/src/subscription-core-codex-adapter.ts` | [`codex-subscription-rotation.md`](codex-subscription-rotation.md) |
 | Shared subscription core (policy, reference model, runtime, adapters) | `packages/subscriptions/` (`src/reference-model.ts`, `src/adapter.ts`), `packages/db/src/subscription-core/`, `packages/db/src/subscription-core-providers.ts`, `apps/worker/src/activities/agent-turn/subscription-serving-capacity.ts` | [`subscription-accounts.md`](subscription-accounts.md), [`design/subscription-core-2026-10-07.md`](design/subscription-core-2026-10-07.md) |
 | SuperGrok/xAI subscription authority or capacity | `packages/xai-subscription/`, `packages/db/src/subscription-core-xai.ts`, `packages/db/src/subscription-core-xai-adapter.ts`, `packages/db/src/subscription-core-xai-compat.ts` | [`supergrok-subscription.md`](supergrok-subscription.md) |
 | Google Antigravity personal subscription | `apps/api/src/routes/antigravity.ts`, `packages/db/src/subscription-core-antigravity*.ts`, `apps/worker/src/activities/agent-turn/antigravity-core.ts`, `packages/antigravity-subscription/` | [Model providers](model-providers.md#google-antigravity-subscription-experimental-disabled-by-default) |
 | First-party MCP, Codemode, or tool selection | `apps/api/src/mcp/`, `packages/codemode/`, `packages/runtime/src/` | [`mcp-surfaces.md`](mcp-surfaces.md) |
-| Compact MCP session discovery and child management | `packages/contracts/src/session-mcp-projections.ts`, `apps/api/src/mcp/session-view.ts`, `apps/api/src/mcp/server.ts`, `packages/db/src/index.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md) |
+| Compact MCP session discovery and child management | `packages/contracts/src/session-mcp-projections.ts`, `apps/api/src/mcp/session-view.ts`, `apps/api/src/mcp/session-tools.ts`, `packages/db/src/sessions/discovery.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md) |
 | Per-session MCP or action approval | `packages/core/src/domain/sessions.ts`, `apps/worker/src/activities/agent-turn/tool-environment.ts` | [`session-mcp-servers.md`](session-mcp-servers.md) |
 | Standalone inline MCP credential rotation | `packages/core/src/application/session-mcp-credential-rotation.ts`, `packages/db/src/session-mcp-credential-rotation.ts` | [`session-mcp-servers.md`](session-mcp-servers.md#standalone-inline-credential-rotation) |
 | Web search (hosted vs provider), search adapters, or their billing | `packages/config/src/web-search.ts`, `packages/runtime/src/web-search/`, `apps/worker/src/activities/agent-turn/web-search.ts`, `packages/core/src/domain/web-search-billing.ts` | [`web-search.md`](web-search.md) |
 | Capabilities or integration definitions | `packages/capabilities/`, `packages/core/src/domain/capabilities.ts` | [`capabilities.md`](capabilities.md) |
-| Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/index.ts` | §3.9 and [`../AGENTS.md`](../AGENTS.md) Sandbox Notes |
+| Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/sandbox/backends.ts` | §3.9 and [`../AGENTS.md`](../AGENTS.md) Sandbox Notes |
 | Lease, snapshot, reaper, or active target | `apps/worker/src/activities/sandbox-lease.ts`, `packages/runtime/src/sandbox/routing/` | §8 and [`connected-machines.md`](connected-machines.md) |
 | Connected Machine agent or protocol | `agent/`, `agent/proto/opengeni_agent.proto`, `packages/runtime/src/sandbox/selfhosted/` | [`connected-machines.md`](connected-machines.md) |
 | Browser or computer interaction | `packages/interaction/`, `packages/browserd/`, `apps/browser-extension/` | [`connected-machines.md`](connected-machines.md), [experimental context pooling](design/ephemeral-chromium-context-pool.md) |
@@ -3768,19 +3802,19 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Editable artifacts | `packages/artifact-tool/`, `packages/core/src/domain/editable-artifacts/` | [`artifact-engine.md`](artifact-engine.md), [`artifact-collaboration.md`](artifact-collaboration.md) |
 | App webhooks and app notifications (`site.notify`) | `packages/contracts/src/app-webhook.ts`, `packages/db/src/app-webhooks.ts`, `apps/api/src/app-webhooks/service.ts`, `apps/api/src/app-notify/service.ts`, `apps/api/src/routes/app-webhooks.ts`, `apps/api/src/mcp/app-webhook-tools.ts` | [`app-webhooks.md`](app-webhooks.md) |
 | App server code (`site.server.fetch`, Dynamic Workers) | `packages/contracts/src/app-server.ts`, `packages/db/src/app-server.ts`, `apps/api/src/app-server/`, `apps/api/src/routes/app-server.ts`, `apps/api/src/mcp/app-server-tools.ts`, `apps/site-gateway/src/app-server.ts`, `packages/sdk/src/site-server.ts` | [`app-server-code.md`](app-server-code.md) |
-| App data sync (no-model refresh of Site Data from a connected tool) | `packages/contracts/src/app-sync.ts`, `packages/db/src/app-sync.ts`, `apps/api/src/app-sync/service.ts`, `apps/api/src/routes/app-sync.ts`, `apps/api/src/mcp/app-sync-tools.ts`, `apps/worker/src/activities/scheduled-tasks.ts`, `packages/react/src/app/lib/app-sync-opt-in.tsx` | [`app-sync.md`](app-sync.md) |
+| App data sync (no-model refresh of Site Data from a connected tool) | `packages/contracts/src/app-sync.ts`, `packages/db/src/app-sync.ts`, `apps/api/src/app-sync/`, `apps/api/src/routes/app-sync.ts`, `apps/api/src/mcp/app-sync-tools.ts`, `apps/worker/src/activities/scheduled-tasks.ts`, `packages/react/src/app/lib/app-sync-opt-in.tsx` | [`app-sync.md`](app-sync.md) |
 | Site Data (Site collections, files, access modes, quotas, App change events) | `packages/db/src/site-data.ts`, `packages/db/src/site-data-policy.ts`, `packages/db/src/app-activity-events.ts`, `apps/api/src/site-data/`, `apps/api/src/routes/site-data.ts`, `apps/api/src/mcp/site-data-tools.ts`, `packages/sdk/src/site-data.ts` | [`site-data.md`](site-data.md) |
 | App packages (export, install, upgrade with Skills and automations, updates and going back, the Apps page, export file cleanup, syncs hook) | `packages/contracts/src/app-package.ts`, `apps/api/src/app-packages/`, `apps/api/src/routes/app-packages.ts`, `apps/api/src/mcp/app-package-tools.ts`, `packages/react/src/app/routes/apps.tsx` | [`app-packages.md`](app-packages.md) |
 | Generated images or media | `apps/worker/src/activities/generated-images.ts`, `packages/contracts/src/image-generation.ts` | [`image-generation.md`](image-generation.md) |
-| Composer voice input and dictation | `packages/contracts/src/recordings.ts`, `apps/api/src/routes/recordings.ts`, `packages/react/src/hooks/use-voice-input.ts` | [`transcription.md`](transcription.md) |
+| Composer voice input and dictation | `packages/contracts/src/recordings.ts`, `apps/api/src/routes/recordings/`, `packages/react/src/hooks/use-voice-input.ts` | [`transcription.md`](transcription.md) |
 | Stateless model calls (chat and typed decisions) or session titles | `apps/api/src/model-calls/`, `apps/api/src/routes/chat-completions.ts`, `apps/api/src/routes/decisions.ts`, `packages/runtime/src/single-model-call.ts`, `packages/runtime/src/configured-decision-model.ts` | [`chat-completions.md`](chat-completions.md), [`model-inference.md`](model-inference.md) |
-| Composer draft submission or native embedding host seam | `packages/core/src/application/composer-submit.ts`, `apps/api/src/routes/sessions.ts`, `packages/react/src/embedded-session-client.ts` | [`embedding.md`](embedding.md), package READMEs, and §7.1 |
-| Providers and social connectors | `apps/api/src/integrations/`, `apps/api/src/mcp/server.ts`, `packages/core/src/application/new-session-drafts.ts`, `packages/network/src/mcp-oauth-discovery.ts`, `packages/github/` | [`integrations-design.md`](integrations-design.md), [`github-app.md`](github-app.md), [`google-drive.md`](google-drive.md), [`slack-bot.md`](slack-bot.md), [`social-connectors.md`](social-connectors.md), [`fiken.md`](fiken.md) |
-| Microsoft Teams delegated tools and bot conversations | `packages/capabilities/src/integration-definitions.ts`, `apps/api/src/integrations/teams-bot.ts`, `apps/api/src/integrations/teams-protocol.ts`, `apps/api/src/integrations/teams-group.ts`, `apps/api/src/integrations/teams-admin-proof.ts`, `apps/api/src/integrations/teams-onboarding-limit.ts`, `packages/db/src/teams-conversations.ts` | [`microsoft-teams-release-readiness.md`](microsoft-teams-release-readiness.md) |
+| Composer draft submission or native embedding host seam | `packages/core/src/application/composer-submit.ts`, `apps/api/src/routes/sessions/`, `packages/react/src/embedded-session-client.ts` | [`embedding.md`](embedding.md), package READMEs, and §7.1 |
+| Providers and social connectors | `apps/api/src/integrations/`, `apps/api/src/mcp/`, `packages/core/src/application/new-session-drafts.ts`, `packages/network/src/mcp-oauth-discovery.ts`, `packages/github/` | [`integrations-design.md`](integrations-design.md), [`github-app.md`](github-app.md), [`google-drive.md`](google-drive.md), [`slack-bot.md`](slack-bot.md), [`social-connectors.md`](social-connectors.md), [`fiken.md`](fiken.md) |
+| Microsoft Teams delegated tools and bot conversations | `packages/capabilities/src/integration-definitions.ts`, `apps/api/src/integrations/teams-bot/`, `apps/api/src/integrations/teams-protocol.ts`, `apps/api/src/integrations/teams-group.ts`, `apps/api/src/integrations/teams-admin-proof.ts`, `apps/api/src/integrations/teams-onboarding-limit.ts`, `packages/db/src/teams-conversations.ts` | [`microsoft-teams-release-readiness.md`](microsoft-teams-release-readiness.md) |
 | Nango-backed integrations (backend switch, Connect, proxy, tools bridge, usage) | `packages/contracts/src/nango.ts`, `packages/capabilities/src/nango.ts`, `packages/db/src/nango-integrations.ts`, `packages/core/src/domain/nango-integrations.ts`, `packages/runtime/src/nango-transport.ts`, `packages/runtime/src/nango-tools-mcp.ts`, `apps/api/src/integrations/nango-connect.ts`, `scripts/operator/nango.ts` | [`nango.md`](nango.md) |
 | Slack user-token MCP tools and shared provider quota | `packages/runtime/src/slack-rest-mcp.ts`, `packages/contracts/src/slack-rest-mcp.ts`, `packages/db/src/slack-api-rate-limits.ts` | [`design/first-party-mcp-bridges.md`](design/first-party-mcp-bridges.md), [`slack-bot.md`](slack-bot.md) |
 | Slack app identity and icons | `packages/contracts/src/slack-bot-scopes.ts`, `scripts/generate-slack-bot-icons.ts`, `deploy/slack/` | [`slack-bot.md`](slack-bot.md) |
-| Slack bot availability, scheduled posting and prepared delivery | `packages/db/src/organization-slack-bots.ts`, `apps/api/src/routes/slack-bot-access.ts`, `apps/api/src/integrations/slack-bot.ts` | [`slack-bot.md`](slack-bot.md) |
+| Slack bot availability, scheduled posting and prepared delivery | `packages/db/src/organization-slack-bots.ts`, `apps/api/src/routes/slack-bot-access.ts`, `apps/api/src/integrations/slack-bot/` | [`slack-bot.md`](slack-bot.md) |
 | Slack task files | `apps/api/src/integrations/slack-task-file-upload.ts`, `apps/api/src/integrations/slack-file-upload-flow.ts`, `packages/db/src/slack-file-uploads.ts` | [`slack-bot.md`](slack-bot.md#explicit-file-delivery-in-the-task-thread) |
 | HTTP routes or SSE | `apps/api/src/app.ts`, `apps/api/src/http/sse.ts` | §4, [`../packages/sdk/README.md`](../packages/sdk/README.md), and [`design/api-compatibility-policy.md`](design/api-compatibility-policy.md) for public routes |
 | SDK, React, or browser bundle surface | `packages/sdk/src/`, `packages/react/src/`, `packages/sdk/test/core-bundle-boundary.test.ts`, `packages/sdk/test/browser-client-surface.test.ts`, `scripts/public-api/` | Package READMEs, §3.10, §7.6, and [`design/api-compatibility-policy.md`](design/api-compatibility-policy.md) |

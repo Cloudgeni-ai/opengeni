@@ -105,8 +105,12 @@ let opened: FakeTrack[] = [];
 /** What the next getUserMedia calls do: open a microphone, find none, or be refused. */
 let microphone: Array<"ok" | "none" | "denied"> = [];
 const devices = new EventTarget();
+let originalRecorder: PropertyDescriptor | undefined;
+let originalDevices: PropertyDescriptor | undefined;
 
 beforeEach(() => {
+  originalRecorder = Object.getOwnPropertyDescriptor(globalThis, "MediaRecorder");
+  originalDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
   opened = [];
   microphone = [];
   FakeMediaRecorder.instances = [];
@@ -128,7 +132,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: undefined });
+  restoreGlobal("MediaRecorder", originalRecorder);
+  if (originalDevices) Object.defineProperty(navigator, "mediaDevices", originalDevices);
+  else Reflect.deleteProperty(navigator, "mediaDevices");
 });
 
 const tick = (milliseconds = 20) => new Promise((done) => setTimeout(done, milliseconds));

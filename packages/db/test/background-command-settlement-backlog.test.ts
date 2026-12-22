@@ -10,7 +10,7 @@ import {
   settleConnectedMachineSessionBackgroundCommand,
   type Database,
 } from "../src";
-import { UNREACHABLE_MACHINE_STOP_REQUESTER } from "../src/session-background-commands";
+import { UNREACHABLE_MACHINE_STOP_REQUESTER } from "../src/session-background-commands/admission";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;

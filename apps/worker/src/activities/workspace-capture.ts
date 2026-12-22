@@ -47,6 +47,10 @@ import type { Observability } from "@opengeni/observability";
 import {
   SandboxChannelAService,
   type ChannelASession,
+  type HostPressure,
+  type PrivateGitIndex,
+  type PrivateGitIndexReport,
+  type PrivateGitIndexSkipReason,
   type RepositoryDiscoveryDegradedReason,
 } from "@opengeni/runtime/sandbox";
 import type {
@@ -127,6 +131,7 @@ export const CAPTURE_PHASES = [
   "open_read_session",
   "load_previous_capture",
   "repository_discovery",
+  "private_index",
   "git_status",
   "working_diff",
   "branch_diff",
@@ -211,6 +216,105 @@ export class CapturePhaseTimings {
       );
     }
     return parts.length > 0 ? parts.join(",") : "none";
+  }
+}
+
+type CaptureRepositoryDiagnostics = {
+  index: "private" | "user" | PrivateGitIndexSkipReason;
+  report: PrivateGitIndexReport | null;
+  cleanup: "ok" | "failed" | "pending" | "none";
+};
+
+/** Repositories listed on one log line: the first ones plus the slowest of the
+ * rest, so a workspace with hundreds of repositories keeps the line small. */
+const SUMMARY_FIRST_REPOSITORIES = 8;
+const SUMMARY_SLOWEST_REPOSITORIES = 8;
+
+function statusMs(repository: CaptureRepositoryDiagnostics): number {
+  const report = repository.report;
+  if (!report) return 0;
+  return (
+    (report.statusReadMs ?? 0) +
+    (report.statusRefreshMs ?? 0) +
+    (report.statusWorktreesMs ?? 0) +
+    (report.statusIndexMs ?? 0) +
+    (report.statusUntrackedMs ?? 0)
+  );
+}
+
+/**
+ * Content-free facts that separate why a capture was slow: the box's load when
+ * the capture started, why discovery was incomplete, and per repository (by
+ * position, never by path) Git's own timings for index read, index refresh,
+ * worktree and untracked scans, plus tracked and untracked counts. Only numbers
+ * and fixed labels reach the log line.
+ */
+export class CaptureDiagnostics {
+  hostPressure: HostPressure | null = null;
+  discovery: RepositoryDiscoveryDegradedReason | "ok" | "pending" = "pending";
+  private readonly repositories: CaptureRepositoryDiagnostics[] = [];
+
+  repository(): CaptureRepositoryDiagnostics {
+    const entry: CaptureRepositoryDiagnostics = { index: "user", report: null, cleanup: "none" };
+    this.repositories.push(entry);
+    return entry;
+  }
+
+  /** e.g. `host[cpuSome10=1.5,load1=3.2] discovery=ok repo1[index=private,tracked=80000,...]`. */
+  summary(): string {
+    const parts: string[] = [];
+    const host = this.hostPressure
+      ? Object.entries(this.hostPressure)
+          .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+          .map(([key, value]) => `${key}=${Math.round(value * 100) / 100}`)
+      : [];
+    parts.push(`host[${host.length > 0 ? host.join(",") : "unavailable"}]`);
+    parts.push(`discovery=${this.discovery}`);
+    const listed = new Set<number>();
+    this.repositories.forEach((_, position) => {
+      if (position < SUMMARY_FIRST_REPOSITORIES) listed.add(position);
+    });
+    this.repositories
+      .map((repository, position) => ({ position, ms: statusMs(repository) }))
+      .filter((entry) => !listed.has(entry.position))
+      .sort((a, b) => b.ms - a.ms)
+      .slice(0, SUMMARY_SLOWEST_REPOSITORIES)
+      .forEach((entry) => listed.add(entry.position));
+    this.repositories.forEach((repository, position) => {
+      if (!listed.has(position)) return;
+      const fields = [`index=${repository.index}`];
+      const report = repository.report;
+      if (report) {
+        const count = (key: string, value: number | null) => {
+          if (value !== null) fields.push(`${key}=${value}`);
+        };
+        const ms = (key: string, value: number | null) => {
+          if (value !== null) fields.push(`${key}=${value}ms`);
+        };
+        count("tracked", report.trackedFiles);
+        count("changed", report.changedFiles);
+        count("untracked", report.untrackedFiles);
+        ms("statusRead", report.statusReadMs);
+        ms("statusRefresh", report.statusRefreshMs);
+        ms("statusWorktrees", report.statusWorktreesMs);
+        ms("statusIndex", report.statusIndexMs);
+        ms("statusUntracked", report.statusUntrackedMs);
+        if (report.statusIndexWritten !== null) {
+          fields.push(`statusIndexWritten=${report.statusIndexWritten ? 1 : 0}`);
+        }
+      }
+      if (repository.cleanup !== "none") fields.push(`cleanup=${repository.cleanup}`);
+      parts.push(`repo${position + 1}[${fields.join(",")}]`);
+    });
+    if (this.repositories.length > listed.size) {
+      parts.push(`repos+${this.repositories.length - listed.size}more`);
+    }
+    return parts.join(" ");
+  }
+
+  /** The summary as a log-line suffix; empty before discovery ran, so early failures keep their old shape. */
+  suffix(): string {
+    return this.discovery === "pending" ? "" : ` ${this.summary()}`;
   }
 }
 
@@ -386,36 +490,83 @@ export async function openFreshWorkspaceCaptureSession(input: {
   return reopened as ChannelASession;
 }
 
+type CaptureRepositoryReader = Pick<SandboxChannelAService, "gitStatus" | "gitDiff"> &
+  Partial<Pick<SandboxChannelAService, "gitCaptureStatus" | "closePrivateGitIndex">>;
+
 /** One discovered repository is all-or-nothing capture authority. A provider
- * transport failure must never be represented as an authoritative empty diff. */
+ * transport failure must never be represented as an authoritative empty diff.
+ *
+ * Status refreshes the repository's index once and both diffs reuse that
+ * refresh. Normally status saves it into the user's index, as Git does. When
+ * another Git process holds the index lock, status cannot save it and every
+ * diff would refresh the whole repository again; status and the diffs then
+ * share a private copy of the index instead, which is removed on every path,
+ * including a cancelled or timed-out capture, once the reads that use it have
+ * settled. */
 export async function readCaptureRepository(
-  svc: Pick<SandboxChannelAService, "gitStatus" | "gitDiff">,
+  svc: CaptureRepositoryReader,
   root: string,
   timings: CapturePhaseTimings = new CapturePhaseTimings(),
+  diagnostics: CaptureDiagnostics = new CaptureDiagnostics(),
 ): Promise<CaptureRepositoryReadResult> {
+  const repository = diagnostics.repository();
+  const { gitCaptureStatus, closePrivateGitIndex } = svc;
   let status: Awaited<ReturnType<SandboxChannelAService["gitStatus"]>>;
+  let privateIndex: PrivateGitIndex | null = null;
   try {
-    status = await timings.time("git_status", () => svc.gitStatus({ path: root }));
+    if (gitCaptureStatus && closePrivateGitIndex) {
+      const captured = await timings.time("git_status", () => gitCaptureStatus.call(svc, root));
+      status = captured.status;
+      privateIndex = captured.privateIndex;
+      repository.index = captured.index;
+      repository.report = captured.report;
+    } else {
+      status = await timings.time("git_status", () => svc.gitStatus({ path: root }));
+    }
   } catch (error) {
     const boxExiting = classifyCaptureEntryError(error);
     if (boxExiting) throw boxExiting;
     return { complete: false, degradedReason: "repository_read_unavailable" };
   }
+  if (privateIndex) repository.cleanup = "pending";
+  try {
+    return await readCaptureRepositoryWith(svc, root, timings, status, { privateIndex });
+  } finally {
+    if (privateIndex && closePrivateGitIndex) {
+      const index = privateIndex;
+      const removed = await timings
+        .time("private_index", () => closePrivateGitIndex.call(svc, index))
+        .catch(() => false);
+      repository.cleanup = removed ? "ok" : "failed";
+    }
+  }
+}
+
+async function readCaptureRepositoryWith(
+  svc: CaptureRepositoryReader,
+  root: string,
+  timings: CapturePhaseTimings,
+  status: Awaited<ReturnType<SandboxChannelAService["gitStatus"]>>,
+  options: { privateIndex: PrivateGitIndex | null },
+): Promise<CaptureRepositoryReadResult> {
   if (!status.isRepo) {
     return { complete: false, degradedReason: "repository_read_unavailable" };
   }
   try {
     const workingRequest = timings.time("working_diff", () =>
-      svc.gitDiff({
-        path: root,
-        staged: false,
-        includeUntracked: true,
-        fromRef: "HEAD",
-        mergeBase: false,
-        pathspec: [],
-        contextLines: 3,
-        maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
-      }),
+      svc.gitDiff(
+        {
+          path: root,
+          staged: false,
+          includeUntracked: true,
+          fromRef: "HEAD",
+          mergeBase: false,
+          pathspec: [],
+          contextLines: 3,
+          maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
+        },
+        options,
+      ),
     );
     // Branch capture is additive. A repository without origin/HEAD must not
     // degrade the authoritative working-tree capture.
@@ -428,19 +579,22 @@ export async function readCaptureRepository(
     const branchRequest = Promise.resolve()
       .then(() =>
         timings.time("branch_diff", () =>
-          svc.gitDiff({
-            path: root,
-            staged: false,
-            includeUntracked: false,
-            fromRef: "origin/HEAD",
-            // The branch's own changes, like a pull request. A plain diff against
-            // origin/HEAD also lists every later change on the default branch
-            // (reversed) once the checkout falls behind it.
-            mergeBase: true,
-            pathspec: [],
-            contextLines: 3,
-            maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
-          }),
+          svc.gitDiff(
+            {
+              path: root,
+              staged: false,
+              includeUntracked: false,
+              fromRef: "origin/HEAD",
+              // The branch's own changes, like a pull request. A plain diff against
+              // origin/HEAD also lists every later change on the default branch
+              // (reversed) once the checkout falls behind it.
+              mergeBase: true,
+              pathspec: [],
+              contextLines: 3,
+              maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
+            },
+            options,
+          ),
         ),
       )
       .then((value) => value)
@@ -601,6 +755,11 @@ export async function captureWorkspaceRevision(
   });
   const ownership = { keys: new Set<string>(), retain: false };
   const timings = new CapturePhaseTimings();
+  const diagnostics = new CaptureDiagnostics();
+  // Set once the capture has been reported failed at its deadline. Its reads
+  // keep running until they settle; Git's timings for the read that held the
+  // capture are only known then, so they are reported in a second line.
+  let reportedDeadline = false;
   const capture = runCapture(
     input,
     { ...input, objectStorage: input.objectStorage },
@@ -609,7 +768,17 @@ export async function captureWorkspaceRevision(
     stage,
     ownership,
     timings,
+    diagnostics,
   ).finally(async () => {
+    if (reportedDeadline) {
+      observability.info(
+        `workspace capture reads settled after its deadline — durationMs=${Date.now() - startedAt} phases=${timings.summary()}${diagnostics.suffix()}`,
+        {
+          "opengeni.session_id": input.sessionId,
+          "opengeni.turn_id": input.turnId ?? "",
+        },
+      );
+    }
     // Cleanup follows physical write settlement, even after inference resumes.
     // Unique keys cannot belong to a successor capture.
     if (!ownership.retain && ownership.keys.size > 0) {
@@ -642,7 +811,7 @@ export async function captureWorkspaceRevision(
     if (durationMs >= CAPTURE_SLOW_LOG_MS) {
       // Content-free: a bounded result, fixed phase names, durations and counts.
       observability.info(
-        `workspace capture slow — result=${result} durationMs=${durationMs} phases=${timings.summary()}`,
+        `workspace capture slow — result=${result} durationMs=${durationMs} phases=${timings.summary()}${diagnostics.suffix()}`,
         {
           "opengeni.session_id": input.sessionId,
           "opengeni.turn_id": input.turnId ?? "",
@@ -668,8 +837,9 @@ export async function captureWorkspaceRevision(
       : isBoxExitingError(error)
         ? "sandbox_exited"
         : "operation_failed";
+    if (reason === "deadline_exceeded") reportedDeadline = true;
     observability.warn(
-      `workspace capture failed — stage=${stage.value} reason=${reason} durationMs=${Date.now() - startedAt} phases=${timings.summary()}; review cache not updated`,
+      `workspace capture failed — stage=${stage.value} reason=${reason} durationMs=${Date.now() - startedAt} phases=${timings.summary()}${diagnostics.suffix()}; review cache not updated`,
       {
         "opengeni.session_id": input.sessionId,
         "opengeni.turn_id": input.turnId ?? "",
@@ -698,6 +868,7 @@ async function runCapture(
   stage: { value: string },
   ownership: { keys: Set<string>; retain: boolean },
   timings: CapturePhaseTimings,
+  diagnostics: CaptureDiagnostics,
 ): Promise<CaptureResult> {
   const ownedKeys = ownership.keys;
   const { observability } = input;
@@ -729,7 +900,13 @@ async function runCapture(
 
   // ── 1. per-repo status + diff, union the touched set ──────────────────────
   stage.value = "repository_discovery";
-  const discovery = await timings.time("repository_discovery", () => svc.detectReposDetailed());
+  const discovery = await timings.time("repository_discovery", () =>
+    svc.detectReposDetailed({ hostPressure: true }),
+  );
+  diagnostics.hostPressure = discovery.hostPressure ?? null;
+  diagnostics.discovery = discovery.complete
+    ? "ok"
+    : (discovery.degradedReason ?? "command_failed");
   throwIfCaptureAborted(signal);
   if (process.env.OPENGENI_TEST_SCENARIO === "sandbox") {
     console.log(
@@ -739,7 +916,15 @@ async function runCapture(
   if (!discovery.complete) {
     const reason = captureDegradedReason(discovery.degradedReason);
     return await timings.time("database_commit", () =>
-      persistDegradedCapture(input, startedAt, signal, revision, reason, discovery.repos.length),
+      persistDegradedCapture(
+        input,
+        startedAt,
+        signal,
+        revision,
+        reason,
+        discovery.repos.length,
+        () => `phases=${timings.summary()}${diagnostics.suffix()}`,
+      ),
     );
   }
   const repoRoots = discovery.repos;
@@ -756,7 +941,7 @@ async function runCapture(
     // that set, status/diff failure must degrade the entire revision rather than
     // publish a partial or false-empty change surface. Box death still aborts
     // through the outer best-effort boundary.
-    const repository = await readCaptureRepository(svc, root, timings);
+    const repository = await readCaptureRepository(svc, root, timings, diagnostics);
     throwIfCaptureAborted(signal);
     if (!repository.complete) {
       const degradedReason = repository.degradedReason;
@@ -768,6 +953,7 @@ async function runCapture(
           revision,
           degradedReason,
           repoRoots.length,
+          () => `phases=${timings.summary()}${diagnostics.suffix()}`,
         ),
       );
     }
@@ -1168,6 +1354,7 @@ async function persistDegradedCapture(
   revision: number,
   reason: WorkspaceCaptureDegradedReason,
   discoveredRepoCount: number,
+  describe: () => string,
 ): Promise<CaptureResult> {
   const capturedAt = new Date();
   const stats = {
@@ -1197,10 +1384,14 @@ async function persistDegradedCapture(
   }
   const discoveryFailure = reason.startsWith("repository_discovery_");
   const result = discoveryFailure ? "degraded_repository_discovery" : "degraded_repository_read";
+  // Public telemetry keeps the message but drops unknown attributes, so the
+  // bounded reason and the content-free diagnostics travel in the message.
   input.observability.warn(
-    discoveryFailure
-      ? "workspace capture degraded — repository discovery incomplete"
-      : "workspace capture degraded — repository read incomplete",
+    `${
+      discoveryFailure
+        ? "workspace capture degraded — repository discovery incomplete"
+        : "workspace capture degraded — repository read incomplete"
+    } — reason=${reason} repos=${discoveredRepoCount} durationMs=${Date.now() - startedAt} ${describe()}`,
     {
       "opengeni.session_id": input.sessionId,
       "opengeni.turn_id": input.turnId ?? "",

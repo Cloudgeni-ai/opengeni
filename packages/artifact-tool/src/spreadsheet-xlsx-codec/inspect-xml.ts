@@ -1,0 +1,469 @@
+import { SaxesParser, type SaxesTagNS } from "saxes";
+import { boundedUtf8ByteLength } from "../raster-image";
+import {
+  EXCEL_MAX_ROWS,
+  type RangeAddress,
+  formatCellAddress,
+  parseRangeAddress,
+} from "../spreadsheet-address";
+import {
+  SpreadsheetSecurityError,
+  type SpreadsheetXlsxImportLimits,
+} from "../spreadsheet-xlsx-api";
+import { inspectContentTypeTag } from "./content-types";
+import { detectOpaqueXmlFeature } from "./opaque-features";
+import { assertSafeFormula, securityError } from "./package-parts";
+import { inspectRelationshipTag } from "./relationships";
+import { type LegacyCommentRecord, type XmlInspection, localAttributes } from "./xml-inspection";
+
+const FORMULA_ELEMENTS = new Set([
+  "f",
+  "formula",
+  "formula1",
+  "formula2",
+  "definedName",
+  "calculatedColumnFormula",
+  "totalsRowFormula",
+]);
+
+const STYLE_RECORD_ELEMENTS = new Set([
+  "numFmt",
+  "font",
+  "fill",
+  "border",
+  "xf",
+  "cellStyle",
+  "dxf",
+]);
+
+export function inspectXml(
+  xml: string,
+  entryName: string,
+  limits: SpreadsheetXlsxImportLimits,
+  entryNames: ReadonlyMap<string, string>,
+): XmlInspection {
+  const result: XmlInspection = {
+    attributes: 0,
+    elements: 0,
+    textCharacters: 0,
+    worksheetCells: 0,
+    worksheetMergeCells: 0,
+    worksheetValidationAddresses: 0,
+    formulas: 0,
+    formulaBytes: 0,
+    sharedStrings: 0,
+    cellStyles: 0,
+    styleRecords: 0,
+    workbookSheets: [],
+    comments: [],
+    relationships: [],
+    contentTypes: [],
+    opaqueFeatures: [],
+  };
+  const features = new Set<string>();
+  const relationshipIds = new Set<string>();
+  const relationshipTags: Array<ReadonlyMap<string, string>> = [];
+  const stack: string[] = [];
+  let activeFormula: { name: string; text: string } | null = null;
+  let activeMetadata: { name: string; text: string } | null = null;
+  let activeComment: LegacyCommentRecord | null = null;
+  let failed: unknown;
+  const parser = new SaxesParser<{ xmlns: true }>({ xmlns: true });
+
+  const chargeText = (text: string): void => {
+    result.textCharacters += text.length;
+    if (result.textCharacters > limits.xmlTextCharactersPerPart) {
+      throw securityError(
+        `OOXML part exceeds the ${limits.xmlTextCharactersPerPart} text-character limit`,
+        "limit-exceeded",
+        entryName,
+      );
+    }
+    if (activeFormula) {
+      activeFormula.text += text;
+      if (boundedUtf8ByteLength(activeFormula.text, 8_192) > 8_192) {
+        throw securityError(
+          "Spreadsheet formula exceeds its byte limit",
+          "limit-exceeded",
+          entryName,
+        );
+      }
+    }
+    if (activeMetadata) activeMetadata.text += text;
+    if (activeComment && stack.at(-1) === "t") activeComment.text += text;
+  };
+
+  parser.on("doctype", () => {
+    throw securityError(
+      "DTD and entity declarations are forbidden in OOXML",
+      "unsafe-xml",
+      entryName,
+    );
+  });
+  parser.on("processinginstruction", () => {
+    throw securityError("OOXML processing instructions are unsupported", "unsafe-xml", entryName);
+  });
+  parser.on("comment", chargeText);
+  parser.on("text", chargeText);
+  parser.on("cdata", chargeText);
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const localName = tag.local;
+    if (activeFormula) {
+      throw securityError(
+        "Spreadsheet formula elements cannot contain child markup",
+        "unsafe-xml",
+        entryName,
+      );
+    }
+    result.elements += 1;
+    if (result.elements > limits.xmlElementsPerPart) {
+      throw securityError(
+        `OOXML part exceeds the ${limits.xmlElementsPerPart} element limit`,
+        "limit-exceeded",
+        entryName,
+      );
+    }
+    const elementAttributes = Object.keys(tag.attributes).length;
+    if (elementAttributes > limits.xmlAttributesPerElement) {
+      throw securityError(
+        `OOXML element exceeds the ${limits.xmlAttributesPerElement} attribute limit`,
+        "limit-exceeded",
+        entryName,
+      );
+    }
+    result.attributes += elementAttributes;
+    if (result.attributes > limits.xmlAttributesPerPart) {
+      throw securityError(
+        `OOXML part exceeds the ${limits.xmlAttributesPerPart} attribute limit`,
+        "limit-exceeded",
+        entryName,
+      );
+    }
+    stack.push(localName);
+    if (stack.length > limits.xmlDepth) {
+      throw securityError(
+        `OOXML nesting exceeds the ${limits.xmlDepth} level limit`,
+        "limit-exceeded",
+        entryName,
+      );
+    }
+    const attributes = localAttributes(tag, entryName);
+    rejectActiveXmlElement(entryName, localName, attributes);
+    detectOpaqueXmlFeature(entryName, localName, attributes, stack, features);
+
+    if (/^xl\/workbook\.xml$/i.test(entryName) && localName === "sheet") {
+      const name = attributes.get("name");
+      const relationshipId = attributes.get("id");
+      if (!name || name.length > 31 || !relationshipId || relationshipId.length > 512) {
+        throw securityError(
+          "Workbook sheet binding is missing or invalid",
+          "invalid-package",
+          entryName,
+        );
+      }
+      result.workbookSheets.push({ name, relationshipId });
+    }
+    if (/^xl\/comments[^/]*\.xml$/i.test(entryName) && localName === "comment") {
+      if (activeComment) {
+        throw securityError("Spreadsheet comments cannot be nested", "unsafe-xml", entryName);
+      }
+      if (result.comments.length >= limits.commentsPerPart) {
+        throw securityError(
+          `OOXML part exceeds the ${limits.commentsPerPart} comment limit`,
+          "limit-exceeded",
+          entryName,
+        );
+      }
+      const ref = attributes.get("ref");
+      let range: RangeAddress;
+      try {
+        if (!ref) throw new Error("missing comment reference");
+        range = parseRangeAddress(ref);
+      } catch (error) {
+        const failure = securityError(
+          "Spreadsheet comment reference is invalid",
+          "invalid-package",
+          entryName,
+        );
+        Object.defineProperty(failure, "cause", {
+          value: error,
+          enumerable: false,
+        });
+        throw failure;
+      }
+      if (range.rowCount !== 1 || range.colCount !== 1) {
+        throw securityError(
+          "Spreadsheet comment must reference one cell",
+          "invalid-package",
+          entryName,
+        );
+      }
+      activeComment = { cell: formatCellAddress(range), text: "" };
+    }
+
+    if (/^xl\/worksheets\/[^/]+\.xml$/i.test(entryName) && localName === "c") {
+      result.worksheetCells += 1;
+      if (result.worksheetCells > limits.worksheetCellsPerPart) {
+        throw securityError(
+          `Worksheet exceeds the ${limits.worksheetCellsPerPart} cell limit`,
+          "limit-exceeded",
+          entryName,
+        );
+      }
+    }
+    if (/^xl\/worksheets\/[^/]+\.xml$/i.test(entryName) && tag.prefix === "") {
+      if (localName === "mergeCell") {
+        // ExcelJS creates a real cell for every merged address, so merged areas are charged
+        // against the worksheet-cell budget before the package reaches it.
+        result.worksheetMergeCells = chargeWorksheetRangeArea(
+          attributes.get("ref"),
+          result.worksheetMergeCells,
+          limits.worksheetCellsPerPart,
+          "merged ranges",
+          entryName,
+        );
+      } else if (localName === "dataValidation") {
+        result.worksheetValidationAddresses = chargeWorksheetRangeArea(
+          attributes.get("sqref"),
+          result.worksheetValidationAddresses,
+          MAX_DATA_VALIDATION_ADDRESSES,
+          "data validations",
+          entryName,
+        );
+      }
+    }
+    if (/^xl\/sharedStrings\.xml$/i.test(entryName) && localName === "si") {
+      result.sharedStrings += 1;
+      if (result.sharedStrings > limits.sharedStrings) {
+        throw securityError(
+          `Shared strings exceed the ${limits.sharedStrings} item limit`,
+          "limit-exceeded",
+          entryName,
+        );
+      }
+    }
+    if (/^xl\/styles\.xml$/i.test(entryName) && STYLE_RECORD_ELEMENTS.has(localName)) {
+      result.styleRecords += 1;
+      if (localName === "xf") result.cellStyles += 1;
+      if (result.cellStyles > limits.cellStyles || result.styleRecords > limits.styleRecords) {
+        throw securityError(
+          "Spreadsheet styles exceed their record limit",
+          "limit-exceeded",
+          entryName,
+        );
+      }
+    }
+    if (FORMULA_ELEMENTS.has(localName)) {
+      result.formulas += 1;
+      if (result.formulas > limits.formulasPerPart) {
+        throw securityError(
+          `OOXML part exceeds the ${limits.formulasPerPart} formula limit`,
+          "limit-exceeded",
+          entryName,
+        );
+      }
+      activeFormula = { name: localName, text: "" };
+    }
+    if (
+      /^docProps\/(?:core|app)\.xml$/i.test(entryName) &&
+      new Set([
+        "creator",
+        "title",
+        "subject",
+        "description",
+        "keywords",
+        "category",
+        "lastModifiedBy",
+        "Company",
+        "Manager",
+      ]).has(localName)
+    ) {
+      activeMetadata = { name: localName, text: "" };
+    }
+    if (/\.rels$/i.test(entryName) && localName === "Relationship") {
+      if (relationshipTags.length >= limits.relationshipsPerPart) {
+        throw securityError(
+          `OOXML part exceeds the ${limits.relationshipsPerPart} relationship limit`,
+          "limit-exceeded",
+          entryName,
+        );
+      }
+      const id = attributes.get("Id");
+      if (!id || relationshipIds.has(id)) {
+        throw securityError(
+          "OOXML relationship id is missing or duplicated",
+          "invalid-package",
+          entryName,
+        );
+      }
+      relationshipIds.add(id);
+      relationshipTags.push(attributes);
+    }
+    if (
+      entryName === "[Content_Types].xml" &&
+      (localName === "Default" || localName === "Override")
+    ) {
+      result.contentTypes.push(inspectContentTypeTag(localName, attributes, entryName));
+    }
+  });
+  parser.on("closetag", (tag: SaxesTagNS) => {
+    if (activeFormula && activeFormula.name === tag.local) {
+      const formula = activeFormula.text.trim();
+      if (formula.length > 0) {
+        const formulaBytes = boundedUtf8ByteLength(formula, 8_192);
+        result.formulaBytes += formulaBytes;
+        if (result.formulaBytes > limits.formulaBytesPerPart) {
+          throw securityError(
+            `OOXML part exceeds the ${limits.formulaBytesPerPart} formula-byte limit`,
+            "limit-exceeded",
+            entryName,
+          );
+        }
+        assertSafeFormula(formula, entryName);
+      }
+      activeFormula = null;
+    }
+    if (activeMetadata && activeMetadata.name === tag.local) {
+      const value = activeMetadata.text.trim();
+      if (
+        value.length > 0 &&
+        !(
+          ["creator", "lastModifiedBy"].includes(activeMetadata.name) &&
+          (value === "Opengeni" || value === "OpenGeni")
+        )
+      ) {
+        features.add("workbook-properties");
+      }
+      activeMetadata = null;
+    }
+    if (activeComment && tag.local === "comment") {
+      result.comments.push(activeComment);
+      activeComment = null;
+    }
+    stack.pop();
+  });
+  parser.on("error", (error: Error) => {
+    failed = securityError(`OOXML is malformed (${error.message})`, "unsafe-xml", entryName);
+    throw failed;
+  });
+  try {
+    parser.write(xml).close();
+  } catch (error) {
+    if (error instanceof SpreadsheetSecurityError) throw error;
+    throw securityError(
+      `OOXML is malformed (${error instanceof Error ? error.message : "parse failure"})`,
+      "unsafe-xml",
+      entryName,
+    );
+  }
+  if (failed) throw failed;
+  if (stack.length !== 0 || activeFormula || activeComment) {
+    throw securityError("OOXML tags are structurally unbalanced", "unsafe-xml", entryName);
+  }
+  result.relationships = relationshipTags.map((attributes) =>
+    inspectRelationshipTag(attributes, entryName, entryNames),
+  );
+  result.opaqueFeatures = [...features].sort();
+  return result;
+}
+
+/**
+ * ExcelJS expands every data-validation `sqref` into one map entry per covered address. That
+ * measured at about 140 MB and 0.9 s per full Excel column, far cheaper per address than real
+ * cells, so validations get their own ceiling of four full columns per part and per package
+ * instead of sharing the worksheet-cell budget. One whole-column dropdown still imports.
+ */
+export const MAX_DATA_VALIDATION_ADDRESSES = 4 * EXCEL_MAX_ROWS;
+
+/**
+ * Adds the area of a merge `ref` or a space-separated data-validation `sqref` to `charged` and
+ * rejects the part once it covers more than `limit` addresses. Each parsed range covers at most
+ * EXCEL_MAX_ROWS x EXCEL_MAX_COLUMNS (about 1.7e10) cells and the running total is checked after
+ * every range, so the sum stays far below Number.MAX_SAFE_INTEGER. Malformed references are
+ * rejected rather than skipped, because ExcelJS would otherwise interpret them on its own terms.
+ */
+function chargeWorksheetRangeArea(
+  reference: string | undefined,
+  charged: number,
+  limit: number,
+  label: string,
+  entryName: string,
+): number {
+  const ranges = (reference ?? "").split(/[ \t\r\n]+/u).filter((range) => range.length > 0);
+  if (ranges.length === 0) {
+    throw securityError("Worksheet range reference is missing", "invalid-package", entryName);
+  }
+  let total = charged;
+  for (const text of ranges) {
+    let range: RangeAddress;
+    try {
+      range = parseRangeAddress(text);
+    } catch (error) {
+      const failure = securityError(
+        "Worksheet range reference is invalid",
+        "invalid-package",
+        entryName,
+      );
+      Object.defineProperty(failure, "cause", {
+        value: error,
+        enumerable: false,
+      });
+      throw failure;
+    }
+    total += range.rowCount * range.colCount;
+    if (total > limit) {
+      throw securityError(
+        `Worksheet ${label} exceed the ${limit} covered-address limit`,
+        "limit-exceeded",
+        entryName,
+      );
+    }
+  }
+  return total;
+}
+
+function rejectActiveXmlElement(
+  entryName: string,
+  localName: string,
+  attributes: ReadonlyMap<string, string>,
+): void {
+  if (
+    new Set([
+      "oleObject",
+      "oleObjects",
+      "controls",
+      "control",
+      "activeX",
+      "externalLink",
+      "externalData",
+      "connection",
+      "connections",
+      "queryTable",
+      "webExtension",
+    ]).has(localName)
+  ) {
+    throw securityError(
+      "Active or externally connected OOXML is unsupported",
+      "active-content",
+      entryName,
+    );
+  }
+  if (/\.vml$/i.test(entryName)) {
+    if (["imagedata", "OLEObject"].includes(localName)) {
+      throw securityError(
+        "Active or linked VML content is unsupported",
+        "active-content",
+        entryName,
+      );
+    }
+    for (const name of ["href", "src"]) {
+      if (attributes.has(name)) {
+        throw securityError(
+          "Active or linked VML content is unsupported",
+          "active-content",
+          entryName,
+        );
+      }
+    }
+  }
+}

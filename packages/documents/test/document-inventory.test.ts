@@ -6,10 +6,10 @@ import type { Database } from "@opengeni/db";
 import { getDocumentInventory, type DocumentInventoryInput } from "../src";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = readFileSync(resolve(here, "..", "src", "index.ts"), "utf8");
+const source = readFileSync(resolve(here, "..", "src", "inventory.ts"), "utf8");
 const inventorySource = source.slice(
   source.indexOf("export async function getDocumentInventory"),
-  source.indexOf("export async function getDocumentBase"),
+  source.indexOf("function requireDocumentInventoryLimit"),
 );
 
 describe("document inventory bounds", () => {

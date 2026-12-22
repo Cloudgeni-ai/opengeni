@@ -244,7 +244,7 @@ test("owners and admins review shared and end-user sessions, never Only me chats
   expect(counts.endUsers).toBe(1);
 
   // Last activity is the event cursor's: an event advances it without
-  // touching the sessions row (2091).
+  // touching the sessions row (2113).
   await Bun.sleep(20);
   await appendSessionEvents(client.db, managedId, sharedId, [
     { type: "session.title_set", payload: { title: "Shared, now active", source: "agent" } },

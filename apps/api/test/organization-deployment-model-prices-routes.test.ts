@@ -7,7 +7,7 @@ import { testSettings } from "@opengeni/testing";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 
-import * as codexRoutes from "../src/routes/codex";
+import * as codexAuthority from "../src/routes/codex/authority";
 import { registerOrganizationDeploymentModelPriceRoutes } from "../src/routes/organization-deployment-model-prices";
 
 // A self-hosted deployment serves its Azure OpenAI deployments by name, so
@@ -28,7 +28,9 @@ const browser = {
 
 describe("organization deployment model price routes", () => {
   const spies: Array<{ mockRestore(): void }> = [];
-  let administrator: ReturnType<typeof spyOn<typeof codexRoutes, "requireOrganizationCodexHuman">>;
+  let administrator: ReturnType<
+    typeof spyOn<typeof codexAuthority, "requireOrganizationCodexHuman">
+  >;
   let list: ReturnType<
     typeof spyOn<typeof opengeniDb, "listOrganizationDeploymentModelListPrices">
   >;
@@ -61,7 +63,7 @@ describe("organization deployment model price routes", () => {
   }
 
   beforeEach(() => {
-    administrator = spyOn(codexRoutes, "requireOrganizationCodexHuman").mockResolvedValue({
+    administrator = spyOn(codexAuthority, "requireOrganizationCodexHuman").mockResolvedValue({
       subjectId: ADMIN,
       browserSessionHash: "hash",
     } as never);

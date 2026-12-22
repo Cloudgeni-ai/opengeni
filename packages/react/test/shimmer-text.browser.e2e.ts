@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium, webkit, type Browser } from "playwright";
+import { chromium, webkit, type Browser, type Page } from "playwright";
 import { createElement } from "react";
 import { jsx } from "react/jsx-runtime";
 import { renderToString } from "react-dom/server";
@@ -53,9 +53,16 @@ const engines = {
 };
 
 const browsers = new Map<string, Browser>();
+const pages = new Map<string, Page>();
 
 beforeAll(async () => {
-  for (const [name, launch] of Object.entries(engines)) browsers.set(name, await launch());
+  // Start each engine's first page with the browser, not inside the first
+  // five-second layout assertion. Each case still replaces the whole document.
+  for (const [name, launch] of Object.entries(engines)) {
+    const browser = await launch();
+    browsers.set(name, browser);
+    pages.set(name, await browser.newPage());
+  }
 }, 120_000);
 
 afterAll(async () => {
@@ -63,38 +70,35 @@ afterAll(async () => {
 });
 
 async function measure(engine: string, markup: string, width: number) {
-  const page = await browsers.get(engine)!.newPage({ viewport: { width, height: 200 } });
-  try {
-    await page.setContent(`
+  const page = pages.get(engine)!;
+  await page.setViewportSize({ width, height: 200 });
+  await page.setContent(`
       <html data-og-theme="light"><meta charset="utf-8">
       <style>${compiledCss}</style>
       <div class="og-root" style="padding: 16px">${markup}</div>
     `);
-    return await page.evaluate(() => {
-      const status = document.querySelector('[data-og-exchange-status="working"]')!;
-      const shimmer = status.querySelector<HTMLElement>(".og-shimmer")!;
-      const label = [...shimmer.childNodes].find((node) => node.nodeType === Node.TEXT_NODE)!;
-      const rest = status.querySelector(".tabular-nums")!.firstChild!;
-      // Same font and size on both sides, so equal glyph boxes share a baseline.
-      const glyphs = (node: Node) => {
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        return range.getBoundingClientRect();
-      };
-      const box = shimmer.getBoundingClientRect();
-      return {
-        shimmering: shimmer.dataset.ogShimmer === "on",
-        offset: glyphs(label).top - glyphs(rest).top,
-        sizes: [glyphs(label).height, glyphs(rest).height],
-        // The sweep's bright copy is clipped to the label, not to a wider box.
-        clip: getComputedStyle(shimmer).clipPath,
-        overflow: getComputedStyle(shimmer).overflow,
-        width: box.width,
-      };
-    });
-  } finally {
-    await page.close();
-  }
+  return await page.evaluate(() => {
+    const status = document.querySelector('[data-og-exchange-status="working"]')!;
+    const shimmer = status.querySelector<HTMLElement>(".og-shimmer")!;
+    const label = [...shimmer.childNodes].find((node) => node.nodeType === Node.TEXT_NODE)!;
+    const rest = status.querySelector(".tabular-nums")!.firstChild!;
+    // Same font and size on both sides, so equal glyph boxes share a baseline.
+    const glyphs = (node: Node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect();
+    };
+    const box = shimmer.getBoundingClientRect();
+    return {
+      shimmering: shimmer.dataset.ogShimmer === "on",
+      offset: glyphs(label).top - glyphs(rest).top,
+      sizes: [glyphs(label).height, glyphs(rest).height],
+      // The sweep's bright copy is clipped to the label, not to a wider box.
+      clip: getComputedStyle(shimmer).clipPath,
+      overflow: getComputedStyle(shimmer).overflow,
+      width: box.width,
+    };
+  });
 }
 
 describe.each(Object.keys(engines))("shimmering status label in %s", (engine) => {

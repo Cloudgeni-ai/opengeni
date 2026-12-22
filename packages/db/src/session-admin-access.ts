@@ -525,6 +525,19 @@ export async function sessionStartedByPerson(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
 ): Promise<boolean> {
+  return (await sessionToolFacts(db, input)).startedByPerson;
+}
+
+/**
+ * Facts fixed for a session's life that shape its Opengeni tools, read
+ * together from its row: whether a person started it themselves, and its
+ * guided setup record (`metadata.agentSetup`, under its key so
+ * `agentSetupRecordOf` reads it; null without one).
+ */
+export async function sessionToolFacts(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+): Promise<{ startedByPerson: boolean; agentSetup: { agentSetup: unknown } | null }> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
@@ -533,6 +546,7 @@ export async function sessionStartedByPerson(
         .select({
           createdByKind: schema.sessions.createdByKind,
           parentSessionId: schema.sessions.parentSessionId,
+          agentSetup: sql<unknown>`${schema.sessions.metadata} -> 'agentSetup'`,
         })
         .from(schema.sessions)
         .where(
@@ -542,7 +556,13 @@ export async function sessionStartedByPerson(
           ),
         )
         .limit(1);
-      return session?.createdByKind === "subject" && session.parentSessionId === null;
+      return {
+        startedByPerson: session?.createdByKind === "subject" && session.parentSessionId === null,
+        agentSetup:
+          session?.agentSetup !== null && session?.agentSetup !== undefined
+            ? { agentSetup: session.agentSetup }
+            : null,
+      };
     },
   );
 }

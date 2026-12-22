@@ -24,7 +24,8 @@ import { z } from "zod";
 import { CUA_DESKTOP_TOOLS, isCuaDesktopModelTool } from "./cua-desktop-tools";
 import { FeatureUnavailableReason } from "./inference-residency";
 import { VaultPolicy } from "./vaults";
-import type { FirstPartyMcpToolName, SessionToolPolicy, ToolRef } from "./index";
+import type { FirstPartyMcpToolName } from "./tools/first-party-tools";
+import type { SessionToolPolicy, ToolRef } from "./tools/tool-refs";
 
 export const AGENT_CAPABILITY_IDS = [
   "webSearch",
@@ -458,6 +459,8 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   // Bot templates start new chats, like session_create.
   bot_template_save: "subagents",
   session_set_model: "subagents",
+  // Part of a ready-made agent's setup chat, which alone lists it.
+  agent_setup_plan_save: "runtime",
 
   interaction_discover: "browser",
   browser_open: "browser",
@@ -564,6 +567,7 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   artifacts_restore: "artifacts",
   app_data_describe: "artifacts",
   app_data_define_collection: "artifacts",
+  app_data_set_audience: "artifacts",
   app_data_query: "artifacts",
   app_data_write: "artifacts",
   app_data_import: "artifacts",

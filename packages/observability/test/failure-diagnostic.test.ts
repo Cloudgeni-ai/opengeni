@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { failureDiagnostic } from "../src/failure-diagnostic";
+import { existsSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { API_SOURCE_FILES } from "../src/api-source-files";
+import { DATABASE_SOURCE_FILES } from "../src/database-source-files";
+import {
+  DIAGNOSTIC_SOURCE_FILES,
+  failureDiagnostic,
+  fatalErrorLogCause,
+} from "../src/failure-diagnostic";
 import { createObservability } from "../src";
 
 const sentinel = "SECRET_CANARY_481FA";
@@ -122,7 +130,7 @@ test("reviewed source locations and PostgreSQL function lines remain actionable 
     name: "PostgresError",
     where: `PL/pgSQL function admit_session_attempt_personal_resources(uuid,uuid) line 113 at SQL statement\nSQL statement ${sentinel}\nPL/pgSQL function ${sentinel}() line 99 at RAISE`,
   });
-  source.stack = `PostgresError: ${sentinel}\n at ${sentinel} (/app/packages/db/src/index.ts:123:4)\n at secret (/app/${sentinel}.ts:222:8)`;
+  source.stack = `PostgresError: ${sentinel}\n at ${sentinel} (/app/packages/db/src/sessions/claim.ts:123:4)\n at secret (/app/${sentinel}.ts:222:8)`;
   const record = failureDiagnostic({
     code: "db_failure",
     stage: "session_attempts.claim",
@@ -133,7 +141,7 @@ test("reviewed source locations and PostgreSQL function lines remain actionable 
     { functionName: "admit_session_attempt_personal_resources", line: 113 },
   ]);
   expect(record.causes[1]!.frames[0]).toMatchObject({
-    source: "packages/db/src/index.ts",
+    source: "packages/db/src/sessions/claim.ts",
     line: 123,
     column: 4,
   });
@@ -210,4 +218,67 @@ test("statement identity is reviewed and never includes SQL values or arbitrary 
     expect(inspect(query).databaseStatement).toBeUndefined();
     expect(JSON.stringify(inspect(query))).not.toContain(sentinel);
   }
+});
+
+test("the reviewed database sources are exactly the modules of the database domain folders", () => {
+  const directory = fileURLToPath(new URL("../../db/src/", import.meta.url));
+  const onDisk = readdirSync(directory, { recursive: true, encoding: "utf8" })
+    .map((name) => name.replaceAll("\\", "/"))
+    .filter((name) => /^(?!subscription-core\/).+\/(?!index\.ts$)[^/]+\.ts$/.test(name))
+    .map((name) => `packages/db/src/${name}`);
+  const listed = DATABASE_SOURCE_FILES.filter((file) => file.split("/").length > 4);
+  // Add a new module's path to packages/observability/src/database-source-files.ts.
+  expect([...listed].sort()).toEqual(onDisk.sort());
+});
+
+test("the reviewed API sources include every module of the API's http and mcp folders", () => {
+  const directory = fileURLToPath(new URL("../../../apps/api/src/", import.meta.url));
+  const onDisk = ["http", "mcp"].flatMap((folder) =>
+    readdirSync(`${directory}${folder}`, { recursive: true, encoding: "utf8" })
+      .map((name) => name.replaceAll("\\", "/"))
+      .filter((name) => name.endsWith(".ts"))
+      .map((name) => `apps/api/src/${folder}/${name}`),
+  );
+  const listed = API_SOURCE_FILES.filter((file) => /^apps\/api\/src\/(?:http|mcp)\//.test(file));
+  // Add a new module's path to packages/observability/src/api-source-files.ts.
+  expect([...listed].sort()).toEqual(onDisk.sort());
+});
+
+test("every reviewed source file exists, so a moved module cannot silently drop out", () => {
+  const repo = fileURLToPath(new URL("../../../", import.meta.url));
+  const sources = DIAGNOSTIC_SOURCE_FILES.filter((file) => !file.includes("/dist/"));
+  expect(new Set(sources).size).toBe(sources.length);
+  expect(sources.filter((file) => !existsSync(`${repo}${file}`))).toEqual([]);
+});
+
+test("stack frames in modules split out of the API entry points keep their reviewed source", () => {
+  // #9244 moved app.ts and mcp/server.ts code into http/, mcp/ and these modules.
+  const splitOutOfApp = [
+    "apps/api/src/managed-auth-handler.ts",
+    "apps/api/src/routes/client-config.ts",
+    "apps/api/src/routes/organization-mcp.ts",
+    "apps/api/src/routes/workspace-mcp.ts",
+    "apps/api/src/routes/workspace-tool-gateway.ts",
+  ];
+  const moved = [
+    "apps/api/src/http/request-errors.ts",
+    "apps/api/src/mcp/goal-tools.ts",
+    ...splitOutOfApp,
+  ];
+  const error = new Error(sentinel);
+  error.stack = [
+    `Error: ${sentinel}`,
+    ...moved.map((file, line) => `    at fn (/srv/opengeni/${file}:${line + 1}:3)`),
+  ].join("\n");
+  const diagnostic = failureDiagnostic({
+    code: "http_request_failed",
+    stage: "http.request",
+    error,
+  });
+  expect(diagnostic.causes[0]!.frames.map(({ source }) => source)).toEqual(moved);
+  expect(fatalErrorLogCause(error, new Map()).frames).toEqual([
+    "apps/api/src/http/request-errors.ts:1:3",
+    "apps/api/src/mcp/goal-tools.ts:2:3",
+    "apps/api/src/managed-auth-handler.ts:3:3",
+  ]);
 });

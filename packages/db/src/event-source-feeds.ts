@@ -5,7 +5,7 @@ import {
   recordEventDeliveryInTransaction,
   type RecordEventDeliveryInput,
   type RecordEventDeliveryResult,
-} from "./event-triggers";
+} from "./event-triggers/deliveries";
 import * as schema from "./schema";
 
 // Migration 0935. A source whose events Opengeni reads from the app's change

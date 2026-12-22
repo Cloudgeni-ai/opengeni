@@ -7,7 +7,17 @@ import { OpenGeniClient as OpenGeniArtifactClient } from "../src/artifacts";
 import { OpenGeniDocumentAuthorityClient } from "../src/document-authority";
 
 const repoRoot = path.resolve(import.meta.dir, "../../..");
-const clientPath = path.join(repoRoot, "packages/sdk/src/client.ts");
+const clientDirectory = path.join(repoRoot, "packages/sdk/src/client");
+
+/** The eager client's source: one file per API area. */
+async function readClientSource(): Promise<string> {
+  const files = [...new Bun.Glob("*.ts").scanSync(clientDirectory)].sort();
+  const sources = await Promise.all(
+    files.map((file) => Bun.file(path.join(clientDirectory, file)).text()),
+  );
+  // As one program: the files' imports of each other would redeclare every name.
+  return sources.join("\n").replace(/^import\b[^;]*;$/gm, "");
+}
 
 // These methods predate the browser-specific entry. Keep the list explicit so
 // removing legacy surface tightens the boundary, while adding a browser-unused
@@ -363,7 +373,7 @@ describe("browser client runtime surface", () => {
 
   test("rejects new SDK methods that the browser does not use", async () => {
     const [clientSource, browserSource] = await Promise.all([
-      Bun.file(clientPath).text(),
+      readClientSource(),
       readBrowserProductionSources(),
     ]);
     expect(browserSource).toContain("@opengeni/sdk/browser");
@@ -396,7 +406,7 @@ describe("browser client runtime surface", () => {
 
   test("still detects an unclassified addition while allowing an actual browser consumer", async () => {
     const [clientSource, browserSource] = await Promise.all([
-      Bun.file(clientPath).text(),
+      readClientSource(),
       readBrowserProductionSources(),
     ]);
     const baseline = browserUnusedMethods(clientSource, browserSource);

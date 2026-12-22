@@ -22,6 +22,7 @@ import type {
   OnePasswordVaultProviderFactory,
 } from "@opengeni/core";
 import type { BackgroundCommandCredentialsState } from "../background-command-credentials-contract";
+import type { TurnFailureDetail } from "../turn-failure-detail";
 
 // Signal (start-if-needed) a session's Temporal workflow so a queued turn it
 // cannot otherwise observe gets claimed. Used to wake a PARENT session's
@@ -340,6 +341,12 @@ export type FailSessionAttemptInput = {
    * durable admission branch before terminally settling a permanent failure. */
   trigger?: RunAgentTurnInput["trigger"];
   error?: string;
+  /** Added in v5. The stable code of a typed refusal that ended the turn
+   * before it started (`model_unavailable`, an admission refusal); older
+   * histories omit it and record the failure uncoded, as before. */
+  failureCode?: string;
+  /** Added in v5, with `failureCode`: who that failure belongs to. */
+  failureOrigin?: TurnFailureDetail["failureOrigin"];
 };
 
 export type FailSessionAttemptResult =

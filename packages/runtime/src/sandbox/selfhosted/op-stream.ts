@@ -1954,7 +1954,9 @@ function lostToControlError(status: Pick<OpStatus, "lostReason">): SelfhostedCon
       ? "its retained result was evicted before collection"
       : status.lostReason === OpLostReason.OP_LOST_REASON_AGENT_RESTARTED
         ? "the machine agent restarted and the op did not survive"
-        : "the runner reported it lost";
+        : status.lostReason === OpLostReason.OP_LOST_REASON_MACHINE_RESTARTED
+          ? "the machine or sandbox restarted, and the op's process ended with it"
+          : "the runner reported it lost";
   return new SelfhostedControlError({
     message:
       `The command's result is no longer available on the machine (${reason}). ` +

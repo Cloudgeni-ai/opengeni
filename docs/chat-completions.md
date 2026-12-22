@@ -127,6 +127,14 @@ An unavailable subscription returns `503 subscription_unavailable` or
 - There are no endpoint-specific rate limits; provider limits surface as
   `429 provider_rate_limited`.
 
+## Structured outputs that never match
+
+Newer Claude models can stop without an output that matches the requested JSON
+schema. The call then returns `502 schema_enforcement_failed` and none of the
+partial output. The request itself was valid: retry it a limited number of
+times, and make a field optional or nullable when the input may lack its value.
+On a stream, discard the text already received.
+
 ## Title generation
 
 Session titles are a single call made by the worker with the turn's own

@@ -37,12 +37,9 @@ import {
   unclassifiedStringMaps,
 } from "../../../scripts/public-api/action-secrets";
 import { ACTION_CATALOG, READ_ONLY_POST_ACTIONS } from "@opengeni/contracts/app-actions";
-import {
-  buildOrganizationMcpServer,
-  organizationMcpIcons,
-  type OrganizationMcpCaller,
-  searchActions,
-} from "../src/organization-mcp";
+import { buildOrganizationMcpServer, organizationMcpIcons } from "../src/organization-mcp";
+import { type OrganizationMcpCaller } from "../src/organization-mcp/caller";
+import { searchActions } from "../src/organization-mcp/catalog-search";
 import { measureSessionCreatePhase } from "../src/session-create-observability";
 
 const organizationId = "11111111-1111-4111-8111-111111111111";

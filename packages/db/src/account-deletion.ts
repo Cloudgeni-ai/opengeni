@@ -5,10 +5,8 @@ import { rawRows, withWorkspaceSessionActivityRls, type Database } from "./datab
 import { updateOrganizationMember } from "./organization-membership-lifecycle";
 import { revokePersonalApiKeysForOwner } from "./personal-api-keys";
 import { nestedPostgresSqlState } from "./persistence-errors";
-import {
-  lockWorkspaceInferenceControl,
-  mutateSessionControlInTransaction,
-} from "./session-control";
+import { lockWorkspaceInferenceControl } from "./session-control/workspace-lock";
+import { mutateSessionControlInTransaction } from "./session-control/session-mutation";
 
 const entry = z.object({
   organizationId: z.uuid(),

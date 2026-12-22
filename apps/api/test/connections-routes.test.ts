@@ -58,13 +58,17 @@ import postgres from "postgres";
 import {
   OFFICIAL_GMAIL_MCP_SCOPES,
   OFFICIAL_GMAIL_MCP_URL,
+} from "../src/integrations/oauth-profiles";
+import {
   assertGoogleAuthorizationServer,
   assertSlackAuthorizationServer,
+} from "../src/integrations/oauth-client/discovery";
+import {
   authorizeParamsFor,
   buildAuthorizationUrl,
-  chooseMcpAuthorizeScopes,
-  preferredOAuthSelfRegistration,
-} from "../src/integrations/oauth-client";
+} from "../src/integrations/oauth-client/authorize-url";
+import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client/scopes";
+import { preferredOAuthSelfRegistration } from "../src/integrations/oauth-client/client-registration";
 import {
   DEFAULT_OAUTH_PROFILE,
   OFFICIAL_GMAIL_MCP_BASE_SCOPES,

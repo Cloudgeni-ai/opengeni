@@ -21,7 +21,7 @@ import {
   recordConnectedCommandOutputRelease,
   returnConnectedCommandOutputCollection,
   settleConnectedCommandOutputReleaseClaim,
-} from "../src/session-background-commands";
+} from "../src/session-background-commands/connected-output";
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
 
 // Real PostgreSQL concurrency is the subject: many sessions in one workspace,

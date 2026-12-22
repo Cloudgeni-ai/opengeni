@@ -3,7 +3,10 @@ import type { ComposerDraft, ToolActionReview } from "./types";
 import { parseSseStream } from "./sse";
 import { projectTextChoiceEvent, textChoiceQuestion } from "./text-choice-event";
 import { presentTextChoiceTools, type TextChoiceTools } from "./text-choice-tools";
-import type { TextChoiceRoute } from "./text-choice-routes";
+import { chatFeatures, type TextChoiceRoute } from "./text-choice-routes";
+import type { textChoiceFeatures } from "./text-choice-features";
+import type { SiteFrameHeaders } from "@opengeni/contracts/site-session-http";
+import type { AppTools, PreparedTool } from "./text-choice-app-tools";
 export { textChoiceRoute } from "./text-choice-routes";
 
 type MaybePromise<T> = T | Promise<T>;
@@ -32,6 +35,12 @@ export type TextChoiceIdentity = {
   policy: TextChoicePolicy;
 };
 export type TextChoices = {
+  /** The host creates its chats separately. Never forward session creation here. */
+  existingSessionsOnly?: true | undefined;
+  /** Additional chat projections. Sharing requires existingSessionsOnly. */
+  features?: ReturnType<typeof textChoiceFeatures> | undefined;
+  /** Public gateway tools and their result projections for embedded apps. Off by default. */
+  appTools?: AppTools | undefined;
   /** Server-owned labels and client effects for verified tool connections only. */
   toolPresentation?: TextChoiceTools | undefined;
   /** IDs and selective tool names for these existing approval controls are public. */
@@ -52,14 +61,14 @@ export type TextChoices = {
   identify(input: TextChoiceIdentity, context: SessionProxyContext): MaybePromise<string | null>;
 };
 
-function row(value: unknown): Row {
+export function row(value: unknown): Row {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid record");
   return value as Row;
 }
 
 // Selecting a scalar never implicitly admits a new nested object or array.
-function pick(value: unknown, ...names: string[]): Row {
+export function pick(value: unknown, ...names: string[]): Row {
   const source = row(value);
   const result: Row = {};
   for (const name of names) {
@@ -75,13 +84,39 @@ function pick(value: unknown, ...names: string[]): Row {
   return result;
 }
 
-function records(value: unknown): Row[] {
+export function records(value: unknown): Row[] {
   if (!Array.isArray(value)) throw new Error("Invalid collection");
   return value.map(row);
 }
 
 function nested(value: unknown, ...keys: string[]) {
   return value == null ? value : pick(value, ...keys);
+}
+
+/** Only the file bytes are user content. Do not forward API JSON, diagnostics or arbitrary headers. */
+function artifactContent(response: Response, headers: Headers) {
+  const type = response.headers.get("content-type") ?? "";
+  const length = response.headers.get("content-length") ?? "";
+  const range = response.headers.get("content-range");
+  if (
+    (response.status !== 200 && response.status !== 206) ||
+    response.headers.get("accept-ranges") !== "bytes" ||
+    !/^\d+$/.test(length) ||
+    !/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/i.test(type) ||
+    (response.status === 206 ? !/^bytes \d+-\d+\/\d+$/.test(range ?? "") : range !== null)
+  )
+    throw new Error("Expected retained file bytes");
+  headers.set("accept-ranges", "bytes");
+  headers.set("content-length", length);
+  headers.set("content-type", type);
+  headers.set("content-disposition", "attachment");
+  headers.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
+  if (range) headers.set("content-range", range);
+  headers.set(
+    "access-control-expose-headers",
+    "accept-ranges, content-range, content-length, content-type",
+  );
+  return new Response(response.body, { status: response.status, headers });
 }
 
 /** The signed headers a storage PUT needs (content type, Azure's blob type
@@ -169,7 +204,7 @@ function file(value: unknown) {
   };
 }
 
-function strings(value: unknown) {
+export function strings(value: unknown) {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || !value.every((s) => typeof s === "string"))
     throw new Error("Invalid list");
@@ -264,9 +299,62 @@ const publicErrors = new Set([
   "upstream_unavailable",
 ]);
 
-async function failure(response: Response, headers: Headers, admissionCodes?: readonly string[]) {
+async function failure(
+  response: Response,
+  headers: Headers,
+  admissionCodes?: readonly string[],
+  route?: TextChoiceRoute,
+) {
   const body = (await response.json().catch(() => null)) as Row | null;
   const error = body?.error && typeof body.error === "object" ? (body.error as Row) : body;
+  const reason = (error?.details as Row | undefined)?.reason;
+  if (
+    route === "sharing" &&
+    response.status === 409 &&
+    error?.code === "conflict" &&
+    typeof reason === "string" &&
+    [
+      "not_quiescent",
+      "not_activated",
+      "authority_epoch",
+      "active_work",
+      "stopping_active_work",
+    ].includes(reason)
+  ) {
+    return Response.json(
+      {
+        error: {
+          code: "conflict",
+          message: "The sharing change could not be completed.",
+          retryable: reason === "stopping_active_work",
+          details: { reason },
+        },
+      },
+      { status: 409, headers },
+    );
+  }
+  const detail = (error?.details as Row | undefined)?.code;
+  if (
+    route === "app-tools" &&
+    response.status === 409 &&
+    error?.code === "conflict" &&
+    error.retryable === true &&
+    error.outcomeUnknown !== true &&
+    (detail === "catalog_stale" || detail === "tool_definition_stale")
+  ) {
+    return Response.json(
+      {
+        error: {
+          code: "conflict",
+          message: "The tool changed.",
+          retryable: true,
+          outcomeUnknown: false,
+          details: { code: detail },
+        },
+      },
+      { status: 409, headers },
+    );
+  }
   const code =
     typeof error?.code === "string" &&
     (publicErrors.has(error.code) || admissionCodes?.includes(error.code))
@@ -276,9 +364,14 @@ async function failure(response: Response, headers: Headers, admissionCodes?: re
     code === "invalid_choice"
       ? "That option is not available."
       : "The request could not be completed.";
+  const unknown =
+    error?.outcomeUnknown === true ||
+    (route === "app-tools" &&
+      error?.outcomeUnknown !== false &&
+      (response.status === 408 || response.status === 499 || response.status >= 500));
   return Response.json(
     {
-      error: { code, message, ...(error?.outcomeUnknown === true ? { outcomeUnknown: true } : {}) },
+      error: { code, message, ...(unknown ? { outcomeUnknown: true, retryable: false } : {}) },
     },
     { status: response.status, headers },
   );
@@ -388,6 +481,13 @@ export class TextChoiceRequest {
   // Inferring the anonymous subclass also exports Node's stack-trace hooks to browsers.
   static readonly Refused: new () => Error = class extends Error {};
   context!: SessionProxyContext;
+  frame?: SiteFrameHeaders;
+  private tool: PreparedTool | undefined;
+  async prepareTool(body: unknown) {
+    if (!this.hooks.appTools || !this.hooks.features) return;
+    this.tool = await this.hooks.features.prepareAppTool(this.hooks.appTools, this.context, body);
+    return this.tool;
+  }
   admissionResponse?: Response;
   private catalogRead?: Promise<TextChoiceCatalog>;
 
@@ -594,6 +694,19 @@ export class TextChoiceRequest {
         "requiresActionSince",
       ),
       ...contents(r),
+      ...(this.hooks.features?.enabled.includes("sharing") && r.tenancy
+        ? {
+            tenancy: {
+              ...pick(r.tenancy, "visibility", "authorityEpoch", "ownedByCurrentUser"),
+              fork: nested(
+                row(r.tenancy).fork,
+                "sourceVisibility",
+                "sourceAuthorityEpoch",
+                "forkedAt",
+              ),
+            },
+          }
+        : {}),
       ...(r.parentSessionId === null || (await this.visible(r.parentSessionId))
         ? { parentSessionId: r.parentSessionId }
         : {}),
@@ -704,6 +817,17 @@ export class TextChoiceRequest {
   }
 
   private async project(value: unknown) {
+    const feature = chatFeatures[this.route as keyof typeof chatFeatures];
+    if (this.route === "app-tools") {
+      if (!this.tool) throw new Error("Missing tool binding");
+      return this.tool.project(value);
+    }
+    if (feature === "apps") return this.hooks.features!.projectApp(this.route, value, this.context);
+    if (feature === "connections" || feature === "browserViewer") {
+      return this.hooks.features!.projectChatCompanion(this.route, value, this.context, (id) =>
+        this.visible(id),
+      );
+    }
     const sessions = async (list: unknown) => {
       const result = [];
       for (const s of records(list))
@@ -731,6 +855,103 @@ export class TextChoiceRequest {
         "createdAt",
       );
     switch (this.route) {
+      case "artifact": {
+        if (r.artifactId !== this.segments.at(-1)) throw new Error("Unexpected artifact");
+        if (r.available === false) return pick(r, "available", "artifactId", "reason");
+        const path = `/v1/${this.segments.map(encodeURIComponent).join("/")}/content`;
+        if (r.available !== true || row(r.retrieval).path !== path)
+          throw new Error("Unexpected retrieval path");
+        return {
+          ...pick(
+            r,
+            "available",
+            "artifactId",
+            "kind",
+            "contentType",
+            "originalBytes",
+            "sha256",
+            "retainedAt",
+          ),
+          ...(r.dimensions ? { dimensions: pick(r.dimensions, "width", "height") } : {}),
+          retention: pick(r.retention, "policy", "expiresAt"),
+          retrieval: pick(r.retrieval, "method", "path", "acceptRanges", "maxRangeBytes"),
+        };
+      }
+      case "file-read":
+        return pick(
+          r,
+          "path",
+          "encoding",
+          "content",
+          "sizeBytes",
+          "truncated",
+          "isBinary",
+          "revision",
+        );
+      case "machines":
+        return {
+          ...pick(r, "activeSandboxId", "activeEpoch", "canConnectOwnMachine"),
+          machines: records(r.machines).map((m) =>
+            pick(
+              m,
+              "sandboxId",
+              "enrollmentId",
+              "scope",
+              "generation",
+              "name",
+              "kind",
+              "state",
+              "active",
+              "isSessionGroup",
+              "os",
+              "arch",
+              "hasDisplay",
+              "allowScreenControl",
+              "lastSeenAt",
+            ),
+          ),
+        };
+      case "machine-grants":
+        return {
+          scope: "user",
+          ...pick(r, "nextCursor"),
+          authorities: records(r.authorities)
+            .filter((a) => a.resourceKind === "connected_machine")
+            .map((a) => ({
+              ...pick(a, "resourceKind", "resourceId", "status"),
+              grants: records(a.grants)
+                .filter(
+                  (g) =>
+                    g.targetWorkspaceId === this.context.workspaceId &&
+                    g.action === "connected_machine.use" &&
+                    g.mode === "always" &&
+                    g.targetSessionId === null,
+                )
+                .map((g) =>
+                  pick(
+                    g,
+                    "status",
+                    "mode",
+                    "action",
+                    "targetWorkspaceId",
+                    "targetSessionId",
+                    "expiresAt",
+                  ),
+                ),
+            })),
+        };
+      case "sharing":
+        return pick(
+          r,
+          "operationId",
+          "eventId",
+          "eventSequence",
+          "visibility",
+          "authorityEpoch",
+          "changed",
+          "replay",
+          "revokedGrantCount",
+        );
       case "workspace":
         return {
           id: this.context.workspaceId,
@@ -799,6 +1020,11 @@ export class TextChoiceRequest {
       case "config":
         return {
           ...pick(r, "apiContractRevision", "workspaceId", "sessionCreation", "chatConnections"),
+          ...(this.hooks.existingSessionsOnly
+            ? { sessionCreation: false, chatConnections: false }
+            : {}),
+          ...(this.hooks.features?.enabled.includes("apps") ? { appPreviews: true } : {}),
+          ...(this.hooks.features?.enabled.includes("fileReads") ? { sandboxFiles: true } : {}),
           fileUploads: nested(r.fileUploads, "enabled", "maxSizeBytes"),
           ...(await this.catalog()),
         };
@@ -908,10 +1134,27 @@ export class TextChoiceRequest {
         response,
         headers,
         response === this.admissionResponse ? this.hooks.admissionCodes : undefined,
+        this.route,
       );
     if (!this.context) throw new Error("No authenticated context");
+    if (this.route === "app-html") {
+      if (
+        status !== 200 ||
+        !/^text\/html(?:;\s*charset=utf-8)?$/i.test(response.headers.get("content-type") ?? "")
+      )
+        throw new Error("Expected app HTML");
+      headers.set("content-type", "text/html; charset=utf-8");
+      headers.set("content-disposition", "attachment");
+      headers.set("cross-origin-resource-policy", "same-origin");
+      return new Response(response.body, { headers });
+    }
+    if (this.route === "artifact-content") return artifactContent(response, headers);
     if (status === 204 || status === 205) return new Response(null, { headers, status });
-    if (this.route === "stream" || this.route === "workspace-stream") {
+    if (
+      this.route === "stream" ||
+      this.route === "workspace-stream" ||
+      this.route === "interaction-stream"
+    ) {
       if (
         !response.body ||
         !/^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "")
@@ -919,10 +1162,18 @@ export class TextChoiceRequest {
         throw new Error("Expected stream");
       headers.set("content-type", "text/event-stream");
       headers.set("cache-control", "no-cache, no-transform");
-      const workspace = this.route === "workspace-stream";
+      const workspace = this.route !== "stream";
       const projected = stream(
         response.body,
-        async (data) => (workspace ? this.hint(data) : (await this.events([row(data)]))[0]!),
+        async (data) => {
+          if (!workspace) return (await this.events([row(data)]))[0]!;
+          if (
+            this.route === "interaction-stream" &&
+            row(data).type !== "workspace.interaction.changed"
+          )
+            return null;
+          return this.hint(data);
+        },
         workspace,
       );
       return new Response(heartbeat(projected), { headers, status });

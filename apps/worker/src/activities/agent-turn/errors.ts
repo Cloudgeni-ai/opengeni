@@ -76,6 +76,7 @@ import {
   IncompleteChatCompletionError,
   AnthropicRequestError,
   AnthropicProtocolError,
+  AnthropicSchemaEnforcementError,
   findAnthropicRequestSizeError,
   AnthropicSizeRecoveryExhaustedError,
   type AnthropicRequestSize,
@@ -2760,6 +2761,9 @@ function classifyAgentRunFailurePayload(
   if (protocol?.detail)
     return {
       ...failure,
+      ...(protocol instanceof AnthropicSchemaEnforcementError
+        ? { code: protocol.code, retryable: false }
+        : {}),
       detail: protocol.detail,
       ...(protocol.requestId ? { requestId: protocol.requestId } : {}),
     };

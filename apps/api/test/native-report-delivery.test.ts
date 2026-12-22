@@ -15,7 +15,7 @@ import {
   PostgresEditableArtifactStore,
   type Database,
 } from "@opengeni/db";
-import { lockSessionEventWriteRows } from "../../../packages/db/src/session-control";
+import { lockSessionEventWriteRows } from "../../../packages/db/src/session-control/write-lock";
 import {
   editableArtifactClientTransactionId,
   editableArtifactId,

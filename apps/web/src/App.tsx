@@ -27,6 +27,7 @@
 //   /workspaces/:id/agents                   → agents (all or yours; new, import)
 //   /workspaces/:id/enable                   → turn on a ready-made agent or app (?agent|?app, ?step)
 //   /workspaces/:id/agents/new               → new agent (?sourceSessionId: Make this an agent)
+//   /workspaces/:id/agents/setup             → New agent: Create with chat or ready-made (?template, ?describe: guided setup)
 //   /workspaces/:id/agents/:agentId          → one agent (chats, instructions, memory, Slack)
 //   /workspaces/:id/agents/:agentId/settings → an agent's setup (Instructions, Can use, Memory, access, Skills)
 //   /workspaces/:id/agents/:agentId/edit     → edit agent
@@ -109,6 +110,7 @@ import {
   parseCheckoutOutcome,
   type CheckoutOutcome,
 } from "@opengeni/react/app/lib/routes";
+import { automationPageReturn, type AutomationReturnSearch } from "@/lib/automation-return";
 import { parseCheckoutSessionId } from "@/lib/checkout-session-id";
 import {
   parseReturnTo,
@@ -202,13 +204,7 @@ import {
   type CapabilitiesSection,
   type ReadyMadeKind,
 } from "@/components/capabilities/capabilities-section";
-import {
-  enableHref,
-  enableStepOf,
-  parseEnableSearch,
-  type EnableSearch,
-  type EnableStep,
-} from "@/components/enable/enable-subject";
+import { enableHref, parseEnableSearch, type EnableSearch } from "@/lib/enable-route";
 
 // Legacy section names (overview, knowledge, recovery, retention) still parse,
 // so older links keep working; they land on the page that holds them now.
@@ -351,13 +347,10 @@ const LazyAutomationTemplatesRoute = lazyRouteComponent(
 );
 const agentsRouteModule = warmablePageImport(() => import("@/routes/agents"));
 const LazyAgentsRoute = lazyRouteComponent(agentsRouteModule, "AgentsRoute");
-const LazyGetStartedRoute = lazyRouteComponent(
-  () => import("@/routes/get-started"),
-  "GetStartedRoute",
-);
 const LazyEnableRoute = lazyRouteComponent(() => import("@/routes/enable"), "EnableRoute");
 const LazyAgentRoute = lazyRouteComponent(agentsRouteModule, "AgentRoute");
 const LazyNewAgentRoute = lazyRouteComponent(agentsRouteModule, "NewAgentRoute");
+const LazyAgentSetupRoute = lazyRouteComponent(agentsRouteModule, "AgentSetupRoute");
 const LazyEditAgentRoute = lazyRouteComponent(agentsRouteModule, "EditAgentRoute");
 const LazyAgentSettingsRoute = lazyRouteComponent(agentsRouteModule, "AgentSettingsRoute");
 const LazyReadyMadeAgentRoute = lazyRouteComponent(agentsRouteModule, "ReadyMadeAgentRoute");
@@ -1040,13 +1033,13 @@ const workspaceInsightsRoute = createRoute({
   component: Insights,
 });
 /** `?section=` names a Capabilities tab; `?kind=` narrows Ready-made. */
-function capabilitiesSearch(search: Record<string, unknown>): {
+function capabilitiesSearch(search: Record<string, unknown>): ReturnToSearch & {
   section?: CapabilitiesSection;
   kind?: ReadyMadeKind;
 } {
   const section = capabilitiesSectionFromSearch(search.section);
   const kind = section === "ready-made" ? readyMadeKindFromSearch(search.kind) : undefined;
-  return { ...(section ? { section } : {}), ...(kind ? { kind } : {}) };
+  return { ...(section ? { section } : {}), ...(kind ? { kind } : {}), ...parseReturnTo(search) };
 }
 const workspaceCapabilitiesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
@@ -1062,9 +1055,14 @@ const workspaceLegacyCapabilitiesRoute = createRoute({
 });
 const AUTOMATIONS_SEARCH_UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-type AutomationsSearch = { sourceSessionId?: string; taskId?: string; targetSessionId?: string };
+type AutomationsSearch = ReturnToSearch & {
+  sourceSessionId?: string;
+  taskId?: string;
+  targetSessionId?: string;
+};
 function automationsSearch(search: Record<string, unknown>): AutomationsSearch {
   return {
+    ...parseReturnTo(search),
     ...(typeof search.sourceSessionId === "string" &&
     AUTOMATIONS_SEARCH_UUID.test(search.sourceSessionId)
       ? { sourceSessionId: search.sourceSessionId }
@@ -1083,7 +1081,7 @@ function automationsSearch(search: Record<string, unknown>): AutomationsSearch {
 // Template ids and source kinds are only shape-checked here; the pages ignore
 // one they don't know, so the router never keeps a second list of them.
 const AUTOMATIONS_SEARCH_SLUG = /^[a-z][a-z0-9-]{0,39}$/u;
-type NewAutomationSearch = {
+type NewAutomationSearch = AutomationReturnSearch & {
   template?: string;
   from?: string;
   sourceSessionId?: string;
@@ -1100,6 +1098,7 @@ type NewAutomationSearch = {
 };
 function newAutomationSearch(search: Record<string, unknown>): NewAutomationSearch {
   return {
+    ...automationPageReturn(search),
     // A built-in template's id, or the id of one saved in the workspace.
     ...(typeof search.template === "string" &&
     (AUTOMATIONS_SEARCH_SLUG.test(search.template) || AUTOMATIONS_SEARCH_UUID.test(search.template))
@@ -1144,35 +1143,44 @@ const workspaceAutomationNewRoute = createRoute({
 const workspaceAutomationDetailRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/$automationId",
+  validateSearch: automationPageReturn,
   component: AutomationDetail,
 });
 const workspaceAutomationEditRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/$automationId/edit",
+  validateSearch: automationPageReturn,
   component: AutomationEdit,
 });
 const workspaceEventSourcesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/sources",
+  validateSearch: automationPageReturn,
   component: EventSources,
 });
 const workspaceEventSourceNewRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/sources/new",
-  validateSearch: (search: Record<string, unknown>): { kind?: string } =>
-    typeof search.kind === "string" && AUTOMATIONS_SEARCH_SLUG.test(search.kind)
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): AutomationReturnSearch & { kind?: string } => ({
+    ...automationPageReturn(search),
+    ...(typeof search.kind === "string" && AUTOMATIONS_SEARCH_SLUG.test(search.kind)
       ? { kind: search.kind }
-      : {},
+      : {}),
+  }),
   component: EventSourceNew,
 });
 const workspaceEventSourceDetailRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/sources/$sourceId",
+  validateSearch: automationPageReturn,
   component: EventSourceDetail,
 });
 const workspaceAutomationTemplatesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "automations/templates",
+  validateSearch: automationPageReturn,
   component: AutomationTemplates,
 });
 const workspaceAgentsRoute = createRoute({
@@ -1180,20 +1188,20 @@ const workspaceAgentsRoute = createRoute({
   path: "agents",
   component: Agents,
 });
-// The guided setups; `?setup=` opens one by its key (the page ignores one it doesn't know).
+// Get started was retired for onboarding's first-agent step and the Agents
+// page; its links (bookmarks, sidebar links, a Connect step returning after a
+// sign-in) open the matching guided setup, Enable step or Agents.
 const workspaceGetStartedRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "get-started",
-  validateSearch: (search: Record<string, unknown>): { setup?: string; step?: EnableStep } => {
-    const step = enableStepOf(search.step);
-    return {
-      ...(typeof search.setup === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(search.setup)
-        ? { setup: search.setup }
-        : {}),
-      ...(step ? { step } : {}),
-    };
+  // Loaded only when a Get started link is opened, not with every page.
+  beforeLoad: async ({ params, search }) => {
+    const { getStartedRedirectHref } = await import("@/components/enable/enable-setup");
+    throw redirect({
+      href: getStartedRedirectHref(params.workspaceId, search as Record<string, unknown>),
+      replace: true,
+    });
   },
-  component: GetStarted,
 });
 // Enable: one ready-made agent (?agent=) or app (?app=), opened on a step (?step=).
 const workspaceEnableRoute = createRoute({
@@ -1210,6 +1218,33 @@ const workspaceAgentNewRoute = createRoute({
       ? { sourceSessionId: search.sourceSessionId }
       : {},
   component: AgentNew,
+});
+const AGENT_TEMPLATE_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+const workspaceAgentSetupRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/setup",
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { template?: string; describe?: string; resume?: string; model?: string; effort?: string } => {
+    if (typeof search.template === "string" && AGENT_TEMPLATE_KEY.test(search.template)) {
+      // An onboarding checkout returns with the credits model it paid for;
+      // the setup chat uses it only while the workspace can run it.
+      const model = typeof search.model === "string" ? search.model.trim().slice(0, 200) : "";
+      const effort = typeof search.effort === "string" ? search.effort.slice(0, 32) : "";
+      return {
+        template: search.template,
+        ...(model ? { model } : {}),
+        ...(model && effort ? { effort } : {}),
+      };
+    }
+    if (typeof search.describe === "string" && search.describe.trim())
+      return { describe: search.describe.slice(0, 2000) };
+    // A described setup back from Connect; its description waits in this tab.
+    if (typeof search.resume === "string" && /^[A-Za-z0-9_-]{8,64}$/u.test(search.resume))
+      return { resume: search.resume };
+    return {};
+  },
+  component: AgentSetup,
 });
 const workspaceAgentDetailRoute = createRoute({
   getParentRoute: () => workspaceRoute,
@@ -1624,6 +1659,7 @@ const routeTree = rootRoute.addChildren([
     workspaceEnableRoute,
     workspaceAgentsRoute,
     workspaceAgentNewRoute,
+    workspaceAgentSetupRoute,
     workspaceAgentDetailRoute,
     workspaceAgentEditRoute,
     workspaceAgentSettingsRoute,
@@ -1894,13 +1930,14 @@ function Capabilities() {
 
 function Automations() {
   const { workspaceId } = workspaceAutomationsRoute.useParams();
-  const { sourceSessionId, taskId, targetSessionId } = workspaceAutomationsRoute.useSearch();
+  const search = workspaceAutomationsRoute.useSearch();
   return (
     <LazyAutomationsRoute
       workspaceId={workspaceId}
-      sourceSessionId={sourceSessionId}
-      focusTaskId={taskId}
-      targetSessionId={targetSessionId}
+      sourceSessionId={search.sourceSessionId}
+      focusTaskId={search.taskId}
+      targetSessionId={search.targetSessionId}
+      returnTo={returnToOf(search)}
     />
   );
 }
@@ -1998,12 +2035,6 @@ function Agents() {
   return <LazyAgentsRoute workspaceId={workspaceId} />;
 }
 
-function GetStarted() {
-  const { workspaceId } = workspaceGetStartedRoute.useParams();
-  const { setup, step } = workspaceGetStartedRoute.useSearch();
-  return <LazyGetStartedRoute workspaceId={workspaceId} setup={setup} step={step} />;
-}
-
 function Enable() {
   const { workspaceId } = workspaceEnableRoute.useParams();
   const search = workspaceEnableRoute.useSearch();
@@ -2014,6 +2045,21 @@ function AgentNew() {
   const { workspaceId } = workspaceAgentNewRoute.useParams();
   const { sourceSessionId } = workspaceAgentNewRoute.useSearch();
   return <LazyNewAgentRoute workspaceId={workspaceId} sourceSessionId={sourceSessionId} />;
+}
+
+function AgentSetup() {
+  const { workspaceId } = workspaceAgentSetupRoute.useParams();
+  const { template, describe, resume, model, effort } = workspaceAgentSetupRoute.useSearch();
+  return (
+    <LazyAgentSetupRoute
+      workspaceId={workspaceId}
+      templateKey={template}
+      describe={describe}
+      resumeKey={resume}
+      launchModel={model}
+      launchEffort={effort}
+    />
+  );
 }
 
 function AgentDetail() {

@@ -114,7 +114,7 @@ its summary gives when the person wrote and when the answer turn finished,
 tells the agent not to repeat that answer and to recheck only the wait's
 reason, and its payload carries `answeredPerson` (`turnId`, `messageAt`,
 `finishedAt`). Otherwise the input is unchanged.
-`sessionInputWaitDecidingTurnSql` in `packages/db/src/index.ts` is the single
+`sessionInputWaitDecidingTurnSql` in `packages/db/src/sessions/input-wait-state.ts` is the single
 predicate for this rule. Worker peek and settlement, wake and claim admission,
 public `inputWait`, and waiting-descendant counts all read it.
 The `wait_for_input` tool description still tells the agent to answer and then call

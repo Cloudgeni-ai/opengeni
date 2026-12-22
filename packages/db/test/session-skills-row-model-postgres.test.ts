@@ -15,7 +15,7 @@ import {
   withWorkspaceRls,
 } from "../src/index";
 import * as schema from "../src/schema";
-import { lockSessionEventWriteRows } from "../src/session-control";
+import { lockSessionEventWriteRows } from "../src/session-control/write-lock";
 
 // A session's Skill folders are its largest value by far (hundreds of KB of
 // Markdown when a host attaches its own), stored out of line in TOAST. Only

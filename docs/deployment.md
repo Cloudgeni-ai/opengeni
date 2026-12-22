@@ -1100,9 +1100,19 @@ explicitly and recover after reconnect. `/readyz` remains the complete
 Postgres/NATS/Temporal dependency report, so the outage is still visible to
 operators. Losing Postgres fails both readiness paths.
 
+Both paths read Postgres on the API's own readiness connection, never on the
+runtime pool that serves requests, and keep a passing model-catalog check for
+a minute. A burst of slow requests that holds every runtime connection (a
+GitHub webhook burst did this on every replica at once) therefore leaves the
+replicas in the load balancer while Postgres answers. Watch the API pool for that
+saturation instead: `opengeni_database_pool_transaction_admission_seconds{pool="api"}`
+is how long an API transaction waited for a runtime connection, and
+`opengeni_database_pool_transactions_waiting{pool="api"}` is how many are
+waiting now, which keeps reporting a pool that admits nothing at all.
+
 After the machine reboots, every service starts at once, and the API and
-workers listen only once Postgres, NATS and Temporal answer. The single-node
-profile gives them startup probes (up to 5 minutes) so liveness doesn't
+workers listen only once Postgres, NATS and Temporal answer. The chart gives
+them startup probes (up to 5 minutes, every profile) so liveness doesn't
 restart them with growing back-off while they wait, and the chart's Temporal
 waits for Postgres with a short connect timeout: right after boot the Postgres
 Service may not be routed yet, and Temporal's own single check could hang for
@@ -1569,8 +1579,8 @@ and a turn worker, steady state):
 | Item | Measured |
 | --- | --- |
 | Orchestrator work per turn | About 17 statements, 6.4 KB of WAL and 175 shared blocks per turn, including the message's signal and the NOTIFY hint statements; no `Lock:object` waits (hints are sent after commit). The application's own turn statements (events, messages) come on top. |
-| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 2, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds. Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
-| Database connections per process, default (Temporal) mode | API 3, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 3, control 7, turn 5). |
+| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 3, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds and the API's readiness connection (open from its first readiness probe); one more per API process where the GitHub App's webhooks reach event sources (its webhook processor). Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process, one readiness connection and up to 5 GitHub webhook connections per API process, and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
+| Database connections per process, default (Temporal) mode | API 4, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 4, control 7, turn 5), counting the API's readiness connection; one more per API process where the GitHub App's webhooks reach event sources. |
 | Parked and idle sessions | Cost nothing: no lease, no renewal and no read until their timer is due or a signal arrives. |
 | Autovacuum | Default settings kept up at 500 active sessions: `orchestrator_sessions` was vacuumed about every 2 minutes and each `orchestrator_turn_dispatches` vacuum touched about 1.3% of its pages. No per-table overrides are needed at that scale. |
 | `max_connections` | Sum of the pool maxima and LISTEN connections of all API and worker pods, plus migrations and operators. The chart's Postgres keeps the image default (100) unless you set `postgres.parameters.max_connections`; the Postgres-only single-node example suggests 200 in a comment. |
@@ -4481,7 +4491,9 @@ existing-platform, upgrade, and uninstall guidance lives in
 For managed cloud profiles, the generated stack plan includes:
 
 - upstream NATS from `https://nats-io.github.io/k8s/helm/charts`, release
-  `opengeni-nats` in namespace `opengeni-platform`;
+  `opengeni-nats` in namespace `opengeni-platform`, one server (to run three,
+  apply `deploy/stacks/official-nats.ha.values.yaml` yourself, see
+  [Clustered NATS](#clustered-nats));
 - upstream Temporal from `https://go.temporal.io/helm-charts`, release
   `opengeni-temporal` in namespace `opengeni-platform`;
 - `deploy/stacks/opengeni-platform-networkpolicies.yaml`, which keeps those
@@ -4541,9 +4553,11 @@ catalog-import Jobs take no extra mounts. Do not put `sslrootcert` in the URL:
 the application pools would send it to the server as a setting.
 
 Budget PostgreSQL connections across processes, not just current activity:
-each API has a runtime pool (`OPENGENI_API_DATABASE_POOL_MAX`, default 32) and
-a separate managed-auth pool (maximum 10); each worker has the default runtime
-pool (10) plus one readiness connection. Web and relay do not open SQL pools.
+each API has a runtime pool (`OPENGENI_API_DATABASE_POOL_MAX`, default 32), a
+separate managed-auth pool (maximum 10), one readiness connection and up to 5
+connections that keep and record GitHub App webhook deliveries in the
+background; each worker has the default runtime pool (10) plus one readiness
+connection. Web and relay do not open SQL pools.
 Include each deployment's independent surge, old terminating pods that are
 still draining, Temporal's per-service default and visibility pools, one-shot
 migration/provisioning jobs, catalog import (default pool 10), and operator
@@ -4703,6 +4717,9 @@ The runtime secret must provide values such as:
 - `OPENGENI_TEMPORAL_TLS_ENABLED=true` for server-auth TLS without an API key
 - optional `OPENGENI_TEMPORAL_TLS_SERVER_NAME`, `OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64`, and the paired `OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64` / `OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64` for custom SNI, CA roots, or mTLS; any of these TLS materials also enables TLS
 - `OPENGENI_NATS_URL` when not using in-cluster NATS
+- optional `OPENGENI_NATS_CLUSTER_SIZE` (positive integer) on the API and
+  workers when NATS runs as a cluster, for example `3` with
+  `deploy/stacks/official-nats.ha.values.yaml` (see "Clustered NATS")
 - `OPENGENI_STARTUP_DEPENDENCY_RETRY_*` when dependencies need longer startup windows
 - optional `OPENGENI_WORKSPACE_CONTROL_LOCK_TIMEOUT_MS` (positive integer milliseconds, default `20000`): how long one HTTP-originated session/workspace mutation may wait to enter the workspace control prefix before the API answers the retryable 503 `WORKSPACE_CONTROL_BUSY`; the API validates it at boot and worker settlement never uses it. `generateRuntimeArtifacts` carries it into `runtime.env` only when set
 - `OPENGENI_OPENAI_API_KEY` or Azure OpenAI equivalents
@@ -4886,6 +4903,86 @@ Credits are granted only once Stripe reports the Checkout payment `paid`: at
 without Opengeni metadata (another product sharing the Stripe account) and
 Opengeni sessions for an account this deployment does not hold (another
 Opengeni deployment sharing the account) are acknowledged and ignored.
+
+### Clustered NATS
+
+One NATS server restarts with every drain or upgrade of its node, and every
+client waits for it (about a minute). The optional overlay
+`deploy/stacks/official-nats.ha.values.yaml` runs three servers with hard
+hostname anti-affinity and a PodDisruptionBudget of one, so a drain moves one
+server while clients reconnect to the other two. Websocket and auth callout
+work unchanged across the servers.
+
+The servers' routes use mutual TLS from a private CA: apply
+`deploy/stacks/official-nats.ha.route-tls.yaml` (cert-manager issuer and
+certificate for release `opengeni-nats` in `opengeni-platform`) before the
+overlay, and wait until the certificate is issued. Without it, anything that
+can reach port 6222 could join the cluster as a server. The route rule in
+`deploy/stacks/opengeni-platform-networkpolicies.yaml` adds defence in depth
+where the CNI enforces NetworkPolicy. When machines connect from outside the
+cluster, also set `config.websocket.merge.advertise` to the public websocket
+host and port (for example `nats.example.com:443`), so servers don't hand
+websocket clients their internal pod addresses.
+
+Core NATS drops the messages that cross a broken route between two servers
+without disconnecting anyone. The overlay has servers advertise their peers
+(`noAdvertise: false`) with one route connection per peer (`pool_size: -1`),
+so each server tells its clients when a route to a peer is lost or restored
+(a frozen peer is noticed within about 40 seconds). The API and workers then
+catch up from Postgres exactly as after a reconnect: open session and
+workspace streams replay what they missed, agent session waits re-check,
+machine op streams re-attach and pending control requests are resent. The
+catch-up runs one to two seconds after the last change (jittered per process,
+backing off while a route keeps flapping), and once more after a reconnect,
+when the servers have exchanged subscriptions. Each API process runs at most 8
+catch-up reads at once, so the wave leaves database connections for requests.
+While the connected server advertises fewer servers than
+`OPENGENI_NATS_CLUSTER_SIZE` (or than it has seen it advertise), the process
+catches up until they return: every 15 to 30 seconds at first, then less
+often, down to every 2 to 4 minutes. Set `OPENGENI_NATS_CLUSTER_SIZE=3` on the
+API and workers with the overlay (for example
+`config.OPENGENI_NATS_CLUSTER_SIZE: "3"` in the app chart), in an app rollout
+before step 1 below: it has no effect on an unclustered server. Without it a
+process that starts or reconnects while a route is down doesn't notice, and
+servers missing below the most seen are taken as removed after 40 catch-ups
+(one to two hours). The overlay has each server advertise one address, its
+pod IP, so the count is of servers even on dual-stack nodes.
+Leafnode and gateway links are not watched; only routes within one cluster
+are.
+
+Two metrics cover it. `opengeni_nats_recoveries_total` counts catch-ups by
+`cause` (`reconnect`, `route_change` or `partition`), and
+`opengeni_nats_cluster_servers` reports how many servers the connected server
+advertises (1 when not clustered). Alert when it stays below 3 for 5 minutes:
+a route between servers is down. A shortfall that lasts past a few catch-ups
+is also logged as a warning, as is a clustered server that advertises nobody,
+because route loss would then go unnoticed.
+
+Run an Opengeni release that includes route-change recovery before applying
+the overlay, and return NATS to one server before rolling the app back past
+that release: older releases miss what a broken route drops.
+
+Turn the overlay on in two steps, so the first server already listens for
+routes when the others start. First wait for the route certificate, because
+the server can't start without its secret:
+
+```sh
+kubectl -n opengeni-platform wait --for=condition=Ready \
+  certificate/opengeni-nats-route-tls --timeout=2m
+```
+
+1. Apply the overlay with `--set config.cluster.replicas=1`. The one server
+   restarts once and clients reconnect once, as in a node drain today.
+2. Apply it again without that override immediately: until then the one
+   server can be evicted like any other pod. The second and third servers
+   start and join; the first one only reloads its configuration.
+
+Applied in one step, the new servers start before the old one restarts, and
+for about a minute clients on either side miss each other's messages and new
+machine logins can fail. To turn the overlay off, upgrade with
+`--reset-values` and the value files without the overlay (or `helm rollback`
+to the revision before step 1); `--reuse-values` would keep the overlay's
+values, including its `safe-to-evict: "true"`. That restarts NATS once.
 
 ### Sandbox backend and the Modal box image
 
@@ -6229,7 +6326,7 @@ and storage objects, so it proves deeper behavior but is not a liveness probe.
 Service endpoints:
 
 - API: `GET /healthz` on `OPENGENI_API_PORT` (default `8000`); `GET /traffic-readyz` checks Postgres for traffic routing, while `GET /readyz` reports Postgres, NATS, and Temporal with bounded timeouts. `GET /metrics` is served on `OPENGENI_API_METRICS_PORT` when it is set, and then never on `OPENGENI_API_PORT`, so an ingress that forwards every path to the API cannot publish it. Without it, `/metrics` stays on `OPENGENI_API_PORT` (the local and Docker Compose default). The Helm chart sets it from `api.metricsPort` (default `9464`) behind a separate always-ClusterIP `<release>-api-metrics` Service that the ServiceMonitor, scrape annotations, and bundled collector use; do not route it through an Ingress. The ServiceMonitor relabels those series back to the public API Service's `service`/`job` identity, so alerts keyed on `service="<release>-api"` keep matching; annotation-based scrapers see the new Service name. `api.metricsPort: null` restores the legacy single-port layout.
-- Worker: `GET /metrics`, `GET /healthz`, and `GET /readyz` on `OPENGENI_WORKER_HTTP_PORT` (default `8001`); readiness requires lifecycle state `ready` plus healthy Postgres, NATS, and Temporal checks. The standalone worker reserves a one-connection Postgres probe pool so ordinary activity-pool saturation cannot create false readiness failures. A draining worker stays live but becomes unready before polling stops.
+- Worker: `GET /metrics`, `GET /healthz`, and `GET /readyz` on `OPENGENI_WORKER_HTTP_PORT` (default `8001`); readiness requires lifecycle state `ready` plus healthy Postgres, NATS, and Temporal checks. The NATS check tolerates a reconnect of up to 2 minutes (a broker restart on a drained node takes about one): worker readiness routes no traffic and gates only the worker PodDisruptionBudgets and rollouts, so failing it for every worker at once would stall the drain. The standalone worker reserves a one-connection Postgres probe pool so ordinary activity-pool saturation cannot create false readiness failures. A draining worker stays live but becomes unready before polling stops.
 - Relay: `GET /healthz` on `OPENGENI_RELAY_BIND` (the wss port, default `8443`) when the relay is enabled. `GET /metrics` is served on `OPENGENI_RELAY_METRICS_BIND` (a `host:port`) when it is set, and then never on the wss port, so an ingress that forwards every path of the relay host cannot publish it. Without it, `/metrics` stays on the wss port (the local development default, where the relay binds loopback). The relay refuses to start when both binds share a port. The Helm chart sets it from `relay.metricsPort` (default `9464`) behind a separate always-ClusterIP `<release>-relay-metrics` Service that the relay ServiceMonitor and scrape annotations use; do not route it through an Ingress. The ServiceMonitor relabels those series back to the public relay Service's `service`/`job` identity; annotation-based scrapers see the new `<release>-relay-metrics` Service name. The default needs a relay image from the same release or later; `relay.metricsPort: null` restores the legacy single-port layout, including for an older pinned relay image.
 - Bundled Temporal (`temporal.enabled`): Temporal's own Prometheus metrics (`service_latency`, `service_errors`, `persistence_latency` and the rest for frontend, history and matching) on `temporal.metrics.port` (default `9090`) of the `<release>-temporal` Service, port name `metrics`. The chart renders a ServiceMonitor for it with `observability.serviceMonitor.enabled`, and `networkPolicy.monitoring` admits the scraper. These tell a slow Temporal server apart from a slow client: a workflow start or signal that is slow at the client but fast in `service_latency` points at the network or client, and a slow `persistence_latency` at the database. `temporal.metrics.port: null` turns the endpoint off.
 

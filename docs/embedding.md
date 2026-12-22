@@ -10,7 +10,7 @@
 
 This guide is for a host application that embeds Opengeni instead of running it only as the stock API + worker service. Embedding means binding host-owned concerns (identity, tenancy, billing admission, credentials, persistence, worker process, and event bus) into the same Opengeni domain/runtime code the standalone stack uses.
 
-The contract is simple: **all ports unset means standalone**. The defaults in `apps/api/src/index.ts`, `apps/worker/src/activities.ts`, and `packages/db/src/index.ts` preserve the normal local/self-hosted deployment behavior. An embedded host opts in by binding only the seams it owns.
+The contract is simple: **all ports unset means standalone**. The defaults in `apps/api/src/index.ts`, `apps/worker/src/activities.ts`, and `packages/db/src/database.ts` preserve the normal local/self-hosted deployment behavior. An embedded host opts in by binding only the seams it owns.
 
 ## Consumption Shapes
 
@@ -77,8 +77,10 @@ flows can still compose the individual hooks and components.
 ### Public text choices
 
 If the product offers its own choices rather than a model picker, mount a
-dedicated `createSessionProxyHandler` with `createSession` and `textChoices`
-instead of `modelSelection`. This is a **text conversation** endpoint, not a
+dedicated `createSessionProxyHandler` with `textChoices` instead of `modelSelection`.
+Supply either `createSession` or `textChoices.existingSessionsOnly: true` if
+the product already creates chats on its own server. The latter refuses all
+creation through this mount. This is a **text conversation** endpoint, not a
 filter on a general-purpose API. It serves `/v1/text-choices/…` only. Point
 both the SDK and `createTextChoiceFetch` from `@opengeni/sdk/browser` at the
 same base URL (the mount, without `/v1`), passing the adapter as the SDK's
@@ -118,8 +120,8 @@ The SDK doesn't store receipts or guarantee idempotency for unkeyed requests.
 
 The public response contains choices, conversation fields, files and action
 reviews, not inference policy, telemetry or raw failures. The adapter uses the
-public ID as the local model key with one inert effort (`low`) and speed
-(`standard`); configure any custom picker levels with these display values.
+public ID as the local model key with one inert effort (`low`) and an ordinary
+speed (`standard`); configure custom picker levels with these display values.
 It does not change event data. Unshown events keep their sequence with empty
 payloads. Even forensic replay is a projection, not an exact audit export.
 This protects **service metadata**, not words in titles, user/agent messages,
@@ -130,7 +132,62 @@ arguments or output here. Configure a review loader for approvals; access
 upgrades, secret and Skill questions, and MCP elicitation are outside this
 contract. Don't enable tools that require those flows on a text-only client.
 
+To offer speeds, list each variant as its own stable public choice in `catalog`.
+The client groups those IDs under levels. Both the web and native level controls
+read their availability from this catalog. For example, with `thorough` and
+`rush` in the catalog:
+
+```ts
+import { createTextChoiceFetch } from "@opengeni/sdk/browser";
+
+const fetchChat = createTextChoiceFetch({
+  baseUrl,
+  fetch: authenticatedFetch,
+  speedChoices: [{ levelId: "thorough", choiceId: "rush", speed: "ultrafast" }],
+});
+```
+
+Selecting that speed sends only `choiceId: "rush"`. A normal selection sends
+`"thorough"`; no selection (including an empty local ID at standard speed)
+inherits. Use `levelId: null` for a separate choice with a nonstandard speed
+and no explicit level. The default must be a level, not a variant. Always ship
+the historical mapping, including after retirement: a retry can happen before
+the first catalog fetch. The host still authorizes each choice and supplies
+the exact original settings. A display speed is not an inference setting.
+
 Optional `textChoices` settings:
+
+- `features` enables companion routes individually. Import `textChoiceFeatures`
+  from `@opengeni/sdk/text-choice-features` **on the server** and pass, for
+  example, `features: textChoiceFeatures("artifacts", "fileReads", "machines",
+  "sharing", "browserViewer", "connections", "apps")`. Omit any arguments
+  you don't need. These are retained files and screenshots, scoped file reads,
+  the machine picker and its grants, visibility changes (only with
+  `existingSessionsOnly`), browser sessions and interventions, the Connect
+  account panel, and app snapshots and frames. These routes still run as the
+  resolved user; keep the same `authorizeSession`, `refuse`, mutation, origin,
+  admission and `afterForward` hooks. Set `interactionViewerOrigin` for a
+  viewer. A browser intervention is authorized against its actual originating
+  session, not a client-supplied ID. The Connect panel does not add credential
+  or capability setup cards to the conversation.
+- `apps` uses `getWorkspaceArtifact` and version-pinned `html` or `content`
+  reads for display only, never editing or source export. Give `createSiteToolBridge`
+  the same client and authenticated fetch adapter, forwarding its frame headers.
+  The API enforces the frame's own chat scope and pinned app. The page can use
+  its records, sync status, files, named SQL queries, server code and notifications.
+  App HTML, records, server responses, files, clipboard contents and browser
+  pages are user content, not filtered service metadata.
+- With `apps`, optionally supply `appTools.identities(context)` returning an
+  array of exact `{serverId, toolName}` pairs whose definitions and schemas are
+  public. `appTools.project(identity, result, context)` must explicitly select
+  public `{text?, structuredContent?}` for **each** result, including failures.
+  Never return the raw result. Returning null withholds the response; it does
+  not undo the call. If the result cannot be confirmed, the relay reports
+  `outcomeUnknown: true` and `retryable: false`. Reconcile the operation before
+  attempting another write. No tool gateway routes open without these hooks. Targeted
+  calls resolve as the viewer and bind to that definition before running.
+  Readiness accepts exact identities. The relay does not mint or relay approval
+  tokens, expose declarations, or give pages administrative routes.
 
 - `admissionCodes` lists public refusal codes from `beforeForwardMessage`.
   Only the code survives, never a private explanation. An upstream failure
@@ -194,7 +251,7 @@ attention, pins, archive, existing-chat drafts, queue, turns, control, retry,
 approvals and review details, ordinary questions, goal and lineage reads,
 message events, SSE, replay and file transfers. Workspace bootstrap and live
 invalidation hints support the existing-session provider. The full sessions
-index's new-chat draft storage, admin, connections and voice are outside this
+index's new-chat draft storage, admin, editable-artifact sockets and voice are outside this
 mount. Use `compact=1` for coalesced event pages; `resultMode=compact`
 (also `result=compact`) is a separate, unsupported audit read.
 A direct media connection is
@@ -615,7 +672,7 @@ path, not both. Theme, density, and brand overrides remain runtime `--og-*`
 tokens; portalled surfaces copy the effective tokens from their trigger onto
 their own standalone `.og-root`.
 
-**V1: mount the router.** Import `createApp(deps)` from `@opengeni/api-router/app` (`apps/api/src/app.ts`) and mount the returned Hono app under the host's route prefix. The dependency bag is `AppDependencies` from `@opengeni/core` (`packages/core/src/dependencies.ts`): `settings`, `db`, `bus`, and `workflowClient` are required; `documentIndexer`, `documentServices`, `observability`, `managedAuth`, `sessionAuthorization`, `sandboxClient`, and `resumeBoxById` are optional host bindings. The routes remain `/v1/...` inside the mounted app. If the mount prefix makes worker loopback wrong, set `OPENGENI_MCP_INTERNAL_URL` / `settings.opengeniMcpInternalUrl`. `OPENGENI_MCP_URL` remains the sandbox/external route used by Codemode and remote placements; `firstPartyMcpInternalBaseUrl` and `firstPartyMcpBaseUrl` in `packages/config/src/index.ts` own the split.
+**V1: mount the router.** Import `createApp(deps)` from `@opengeni/api-router/app` (`apps/api/src/app.ts`) and mount the returned Hono app under the host's route prefix. The dependency bag is `AppDependencies` from `@opengeni/core` (`packages/core/src/dependencies.ts`): `settings`, `db`, `bus`, and `workflowClient` are required; `documentIndexer`, `documentServices`, `observability`, `managedAuth`, `sessionAuthorization`, `sandboxClient`, and `resumeBoxById` are optional host bindings. The routes remain `/v1/...` inside the mounted app. If the mount prefix makes worker loopback wrong, set `OPENGENI_MCP_INTERNAL_URL` / `settings.opengeniMcpInternalUrl`. `OPENGENI_MCP_URL` remains the sandbox/external route used by Codemode and remote placements; `firstPartyMcpInternalBaseUrl` and `firstPartyMcpBaseUrl` in `packages/config/src/mcp/first-party-server.ts` own the split.
 
 **V2: call core directly.** Import from `@opengeni/core` and call domain helpers without HTTP. The main session surface is:
 
@@ -864,9 +921,9 @@ There is no separate exported `IdentityResolver` type in this pass. A V1 host bi
 
 ### Immutable turn identity
 
-Canonical sources: `TurnInitiator` in `packages/contracts/src/index.ts`,
+Canonical sources: `TurnInitiator` in `packages/contracts/src/access/principals.ts`,
 `packages/db/src/turn-initiator.ts`, and the producer transitions in
-`packages/db/src/index.ts` / `packages/db/src/session-queue-commands.ts`.
+`packages/db/src/sessions/` / `packages/db/src/session-queue-commands.ts`.
 
 Every session response carries a frozen `createdBy` principal and every turn
 response carries its own frozen `initiator`. They are deliberately different
@@ -921,7 +978,7 @@ successor attempt.
 
 Canonical sources: `@opengeni/tool-gateway`,
 `prepareWorkspaceToolGatewayTools` in `@opengeni/runtime/workspace-tool-gateway`,
-and the current-human adapters in `apps/api/src/workspace-tool-gateway.ts`.
+and the current-human adapters in `apps/api/src/workspace-tool-gateway/`.
 
 Runtime preparation is the one provider-assembly seam for enabled first-party
 and integration tools. Model MCP, Codemode, current-human MCP, HTTP/SDK, and
@@ -1026,7 +1083,7 @@ publications with the `OpenGeniClient` methods in
 ### Session Authorization
 
 Canonical sources: `SessionAuthorizationPort` in
-`packages/contracts/src/index.ts`, the enforcement helpers in
+`packages/contracts/src/sessions/authorization.ts`, the enforcement helpers in
 `packages/core/src/session-authorization.ts`, and the mounted HTTP/MCP/SSE
 surfaces in `apps/api/src/`.
 
@@ -1132,7 +1189,7 @@ freezes an ordinary personal-connection delegation onto the causal turn. See
 
 ### Tenancy / Bootstrap Workspace
 
-Canonical source: `bootstrapWorkspace` in `packages/db/src/index.ts`.
+Canonical source: `bootstrapWorkspace` in `packages/db/src/workspaces/provisioning.ts`.
 
 `bootstrapWorkspace(db, input)` receives external account/workspace identifiers, display names, a subject id/label, and optional permission arrays. It creates or updates the account, workspace, and membership rows, then returns an `AccessContext`.
 
@@ -1140,7 +1197,7 @@ The workspace remains the operational boundary. Route and core code must use the
 
 ### Entitlements / Admit Run
 
-Canonical sources: `EntitlementsPort` in `packages/contracts/src/index.ts`, core `checkLimit`/`requireLimit` in `packages/core/src/billing/limits.ts`, worker-side `ensureRunAllowed` in `apps/worker/src/activities/agent-turn/admission.ts`.
+Canonical sources: `EntitlementsPort` in `packages/contracts/src/billing/limits.ts`, core `checkLimit`/`requireLimit` in `packages/core/src/billing/limits.ts`, worker-side `ensureRunAllowed` in `apps/worker/src/activities/agent-turn/admission.ts`.
 
 `EntitlementsPort` is:
 
@@ -1159,7 +1216,7 @@ When bound on the worker through `ActivityDependencies.entitlements`, `admitRun`
 
 ### Connection Credentials
 
-Canonical sources: `ConnectionCredentialsPort` in `packages/contracts/src/index.ts`,
+Canonical sources: `ConnectionCredentialsPort` in `packages/contracts/src/connections/credentials-port.ts`,
 the worker consumers in `apps/worker/src/activities/`, and the exact attempt
 catalog/dispatcher in `packages/runtime` and
 `apps/worker/src/activities/codemode-dispatcher.ts`.
@@ -1431,7 +1488,7 @@ selection, refresh, and migration behavior.
 `runCredentials` has no standalone fallback because ordinary standalone sandbox
 credentials come from `{{secret:…}}` references and existing lifecycle hooks. This port does
 **not** supply the first-party MCP delegated token: `firstPartyMcpRequestInit` in
-`packages/runtime/src/index.ts` self-mints the `ogd_` bearer with
+`packages/runtime/src/mcp/request-auth.ts` self-mints the `ogd_` bearer with
 `signDelegatedAccessToken(settings.delegationSecret, ...)`.
 
 An embedded host can narrow a root session with
@@ -1528,7 +1585,7 @@ that the broker audience-checks.
 
 ### Persistence
 
-Canonical sources: `packages/db/src/index.ts`, `packages/db/src/migrate.ts`, `packages/db/src/provision-roles.ts`, and `dbSearchPath` in `packages/config/src/index.ts`.
+Canonical sources: `packages/db/src/database.ts`, `packages/db/src/migrate.ts`, `packages/db/src/provision-roles.ts`, and `dbSearchPath` in `packages/config/src/settings/environment-access.ts`.
 
 Standalone uses `createDb(settings.databaseUrl)` and no search-path override. Embedded hosts can use:
 
@@ -1617,7 +1674,7 @@ unambiguous; the lower-level factory retains standalone defaults.
 ### Temporal transport
 
 Canonical source: `temporalConnectionOptions(settings)` in
-`packages/config/src/index.ts`. The API workflow client, worker native
+`packages/config/src/settings/temporal.ts`. The API workflow client, worker native
 connection, workflow signaler, and engine schedule clients all use this one
 policy.
 
@@ -1639,8 +1696,8 @@ write them into a sandbox.
 ### Durable host event and usage export
 
 Canonical sources: the `HostEventSink` / `HostUsageSink` contracts in
-`packages/contracts/src/index.ts`, the host-export repository API in
-`packages/db/src/index.ts`, migrations `0097_host_export_outbox.sql` and
+`packages/contracts/src/host-export/host-export.ts`, the host-export repository API in
+`packages/db/src/host-exports.ts`, migrations `0097_host_export_outbox.sql` and
 `0103_host_export_root_session.sql`, the immutable maintenance backfill in
 `0104_host_export_root_session_backfill.sql`, the forward-only validation and
 registration repair in `0107_host_export_lineage_contract.sql`, and
@@ -1789,7 +1846,7 @@ events in that interval are deliberately not recoverable. Normal deploys must us
 
 Canonical sources: `PRODUCT_LIFECYCLE_FACT_ATTRIBUTES` in
 `packages/contracts/src/product-lifecycle-facts.ts`, the `HostLifecycleFactExport` contract in
-`packages/contracts/src/index.ts`, and migrations `0532_product_lifecycle_fact_export.sql` and
+`packages/contracts/src/host-export/host-export.ts`, and migrations `0532_product_lifecycle_fact_export.sql` and
 `0565_usage_analytics_presence_and_facts.sql`.
 
 A third export kind, `lifecycle_fact`, carries one content-free fact per person-level product

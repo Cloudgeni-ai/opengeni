@@ -14,9 +14,9 @@ import { type Database, setSubjectRlsContext, withRlsContext } from "./database"
 import {
   subscriptionCoreClaudeCustomModelAdmitted,
   type SubscriptionCoreClaudeAdmissionCarrier,
-} from "./subscription-core-claude-reads";
+} from "./subscription-core-claude-admission";
 import { decryptEnvironmentValue } from "./environment-crypto";
-import { defaultModelRequestHash } from "./model-catalog";
+import { canonicalJson, defaultModelRequestHash, sameModelDefinition } from "./model-catalog";
 import * as schema from "./schema";
 import type {
   ConnectedModelAzureDeployment,
@@ -150,6 +150,12 @@ export type OrganizationModelProviderCustomModel = {
    * and Azure OpenAI only) for a model that only serves the embeddings endpoint.
    */
   kind: OrganizationCustomModelKind;
+  /**
+   * The model's own live definition (`ModelDefinitionSchema` in
+   * @opengeni/config), validated before it is stored; null when it keeps
+   * the deployment and compiled definition.
+   */
+  definition: Record<string, unknown> | null;
   version: number;
   retiredAt: Date | null;
   createdAt: Date;
@@ -309,6 +315,7 @@ export function mapOrganizationModelProviderCustomModel(
     listPricing: row.listPricing,
     listPricingAzureDeployment: row.priceBasisModelId ? row.priceBasisAzureDeployment : null,
     kind: row.kind,
+    definition: row.definition ?? null,
     version: row.version,
     retiredAt: row.retiredAt,
     createdAt: row.createdAt,
@@ -1078,6 +1085,8 @@ export async function createOrganizationModelProviderCustomModel(
      * request identity, so a replay returns the first result.
      */
     listPrice?: ConnectedModelListPrice;
+    /** The model's own live definition, validated by the caller. */
+    definition?: Record<string, unknown>;
   },
 ): Promise<OrganizationModelProviderCustomModel> {
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
@@ -1089,6 +1098,8 @@ export async function createOrganizationModelProviderCustomModel(
       label: input.label ?? null,
       // Present only for embedding models, so every chat model keeps its hash.
       ...(input.kind === "embedding" ? { kind: "embedding" } : {}),
+      // Present only with a definition, so every other request keeps its hash.
+      ...(input.definition !== undefined ? { definition: canonicalJson(input.definition) } : {}),
     });
     const [replay] = await scopedDb
       .select()
@@ -1143,6 +1154,7 @@ export async function createOrganizationModelProviderCustomModel(
         upstreamModelId: input.upstreamModelId,
         label: input.label ?? null,
         kind: input.kind ?? "chat",
+        ...(input.definition !== undefined ? { definition: input.definition } : {}),
         ...(input.listPrice !== undefined &&
         (input.providerKind === "openai" || input.providerKind === "azure_openai")
           ? connectedModelListPriceColumns(input.listPrice)
@@ -1288,6 +1300,55 @@ export function sameListPricing(
     left.cacheWriteMicrosPerMillionTokens === right.cacheWriteMicrosPerMillionTokens &&
     left.outputMicrosPerMillionTokens === right.outputMicrosPerMillionTokens
   );
+}
+
+/**
+ * Set (or with null, clear) an organization custom model's own live
+ * definition, validated by the caller. Compare-and-set on `expectedVersion`;
+ * repeating the write that produced the current version returns it.
+ */
+export async function setOrganizationModelProviderCustomModelDefinition(
+  db: Database,
+  input: {
+    organizationId: string;
+    actorSubjectId: string;
+    providerKind: OrganizationModelCatalogProviderKind;
+    customModelId: string;
+    expectedVersion: number;
+    definition: Record<string, unknown> | null;
+  },
+): Promise<OrganizationModelProviderCustomModel> {
+  return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
+    const models = schema.organizationModelProviderCustomModels;
+    await scopedDb.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider-models:${input.organizationId}:${input.providerKind}`}, 0))`,
+    );
+    const [current] = await scopedDb
+      .select()
+      .from(models)
+      .where(
+        and(
+          eq(models.accountId, input.organizationId),
+          eq(models.providerKind, input.providerKind),
+          isNull(models.connectionId),
+          eq(models.id, input.customModelId),
+          isNull(models.retiredAt),
+        ),
+      )
+      .limit(1);
+    if (!current) throw new OrganizationModelProviderConflictError();
+    const unchanged = sameModelDefinition(current.definition, input.definition);
+    if (current.version === input.expectedVersion + 1 && unchanged) return mapModel(current);
+    if (current.version !== input.expectedVersion)
+      throw new OrganizationModelProviderConflictError();
+    const [row] = await scopedDb
+      .update(models)
+      .set({ definition: input.definition, version: current.version + 1, updatedAt: new Date() })
+      .where(and(eq(models.id, current.id), eq(models.version, current.version)))
+      .returning();
+    if (!row) throw new OrganizationModelProviderConflictError();
+    return mapModel(row);
+  });
 }
 
 /** {@link setOrganizationCustomModelListPriceInScope} for an OpenAI model or Azure deployment. */

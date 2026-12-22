@@ -24,7 +24,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
 import { assertAnthropicApiKey } from "../claude-workspace-connection";
-import { requireOrganizationCodexHuman } from "./codex";
+import { requireOrganizationCodexHuman } from "./codex/authority";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parseRequestBody } from "../http/request-body";
 

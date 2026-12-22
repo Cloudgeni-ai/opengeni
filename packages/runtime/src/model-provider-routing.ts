@@ -3,7 +3,12 @@ import {
   REASONING_EFFORT_LEVELS,
   type ReasoningEffort,
 } from "@opengeni/contracts";
-import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
+import type {
+  ClaudeNativeModelProfile,
+  ConfiguredModel,
+  ResolvedModelProvider,
+  Settings,
+} from "@opengeni/config";
 import {
   BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
@@ -26,7 +31,6 @@ import {
   type ResponseStreamEvent,
 } from "@openai/agents";
 import OpenAI, { APIError } from "openai";
-import { withModelProviderConnections } from "@opengeni/network";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { projectChatToolImages } from "./chat-tool-images";
 import {
@@ -52,7 +56,7 @@ import {
   withChatReasoning,
   type ChatReasoning,
 } from "./chat-reasoning";
-import { instrumentedModelFetch } from "./model-provider-client";
+import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
 import { modelRouteReporter } from "./model-request-capture";
 import { RouteFallbackModel, type ModelRouteFallback } from "./model-route-fallback";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
@@ -767,17 +771,15 @@ export function buildModelInstance(
   modelId: string,
   residency: InferenceResidencyRequirement | null = null,
   declaredReasoning?: DeclaredModelReasoning,
+  /** The configured model's resolved Claude profile (a live definition's, else compiled). */
+  claudeProfile?: ClaudeNativeModelProfile,
 ): Model {
   if (provider.api === "anthropic-messages")
     return new AnthropicMessagesModel(
       provider,
       modelId,
-      instrumentedModelFetch(
-        provider.id,
-        withModelProviderConnections(globalThis.fetch),
-        false,
-        residency,
-      ),
+      instrumentedModelFetch(provider.id, anthropicMessagesFetch(provider), false, residency),
+      claudeProfile,
     );
   return provider.api === "chat"
     ? new OpenGeniChatCompletionsModel(client, modelId, declaredReasoning, provider.id)
@@ -839,6 +841,7 @@ export function resolveTurnModel(
       resolved.model.upstreamModelId,
       inferenceResidencyRequirement(settings),
       declaredReasoningFor(resolved.provider, resolved.model),
+      resolved.model.claudeProfile,
     ),
     configured: resolved.model,
   };
@@ -969,6 +972,9 @@ export class MultiProviderModelProvider implements ModelProvider {
           model: resolved.model,
           modelId: resolved.configured.upstreamModelId,
           residency: resolved.configured.residency,
+          ...(resolved.configured.claudeProfile
+            ? { claudeProfile: resolved.configured.claudeProfile }
+            : {}),
         };
       }
       // A `codex/<slug>` id only resolves when the per-workspace worker overlay
@@ -1030,6 +1036,8 @@ export type ModelProviderBinding = {
   modelId: string;
   /** The residency record of the route that serves the binding (never from a name). */
   residency: ConfiguredModel["residency"];
+  /** The resolved Claude profile of the bound model, when it has one. */
+  claudeProfile?: ClaudeNativeModelProfile;
 };
 
 function settingsForRunScopedModelResolution(settings: Settings, modelName: string): Settings {

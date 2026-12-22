@@ -5,7 +5,7 @@ import { bootstrapWorkspace, createDb, createSession, withRlsContext } from "../
 import {
   commandOutputPageQuery,
   readSessionBackgroundCommandOutput,
-} from "../src/session-background-commands";
+} from "../src/session-background-commands/output-pages";
 import { commandOutputClientEventIdPrefix } from "../src/session-command-output";
 
 let shared: SharedTestDatabase;

@@ -26,7 +26,8 @@ One JSON file, named `<title>.opengeni-app.json`:
 | `exportedAt` | ISO time of the export |
 | `app` | `title`, `description`, `html` of the current version, its retained editable `source` when it has one, a [multi-file](published-sites.md) build's `assets` (`{ files: [{ path, base64 }] }`, the same shape as an asset upload), and its [server code](#server-code) as `server` |
 | `tools` | The tools the version requests ([requested tools](published-sites.md)), as connector-level entries: the author's account routes become their connector (`connectorToolIdentities` in `apps/api/src/site-tool-routing.ts`) |
-| `data.collections` | Site Data collection definitions (name, access mode, schema), no records |
+| `data.collections` | Site Data collection definitions (name, access mode, schema, `audience`), no records |
+| `sql.audience` | Who the app's database is for (`app` or `members`; see [Who data is for](#who-data-is-for)) |
 | `sql.migrations` | Site SQL migrations in applied order (`name`, `sql`) |
 | `sql.queries` | Site SQL named queries (`name`, `sql`, access, parameters) |
 | `syncs` | Data sync definitions, as plain objects (see [Syncs](#syncs)) |
@@ -95,9 +96,11 @@ Steps, each reported rather than failing the install:
    package's version, with the person as owner. The copy's files get their
    own token. Record the package's `packageId` on the app.
 2. Define the collections.
-3. If Site SQL is available: enable it, apply the migrations in order (an
-   existing migration name is skipped; the first failure stops the rest), then
-   define the queries. Otherwise every SQL part is listed in `notInstalled`.
+3. If the package has migrations, queries or demo rows and Site SQL is available: turn
+   the database on with the package's audience, apply the migrations in order
+   (an existing migration name is skipped; the first failure stops the rest),
+   then define the queries. Otherwise every SQL part is listed in
+   `notInstalled`. An audience alone creates no database.
 4. Create the syncs, paused, through the syncs hook.
 5. Add the sidebar links for the new app: to the workspace default when the
    installer is a workspace admin and the app is shared with the workspace,
@@ -123,8 +126,8 @@ accounts; nothing from the author's connections is packaged.
 
 `POST /v1/workspaces/:workspaceId/published-artifacts/:artifactId/package/upgrade`
 (`artifacts:publish` and manager of the app). Body
-`{ package | previous: <saved state id> | true, dryRun?, allowDestructive?, idempotencyKey? }`
-(exactly one of `package` and `previous`; see [Updates and going
+`{ package | previous: <saved state id> | true | skipPrevious: <saved state id>, dryRun?, allowDestructive?, idempotencyKey? }`
+(exactly one of `package`, `previous` and `skipPrevious`; see [Updates and going
 back](#updates-and-going-back)). Returns 200 with
 `{ app, dryRun, applied, plan, upgraded, notUpgraded }`. Code:
 `apps/api/src/app-packages/upgrade.ts`.
@@ -160,18 +163,23 @@ Rules:
 - **Destructive changes need `allowDestructive: true`.** New migrations whose
   SQL could delete, overwrite or rename data (`DROP` of a table or column,
   `ALTER … DROP` or `RENAME`, `DELETE`, `UPDATE`, `REPLACE`, `TRUNCATE`;
-  `siteSqlDestructiveChanges` in `packages/contracts/src/site-sql.ts`), and
-  changes to what guests of a public app can do. Without it the request is
+  `siteSqlDestructiveChanges` in `packages/contracts/src/site-sql.ts`),
+  changes to what guests of a public app can do, and limiting a collection or
+  the database to workspace members ([Who data is for](#who-data-is-for)). Without it the request is
   refused with 409 and the plan in `error.details.plan`, before anything runs.
 - **Conflicts stop it.** A known migration name with different SQL, a change
   of who can read and write a collection that has records (Site Data allows
   that only while it is empty), an archived app, or database changes where
-  Site SQL isn't available. The request is refused with 409 and nothing is
-  applied, even with `allowDestructive`.
-- **Order.** New and changed collections, then the database (turned on if
-  needed; new migrations in order, stopping at the first failure, which also
-  skips the queries and the new version), new and changed queries, the new
-  version, removed queries, then syncs.
+  Site SQL isn't available (a change of the database's audience counts), or
+  opening a members-only collection or database that holds data. The request
+  is refused with 409 and nothing is applied, even with `allowDestructive`.
+- **Order.** The app is saved to go back to when the upgrade changes
+  anything (not when going back). Then the database's audience, before any other write (when it fails,
+  nothing else runs), new and changed collections, then the database (turned
+  on only when new migrations or queries need it; new migrations in order,
+  stopping at the first failure, which also skips the queries and the new
+  version), new and changed queries, the new version, removed queries, then
+  syncs.
 - **Retries.** The same key publishes the version once, and every step skips
   what is already done, so retrying completes a partial upgrade. A retry plans
   against the upgraded app, so its `upgraded` lists only what was still left.
@@ -185,6 +193,60 @@ Rules:
 - **Agents** may only declare tools their chat has: added tools it lacks are
   left out and reported; when it lacks a tool the app already uses, the
   upgrade is refused (upgrade from the console instead).
+
+## Who data is for
+
+Each collection and the app's database carry an `audience`: `app` (everyone
+the app reaches) or `members` (only signed-in workspace members); see [Data
+from shared accounts](app-server-code.md#data-from-shared-accounts). Export
+writes each audience that was set; a target whose audience was never set
+(read as `app`) is exported without one, so installing it infers as below.
+Code: `apps/api/src/app-packages/audience.ts` and
+`sql-audience.ts`.
+
+- **Packages from before audiences** state none. Their shared-account data was
+  kept to members who may use its connector by stored marks, whatever the
+  target said, so install and upgrade make each target the package fills with
+  such data `members`: the target of a shared sync of a connected tool, and the
+  target of a sync of server code with tools or vault secrets. Syncs are read
+  as install reads them (`readAppSyncDefinition`: shared mode by default, a
+  table target's collection), and a sync that can't be read limits nothing,
+  since it isn't installed. Collections the code writes directly, such as a
+  guest form it never writes, keep none set (read as `app`): the code's first
+  write makes the one it writes `members`. An audience the package states is
+  set as stated, so a stated `app` is an explicit choice that a shared sync
+  can't fill (such a sync is listed in `notInstalled`).
+- **One plan.** Install, an upgrade's dry run and its apply follow the same
+  plan, so what a dry run shows is what runs.
+- **An audience is a setting, never a reason to have a database.** A package
+  without migrations or queries creates no database, and a database that is
+  turned off stays off; its audience is set on the row that exists. A
+  database the package's migrations or queries create gets the package's
+  audience in the same change that turns it on.
+- **Narrowing** (to `members`) hides records or rows from people who see
+  them now: in an upgrade it is destructive and needs `allowDestructive`, and
+  the app is saved to go back to first. It needs no database gateway, but
+  an upgrade still stops (409) where app databases aren't offered.
+- **Widening** (to `app`) works only while the target is empty. With records
+  or rows, or a database that can't be checked, an upgrade stops before
+  anything is written (a conflict); an empty target widens as a plain change.
+- **Stating `app`** for a target never set opens nothing, but a shared sync
+  can no longer fill it, so it is a change like any other: listed in the plan
+  (`plan.sqlAudience` with `current: null` for the database), and the app is
+  saved to go back to first.
+- **Going back** (`previous`) restores the audiences the saved state set,
+  except that a members-only target that holds data stays members-only,
+  listed in `problems`, so going back restores the rest and opens nothing.
+  A saved state that set none (from before audiences, or before one was
+  chosen) can't restore "never set": going back keeps the choice made since,
+  in either direction, and says so in `problems`. When that leaves nothing to
+  restore from a saved state, the dialog says so and offers **Move past it**,
+  an explicit step (`skipPrevious`, below) that only marks that saved state
+  so going back again reaches the one before; a package or update the app
+  already matches has nothing to do.
+- **Order.** The database's audience goes before every other write, and
+  where app databases aren't offered a change of it stops the upgrade (409)
+  before anything runs.
 
 ## Server code
 
@@ -214,7 +276,7 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   isn't one of the installer's accounts here (one from the workspace the
   package came from) is bound to the one connector the code declares the
   same tool for (`appServerAccountRouteBindings` in
-  `apps/api/src/app-server/service.ts`), and the binding is stored on the
+  `apps/api/src/app-server/`), and the binding is stored on the
   version's server manifest as `accountRoutes` (`{ "account-<hex>":
   "<connector>" }`; the digest still covers only the code). Runs route the
   route's calls through that connector's shared account
@@ -398,7 +460,24 @@ with its `packageVersion`, `archived`, `customized`, its Skills (each with
   request's key, so going back again reaches the one before and a retry of
   the same request (same `idempotencyKey`) applies the same one once. With
   none it answers 409. Data is never rolled back: migrations already run
-  stay, and so do Skills and automations added since.
+  stay, and so do Skills and automations added since. A saved state without
+  a package version takes the app's away; the plan's `packageVersion` shows
+  it (the dialog: "Version 1.0.0 → without a number"), while a package
+  without one keeps the app's.
+- **Moving past** a saved state (`skipPrevious: <saved state id>` instead of
+  `previous`, with an `idempotencyKey`): the API plans going back to it again
+  and, only when that would change nothing now (no change, conflict or
+  destructive entry), marks it gone back to by this request. It applies
+  nothing: no version, files, package version or data. When it would change
+  something, for example because the app changed since the dialog planned
+  it, it answers 409 with the plan and marks nothing. Every attempt plans
+  again: a retry with the same key succeeds while going back still changes
+  nothing, and answers 409 once the app has changed so that it would; one
+  another request already went back to or moved past answers 409. The
+  dialog offers **Move past it** only for such a plan: one with a conflict
+  keeps Restore disabled, and one with a destructive entry (such as another
+  app's package) is an ordinary Restore behind its confirmation. Older
+  servers refuse the field (422).
 
 ## Console
 
@@ -408,7 +487,7 @@ added yet. Header actions: **New app**, and a ⋯ menu with **Install from file*
 (for people who can publish). Nothing installs on a click: choosing a ready-made app or a
 file opens one page or dialog first. A ready-made app opens its Enable page
 (`/workspaces/<id>/enable?app=<key>`, docs/agents.md#enable), the one place it
-is added, also from Get started and the first-run sidebar: the app's
+is added, also from the first-run sidebar: the app's
 description and a [preview](#preview), what it adds (the app, each Skill with
 its one line, automations added off), demo data when the package has some,
 and **Turn on**, which installs it with `installAppPackage` under the

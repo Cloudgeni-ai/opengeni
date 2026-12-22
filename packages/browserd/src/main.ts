@@ -17,7 +17,8 @@ import {
 import { ComputerSupervisor } from "./computer-supervisor";
 import { createCuaComputerDriver } from "./cua/factory";
 import { nativeLinuxDesktopSession } from "./linux-desktop-session";
-import { BrowserControlServer, type ControllerFailureContext } from "./server";
+import { BrowserControlServer } from "./server";
+import { type ControllerFailureContext } from "./server/types";
 import { BrowserSupervisor } from "./supervisor";
 import { retainControllerDiagnostic } from "./controller-diagnostics";
 

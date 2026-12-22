@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import {
-  evaluateRuntimeDatabasePosture,
   FORCE_RLS_TABLES,
   NON_RLS_RUNTIME_TABLES,
   PROTECTED_NO_DIRECT_DML_TABLES,
-  RUNTIME_ALLOWANCE_PRIVATE_TABLES,
   RUNTIME_DML_TABLES,
   RUNTIME_FULL_DML_TABLES,
   RUNTIME_READ_INSERT_TABLES,
@@ -14,27 +13,36 @@ import {
   RUNTIME_READ_UPDATE_DELETE_TABLES,
   RUNTIME_READ_UPDATE_TABLES,
   RUNTIME_TABLE_PRIVILEGES,
+} from "../src/runtime-posture/tables";
+import { RUNTIME_ALLOWANCE_PRIVATE_TABLES } from "../src/runtime-posture/private-tables";
+import {
   RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
   RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES,
   RUNTIME_TARGET_SCHEMA_INVOKER_ROUTINES,
   RUNTIME_TARGET_SCHEMA_PUBLIC_POLICY_PREDICATE_ROUTINES,
+} from "../src/runtime-posture/target-schema-routines";
+import {
   SUBSCRIPTION_AUTHORITY_COMPAT_OWNER_ROUTINES,
   SUBSCRIPTION_AUTHORITY_FENCE_OWNER_ROUTINES,
   SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES,
   SUBSCRIPTION_CORE_PRECURSOR_OWNER_ROUTINES,
   SUBSCRIPTION_M3_OWNER_ONLY_PRIVATE_ROUTINES,
   SUBSCRIPTION_M3_PRECURSOR_PRIVATE_ROUTINES,
+  SUBSCRIPTION_CODEX_TWIN_PRIVATE_ROUTINES,
+} from "../src/runtime-posture/subscription-objects";
+import {
   SANDBOX_FILE_PUBLICATION_RUNTIME_ROUTINES,
   ARTIFACT_PIN_RUNTIME_ROUTINES,
   SCHEDULED_SLACK_BOT_MESSAGE_RUNTIME_ROUTINES,
   ORGANIZATION_SIGNUP_USE_CASE_RUNTIME_ROUTINES,
   SLACK_FILE_UPLOAD_OPERATIONS_TABLE,
-  SUBSCRIPTION_CODEX_TWIN_PRIVATE_ROUTINES,
+} from "../src/runtime-posture/authority-routines";
+import {
   type RuntimeDatabasePosture,
   type RuntimeDatabasePostureOptions,
   type RuntimePrivateTablePosture,
   type RuntimeTablePosture,
-} from "../src/runtime-posture";
+} from "../src/runtime-posture/types";
 // Namespace access for the owner-routine lists, which other open PRs import
 // by name in the list above: a merge must not duplicate an imported binding.
 import * as runtimePosture from "../src/runtime-posture";
@@ -4490,6 +4498,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "activity_dirty_hours",
     "activity_scopes",
     "activity_seed",
+    "subscription_pool_notices",
+    "subscription_pool_notice_sweep",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4612,6 +4622,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "sandbox_fleet_warm_boxes_v1()",
       "discard_refused_session_create_v1(uuid, uuid)",
       "sync_subscription_relogin_notice_v1(uuid)",
+      "claim_subscription_pool_notice_sweep_v1(integer)",
+      "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "sync_scheduled_task_blocker_inbox_notice_v1(uuid)",
@@ -4647,6 +4659,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "end_agent_call_rings_v1(uuid)",
       "discard_refused_session_create_v1(uuid, uuid)",
       "sync_subscription_relogin_notice_v1(uuid)",
+      "claim_subscription_pool_notice_sweep_v1(integer)",
+      "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "summarize_automation_inventory_v1()",

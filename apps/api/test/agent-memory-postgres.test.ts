@@ -26,7 +26,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { prepareAgentChatCreate } from "../src/agent-chats";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
-import { listSlackAgentChatsForSession } from "../src/integrations/slack-interactions";
+import { listSlackAgentChatsForSession } from "../src/integrations/slack-interactions/agent-handoff";
 import { registerKnowledgeEntryTools } from "../src/mcp/knowledge-entries";
 
 let shared: SharedTestDatabase | null = null;

@@ -2,7 +2,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { withSessionActivityRlsContext, type Database } from "./database";
 import { sessionQueueIsEmptyInTransaction } from "./empty-session-queue";
 import { withLosslessContentWriteVersion } from "./lossless-json";
-import { evaluateSessionControl, lockSessionEventWriteRows } from "./session-control";
+import { evaluateSessionControl } from "./session-control/effective-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import * as schema from "./schema";
 
 export type UnstartedQueueRetirementTarget = {

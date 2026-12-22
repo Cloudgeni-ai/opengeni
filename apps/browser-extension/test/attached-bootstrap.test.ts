@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import {
-  AttachedChromeCdpConnection,
-  attachedChromePageRestriction,
-} from "../../../packages/browserd/src/attached-cdp";
+import { AttachedChromeCdpConnection } from "../../../packages/browserd/src/attached-cdp";
+import { attachedChromePageRestriction } from "../../../packages/browserd/src/attached-cdp/restricted-pages";
 import { attachedTab, tabUnavailableReason } from "../src/protocol";
 
 test("blank CDP bootstrap stays discoverable through the installed extension policy", async () => {

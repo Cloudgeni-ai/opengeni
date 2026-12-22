@@ -41,7 +41,10 @@ function Preview() {
     mcpServerIds: new Set(initial.map((s) => s.id)),
     firstPartyToolIds: new Set(["session_get", "memory_search"]),
   });
-  const [connectorCustomizing, setConnectorCustomizing] = useState(false);
+  // `?customizing` starts with tools picked for this chat, so both actions show.
+  const [connectorCustomizing, setConnectorCustomizing] = useState(() =>
+    new URLSearchParams(window.location.search).has("customizing"),
+  );
   const [status, setStatus] = useState("Preview connections use sample data.");
   const [choices, setChoices] = useState<ConnectionAccountChoices>({});
   return (
@@ -72,6 +75,7 @@ function Preview() {
               selection={selection}
               connectorCustomizing={connectorCustomizing}
               onConnectorCustomizingChange={setConnectorCustomizing}
+              onManageConnectors={() => undefined}
               onToolSelectionChange={setSelection}
               connectorActions={{
                 accountControls: {

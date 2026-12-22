@@ -7,7 +7,7 @@ import { createApp, type AppDependencies } from "../src/app";
 import { HTTPException } from "hono/http-exception";
 import { parseRequestJson, parseRequestQuery } from "../src/http/request-body";
 import { validatedAllowedToolIds } from "../src/routes/api-integrations";
-import { workspaceUpdateRequestsSettings } from "../src/routes/workspaces";
+import { workspaceUpdateRequestsSettings } from "../src/routes/workspaces/requests";
 
 const WORKSPACE = "00000000-0000-4000-8000-000000000001";
 const SESSION = "00000000-0000-4000-8000-000000000002";

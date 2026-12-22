@@ -10,7 +10,7 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { Observability } from "@opengeni/observability";
 import { startWakeablePump } from "./queue-wake-pump";
-import { dropSiteSqlDatabases } from "./site-sql/service";
+import { dropSiteSqlDatabases } from "./site-sql/manage";
 
 /**
  * Removes a deleted workspace's objects outside Postgres (docs/site-data.md,

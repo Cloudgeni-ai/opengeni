@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { moduleSource } from "../packages/testing/src/module-source";
 
 // ---------------------------------------------------------------------------
 // Session-visibility contract stabilization (organization-tenancy slice 10).
@@ -52,7 +53,8 @@ const AUTHORIZATION_OPERATIONS = ["session.visibility.write", "session.fork.crea
 const ADAPTER_CALLER_ALLOWLIST = new Set(["packages/core/src/application/session-tenancy.ts"]);
 const AUTHORIZATION_CALLER_ALLOWLIST = new Set([
   "packages/core/src/application/session-tenancy.ts",
-  "apps/api/src/routes/sessions.ts",
+  "apps/api/src/routes/sessions/access.ts",
+  "apps/api/src/routes/sessions/http-responses.ts",
 ]);
 
 /** Files allowed to name the SQL entry points: origin definition, later body
@@ -105,7 +107,7 @@ describe("session visibility and fork product activation stays on its exact publ
       "utf8",
     );
     expect(workReader).toContain("session_visibility_foreign_authority_items");
-    const posture = await readFile(join(repo, "packages/db/src/runtime-posture.ts"), "utf8");
+    const posture = moduleSource("packages/db/src/runtime-posture");
     for (const marker of SQL_ENTRY_POINTS) {
       expect(posture).toContain(marker);
     }
@@ -117,7 +119,10 @@ describe("session visibility and fork product activation stays on its exact publ
   });
 
   test("the two authorization operations are enforced only by core and the HTTP classifier", async () => {
-    const contracts = await readFile(join(repo, "packages/contracts/src/index.ts"), "utf8");
+    const contracts = await readFile(
+      join(repo, "packages/contracts/src/sessions/authorization.ts"),
+      "utf8",
+    );
     for (const operation of AUTHORIZATION_OPERATIONS) {
       expect(contracts).toContain(operation);
     }
@@ -157,7 +162,11 @@ test("Teams message admission and private creation have exactly one trusted prod
   const permitted = new Map([
     [
       "teamsConversation",
-      new Set(["apps/api/src/integrations/teams-bot.ts", "packages/core/src/domain/sessions.ts"]),
+      new Set([
+        "apps/api/src/integrations/teams-bot/activity.ts",
+        "apps/api/src/integrations/teams-bot/pump.ts",
+        "packages/core/src/domain/sessions.ts",
+      ]),
     ],
     [
       "authorizeTeamsConversationAdmission",

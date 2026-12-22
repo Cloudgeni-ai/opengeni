@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   failureOrigin,
+  isConnectionOwnedModelId,
   isCustomerEndpointMetricProvider,
   isCustomerManagedMetricProvider,
 } from "../src/failure-attribution";
@@ -246,4 +247,42 @@ test("subscription quota and sign-in refusals are external while lost authority 
       refusal: "access_lost",
     }),
   ).toBe("platform");
+});
+
+test("a turn admission refusal is the customer's plan whoever pays for the model", () => {
+  for (const code of [
+    "subscription_api_unavailable",
+    "account_denied",
+    "insufficient_credits",
+    "api_credits_required",
+    "subscription_plan_required",
+    "byok_paid_credit_required",
+    "byok_upgrade_required",
+    "monthly_agent_run_limit",
+    "monthly_token_limit",
+  ]) {
+    for (const customerManaged of [false, true]) {
+      expect(failureOrigin({ customerManaged, outcome: "failed", code })).toBe("customer_plan");
+    }
+  }
+});
+
+test("an unavailable model belongs to whoever owns its connection", () => {
+  expect(
+    failureOrigin({ customerManaged: true, outcome: "failed", code: "model_unavailable" }),
+  ).toBe("customer_provider");
+  expect(
+    failureOrigin({ customerManaged: false, outcome: "failed", code: "model_unavailable" }),
+  ).toBe("platform");
+  for (const id of [
+    "workspace-openrouter/acme/model",
+    "organization-gateway/openai/gpt-5",
+    "workspace-openai-0b6f3b52-5d0e-4d4c-9d8f-5f4b1d7c2a11/gpt-5",
+    "organization-compatible-abc/model",
+  ]) {
+    expect(isConnectionOwnedModelId(id)).toBe(true);
+  }
+  for (const id of ["gpt-5", "openrouter/acme/model", "codex/gpt-5", "claude/opus", "/x", null]) {
+    expect(isConnectionOwnedModelId(id)).toBe(false);
+  }
 });

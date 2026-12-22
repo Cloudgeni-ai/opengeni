@@ -5,26 +5,33 @@ import { CreateBrowserSessionRequest, type AccessGrant, type FileAsset } from "@
 import { HTTPException } from "hono/http-exception";
 import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
 import { testSettings } from "@opengeni/testing/settings";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 import { createApp } from "../src/app";
 import { ApiHttpError } from "../src/http/api-error";
 import { allowedCorsOrigin, validateInteractionRequestOrigin } from "../src/http/cors";
 import { USER_CONTENT_SECURITY_POLICY } from "../src/http/user-content";
 import {
   browserNeedsStandaloneDisplayStack,
-  browserFileAuthoritySubjectId,
   interactionActorForGrant,
+} from "../src/routes/browser-sessions/requests";
+import {
+  browserFileAuthoritySubjectId,
   requireAuthorizedBrowserUploadFiles,
+  browserUploadFilename,
+  stageBrowserUploadFiles,
+} from "../src/routes/browser-sessions/actions";
+import {
   parseBrowserScreenshotOptions,
   browserScreenshotResponse,
   browserScreenshotError,
+} from "../src/routes/browser-sessions/observation";
+import {
   browserTabDiagnosisError,
   browserRouteError,
-  browserCreateInput,
   agentBrowserClosingNotice,
-  withInitialView,
-  browserUploadFilename,
-  stageBrowserUploadFiles,
-} from "../src/routes/browser-sessions";
+} from "../src/routes/browser-sessions/errors";
+import { browserCreateInput } from "../src/routes/browser-sessions/collection";
+import { withInitialView } from "../src/routes/browser-sessions/targets";
 
 const routeUrl = new URL("../src/routes/browser-sessions.ts", import.meta.url);
 const appUrl = new URL("../src/app.ts", import.meta.url);
@@ -1542,8 +1549,8 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("existing managed browser control retains the durable provider instance across image upgrades", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const placement = source.slice(source.indexOf("async function withBrowserPlacement"));
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const placement = sourceUnit(source, "async function withBrowserPlacement");
     expect(placement).toContain("retainedInstanceId: expectedPlacementInstanceId");
     expect(placement).toContain('expectedPlacement?.kind === "sandbox_group"');
     expect(placement).toContain(
@@ -1551,10 +1558,7 @@ describe("BrowserSession route discipline", () => {
     );
     const channel = await readFile(new URL("../src/sandbox/channel-a.ts", import.meta.url), "utf8");
     expect(channel).toContain("retainedInstanceId: ctx.retainedInstanceId");
-    const holder = source.slice(
-      source.indexOf("async function ensureInteractionHolder"),
-      source.indexOf("async function releaseInteractionHolder"),
-    );
+    const holder = sourceUnit(source, "async function ensureInteractionHolder");
     expect(holder).toContain('imagePolicy: "new_creates_only"');
     expect(holder).toContain("expectedEpoch: placement.lease.leaseEpoch");
     expect(holder).toContain("rigVersionId: sourceSession.rigVersionId");
@@ -1664,7 +1668,7 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("registers the complete lifecycle, semantic control, diagnostics, and frame surface", async () => {
-    const source = await readFile(routeUrl, "utf8");
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
     for (const route of [
       '"/v1/workspaces/:workspaceId/attached-browsers"',
       '"/v1/workspaces/:workspaceId/attached-browsers/:deviceId"',
@@ -1704,10 +1708,8 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("authenticates before parsing and never places frame credentials in URLs", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const createStart = source.indexOf('app.post("/v1/workspaces/:workspaceId/browser-sessions"');
-    const createEnd = source.indexOf("app.get(", createStart);
-    const create = source.slice(createStart, createEnd);
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const create = sourceUnit(source, 'app.post("/v1/workspaces/:workspaceId/browser-sessions"');
     expect(create.indexOf("requireAccessGrant")).toBeGreaterThanOrEqual(0);
     expect(create.indexOf("requireAccessGrant")).toBeLessThan(
       create.indexOf("parseJsonBody(context, CreateBrowserSessionRequest)"),
@@ -1716,11 +1718,9 @@ describe("BrowserSession route discipline", () => {
     expect(source).toContain('kind: "relay"');
     expect(source).toContain("BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX");
     expect(source).not.toMatch(/url[^\n]*relayToken/u);
-    const attachment = source.slice(
-      source.indexOf(
-        '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/attachments"',
-      ),
-      source.indexOf('"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/heartbeat"'),
+    const attachment = sourceUnit(
+      source,
+      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/attachments"',
     );
     const access = /\brequireInteractionAttachmentAccess\(\s*context,\s*deps,?\s*\)/.exec(
       attachment,
@@ -1737,10 +1737,8 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("rejects archived identities before acquiring a browser placement", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const createStart = source.indexOf('app.post("/v1/workspaces/:workspaceId/browser-sessions"');
-    const createEnd = source.indexOf("app.get(", createStart);
-    const create = source.slice(createStart, createEnd);
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const create = sourceUnit(source, 'app.post("/v1/workspaces/:workspaceId/browser-sessions"');
     expect(create).toContain("await getBrowserIdentity(deps.db");
     expect(create.indexOf("await getBrowserIdentity(deps.db")).toBeLessThan(
       create.indexOf("await withBrowserPlacement("),
@@ -1749,24 +1747,19 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("routes attached-device BrowserSession end through the original placement fence", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const placement = source.slice(
-      source.indexOf("async function withBrowserPlacement"),
-      source.indexOf("async function withActiveBrowserController"),
-    );
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const placement = sourceUnit(source, "async function withBrowserPlacement");
     expect(placement).toContain("attachedEndPlacementInstanceId(");
     expect(source).toContain('operation === "browser.end" && expectedPlacementInstanceId');
   });
 
   test("keeps a browser its task left on another machine, with a final 409 that says where it is", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const placement = source.slice(
-      source.indexOf("async function withBrowserPlacement"),
-      source.indexOf("async function withActiveBrowserController"),
-    );
-    const active = source.slice(
-      source.indexOf("async function withActiveBrowserController"),
-      source.indexOf("async function browserControllerGone"),
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const placement = sourceUnit(source, "async function withBrowserPlacement");
+    const active = sourceUnit(
+      source,
+      "async function withActiveBrowserController<",
+      "async function withActiveBrowserControllerReads<",
     );
     // Using it while the task runs elsewhere must not end or retire it: the
     // task gets it back when it returns to that machine.
@@ -1778,11 +1771,13 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("admits every controller call through the durable generation fence", async () => {
-    const source = await readFile(routeUrl, "utf8");
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
     expect(source).toContain("touchBrowserSessionController(deps.db");
     expect(source).toContain("BrowserSession controller authority changed");
-    const activeController = source.slice(
-      source.indexOf("async function withActiveBrowserController"),
+    const activeController = sourceUnit(
+      source,
+      "async function withActiveBrowserController<",
+      "async function withActiveBrowserControllerReads<",
     );
     expect(activeController.indexOf("if (!admitted)")).toBeLessThan(
       activeController.indexOf("return await withBrowserPlacement("),
@@ -1790,10 +1785,11 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("shares attempt reads only until the controller call, and lets a denial win", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const active = source.slice(
-      source.indexOf("async function withActiveBrowserController"),
-      source.indexOf("async function browserControllerGone"),
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const active = sourceUnit(
+      source,
+      "async function withActiveBrowserController<",
+      "async function withActiveBrowserControllerReads<",
     );
     // The source-session check and Channel-A's machine-route check prove the
     // same live attempt back to back; the controller call and anything after
@@ -1812,27 +1808,20 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("serves no brokered credential fill route; logins use secret references in actions", async () => {
-    const source = await readFile(routeUrl, "utf8");
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
     expect(source).not.toContain("/protected-fill");
     expect(source).not.toContain("protectedAuth");
   });
 
   test("keeps provider auth durable while gating its hosted flow to humans", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const durable = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/auth-runs/:authRunId/external-auth"',
     );
-    const interactiveStart = source.indexOf(
+    const interactive = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/auth-runs/:authRunId/external-auth/interactive"',
-      start,
-    );
-    const durable = source.slice(start, interactiveStart);
-    const interactive = source.slice(
-      interactiveStart,
-      source.indexOf(
-        '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/auth-runs/:authRunId/verify"',
-        interactiveStart,
-      ),
     );
     expect(durable.indexOf("prepareExternalAuth")).toBeLessThan(
       durable.indexOf("dispatchExternalAuth"),
@@ -1852,15 +1841,11 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("stages upload bytes privately before the canonical browser action", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const route = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions"',
     );
-    const end = source.indexOf(
-      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/auth-runs"',
-      start,
-    );
-    const route = source.slice(start, end);
     expect(route).toContain('requireAccessGrant(context, deps, workspaceId, "files:read")');
     expect(route).not.toContain("getFiles(deps.db");
     expect(route).toContain("getFilesForSubject(deps.db");
@@ -1881,15 +1866,11 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("resolves agent secret references last, right before the canonical action", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const route = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions"',
     );
-    const end = source.indexOf(
-      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/auth-runs"',
-      start,
-    );
-    const route = source.slice(start, end);
     // The public command is validated before any reference is resolved.
     expect(route.indexOf("BrowserActionCommand.parse(commandFields)")).toBeLessThan(
       route.indexOf("resolveInteractionSecretValues"),
@@ -1919,15 +1900,11 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("counts the controller's failure reason but never returns it", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const route = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions"',
     );
-    const end = source.indexOf(
-      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/clipboard"',
-      start,
-    );
-    const route = source.slice(start, end);
     const stripped = route.indexOf("const { failureReason, ...result } = controllerResult;");
     expect(stripped).toBeGreaterThan(0);
     expect(route.replace(/\s/g, "")).toMatch(
@@ -1990,15 +1967,11 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("publishes one exact private download before one fenced workspace import", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const route = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/downloads/:downloadId/save"',
     );
-    const end = source.indexOf(
-      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/targets/:targetId/observation"',
-      start,
-    );
-    const route = source.slice(start, end);
     expect(route.indexOf("findBrowserDownloadSave")).toBeLessThan(
       route.indexOf("if (!objectStorage)"),
     );
@@ -2029,15 +2002,13 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("resolves linked browsers through the exact active ComputerSession placement", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const createStart = source.indexOf('app.post("/v1/workspaces/:workspaceId/browser-sessions"');
-    const createEnd = source.indexOf("app.get(", createStart);
-    const create = source.slice(createStart, createEnd);
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const create = sourceUnit(source, 'app.post("/v1/workspaces/:workspaceId/browser-sessions"');
     expect(create.indexOf("ensureLinkedComputerController")).toBeGreaterThanOrEqual(0);
     expect(create.indexOf("ensureLinkedComputerController")).toBeLessThan(
       create.indexOf("client.createSession"),
     );
-    const binding = source.slice(source.indexOf("async function ensureLinkedComputerController"));
+    const binding = sourceUnit(source, "async function ensureLinkedComputerController");
     expect(binding).toContain("sameInteractionPlacement");
     expect(binding).toContain("record.session.controller.placementInstanceId");
     expect(binding).toContain(
@@ -2050,7 +2021,7 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("records the display every controller launch reports, never the requested mode", async () => {
-    const source = await readFile(routeUrl, "utf8");
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
     // Every launch through the controller stores what that launch reported:
     // create, resume, in-place recovery of a lost controller, and continuing
     // an expired resume on its working copy. A new launch path must be added
@@ -2058,7 +2029,12 @@ describe("BrowserSession route discipline", () => {
     const launches = [...source.matchAll(/(\S+) = await client\.createSession\(/gu)].map(
       (match) => match[1],
     );
-    expect(launches).toEqual(["launch.result", "resumed.result", "recovered", "adopted.result"]);
+    expect(launches.sort()).toEqual([
+      "adopted.result",
+      "launch.result",
+      "recovered",
+      "resumed.result",
+    ]);
     const after = (marker: string, call: string) => {
       const start = source.indexOf(call, source.indexOf(marker));
       expect(start).toBeGreaterThan(0);
@@ -2066,8 +2042,7 @@ describe("BrowserSession route discipline", () => {
     };
     const activations = [...source.matchAll(/await activateBrowserSession\(deps\.db, \{/gu)];
     expect(activations).toHaveLength(2);
-    const createStart = source.indexOf('app.post("/v1/workspaces/:workspaceId/browser-sessions"');
-    const create = source.slice(createStart, source.indexOf("app.get(", createStart));
+    const create = sourceUnit(source, 'app.post("/v1/workspaces/:workspaceId/browser-sessions"');
     const createActivation = create.slice(create.indexOf("await activateBrowserSession("));
     expect(createActivation.slice(0, createActivation.indexOf("});"))).toContain(
       "display: launch.result?.display ?? null,",
@@ -2113,7 +2088,7 @@ describe("BrowserSession route discipline", () => {
       }),
     ).toBe(false);
 
-    const source = await readFile(routeUrl, "utf8");
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
     expect(source.match(/linkedComputer !== null,/gu)).toHaveLength(4);
     expect(source).toContain(
       'nativeBrowserControl: typeof session.ensureBrowserControl === "function"',
@@ -2121,15 +2096,11 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("publishes encrypted profile state only after durable dispatch", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const route = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/revisions"',
     );
-    const end = source.indexOf(
-      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end"',
-      start,
-    );
-    const route = source.slice(start, end);
     expect(route.indexOf("prepareBrowserRevisionPublication")).toBeGreaterThanOrEqual(0);
     expect(route.indexOf('prepared.kind === "completed"')).toBeLessThan(
       route.indexOf("const objectStorage = deps.objectStorage"),
@@ -2147,11 +2118,11 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("ends a browser whose controller is gone in the control plane, fenced by its generation", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const route = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end"',
     );
-    const route = source.slice(start, source.indexOf("async function withBrowserPlacement", start));
     const gone = route.indexOf("browserControllerGone(");
     expect(gone).toBeGreaterThan(route.indexOf("const binding = record.session.controller"));
     // The gone check runs before any controller dispatch, and the server-side
@@ -2169,16 +2140,16 @@ describe("BrowserSession route discipline", () => {
     );
     expect(completion).toContain("releaseInteractionHolder");
     expect(completion).toContain("releaseBrowserPasskeys");
-    const helper = source.slice(source.indexOf("async function browserControllerGone"));
+    const helper = sourceUnit(source, "async function browserControllerGone");
     expect(helper.slice(0, helper.indexOf("\n  }\n"))).toContain("interactionControllerGone(");
   });
 
   test("only the person's explicit end may discard a lost browser's preserved runtime", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const route = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end"',
     );
-    const route = source.slice(start, source.indexOf("async function withBrowserPlacement", start));
     expect(route).toContain("endBrowserDiscardingLostRuntime(client");
     // Cleanup after a failed or expired resume keeps a possibly accepted
     // launch preserved for recovery.
@@ -2187,7 +2158,7 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("adopts a preserved working copy only under existing control authority, attributed before any effect", async () => {
-    const source = await readFile(routeUrl, "utf8");
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
     for (const route of [
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/working-copy/inspection"',
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/working-copy/adoptions"',
@@ -2195,8 +2166,7 @@ describe("BrowserSession route discipline", () => {
     ]) {
       expect(source).toContain(route);
     }
-    const helperStart = source.indexOf("async function withPreservedWorkingCopy");
-    const helper = source.slice(helperStart, source.indexOf("app.post(", helperStart));
+    const helper = sourceUnit(source, "async function withPreservedWorkingCopy");
     // The same session.control + placement authority as any browser control;
     // no extra role gate, and a missing controller session is never relaunched.
     expect(helper).toContain('"sessions:control"');
@@ -2204,10 +2174,10 @@ describe("BrowserSession route discipline", () => {
     expect(helper).toContain('"browser.control"');
     expect(helper).toMatch(/\/\/ A missing controller session[\s\S]*false,\n {4}\);/u);
     expect(helper).toContain('browserSessionStorageMode(record.session) !== "private_profile"');
-    const adoptStart = source.indexOf(
+    const adopt = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/working-copy/adoptions",',
     );
-    const adopt = source.slice(adoptStart, source.indexOf("app.get(", adoptStart));
     expect(adopt.indexOf("parseJsonBody(context, BrowserWorkingCopyAdoptionRequest)")).toBeLessThan(
       adopt.indexOf("withPreservedWorkingCopy("),
     );
@@ -2220,25 +2190,16 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("suspends only after encrypted capture and resumes only from durable authority", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const suspendStart = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const suspendRoute = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/suspend"',
     );
-    const resumeStart = source.indexOf(
+    const suspend = sourceUnit(source, "async function suspendBrowserSessionCheckpoint(");
+    const resume = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/resume"',
-      suspendStart,
     );
-    const endStart = source.indexOf(
-      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end"',
-      resumeStart,
-    );
-    const suspendRoute = source.slice(suspendStart, resumeStart);
-    const checkpointStart = source.indexOf("async function suspendBrowserSessionCheckpoint(");
-    const suspend = source.slice(
-      checkpointStart,
-      source.indexOf("async function withBrowserPlacement<T>(", checkpointStart),
-    );
-    const resume = source.slice(resumeStart, endStart);
     // The route authorizes the browser's own chat, then saves through the
     // shared checkpoint with controller recovery.
     expect(
@@ -2259,12 +2220,9 @@ describe("BrowserSession route discipline", () => {
     expect(suspend.indexOf("recoverRestartedBrowserControllerBeforeSuspend(")).toBeLessThan(
       suspend.indexOf("prepareBrowserSessionSuspend("),
     );
-    const recoveryStart = source.indexOf(
+    const recovery = sourceUnit(
+      source,
       "async function recoverRestartedBrowserControllerBeforeSuspend(",
-    );
-    const recovery = source.slice(
-      recoveryStart,
-      source.indexOf("async function recoverActiveBrowserController(", recoveryStart),
     );
     expect(recovery).toContain('browserSessionStorageMode(before.session) !== "private_profile"');
     expect(recovery).toContain("await withActiveBrowserController(");
@@ -2324,7 +2282,7 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("a full controller saves its least recently used idle browser once, then retries the create", async () => {
-    const source = await readFile(routeUrl, "utf8");
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
     const createStart = source.indexOf('"browser.create",');
     const create = source.slice(
       source.lastIndexOf("let capacitySuspendAllowed = true;", createStart),
@@ -2340,10 +2298,10 @@ describe("BrowserSession route discipline", () => {
     expect(create.indexOf("await suspendLeastRecentlyUsedBrowser(")).toBeLessThan(
       create.lastIndexOf("response = await createOnPlacement();"),
     );
-    const helperStart = source.indexOf("async function suspendLeastRecentlyUsedBrowser(");
-    const helper = source.slice(
-      helperStart,
-      source.indexOf("async function suspendBrowserSessionCheckpoint(", helperStart),
+    const helper = sourceUnit(
+      source,
+      "async function suspendLeastRecentlyUsedBrowser(",
+      "async function saveLeastRecentlyUsedBrowser(",
     );
     // Candidates come from the same controller instance, least recently used
     // first, and are claimed atomically as still idle on that controller
@@ -2376,13 +2334,10 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("a resume that reaches a full controller saves its least recently used idle browser once, then retries", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const resumeStart = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const resume = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/resume"',
-    );
-    const resume = source.slice(
-      resumeStart,
-      source.indexOf('"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end"'),
     );
     // Only a capacity error, and only once, turns into a save-and-retry before
     // the resume is failed; the browser being resumed is never the one saved.
@@ -2404,22 +2359,16 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("resumes an expired resume only after ending its retained controller generation", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const resumeStart = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const resume = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/resume"',
-    );
-    const resume = source.slice(
-      resumeStart,
-      source.indexOf('"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end"'),
     );
     expect(resume).toContain('before.session.failureCode === "controller_transition_expired"');
     expect(resume.indexOf("settleExpiredBrowserResume(")).toBeLessThan(
       resume.indexOf("prepareBrowserSessionResume(deps.db"),
     );
-    const settle = source.slice(
-      source.indexOf("async function settleExpiredBrowserResume"),
-      source.indexOf("async function finishSuspendedBrowserControllerCleanup"),
-    );
+    const settle = sourceUnit(source, "async function settleExpiredBrowserResume");
     // Ineligible losses (create, suspend, end) never reach a controller call.
     expect(settle.indexOf("if (!expired) return;")).toBeGreaterThan(
       settle.indexOf("getExpiredBrowserSessionResume(deps.db"),
@@ -2438,13 +2387,10 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("continues an expired resume on its retained working copy before restoring over it", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const resumeStart = source.indexOf(
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const resume = sourceUnit(
+      source,
       '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/resume"',
-    );
-    const resume = source.slice(
-      resumeStart,
-      source.indexOf('"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end"'),
     );
     // Continuation is tried first; only a refusal falls back to settle + restore.
     expect(resume.indexOf("continueExpiredBrowserResume(")).toBeGreaterThan(-1);
@@ -2454,10 +2400,7 @@ describe("BrowserSession route discipline", () => {
     expect(resume.indexOf("if (continued)")).toBeLessThan(
       resume.indexOf("settleExpiredBrowserResume("),
     );
-    const continuation = source.slice(
-      source.indexOf("async function continueExpiredBrowserResume"),
-      source.indexOf("async function settleExpiredBrowserResume"),
-    );
+    const continuation = sourceUnit(source, "async function continueExpiredBrowserResume");
     expect(continuation).toContain(
       "if (!expired?.controllerGeneration) return { unavailable: null };",
     );
@@ -2482,24 +2425,18 @@ describe("BrowserSession route discipline", () => {
   });
 
   test("continues a browser lost to a restarted controller only from its working copy", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const resume = source.slice(
-      source.indexOf('"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/resume"'),
-      source.indexOf('"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end"'),
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const resume = sourceUnit(
+      source,
+      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/resume"',
     );
     expect(resume).toContain('before.session.failureCode === "controller_resource_missing"');
-    const continuation = source.slice(
-      source.indexOf("async function continueExpiredBrowserResume"),
-      source.indexOf("async function settleExpiredBrowserResume"),
-    );
+    const continuation = sourceUnit(source, "async function continueExpiredBrowserResume");
     // Its cleared binding is rebuilt for the failed suspension's generation on
     // the placement instance that now hosts the controller.
     expect(continuation).toContain("const binding = retained ?? {");
     expect(continuation).toContain("placementInstanceId: placement.placementInstanceId,");
-    const settle = source.slice(
-      source.indexOf("async function settleExpiredBrowserResume"),
-      source.indexOf("async function finishSuspendedBrowserControllerCleanup"),
-    );
+    const settle = sourceUnit(source, "async function settleExpiredBrowserResume");
     // It ran past its checkpoint, so it is never settled back to it.
     expect(settle.indexOf("if (!expired.settleable)")).toBeGreaterThan(-1);
     expect(settle.indexOf("if (!expired.settleable)")).toBeLessThan(
@@ -3147,7 +3084,7 @@ describe("an announced agent update that closes a Connected Machine's browsers",
   });
 
   test("reaches every observation an agent gets: observe, select and action receipts", async () => {
-    const source = await readFile(routeUrl, "utf8");
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
     const route = (path: string) => {
       const start = source.indexOf(path);
       expect(start).toBeGreaterThanOrEqual(0);

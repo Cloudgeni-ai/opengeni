@@ -68,6 +68,12 @@ A migration-time backfill over a FORCE-RLS table must do one of:
    `NO FORCE` relaxes **only the owner**; the application role stays policy-bound
    throughout. The runner executes each file as one implicit transaction, so a
    failure rolls back the posture change together with the data repair.
+   Both `ALTER TABLE` statements take `ACCESS EXCLUSIVE`, held until the file
+   commits, so every reader of the table waits for the whole backfill. Use this
+   window only for small tables nothing reads during the deploy; for anything
+   traffic reads (schedules, artifacts, app data), add a GUC-gated owner policy
+   and run a `-- opengeni:batched-backfill` file, as
+   [migrations-expand-contract.md](migrations-expand-contract.md) describes.
 
 2. **Set the tenant GUC** around the statement, when the work is genuinely
    single-tenant.

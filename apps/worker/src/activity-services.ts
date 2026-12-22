@@ -104,7 +104,10 @@ export function createSharedActivityServices(
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          controlSignedEventBusOptions(settings, observabilityEventBusOptions(observability)),
+          controlSignedEventBusOptions(settings, {
+            ...observabilityEventBusOptions(observability),
+            ...(settings.natsClusterSize ? { clusterSize: settings.natsClusterSize } : {}),
+          }),
         ));
       // Compute sandboxes reach their agent over this process's bus and database.
       installComputeAgentPlane({ db, bus });

@@ -1080,10 +1080,12 @@ First-party Opengeni MCP Knowledge tools:
 
 Search published and pending entries before saving; reuse entry IDs and versions
 for corrections and collections across sources. See [Knowledge](knowledge.md).
-A model call to `knowledge_search` receives small discovery cards (identity,
-title, kind, scope, outcome, a short snippet and the character offset of its
+A model call to `knowledge_search` receives compact discovery cards (identity,
+title, kind, scope, outcome, a snippet and the character offset of its
 passage, with up to two further passages, and the searched `revisionId` on
-cards that carry an offset); `knowledge_get` supplies full
+cards that carry an offset). The first cards show their best passage whole
+within a 2,400-code-point response budget, later ones its first 200 code
+points, and a shortened snippet is marked `truncated: true`; `knowledge_get` supplies full
 text and citation/update identifiers, opens a long source at an `offset` in
 that revision, and searches inside it with `find`. A revision that is no longer
 readable is refused (`found: false`, `reason: "revision_not_readable"`), never

@@ -85,6 +85,8 @@ export type SessionFailureSummary = {
   recordedDetail?: string | null | undefined;
   /** Recorded failure code, when the worker classified the failure. */
   failureCode?: string | null | undefined;
+  /** Who owns the failure (`customer_provider`, `platform`, ...), when the worker recorded it. */
+  failureOrigin?: string | null | undefined;
   /** Closed exhausted-provider-quota marker (`daily`, `monthly`, `credits`, `quota`). */
   quotaScope?: string | null | undefined;
   /** Spent automatic same-turn recovery: the affected model/provider and condition. */
@@ -95,6 +97,7 @@ export type SessionFailureSummary = {
 function recordedFailureFacts(payload: Record<string, unknown>): {
   recordedDetail?: string | undefined;
   failureCode?: string | undefined;
+  failureOrigin?: string | undefined;
   quotaScope?: string | undefined;
   providerRecovery?: ProviderRecoveryFacts | undefined;
 } {
@@ -107,6 +110,7 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
     (part, index): part is string => part !== null && parts.indexOf(part) === index,
   );
   const code = text("code")?.trim();
+  const failureOrigin = text("failureOrigin")?.trim();
   const quotaScope = text("quotaScope")?.trim();
   const providerRecovery =
     payload.recoveryExhausted === true ? parseProviderRecovery(payload) : null;
@@ -114,6 +118,7 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
     ...(providerRecovery ? { providerRecovery } : {}),
     ...(recorded.length > 0 ? { recordedDetail: recorded.join("\n") } : {}),
     ...(code ? { failureCode: code } : {}),
+    ...(failureOrigin ? { failureOrigin } : {}),
     ...(quotaScope ? { quotaScope } : {}),
   };
 }

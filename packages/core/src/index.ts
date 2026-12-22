@@ -189,6 +189,7 @@ export {
 export * from "./domain/automation-templates";
 export * from "./domain/agent-model";
 export * from "./domain/agents";
+export * from "./domain/agent-setups";
 export * from "./agent-templates";
 export * from "./app-templates";
 export * from "./domain/ready-made-setup-readiness";
@@ -202,6 +203,7 @@ export * from "./domain/site-audience";
 export * from "./domain/project-audience";
 export * from "./domain/file-audience";
 export * from "./domain/sessions";
+export { resolveRealtimeDelegationAdmission } from "./domain/realtime-delegation-admission";
 export * from "./domain/message-named-repositories";
 export * from "./domain/session-links";
 export { UNATTENDED_REQUEST_GOAL } from "./domain/unattended-request-goal";

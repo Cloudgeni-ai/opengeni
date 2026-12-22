@@ -12,14 +12,9 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import { SiteDataError } from "@opengeni/db";
 import * as z4 from "zod/v4";
-import {
-  createAppSync,
-  deleteAppSync,
-  listAppSyncs,
-  runAppSyncNow,
-  setAppSyncOptIn,
-  updateAppSync,
-} from "../app-sync/service";
+import { createAppSync, deleteAppSync, listAppSyncs, updateAppSync } from "../app-sync/manage";
+import { runAppSyncNow } from "../app-sync/run";
+import { setAppSyncOptIn } from "../app-sync/opt-in";
 import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   type SiteAgentDataResolution,
@@ -40,10 +35,10 @@ const SAVE_FIELDS = {
     .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)
     .optional()
     .describe(
-      "The app data collection to fill. Define it first with app_data_define_collection: shared or shared_read for a shared sync, per_viewer (ideally privateRecords) for a personal one.",
+      "The app data collection to fill. Define it first with app_data_define_collection: shared or shared_read for a shared sync, per_viewer (ideally privateRecords) for a personal one. A shared sync of a connected tool, or of server code with tools or vault secrets, fills only a collection or SQL database for workspace members: its first run makes one whose audience was never set members-only, and one set to app is refused (see app_data_set_audience).",
     ),
   mode: AppSyncMode.optional().describe(
-    "shared (default): runs on your connection and fills data everyone in the app shares. personal: each person opts in with app_sync_opt_in and it fills only their own records, from their own account.",
+    "shared (default): runs on your connection and fills one copy of the data for everyone its target is for (see collection). personal: each person opts in with app_sync_opt_in and it fills only their own records, from their own account.",
   ),
   tool: z4
     .object({

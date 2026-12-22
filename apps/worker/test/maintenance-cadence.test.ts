@@ -222,6 +222,7 @@ describe("internal maintenance jobs", () => {
       "insights-activity-hours": 15_000,
       "automation-run-counter-compaction": 60_000,
       "billing-credit-alerts": 60_000,
+      "subscription-pool-notices": 60_000,
       "subscription-usage-retention": 60_000,
       "session-workflow-wake-dispatcher": 10_000,
       "session-workflow-wake-maintenance": 10_000,

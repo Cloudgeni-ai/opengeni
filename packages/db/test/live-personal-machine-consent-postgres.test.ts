@@ -9,6 +9,7 @@ import { sql } from "drizzle-orm";
 import {
   acceptOrganizationInvitation,
   applySessionTurnSettlement,
+  armSubscriptionCoreCapacityWait,
   blockSessionWorkBeforeAttemptClaim,
   isPersonalMachineAccessRefusal,
   releaseSessionAdmissionBlocksAfterAccessChange,
@@ -33,6 +34,7 @@ import {
   recoverSessionDispatch,
   resolvePersonalMachineConnectionForAttempt,
   resolvePersonalMachineRouteForAttempt,
+  resolveWaitingSteer,
   revokeSelfUserResourceGrant,
   setActiveSandbox,
   steerAgentSessionInTransaction,
@@ -1564,6 +1566,22 @@ describe("messages from other people on a personal machine", () => {
     const [turn] =
       await shared.admin`select status from session_turns where id = ${ownerTurn.turn.id}`;
     expect(turn).toMatchObject({ status: "running" });
+
+    // Nor does it end the owner's turn while that waits for capacity.
+    const attemptId = ownerTurn.attemptId;
+    const scope = { accountId: f.accountId, workspaceId: f.workspaceId, sessionId: session.id };
+    const armed = await armSubscriptionCoreCapacityWait(client.db, "codex", {
+      ...scope,
+      turnId: ownerTurn.turn.id,
+      attemptId,
+      waitReason: "no_eligible_capacity",
+      earliestResetAt: null,
+      failurePayload: { code: "subscription_capacity_unavailable" },
+    });
+    expect(armed.action).toBe("waiting");
+    expect(
+      await resolveWaitingSteer(client.db, { ...scope, turnId: ownerTurn.turn.id }),
+    ).toBeNull();
   }, 120_000);
 
   test("another member's agent cannot steer a chat on the owner's personal machine", async () => {

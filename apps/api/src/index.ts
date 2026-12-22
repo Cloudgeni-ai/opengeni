@@ -30,6 +30,8 @@ import {
   computeSandboxOfEnrollment,
   createDb,
   databasePasswordFileOptions,
+  dedicatedDatabasePoolFor,
+  observeDatabasePool,
   databasePoolOptions,
   observeDatabaseCredentialEvents,
   defaultDatabasePreparedStatements,
@@ -49,6 +51,7 @@ import {
   createObservability,
   errorCauseAttributes,
   installCpuSamplingSignal,
+  installEventLoopBlockLog,
   logStartupDependencyRetry,
   traceClientCalls,
   traceFetch,
@@ -57,9 +60,13 @@ import {
 import { createObjectStorage } from "@opengeni/storage";
 import { isArtifactRuntimeConfigured } from "@opengeni/artifact-tool/runtime/development";
 import {
+  createGitHubWebhookIntake,
+  GITHUB_WEBHOOK_PROCESS_CONCURRENCY,
+  githubWebhooksReachSources,
   installComputeAgentPlane,
   resolveCatalogSettings,
   scheduledTaskSpringForwardFires,
+  ScheduledTaskScheduleRejectedError,
   settleSlackEventRecordings,
 } from "@opengeni/core";
 import {
@@ -83,8 +90,8 @@ import { startAuthCalloutResponder } from "./sandbox/auth-callout";
 import { startHelloIngestion, startMetricsIngestion } from "./sandbox/metrics-ingestion";
 import { createAutomaticAgentUpdater } from "./sandbox/agent-update";
 import { createComputeDiskGrowth } from "./sandbox/compute-disk-growth";
-import { startTeamsBotPump } from "./integrations/teams-bot";
-import { startSlackInteractionPump } from "./integrations/slack-interactions";
+import { startTeamsBotPump } from "./integrations/teams-bot/pump";
+import { startSlackInteractionPump } from "./integrations/slack-interactions/pump";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
 import { startMemorySlackPublicationPump } from "./memory-slack-delivery";
 import {
@@ -97,7 +104,7 @@ import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
 import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
 import { startNativePushDispatchPump } from "./native-push-dispatch";
 import { startWorkspaceWebhookDispatchPump } from "./workspace-webhook-dispatch";
-import { startAppSyncPump } from "./app-sync/service";
+import { startAppSyncPump } from "./app-sync/run";
 import { startAppPackageExportSweepPump } from "./app-packages/exports";
 import {
   startEventIntakePrunePump,
@@ -106,6 +113,7 @@ import {
   startEventSubscriptionPump,
 } from "./event-trigger-dispatch";
 import { githubWebhookRedeliveryPort } from "./github-access";
+import { handleVerifiedGitHubAppDelivery } from "./github-installation-sync";
 import {
   EDITABLE_ARTIFACT_LIVE_WEBSOCKET_MAX_MESSAGE_BYTES,
   EditableArtifactWebSocketTransport,
@@ -377,6 +385,8 @@ export async function startApi(options: StartApiOptions = {}) {
     // Runtime login only: the files rotate this URL's password in place.
     ...databasePasswordFileOptions(settings),
     onCredentialEvent: observeDatabaseCredentialEvents("api", observability),
+    // Pool wait shows before requests time out (opengeni_database_pool_*{pool="api"}).
+    poolObserver: observeDatabasePool(observability, "api"),
   });
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   let workflowClient: Awaited<ReturnType<typeof createTemporalWorkflowClient>> | undefined;
@@ -438,6 +448,7 @@ export async function startApi(options: StartApiOptions = {}) {
             : undefined,
           {
             ...observabilityEventBusOptions(observability),
+            ...(settings.natsClusterSize ? { clusterSize: settings.natsClusterSize } : {}),
             ...(controlRequestSigner ? { controlRequestSigner } : {}),
           },
         ),
@@ -493,6 +504,26 @@ export async function startApi(options: StartApiOptions = {}) {
   }
   const workflowEngineSpanLabel =
     settings.orchestrator === "postgres" ? "postgres_orchestrator" : "temporal";
+  // Readiness probes get one connection of their own, so they answer whether
+  // this replica can reach a usable database even while every shared
+  // connection is busy (AppDependencies.readinessDb). Opened on first probe.
+  const readinessDbClient = dedicatedDatabasePoolFor(dbClient.db, 1, {
+    onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
+  });
+  const readinessDb = readinessDbClient?.db ?? dbClient.db;
+  // GitHub webhooks a replica can't record while GitHub waits are kept and
+  // recorded in the background, on connections of their own: the processor's
+  // plus one for keeping deliveries. Only where the GitHub App's webhooks
+  // reach workspaces' sources.
+  const githubWebhookQueue =
+    settings.githubWebhookSecret?.trim() && githubWebhooksReachSources(settings)
+      ? dedicatedDatabasePoolFor(dbClient.db, GITHUB_WEBHOOK_PROCESS_CONCURRENCY + 1, {
+          onCredentialEvent: observeDatabaseCredentialEvents("api-github-webhooks", observability),
+        })
+      : null;
+  const githubWebhookIntake = githubWebhookQueue
+    ? createGitHubWebhookIntake({ queueDb: githubWebhookQueue.db, settings, observability })
+    : undefined;
   const { app, routeDeps, renewBrowserHolds, stopBillingAutoTopUps } = createAppComposition(
     {
       ...startApiSessionAuthorizationOverride(options),
@@ -513,9 +544,11 @@ export async function startApi(options: StartApiOptions = {}) {
           }
         : {}),
       observability,
+      readinessDb,
       readinessChecks: {
-        db: runtimeDatabaseReadyCheck(dbClient.db, databasePosture, reportDegradedPosture),
+        db: runtimeDatabaseReadyCheck(readinessDb, databasePosture, reportDegradedPosture),
       },
+      ...(githubWebhookIntake ? { githubWebhookIntake } : {}),
     },
     { startBillingAutoTopUps: true },
   );
@@ -706,6 +739,10 @@ export async function startApi(options: StartApiOptions = {}) {
     observability,
   });
   const stopEventIntakePrunePump = startEventIntakePrunePump({ db: dbClient.db, observability });
+  const stopGitHubWebhookIntake =
+    githubWebhookIntake?.start({
+      onVerified: async (delivery) => await handleVerifiedGitHubAppDelivery(routeDeps, delivery),
+    }) ?? (async () => undefined);
   const githubRedelivery = githubWebhookRedeliveryPort(routeDeps);
   const stopGitHubWebhookReconcilerPump = githubRedelivery
     ? startGitHubWebhookReconcilerPump({
@@ -831,6 +868,7 @@ export async function startApi(options: StartApiOptions = {}) {
       await stopAppPackageExportSweepPump();
       await stopEventIntakePrunePump();
       await stopGitHubWebhookReconcilerPump();
+      await stopGitHubWebhookIntake();
       await stopBrowserHoldRenewalPump();
       await stopEventSubscriptionPump();
       await stopWorkspaceWebhookDispatchPump();
@@ -838,8 +876,12 @@ export async function startApi(options: StartApiOptions = {}) {
       await billingAutoTopUpsStopped;
       await httpDrained;
       // Slack callbacks answered during the drain may still be recording into
-      // the workspaces their bot is shared with.
-      await settleSlackEventRecordings(httpDrainDeadline);
+      // the workspaces their bot is shared with, and GitHub deliveries answered
+      // over budget may still be recording; both need the pools below.
+      await Promise.all([
+        settleSlackEventRecordings(httpDrainDeadline),
+        githubWebhookIntake?.settle(httpDrainDeadline),
+      ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
       await routeDeps.decisions?.flushUsage().catch(() => {
@@ -852,7 +894,9 @@ export async function startApi(options: StartApiOptions = {}) {
         computeGateway?.close(),
         bus.close(),
         workflowClient.close(),
+        githubWebhookQueue?.close(),
         dbClient.close(),
+        readinessDbClient?.close(),
       ]);
     },
   };
@@ -870,6 +914,10 @@ if (import.meta.main) {
     // `kill -USR2 <pid>` samples the API for 30 s and logs where the event loop was busy.
     installCpuSamplingSignal({
       log: (message, attributes) => observability.info(message, attributes),
+    });
+    // A long block of the event loop is logged with the step that was running.
+    installEventLoopBlockLog({
+      log: (message, attributes) => observability.warn(message, attributes),
     });
     const api = await startApi({ settings, observability });
     installApiShutdownHandlers({
@@ -989,14 +1037,25 @@ function temporalMonth(monthIndex: number) {
   return TEMPORAL_MONTHS[monthIndex]!;
 }
 
-function temporalScheduleOptions(
+/**
+ * The Temporal schedule a task is written as. A schedule that can't be
+ * built as saved (for example a time zone this runtime doesn't know) throws
+ * ScheduledTaskScheduleRejectedError: writing it again fails the same way.
+ */
+export function temporalScheduleOptions(
   task: ScheduledTask,
   taskQueue: string,
   clockRevision: number,
 ): ScheduleOptions {
+  let spec: ScheduleSpec;
+  try {
+    spec = temporalScheduleSpec(task.schedule);
+  } catch (error) {
+    throw new ScheduledTaskScheduleRejectedError(error, { scheduleUnbuildable: true });
+  }
   return {
     scheduleId: task.temporalScheduleId,
-    spec: temporalScheduleSpec(task.schedule),
+    spec,
     action: {
       type: "startWorkflow",
       workflowType: "scheduledTaskFireWorkflow",

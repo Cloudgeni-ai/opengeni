@@ -41,6 +41,7 @@ import {
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
 import {
+  HTTP2_CONNECTION_LOST_CODES,
   modelEndpointFetch,
   modelProviderFetch,
   withModelProviderConnections,
@@ -313,6 +314,18 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
     },
   );
   return openaiWebSocketTransport as unknown as typeof globalThis.fetch;
+}
+
+/**
+ * The transport for a Claude Messages provider. A subscription presents itself
+ * as Claude Code, which offers only HTTP/1.1 and sends no warm-up requests, so
+ * it uses the runtime's ordinary fetch. API-key providers share the warm
+ * HTTP/2 connections.
+ */
+export function anthropicMessagesFetch(provider: ResolvedModelProvider): typeof globalThis.fetch {
+  return provider.anthropic?.auth === "oauth"
+    ? globalThis.fetch
+    : withModelProviderConnections(globalThis.fetch);
 }
 
 /**
@@ -1331,7 +1344,7 @@ function errorChainIncludes(error: unknown, errors: ReadonlySet<unknown>): boole
  * Connection, name-not-found, TLS and socket failures (Node, undici and Bun
  * spellings). A temporary resolver failure (`EAI_AGAIN`) is our own DNS.
  */
-const ENDPOINT_TRANSPORT_ERROR_CODES = new Set([
+const ENDPOINT_TRANSPORT_ERROR_CODES: ReadonlySet<string> = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
   "ECONNABORTED",
@@ -1355,6 +1368,7 @@ const ENDPOINT_TRANSPORT_ERROR_CODES = new Set([
   "UND_ERR_BODY_TIMEOUT",
   "UND_ERR_SOCKET",
   "UND_ERR_CLOSED",
+  ...HTTP2_CONNECTION_LOST_CODES,
 ]);
 const ENDPOINT_TRANSPORT_ERROR_CODE_PREFIXES = ["ERR_TLS_", "ERR_SSL_", "CERT_"];
 const ENDPOINT_TRANSPORT_ERROR_NAMES = new Set([
