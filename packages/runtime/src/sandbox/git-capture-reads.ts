@@ -213,6 +213,9 @@ export function privateGitIndexOpenCommand(name: string): string {
     `if not ok: os._exit(${CAPTURE_READER_UNSUPPORTED_EXIT})`,
     "source, name = os.fsencode(sys.argv[1]), sys.argv[2]",
     "root = os.path.realpath(os.environ.get('TMPDIR') or '/tmp')",
+    // The receipt is tab- and newline-separated, so a temporary directory
+    // whose path contains either gets no private index (nothing is created).
+    "if '\\t' in root or '\\n' in root: os._exit(70)",
     "parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)",
     "directory = None",
     // Only a run that made the directory removes it, and each run copies into
@@ -412,7 +415,11 @@ export function captureStatusCommand(name: string, statusCommand: string): strin
     'if [ -n "$opengeni_lock" ] && [ -e "$opengeni_lock" ]; then',
     `  opengeni_index=$(${privateGitIndexOpenCommand(name)})`,
     "  case $? in",
-    `    0) case "$opengeni_index" in ${quote(PRIVATE_INDEX_FRAME)}*/${name}"$(printf '\\t')"*) ;; *) ${skip("open_failed")} ;; esac ;;`,
+    // The directory Git is pointed at must be exactly the receipt's path up to
+    // its first tab, and end in this read's name.
+    `    0) opengeni_index_dir=\${opengeni_index#${quote(PRIVATE_INDEX_FRAME)}}`,
+    `       opengeni_index_dir=\${opengeni_index_dir%%"$(printf '\\t')"*}`,
+    `       case "$opengeni_index" in ${quote(PRIVATE_INDEX_FRAME)}/*) case "$opengeni_index_dir" in /*/${name}) ;; *) ${skip("open_failed")} ;; esac ;; *) ${skip("open_failed")} ;; esac ;;`,
     `    71) ${skip("not_repository")} ;;`,
     `    73) ${skip("split_index")} ;;`,
     `    75|126|127) ${skip("interpreter_unavailable")} ;;`,
@@ -420,8 +427,6 @@ export function captureStatusCommand(name: string, statusCommand: string): strin
     "  esac",
     `  case "$opengeni_index" in`,
     `    ${quote(PRIVATE_INDEX_FRAME)}*)`,
-    `      opengeni_index_dir=\${opengeni_index#${quote(PRIVATE_INDEX_FRAME)}}`,
-    `      opengeni_index_dir=\${opengeni_index_dir%%"$(printf '\\t')"*}`,
     '      export GIT_INDEX_FILE="$opengeni_index_dir/index"',
     `      case "$opengeni_index" in *"$(printf '\\t')"1) opengeni_index_check=1 ;; esac ;;`,
     // Whatever a failed open left under this name is removed here.

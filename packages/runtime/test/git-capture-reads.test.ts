@@ -14,6 +14,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -411,6 +412,34 @@ describe("capture diagnostics parsing", () => {
       expect(await svc.closePrivateGitIndex(opened.privateIndex!)).toBe(true);
       expect(readdirSync(spool)).toEqual([]);
     }
+  }, 60_000);
+
+  test("a temporary directory with a tab never points Git at another index", async () => {
+    const root = temporary("opengeni-private-index-tab-");
+    initRepo(root);
+    const parent = temporary("opengeni-private-index-tab-parent-");
+    // An index planted where a receipt cut at its first tab would point.
+    mkdirSync(join(parent, "a"));
+    const planted = join(parent, "a", "index");
+    sh(
+      root,
+      `cp .git/index '${planted}' && GIT_INDEX_FILE='${planted}' git update-index --add --cacheinfo 100644,$(git hash-object -w tracked.txt),ghost`,
+    );
+    const before = statSync(planted).mtimeMs;
+    lock(root);
+    const spool = join(parent, "a\tb");
+    mkdirSync(spool);
+    const svc = new SandboxChannelAService({
+      workspaceRoot: root,
+      session: spoolSession(root, spool),
+    });
+    const opened = await svc.gitCaptureStatus("");
+    expect(opened.status.files.map((file) => file.path)).not.toContain("ghost");
+    expect(statSync(planted).mtimeMs).toBe(before);
+    expect(opened.privateIndex).toBeNull();
+    expect(opened.index).toBe("open_failed");
+    expect(statSync(planted).mtimeMs).toBe(before);
+    expect(readdirSync(spool)).toEqual([]);
   }, 60_000);
 
   test("an open whose result is lost leaves no copy behind", async () => {
