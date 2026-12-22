@@ -23,6 +23,7 @@ import { sessionMachineOwnerSubject, waitsForMachineOwnerSql } from "../machine-
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import { SessionControlInvariantError, lockSessionEventWriteRows } from "../session-control";
 import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger";
+import { inSteerGivenOrder, steerGivenSequenceSql } from "../steer-order";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscription-core-acceptance-authority";
 import { readTurnDispatchMetadata } from "./turn-metadata";
@@ -593,7 +594,12 @@ export async function selectQueuedSessionClaimBatch(
   // ordinary head). A long queue of later Sends must not inflate claim memory.
   // Waiting messages break that run, and only those sent before the head are
   // taken in with it.
-  const previews = await rawRows<{ id: string; version: number; waits: boolean }>(
+  const previews = await rawRows<{
+    id: string;
+    version: number;
+    waits: boolean;
+    given: string | number | null;
+  }>(
     tx,
     sql`
     with candidates as (
@@ -613,7 +619,10 @@ export async function selectQueuedSessionClaimBatch(
     ), head as (
       select waited, created_at from ordered where not waits and runnable = 1
     )
-    select id, version, waits from ordered
+    select id, version, waits,
+      (select ${steerGivenSequenceSql()} from session_turns
+        where session_turns.id = ordered.id) as given
+    from ordered
     where exists (select 1 from head) and (
       (waits and (runnable = 0 or created_at < (select created_at from head)))
       or (not waits and runnable = 1)
@@ -641,9 +650,15 @@ export async function selectQueuedSessionClaimBatch(
         "Queued claim selection changed under the session lock",
       );
     }
-    return { turn, waits: preview.waits === true };
+    return { turn, waits: preview.waits === true, given: preview.given };
   });
-  const queued = rows.filter((row) => !row.waits).map((row) => row.turn);
+  // Queue position puts a Steer ahead of everything still queued, so of two
+  // given with nothing running the newer stands first. The agent reads the run
+  // in the order it was given: plain ones together in this claim, any other
+  // (a voice delegation, a message with files) as its own turn, which hands
+  // over to the next before its first model request (`pendingSteerPromptId`).
+  // The newest direction then decides, with every earlier one in its history.
+  const queued = inSteerGivenOrder(rows.filter((row) => !row.waits)).map((row) => row.turn);
   const first = queued[0];
   if (!first) return { batch: [], waiting: [] };
   const plainSteer = (turn: typeof first) =>

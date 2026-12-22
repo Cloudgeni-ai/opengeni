@@ -1624,6 +1624,17 @@ remain pending and do not advance the provider recheck timer. See
 [Run lifecycle](run-lifecycle.md) for the exact-turn resume and notification rules.
 
 Steer inserts ahead of every queued Send and replaces the current direction.
+The newest direction wins: a Steer takes over from the current turn only when it
+was given after that turn's own message, on the session's event sequence (its
+acceptance, or `metadata.steeredSequence` when a queued row was Steered later).
+Steers waiting together are claimed in the order they were given, whatever their
+queue position (`selectQueuedSessionClaimBatch`, `steer-order.ts`): a run of plain
+ones in one claim on the last one's policy, and any other (a voice delegation, a
+message with files or from another person) as its own turn, which hands over to
+the next before its first model request. So the newest Steer decides with every
+earlier one in its history, and none runs after it. An Agent Steer follows the
+same rule; one given before a turn that takes no session updates in stays pending
+and runs after it.
 An ownerless current turn (approval, human input, recovery or capacity wait) is
 superseded at once. A live running attempt is not interrupted: Steer writes no
 `session_attempt_interruptions` row, records `deferredUntilModelStep` on the

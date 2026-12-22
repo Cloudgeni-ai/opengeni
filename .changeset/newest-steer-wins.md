@@ -1,0 +1,5 @@
+---
+"@opengeni/db": patch
+---
+
+Of several Steers waiting for the agent, the newest one given now always decides what it does next, on that message's model. Before, a Steer sent while an older one had not started yet ran first and then handed over to the older one, so the older direction (and its model) ended up in charge. The older message is still read first, in the same history, and never runs on its own afterwards. An older queued message sent now later still takes over.

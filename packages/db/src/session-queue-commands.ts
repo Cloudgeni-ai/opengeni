@@ -124,8 +124,9 @@ import {
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
   subscriptionAuthorityV2OrEmpty,
 } from "./subscription-core-acceptance-authority";
+import { STEERED_SEQUENCE_METADATA_KEY } from "./steer-order";
 import { insertSessionTurn } from "./session-turn-creation";
-import { pendingSteerPromptId } from "./sessions/turn-additions";
+import { pendingAgentSteerId, pendingSteerPromptId } from "./sessions/turn-additions";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "./user-resource-authority";
 import {
@@ -1032,21 +1033,10 @@ export async function resolveWaitingSteerInTransaction(
     input.turnId,
   );
   const waiting = rows.find((row) => row.id === waitingId);
-  const [agentSteer] = waiting
-    ? []
-    : await db
-        .select({ id: schema.sessionSystemUpdates.id })
-        .from(schema.sessionSystemUpdates)
-        .where(
-          and(
-            eq(schema.sessionSystemUpdates.workspaceId, input.workspaceId),
-            eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-            eq(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
-            eq(schema.sessionSystemUpdates.state, "pending"),
-          ),
-        )
-        .limit(1);
-  if (!waiting && !agentSteer) return null;
+  const agentSteerId = waiting
+    ? null
+    : await pendingAgentSteerId(db, input.workspaceId, input.sessionId, input.turnId);
+  if (!waiting && agentSteerId === null) return null;
   const steeredBy = waiting
     ? (waiting.initiatingHumanSubjectId ?? waiting.initiatorSubjectId ?? "steer")
     : "agent_steer";
@@ -1079,7 +1069,7 @@ export async function resolveWaitingSteerInTransaction(
       turnId: input.turnId,
       payload: waiting
         ? { reason: "steer", targetTurnId: waiting.id }
-        : { reason: "agent_steer", targetUpdateId: agentSteer!.id },
+        : { reason: "agent_steer", targetUpdateId: agentSteerId },
       occurredAt: now,
     },
     {
@@ -2271,7 +2261,11 @@ export async function steerQueuedTurnInTransaction(
   );
   const now = new Date();
   const queueVersion = session.queueVersion + 1;
-  for (const row of steered) {
+  // Each Steered row's own `steer_requested` event below, after the replaced
+  // turn's `turn.superseded` when there is one.
+  const firstSteeredSequence =
+    supersession.lastSequence + (supersededTurnId && !liveCurrentTurnId ? 2 : 1);
+  for (const [index, row] of steered.entries()) {
     // A repeated Steer (for example "Send now" on a deferred one) replaces the
     // earlier deferral facts instead of accumulating them.
     // A message marked to be added to a running turn becomes a real Steer:
@@ -2289,6 +2283,7 @@ export async function steerQueuedTurnInTransaction(
         metadata: {
           ...rowMetadata,
           delivery: "steer",
+          [STEERED_SEQUENCE_METADATA_KEY]: firstSteeredSequence + index,
           replacedTurnId: supersededTurnId,
           replacedAttemptId: supersededAttemptId,
           interruptionCount,
