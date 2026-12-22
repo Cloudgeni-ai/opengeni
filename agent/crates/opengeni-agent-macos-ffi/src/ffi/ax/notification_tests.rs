@@ -1,3 +1,12 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use accessibility_sys::{kAXLayoutChangedNotification, kAXValueChangedNotification};
+use core_foundation::string::CFString;
+
+use super::worker::{
+    ax_observer_callback, AxIdentity, AxObserverContext, AxWorkerState, StoredSnapshot,
+};
 use super::*;
 
 fn fixture() -> (AxWorkerState, AxObserverContext) {

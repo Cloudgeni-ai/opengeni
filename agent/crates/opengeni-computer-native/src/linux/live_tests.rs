@@ -1,10 +1,17 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
+use atspi::Role;
+use opengeni_agent_platform::LinuxWindowRect;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::process::Command;
 
+use super::application_launch::is_executable_file;
+use super::tree::dormant_tree_shape;
+use super::windows::{correlate_x11_window, retry_window_capture, same_focus_target_identity};
 use super::*;
+use crate::{NativeActionValue, NativeNodeValue, NativePointerAction, NativePointerButton};
 
 /// Create an executable script fixture without this test process ever
 /// holding it open for writing. Tests in this binary run concurrently and

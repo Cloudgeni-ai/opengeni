@@ -1,10 +1,11 @@
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
+use atspi::proxy::action::ActionProxy;
 use atspi::Action;
 use zbus::{connection::Builder, fdo, proxy::CacheProperties, Guid};
 
-use super::{ActionProxy, AtspiComputerAdapter};
+use super::AtspiComputerAdapter;
 use crate::{NativeAdapterErrorCode, NativeAdapterResult};
 
 #[derive(Clone, Copy)]

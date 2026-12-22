@@ -1,3 +1,15 @@
+use super::capture::{encode_png, zpixmap_to_rgba};
+use super::input::{prepare_key, validate_x11_point};
+use super::key_bindings::KeyBindingPlan;
+use super::keyboard::{
+    checked_x11_text_state, layout_chord_keys, layout_text_keysyms, named_key_to_keysym,
+    num_lock_mask, resolve_keysym, x11_text_needs_check, X11KeyStroke, X11KeyboardMapping,
+    X11TextCheck, NUM_LOCK,
+};
+use super::window_activation::{
+    activation_route, active_window_from_property, focus_descends_from, same_activation_window,
+    WindowActivationRoute, WindowManagerFacts,
+};
 use super::*;
 
 fn fixture_keymap() -> X11KeyboardMapping {

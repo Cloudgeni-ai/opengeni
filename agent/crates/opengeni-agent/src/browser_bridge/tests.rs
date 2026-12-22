@@ -1,3 +1,40 @@
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use opengeni_agent_proto::v1;
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncRead, AsyncWriteExt as _};
+use tokio::sync::{mpsc, oneshot};
+
+#[cfg(test)]
+use super::framing::read_native_frame_sync;
+#[cfg(test)]
+use super::framing::write_native_frame_sync;
+use super::framing::{
+    read_native_frame_sync_bounded, write_authority, write_native_frame_sync_bounded,
+};
+#[cfg(windows)]
+use super::host_manifests::native_host_config_path;
+use super::host_manifests::{
+    install_native_host_manifests_in, install_registered_native_host, native_hosts,
+    ordinary_windows_path, read_native_host_config, remove_native_host_manifests_for_in,
+    remove_registered_native_host_for, update_native_host_config, windows_host_key,
+    NativeHostRegistry, WINDOWS_BROWSER_KEYS,
+};
+use super::inventory::{ControllerReply, InventoryState};
+use super::messages::{BridgeAuthority, ExtensionMessage, ExtensionProfileMetadata};
+use super::native_host::{
+    connect_native_host, extension_origin, hello_version_refusal, is_extension_origin,
+    parse_extension_ids, relay_native_host, AgentUnavailableReason,
+};
+use super::server::serve_extension;
+use super::*;
+use crate::uploads::update_drain::UpdateDrain;
+
 #[test]
 fn lost_controller_reply_keeps_physical_work_but_does_not_poison_updates() {
     use crate::uploads::update_drain::{UpdateDrain, UpdateReservation};
@@ -12,12 +49,6 @@ fn lost_controller_reply_keeps_physical_work_but_does_not_poison_updates() {
     drop(physical);
     assert!(drain.seal_update("update"));
 }
-
-use super::*;
-use base64::engine::general_purpose::STANDARD;
-use serde_json::json;
-use sha2::{Digest as _, Sha256};
-use std::io::Cursor;
 
 struct SignalledReader<R> {
     inner: R,

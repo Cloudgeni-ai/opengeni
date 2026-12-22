@@ -1,6 +1,21 @@
-use super::*;
+use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
 use std::sync::mpsc;
+
+#[cfg(windows)]
+use super::gh_program::find_gh;
+#[cfg(unix)]
+use super::gh_program::is_gh_itself;
+use super::gh_program::{version_at_least, MIN_GH_VERSION};
+use super::proxy::ChunkedReader;
+#[cfg(windows)]
+use super::proxy::Connection;
+use super::renewal::RENEWAL_ROUTE;
+use super::*;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 /// One request a fake upstream received.
 struct Seen {

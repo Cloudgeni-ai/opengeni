@@ -1,3 +1,34 @@
+use opengeni_agent_engine::admission::JobClass;
+use opengeni_agent_proto::v1::agent_event::Event;
+use opengeni_agent_proto::v1::{AgentEvent, ControlRequest, ControlResponse};
+use opengeni_agent_stream::RelayCredential;
+use prost::Message as _;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+
+#[cfg(unix)]
+use super::agent_update::native_update_blockers;
+#[cfg(target_os = "linux")]
+use super::agent_update::UPDATE_IDLE_RECHECK;
+use super::agent_update::{start_verified_update, update_busy_code, update_unavailable_response};
+use super::connection::{
+    message_is_authentication_denial, message_is_expected_credential_rotation, rpc_messages,
+    ConnectedNats, GenerationEnds,
+};
+#[cfg(unix)]
+use super::handover::hand_over_for_update;
+#[cfg(unix)]
+use super::lanes::{
+    bulk_frame_sink, control_event_sink, report_retained_events, BulkLane, ControlLane,
+    ServingControl,
+};
+use super::requests::{
+    classify, credential_renew_response, op_label, publish_response, spawn_admitted_rpc, Route,
+};
+use super::signals::{transport_loss_outcome, TransportLossKind, TransportLossSignal};
+use super::*;
+use crate::credential_renewal::RenewNowError;
+use crate::uploads::update_drain::UpdateReservation;
 #[cfg(unix)]
 use opengeni_agent_platform::UpdateBlocker;
 
@@ -1693,8 +1724,6 @@ async fn update_drain_defers_active_upload_and_preserves_continuation() {
     assert_eq!(supervisor.update_drain.snapshot().unwrap().uploads, 0);
     assert_eq!(supervisor.update_drain.snapshot().unwrap().routed, 0);
 }
-
-use super::*;
 
 const TEST_CONNECTION_INSTANCE_ID: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
