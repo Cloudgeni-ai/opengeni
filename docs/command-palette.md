@@ -25,7 +25,7 @@ Code wins over this doc. The canonical sources are:
   wires the hook, renders the palette, the `/help` panel, the notice line, and
   the `ConfirmBar`.
 - `packages/react/src/components/command-palette.tsx` — the popover listbox.
-- `packages/sdk/src/client.ts` / `packages/sdk/src/types.ts` —
+- `packages/sdk/src/client/session-control.ts` / `packages/sdk/src/types/sessions.ts` —
   `clearSessionContext`, `compactSessionContext`, `CompactSessionContextResult`,
   and the `session.context.cleared` event type.
 - `apps/api/src/routes/sessions.ts` — the `POST .../context/clear` and
@@ -183,7 +183,7 @@ wait for settlement before retrying.
 It is idempotent, and the API emits a `session.context.cleared` event carrying
 `{ clearedBy, supersededItems, markerPosition }` (`sessions.ts:166-175`;
 `session.context.cleared` added to `SESSION_EVENT_TYPES`,
-`packages/sdk/src/types.ts`).
+`packages/sdk/src/types/session-events.ts`).
 
 Ordinary inference reads only `session_history_items`; it cannot fall through to
 an SDK `RunState` blob and resurrect pre-clear conversation. `agent_run_states`
@@ -237,8 +237,8 @@ registry entry:
    `requireAccessGrant(c, deps, workspaceId, "<permission>")`. Validate the body
    with a Zod schema in `packages/contracts/src/index.ts`. Emit a session event
    if it changes session state.
-2. **SDK** — a method on `OpenGeniClient` (`packages/sdk/src/client.ts`) plus its
-   request/response types (`packages/sdk/src/types.ts`). Use `requestJson` /
+2. **SDK** — a method on the client class of its area (`packages/sdk/src/client/`)
+   plus its request/response types (`packages/sdk/src/types/`). Use `requestJson` /
    `requestVoid`.
 3. **Registry** — a `SlashCommand` whose `run` calls `ctx.client.<method>(…)`,
    sets `permission` (and `danger` if destructive), and `available: hasSession`

@@ -1311,7 +1311,9 @@ the local switch; activation switches gate producers, not consumers.
 
 Canonical: `packages/sdk/src/`, `packages/react/src/`,
 `packages/contracts/src/index.ts`, `packages/sdk/test/contract-parity.test.ts`,
-and `scripts/public-api/`.
+and `scripts/public-api/`. A client method lives in the class of its API area
+(`packages/sdk/src/client/<area>.ts`, over the shared `client/transport.ts`), its
+wire types in `packages/sdk/src/types/<area>.ts`.
 
 `embedding-client.ts` adds administration; `/browser` and `/artifacts` stay
 narrow. `/session-proxy` adds grants, transactional source authorization, session-bound
