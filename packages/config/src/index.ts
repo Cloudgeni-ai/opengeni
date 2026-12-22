@@ -6122,10 +6122,11 @@ export function parseModelCatalogDocument(value: unknown): ModelCatalogDocument 
  * The catalog document as the upsert stores it. Releases before live model
  * definitions parse the stored document strictly and fail closed, readiness
  * included, on a key they don't know. So an empty `modelDefinitions` is left
- * out: a catalog that defines no model stays readable by them during a
- * mixed-version rollout or after a rollback, and re-storing a catalog they
- * wrote leaves it unchanged. Readers default the absent map to `{}`. Give any
- * later defaulted key the same treatment.
+ * out: a catalog that uses no live definition (no `modelDefinitions` entry
+ * and no registry-model `maxOutputTokens` or `claude`) stays readable by them
+ * during a mixed-version rollout or after a rollback, and re-storing a
+ * catalog they wrote leaves it unchanged. Readers default the absent map to
+ * `{}`. Give any later defaulted key the same treatment.
  */
 export function modelCatalogStorageDocument(
   document: ModelCatalogDocument,
