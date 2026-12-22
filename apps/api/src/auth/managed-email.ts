@@ -26,6 +26,15 @@ const PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 export const MANAGED_EMAIL_RECIPIENT_REFUSED = "recipient_refused";
 /** The provider throttled the send (HTTP 429); a later attempt may succeed. */
 export const MANAGED_EMAIL_PROVIDER_THROTTLED = "provider_throttled";
+/**
+ * Resend's 429 for a used-up daily or monthly sending quota: unlike a rate
+ * limit, a retry within minutes cannot help. Kept as the provider's own
+ * errorClass with the old outcome_unknown status.
+ */
+export const MANAGED_EMAIL_PROVIDER_QUOTA_EXCEEDED: ReadonlySet<string> = new Set([
+  "daily_quota_exceeded",
+  "monthly_quota_exceeded",
+]);
 
 /**
  * Resend request fields a refusal may name. Resend names the refused field in
@@ -252,8 +261,13 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
           providerAnswer,
         };
       }
-      if (statusCode === 429) {
-        // Kept outcome_unknown, as before: only the class is normalized.
+      if (
+        statusCode === 429 &&
+        (providerAnswer.errorName === null ||
+          !MANAGED_EMAIL_PROVIDER_QUOTA_EXCEEDED.has(providerAnswer.errorName))
+      ) {
+        // A rate limit. Kept outcome_unknown, as before: only the class is
+        // normalized. A used-up quota keeps its own class below.
         return {
           result: { status: "outcome_unknown", errorClass: MANAGED_EMAIL_PROVIDER_THROTTLED },
           providerAnswer,

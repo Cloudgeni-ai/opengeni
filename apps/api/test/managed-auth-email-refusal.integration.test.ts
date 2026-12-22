@@ -230,6 +230,13 @@ describe("signed-in verification email the provider does not accept", () => {
       retryAfter: "60",
     },
     {
+      name: "a used-up provider quota is a 503 without a retry hint",
+      outcome: { status: "outcome_unknown", errorClass: "daily_quota_exceeded" },
+      status: 503,
+      code: "EMAIL_DELIVERY_UNAVAILABLE",
+      retryAfter: null,
+    },
+    {
       name: "an unknown outcome (provider 5xx) is a retryable 502",
       outcome: { status: "outcome_unknown", errorClass: "provider_ambiguous" },
       status: 502,

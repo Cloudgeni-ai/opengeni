@@ -814,6 +814,20 @@ describe("managed email provider refusals", () => {
     });
   });
 
+  test("a used-up Resend quota keeps its own class, not provider_throttled", async () => {
+    for (const name of ["daily_quota_exceeded", "monthly_quota_exceeded"]) {
+      answerResendWith(429, { statusCode: 429, name, message: "You have reached your quota" });
+      const transport = createManagedEmailTransport(
+        resendSettings({ emailFrom: "auth@mail.opengeni.ai" }),
+        recordingObservability(),
+      );
+      expect(await transport.send(resetMessage("auth@mail.opengeni.ai"))).toEqual({
+        status: "outcome_unknown",
+        errorClass: name,
+      });
+    }
+  });
+
   test("reserved documentation and test domains are recognized", () => {
     for (const address of [
       "a@example.com",

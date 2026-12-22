@@ -71,7 +71,11 @@ import { parse as parseConnectionString } from "pg-connection-string";
 
 import { TRUSTED_CLIENT_ADDRESS_HEADER } from "../http/request-source";
 import { decideCanonicalHumanSessionAdmission } from "./canonical-human-session-admission";
-import { MANAGED_EMAIL_PROVIDER_THROTTLED, MANAGED_EMAIL_RECIPIENT_REFUSED } from "./managed-email";
+import {
+  MANAGED_EMAIL_PROVIDER_QUOTA_EXCEEDED,
+  MANAGED_EMAIL_PROVIDER_THROTTLED,
+  MANAGED_EMAIL_RECIPIENT_REFUSED,
+} from "./managed-email";
 import {
   createManagedAuthEmailThrottleHook,
   MANAGED_AUTH_BETTER_AUTH_RATE_LIMIT_RULES,
@@ -1638,8 +1642,9 @@ const MANAGED_AUTH_EMAIL_FAILED_RETRY_AFTER_SECONDS = 30;
  *   Retry-After;
  * - the outcome is unknown (provider 5xx, lost connection): 502
  *   EMAIL_DELIVERY_FAILED with Retry-After;
- * - any other refusal (sender, configuration, delivery disabled): 503
- *   EMAIL_DELIVERY_UNAVAILABLE, which the operator must fix.
+ * - any other refusal (sender, configuration, delivery disabled, a used-up
+ *   provider quota): 503 EMAIL_DELIVERY_UNAVAILABLE, which the operator must
+ *   fix.
  * The message is content free: the transport has already logged the
  * provider's answer.
  */
@@ -1663,7 +1668,8 @@ export class ManagedAuthEmailUndeliveredError extends APIError {
               message: "email delivery is busy, try again shortly",
               retryAfter: MANAGED_AUTH_EMAIL_THROTTLED_RETRY_AFTER_SECONDS,
             }
-          : result.status === "outcome_unknown"
+          : result.status === "outcome_unknown" &&
+              !MANAGED_EMAIL_PROVIDER_QUOTA_EXCEEDED.has(result.errorClass)
             ? {
                 status: "BAD_GATEWAY" as const,
                 code: MANAGED_AUTH_EMAIL_DELIVERY_FAILED_CODE,
