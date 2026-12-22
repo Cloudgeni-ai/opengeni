@@ -166,8 +166,8 @@ async function chat(options: {
             additionalProperties: false,
           },
           strict: false,
-          execute: async (args: unknown) => {
-            const request = { reply: waitForInputReply(args) };
+          execute: async (waitArgs: unknown) => {
+            const request = { reply: waitForInputReply(waitArgs) };
             const refusal = await gate?.replyRefusal(request);
             if (refusal) return { isError: true, error: refusal };
             gate?.beginWait(request)(true);
@@ -460,7 +460,8 @@ test("each response is charged under the credit policy its own request was admit
 });
 
 test("the provider stream is cancelled when recording what it sent fails", async () => {
-  let cancelledAfterMs: number | null = null;
+  const cancelled = Promise.withResolvers<true>();
+  let wasCancelled = false;
   const model: Model = {
     getResponse: async () => {
       throw new Error("streamed only");
@@ -471,7 +472,7 @@ test("the provider stream is cancelled when recording what it sent fails", async
       // Keeps generating until the request is cancelled.
       while (performance.now() - startedAt < 20_000) {
         if (request.signal?.aborted) {
-          cancelledAfterMs = performance.now() - startedAt;
+          cancelled.resolve(true);
           throw request.signal.reason;
         }
         yield { type: "output_text_delta", delta: "still generating " };
@@ -492,14 +493,13 @@ test("the provider stream is cancelled when recording what it sent fails", async
       for each row execute function reject_streamed_text()`);
   try {
     await c.runTurn().catch(() => undefined);
-    const deadline = Date.now() + 5_000;
-    while (cancelledAfterMs === null && Date.now() < deadline) await Bun.sleep(20);
+    wasCancelled = await Promise.race([cancelled.promise, Bun.sleep(5_000).then(() => false)]);
   } finally {
     await shared.admin.unsafe(`
       drop trigger reject_streamed_text on session_events;
       drop function reject_streamed_text()`);
   }
-  expect(cancelledAfterMs).not.toBeNull();
+  expect(wasCancelled).toBe(true);
   expect((await c.events()).map((event) => event.type)).toContain("turn.failed");
 });
 
