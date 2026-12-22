@@ -43,7 +43,7 @@ describe("organization private-session product surface", () => {
     ]) {
       expect(posture).toContain(routine);
     }
-    const provisioner = await readFile(join(repo, "packages/db/src/provision-roles.ts"), "utf8");
+    const provisioner = moduleSource("packages/db/src/provision-roles");
     expect(provisioner).toContain(
       "REVOKE ALL ON FUNCTION %I.organization_private_sessions_enabled(uuid) FROM %I",
     );
