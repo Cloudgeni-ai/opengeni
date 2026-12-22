@@ -121,7 +121,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/event-sources", async (c) => {
     const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:manage");
     const request = await parseRequestJson(c, CreateEventSourceRequest);
-    const created = await createEventSourceForViewer({
+    const { replayed, ...created } = await createEventSourceForViewer({
       db,
       settings: deps.settings,
       accountId: grant.accountId,
@@ -141,7 +141,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
     c.header("cache-control", "private, no-store");
     return c.json(
       CreateEventSourceResponse.parse({ ...created, source: forViewer(viewer, created.source) }),
-      201,
+      replayed ? 200 : 201,
     );
   });
 

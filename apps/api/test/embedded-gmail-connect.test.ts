@@ -470,6 +470,8 @@ test.each([
         clientId: "fixture-client",
         tokenEndpoint: "https://oauth2.googleapis.com/token",
       });
+      // No secret is stored with the connection; refresh reads it from settings.
+      expect(credential?.credential).not.toHaveProperty("client_secret");
       for (const status of [200, 400, 503]) {
         const refreshing = refreshOAuthConnectionCredential(
           credential!,

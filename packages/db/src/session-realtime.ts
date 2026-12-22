@@ -22,6 +22,8 @@ import { flushSessionRealtimeTranscriptTailInTransaction } from "./session-realt
 import {
   evaluateSessionControl,
   lockSessionEventWriteRows,
+  type SequencedSessionRow,
+  selectSequencedSessionRows,
   registerSessionWorkflowWakeInTransaction,
 } from "./session-control";
 import {
@@ -70,7 +72,7 @@ export class SessionRealtimeConflictError extends Error {
 }
 
 type RealtimeRow = typeof schema.sessionRealtimeModes.$inferSelect;
-type SessionRow = typeof schema.sessions.$inferSelect;
+type SessionRow = SequencedSessionRow;
 
 export type BeginSessionRealtimeInput = {
   accountId: string;
@@ -265,12 +267,6 @@ async function appendRealtimeLifecycleEvent(
     })
     .returning();
   if (!event) throw new Error(`Failed to append ${type}`);
-  await db
-    .update(schema.sessions)
-    .set({ lastSequence: sequence, updatedAt: now })
-    .where(
-      and(eq(schema.sessions.workspaceId, session.workspaceId), eq(schema.sessions.id, session.id)),
-    );
   return event;
 }
 
@@ -379,13 +375,9 @@ async function endWithEvent(
     now,
   });
   const workflowWakeRevision = await registerNormalModeWake(db, session, `realtime_${reason}`);
-  const [refreshedSession] = await db
-    .select()
-    .from(schema.sessions)
-    .where(
-      and(eq(schema.sessions.workspaceId, session.workspaceId), eq(schema.sessions.id, session.id)),
-    )
-    .limit(1);
+  const [refreshedSession] = await selectSequencedSessionRows(db, session.workspaceId, [
+    session.id,
+  ]);
   if (!refreshedSession) throw new Error("Realtime session disappeared while ending mode");
   return {
     mode: mapRealtimeMode(ended),

@@ -382,7 +382,10 @@ describe("transaction-ID session activity and rolling gate compatibility", () =>
     ).rejects.toThrow("rollback");
     expect((await state(a.id)).xid).toBe(before.xid);
     await withSessionActivityRlsContext(client.db, scope, async (tx) => {
-      await tx.update(schema.sessions).set({ lastSequence: 0 }).where(eq(schema.sessions.id, a.id));
+      await tx
+        .update(schema.sessions)
+        .set({ status: sql`${schema.sessions.status}` })
+        .where(eq(schema.sessions.id, a.id));
       await expect(
         withSessionActivitySavepoint(tx, async (nested) => {
           await touch(nested, a.id);

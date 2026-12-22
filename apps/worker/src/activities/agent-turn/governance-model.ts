@@ -10,6 +10,7 @@ import {
   getOrCreateCompanyProfileSnapshot,
   getOrCreatePreferenceRegistrySnapshot,
   getOrCreateWorkspaceInstructionPolicySnapshot,
+  getOrCreateOrganizationInstructionPolicySnapshot,
   PreferenceRegistryInitiatorError,
   resolveSessionAttemptPersonalResources,
   freezeAgentLearningPolicy,
@@ -45,6 +46,7 @@ import {
 import { requestStaleRigProviderImageRefresh } from "../rig-provider-image-refresh";
 import type { StartRigProviderImageRefresh } from "../types";
 import { createModelHistoryAttachmentProjector } from "../run-input";
+import { RetainedObjectMissingError } from "../retained-image-unavailable";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import {
   loadTurnSearchRecords,
@@ -65,13 +67,19 @@ import {
   projectGeneratedImageHistoryForModel,
 } from "../generated-images";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import {
+  modelInputFileMediaTypesForTurn,
+  recordingAudioReplayForTurn,
+} from "./recording-media-policy";
 import { retryWhileMissing } from "@opengeni/storage";
 import { measureTurnStartupPhase } from "../../observability-metrics";
 import { WorkspaceModelPolicyBlockedError } from "@opengeni/runtime";
 import { assertTurnModelInferenceResidency } from "./inference-residency-gate";
 import {
   evaluateWorkspaceModelPolicy,
+  recordingMediaRetention,
   resolveWorkspaceAgentHumanInputEnabled,
+  type RecordingMediaRetention,
   type MediaGenerationResult,
 } from "@opengeni/contracts";
 import { codeSearchEnabledForTurn } from "@opengeni/contracts/code-search";
@@ -153,6 +161,11 @@ export type GovernanceModelOk = {
    * construction both read this one value.
    */
   hostedToolsBillCredits: boolean;
+  /**
+   * What the workspace's recording audio retention allows for call media and
+   * recording excerpts this turn (see `recordingMediaRetention`).
+   */
+  recordingMediaRetention: RecordingMediaRetention;
   workspaceMemory: string | null | undefined;
   buildCompanyBrainContributionReceiptFor: (
     skillCatalogText: string,
@@ -260,7 +273,13 @@ export async function prepareGovernanceAndModel(
   // snapshots below so its receipt stays exact.
   const [
     rigMaterialization,
-    [workspace, companyProfileSnapshot, instructionPolicySnapshot, preferenceSnapshot],
+    [
+      workspace,
+      companyProfileSnapshot,
+      instructionPolicySnapshot,
+      organizationPolicySnapshot,
+      preferenceSnapshot,
+    ],
     workspaceModelPolicy,
     organizationModelDefaults,
   ] = await Promise.all([
@@ -282,6 +301,9 @@ export async function prepareGovernanceAndModel(
       // turn's context-selection receipt still records its snapshot.
       getOrCreateCompanyProfileSnapshot(db, governanceClaims),
       getOrCreateWorkspaceInstructionPolicySnapshot(db, governanceClaims),
+      // The organization instructions, frozen for the turn like the
+      // workspace policies above: replacement attempts compose the same text.
+      getOrCreateOrganizationInstructionPolicySnapshot(db, governanceClaims),
       preferenceSnapshotForTurn(
         turn,
         async () => await getOrCreatePreferenceRegistrySnapshot(db, governanceClaims),
@@ -406,6 +428,7 @@ export async function prepareGovernanceAndModel(
       // instructions or Skills; a configured agent without those is not told them.
       ...(agentCanLearn(session.agent) ? { learningPolicy: deps.learningPolicy } : {}),
       instructionPolicy: instructionPolicySnapshot,
+      organizationPolicy: organizationPolicySnapshot,
       preferences: preferenceSnapshot,
     },
     { sharedSkillReader: true },
@@ -450,6 +473,7 @@ export async function prepareGovernanceAndModel(
       rigProviderImageContentSourceImage(logicalSandboxSettings, turn.sandboxBackend) ===
       rigProviderImageContentSourceImage(capabilitySettings, turn.sandboxBackend),
     workspaceId: input.workspaceId,
+    versionWorkspaceId: rigMaterialization?.homeWorkspaceId ?? null,
     versionId: rigVersion?.id ?? null,
     start: deps.startRigProviderImageRefresh,
     warn: (message, context) => observability.warn(message, context),
@@ -519,6 +543,18 @@ export async function prepareGovernanceAndModel(
   // transport, including typed image projection for vision-capable Chat models.
   const supportsImageInput = modelInputPolicy.supportsImageInput;
   media.modelCanReceiveRetainedSessionImages = supportsImageInput;
+  // Pre-turn compaction materializes history before any tools are prepared.
+  media.recordingAudioReplay = recordingAudioReplayForTurn(resolvedModel ?? null);
+  // Attachments never send file bytes; a recording audio excerpt in a tool
+  // result does, where this turn's model and route take audio. History and
+  // the turn's own requests use the same rule (see agent-build.ts).
+  const modelWireInputPolicy = {
+    ...modelInputPolicy,
+    inputFileMediaTypes: modelInputFileMediaTypesForTurn(
+      modelInputPolicy.inputFileMediaTypes,
+      resolvedModel,
+    ),
+  };
   const attachmentProjector = createModelHistoryAttachmentProjector(
     modelInputPolicy,
     objectStorage
@@ -526,7 +562,8 @@ export async function prepareGovernanceAndModel(
           const object = await retryWhileMissing(async () =>
             objectStorage.getObjectBytes(file.objectKey),
           );
-          if (!object) throw new Error("attachment object is missing");
+          // Still missing after the visibility wait: the object is gone.
+          if (!object) throw new RetainedObjectMissingError();
           return object.bytes;
         }
       : undefined,
@@ -560,7 +597,7 @@ export async function prepareGovernanceAndModel(
         await attachmentProjector(items, projectionOptions),
         useReasoningUpdates,
       ),
-      modelInputPolicy,
+      modelWireInputPolicy,
     );
   const generatedImageHistoryProjector = async (
     items: Array<Record<string, unknown>>,
@@ -687,6 +724,7 @@ export async function prepareGovernanceAndModel(
         workspaceModelPolicy?.allowCreditModels,
       ),
       hostedToolsBillCredits,
+      recordingMediaRetention: recordingMediaRetention(workspace.settings),
       workspaceMemory,
       buildCompanyBrainContributionReceiptFor,
       logicalSandboxSettings,

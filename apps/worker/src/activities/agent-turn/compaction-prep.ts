@@ -33,6 +33,7 @@ import {
   providerRequestImageLimit,
   withBedrockCaller,
   type ModelResponseUsage,
+  type SummarizeForCompactionRouteOptions,
 } from "@opengeni/runtime";
 import { promptEpochModelKey, type PromptCacheRequestFingerprint } from "@opengeni/contracts";
 import {
@@ -95,14 +96,19 @@ export type RemoteCompactionPrefix = {
 };
 
 /**
- * Portable compaction on these wire APIs waits for the ordinary request this
- * agent prepares (tools, instructions and settings) and summarizes on exactly
- * that prefix, so the checkpoint call reads the warm prompt cache instead of
- * rewriting the whole conversation. Chat Completions providers keep the
- * standalone summary request.
+ * Portable compaction waits for the ordinary request this agent prepares
+ * (tools, instructions and settings) and summarizes on exactly that prefix, so
+ * the checkpoint call reads the warm prompt cache instead of rewriting the
+ * whole conversation. Every wire API carries it: Responses and Anthropic
+ * Messages through their own checkpoint requests, Chat Completions (Gemini
+ * through Antigravity, workspace and organization endpoints, other chat
+ * providers) through the route's own chat model. A route that does not cache
+ * prefixes pays nothing extra for it beyond the tool declarations. Only a turn
+ * without a registry route (the legacy built-in fallback) keeps the standalone
+ * summary request.
  */
 export function portableCompactionUsesPreparedPrefix(api: ModelProviderApi | undefined): boolean {
-  return api === "responses" || api === "anthropic-messages";
+  return api === "responses" || api === "anthropic-messages" || api === "chat";
 }
 
 /**
@@ -211,7 +217,8 @@ export type PostAgentCompactionOutcome =
   | { ok: PostAgentCompactionOk };
 
 /**
- * System instructions for the standalone (chat-provider) compaction request.
+ * System instructions for the standalone compaction request, which only a turn
+ * without a registry route still sends.
  * A session with an agent configuration uses the same modular composer and
  * capability-based module selection as its turns (without a tool surface, so
  * the media guidance stays); a legacy session keeps the historical
@@ -397,6 +404,23 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     });
   };
   const compactionSummarizerFor = (systemInstructions?: string): CompactionSummarizer => {
+    // The route's wire API and, when the checkpoint summarizes on the agent's
+    // prepared prefix, that prefix. A Chat Completions route also sends the
+    // checkpoint through its own model, so it serializes as the ordinary
+    // requests do.
+    const routeOptions = (
+      route: NonNullable<typeof resolvedModel>,
+    ): SummarizeForCompactionRouteOptions => {
+      const api = route.provider.api;
+      if (api === "chat") {
+        return portableNeedsAgentPrefix
+          ? { api, preparedRequest: preparedPortableRequest(), routeModel: route.model }
+          : { api };
+      }
+      return portableNeedsAgentPrefix
+        ? { api, preparedRequest: preparedPortableRequest() }
+        : { api };
+    };
     const summarizeOnRoute = (
       route: NonNullable<typeof resolvedModel>,
       s: Settings,
@@ -405,14 +429,16 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       summarizeContextForCompaction(s, m, {
         client: route.client,
         provider: route.provider,
-        api: route.provider.api,
         model: turnExecutionPolicy.upstreamModelId,
+        ...(route.configured.claudeProfile
+          ? { claudeProfile: route.configured.claudeProfile }
+          : {}),
         maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
         ...(cancellationSignal ? { signal: cancellationSignal } : {}),
         onUsage: (usage) => recordCompactionUsage(usage, route),
         ...(systemInstructions ? { systemInstructions } : {}),
         ...(promptCacheKey ? { promptCacheKey } : {}),
-        ...(portableNeedsAgentPrefix ? { preparedRequest: preparedPortableRequest() } : {}),
+        ...routeOptions(route),
       });
     const summarizeModel: CompactionSummarizer = resolvedModel
       ? (s: Settings, m: Array<Record<string, unknown>>) =>
@@ -461,9 +487,6 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       return await summarizeModel(s, m);
     };
     summarize.estimatePrefixTokens = () => {
-      if (resolvedModel?.provider.api === "chat") {
-        return estimateSerializedValueTokens(systemInstructions ?? "");
-      }
       const prepared = portableNeedsAgentPrefix ? preparedPortableRequest() : null;
       return (
         estimateSerializedValueTokens(prepared?.systemInstructions ?? systemInstructions ?? "") +
@@ -474,6 +497,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       const measure = createAnthropicCompactionSizer(
         resolvedModel.provider,
         turnExecutionPolicy.upstreamModelId,
+        resolvedModel.configured.claudeProfile,
       );
       summarize.measureInputBytes = (s, items) =>
         measure(items, {
@@ -484,8 +508,8 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
           ...(portableNeedsAgentPrefix ? { preparedRequest: preparedPortableRequest() } : {}),
         });
     }
-    // Every route that sends the agent's prepared prefix (Responses and
-    // Anthropic Messages) can extend the withheld ordinary request.
+    // Every route that sends the agent's prepared prefix can extend the
+    // withheld ordinary request.
     if (portableNeedsAgentPrefix)
       summarize.withheldWireHistory = () =>
         remotePrefix.agent ? takeWithheldCompactionInput(remotePrefix.agent) : undefined;
@@ -555,9 +579,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       events.filter((event) => event.type !== "session.context.compaction.started"),
     );
   };
-  // Responses and Claude compaction prepare the ordinary agent request first so
-  // tool schemas, instructions and settings match the warm cache prefix. Chat
-  // providers keep the standalone portable maintenance path.
+  // Portable compaction prepares the ordinary agent request first so tool
+  // schemas, instructions and settings match the warm cache prefix, on every
+  // wire API (see portableCompactionUsesPreparedPrefix).
   const compactionOnlyTurn = turn.source === "compaction";
   const compactionModeOptions = {
     codexCompactionMode: session.codexCompactionMode,

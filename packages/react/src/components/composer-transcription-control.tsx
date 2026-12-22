@@ -74,6 +74,10 @@ export type ComposerTranscriptionMessages = {
   recording: string;
   saving: string;
   transcribing: string;
+  /** While saving: storage can't be reached, short enough for the strip. */
+  storageUnreachable?: string | undefined;
+  /** The same, said in full: the dictation is kept on this device and sent later. */
+  storageUnreachableKept?: string | undefined;
   retrying: string;
   recovered: string;
   recoveredTranscript: string;
@@ -119,6 +123,8 @@ const defaultMessages = (t: OpenGeniText): ComposerTranscriptionMessages => ({
   recording: t("composerTranscriptionControl.recordingPressEscapeToDiscard"),
   saving: t("composerTranscriptionControl.savingAudioLocally"),
   transcribing: t("composerTranscriptionControl.transcribing"),
+  storageUnreachable: t("composerTranscriptionControl.storageUnreachable"),
+  storageUnreachableKept: t("composerTranscriptionControl.storageUnreachableKept"),
   retrying: t("composerTranscriptionControl.savedRetryingTranscription"),
   recovered: t("composerTranscriptionControl.recordingSavedOnThisDevice"),
   recoveredTranscript: t("composerTranscriptionControl.transcriptSavedInsertItInto"),
@@ -157,6 +163,8 @@ export type ComposerTranscriptionControlProps = {
   /** How this device records; the browser's by default. */
   platform?: RecorderPlatform | undefined;
   workspaceId?: string | undefined;
+  /** The chat the text goes into; its agent can then listen to the dictation. */
+  sessionId?: string | undefined;
   capability?: ClientVoiceInputConfig | null | undefined;
   workspaceEnabled?: boolean | undefined;
   /** The language spoken ("nb", "en"); omitted or null detects it. */
@@ -196,6 +204,7 @@ export type ComposerVoiceInputOptions = Pick<
 export function ComposerTranscriptionControl({
   client = null,
   workspaceId = "",
+  sessionId,
   capability = null,
   workspaceEnabled = false,
   language = null,
@@ -229,10 +238,12 @@ export function ComposerTranscriptionControl({
   const transcription = useVoiceInput({
     client,
     workspaceId,
+    sessionId,
     capability,
     enabled: workspaceEnabled && !suppressed,
     value: composer.value,
     setValue: composer.setValue,
+    onTaken: composer.addDictation,
     focusInput: composer.focusInput,
     disabled: composer.disabled,
     language,
@@ -263,6 +274,12 @@ export function ComposerTranscriptionControl({
     transcription.hasRecoverableRecording &&
     (retrying || status === "recovered" || status === "transcript-ready" || status === "error");
   const savedTranscript = status === "transcript-ready" && transcription.savedTranscript !== null;
+  // Saving waits on storage this device can't reach: the speech stays here, and the strip says so.
+  const storageUnreachable = transcription.storageUnreachable;
+  const storageUnreachableShort =
+    messages.storageUnreachable ?? t("composerTranscriptionControl.storageUnreachable");
+  const storageUnreachableKept =
+    messages.storageUnreachableKept ?? t("composerTranscriptionControl.storageUnreachableKept");
   const unavailableMessage = composer.disabled
     ? messages.unavailableDisabled
     : !capability?.available || !workspaceEnabled
@@ -281,19 +298,21 @@ export function ComposerTranscriptionControl({
         ? transcription.microphoneSilent
           ? messages.microphoneSilent
           : messages.recording
-        : status === "saving"
-          ? messages.saving
-          : status === "transcribing"
-            ? messages.transcribing
-            : retrying
-              ? messages.retrying
-              : status === "recovered"
-                ? messages.recovered
-                : status === "transcript-ready"
-                  ? messages.recoveredTranscript
-                  : status === "error"
-                    ? (errorMessage ?? messages.errorUnknown)
-                    : unavailableMessage;
+        : storageUnreachable
+          ? storageUnreachableKept
+          : status === "saving"
+            ? messages.saving
+            : status === "transcribing"
+              ? messages.transcribing
+              : retrying
+                ? messages.retrying
+                : status === "recovered"
+                  ? messages.recovered
+                  : status === "transcript-ready"
+                    ? messages.recoveredTranscript
+                    : status === "error"
+                      ? (errorMessage ?? messages.errorUnknown)
+                      : unavailableMessage;
 
   const recoveredLabel = savedTranscript
     ? (errorMessage ?? messages.recoveredTranscript)
@@ -515,6 +534,14 @@ export function ComposerTranscriptionControl({
                         </span>
                       </button>
                     </Tip>
+                  ) : storageUnreachable ? (
+                    <span
+                      data-og-dictation-storage-unreachable=""
+                      title={storageUnreachableKept}
+                      className="min-w-0 truncate px-2 text-og-xs font-medium text-og-status-waiting"
+                    >
+                      {storageUnreachableShort}
+                    </span>
                   ) : status === "transcribing" || status === "saving" ? (
                     <ShimmerText className="shrink-0 px-2 text-og-xs font-medium whitespace-nowrap">
                       {status === "saving" ? messages.saving : messages.transcribing}

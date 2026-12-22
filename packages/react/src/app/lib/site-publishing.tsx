@@ -10,6 +10,7 @@ import {
   type SiteHostnameAvailability,
   type SiteLimits,
   type SitePlatformMeter,
+  type SitePlatformRecordedMeter,
   type SitePublication,
   type SitePublishWarning,
   type UpsertSitePublicationRequest,
@@ -451,16 +452,43 @@ export const PLATFORM_METER_LABELS: Record<SitePlatformMeter, string> = {
 
 /** "1.2M", "640K", "980" for counts; "1.4 GB" for storage (GB = 10^9 bytes). */
 export function formatPlatformAmount(meter: SitePlatformMeter, value: number): string {
-  if (meter === "storage_bytes") {
-    const units = ["B", "kB", "MB", "GB", "TB"];
-    let amount = value;
-    let unit = 0;
-    while (amount >= 1000 && unit < units.length - 1) {
-      amount /= 1000;
-      unit += 1;
-    }
-    return `${unit === 0 ? amount : Number(amount.toFixed(amount < 10 ? 1 : 0))} ${units[unit]}`;
+  return meter === "storage_bytes" ? formatBytes(value) : formatCount(value);
+}
+
+/** App server code usage the platform records and shows, but never charges. */
+export const PLATFORM_RECORDED_METER_LABELS: Record<SitePlatformRecordedMeter, string> = {
+  server_run_ms: "Server code time",
+  server_host_calls: "Server code calls",
+  server_outbound_bytes: "Server code traffic",
+};
+
+/** "30 ms", "12 s", "4.5 min", "3.2 h" for run time; counts and bytes as above. */
+export function formatRecordedAmount(meter: SitePlatformRecordedMeter, value: number): string {
+  if (meter === "server_outbound_bytes") return formatBytes(value);
+  if (meter === "server_host_calls") return formatCount(value);
+  if (value < 1000) return `${Math.round(value)} ms`;
+  const seconds = value / 1000;
+  const [amount, unit] =
+    seconds >= 3600
+      ? [seconds / 3600, "h"]
+      : seconds >= 60
+        ? [seconds / 60, "min"]
+        : [seconds, "s"];
+  return `${Number(amount.toFixed(amount < 10 ? 1 : 0))} ${unit}`;
+}
+
+function formatBytes(value: number): string {
+  const units = ["B", "kB", "MB", "GB", "TB"];
+  let amount = value;
+  let unit = 0;
+  while (amount >= 1000 && unit < units.length - 1) {
+    amount /= 1000;
+    unit += 1;
   }
+  return `${unit === 0 ? amount : Number(amount.toFixed(amount < 10 ? 1 : 0))} ${units[unit]}`;
+}
+
+function formatCount(value: number): string {
   return new Intl.NumberFormat("en-US", {
     notation: "compact",
     maximumFractionDigits: 1,

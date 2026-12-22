@@ -10,9 +10,11 @@ import { AsyncResource } from "node:async_hooks";
 import { lookup as nodeLookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { isIP } from "node:net";
+import { trackConnectingSockets } from "./connecting-sockets";
 
 export * from "./json-base64";
 export * from "./mcp-oauth-discovery";
+export * from "./provider-connections";
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -890,9 +892,10 @@ export async function pinnedFetch(
   options: PinnedFetchOptions = {},
 ): Promise<Response> {
   const rawUrl = input instanceof Request ? input.url : input;
+  const signal = options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : null);
   const destination = await resolvePinnedDestination(rawUrl, settings, {
     ...options,
-    signal: options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : null),
+    signal,
   });
   const fetchImpl = options.fetchImpl ?? pinnedRequestFetch;
   const send = async (
@@ -901,8 +904,18 @@ export async function pinnedFetch(
     dialPinnedAddress: boolean,
     body?: BodyInit,
   ): Promise<[Response, DispatcherLifecycle]> => {
+    signal?.throwIfAborted();
     const dispatcher =
       options.agentFactory?.(addresses) ?? createPinnedAgent(addresses, dialPinnedAddress);
+    // Undici's request() acts on an abort only once its socket has connected,
+    // so a connect that hangs (an unreachable host) would outlive the abort
+    // until undici's own connect timeout. This one-shot dispatcher is ours:
+    // destroying it ends the connect, and the request fails with the reason.
+    let abandoned: Promise<void> | undefined;
+    const abandon = () => {
+      abandoned = destroyDispatcher(dispatcher, signal?.reason);
+    };
+    signal?.addEventListener("abort", abandon, { once: true });
     try {
       const response = await fetchImpl(request, {
         ...init,
@@ -912,8 +925,18 @@ export async function pinnedFetch(
       } as RequestInit & { dispatcher: DispatcherLifecycle });
       return [response, dispatcher];
     } catch (error) {
+      if (abandoned) {
+        await abandoned;
+        // The destroy surfaces as undici's own error; reject with the abort
+        // reason, as fetch does, whatever its type.
+        throw signal!.reason;
+      }
       await destroyDispatcher(dispatcher, error);
       throw error;
+    } finally {
+      // Once headers arrived the response body owns the dispatcher, and an
+      // abort reaches it through the request as before.
+      signal?.removeEventListener("abort", abandon);
     }
   };
   const [response, dispatcher] = await sendPinned(
@@ -1075,15 +1098,15 @@ function createPinnedAgent(
   dialPinnedAddress = false,
 ): DispatcherLifecycle {
   const lookup = pinnedLookup(addresses);
-  const connector = dialPinnedAddress ? buildConnector({ lookup } as never) : undefined;
+  // The same connector undici builds from `{ lookup }` by default, tracked so
+  // that destroying this one-shot dispatcher also ends a connect in progress.
+  const connector = trackConnectingSockets(buildConnector({ lookup } as never) as never);
   const agent = new Agent({
-    connect: connector
-      ? (((options: Record<string, unknown>, callback: unknown) =>
-          connector(
-            { ...options, hostname: addresses[0]!.address } as never,
-            callback as never,
-          )) as never)
-      : { lookup },
+    connect: ((options: Record<string, unknown>, callback: never) =>
+      connector.connect(
+        dialPinnedAddress ? { ...options, hostname: addresses[0]!.address } : options,
+        callback,
+      )) as never,
   });
   return {
     dispatcher: agent,
@@ -1091,6 +1114,9 @@ function createPinnedAgent(
       await agent.close();
     },
     destroy: async (error) => {
+      connector.abandon(
+        error instanceof Error ? error : new Error("The pinned request was abandoned"),
+      );
       await agent.destroy(error instanceof Error ? error : null);
     },
   };

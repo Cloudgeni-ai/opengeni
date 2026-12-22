@@ -440,6 +440,31 @@ describe("context delivery to the voice model", () => {
     live.connection.stop();
   });
 
+  test("reports the person starting to speak before the tool call their words lead to", async () => {
+    const live = await connected();
+    const received: string[] = [];
+    const channel = live.connection.events as unknown as EventTarget;
+    channel.addEventListener("message", (event) => {
+      const parsed = JSON.parse((event as MessageEvent).data as string) as { type: string };
+      received.push(parsed.type);
+    });
+    live.providerEvent({ type: "input_audio_buffer.speech_started", event_id: "event_1" });
+    live.providerEvent({
+      type: "response.function_call_arguments.done",
+      call_id: "call_1",
+      name: "delegate_to_session",
+      arguments: JSON.stringify({ request: "Check the build" }),
+    });
+    // The transcript of those words can complete after the tool call.
+    live.providerEvent({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item_user",
+      transcript: "Check the build",
+    });
+    expect(received).toEqual(["input_audio.speech_started", "delegation.created", "turn.done"]);
+    live.connection.stop();
+  });
+
   // A delegation left as an unanswered tool call let the voice model speak on
   // its own before the agent answered (Eleven Realtime gives up waiting for a
   // tool result after about 20 seconds), and it invented the answer. The call

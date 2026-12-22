@@ -280,3 +280,72 @@ describe.each(["codex", "claude", "xai"] as const)("%s capacity wait start log",
     expect(f.info).not.toHaveBeenCalled();
   });
 });
+
+describe("a turn its pool's release line released", () => {
+  function park(attempt: Record<string, unknown>) {
+    const waiter = {
+      waiterId: "waiter-1",
+      provider: "codex",
+      generation: 1,
+      wakeRevision: 1,
+      waitReason: "no_eligible_capacity",
+      earliestResetAt: null,
+      nextCheckAt: new Date("2030-01-01T00:01:00.000Z"),
+    };
+    const deps = {
+      input: {
+        accountId: "account-1",
+        workspaceId: "workspace-1",
+        sessionId: "session-1",
+        attemptId: "attempt-1",
+      },
+      db: {},
+      bus: {},
+      observability: { info: mock(() => undefined), warn: mock(() => undefined) },
+      control: { activityStatus: "running", turnMetricOutcome: null, activityError: null },
+      attempt: { turnId: "turn-1", ...attempt },
+      eventing: { settle: mock(async () => true) },
+      claimedResult: (value: Record<string, unknown>) => ({ ...value }),
+      acknowledgeLostAttemptOwnership: mock(() => undefined),
+    } as unknown as CapacityPhaseDeps;
+    const binding = {
+      provider: "codex",
+      arm: mock(async () => ({ action: "waiting" as const, waiter, events: [] })),
+      getWaiterById: async () => null,
+    } as unknown as CoreWaitBinding;
+    return parkCoreSubscriptionTurn(
+      deps,
+      { kind: "wait", reason: "no_eligible_capacity", earliestResetAt: null, healthRetryAt: null },
+      binding,
+      "Codex",
+    );
+  }
+
+  test("slows that line when it parks on its pool again; any other park leaves the line alone", async () => {
+    restorers.push(spyOn(db, "getSessionGoal").mockResolvedValue(null));
+    restorers.push(spyOn(db, "resolveWaitingSteer").mockResolvedValue(null as never));
+    restorers.push(
+      spyOn(eventBus, "publishDurableSessionEvents").mockResolvedValue(undefined as never),
+    );
+    const slow = spyOn(db, "slowCapacityReleaseLine").mockResolvedValue(undefined);
+    restorers.push(slow);
+    const released = {
+      version: 1,
+      line: "subscription:codex:account-1",
+      ticket: 7,
+      executionGeneration: 3,
+    };
+    await park({ executionGeneration: 4, subscriptionCapacityRelease: released });
+    expect(slow).toHaveBeenCalledTimes(1);
+    expect(slow.mock.calls[0]![1]).toEqual({ line: "subscription:codex:account-1", ticket: 7 });
+    // A later attempt, or one the line never released, is not news about it.
+    await park({ executionGeneration: 5, subscriptionCapacityRelease: released });
+    await park({ executionGeneration: 4 });
+    expect(slow).toHaveBeenCalledTimes(1);
+    // A line that cannot be reached never stops the turn from parking.
+    slow.mockRejectedValue(new Error("database unavailable"));
+    expect(
+      await park({ executionGeneration: 4, subscriptionCapacityRelease: released }),
+    ).toBeDefined();
+  });
+});

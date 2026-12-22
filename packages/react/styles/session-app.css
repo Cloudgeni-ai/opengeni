@@ -6,8 +6,6 @@
    (styles.css imports this file). app.css's page-wide theme, `dark` variant
    and utilities are left out: the components use og-prefixed names. */
 :where(.og-root),:where(
-[data-og-theme="dark"]):where(.og-root),:where(
-[data-og-theme="dark"]):has(:where(.og-root)),:where(.og-root) :where(
 [data-og-theme="dark"]) {
   --og-chart-input: #3987e5;
   --og-chart-cache-read: #199e70;
@@ -21,9 +19,7 @@
   --og-chart-6: #9085e9;
 }
 
-:where([data-og-theme="light"]):where(.og-root),:where([data-og-theme="light"]):has(:where(.og-root)),:where(.og-root) :where([data-og-theme="light"]),:where(
-.og-light):where(.og-root),:where(
-.og-light):has(:where(.og-root)),:where(.og-root) :where(
+:where([data-og-theme="light"]),:where(
 .og-light) {
   --og-chart-input: #2a78d6;
   --og-chart-cache-read: #1baf7a;
@@ -136,6 +132,13 @@
   ):focus-visible:not(.og-root textarea):not(.og-model-policy-search-input):not([data-slot="button"]):not(.connector-control):not([role^="menuitem"]) {
     border-radius: var(--og-radius-sm);
   }
+}
+:where(.og-root).og-review-scroll-frame:has(> [data-og-review-body]:focus-visible),:where(.og-root) .og-review-scroll-frame:has(> [data-og-review-body]:focus-visible) {
+  margin-block: -4px;
+  padding-block: 4px;
+  border-radius: var(--og-radius-sm);
+  outline: 2px solid color-mix(in oklch, var(--og-color-accent) 55%, transparent);
+  outline-offset: -3px;
 }
 :where(.og-root).connector-control:focus-visible,:where(.og-root) .connector-control:focus-visible {
   outline: 2px solid color-mix(in oklch, var(--og-color-accent) 55%, transparent);

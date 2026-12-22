@@ -73,6 +73,74 @@ describe("failSessionAttempt child-terminal identity", () => {
     expect(recovery).toHaveBeenCalledTimes(1);
     expect(terminal).not.toHaveBeenCalled();
   });
+  test("DB-only sandbox capacity wait spends no budget and backs off instead of asking a full fleet at once", async () => {
+    const recovery = mock(async () => ({ action: "recovering", events: [] }) as any);
+    const terminal = mock(async () => ({ action: "settled", events: [] }) as any);
+    const activities = createSessionStateActivities(
+      async () => ({ db: {}, bus: {}, settings: {}, observability: {} }) as any,
+      {
+        requireSession: mock(async () => ({ status: "running" }) as any),
+        getSessionTurnForAttempt: mock(
+          async () =>
+            ({
+              id: "turn-1",
+              triggerEventId: "trigger-1",
+              executionGeneration: 4,
+              metadata: { providerRecoveryCount: 12 },
+            }) as any,
+        ),
+        requestSessionTurnRecovery: recovery as any,
+        applySessionTurnSettlement: terminal as any,
+        publishDurableSessionEvents: mock(async () => undefined),
+        countQueuedTurns: mock(async () => 0),
+        recordTurnsQueuedGauge: mock(() => undefined),
+      },
+    );
+    const input = {
+      accountId: "account-1",
+      workspaceId: "workspace-1",
+      sessionId: "session-1",
+      attemptId: "attempt-1",
+      postClaimDatabaseRecovery: {
+        turnId: "turn-1",
+        triggerEventId: "trigger-1",
+        executionGeneration: 4,
+        code: "db_failure" as const,
+        providerFailureCode: "sandbox_capacity_unavailable",
+        providerRecoveryCount: 13,
+      },
+    };
+    const result = (await activities.failSessionAttempt(input)) as {
+      action: string;
+      continueDelayMs?: number;
+    };
+    expect(result.action).toBe("recovering");
+    expect(result.continueDelayMs).toBeGreaterThanOrEqual(60_000);
+    expect(result.continueDelayMs).toBeLessThanOrEqual(65_000);
+    const request = recovery.mock.calls[0]?.[2];
+    expect(request).toMatchObject({
+      reason: "sandbox_capacity_unavailable",
+      retryAfterMs: result.continueDelayMs,
+      detail: { code: "sandbox_capacity_unavailable" },
+    });
+    expect(request).not.toHaveProperty("providerRecoveryCount");
+    expect(request.detail).not.toHaveProperty("providerRecoveryCount");
+    // The wire still carries an exact-attempt count, and a delay this code
+    // never sends is refused.
+    for (const delta of [
+      { providerRecoveryCount: 14 },
+      { providerRecoveryContinueDelayMs: 1_000 },
+    ]) {
+      expect(
+        await activities.failSessionAttempt({
+          ...input,
+          postClaimDatabaseRecovery: { ...input.postClaimDatabaseRecovery, ...delta },
+        } as any),
+      ).toEqual({ action: "stale" });
+    }
+    expect(recovery).toHaveBeenCalledTimes(1);
+    expect(terminal).not.toHaveBeenCalled();
+  });
   test("DB-only internal MCP wait preserves pacing and exact-attempt CAS after many retries", async () => {
     const recovery = mock(async () => ({ action: "recovering", events: [] }) as any);
     const terminal = mock(async () => ({ action: "settled", events: [] }) as any);

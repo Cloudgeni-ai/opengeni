@@ -622,18 +622,16 @@ export function useTurnQueue(
       const occurredAt = new Date().toISOString();
       setAcceptedSteers((current) => [
         ...current.filter((steer) => !steeredIds.has(steer.turnId)),
-        ...turns.map(
-          (turn): AcceptedQueueSteer => ({
-            turnId: turn.id,
-            triggerEventId: turn.triggerEventId,
-            text: turn.prompt,
-            annotations: turn.annotations ?? [],
-            resources: turn.resources,
-            tools: turn.tools,
-            occurredAt,
-            state: "sending",
-          }),
-        ),
+        ...turns.map((turn): AcceptedQueueSteer => ({
+          turnId: turn.id,
+          triggerEventId: turn.triggerEventId,
+          text: turn.prompt,
+          annotations: turn.annotations ?? [],
+          resources: turn.resources,
+          tools: turn.tools,
+          occurredAt,
+          state: "sending",
+        })),
       ]);
       // The oldest prompt is the command's target, so a server that ignores
       // `together` still steers in order. One that already left is skipped.

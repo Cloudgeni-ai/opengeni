@@ -1,22 +1,33 @@
 package dev.opengeni.call
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import expo.modules.core.interfaces.ApplicationLifecycleListener
 import expo.modules.core.interfaces.Package
 import expo.modules.core.interfaces.ReactActivityLifecycleListener
 
 /**
  * During a call the app's screen shows over the lock screen, as a call app's
  * does. A voice command's launcher shortcut that opens the app becomes a start
- * request ([CallCommands]).
+ * request ([CallCommands]). At launch, before WebRTC starts, the call
+ * recording installs its taps ([CallRecording]).
  */
 class OpenGeniCallPackage : Package {
+  override fun createApplicationLifecycleListeners(
+    context: Context?
+  ): List<ApplicationLifecycleListener> = listOf(CallRecordingInstaller)
+
   override fun createReactActivityLifecycleListeners(
     activityContext: Context?
   ): List<ReactActivityLifecycleListener> = listOf(CallActivityListener)
+
+  private object CallRecordingInstaller : ApplicationLifecycleListener {
+    override fun onCreate(application: Application) = CallRecording.install(application)
+  }
 
   private object CallActivityListener : ReactActivityLifecycleListener {
     private var context: Context? = null

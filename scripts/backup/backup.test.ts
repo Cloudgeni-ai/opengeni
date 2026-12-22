@@ -1,5 +1,13 @@
 import { test, expect } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -16,6 +24,7 @@ import {
   type Run,
 } from "./config";
 import { tablesCheck, tablesScript } from "./tables";
+import { parseRelationSizes, recordMetrics, renderMetrics } from "./metrics";
 
 const config: BackupConfig = parseConfig({
   repository: "s3:https://storage.example.internal/backups/database",
@@ -311,6 +320,132 @@ const resticAvailable = spawnSync("restic", ["version"]).status === 0;
         ).status,
       ).not.toBe(0);
       expect(invoke("restore", "", restoreArgs.slice(0, -1)).status).not.toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  120000,
+);
+
+test("metrics render every family with escaped labels and skip unknown values", () => {
+  const text = renderMetrics({
+    success: { run: 100, verify: 90 },
+    failure: { check: 95 },
+    lastRun: {
+      run: "r1",
+      finishedAt: 100,
+      durationSeconds: 12.5,
+      files: [
+        { name: "app.dump", bytes: 1000, added: 10, addedPacked: 4 },
+        { name: 'odd"name', bytes: 5, added: 5 },
+      ],
+      databases: [
+        {
+          name: "app",
+          bytes: 2000,
+          relations: [{ relation: "public.t", heap: 1, toast: 2, indexes: 3 }],
+        },
+      ],
+    },
+  });
+  expect(text).toContain('opengeni_backup_last_success_timestamp_seconds{command="run"} 100');
+  expect(text).toContain('opengeni_backup_last_failure_timestamp_seconds{command="check"} 95');
+  expect(text).toContain('opengeni_backup_file_added_packed_bytes{file="app.dump"} 4');
+  expect(text).not.toContain('opengeni_backup_file_added_packed_bytes{file="odd');
+  expect(text).toContain('opengeni_backup_file_bytes{file="odd\\"name"} 5');
+  expect(text).toContain(
+    'opengeni_backup_relation_bytes{database="app",relation="public.t",part="toast"} 2',
+  );
+  expect(text).not.toContain("opengeni_backup_repository_bytes");
+  expect(renderMetrics({ success: {}, failure: {} })).toBe("");
+  expect(parseRelationSizes("public.a\t1\t2\t3\n")).toEqual([
+    { relation: "public.a", heap: 1, toast: 2, indexes: 3 },
+  ]);
+  expect(() => parseRelationSizes("public.a\t1\tx\t3")).toThrow();
+});
+test("under a private umask the metrics file stays readable to a scraper and the state private", async () => {
+  const root = mkdtempSync(join(tmpdir(), "opengeni-backup-metrics-mode-"));
+  const previous = process.umask(0o077);
+  try {
+    const metricsFile = join(root, "backup.prom");
+    await recordMetrics({
+      stateDirectory: root,
+      metricsFile,
+      command: "check",
+      outcome: "success",
+      at: 100,
+    });
+    expect(readFileSync(metricsFile, "utf8")).toContain(
+      'opengeni_backup_last_success_timestamp_seconds{command="check"} 100',
+    );
+    expect(statSync(metricsFile).mode & 0o777).toBe(0o644);
+    const state = join(root, "metrics-state.json");
+    expect(statSync(state).mode & 0o777).toBe(0o600);
+  } finally {
+    process.umask(previous);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+(resticAvailable ? test : test.skip)(
+  "metrics file records each command's outcome, the run's churn and the database footprint",
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-backup-metrics-"));
+    try {
+      const bin = join(root, "bin"),
+        state = join(root, "state"),
+        metricsFile = join(root, "backup.prom");
+      mkdirSync(bin);
+      for (const name of ["pg_dump", "pg_dumpall", "pg_restore", "psql"]) {
+        writeFileSync(
+          join(bin, name),
+          `#!${process.execPath}\n${readFileSync(new URL("./fixtures/tool.ts", import.meta.url), "utf8")}`,
+        );
+        chmodSync(join(bin, name), 0o755);
+      }
+      writeFileSync(join(root, "password"), "fixture password\n", { mode: 0o600 });
+      writeFileSync(
+        join(root, "config.json"),
+        JSON.stringify({
+          ...config,
+          repository: join(root, "repository"),
+          passwordFile: join(root, "password"),
+          stateDirectory: state,
+          metricsFile,
+        }),
+      );
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, MOCK_ROOT: root };
+      const invoke = (mode: string, failure = "") =>
+        spawnSync(
+          process.execPath,
+          [join(import.meta.dir, "../backup.ts"), mode, "--config", join(root, "config.json")],
+          { env: { ...env, MOCK_FAILURE: failure }, encoding: "utf8" },
+        );
+      expect(invoke("init").status).toBe(0);
+      const ran = invoke("run");
+      expect(ran.stderr).toBe("");
+      expect(ran.status).toBe(0);
+      const afterRun = readFileSync(metricsFile, "utf8");
+      expect(afterRun).toMatch(
+        /opengeni_backup_last_success_timestamp_seconds\{command="run"\} \d/,
+      );
+      expect(afterRun).toMatch(/opengeni_backup_file_added_packed_bytes\{file="app.dump"\} \d+/);
+      expect(afterRun).toContain('opengeni_backup_database_bytes{database="app"} 123456');
+      expect(afterRun).toContain(
+        'opengeni_backup_relation_bytes{database="workflow",relation="public.events",part="toast"} 2000',
+      );
+      expect(afterRun).toMatch(/opengeni_backup_repository_bytes \d+/);
+      // A failed run keeps the last complete run's numbers and records the failure.
+      expect(invoke("run", "dump").status).not.toBe(0);
+      expect(invoke("verify").status).toBe(0);
+      const afterFailure = readFileSync(metricsFile, "utf8");
+      expect(afterFailure).toMatch(
+        /opengeni_backup_last_failure_timestamp_seconds\{command="run"\} \d/,
+      );
+      expect(afterFailure).toMatch(
+        /opengeni_backup_last_success_timestamp_seconds\{command="verify"\} \d/,
+      );
+      expect(afterFailure).toContain('opengeni_backup_database_bytes{database="app"} 123456');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

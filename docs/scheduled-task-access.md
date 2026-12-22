@@ -131,6 +131,13 @@ a short grace), and the create settles it once the schedule is registered. A
 create that stops before that (a lost answer, a stopped process) is registered
 by the lifecycle pump from the saved row, on either orchestrator.
 
+Every write that changes what the scheduler holds (create, edit, its undo,
+pause, retirement, delete) gives the task's entry a new id, so the id names
+the newest such write. A sync's result (registered, retried, or rejected and
+parked) only ever changes the entry of the write it registered, matched by id
+in the same statement. A slow sync of an older write therefore can't settle,
+delay or mark as failed a newer write's entry; that write is tried on its own.
+
 If a move changes the environment, it returns a
 409 with `details.code = scheduled_target_access_change` and the affected
 identifiers. Review the destination's attachments, then retry with

@@ -88,6 +88,10 @@ async function downloadSaveRouteFixture() {
     expiresAt: new Date(Date.now() + 60_000),
   };
   const events: string[] = [];
+  const imports: Array<number | null> = [];
+  let importing = false;
+  // Steps a synchronous save's import still reports running before it ends.
+  let importingSteps = 0;
   mock.module(resolveFromApi("@opengeni/db"), () => ({
     ...db,
     getBrowserSessionControlRecord: async () => ({
@@ -117,9 +121,16 @@ async function downloadSaveRouteFixture() {
     getBrowserDownloadPrivateOwner: async () => null,
     touchBrowserSessionController: async () => true,
     terminalizeStaleConnectedInteractionPlacement: async () => ({ sourcePlacementChanged: false }),
-    findBrowserDownloadSave: async () => saved,
+    // Saves are found by their own operation id; a save that asks to join
+    // finds the running one by its request.
+    findBrowserDownloadSave: async (
+      _db: unknown,
+      identity: { request: { operationId: string } },
+    ) => (identity.request.operationId === operationId ? saved : null),
+    findRunningBrowserDownloadSave: async () => (saved.state === "completed" ? null : saved),
     prepareBrowserDownloadSave: async () => saved,
     getFileUpload: async () => upload,
+    recordFileUploadObjectPlan: async () => undefined,
     completeFileUpload: async () => {
       events.push("finalize");
       file.status = "ready";
@@ -137,6 +148,22 @@ async function downloadSaveRouteFixture() {
       saved.response = response;
       return response;
     },
+    // The save is recorded from the import job's receipt.
+    settleBrowserDownloadSaveFromImport: async (
+      _db: unknown,
+      input: { operationId: string; receipt: { destinationPathSha256: string } },
+    ) => {
+      if (
+        input.operationId !== operationId ||
+        input.receipt.destinationPathSha256 !==
+          db.browserDownloadDestinationPathSha256(saved.destinationPath)
+      )
+        throw new Error("wrong receipt");
+      events.push("complete");
+      saved.state = "completed";
+      saved.response = response;
+      return { kind: "completed", response };
+    },
     recordAuditEvent: async () => undefined,
   }));
   mock.module(resolveFromApi("@opengeni/core"), () => ({
@@ -149,6 +176,7 @@ async function downloadSaveRouteFixture() {
   let finished = false,
     legacy = false;
   const paths: string[] = [];
+  const exportWaits: Array<number | null> = [];
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -182,8 +210,18 @@ async function downloadSaveRouteFixture() {
           replayed: false,
         };
         if (path.endsWith("/uploads")) {
-          if (body.waitMs !== 45_000) throw new Error("unbounded wait");
-          data = { operationId, downloadId, receipt: finished ? receipt : null };
+          exportWaits.push(body.waitMs ?? null);
+          if (body.waitMs === undefined || body.waitMs > 45_000) throw new Error("unbounded wait");
+          data = finished
+            ? { operationId, downloadId, receipt }
+            : {
+                operationId,
+                downloadId,
+                receipt: null,
+                ...(new URL(request.url).searchParams.get("progress") === "1"
+                  ? { uploadedBytes: 1_000 }
+                  : {}),
+              };
         } else data = receipt;
       }
       return Response.json({ protocolVersion: 1, ok: true, data });
@@ -217,6 +255,30 @@ async function downloadSaveRouteFixture() {
           events.push("import");
           return input;
         },
+        // The sandbox's download job: still moving while `importing` holds,
+        // then finished; a save that follows it joins the same job.
+        finishWorkspaceFileImport: async (id: string) => {
+          if (id !== operationId) throw new Error("wrong import finished");
+        },
+        beginWorkspaceFileImport: async (
+          input: { destinationPath: string; sizeBytes: number; sha256: string },
+          options: { waitMs?: number; keepResult?: boolean },
+        ) => {
+          if (!options.keepResult) throw new Error("the save must keep the import's receipt");
+          imports.push(options.waitMs ?? null);
+          const running = importing || importingSteps > 0;
+          if (importingSteps > 0) importingSteps--;
+          if (!running) {
+            events.push("import");
+            return { state: "completed", receipt: input };
+          }
+          events.push("importing");
+          return {
+            state: "running",
+            transferredBytes: Math.floor(input.sizeBytes / 3),
+            sizeBytes: input.sizeBytes,
+          };
+        },
       },
     });
   mock.module(channelHref, () => ({ ...channel, withChannelARead: routed, withChannelA: routed }));
@@ -247,13 +309,22 @@ async function downloadSaveRouteFixture() {
       }),
     },
   } as never);
-  const save = async (asyncResponse = true) => {
+  const save = async (
+    asyncResponse = true,
+    request: { operationId?: string; joinRunning?: boolean; waitMs?: string } = {},
+  ) => {
+    const query = asyncResponse
+      ? `?respondAsync=true${request.joinRunning ? "&joinRunning=true" : ""}${request.waitMs !== undefined ? `&waitMs=${request.waitMs}` : ""}`
+      : "";
     const result = await app.request(
-      `https://api.example.test/v1/workspaces/${workspaceId}/browser-sessions/${browserSessionId}/downloads/${downloadId}/save${asyncResponse ? "?respondAsync=true" : ""}`,
+      `https://api.example.test/v1/workspaces/${workspaceId}/browser-sessions/${browserSessionId}/downloads/${downloadId}/save${query}`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ operationId, destinationPath: saved.destinationPath }),
+        body: JSON.stringify({
+          operationId: request.operationId ?? operationId,
+          destinationPath: saved.destinationPath,
+        }),
       },
     );
     return { status: result.status, body: (await result.json()) as Record<string, unknown> };
@@ -265,16 +336,31 @@ async function downloadSaveRouteFixture() {
     file.status = "pending_upload";
     events.length = 0;
     paths.length = 0;
+    imports.length = 0;
+    exportWaits.length = 0;
   };
   try {
     const pending = await save();
     const pendingState = {
       status: pending.status,
       state: pending.body.state,
+      transferredBytes: pending.body.transferredBytes,
+      sizeBytes: pending.body.sizeBytes,
       saveState: saved.state,
       events: [...events],
     };
     finished = true;
+    importing = true;
+    const moving = await save();
+    const importingState = {
+      status: moving.status,
+      state: moving.body.state,
+      transferredBytes: moving.body.transferredBytes,
+      sizeBytes: moving.body.sizeBytes,
+      saveState: saved.state,
+      events: [...events],
+    };
+    importing = false;
     const complete = await save();
     const replay = await save();
     const completed = {
@@ -282,18 +368,59 @@ async function downloadSaveRouteFixture() {
       replay: replay.status,
       destinationPath: complete.body.destinationPath,
       events: [...events],
+      imports: [...imports],
     };
     reset();
+    finished = false;
+    // Another call for the same request, under its own operation id, joins
+    // the running save: it follows that operation and names it.
+    const joining = await save(true, { operationId: randomUUID(), joinRunning: true });
+    finished = true;
+    const joined = await save(true, { operationId: randomUUID(), joinRunning: true });
+    const joins = {
+      moving: { status: joining.status, followed: joining.body.operationId === operationId },
+      done: { status: joined.status, followed: joined.body.operationId === operationId },
+    };
+    reset();
+    importingSteps = 2;
     const synchronous = await save(false);
-    const compatibility = { status: synchronous.status, paths: [...paths] };
+    const compatibility = {
+      status: synchronous.status,
+      paths: [...paths],
+      imports: [...imports],
+    };
+    // A caller with 5 seconds to give: neither leg waits longer than what
+    // is left of them (at most 45 seconds each, 90 in all).
+    reset();
+    finished = true;
+    importing = true;
+    const bounded = await save(true, { waitMs: "5000" });
+    const boundedStep = {
+      status: bounded.status,
+      state: bounded.body.state,
+      exportWaits: [...exportWaits],
+      imports: [...imports],
+    };
+    const nothing = await save(true, { waitMs: "0" });
+    const invalid = await save(true, { waitMs: "90001" });
+    const waits = {
+      bounded: boundedStep,
+      none: { status: nothing.status, state: nothing.body.state, imports: [...imports] },
+      // This app reports every error as 500; the real one answers 400.
+      invalid: invalid.body.message,
+    };
+    importing = false;
     reset();
     legacy = true;
     const fallback = await save();
     console.log(
       JSON.stringify({
         pending: pendingState,
+        importing: importingState,
         completed,
         compatibility,
+        join: joins,
+        waits,
         fallback: { status: fallback.status, paths },
       }),
     );
@@ -322,18 +449,53 @@ test("bounded save progress preserves the operation until verified bytes are imp
     expect(result.pending).toEqual({
       status: 202,
       state: "uploading",
+      transferredBytes: 1_000,
+      sizeBytes: 294 * 1024 * 1024,
       saveState: "prepared",
       events: [],
+    });
+    // Once the bytes are in storage, the sandbox downloads them as a job: a
+    // save while it moves answers 202 with its progress and keeps the
+    // operation, and the next save follows the same job to the receipt.
+    expect(result.importing).toEqual({
+      status: 202,
+      state: "importing",
+      transferredBytes: Math.floor((294 * 1024 * 1024) / 3),
+      sizeBytes: 294 * 1024 * 1024,
+      saveState: "dispatched",
+      events: ["finalize", "dispatch", "importing"],
     });
     expect(result.completed).toEqual({
       status: 201,
       replay: 200,
       destinationPath: "downloads/large.bin",
-      events: ["finalize", "dispatch", "import", "complete"],
+      events: ["finalize", "dispatch", "importing", "dispatch", "import", "complete"],
+      imports: [45_000, 45_000],
     });
+    // A synchronous save also joins the upload in bounded waits, so a large
+    // download is not cut off by one request's timeout.
     expect(result.compatibility.status).toBe(201);
-    expect(result.compatibility.paths.at(-1)).toBe("exports");
-    expect(result.compatibility.paths).not.toContain("uploads");
+    expect(result.compatibility.paths.at(-1)).toBe("uploads");
+    expect(result.compatibility.paths).not.toContain("exports");
+    // Its import is followed the same way: bounded steps until it ends.
+    expect(result.compatibility.imports).toEqual([45_000, 45_000, 45_000]);
+    expect(result.join).toEqual({
+      moving: { status: 202, followed: true },
+      done: { status: 201, followed: true },
+    });
+    // A step given 5 seconds waits no longer on either leg; given none, it
+    // answers with progress at once; past 90 seconds, it is refused.
+    expect(result.waits.bounded.status).toBe(202);
+    expect(result.waits.bounded.state).toBe("importing");
+    expect(result.waits.bounded.exportWaits).toHaveLength(1);
+    expect(result.waits.bounded.exportWaits[0]).toBeGreaterThan(3_000);
+    expect(result.waits.bounded.exportWaits[0]).toBeLessThanOrEqual(5_000);
+    expect(result.waits.bounded.imports).toHaveLength(1);
+    expect(result.waits.bounded.imports[0]).toBeGreaterThan(3_000);
+    expect(result.waits.bounded.imports[0]).toBeLessThanOrEqual(5_000);
+    expect(result.waits.none.status).toBe(202);
+    expect(result.waits.none.imports.at(-1)).toBe(0);
+    expect(result.waits.invalid).toBe("integer query is out of range");
     expect(result.fallback.status).toBe(201);
     expect(result.fallback.paths.slice(-2)).toEqual(["uploads", "exports"]);
   } finally {

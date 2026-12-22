@@ -1,4 +1,5 @@
 import type { Settings } from "@opengeni/config";
+import { MODEL_FILE_OMITTED_TEXT } from "@opengeni/contracts";
 import { canonicalizePersistedHistoryItem } from "@opengeni/codex";
 import type { Agent, AgentInputItem, CallModelInputFilter } from "@openai/agents";
 import { isAnthropicWebSearchItem } from "./anthropic-web-search";
@@ -396,9 +397,6 @@ const FILE_CONTENT_TYPES = new Set(["file", "input_file"]);
 const IMAGE_OMITTED_TEXT =
   "[Image content omitted because the selected model does not support image input.]";
 
-const FILE_OMITTED_TEXT =
-  "[File content omitted because the selected model does not support this file type.]";
-
 function modelInputItemType(value: unknown): string | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const type = (value as Record<string, unknown>).type;
@@ -440,7 +438,10 @@ export type ModelInputProjectionPolicy = {
 };
 
 function omittedContentTextPart(kind: "image" | "file"): Record<string, string> {
-  return { type: "input_text", text: kind === "image" ? IMAGE_OMITTED_TEXT : FILE_OMITTED_TEXT };
+  return {
+    type: "input_text",
+    text: kind === "image" ? IMAGE_OMITTED_TEXT : MODEL_FILE_OMITTED_TEXT,
+  };
 }
 
 function unsupportedContentKind(

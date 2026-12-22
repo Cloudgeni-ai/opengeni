@@ -13,6 +13,8 @@ export const CompatibleModelApi = /* @__PURE__ */ defineSchema(() => z.enum(["ch
 export type CompatibleModelApi = z.infer<typeof CompatibleModelApi>;
 
 const COMPATIBLE_OPERATION_SUFFIX = /\/(?:chat\/completions|responses|completions|models)$/i;
+/** An Azure AI Foundry resource host, whose model inference API is at `/models`. */
+const FOUNDRY_MODEL_INFERENCE_HOST = /^[a-z0-9][a-z0-9-]{0,62}\.services\.ai\.azure\.com$/i;
 
 /**
  * The stored credential of an OpenAI-compatible endpoint connected without an
@@ -28,11 +30,62 @@ export function compatibleModelStoredApiKey(apiKey: string | null | undefined): 
   return key ? key : COMPATIBLE_MODEL_NO_API_KEY;
 }
 
-/** The Authorization header for an OpenAI-compatible endpoint's stored key, if any. */
-export function compatibleModelAuthorizationHeaders(apiKey: string): Record<string, string> {
-  return apiKey && apiKey !== COMPATIBLE_MODEL_NO_API_KEY
-    ? { authorization: `Bearer ${apiKey}` }
-    : {};
+/**
+ * How an OpenAI-compatible endpoint takes its key: as `Authorization: Bearer
+ * <key>` (the default, what OpenAI and most compatible servers expect), or as
+ * an `api-key: <key>` header (Azure AI Foundry's model inference endpoints
+ * and other Azure-style APIs).
+ */
+export const CompatibleModelAuthHeader = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["authorization_bearer", "api_key_header"]),
+);
+export type CompatibleModelAuthHeader = z.infer<typeof CompatibleModelAuthHeader>;
+
+/**
+ * The `api-version` query parameter an OpenAI-compatible endpoint needs on
+ * every request (Azure AI Foundry's model inference endpoints take one, such
+ * as `2024-05-01-preview`). Letters, digits, dots, dashes and underscores
+ * only, so it can never add another query parameter or change the path.
+ */
+export const CompatibleModelApiVersion = /* @__PURE__ */ defineSchema(() =>
+  primitives.string
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "Enter an API version like 2024-05-01-preview"),
+);
+
+/** The header that carries an OpenAI-compatible endpoint's stored key, if any. */
+export function compatibleModelAuthorizationHeaders(
+  apiKey: string,
+  authHeader: CompatibleModelAuthHeader = "authorization_bearer",
+): Record<string, string> {
+  if (!apiKey || apiKey === COMPATIBLE_MODEL_NO_API_KEY) return {};
+  return authHeader === "api_key_header"
+    ? { "api-key": apiKey }
+    : { authorization: `Bearer ${apiKey}` };
+}
+
+/**
+ * The URL of one operation of an OpenAI-compatible endpoint (`path` starts
+ * with `/`), with the endpoint's `api-version` query parameter when it has
+ * one. The base URL itself never carries a query.
+ */
+export function compatibleModelRequestUrl(
+  baseUrl: string,
+  path: string,
+  apiVersion?: string | null,
+): string {
+  return apiVersion
+    ? `${baseUrl}${path}?api-version=${encodeURIComponent(apiVersion)}`
+    : `${baseUrl}${path}`;
+}
+
+/** The query every request to an OpenAI-compatible endpoint carries, if any. */
+export function compatibleModelDefaultQuery(
+  apiVersion?: string | null,
+): Record<string, string> | undefined {
+  return apiVersion ? { "api-version": apiVersion } : undefined;
 }
 
 /**
@@ -160,7 +213,9 @@ export function googleServiceAccountKeyOf(
  * only, unless the operator allows private network targets; see
  * `compatibleModelBaseUrlRefusal`), and every request to it is DNS-pinned and
  * refuses redirects at call time. A pasted operation path
- * (`/chat/completions`, `/responses`) is trimmed off.
+ * (`/chat/completions`, `/responses`, `/models`) is trimmed off, except that
+ * `/models` stays on an Azure AI Foundry host, where it is the model
+ * inference API's base.
  */
 export const CompatibleModelBaseUrl = /* @__PURE__ */ defineSchema(() =>
   primitives.string
@@ -191,41 +246,75 @@ export const CompatibleModelBaseUrl = /* @__PURE__ */ defineSchema(() =>
     })
     .transform((value) => {
       const url = new URL(value);
-      const path = url.pathname.replace(/\/+$/, "").replace(COMPATIBLE_OPERATION_SUFFIX, "");
+      const trimmed = url.pathname.replace(/\/+$/, "");
+      // Azure AI Foundry's model inference API lives at `/models` itself
+      // (`https://RESOURCE.services.ai.azure.com/models/chat/completions`),
+      // so there that path is the base URL, not a pasted model listing.
+      if (FOUNDRY_MODEL_INFERENCE_HOST.test(url.hostname) && /^\/models$/i.test(trimmed))
+        return `${url.origin}/models`;
+      const path = trimmed.replace(COMPATIBLE_OPERATION_SUFFIX, "");
       return url.origin + path.replace(/\/+$/, "");
     }),
 );
 
-/** Pin customer credentials to official provider origins, never arbitrary URLs. */
+/**
+ * Azure shows one resource under several hosts that share its name: the
+ * Azure OpenAI endpoint (`NAME.openai.azure.com`), its Cognitive Services
+ * endpoint (`NAME.cognitiveservices.azure.com`) and, for an Azure AI Foundry
+ * resource, its Foundry endpoint (`NAME.services.ai.azure.com`). Each serves
+ * the resource's deployments through the same Azure OpenAI v1 API.
+ */
+const AZURE_OPENAI_RESOURCE_HOST =
+  /^([a-z0-9](?:[a-z0-9-]{0,62}))\.(?:openai\.azure\.com|cognitiveservices\.azure\.com|services\.ai\.azure\.com)$/i;
+const AZURE_FOUNDRY_PROJECT_PATH = /^\/api\/projects\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/?$/;
+
+/**
+ * The resource name of an Azure OpenAI, Cognitive Services or Azure AI
+ * Foundry resource endpoint, or null for anything else. The path may be
+ * empty, the v1 API path (`/openai/v1`) or, on a Foundry host, a Foundry
+ * project (`/api/projects/NAME`), whose deployments are the resource's.
+ */
+export function azureOpenAIResourceOf(value: string | null | undefined): string | null {
+  if (!value) return null;
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+  if (url.search || url.hash) return null;
+  const host = url.hostname.toLowerCase();
+  const resource = AZURE_OPENAI_RESOURCE_HOST.exec(host)?.[1];
+  if (!resource) return null;
+  const path = url.pathname;
+  const pathAllowed =
+    ["", "/", "/openai/v1", "/openai/v1/"].includes(path) ||
+    (host.endsWith(".services.ai.azure.com") && AZURE_FOUNDRY_PROJECT_PATH.test(path));
+  return pathAllowed ? resource.toLowerCase() : null;
+}
+
+/**
+ * An Azure OpenAI resource endpoint, stored as the resource's Azure OpenAI
+ * v1 base URL `https://NAME.openai.azure.com/openai/v1`. The resource's
+ * Cognitive Services and Azure AI Foundry endpoints are read as the same
+ * resource. Customer credentials stay pinned to Azure's own hosts, never
+ * arbitrary URLs.
+ */
 export const AzureOpenAIEndpoint = /* @__PURE__ */ defineSchema(() =>
   primitives.string
     .trim()
     .url()
     .superRefine((value, ctx) => {
-      let url: URL;
-      try {
-        url = new URL(value);
-      } catch {
-        // The preceding URL validator supplies the normal validation issue.
-        return;
-      }
-      if (
-        url.protocol !== "https:" ||
-        url.username ||
-        url.password ||
-        url.port ||
-        !/^[a-z0-9-]+\.openai\.azure\.com$/i.test(url.hostname) ||
-        !["", "/", "/openai/v1", "/openai/v1/"].includes(url.pathname) ||
-        url.search ||
-        url.hash
-      ) {
+      if (azureOpenAIResourceOf(value) === null) {
         ctx.addIssue({
           code: "custom",
-          message: "Enter your Azure OpenAI HTTPS resource endpoint",
+          message:
+            "Enter your Azure OpenAI or Azure AI Foundry HTTPS resource endpoint, like https://RESOURCE.openai.azure.com",
         });
       }
     })
-    .transform((value) => new URL(value).origin + "/openai/v1"),
+    .transform((value) => `https://${azureOpenAIResourceOf(value)}.openai.azure.com/openai/v1`),
 );
 
 /** An exact OpenAI model or Azure OpenAI deployment name. */
@@ -323,6 +412,24 @@ export function compatibleModelReasoningFromListing(
   return { efforts, defaultEffort };
 }
 
+/**
+ * Vertex AI signs every request with a Google access token and takes no
+ * `api-version`, so neither request option applies to a Vertex AI base URL.
+ */
+export function compatibleModelRequestOptionsRefusal(
+  baseUrl: string | null | undefined,
+  options: {
+    authHeader?: CompatibleModelAuthHeader | null | undefined;
+    apiVersion?: string | null | undefined;
+  },
+): { field: "authHeader" | "apiVersion"; message: string } | null {
+  if (!isVertexAiHost(baseUrl)) return null;
+  if (options.authHeader && options.authHeader !== "authorization_bearer")
+    return { field: "authHeader", message: "Vertex AI signs in as a Google service account" };
+  if (options.apiVersion) return { field: "apiVersion", message: "Vertex AI takes no api-version" };
+  return null;
+}
+
 export const DirectModelProviderMetadata = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -334,6 +441,13 @@ export const DirectModelProviderMetadata = /* @__PURE__ */ defineSchema(() =>
       label: primitives.string.trim().min(1).max(60).optional(),
       /** OpenAI-compatible endpoints only: the model's reasoning levels. */
       reasoning: CompatibleModelReasoning.optional(),
+      /**
+       * OpenAI-compatible endpoints only: how the key is sent. Omitted means
+       * `authorization_bearer`.
+       */
+      authHeader: CompatibleModelAuthHeader.optional(),
+      /** OpenAI-compatible endpoints only: the `api-version` query parameter every request carries. */
+      apiVersion: CompatibleModelApiVersion.optional(),
     })
     .strict()
     .superRefine((value, ctx) => {
@@ -345,7 +459,14 @@ export const DirectModelProviderMetadata = /* @__PURE__ */ defineSchema(() =>
             message: "Enter the exact model or deployment name",
           });
         }
-        for (const field of ["baseUrl", "api", "label", "reasoning"] as const) {
+        for (const field of [
+          "baseUrl",
+          "api",
+          "label",
+          "reasoning",
+          "authHeader",
+          "apiVersion",
+        ] as const) {
           if (value[field] !== undefined) {
             ctx.addIssue({
               code: "custom",
@@ -379,6 +500,13 @@ export const DirectModelProviderMetadata = /* @__PURE__ */ defineSchema(() =>
           message: "An OpenAI-compatible endpoint needs its base URL",
         });
       }
+      const vertexRefusal = compatibleModelRequestOptionsRefusal(value.baseUrl, value);
+      if (vertexRefusal)
+        ctx.addIssue({
+          code: "custom",
+          path: [vertexRefusal.field],
+          message: vertexRefusal.message,
+        });
     }),
 );
 export type DirectModelProviderMetadata = z.infer<typeof DirectModelProviderMetadata>;

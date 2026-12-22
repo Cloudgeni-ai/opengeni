@@ -17,6 +17,7 @@ import {
   withWorkspaceGatewayCatalogProvider,
   withWorkspaceOpenRouterCatalogProvider,
   withXaiSubscriptionCatalogProvider,
+  withAntigravitySubscriptionCatalogProvider,
   type ModelPricingScheduleV1,
 } from "../src";
 
@@ -25,7 +26,8 @@ import {
 // output. The public sources were checked on 2026-10-03.
 // OpenAI: https://developers.openai.com/api/docs/pricing
 // xAI: https://docs.x.ai/developers/models/grok-4.5 (also grok-4.6 / grok-4.7)
-// Claude: https://platform.claude.com/docs/en/about-claude/pricing
+// Claude: https://platform.claude.com/docs/en/about-claude/pricing (5.6 checked 2026-12-22)
+// Gemini: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-17)
 // Thresholds/cache-write rows corroborated by https://ai-gateway.vercel.sh/v1/models
 const reviewedRows = [
   ["gpt-6.1-sol", 2, 0.1, 2.5, 10],
@@ -33,7 +35,10 @@ const reviewedRows = [
   ["grok-4.5", 2, 0.3, null, 6],
   ["grok-4.6", 2, 0.5, null, 6],
   ["grok-4.7", 2, 0.5, null, 6],
+  ["gemini-4-neon", 3, 0.15, null, 15],
   ["claude-fable-5-2", 8, 0.2, 10, 40],
+  ["claude-opus-5-6", 4, 0.2, 5, 20],
+  ["claude-sonnet-5-6", 2, 0.1, 2.5, 10],
   ["claude-opus-5-5", 4, 0.2, 5, 20],
   ["claude-sonnet-5-5", 2, 0.1, 2.5, 10],
   ["claude-haiku-5-5", 0.1, 0.01, 0.125, 0.5],
@@ -153,7 +158,7 @@ describe("reviewed supported-model list prices", () => {
     expect(
       models.filter((model) => prices[model.id] === undefined).map((model) => model.id),
     ).toEqual([]);
-    expect(models.length).toBe(65);
+    expect(models.length).toBe(73);
     for (const model of models) {
       if (model.credentialSource.kind === "connected_subscription") {
         expect(model.billing).toEqual({
@@ -175,6 +180,49 @@ describe("reviewed supported-model list prices", () => {
     expect(prices["codex/gpt-6.3-astra"]).toEqual(defaultModelPricing["gpt-6.3-astra"]);
     expect(prices["codex/gpt-6.2-sol"]).toEqual(defaultModelPricing["gpt-6.2-sol"]);
     expect(prices["supergrok/grok-4.7"]).toEqual(reviewedModelListPricing["grok-4.7"]);
+  });
+
+  test("prices the Antigravity Neon family at the Gemini API rate for every level, as a comparison only", () => {
+    const settings = withAntigravitySubscriptionCatalogProvider(
+      getSettings({
+        OPENGENI_ENVIRONMENT: "test",
+        OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+        OPENGENI_PUBLIC_BASE_URL: "https://api.example.test",
+        OPENGENI_BETTER_AUTH_SECRET: "fixture-test-auth-secret-32-characters",
+        OPENGENI_DELEGATION_SECRET: "fixture-test-delegation-secret-32-characters",
+        OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString("base64"),
+        OPENGENI_ANTIGRAVITY_SUBSCRIPTION_ENABLED: "true",
+        OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID: "fixture-client",
+        OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET: "fixture-secret",
+        OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI: "https://auth.example.test/oauth-callback",
+        OPENGENI_ANTIGRAVITY_CLIENT_VERSION: "1.2.3",
+        OPENGENI_ANTIGRAVITY_CLIENT_BUILD: "1000000001",
+        OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS:
+          "gemini-4-neon-low,gemini-4-neon-high,gemini-4-neon-xhigh,gemini-4-carbon-high",
+      }),
+    );
+    const neon = "antigravity/gemini-4-neon";
+    const model = configuredModels(settings).find((candidate) => candidate.id === neon)!;
+    expect(model.billing).toEqual({
+      upstreamPayer: "connected_subscription",
+      metering: "external",
+    });
+    const prices = configuredModelListPricingSchedules(settings);
+    expect(prices[neon]).toEqual(reviewedModelListPricing["gemini-4-neon"]);
+    // Families without a reviewed rate stay unknown rather than borrowing Neon's.
+    expect(prices["antigravity/gemini-4-carbon"]).toBeUndefined();
+    // 10k prompt with 4k cached, 1k output (thinking included): $3 / $0.15 / $15 per 1M.
+    expect(
+      calculateModelListUsageCostBreakdown(settings, neon, {
+        inputTokens: 10_000,
+        inputTokensDetails: { cached_tokens: 4_000 },
+        outputTokens: 1_000,
+      }).providerCostMicros,
+    ).toBe(6_000 * 3 + 4_000 * 0.15 + 1_000 * 15);
+    expect(configuredModelPricingSchedules(settings)[neon]).toBeUndefined();
+    expect(() =>
+      calculateModelUsageCostBreakdown(settings, neon, { inputTokens: 100, outputTokens: 10 }),
+    ).toThrow(`Missing model pricing for ${neon}`);
   });
 
   test("keeps Claude's model-specific context pricing and 1h cache writes on that native route", () => {

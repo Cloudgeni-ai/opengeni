@@ -458,6 +458,8 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   // Bot templates start new chats, like session_create.
   bot_template_save: "subagents",
   session_set_model: "subagents",
+  // Part of a ready-made agent's setup chat, which alone lists it.
+  agent_setup_plan_save: "runtime",
 
   interaction_discover: "browser",
   browser_open: "browser",
@@ -564,6 +566,7 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   artifacts_restore: "artifacts",
   app_data_describe: "artifacts",
   app_data_define_collection: "artifacts",
+  app_data_set_audience: "artifacts",
   app_data_query: "artifacts",
   app_data_write: "artifacts",
   app_data_import: "artifacts",
@@ -676,6 +679,11 @@ export const AGENT_FUNCTION_TOOL_CAPABILITIES = {
   operation_read: "runtime",
   tool_result_read: "runtime",
   refresh_credentials: "runtime",
+  // Excerpts of the chat's voice-call and dictation recordings: never listed,
+  // reached by exact name through the search router, and offered only to
+  // models that take the modality (see recording-media.ts).
+  recording_audio: "runtime",
+  recording_frames: "runtime",
 } as const satisfies Record<string, AgentFunctionToolClass>;
 export type AgentFunctionToolName = keyof typeof AGENT_FUNCTION_TOOL_CAPABILITIES;
 

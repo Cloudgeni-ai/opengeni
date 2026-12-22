@@ -3,7 +3,12 @@ import {
   REASONING_EFFORT_LEVELS,
   type ReasoningEffort,
 } from "@opengeni/contracts";
-import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
+import type {
+  ClaudeNativeModelProfile,
+  ConfiguredModel,
+  ResolvedModelProvider,
+  Settings,
+} from "@opengeni/config";
 import {
   BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
@@ -26,6 +31,7 @@ import {
   type ResponseStreamEvent,
 } from "@openai/agents";
 import OpenAI, { APIError } from "openai";
+import { withModelProviderConnections } from "@opengeni/network";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { projectChatToolImages } from "./chat-tool-images";
 import {
@@ -70,9 +76,13 @@ import {
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
 import { chatOutputTokensWithReasoning, modelUsageTokenCountOrNull } from "./usage-telemetry";
 import {
+  failedResponsesRefusal,
   ResponsesStreamingTerminalError,
   responsesStreamingTerminalError,
 } from "./responses-terminal-error";
+import { markProviderFailureBeforeOutput } from "./provider-quota";
+import { providerInStreamError } from "./provider-stream-failure";
+import { isLifecycleStreamEvent } from "./stream-lifecycle";
 import { buildProviderClient } from "./model-provider-client";
 import {
   CodexSubscriptionUnavailableError,
@@ -267,6 +277,19 @@ function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<stri
   );
 }
 
+/**
+ * A provider stream that failed with the provider's own in-stream error (see
+ * providerInStreamError) after only lifecycle events (see
+ * isLifecycleStreamEvent) failed before any output: mark that provider error
+ * as evidence the provider refused the request (see
+ * classifyProviderQuotaRefusal). Evidence only; the error is unchanged.
+ */
+function markIfFailedBeforeOutput(error: unknown, produced: boolean): void {
+  if (produced) return;
+  const own = providerInStreamError(error);
+  if (own) markProviderFailureBeforeOutput(own);
+}
+
 /** Reject ambiguous completion before the SDK can commit output or execute tools. */
 export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   private readonly modelId: string;
@@ -337,6 +360,19 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   }
 
   override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
+    let produced = false;
+    try {
+      for await (const event of this.checkedStream(request)) {
+        produced ||= !isLifecycleStreamEvent(event);
+        yield event;
+      }
+    } catch (error) {
+      markIfFailedBeforeOutput(error, produced);
+      throw error;
+    }
+  }
+
+  private async *checkedStream(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
     let finishReason: unknown;
     let reasoning: ChatReasoning | undefined;
     let reasoningDetails: Record<string, unknown>[] | undefined;
@@ -400,25 +436,25 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
                       },
                     }
                   : {}),
-                ...(inputTokensDetails || outputLimited
-                  ? {
-                      providerData: {
-                        ...event.response.providerData,
-                        // Match non-streaming Chat's providerData.usage evidence so
-                        // telemetry retains invalid-field diagnostics and unknowns
-                        // rather than mistaking SDK sanitization for provider zero.
-                        ...(inputTokensDetails
-                          ? { usage: { prompt_tokens_details: inputTokensDetails } }
-                          : {}),
-                        ...(outputLimited
-                          ? {
-                              status: "incomplete",
-                              incomplete_details: { reason: "max_output_tokens" },
-                            }
-                          : {}),
-                      },
-                    }
-                  : {}),
+                providerData: {
+                  ...event.response.providerData,
+                  // The primary choice's finish reason, which the non-streaming
+                  // response carries in its choices. A caller that accepts only
+                  // a finished answer (the compaction checkpoint) reads it here.
+                  finish_reason: finishReason,
+                  // Match non-streaming Chat's providerData.usage evidence so
+                  // telemetry retains invalid-field diagnostics and unknowns
+                  // rather than mistaking SDK sanitization for provider zero.
+                  ...(inputTokensDetails
+                    ? { usage: { prompt_tokens_details: inputTokensDetails } }
+                    : {}),
+                  ...(outputLimited
+                    ? {
+                        status: "incomplete",
+                        incomplete_details: { reason: "max_output_tokens" },
+                      }
+                    : {}),
+                },
                 output: withChatReasoning(
                   this.withToolCallOrigins(event.response.output),
                   reasoning,
@@ -511,9 +547,11 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
   override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
     for (let attempt = 0; ; attempt += 1) {
       let started = false;
+      let produced = false;
       try {
         for await (const event of this.preemptibleStream(request)) {
           started = true;
+          produced ||= !isLifecycleStreamEvent(event);
           if (event.type !== "response_done") {
             yield event;
             continue;
@@ -523,6 +561,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
         }
         return;
       } catch (error) {
+        markIfFailedBeforeOutput(error, produced);
         // Only a request refused before any output is resent.
         if (started || attempt > 0 || !this.refusedNativeArtifacts(error)) throw error;
       }
@@ -585,6 +624,12 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
       // The SDK rejects a failed or incomplete response after this returns.
       const response = await super._fetchResponse(request, false);
       await reportUnsuccessfulResponse(response);
+      // Except an exhaustion refusal, thrown with its provider code as the
+      // streamed path throws it, so both reach the route fallback alike.
+      const refusal = this.ownsResponsesTerminalClassification()
+        ? failedResponsesRefusal(response)
+        : null;
+      if (refusal) throw refusal;
       return response;
     }
     // Reuse the SDK's full request conversion, but retain its HTTP receipt
@@ -727,12 +772,20 @@ export function buildModelInstance(
   modelId: string,
   residency: InferenceResidencyRequirement | null = null,
   declaredReasoning?: DeclaredModelReasoning,
+  /** The configured model's resolved Claude profile (a live definition's, else compiled). */
+  claudeProfile?: ClaudeNativeModelProfile,
 ): Model {
   if (provider.api === "anthropic-messages")
     return new AnthropicMessagesModel(
       provider,
       modelId,
-      instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+      instrumentedModelFetch(
+        provider.id,
+        withModelProviderConnections(globalThis.fetch),
+        false,
+        residency,
+      ),
+      claudeProfile,
     );
   return provider.api === "chat"
     ? new OpenGeniChatCompletionsModel(client, modelId, declaredReasoning, provider.id)
@@ -794,6 +847,7 @@ export function resolveTurnModel(
       resolved.model.upstreamModelId,
       inferenceResidencyRequirement(settings),
       declaredReasoningFor(resolved.provider, resolved.model),
+      resolved.model.claudeProfile,
     ),
     configured: resolved.model,
   };
@@ -924,6 +978,9 @@ export class MultiProviderModelProvider implements ModelProvider {
           model: resolved.model,
           modelId: resolved.configured.upstreamModelId,
           residency: resolved.configured.residency,
+          ...(resolved.configured.claudeProfile
+            ? { claudeProfile: resolved.configured.claudeProfile }
+            : {}),
         };
       }
       // A `codex/<slug>` id only resolves when the per-workspace worker overlay
@@ -985,6 +1042,8 @@ export type ModelProviderBinding = {
   modelId: string;
   /** The residency record of the route that serves the binding (never from a name). */
   residency: ConfiguredModel["residency"];
+  /** The resolved Claude profile of the bound model, when it has one. */
+  claudeProfile?: ClaudeNativeModelProfile;
 };
 
 function settingsForRunScopedModelResolution(settings: Settings, modelName: string): Settings {

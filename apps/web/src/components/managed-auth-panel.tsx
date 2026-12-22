@@ -1,7 +1,7 @@
 import { preloadHeedeo, type HeedeoClientConfig } from "@/lib/heedeo";
 import { SignupChallenge, useSocialSignupChallenge } from "./signup-challenge";
 import { CheckIcon, KeyRoundIcon, Loader2Icon, RefreshCwIcon, UserIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AuthApiError, requestPasswordReset, sendVerificationEmail } from "@/api";
 import { Button } from "@opengeni/react/ui/button";
@@ -12,6 +12,7 @@ import {
   ManagedAuthDivider,
   ManagedSocialAuthButtons,
   SOCIAL_PROVIDER_LABELS,
+  StableLabel,
   type ManagedSocialProvider,
 } from "@/components/managed-social-auth-buttons";
 import {
@@ -83,6 +84,12 @@ export function passkeyFailure(
         : "Couldn't create your account with a passkey. Try again.",
     switchTo: null,
   };
+}
+
+/** Whether the whole field is inside the window right now. */
+function onScreen(element: HTMLElement): boolean {
+  const { top, bottom } = element.getBoundingClientRect();
+  return top >= 0 && bottom <= window.innerHeight;
 }
 
 export function ManagedAuthPanel(props: {
@@ -220,6 +227,20 @@ export function ManagedAuthPanel(props: {
   // opens the keyboard and scrolls the page past the heading on arrival.
   const autoFocusFirstField =
     typeof window !== "undefined" && window.matchMedia?.("(pointer: fine)").matches === true;
+  // Focus without scrolling, so a narrow window keeps the page's heading in
+  // view; typing still brings the field into view. Email takes focus only when
+  // the form arrives on Sign in, never when someone switches tabs. A field
+  // below the fold of a short window doesn't take focus: keystrokes would go
+  // somewhere the person can't see.
+  const focusOnArrival = useCallback((input: HTMLInputElement | null) => {
+    if (input && onScreen(input)) input.focus({ preventScroll: true });
+  }, []);
+  const emailFocusPending = useRef(autoFocusFirstField && mode !== "signup");
+  const focusEmailOnArrival = useCallback((input: HTMLInputElement | null) => {
+    if (!input || !emailFocusPending.current) return;
+    emailFocusPending.current = false;
+    if (onScreen(input)) input.focus({ preventScroll: true });
+  }, []);
   // When the page query brought the link error, this panel owns it from here.
   const [ownsLocationLinkError] = useState(
     () => linkResendMode && !props.verificationLinkError && props.search !== undefined,
@@ -568,7 +589,9 @@ export function ManagedAuthPanel(props: {
         ) : (
           <KeyRoundIcon className="size-4" />
         )}
-        {offerPasskeySignIn ? "Sign in with a passkey" : "Create account with a passkey"}
+        <StableLabel>
+          {offerPasskeySignIn ? "Sign in with a passkey" : "Create account with a passkey"}
+        </StableLabel>
       </Button>
     ) : null;
   const showSocial =
@@ -755,7 +778,7 @@ export function ManagedAuthPanel(props: {
               onChange={(event) => updateField("name", event.target.value)}
               autoComplete="name"
               className="mt-2"
-              autoFocus={autoFocusFirstField}
+              ref={autoFocusFirstField ? focusOnArrival : undefined}
               aria-invalid={Boolean(fieldErrors.name)}
               aria-describedby={fieldErrors.name ? "managed-auth-name-error" : undefined}
             />
@@ -786,7 +809,7 @@ export function ManagedAuthPanel(props: {
               onChange={(event) => updateField("email", event.target.value)}
               autoComplete="email"
               className="mt-2"
-              autoFocus={autoFocusFirstField && mode !== "signup"}
+              ref={focusEmailOnArrival}
               aria-invalid={Boolean(fieldErrors.email)}
               aria-describedby={fieldErrors.email ? "managed-auth-email-error" : undefined}
             />
@@ -917,15 +940,17 @@ export function ManagedAuthPanel(props: {
             ) : (
               <CheckIcon className="size-4" />
             )}
-            {linkResendMode
-              ? "Send new link"
-              : resetMode
-                ? "Send reset link"
-                : passkeySignupView
-                  ? "Create passkey"
-                  : mode === "signup"
-                    ? "Create account"
-                    : "Sign in"}
+            <StableLabel>
+              {linkResendMode
+                ? "Send new link"
+                : resetMode
+                  ? "Send reset link"
+                  : passkeySignupView
+                    ? "Create passkey"
+                    : mode === "signup"
+                      ? "Create account"
+                      : "Sign in"}
+            </StableLabel>
           </Button>
         )}
         {passkeySignupView ? (

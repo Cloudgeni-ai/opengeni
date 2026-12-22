@@ -15,6 +15,7 @@ import {
   type RecordingChunkStore,
   type RecordingTransport,
   type RecordingUploadStatus,
+  recordingStorageUnreachable,
   uploadRecordingAudio,
 } from "@opengeni/sdk/recordings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -45,7 +46,7 @@ export type VoiceInputRecordingsClient = Pick<
   | "getRecordingTranscript"
   | "createRecordingTranscript"
 > &
-  Partial<Pick<OpenGeniRecordingsClient, "reportRecordingTimings">>;
+  Partial<Pick<OpenGeniRecordingsClient, "reportRecordingTimings" | "takeDictation">>;
 
 export type UseVoiceInputOptions = {
   /**
@@ -60,6 +61,21 @@ export type UseVoiceInputOptions = {
   setValue: (value: string) => void;
   focusInput: () => void;
   disabled?: boolean | undefined;
+  /**
+   * The chat the dictated text goes into. Its audio is then taken into that
+   * chat (kept as long as the workspace keeps recording audio) instead of
+   * deleted, and `onTaken` gets its id for the message it is inserted into,
+   * so the chat's agent can listen when tone or pronunciation matters.
+   * Omitted, or where the workspace keeps no audio: the dictation is deleted
+   * once inserted.
+   */
+  sessionId?: string | undefined;
+  /**
+   * A dictation was taken into `sessionId` and its text inserted. Send its id
+   * with the message the text goes out in (`dictationRecordingIds`); a
+   * message that does not name it carries no reference to it.
+   */
+  onTaken?: ((recordingId: string) => void) | undefined;
   /**
    * The language spoken, as an ISO 639-1 or 639-3 code ("nb", "en"). Omitted
    * or null detects it. Each dictation keeps the language it was started in.
@@ -155,6 +171,12 @@ export type UseVoiceInputResult = {
   microphoneSilent: boolean;
   /** The microphone being recorded, as the device names it; null when unknown. */
   microphoneLabel: string | null;
+  /**
+   * While saving or transcribing: storage can't be reached from here (its
+   * uploads keep failing while the server answers). The speech is kept on
+   * this device and sent once storage is back; Cancel then keeps it too.
+   */
+  storageUnreachable: boolean;
   start: () => Promise<boolean>;
   /** Finish capture, then transcribe into the draft (nothing is sent). */
   stop: () => void;
@@ -311,6 +333,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const [savedTranscript, setSavedTranscript] = useState<string | null>(null);
   const [held, setHeld] = useState(false);
   const [microphoneSilent, setMicrophoneSilent] = useState(false);
+  const [storageUnreachable, setStorageUnreachable] = useState(false);
+  const storageUnreachableRef = useRef(false);
   const [microphoneLabel, setMicrophoneLabel] = useState<string | null>(null);
   const microphoneSilentRef = useRef(false);
   const errorRef = useRef<string | null>(null);
@@ -385,12 +409,20 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     if (!uploaderRef.current) {
       const current = latest.current.platform;
       const isCaptureActive = current.isCaptureActive;
-      uploaderRef.current = new RecordingUploader({
+      const created = new RecordingUploader({
         client: transport,
         store: copyingStore(current.createStore(), audioCopies.current),
         ...(current.fetch ? { fetch: current.fetch } : {}),
         ...(isCaptureActive ? { isCaptureActive: (id: string) => isCaptureActive(id) } : {}),
       });
+      created.subscribe((upload) => {
+        if (upload.recordingId !== dictationRef.current?.recordingId) return;
+        const unreachable = recordingStorageUnreachable(upload);
+        if (unreachable === storageUnreachableRef.current) return;
+        storageUnreachableRef.current = unreachable;
+        setStorageUnreachable(unreachable);
+      });
+      uploaderRef.current = created;
     }
     return uploaderRef.current;
   }, [transport]);
@@ -417,6 +449,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     setHeld(false);
     microphoneSilentRef.current = false;
     setMicrophoneSilent(false);
+    storageUnreachableRef.current = false;
+    setStorageUnreachable(false);
   }, []);
 
   /**
@@ -571,16 +605,27 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     ): Promise<void> => {
       const client = latest.current.recordings;
       const workspace = latest.current.workspaceId;
+      const sessionId = latest.current.sessionId;
       let insert = true;
+      let taken = false;
       if (client) {
         try {
-          await client.deleteRecording(workspace, dictation.recordingId);
+          if (sessionId && client.takeDictation) {
+            // Not taken where the workspace keeps no audio: the server
+            // deleted it instead, and the message is its text alone.
+            ({ taken } = await client.takeDictation(workspace, dictation.recordingId, {
+              sessionId,
+            }));
+          } else {
+            await client.deleteRecording(workspace, dictation.recordingId);
+          }
         } catch (cause) {
-          if (httpStatus(cause) === 404) {
-            // Another tab took it, or it expired: never insert it twice.
+          if (httpStatus(cause) === 404 || httpStatus(cause) === 409) {
+            // Another tab or chat took it, or it expired: never insert it twice.
             insert = false;
           } else {
-            // The server is out of reach: insert now and delete it later.
+            // The server is out of reach: insert now and delete it later
+            // (its message then carries no reference, as before).
             rememberTaken(dictation.recordingId);
           }
         }
@@ -590,7 +635,10 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         return;
       }
       const heard = text.trim().length > 0;
-      if (insert && heard) insertText(text);
+      if (insert && heard) {
+        insertText(text);
+        if (taken) latest.current.onTaken?.(dictation.recordingId);
+      }
       if (timing) {
         const stopToComposerMs =
           insert && heard ? performance.now() - timing.stoppedAtMs : undefined;
@@ -1013,6 +1061,15 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       setStatus("recovered");
       return;
     }
+    if (dictation && storageUnreachableRef.current && !latest.current.onAudio) {
+      // Its speech can't reach storage yet, and nothing else keeps it: deleting
+      // it would lose it. It stays on this device, is sent once storage is
+      // back, and is offered here.
+      dictation.autoInsert = false;
+      setHeld(true);
+      setStatus("recovered");
+      return;
+    }
     // A dictation being heard: in hand (`dictation`), or sent in one request (none).
     if (handed.current) {
       keep(handed.current);
@@ -1244,6 +1301,9 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     level,
     microphoneSilent: status === "recording" && microphoneSilent,
     microphoneLabel,
+    storageUnreachable:
+      storageUnreachable &&
+      (status === "saving" || status === "transcribing" || status === "retrying"),
     start,
     stop,
     retry,

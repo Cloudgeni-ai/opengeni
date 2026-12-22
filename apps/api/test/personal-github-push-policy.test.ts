@@ -411,6 +411,7 @@ describe("pushes a real Git client sends from a shallow clone", () => {
     gzip: boolean,
     decide: GatewayDecider,
     defaultBranch: string | null = null,
+    pushFloor?: () => Promise<"allow" | "ask" | "block" | null>,
   ) => {
     const sent = captured[name]!;
     const plain = sent.gzip ? gunzipSync(sent.body) : sent.body;
@@ -423,6 +424,7 @@ describe("pushes a real Git client sends from a shallow clone", () => {
       isAncestor,
       identity,
       decide,
+      ...(pushFloor ? { pushFloor } : {}),
     });
   };
 
@@ -439,7 +441,30 @@ describe("pushes a real Git client sends from a shallow clone", () => {
         kind: "forward",
         requestId: null,
       });
+      // Outside an agent setup's chat (no floor), still without asking.
+      expect(
+        await inspectCaptured("fastForward", gzip, decide, null, async () => null),
+      ).toMatchObject({ kind: "forward", requestId: null });
       expect(calls).toEqual([]);
+    });
+
+    test(`an agent setup's chat can't push a new branch or a fast-forward${label}`, async () => {
+      const { calls, decide } = recordingDecider({
+        kind: "refuse",
+        status: 403,
+        waiting: false,
+        message: "Blocked by this agent's Can use: Push.",
+      });
+      for (const name of ["newBranch", "fastForward"]) {
+        const result = await inspectCaptured(name, gzip, decide, null, async () => "block");
+        expect(result.kind).toBe("respond");
+        if (result.kind !== "respond") continue;
+        const text = Buffer.from(await result.response.arrayBuffer()).toString("latin1");
+        expect(text).toContain("refused by the GitHub gateway");
+      }
+      expect(calls.map((call) => call.action.tools)).toEqual([["ref_create"], ["ref_create"]]);
+      expect(calls.every((call) => call.title.startsWith("Push "))).toBe(true);
+      expect(calls.every((call) => !call.action.sensitive)).toBe(true);
     });
 
     test(`a force push and a deletion ask when the default branch is unknown${label}`, async () => {

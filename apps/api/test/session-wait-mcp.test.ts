@@ -1040,7 +1040,10 @@ describe("session_wait and command_wait MCP tools (real PostgreSQL, in-memory ev
     const revokedExpectation = expect(
       callCommandWait({ commandId: revokedCommandId, waitSeconds: 20 }, {}, revokingServer),
     ).rejects.toThrow();
-    await Bun.sleep(300);
+    // A waiting caller is reauthorized at most once every 900 ms, so settle
+    // only after that window: a quick live wake (as on Bun 1.5) must still
+    // meet the revocation rather than finish on the first authorization.
+    await Bun.sleep(1_000);
     const revokedSettlement = await settleConnectedMachineSessionBackgroundCommand(client.db, {
       accountId,
       workspaceId,

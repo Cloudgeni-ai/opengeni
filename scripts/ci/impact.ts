@@ -512,6 +512,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/timeline-scroll.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/timeline-exchange-fold.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/timeline-tip-follow.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
+  "test/e2e/first-send-reveal.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/lossless-message.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/machine-card.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/knowledge-surfaces.browser.e2e.ts": [

@@ -334,11 +334,13 @@ describe("setup readiness", () => {
   test("setup fields are optional with safe defaults, and strict", () => {
     expect(ReadyMadeSetup.parse({})).toEqual({
       connections: [],
+      sources: [],
       repository: null,
       worksWellWith: null,
       wontDoWithoutAsking: [],
       firstMessage: null,
       firstJob: null,
+      posts: null,
     });
     expect(ReadyMadeSetup.safeParse({ requiredAgents: ["pr-reviewer"] }).success).toBe(false);
   });

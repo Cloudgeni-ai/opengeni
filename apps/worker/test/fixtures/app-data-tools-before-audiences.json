@@ -1,0 +1,167 @@
+{
+  "app_sql_enable": {
+    "type": "function",
+    "name": "opengeni__app_sql_enable",
+    "description": "Turn an app's SQL database on or off. Turn it on before adding migrations or queries. Turning it off stops app pages and SQL tools from using it but keeps its data, migrations and queries (export still works).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "siteId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "description": "The app (published artifact) id."
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "siteId",
+        "enabled"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": true
+    },
+    "strict": false
+  },
+  "app_data_define_collection": {
+    "type": "function",
+    "name": "opengeni__app_data_define_collection",
+    "description": "Create, update or delete a collection of JSON records for an app. Pages read and write it with site.data. Access modes: shared (viewers read and write every record), shared_read (viewers read; only managers write, e.g. a dashboard fed by a schedule), per_viewer (each viewer sees only their own records; managers see all unless privateRecords), append_only (viewers add and read their own, e.g. a form). Change the access mode only while the collection is empty. Set action to \"delete\" with confirm: true to delete the collection and its records. To fill a collection from a connected tool for everyone (no viewer needs their own connection), save a data sync with app_sync_save; to take in another service's events, save an app webhook with app_webhook_save.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "siteId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "description": "The app (published artifact) id."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "Collection name."
+        },
+        "action": {
+          "description": "upsert (default) creates or updates; delete removes the collection.",
+          "type": "string",
+          "enum": [
+            "upsert",
+            "delete"
+          ]
+        },
+        "accessMode": {
+          "description": "Required for upsert.",
+          "type": "string",
+          "enum": [
+            "shared",
+            "shared_read",
+            "per_viewer",
+            "append_only"
+          ]
+        },
+        "privateRecords": {
+          "description": "per_viewer only: keep records private even from the app's managers.",
+          "type": "boolean"
+        },
+        "guestAccess": {
+          "description": "Anonymous guests of a public published app; omitted keeps the current rule (none for a new collection).",
+          "type": "string",
+          "enum": [
+            "none",
+            "read",
+            "append",
+            "own"
+          ]
+        },
+        "jsonSchema": {
+          "description": "Optional JSON Schema every written record must match.",
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "indexedFields": {
+          "description": "Fields to index for faster numeric range filters.",
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "Dotted data path."
+          }
+        },
+        "uniqueFields": {
+          "description": "Unique field sets. Per-viewer collections enforce them per viewer.",
+          "maxItems": 5,
+          "type": "array",
+          "items": {
+            "minItems": 1,
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "description": "Dotted data path."
+            },
+            "description": "A set of fields whose combined value must be unique."
+          }
+        },
+        "badge": {
+          "description": "App sidebar badge. count.where: app_data_query filters (no $now or $owner me) for records that need the person; dot: true marks changes since they last opened the app. null removes it.",
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "type": "object",
+                  "properties": {
+                    "where": {
+                      "maxItems": 20,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      }
+                    }
+                  }
+                },
+                "dot": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confirm": {
+          "description": "Must be true to delete.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "siteId",
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": true
+    },
+    "strict": false
+  }
+}

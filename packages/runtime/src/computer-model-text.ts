@@ -665,6 +665,13 @@ export function computerActionText(
         /** The driver delivered the action's raw input (a click, a key
          * press) with nothing confirming that the app acted on it. */
         unconfirmedInput?: true | undefined;
+        /** The action wrote a value or typed text its app is not known to
+         * have taken (see valueCommitLine). */
+        valueCommit?: "not_committed" | "unproven" | undefined;
+        /** The reading after the action could not be shown as what changed
+         * (one of the readings stopped early), but it reads the same as the
+         * reading before it (see computerReadingUnchanged). */
+        readsAsBefore?: true | undefined;
       }
     | {
         type: "batch";
@@ -675,6 +682,8 @@ export function computerActionText(
         observationPrecedesStop?: boolean | undefined;
         roleStandIns?: readonly ComputerTextRoleStandIn[] | undefined;
         unconfirmedInput?: true | undefined;
+        valueCommit?: "not_committed" | "unproven" | undefined;
+        readsAsBefore?: true | undefined;
       },
 ): string {
   if (receipt.type === "batch") return computerBatchText(receipt);
@@ -683,8 +692,10 @@ export function computerActionText(
   ];
   if (receipt.error) lines.push(computerErrorLine(receipt.error));
   for (const standIn of receipt.roleStandIns ?? []) lines.push(roleStandInLine(standIn, false));
-  if (receipt.state === "completed" && unconfirmedWithoutChange(receipt))
-    lines.push(UNCONFIRMED_INPUT_LINE);
+  const unconfirmed = receipt.state === "completed" ? unconfirmedInputLine(receipt) : null;
+  if (unconfirmed) lines.push(unconfirmed);
+  if (receipt.state === "completed" && receipt.valueCommit)
+    lines.push(valueCommitLine(receipt.valueCommit, false));
   if (receipt.observation && receipt.observation.target.id !== receipt.targetId)
     lines.push(
       `This action opened ${receipt.observation.target.id}; act on that target with the observation below.`,
@@ -696,21 +707,78 @@ export function computerActionText(
 const UNCONFIRMED_INPUT_LINE =
   "The app did not confirm this input and no element changed, so it may not have taken effect: check the window before sending it again.";
 
-/** The receipt's raw input (a click, a key press) went with nothing
- * confirming that the app acted on it, and the target's observation after
- * it shows no element changed or removed. */
-function unconfirmedWithoutChange(receipt: {
+const UNCONFIRMED_INPUT_PARTIAL_LINE =
+  "The app did not confirm this input, and what could be read of the window is the same as before, so it may not have taken effect: check the window before sending it again.";
+
+const VALUE_NOT_COMMITTED_LINE =
+  "The app did not keep what {} wrote: its edit could not be ended, or the app replaced the value when it ended, even if the field shows it. Check what the app shows before writing it again.";
+
+const VALUE_UNPROVEN_LINE =
+  "Nothing shows the app took what {} wrote beyond the field reading it back. Check what the app shows before writing it again.";
+
+/** What to say when an action wrote a value or typed text that its driver
+ * could not confirm the app took. A field can read back what was written
+ * whether or not its app took it, so the reading after the action is no
+ * proof either way. */
+function valueCommitLine(commit: "not_committed" | "unproven", batch: boolean): string {
+  return (commit === "not_committed" ? VALUE_NOT_COMMITTED_LINE : VALUE_UNPROVEN_LINE).replace(
+    "{}",
+    batch ? "an action of this batch" : "this action",
+  );
+}
+
+/** What to say when the receipt's raw input (a click, a key press) went with
+ * nothing confirming that the app acted on it, and the target's reading
+ * after it shows no element changed or removed: as a diff, or, where the
+ * readings stopped early and no diff could be made, as a reading the same as
+ * the one before. Null otherwise. */
+function unconfirmedInputLine(receipt: {
   targetId: string;
   observation: ComputerTextObservation | null;
   unconfirmedInput?: true | undefined;
-}): boolean {
-  const semantic = receipt.observation?.semantic;
+  readsAsBefore?: true | undefined;
+}): string | null {
+  if (receipt.unconfirmedInput !== true || receipt.observation?.target.id !== receipt.targetId)
+    return null;
+  const semantic = receipt.observation.semantic;
+  if (semantic?.kind === "diff")
+    return semantic.changed.length === 0 && semantic.removedRefs.length === 0
+      ? UNCONFIRMED_INPUT_LINE
+      : null;
+  return receipt.readsAsBefore === true ? UNCONFIRMED_INPUT_PARTIAL_LINE : null;
+}
+
+/** Whether `next` reads the same as `base`, the window's reading before it:
+ * the same window, the same elements by ref with the same contents, nested
+ * elements included (every element's bounds aside), even where either reading
+ * stopped early and so cannot be shown as a diff. A reading with no elements is
+ * never the same. */
+export function computerReadingUnchanged(
+  base: ComputerTextObservation,
+  next: ComputerTextObservation,
+): boolean {
+  const before = base.semantic;
+  const after = next.semantic;
+  if (
+    before?.kind !== "snapshot" ||
+    after?.kind !== "snapshot" ||
+    before.readByNativeTools ||
+    after.readByNativeTools ||
+    after.roots.length === 0 ||
+    after.roots.length !== before.roots.length ||
+    base.target.id !== next.target.id ||
+    base.target.targetGeneration !== next.target.targetGeneration ||
+    base.target.title !== next.target.title ||
+    base.observationId === next.observationId
+  )
+    return false;
+  // Positions alone (a scroll, a moved window) are not a change, at any depth.
+  const content = (node: ComputerTextNode) =>
+    JSON.stringify(node, (key, value: unknown) => (key === "bounds" ? undefined : value));
+  const earlier = new Map(before.roots.map((node) => [node.ref, content(node)]));
   return (
-    receipt.unconfirmedInput === true &&
-    receipt.observation?.target.id === receipt.targetId &&
-    semantic?.kind === "diff" &&
-    semantic.changed.length === 0 &&
-    semantic.removedRefs.length === 0
+    earlier.size === after.roots.length &&
+    after.roots.every((node) => earlier.get(node.ref) === content(node))
   );
 }
 
@@ -728,6 +796,10 @@ function computerBatchText(receipt: {
   /** An action of the batch delivered raw input with nothing confirming
    * that the app acted on it. */
   unconfirmedInput?: true | undefined;
+  /** An action of the batch wrote a value or typed text its app is not
+   * known to have taken. */
+  valueCommit?: "not_committed" | "unproven" | undefined;
+  readsAsBefore?: true | undefined;
 }): string {
   const last = receipt.steps.at(-1);
   const lines: string[] = [];
@@ -739,7 +811,9 @@ function computerBatchText(receipt: {
       : null;
   if (last && last.state === "completed" && receipt.steps.length === receipt.actionCount) {
     lines.push(`Batch completed on ${receipt.targetId}: ${plural(receipt.actionCount, "action")}.`);
-    if (unconfirmedWithoutChange(receipt)) lines.push(UNCONFIRMED_INPUT_LINE);
+    const unconfirmed = unconfirmedInputLine(receipt);
+    if (unconfirmed) lines.push(unconfirmed);
+    if (receipt.valueCommit) lines.push(valueCommitLine(receipt.valueCommit, true));
   } else if (opened) {
     const at = receipt.steps.length;
     lines.push(

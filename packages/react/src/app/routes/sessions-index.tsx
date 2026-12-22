@@ -1,6 +1,6 @@
 import { useAppApi } from "../lib/app-api";
 import { REPOSITORY_OPEN_REFRESH_COOLDOWN_MS } from "../lib/github-access-return";
-import { useAppHost } from "../lib/app-host";
+import { useAppHost, useEmbedded } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
 import { initialWorkspaceMachineCompute } from "../lib/workspace-default-machine";
 import { t } from "../lib/console-text";
@@ -88,6 +88,12 @@ import {
   type PendingFirstMessage,
 } from "../components/session/pending-first-message";
 import { NewSessionStarters } from "../components/new-session-starters";
+import {
+  featuredReadyMade,
+  newSessionHoldsHeading,
+  newSessionSuggestsAgents,
+  useReadyMadeOffers,
+} from "../components/agents/agent-setup-offers";
 import { NewSessionDraftSyncNotice } from "../components/new-session-draft-sync-notice";
 import { WorkspaceComposerPlus as ComposerMobilePlus } from "../components/workspace-composer-plus";
 import {
@@ -293,6 +299,12 @@ const CreditTopupPrompt = lazy(() =>
     default: module.CreditRequiredPrompt,
   })),
 );
+type AgentSuggestionsView =
+  typeof import("../components/agents/new-session-agent-suggestions").NewSessionAgentSuggestions;
+const loadAgentSuggestions = () =>
+  import("../components/agents/new-session-agent-suggestions").then(
+    (module) => module.NewSessionAgentSuggestions,
+  );
 
 export function SessionsIndexRoute({
   workspaceId,
@@ -1800,6 +1812,8 @@ function SessionsIndexRouteContent({
                   model: realtimeModel,
                   language: voiceSelection.languageFor(realtimeModel),
                   voiceSettings: voiceSelection.voiceSettingsFor(realtimeModel),
+                  // Opengeni's own app records calls for the chat's agent.
+                  callRecording: true,
                 })
               : null;
             try {
@@ -2161,10 +2175,46 @@ function SessionsIndexRouteContent({
     />
   ) : null;
 
+  // Opengeni's own suggestions: ready-made agents not added here yet.
+  const embedded = useEmbedded();
+  const agentSuggestionsWanted = newSessionSuggestsAgents({
+    starters: Boolean(starters),
+    hostStarters,
+    embedded,
+    simplifiedInterface: Boolean(simplifiedInterface),
+    canCreate: hasWorkspacePermission(context.accessContext, workspaceId, "sessions:create"),
+  });
+  // Nothing shows until both reads are in, and none once each agent is added.
+  const agentOffers = useReadyMadeOffers(workspaceId, agentSuggestionsWanted);
+  const suggestedAgents = agentSuggestionsWanted ? featuredReadyMade(agentOffers.offered) : [];
+  const [AgentSuggestions, setAgentSuggestions] = useState<{
+    view: AgentSuggestionsView | null;
+  } | null>(null);
+  const loadSuggestions = agentSuggestionsWanted && (suggestedAgents?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!loadSuggestions || AgentSuggestions) return;
+    let live = true;
+    loadAgentSuggestions().then(
+      (view) => live && setAgentSuggestions({ view }),
+      () => live && setAgentSuggestions({ view: null }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [AgentSuggestions, loadSuggestions]);
+  const AgentSuggestionsCards = AgentSuggestions?.view ?? null;
+  const agentSuggestions = loadSuggestions && AgentSuggestionsCards !== null;
+  const holdHeading = newSessionHoldsHeading({
+    wanted: agentSuggestionsWanted,
+    suggested: suggestedAgents,
+    cardsLoaded: AgentSuggestions !== null,
+  });
+
   // The canvas parent is overflow-hidden, so this route owns its scrolling —
   // without it the page clips (recent sessions were unreachable below the fold).
   const newChatForm = (
     <NewChatLayout
+      holdHeading={holdHeading}
       heading={
         <h1 className="text-balance text-2xl font-semibold tracking-tight sm:text-3xl">
           {wording.heading}
@@ -2172,7 +2222,8 @@ function SessionsIndexRouteContent({
       }
       extras={
         (canTopUpCredits && workspace?.accountId) ||
-        (starters && hostStarters && hostStarters.length > 0) ? (
+        (starters && hostStarters && hostStarters.length > 0) ||
+        agentSuggestions ? (
           <>
             {canTopUpCredits && workspace?.accountId ? (
               <>
@@ -2206,7 +2257,10 @@ function SessionsIndexRouteContent({
                 </Suspense>
               </>
             ) : null}
-            {/* Opengeni's own suggestions are off Home: about 0.1% of chats started
+            {agentSuggestions && AgentSuggestionsCards ? (
+              <AgentSuggestionsCards workspaceId={workspaceId} />
+            ) : null}
+            {/* Opengeni's own task suggestions are off Home: about 0.1% of chats started
               from one. A product that embeds Opengeni and supplies its own keeps them. */}
             {starters && hostStarters && hostStarters.length > 0 ? (
               <NewSessionStarters

@@ -5,6 +5,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { APIConnectionTimeoutError } from "openai";
 import { SandboxCapabilitiesChangedError } from "./provider-dispatch-barrier";
 import { findPersonalMachineAccessRequiredError } from "./machine-access";
+import { withProviderStreamFailure } from "./provider-stream-failure";
 import {
   isSandboxProcessStartFailure,
   SANDBOX_MACHINE_RESTARTING_CODE,
@@ -75,6 +76,7 @@ import {
   IncompleteChatCompletionError,
   AnthropicRequestError,
   AnthropicProtocolError,
+  AnthropicSchemaEnforcementError,
   findAnthropicRequestSizeError,
   AnthropicSizeRecoveryExhaustedError,
   type AnthropicRequestSize,
@@ -99,6 +101,7 @@ import { CODEX_USAGE_EXHAUSTED_PCT } from "./codex-usage-policy";
 import {
   RetainedAttachmentTransportLimitError,
   RetainedAttachmentUnavailableError,
+  RetainedAttachmentUnreadableError,
 } from "../run-input";
 import type { CodexAccountStatus, SafeDatabaseErrorFacts } from "@opengeni/db";
 import {
@@ -135,6 +138,7 @@ import {
 } from "@opengeni/xai-subscription";
 import {
   AntigravitySubscriptionReloginRequired,
+  antigravityQuotaResetAt,
   isAntigravitySubscriptionTransportError,
 } from "@opengeni/antigravity-subscription";
 import type {
@@ -166,6 +170,9 @@ import {
   PROVIDER_OVERLOAD_RECOVERY_WINDOW_MS,
   FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE,
   FIRST_PARTY_MCP_SETUP_RETRY_MS,
+  OBJECT_STORAGE_UNAVAILABLE_CODE,
+  isDependencyWait,
+  objectStorageWaitDelayMs,
   MCP_SERVICE_UNAVAILABLE_BACKOFF_MS,
   MCP_SERVICE_UNAVAILABLE_RECOVERY_CODE,
   PROVIDER_UNREACHABLE_BACKOFF_MS,
@@ -180,6 +187,7 @@ export {
   PROVIDER_OVERLOAD_RECOVERY_WINDOW_MS,
   MCP_SERVICE_UNAVAILABLE_RECOVERY_CODE,
   PROVIDER_UNREACHABLE_RECOVERY_CODE,
+  OBJECT_STORAGE_UNAVAILABLE_CODE,
 } from "./provider-recovery-policy";
 
 // Retryable provider connectivity/5xx failures start quickly and back off to
@@ -188,7 +196,12 @@ export const PROVIDER_BACKPRESSURE_DELAY_MS = 60_000;
 export const PROVIDER_CONNECTIVITY_BACKOFF_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 export const MAX_AUTOMATIC_PROVIDER_RECOVERIES = PROVIDER_CONNECTIVITY_BACKOFF_MS.length;
 export function providerRecoveryLimit(failureCode: unknown): number | undefined {
-  if (failureCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE) return undefined;
+  // Dependency waits with no retry budget: Opengeni's own tool service, a
+  // sandbox fleet with no room (the turn waits in the capacity line), and
+  // Opengeni's own object storage being unreachable.
+  if (isDependencyWait(failureCode)) {
+    return undefined;
+  }
   return windowedRecoveryPolicy(failureCode)?.maxRecoveries ?? MAX_AUTOMATIC_PROVIDER_RECOVERIES;
 }
 /**
@@ -211,7 +224,10 @@ export function providerRecoveryJitterMs(delayMs: number, sample: number): numbe
   return Math.floor(Math.min(5_000, delayMs * 0.2) * bounded);
 }
 export const POST_COMPACTION_CONTINUATION_EMPTY_CODE = "post_compaction_continuation_empty";
+/** The cause of a failed read is not known: a few quick retries, as for other upstream errors. */
 export const RETAINED_ATTACHMENT_UNAVAILABLE_CODE = "retained_attachment_unavailable";
+/** A file the conversation already sent can never be read again as it was. */
+export const RETAINED_ATTACHMENT_UNREADABLE_CODE = "retained_attachment_unreadable";
 /** No sandbox host can take a new or woken sandbox right now. */
 export const SANDBOX_CAPACITY_UNAVAILABLE_CODE = "sandbox_capacity_unavailable";
 /** Any other failure answered by (or reaching) the sandbox control service. */
@@ -222,10 +238,14 @@ export const SANDBOX_SERVICE_REFUSED_CODE = "sandbox_service_refused";
 function findRetainedAttachmentUnavailableError(
   error: unknown,
 ): RetainedAttachmentUnavailableError | null {
+  return findInCauseChain(error, RetainedAttachmentUnavailableError);
+}
+
+function findInCauseChain<T>(error: unknown, type: abstract new (...args: never[]) => T): T | null {
   let current = error;
   const seen = new Set<unknown>();
   for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {
-    if (current instanceof RetainedAttachmentUnavailableError) return current;
+    if (current instanceof type) return current;
     if (seen.has(current)) break;
     seen.add(current);
     current = (current as { cause?: unknown }).cause;
@@ -262,11 +282,37 @@ export function providerRecoveryResult(input: {
   jitterSample?: number;
   /** Durable first-failure clock, never a new clock on each replacement attempt. */
   recoveryStartedAt?: number | undefined;
+  /** When the turn's current dependency wait began, if it is in one. */
+  dependencyWaitStartedAt?: number | undefined;
   now?: number;
 }): ProviderRecoveryResult {
   const overload = input.failureCode === PROVIDER_OVERLOAD_RECOVERY_CODE;
   const window = windowedRecoveryPolicy(input.failureCode);
   const limit = providerRecoveryLimit(input.failureCode);
+  if (input.failureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE) {
+    // The capacity line says how long to hold; without it, the usual
+    // minute-granular backpressure delay with a spread.
+    return {
+      status: "recovering",
+      continueDelayMs:
+        Number.isFinite(input.retryAfterMs) && (input.retryAfterMs ?? 0) > 0
+          ? Math.ceil(input.retryAfterMs!)
+          : PROVIDER_BACKPRESSURE_DELAY_MS +
+            providerRecoveryJitterMs(PROVIDER_BACKPRESSURE_DELAY_MS, input.jitterSample ?? 0),
+    };
+  }
+  if (input.failureCode === OBJECT_STORAGE_UNAVAILABLE_CODE) {
+    // Paced by how long the turn has waited, since a dependency wait keeps no
+    // count; spread so turns waiting on the same store don't return together.
+    const now = input.now ?? Date.now();
+    const delay = objectStorageWaitDelayMs(
+      input.dependencyWaitStartedAt === undefined ? 0 : now - input.dependencyWaitStartedAt,
+    );
+    return {
+      status: "recovering",
+      continueDelayMs: delay + providerRecoveryJitterMs(delay, input.jitterSample ?? 0),
+    };
+  }
   if (limit === undefined) {
     return {
       status: "recovering",
@@ -354,9 +400,7 @@ export function providerRecoveryResult(input: {
                   )
                 ]!,
               )
-            : // Includes sandbox_capacity_unavailable: a full sandbox fleet
-              // frees up as other boxes sleep or end, not within seconds.
-              PROVIDER_BACKPRESSURE_DELAY_MS;
+            : PROVIDER_BACKPRESSURE_DELAY_MS;
   const delayMs =
     continueDelayMs +
     (overload ||
@@ -364,8 +408,9 @@ export function providerRecoveryResult(input: {
     input.failureCode === "provider_unavailable" ||
     input.failureCode === "upstream_connectivity_unavailable" ||
     input.failureCode === PROVIDER_UNREACHABLE_RECOVERY_CODE ||
-    input.failureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE ||
-    input.failureCode === SANDBOX_SERVICE_UNAVAILABLE_CODE
+    input.failureCode === SANDBOX_SERVICE_UNAVAILABLE_CODE ||
+    // Agents on one overloaded host reconnect together; spread their retries.
+    input.failureCode === "sandbox_command_start_unavailable"
       ? providerRecoveryJitterMs(continueDelayMs, input.jitterSample ?? 0)
       : 0);
   // Do not shorten Retry-After, or schedule a replacement outside the window.
@@ -2013,6 +2058,39 @@ function findSandboxServiceFailure(error: unknown): SandboxServiceFailure | null
   return { code, retryable, message, ...uncertainMutationOutcome(graph, nodes) };
 }
 
+/**
+ * The sandbox backend whose fleet had no room for this failure's sandbox, as
+ * the capacity line names it, or null when the failure is not a capacity
+ * refusal (a typed one, as findSandboxServiceFailure finds it).
+ */
+export function sandboxCapacityBackend(error: unknown): "compute" | "e2b" | null {
+  return sandboxCapacityRefusal(error)?.backend ?? null;
+}
+
+/**
+ * The capacity line a full-fleet refusal belongs to: the backend that refused
+ * and, for a compute box created at the large size, "large". The size is the
+ * refused box's, not the session's: a large create that fell back to the
+ * standard size, or a large session's standard box, was refused by the
+ * standard fleet and waits with standard turns.
+ */
+export function sandboxCapacityRefusal(
+  error: unknown,
+): { backend: "compute" | "e2b"; size?: "large" } | null {
+  const graph = structuredRecoveryCauseGraph(error);
+  const nodes = graph ? [...graph.keys()] : [error];
+  const compute = nodes.find(
+    (node): node is ComputeControlError =>
+      node instanceof ComputeControlError && node.kind === "no_capacity",
+  );
+  if (compute) {
+    return compute.refusedSize === "large"
+      ? { backend: "compute", size: "large" }
+      : { backend: "compute" };
+  }
+  return nodes.some(isSandboxProviderCapacityError) ? { backend: "e2b" } : null;
+}
+
 /** The first uncertain mutation outcome in the graph; an unreadable graph is uncertain too. */
 function uncertainMutationOutcome(
   graph: Map<object, Set<object>> | null,
@@ -2206,8 +2284,14 @@ export function classifyAntigravityProviderError(error: unknown): ProviderErrorO
       return { kind: "forbidden" };
     case 429: {
       const retryAfterMs = providerRetryAfterMs(error);
+      // Without a retry time, the reset of the spent Gemini bucket in the
+      // turn's own quota summary ends the hold, not the fallback hour.
       return classifyProviderQuotaError(error)
-        ? { kind: "exhausted", resetAt: retryAfterMs === null ? null : Date.now() + retryAfterMs }
+        ? {
+            kind: "exhausted",
+            resetAt:
+              retryAfterMs === null ? antigravityQuotaResetAt(error) : Date.now() + retryAfterMs,
+          }
         : { kind: "rate_limited", retryAfterMs };
     }
     default:
@@ -2316,7 +2400,9 @@ export function agentRunFailurePayload(
         error,
         withSandboxProviderAttribution(
           error,
-          withProviderWebPageExplained(classifyAgentRunFailurePayload(error, options)),
+          withProviderWebPageExplained(
+            withProviderStreamFailure(error, classifyAgentRunFailurePayload(error, options)),
+          ),
         ),
       ),
     ),
@@ -2675,6 +2761,9 @@ function classifyAgentRunFailurePayload(
   if (protocol?.detail)
     return {
       ...failure,
+      ...(protocol instanceof AnthropicSchemaEnforcementError
+        ? { code: protocol.code, retryable: false }
+        : {}),
       detail: protocol.detail,
       ...(protocol.requestId ? { requestId: protocol.requestId } : {}),
     };
@@ -2756,9 +2845,30 @@ function baseAgentRunFailurePayload(
   if (error instanceof RetainedAttachmentTransportLimitError) {
     return { error: error.message, code: "retained_attachment_transport_limit", retryable: false };
   }
-  if (findRetainedAttachmentUnavailableError(error)) {
-    // Storage may lag after a replica outage. The same turn retries with the
-    // connectivity backoff and never continues without the file's content.
+  if (findInCauseChain(error, RetainedAttachmentUnreadableError)) {
+    // Missing, changed or refused bytes: waiting can't help, and the history
+    // already sent can't be rebuilt without them.
+    return {
+      error:
+        "A file from earlier in this conversation can't be read from storage: it is missing, its contents changed, or storage refused access. Retrying won't fix this; ask whoever runs this deployment to check its file storage.",
+      code: RETAINED_ATTACHMENT_UNREADABLE_CODE,
+      retryable: false,
+    };
+  }
+  const retainedUnavailable = findRetainedAttachmentUnavailableError(error);
+  if (retainedUnavailable?.storageUnreachable) {
+    // Opengeni's own storage is down or restarting. The same turn waits for
+    // it without a retry budget and never continues without the file.
+    return {
+      error:
+        "File storage can't be reached right now. This turn will continue automatically when it's back.",
+      code: OBJECT_STORAGE_UNAVAILABLE_CODE,
+      retryable: true,
+    };
+  }
+  if (retainedUnavailable) {
+    // The cause is not known. The same turn retries with the connectivity
+    // backoff and never continues without the file's content.
     return {
       error:
         "A file from earlier in this conversation can't be read from storage right now. The same turn will retry after a short delay.",

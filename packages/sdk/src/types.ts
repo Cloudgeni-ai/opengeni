@@ -3359,6 +3359,7 @@ export const SESSION_EVENT_TYPES = [
   "session.profile_set",
   "session.waiting_on.changed",
   "session.links.changed",
+  "session.agent_setup.changed",
   "session.visibility.changed",
   "session.personal_resources.attached",
   "session.mcp.approval_policy.updated",
@@ -3924,7 +3925,8 @@ export type FsReadResponse = {
   isBinary: boolean;
   revision: number;
 };
-export const SANDBOX_FILE_ARTIFACT_MAX_BYTES = 5_000_000_000;
+/** The largest object any supported storage backend stores. */
+export const SANDBOX_FILE_ARTIFACT_MAX_BYTES = 4000 * 1024 ** 2 * 50_000;
 export type PublishSandboxFileArtifactRequest = {
   path: string;
   /** Who can open the file. Omitted: the chat's own audience. */
@@ -3937,6 +3939,19 @@ export type SandboxFileArtifactReceipt = {
   artifact: RetainedArtifactReference;
   /** Who can open the file; absent from receipts made before files had audiences. */
   access?: FileAccess | undefined;
+};
+/** A large sandbox file still being read where it lives (`reading`: hashed
+ * before its upload starts) or uploading from there (`uploading`), as HTTP
+ * 202 to a publish with respondAsync=true. Publishing the same path again
+ * while it runs joins the same read or upload. */
+export type SandboxFileArtifactUploadProgress = {
+  type: "sandbox_file_upload";
+  state: "reading" | "uploading";
+  sandboxPath: string;
+  filename: string;
+  sizeBytes: number;
+  transferredBytes: number;
+  retryAfterMs: number;
 };
 export type FsWriteRequest = {
   path: string;
@@ -4990,6 +5005,7 @@ export type FirstPartyMcpToolName =
   | "session_human_input_respond"
   | "set_other_session_title"
   | "bot_template_save"
+  | "agent_setup_plan_save"
   | "interaction_discover"
   | "browser_open"
   | "browser_tabs"
@@ -5107,6 +5123,7 @@ export type FirstPartyMcpToolName =
   | "artifacts_restore"
   | "app_data_describe"
   | "app_data_define_collection"
+  | "app_data_set_audience"
   | "app_data_query"
   | "app_data_write"
   | "app_data_import"
@@ -5294,6 +5311,8 @@ export type ClientModel = {
   credentialSource?: ModelCredentialSourceV1 | undefined;
   billing?: ModelBillingAttributionV1 | undefined;
   cost?: ModelCostClassV1 | undefined;
+  /** Local speed controls for a public choice without a model capability record. */
+  choiceSpeeds?: LatencyMode[] | undefined;
   capabilities?: ModelCapabilitiesV1 | undefined;
   pricing?: ModelPricingScheduleV1 | undefined;
   definitionVersion?: string | undefined;
@@ -5438,10 +5457,51 @@ export type ModelPickerPreferences = {
 
 export type UpdateModelPickerPreferencesRequest = ModelPickerPreferences;
 
+/**
+ * A custom model's own live model definition: what the runtime uses for the
+ * model (limits, reasoning efforts and default, capabilities, Claude wire
+ * features, labels), over the deployment's definition and the compiled
+ * profile of the same model. Every field is optional; an omitted field keeps
+ * the model's own value. The server refuses an inconsistent definition (for
+ * example a compaction limit at or above the context window).
+ */
+export type CustomModelDefinition = {
+  label?: string | undefined;
+  shortLabel?: string | undefined;
+  logoUrl?: string | undefined;
+  contextWindowTokens?: number | undefined;
+  effectiveContextWindowTokens?: number | undefined;
+  autoCompactTokenLimit?: number | undefined;
+  toolOutputTruncationTokens?: number | undefined;
+  /** Claude models only: the model's own output limit. */
+  maxOutputTokens?: number | undefined;
+  /** A complete `ModelCapabilitiesV1` declaration that replaces the model's own. */
+  capabilities?: Record<string, unknown> | undefined;
+  /** The reasoning efforts the model accepts, lowest first (empty: none). */
+  reasoningEfforts?: ReasoningEffort[] | undefined;
+  defaultReasoningEffort?: ReasoningEffort | null | undefined;
+  /** Claude models only: the Claude Messages features the model supports. */
+  claude?:
+    | {
+        prefixBoundThinking?: boolean | undefined;
+        progressUpdates?: boolean | undefined;
+        conversationSystemMessages?: boolean | undefined;
+      }
+    | undefined;
+};
+
+/** Set (or with null, clear) a custom model's own live definition. */
+export type SetCustomModelDefinitionRequest = {
+  expectedVersion: number;
+  definition: CustomModelDefinition | null;
+};
+
 export type WorkspaceGatewayCustomModel = {
   id: string;
   upstreamModelId: string;
   label: string | null;
+  /** The model's own live definition; null or omitted when it has none. */
+  definition?: CustomModelDefinition | null | undefined;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -5455,6 +5515,8 @@ export type CreateWorkspaceGatewayCustomModelRequest = {
   operationId: string;
   upstreamModelId: string;
   label?: string | undefined;
+  /** The model's own live definition (see `CustomModelDefinition`). */
+  definition?: CustomModelDefinition | undefined;
 };
 
 export type DeleteWorkspaceGatewayCustomModelRequest = {
@@ -5694,6 +5756,43 @@ export type SetWorkspaceModelKeyListPriceRequest = {
 export type ModelPriceBasisModelsResponse = {
   priceBasisModelIds: string[];
 };
+/**
+ * A model the deployment itself configures (its built-in OpenAI or Azure
+ * OpenAI route, or a deployment registry provider), with the price the
+ * organization gave it. The organization's price is used only while the
+ * deployment leaves the model unpriced (`deploymentPriced: false`), for usage
+ * estimates, Insights, task limits and allowances; it is never a charge.
+ */
+export type OrganizationDeploymentModel = {
+  /** The product model id, such as an Azure deployment name. */
+  id: string;
+  label: string;
+  upstreamModelId: string;
+  /** Served by Azure OpenAI: a base-model price may name a deployment type. */
+  azureOpenAI: boolean;
+  /** The deployment prices the model itself, so the organization's price is not used. */
+  deploymentPriced: boolean;
+  /** The organization's price, or null. */
+  listPrice: ConnectedModelListPrice | null;
+  /** Whether the model's usage gets a cost estimate. */
+  listPriceKnown: boolean;
+  /** The version a price change names; 0 when the organization never priced it. */
+  version: number;
+};
+export type OrganizationDeploymentModelsResponse = {
+  models: OrganizationDeploymentModel[];
+  /** Catalogue models with a known list rate that a model can be priced from. */
+  priceBasisModelIds: string[];
+};
+/**
+ * Set or clear (null) what the organization's usage of a deployment model
+ * costs. `expectedVersion` is the model's `version` as last read (0 before
+ * its first price).
+ */
+export type SetOrganizationDeploymentModelListPriceRequest = {
+  expectedVersion: number;
+  listPrice: ConnectedModelListPrice | null;
+};
 /** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
 export type OrganizationCustomModelKind = "chat" | "embedding";
 export type CreateOrganizationProviderCustomModelRequest =
@@ -5888,6 +5987,73 @@ export type OrganizationModelDefaults = {
    */
   newestModelVersionsOnly?: boolean | undefined;
   updatedAt: string | null;
+};
+
+/**
+ * Organization instructions: one text every agent in every workspace of the
+ * organization follows, composed after the platform CORE and before each
+ * workspace's own instructions
+ * (`GET/PUT /v1/organizations/:id/instruction-policy`, owners and admins;
+ * agents cannot change it). Changes reach turns accepted afterwards.
+ */
+export type OrganizationInstructionPolicyRevisionSummary = {
+  id: string;
+  revision: number;
+  contentHash: string;
+  contentUtf8Bytes: number;
+  createdBySubjectId: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type OrganizationInstructionPolicyRevision = OrganizationInstructionPolicyRevisionSummary & {
+  content: string;
+};
+
+export type OrganizationInstructionPolicyActivationEvent = {
+  id: string;
+  type: "activate" | "rollback";
+  revisionId: string;
+  revision: number;
+  previousRevisionId: string | null;
+  activationVersion: number;
+  actorSubjectId: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type OrganizationInstructionPolicy = {
+  /** The active text; empty when none is set or it was cleared. */
+  content: string;
+  revisionId: string | null;
+  /** Pass as `expectedActivationVersion` on the next save or rollback. */
+  activationVersion: number;
+  activatedAt: string | null;
+  activatedBySubjectId: string | null;
+  maxContentUtf8Bytes: number;
+  /** Newest first (bounded). */
+  revisions: OrganizationInstructionPolicyRevisionSummary[];
+  /** Newest first (bounded). */
+  activationEvents: OrganizationInstructionPolicyActivationEvent[];
+  /**
+   * False while the deployment does not accept changes yet (saves and
+   * rollbacks answer 409 ORGANIZATION_INSTRUCTIONS_NOT_ENABLED).
+   */
+  changesEnabled?: boolean;
+};
+
+/** Save and activate new text; blank text clears the instructions. 409 when stale. */
+export type SaveOrganizationInstructionPolicyRequest = {
+  content: string;
+  expectedActivationVersion: number;
+  reason?: string | undefined;
+};
+
+/** Make an earlier revision active again. 409 when stale. */
+export type RollbackOrganizationInstructionPolicyRequest = {
+  revisionId: string;
+  expectedActivationVersion: number;
+  reason?: string | undefined;
 };
 
 /**
@@ -9402,6 +9568,8 @@ export type SubmitComposerDraftRequest = Omit<SaveComposerDraftRequest, "expecte
   modelContext?: string;
   /** IANA time zone of the sender; see `UserMessageEventInput`. */
   timeZone?: string;
+  /** Dictations this message was spoken as; see `UserMessageEventInput`. */
+  dictationRecordingIds?: string[];
   mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[];
   connectionAccounts?: McpConnectionAccountSelection[];
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
@@ -10225,6 +10393,8 @@ export type RetainedOutputKind =
   | "event_media"
   | "computer_screenshot"
   | "browser_screenshot"
+  | "recording_audio"
+  | "recording_frame"
   | "generated_image"
   | "generated_video"
   | "file";
@@ -10255,7 +10425,12 @@ export type RetainedArtifactReference = {
   dimensions?: { width: number; height: number } | undefined;
   retention:
     | { policy: "workspace_file"; expiresAt: null }
-    | { policy: "session_screenshot"; expiresAt: string };
+    | { policy: "session_screenshot"; expiresAt: string }
+    /**
+     * Kept with its chat (recording excerpts): until the chat is deleted, or
+     * until `expiresAt` when the workspace keeps recording audio for N days.
+     */
+    | { policy: "session_media"; expiresAt: string | null };
   retrieval: {
     method: "GET";
     path: string;
@@ -10472,6 +10647,18 @@ export type CreateFileUploadRequest = {
   appShot?: AppShotCapture | undefined;
   /** The upload is a long pasted text (text files only), with its line count. */
   pastedText?: PastedTextInfo | undefined;
+  /** The uploader can send the file in signed parts; a large file then gets
+   * `parts` instead of one PUT and may exceed one PUT's storage limit. */
+  multipart?: boolean | undefined;
+};
+
+/** One signed part PUT: the file's bytes from `offset` for `sizeBytes`. */
+export type FileUploadPart = {
+  partNumber: number;
+  offset: number;
+  sizeBytes: number;
+  url: string;
+  requiredHeaders: Record<string, string>;
 };
 
 export type CreateFileUploadResponse = {
@@ -10483,6 +10670,9 @@ export type CreateFileUploadResponse = {
   requiredHeaders: Record<string, string>;
   expiresAt: string;
   maxSizeBytes: number;
+  /** With `multipart`, a large file's parts: PUT each byte range to its URL
+   * (any part again after a failure), then complete the upload. */
+  parts?: FileUploadPart[] | undefined;
   /** Who will be able to open the file once uploaded. */
   access?: FileAccess | undefined;
 };
@@ -11394,6 +11584,64 @@ export type PreviewApiIntegrationRequest = {
 
 export type ApiIntegrationOAuthStartRequest = {
   definitionId: string;
+  ownership?: ConnectionOwnership | undefined;
+  connectionId?: string | undefined;
+  returnPath?: string | undefined;
+};
+
+/** How a custom API's OAuth app authenticates at its token endpoint. */
+export type CustomApiOAuthTokenEndpointAuthMethod =
+  | "client_secret_post"
+  | "client_secret_basic"
+  | "none";
+
+/**
+ * A custom API's own OAuth 2.0 authorization-code app, configured by a
+ * workspace administrator per API provider domain. The client secret is
+ * write-only: responses say only whether one is stored.
+ */
+export type CustomApiOAuthApp = {
+  providerDomain: string;
+  authorizationUrl: string;
+  tokenUrl: string;
+  clientId: string;
+  hasClientSecret: boolean;
+  tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod;
+  scopes: string[];
+  /** Whether sign-in and refresh send the RFC 8707 `resource` parameter. */
+  sendResourceParameter: boolean;
+  resource: string | null;
+  /** The callback URL to register with the authorization server. */
+  redirectUri: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ListCustomApiOAuthAppsResponse = {
+  apps: CustomApiOAuthApp[];
+  /** The callback URL to register with every app's authorization server. */
+  redirectUri: string;
+};
+
+export type SaveCustomApiOAuthAppRequest = {
+  authorizationUrl: string;
+  tokenUrl: string;
+  clientId: string;
+  /** A new client secret. Omit to keep the stored one when editing. */
+  clientSecret?: string | undefined;
+  tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod;
+  scopes: string[];
+  sendResourceParameter: boolean;
+  /** The RFC 8707 resource indicator; required when it is sent. */
+  resource?: string | undefined;
+  /** The version read before editing; omit to create a new app only. */
+  expectedVersion?: number | undefined;
+};
+
+export type CustomApiOAuthStartRequest = {
+  providerDomain: string;
+  /** Required for a new Connection; a reconnect keeps the existing one's. */
   ownership?: ConnectionOwnership | undefined;
   connectionId?: string | undefined;
   returnPath?: string | undefined;
@@ -12370,6 +12618,12 @@ export type UserMessageEventInput = {
      * omitted; invalid names are dropped.
      */
     timeZone?: string | undefined;
+    /**
+     * The dictations this message was spoken as: ids of dictation recordings
+     * taken into this chat (`takeDictation`) whose text it carries. The chat's
+     * agent gets a reference to their audio with this message only.
+     */
+    dictationRecordingIds?: string[] | undefined;
     resources?: ResourceRef[] | undefined;
     model?: string | undefined;
     reasoningEffort?: ReasoningEffort | undefined;

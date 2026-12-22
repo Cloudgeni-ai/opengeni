@@ -5,8 +5,8 @@
     "target": "wasm-web",
     "modality": "spreadsheet",
     "packageName": "@opengeni/artifact-kernel-wasm-spreadsheet",
-    "packageVersion": "6.56.1",
-    "artifactToolVersion": "6.56.1",
+    "packageVersion": "6.61.1",
+    "artifactToolVersion": "6.61.1",
     "buildIdentity": "opengeni-artifact-kernel/0.1.0;abi=1;command=2;query=1;snapshot=2;collaboration-snapshot=2;committed-transaction=2;spreadsheet-model=2;document-snapshot=1;document-command=1;document-query=1;presentation-snapshot=1;presentation-command=1;presentation-query=1;text-layout-fonts=1;text-layout-request=1;text-layout-response=1;render-tile=1;render-patch=1;source=8a60dcd15f22dd41da5f0818aee82b9d005d2273b0d3363103857e5f56327fcf;toolchain=1367261bf04dd2fc4b2c6aa0ef397c21659ee1c973a9d98dcb8d84b46d68b06f",
     "kernelVersion": "opengeni-artifact-kernel/0.1.0;abi=1;command=2;query=1;snapshot=2;collaboration-snapshot=2;committed-transaction=2;spreadsheet-model=2;document-snapshot=1;document-command=1;document-query=1;presentation-snapshot=1;presentation-command=1;presentation-query=1;text-layout-fonts=1;text-layout-request=1;text-layout-response=1;render-tile=1;render-patch=1;source=8a60dcd15f22dd41da5f0818aee82b9d005d2273b0d3363103857e5f56327fcf;toolchain=1367261bf04dd2fc4b2c6aa0ef397c21659ee1c973a9d98dcb8d84b46d68b06f",
     "abiVersion": 1,
@@ -28,7 +28,7 @@
       "path": "artifact_kernel_spreadsheet_bg.wasm",
       "bytes": 778359,
       "sha256": "sha256:1055837e6fbfc864a7f4373585701514aa01d49f4a869554c00108283ba235fd",
-      "gzipBytes": 240418
+      "gzipBytes": 238071
     },
     {
       "path": "artifact_kernel_spreadsheet_bg.wasm.d.ts",
@@ -44,17 +44,17 @@
       "path": "artifact_kernel_spreadsheet.js",
       "bytes": 33434,
       "sha256": "sha256:ad287e1944b64347d4a196fa554d5b941d2f771c1ffae7c09be3a2ef0d12a0c4",
-      "gzipBytes": 4606
+      "gzipBytes": 4574
     },
     {
       "path": "index.d.ts",
       "bytes": 2513,
-      "sha256": "sha256:6b91968c3d8abd6774f2d7feb0ad2c52c1dd39bb1678f85a09435a154eefb83e"
+      "sha256": "sha256:d249f0205afb9dc544f4fd2627d5a9489bbb0797a1f33b9af82243b34d96adab"
     },
     {
       "path": "index.js",
       "bytes": 2401,
-      "sha256": "sha256:53e9bbf2797471d5bc6ec8f95be4840d6dfccf391243665321f37dd51e086be6"
+      "sha256": "sha256:af9b4c64dc728c048d4f72d8f36951a715bb88847931e7befd70aea9ba03b8ec"
     }
   ]
 }

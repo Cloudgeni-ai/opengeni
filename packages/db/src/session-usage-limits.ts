@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   SESSION_USAGE_LIMIT_BASIS,
   SESSION_USAGE_LIMIT_MAX_MICROS,
@@ -543,15 +543,6 @@ export async function setSessionUsageLimitInTransaction(
   }
   const sequence = session.lastSequence + 1;
   const now = new Date();
-  await db
-    .update(schema.sessions)
-    .set({ lastSequence: sequence, updatedAt: now })
-    .where(
-      and(
-        eq(schema.sessions.workspaceId, input.workspaceId),
-        eq(schema.sessions.id, input.sessionId),
-      ),
-    );
   const previous = previousLimitMicros;
   const [event] = await db
     .insert(schema.sessionEvents)

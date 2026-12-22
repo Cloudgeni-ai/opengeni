@@ -14,6 +14,7 @@ import {
   failBrowserSessionSuspension,
   getBrowserSessionControlRecord,
   listBrowserDeadlineCheckpoints,
+  listRetainedBrowserDownloads,
   readLease,
   releaseLeaseHolder,
   withRlsContext,
@@ -64,7 +65,7 @@ async function withActivityHeartbeat<T>(run: () => Promise<T>): Promise<T> {
 }
 
 type CheckpointController = Pick<BrowserControlClient, "captureState" | "endSession"> & {
-  /** The browser's own downloads, kept as workspace files before capture. */
+  /** The browser's own downloads, kept as workspace files before it stops. */
   downloads?: (tokens: { controlToken: string; viewToken: string }) => RetainedDownloadSource;
 };
 type CheckpointPlacement = {
@@ -114,45 +115,100 @@ async function resumeCheckpointController({
   };
 }
 
-/** Suspension removes the browser's working directory, and with it every
- * download: keep completed ones as workspace files first. Best effort; a
- * failure is logged and never blocks the save. */
-async function retainDownloadsBeforeCapture(
-  services: Pick<ControlActivityServices, "db" | "settings"> & {
-    objectStorage: NonNullable<ControlActivityServices["objectStorage"]>;
-  },
+/** The checkpoint activity's own limit (see WORKFLOW_ACTIVITY_OPTIONS). */
+const CHECKPOINT_ACTIVITY_MS = 25 * 60_000;
+/** Time kept after retention for committing, stopping and cleanup. */
+const RETENTION_STOP_MARGIN_MS = 3 * 60_000;
+
+/** When keeping downloads must end: before the activity's own limit and the
+ * provider's deadline for the box, leaving time to stop the browser. */
+export function downloadRetentionDeadline(input: {
+  activityStartedAt: number;
+  providerDeadlineAt: Date | null;
+}): number {
+  const activityEnd = input.activityStartedAt + CHECKPOINT_ACTIVITY_MS;
+  const providerEnd = input.providerDeadlineAt?.getTime() ?? Number.POSITIVE_INFINITY;
+  return Math.min(activityEnd, providerEnd) - RETENTION_STOP_MARGIN_MS;
+}
+
+type PendingRetention = {
+  source: RetainedDownloadSource;
+  sourceSessionId: string;
+};
+
+/** The browser's completed downloads not yet kept as workspace files, or null
+ * when there are none (or they cannot be read). Suspension removes the
+ * browser's working directory, and with it every download. */
+async function pendingDownloadRetention(
+  services: Pick<ControlActivityServices, "db">,
   target: BrowserDeadlineCheckpointTarget,
   controllerRoot: string,
   client: CheckpointController,
-): Promise<void> {
-  if (!client.downloads) return;
+): Promise<PendingRetention | null> {
+  if (!client.downloads) return null;
   try {
     const record = await getBrowserSessionControlRecord(services.db, target);
     if (
       !record.session.capabilities.downloads ||
       record.session.controller?.controllerGeneration !== target.controllerGeneration
     ) {
-      return;
+      return null;
     }
+    const source = client.downloads(
+      deriveBrowserSessionControllerTokens({
+        rootSecret: controllerRoot,
+        accountId: target.accountId,
+        workspaceId: target.workspaceId,
+        placement: { kind: "sandbox_group", sandboxGroupId: target.sandboxGroupId },
+        placementInstanceId: target.instanceId,
+        browserSessionId: target.browserSessionId,
+        controllerGeneration: target.controllerGeneration,
+        tokenGeneration: record.tokenGeneration,
+      }),
+    );
+    const completed = (await source.listDownloads()).downloads.filter(
+      (download) =>
+        download.browserSessionId === target.browserSessionId &&
+        download.status === "completed" &&
+        download.sha256 !== null,
+    );
+    if (completed.length === 0) return null;
+    const kept = new Set(
+      (await listRetainedBrowserDownloads(services.db, target)).map((entry) => entry.download.id),
+    );
+    if (completed.every((download) => kept.has(download.id))) return null;
+    return { source, sourceSessionId: record.sourceSessionId };
+  } catch (error) {
+    console.warn("browser.download_retention_failed", {
+      workspaceId: target.workspaceId,
+      browserSessionId: target.browserSessionId,
+      downloadId: null,
+      error: errorMessage(error),
+    });
+    return null;
+  }
+}
+
+/** Keep the pending downloads until `deadlineAt`. Best effort: each download
+ * not kept by then is logged as failed, and nothing blocks the stop. */
+async function retainPendingDownloads(
+  services: Pick<ControlActivityServices, "db" | "settings"> & {
+    objectStorage: NonNullable<ControlActivityServices["objectStorage"]>;
+  },
+  target: BrowserDeadlineCheckpointTarget,
+  pending: PendingRetention,
+  deadlineAt: number,
+): Promise<void> {
+  try {
     const result = await retainCompletedBrowserDownloads(services, {
       accountId: target.accountId,
       workspaceId: target.workspaceId,
       subjectId: null,
       browserSessionId: target.browserSessionId,
-      sourceSessionId: record.sourceSessionId,
-      source: client.downloads(
-        deriveBrowserSessionControllerTokens({
-          rootSecret: controllerRoot,
-          accountId: target.accountId,
-          workspaceId: target.workspaceId,
-          placement: { kind: "sandbox_group", sandboxGroupId: target.sandboxGroupId },
-          placementInstanceId: target.instanceId,
-          browserSessionId: target.browserSessionId,
-          controllerGeneration: target.controllerGeneration,
-          tokenGeneration: record.tokenGeneration,
-        }),
-      ),
+      sourceSessionId: pending.sourceSessionId,
+      source: pending.source,
       uploadAudience: "sandbox",
+      deadlineAt,
     });
     for (const failure of result.failed) {
       console.warn("browser.download_retention_failed", {
@@ -204,6 +260,7 @@ export function createBrowserDeadlineCheckpointActivities(
       });
     },
     async checkpointBrowserBeforeDeadline(target: BrowserDeadlineCheckpointTarget) {
+      const activityStartedAt = Date.now();
       return await withActivityHeartbeat(async () => {
         const { db, settings, objectStorage } = await services();
         const rootKey = environmentsEncryptionKeyBytes(settings);
@@ -255,13 +312,17 @@ export function createBrowserDeadlineCheckpointActivities(
           if (authorityLost || !(await browserDeadlineCheckpoint(db, target, { touch: true }))) {
             throw new Error("browser deadline checkpoint authority changed");
           }
+          // The mandatory save comes first. When downloads wait to be kept,
+          // the browser keeps running after its state is captured, the
+          // downloads are kept in the time left, and only then it stops. A
+          // retry after the save finds the save done and keeps the rest.
+          const pendingRetention = await pendingDownloadRetention(
+            { db },
+            target,
+            controllerRoot,
+            client,
+          );
           if (claim.state !== "completed") {
-            await retainDownloadsBeforeCapture(
-              { db, settings, objectStorage },
-              target,
-              controllerRoot,
-              client,
-            );
             const scope = { ...target, operationId: claim.operationId };
             const objectKey = browserStateObjectKey(target.workspaceId, claim.operationId);
             dataKey = deriveBrowserStateDataKey(rootKey, { ...scope, objectKey });
@@ -283,7 +344,7 @@ export function createBrowserDeadlineCheckpointActivities(
               .captureState({
                 ...scope,
                 objectKey,
-                afterCapture: "stop",
+                afterCapture: pendingRetention ? "restart" : "stop",
                 dataKey,
                 aad,
                 upload: {
@@ -350,6 +411,17 @@ export function createBrowserDeadlineCheckpointActivities(
                 },
               },
             });
+          }
+          if (pendingRetention) {
+            await retainPendingDownloads(
+              { db, settings, objectStorage },
+              target,
+              pendingRetention,
+              downloadRetentionDeadline({
+                activityStartedAt,
+                providerDeadlineAt: lease.providerDeadlineAt,
+              }),
+            );
           }
           // Only remove the local profile after the encrypted artifact and its
           // authority committed. A crash resumes this cleanup, never capture.

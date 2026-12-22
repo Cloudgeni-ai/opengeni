@@ -1074,7 +1074,7 @@ describe("Workspace Insights model bundle", () => {
     expect(source.match(/left join sessions root/g)).toHaveLength(3);
     expect(source.match(/left join sessions session/g)).toHaveLength(1);
     expect(source).not.toContain("count(distinct id)");
-    expect(source).toContain("count(*) filter (where first_source)");
+    expect(source).toContain("sum(source_calls) filter (where first_source)");
   });
 
   test("counts each fact once per source while preserving sums, including DB-accepted null sources", async () => {
@@ -1905,7 +1905,7 @@ describe("Workspace Insights model bundle", () => {
     }
 
     const legacySource = "visible_workspace_insights_model_call_facts";
-    const source = "workspace_insights_amount_fact_rows";
+    const source = "activity_model_hours_v1";
     const legacyInvocations = legacyStatements.reduce(
       (total, statement) =>
         total + (statement.query.match(new RegExp(legacySource, "g"))?.length ?? 0),
@@ -1933,11 +1933,13 @@ describe("Workspace Insights model bundle", () => {
     } finally {
       await filteredDb.close();
     }
+    const filteredSource = "workspace_insights_amount_fact_rows";
     const filteredQueries = filteredStatements.filter((statement) =>
-      statement.query.includes(source),
+      statement.query.includes(filteredSource),
     );
     const filteredInvocations = filteredQueries.reduce(
-      (total, statement) => total + (statement.query.match(new RegExp(source, "g"))?.length ?? 0),
+      (total, statement) =>
+        total + (statement.query.match(new RegExp(filteredSource, "g"))?.length ?? 0),
       0,
     );
     expect(filteredQueries).toHaveLength(1);
@@ -1949,6 +1951,95 @@ describe("Workspace Insights model bundle", () => {
     );
     expect(visibleFacetInvocations).toBe(1);
     expect(filteredQueries[0]?.query).toContain("::text");
+  });
+
+  test("Activity hours preserve masked totals, visible prompt coverage and the exact recent-call limit", async () => {
+    if (!shared) return;
+    const seeded = await fixture();
+    const { workspaceId: w, accountId: a } = seeded;
+    const role = decodeURIComponent(new URL(shared.appUrl).username);
+    await shared.admin.begin(async (tx) => {
+      await tx`select set_config('opengeni.session_variable_set_attachments_v1','1',true)`;
+      await tx`set local timezone to 'Asia/Kathmandu'`;
+      const [rights] = await tx`select has_function_privilege(${role},
+        'opengeni_private.activity_model_hours_v1(uuid,timestamptz,timestamptz,boolean)','EXECUTE') as reader,
+        has_function_privilege(${role},'opengeni_private.maintain_activity_hours_v1()','EXECUTE') as writer,
+        has_table_privilege(${role},'opengeni_private.activity_model_hours','SELECT') as direct`;
+      expect(rights).toEqual({ reader: true, writer: true, direct: false });
+      const addCalls = (
+        n: number,
+        at = "2026-08-12 16:00Z",
+      ) => tx`insert into model_call_facts(account_id,workspace_id,session_id,turn_id,
+        source_key,provider,provider_api,model,billing_path,input_tokens,cached_tokens,total_tokens,
+        context_contributions,occurred_at) select ${a},${w},${seeded.sharedSessionId},gen_random_uuid(),
+        gen_random_uuid()::text,'openai','responses','model-'||(i%3),'external',10,case when i%2=0 then 3 end,15,
+        '[{"source":"company_profile","items":2,"estimatedTokens":9,"utf8Bytes":36}]'::jsonb,
+        ${at}::timestamptz from generate_series(1,${n}::int) g(i)`;
+      await addCalls(120);
+      await addCalls(120, "2026-08-12 17:00Z");
+      await tx`set local role ${tx(role)}`;
+      await tx`select set_config('opengeni.account_id',${a},true),set_config('opengeni.workspace_id',${w},true)`;
+      const check = async (viewer: string, since: string, until: string) => {
+        await tx`select set_config('opengeni.subject_id',${viewer},true)`;
+        const [expected] = await tx`select count(*) as calls,sum(total_tokens) as tokens,
+          sum(input_tokens) filter(where cached_tokens is not null) as cache_inputs,
+          count(context_contributions) as covered,count(private_owner_key) as hidden,
+          (array_agg(id order by occurred_at desc,id desc) filter(where id is not null))[1:51] as recent,
+          sum((context_contributions->0->>'estimatedTokens')::numeric) as prompt
+          from opengeni_private.workspace_insights_amount_fact_rows(${w},${since},${until},null,null,null,null)`;
+        const [actual] =
+          await tx`select sum(calls)::bigint as calls,sum(total_tokens) filter(where calls>0) as tokens,
+          sum(cache_input_tokens) as cache_inputs,sum(covered_calls)::bigint as covered,
+          coalesce(sum(calls) filter(where private_owner_key is not null),0)::bigint as hidden,
+          array_agg(id order by occurred_at desc,id desc) filter(where id is not null) as recent,
+          sum((context_contributions->0->>'estimatedTokens')::numeric) as prompt
+          from opengeni_private.activity_model_hours_v1(${w},${since},${until},true)`;
+        expect(actual).toEqual(expected);
+        const [leaks] = await tx`select count(*)::int as n from
+          opengeni_private.activity_model_hours_v1(${w},${since},${until},false)
+          where id is not null or (private_owner_key is not null and (session_id is not null or root_session_id is not null
+            or turn_id is not null or scheduled_task_id is not null or context_contributions is not null or covered_calls<>0))`;
+        expect(leaks?.n).toBe(0);
+      };
+      const compare = async () => {
+        for (const viewer of [seeded.ownerSubjectId, "user:other"]) {
+          await check(viewer, "2026-08-11 09:14:59Z", "2026-08-14 12:00:01Z");
+          await check(viewer, "2026-08-12 00:00Z", "2026-08-13 00:00Z");
+          await check(viewer, "2026-08-12 16:00Z", "2026-08-12 17:00Z");
+          await check(viewer, "2026-08-12 16:00:00.000001Z", "2026-08-12 17:00:00.000001Z");
+          await check(viewer, "2026-08-02 07:55Z", "2026-08-11 09:15Z");
+        }
+      };
+      await compare();
+      await tx`select opengeni_private.maintain_activity_hours_v1() from generate_series(1,32)`;
+      await compare();
+      await tx`reset role`;
+      const [folded] =
+        await tx`select max(calls)::int as calls from opengeni_private.activity_model_hours where workspace_id=${w} and not daily`;
+      expect(folded?.calls).toBe(40);
+      const [daily] = await tx`select count(*)::int as groups, sum(calls)::int as calls
+        from opengeni_private.activity_model_hours where workspace_id=${w} and daily
+          and hour='2026-08-12 00:00Z' and model in ('model-0','model-1','model-2')`;
+      expect(daily).toEqual({ groups: 3, calls: 240 });
+      await addCalls(2);
+      await tx`set local role ${tx(role)}`;
+      await compare();
+      await tx`select opengeni_private.maintain_activity_hours_v1()`;
+      await compare();
+      await expect(
+        tx.savepoint(async (sp) => {
+          await sp`select * from opengeni_private.activity_model_hours_v1(${crypto.randomUUID()},now(),now(),true)`;
+        }),
+      ).rejects.toMatchObject({ code: "42501" });
+      await tx`reset role`;
+      const [repaired] =
+        await tx`select sum(calls)::int as calls from opengeni_private.activity_model_hours
+        where workspace_id=${w} and daily and hour='2026-08-12 00:00Z' and model in ('model-0','model-1','model-2')`;
+      expect(repaired?.calls).toBe(242);
+      const [remaining] =
+        await tx`select count(*)::int as n from opengeni_private.insights_fact_read_runtime_capabilities where backend_pid=pg_backend_pid()`;
+      expect(remaining?.n).toBe(0);
+    });
   });
 
   test("bounds outer session-table lookup loops by result limits, not fact rows", async () => {
@@ -1987,7 +2078,7 @@ describe("Workspace Insights model bundle", () => {
       await capturedDb.close();
     }
     const statement = statements.find((candidate) =>
-      candidate.query.includes("workspace_insights_amount_fact_rows"),
+      candidate.query.includes("activity_model_hours_v1"),
     );
     expect(statement).toBeDefined();
     if (!statement) return;

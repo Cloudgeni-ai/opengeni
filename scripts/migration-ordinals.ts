@@ -264,10 +264,6 @@ export function selectCompanionTests(
   return selected.sort();
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 /**
  * Rewrites one file's text for a renumber. Returns the new text and counts.
  *
@@ -294,17 +290,20 @@ export function rewriteText(
 ): { text: string; replacements: number; bareOrdinal: number } {
   let replacements = 0;
   let bareOrdinal = 0;
-  let next = text.replace(new RegExp(`${escapeRegExp(from.basename)}(?![A-Za-z0-9_])`, "g"), () => {
-    replacements += 1;
-    return to.basename;
-  });
+  let next = text.replace(
+    new RegExp(`${RegExp.escape(from.basename)}(?![A-Za-z0-9_])`, "g"),
+    () => {
+      replacements += 1;
+      return to.basename;
+    },
+  );
   for (const companion of companionTestNames) {
     const renamed = companion.replace(`migration-${from.ordinal}-`, `migration-${to.ordinal}-`);
     // Match with or without the `.test.ts` suffix and the `migration-` prefix
     // (tests are cited by full file name, by import specifier, or by slug).
     const stem = companion.replace(/\.test\.ts$/, "");
     const renamedStem = renamed.replace(/\.test\.ts$/, "");
-    next = next.replace(new RegExp(`${escapeRegExp(stem)}(?![A-Za-z0-9-])`, "g"), () => {
+    next = next.replace(new RegExp(`${RegExp.escape(stem)}(?![A-Za-z0-9-])`, "g"), () => {
       replacements += 1;
       return renamedStem;
     });

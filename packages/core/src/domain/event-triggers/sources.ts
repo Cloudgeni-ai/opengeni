@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
   currentWebhookAdapter,
@@ -14,6 +14,7 @@ import {
 } from "@opengeni/contracts";
 import {
   createEventSource,
+  EventSourceIdempotencyConflictError,
   decryptEnvironmentValue,
   deleteEventSource,
   encryptEnvironmentValue,
@@ -208,7 +209,7 @@ export async function createEventSourceForViewer(
     billingOrigin?: BillingOrigin;
   } & McpEventSourceNetwork &
     GitHubEventSourceAccess,
-): Promise<CreateEventSourceResponse> {
+): Promise<CreateEventSourceResponse & { replayed?: true }> {
   const request = input.request;
   if (request.kind === "mcp") {
     const source = await addMcpEventSource({
@@ -274,7 +275,7 @@ export async function createEventSourceForViewer(
   }
   // A workspace-level caller owns nothing, so its sources are the workspace's.
   const owner = input.viewer.subjectId;
-  const { source } = await createEventSource(input.db, {
+  const { source, created } = await createEventSource(input.db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     createdBySubjectId: input.createdBySubjectId,
@@ -291,11 +292,43 @@ export async function createEventSourceForViewer(
       : { status: "blocked" as const, statusReason: awaitingSecretReason(format) }),
     // A secret, or the format that says how deliveries are verified and read.
     ...(secret || format !== null ? secretHolder(input.billingOrigin) : {}),
+    ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
+  }).catch((error: unknown) => {
+    if (error instanceof EventSourceIdempotencyConflictError) {
+      throw new HTTPException(409, {
+        message:
+          "This idempotency key already made a webhook from a different request. Send the same request again, or use another key.",
+      });
+    }
+    throw error;
   });
+  // A repeated create returns the source its key made; its secret was shown
+  // only to the create that made it. It returns the source as it is now, so a
+  // rename since then stays; a different pasted secret is refused rather than
+  // dropped, since deliveries signed with it would fail.
+  if (!created) {
+    if (
+      request.signingSecret !== undefined &&
+      !storedSecretIs(key, source.secretEncrypted, request.signingSecret)
+    ) {
+      throw new HTTPException(409, {
+        message:
+          "This idempotency key already made a webhook with another signing secret. Set its secret with an update, or use another key.",
+      });
+    }
+    return { source: eventSourceForClient(source, input.baseUrl), replayed: true };
+  }
   return {
     source: eventSourceForClient(source, input.baseUrl),
     ...(generated ? { signingSecret: generated } : {}),
   };
+}
+
+function storedSecretIs(key: Uint8Array, stored: string | null, secret: string): boolean {
+  if (stored === null) return false;
+  const current = Buffer.from(decryptEnvironmentValue(key, stored));
+  const given = Buffer.from(secret);
+  return current.length === given.length && timingSafeEqual(current, given);
 }
 
 /**

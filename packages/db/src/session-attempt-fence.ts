@@ -5,6 +5,7 @@ import {
   evaluateSessionWriteAdmissionControl,
   assertSessionAuthoritySnapshot,
   sessionAuthoritySnapshotMatchesSession,
+  type SequencedSessionRow,
   type SessionEventWriteFenceLocks,
 } from "./session-control";
 
@@ -24,7 +25,7 @@ type FenceRows = {
   turn: SessionEventWriteFenceLocks["turns"][number];
   attempt: SessionEventWriteFenceLocks["attempts"][number];
 };
-type FenceResult<Rows extends FenceRows> =
+type FenceResult<Rows extends { [Key in keyof FenceRows]: unknown }> =
   | ({ allowed: true } & Rows)
   | ({ allowed: false; reason: TurnAttemptFenceRejectReason } & {
       [Key in keyof Rows]: Rows[Key] | null;
@@ -32,6 +33,13 @@ type FenceResult<Rows extends FenceRows> =
 
 export type TurnAttemptEventFenceResult = FenceResult<FenceRows>;
 export type TurnAttemptFenceResult = FenceResult<{
+  workspace: typeof schema.workspaces.$inferSelect;
+  session: SequencedSessionRow;
+  turn: typeof schema.sessionTurns.$inferSelect;
+  attempt: typeof schema.sessionTurnAttempts.$inferSelect;
+}>;
+/** The read-only admission fence reads no event cursor: its session carries no sequence. */
+export type TurnAttemptAdmissionFenceResult = FenceResult<{
   workspace: typeof schema.workspaces.$inferSelect;
   session: typeof schema.sessions.$inferSelect;
   turn: typeof schema.sessionTurns.$inferSelect;
@@ -66,6 +74,10 @@ type TurnAttemptWriteFenceInput = {
  */
 export function lockTurnAttemptWriteFenceTx(
   tx: Database,
+  input: TurnAttemptWriteFenceInput & { sessionLock: "share"; rowProjection: "full" },
+): Promise<TurnAttemptAdmissionFenceResult>;
+export function lockTurnAttemptWriteFenceTx(
+  tx: Database,
   input: TurnAttemptWriteFenceInput & { rowProjection: "event" },
 ): Promise<TurnAttemptEventFenceResult>;
 export function lockTurnAttemptWriteFenceTx(
@@ -75,7 +87,7 @@ export function lockTurnAttemptWriteFenceTx(
 export async function lockTurnAttemptWriteFenceTx(
   tx: Database,
   input: TurnAttemptWriteFenceInput,
-): Promise<TurnAttemptEventFenceResult> {
+): Promise<TurnAttemptEventFenceResult | TurnAttemptAdmissionFenceResult> {
   const sessionLock = input.sessionLock ?? "no_key_update";
   const locks = await lockSessionEventWriteRows(tx, {
     workspaceId: input.workspaceId,
@@ -175,7 +187,7 @@ export async function lockTurnAttemptWriteFenceTx(
 export async function lockTurnAttemptAdmissionFenceTx(
   tx: Database,
   input: Omit<TurnAttemptWriteFenceInput, "sessionLock" | "rowProjection">,
-): Promise<TurnAttemptFenceResult> {
+): Promise<TurnAttemptAdmissionFenceResult> {
   return await lockTurnAttemptWriteFenceTx(tx, {
     ...input,
     sessionLock: "share",

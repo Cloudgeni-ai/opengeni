@@ -16,6 +16,7 @@ mod freed;
 mod holder;
 mod jail;
 mod logs;
+mod oom;
 mod pager;
 pub(crate) mod process;
 mod room;
@@ -44,6 +45,8 @@ use self::command_line::boot_args;
 use self::drives::drive_config;
 pub use self::jail::BINARY_NAME;
 use self::jail::{Jail, Launch, PID_FILE, jailer_args, remove_if_present, tidy};
+use self::oom::OomScore;
+pub use self::oom::VM_OOM_SCORE_ADJ;
 pub use self::process::Exit;
 use self::process::{Process, in_cgroup, parse_pid};
 use self::run_state::{RunState, set_run_state};
@@ -130,10 +133,10 @@ pub struct Firecracker {
     /// Whether running VMs' memory may be compressed into zswap; see
     /// [`Firecracker::with_running_compression`].
     compress_running: bool,
-    /// Bytes the out-of-memory killer counts a VM's badness against when
-    /// the VMs' group reaches its `memory.max`: that limit and the swap
-    /// the group may use. `None` without such a limit.
-    oom_total: Option<u64>,
+    /// How each VMM is scored for the out-of-memory killer; see
+    /// [`Firecracker::with_memory_max`] and
+    /// [`Firecracker::with_vm_oom_score_adj`].
+    oom: OomScore,
     /// Keeps the reserve under the VMs' limit free of page cache.
     room: Arc<room::Room>,
 }
@@ -186,7 +189,7 @@ impl Firecracker {
             startup_timeout: Duration::from_secs(5),
             memory: MemoryProfile::bare_metal(),
             compress_running: false,
-            oom_total: None,
+            oom: OomScore::default(),
             room: Arc::default(),
         })
     }
@@ -217,15 +220,32 @@ impl Firecracker {
     /// undoes what an earlier agent set. Should they reach it, the kernel
     /// ends one VM, never anything else on the host: the one furthest above
     /// its request, since every VMM's out-of-memory score is lowered by its
-    /// request (see [`Firecracker::oom_score_adj`]). The host's last
-    /// defence, above [`Firecracker::with_memory_high`]; the agent bounds
-    /// sandboxes long before (ADR 24).
+    /// request, or the one using the most memory where
+    /// [`Firecracker::with_vm_oom_score_adj`] gives every VMM one value.
+    /// The host's last defence, above [`Firecracker::with_memory_high`];
+    /// the agent bounds sandboxes long before (ADR 24).
     pub fn with_memory_max(mut self, bytes: Option<u64>) -> io::Result<Self> {
         self.cgroups.set_memory_max(bytes)?;
-        self.oom_total = match bytes {
+        let total = match bytes {
             Some(bytes) => Some(bytes.saturating_add(crate::cgroup::swap_total()?)),
             None => None,
         };
+        self.oom = self.oom.with_total(total);
+        Ok(self)
+    }
+
+    /// Gives every VMM the out-of-memory score adjustment `adj`
+    /// (`oom_score_adj`, within [`VM_OOM_SCORE_ADJ`]) in place of one
+    /// lowered by its request, whenever the engine scores a VMM: at every
+    /// start and wake, when a new agent adopts the VMs, and at every
+    /// change of its guarantees. `None` keeps the default. For a machine
+    /// the host shares with other work (ADR 26): there 1000 makes the VMs
+    /// what the kernel ends first when the whole machine runs out of
+    /// memory, before the machine's own processes. Inside the VMs' group
+    /// their own limits and the agent's relief still bound VMs first, and
+    /// at the VMs' wall the kernel then ends the VM using the most memory.
+    pub fn with_vm_oom_score_adj(mut self, adj: Option<i32>) -> io::Result<Self> {
+        self.oom = self.oom.with_fixed(adj)?;
         Ok(self)
     }
 
@@ -241,20 +261,6 @@ impl Firecracker {
         }
         self.compress_running = on;
         Ok(self)
-    }
-
-    /// The out-of-memory score adjustment of the VMM of a VM that requests
-    /// `request` bytes: with a limit for the VMs together, its request in
-    /// thousandths of what the killer counts against, so that a VM's
-    /// badness is what it holds above its request. The VM furthest above
-    /// its request goes first, and one within it last of all. Without such
-    /// a limit, [`process::OOM_SCORE_ADJ`] for every VM.
-    fn oom_score_adj(&self, request: u64) -> i32 {
-        let Some(total) = self.oom_total.filter(|total| *total > 0) else {
-            return process::OOM_SCORE_ADJ;
-        };
-        let thousandths = u128::from(request) * 999 / u128::from(total);
-        -i32::try_from(thousandths.min(999)).unwrap_or(999)
     }
 
     /// The VM's own cgroup; it exists only while the jailer's work does.
@@ -398,11 +404,12 @@ impl Firecracker {
                 cgroup.display()
             ));
         }
-        // The host's out-of-memory killer ends anything else first, and
-        // among VMs the one furthest above its request.
+        // By default the host's out-of-memory killer ends anything else
+        // first, and among VMs the one furthest above its request; with
+        // the operator's value, whatever that says.
         let request = u64::from(spec.memory_request_mib) << 20;
         process
-            .protect_from_oom(self.oom_score_adj(request))
+            .protect_from_oom(self.oom.of(request))
             .map_err(|error| format!("protecting VMM {} from OOM: {error}", pid.as_raw_pid()))?;
         // Its guarantee counts for its parent group too.
         self.cgroup_of(spec)
@@ -1103,11 +1110,12 @@ impl Engine for Firecracker {
             .set_cpu_weight(cpu_weight)
             .map_err(|error| EngineError::io("set_guarantees", error))?;
         // Applied by its next resume, as every running VM's is. Its
-        // out-of-memory score follows its request at once.
+        // out-of-memory score follows its request at once, unless the
+        // operator gave every VMM one value, which it keeps.
         let request = u64::from(memory_request_mib) << 20;
         vm.request.store(request, Ordering::Release);
         vm.process
-            .protect_from_oom(self.oom_score_adj(request))
+            .protect_from_oom(self.oom.of(request))
             .map_err(|error| EngineError::io("set_guarantees", error))?;
         Ok(())
     }

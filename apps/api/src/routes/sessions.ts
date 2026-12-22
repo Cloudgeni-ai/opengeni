@@ -39,6 +39,7 @@ import {
   GitHubRepositoryUnavailableError,
   ModelPolicyRefusedError,
   ModelUnavailableError,
+  SessionTargetMachineOfflineError,
 } from "@opengeni/contracts";
 import {
   ContinueAfterCapabilitySetupRequest,
@@ -522,7 +523,10 @@ import {
   serveWorkspaceCaptureFile,
   WorkspaceCaptureManifestCache,
 } from "./workspace-capture";
-import { publishSandboxFileArtifact } from "../sandbox-file-artifacts";
+import {
+  publishSandboxFileArtifact,
+  SANDBOX_FILE_PUBLISH_WAIT_MS,
+} from "../sandbox-file-artifacts";
 import { ApiHttpError, approvalForbiddenHttpError } from "../http/api-error";
 import { observeWorkDiscovery, summarizeWorkDiscoveryRows } from "../work-discovery-observability";
 import { recordAcceptedApiAdmission } from "../admission-trace";
@@ -5393,6 +5397,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           annotations: payload.annotations,
           modelContext: payload.modelContext ?? null,
           timeZone: payload.timeZone ?? null,
+          dictationRecordingIds: payload.dictationRecordingIds ?? null,
           resources: payload.resources,
           model: payload.model ?? null,
           reasoningEffort: payload.reasoningEffort ?? null,
@@ -5500,6 +5505,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             annotations: event.payload.annotations,
             modelContext: event.payload.modelContext ?? null,
             timeZone: event.payload.timeZone ?? null,
+            dictationRecordingIds: event.payload.dictationRecordingIds ?? null,
             resources: event.payload.resources ?? [],
             model: event.payload.model ?? null,
             reasoningEffort: event.payload.reasoningEffort ?? null,
@@ -6471,16 +6477,20 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     );
     const ctx = await channelAPreamble(c, "files:read", "artifact.publish");
     const request = await parseChannelABody(c, PublishSandboxFileArtifactRequest);
-    return c.json(
-      await publishSandboxFileArtifact(deps, {
-        grant: ctx.grant,
-        authorization,
-        session: ctx.session,
-        path: request.path,
-        visibility: request.visibility,
-        signal: ctx.waitSignal,
-      }),
-    );
+    // A large file uploads from the sandbox as a job. Callers opting in with
+    // respondAsync=true get 202 with its progress while it moves, and publish
+    // the same path again to follow it; others keep the final-only contract.
+    const respondAsync = c.req.query("respondAsync") === "true";
+    const published = await publishSandboxFileArtifact(deps, {
+      grant: ctx.grant,
+      authorization,
+      session: ctx.session,
+      path: request.path,
+      visibility: request.visibility,
+      signal: ctx.waitSignal,
+      ...(respondAsync ? { waitMs: SANDBOX_FILE_PUBLISH_WAIT_MS } : {}),
+    });
+    return published.type === "sandbox_file_upload" ? c.json(published, 202) : c.json(published);
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/fs/write", async (c) => {
@@ -7063,6 +7073,14 @@ export function sessionAuthorizationOperationForHttp(
   // Stands in for the person's own next message, so it needs the same access.
   if (suffix === "/capability-continuations" && verb === "POST") return "session.append";
   if (suffix === "/agent" && verb === "PUT") return "session.tool_policy.write";
+  // A guided agent setup kept on the chat: reading it is a read; changing it
+  // or turning its agent on changes what the chat may use, like its tools.
+  if (suffix === "/agent-setup") {
+    if (verb === "GET") return "session.read";
+    if (verb === "PUT") return "session.tool_policy.write";
+    return null;
+  }
+  if (suffix === "/agent-setup/activate" && verb === "POST") return "session.tool_policy.write";
   if (suffix === "/skills" && verb === "PUT") return "session.tool_policy.write";
   if (suffix === "/resources/remove" && verb === "POST") return "session.resources.write";
   if (suffix === "/admin-access") {
@@ -7121,6 +7139,10 @@ export function sessionAuthorizationOperationForHttp(
     return "session.realtime.control";
   }
   if (/^\/realtime\/[^/]+\/connections\/[^/]+\/activate$/.test(suffix) && verb === "POST") {
+    return "session.realtime.control";
+  }
+  // The call's recording for the chat's agent; only the call's owner creates it.
+  if (/^\/realtime\/[^/]+\/recording$/.test(suffix) && verb === "POST") {
     return "session.realtime.control";
   }
   if (/^\/realtime\/[^/]+$/.test(suffix) && verb === "DELETE") {
@@ -8302,6 +8324,26 @@ export function sessionCreateErrorResponse(c: Context, error: unknown): Response
         code: "SESSION_CREATE_REJECTED",
         message: error.message,
         details: { code: error.cause.code, repositories: [...error.cause.repositories] },
+      },
+      422,
+    );
+  }
+  if (
+    error instanceof HTTPException &&
+    error.status === 422 &&
+    error.cause instanceof SessionTargetMachineOfflineError
+  ) {
+    // The new chat's machine is known but not connected: name it, so the
+    // composer can say which machine to reconnect or replace.
+    return c.json(
+      {
+        code: "SESSION_CREATE_REJECTED",
+        message: error.message,
+        details: {
+          code: error.cause.code,
+          sandboxId: error.cause.sandboxId,
+          machineName: error.cause.machineName,
+        },
       },
       422,
     );

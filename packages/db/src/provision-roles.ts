@@ -2093,7 +2093,10 @@ BEGIN
           END IF;
         END LOOP;
         FOREACH vault_table IN ARRAY ARRAY[${VAULT_TABLES.map((table) => literal(table)).join(", ")}] LOOP
-          EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM %I', ${literal(schema)}, vault_table, ${literal(role)});
+          -- Later vault tables arrive with later migrations, like the routines.
+          IF to_regclass(format('%I.%I', ${literal(schema)}, vault_table)) IS NOT NULL THEN
+            EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM %I', ${literal(schema)}, vault_table, ${literal(role)});
+          END IF;
         END LOOP;
         EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE opengeni_private.vault_authority_capabilities FROM %I', ${literal(role)});
       END;

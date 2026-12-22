@@ -29,11 +29,7 @@ import { Input } from "../../../ui/input";
 import { Notice } from "../../../ui/notice";
 import { MENU_LABEL_CLASS, MENU_NOTE_CLASS, MENU_SEPARATOR_CLASS } from "../../../ui/menu-styles";
 import { isMachineComputeSelectable } from "../../lib/machine-selectability";
-import {
-  machineNameTwinLabel,
-  machinePlatformLabel,
-  machineScreenLabel,
-} from "../../../sandbox-label-model";
+import { machineNameTwinLabel, machineRunsOnMeta } from "../../../sandbox-label-model";
 import { useDesktopThisComputer } from "../desktop/this-computer";
 import {
   rememberedMachineFolder,
@@ -57,24 +53,6 @@ import { cn } from "../../lib/utils";
  * presents a body as a dialog, there is no menu to rove in, so the rows are
  * plain radio buttons that Tab reaches.
  */
-
-/**
- * What a person needs to pick a machine: whether it's the computer they are
- * on, what kind of computer it is, and whether agents can use its screen.
- * "macos/aarch64" stays in the Machines page's tooltip.
- */
-function machineStateMeta(machine: MachineView, thisComputer: boolean): string {
-  if (machine.state === "offline") return "Offline";
-  if (machine.state === "reconnecting") return "Reconnecting";
-  if (!isMachineComputeSelectable(machine.state)) return "Unavailable";
-  return [
-    thisComputer ? t("sandboxLabelModel.thisComputerName") : null,
-    machine.os ? machinePlatformLabel(t, machine.os) : null,
-    machineScreenLabel(t, machine),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
 
 export type RunsOnChoices = {
   draft: SessionDraft;
@@ -347,7 +325,8 @@ export function RunsOnMenuBody(
                 label={machine.name}
                 meta={[
                   machineNameTwinLabel(t, machine, props.machines),
-                  machineStateMeta(
+                  machineRunsOnMeta(
+                    t,
                     machine,
                     Boolean(thisComputerEnrollment) &&
                       machine.enrollmentId === thisComputerEnrollment,

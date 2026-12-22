@@ -281,6 +281,15 @@ store applies the per-collection matrix (`packages/db/src/site-data-policy.ts`).
   (`outside_agent_viewer`), and reach only members-only or unpublished Sites
   (`outside_agent_members_only`): text from outside visitors must not reach an
   agent that picks up work. Describe answers them with `access: "viewer"`.
+- A collection's `audience` (`app` or `members`; one never set is stored as
+  `NULL`, reads as `app` and is left out of responses) narrows all of
+  this: a `members` collection is read only by signed-in, live members of the
+  workspace, whatever the sharing setting or guest access say. Data from the
+  workspace's shared accounts is written only into `members` collections, and
+  `members` widens to `app` only while the collection is empty
+  ([Data from shared accounts](app-server-code.md#data-from-shared-accounts)).
+  The app's SQL database has the same `audience`. Agents set either with
+  `app_data_set_audience` (target `sql` or `collection:<name>`).
 - Requests from Site HTML always get **viewer** reach, whoever is viewing:
   Site HTML is untrusted (any member with `artifacts:publish` can publish a
   new version of a Site), so the owner's own Site page reads only their own
@@ -488,7 +497,9 @@ Stored records are untrusted; the Sites skill requires rendering them as text.
 **Agent tools** (MCP and Codemode, family `artifacts`; `app_data_describe`,
 `app_data_query`, `app_data_export` and `app_files_list` need
 `artifacts:read`, the rest `artifacts:publish`): `app_data_describe`,
-`app_data_define_collection` (create, change or delete), `app_data_query`,
+`app_data_define_collection` (create, change or delete),
+`app_data_set_audience` (who a collection or the SQL database is for),
+`app_data_query`,
 `app_data_write`, `app_data_import`, `app_data_export`, `app_data_reset`
 (needs `confirm: true`), `app_files_list`, `app_files_upload` and
 `app_files_delete`. They run with the attempt's authority, so scheduled tasks
@@ -824,7 +835,7 @@ PUT `/settings`, POST|PUT|DELETE `/queries/:name`, POST `/migrations`, `/query`,
 | Tool                    | Does                                                                  |
 | ----------------------- | --------------------------------------------------------------------- |
 | `app_sql_inspect`      | settings, limits, usage, tables, migrations, pending migrations, queries |
-| `app_sql_enable`       | turn the Site's database on or off                                     |
+| `app_sql_enable`       | turn the Site's database on or off                                    |
 | `app_sql_migrate`      | append a named schema migration and apply every missing one            |
 | `app_sql_define_query` | create, replace or delete a named query                                |
 | `app_sql_query`        | one read-only statement (also read-only PRAGMA and EXPLAIN)            |
@@ -833,6 +844,11 @@ PUT `/settings`, POST|PUT|DELETE `/queries/:name`, POST `/migrations`, `/query`,
 | `app_sql_export`       | the database as SQL (schema, multi-row INSERTs, then triggers), one table as CSV, or JSON, in pieces |
 | `app_sql_import`       | SQL (schema statements become an `import_<time>` migration, then the data runs, then triggers become `import_<time>_triggers`), CSV or JSON rows into a table |
 | `app_sql_reset`        | `keep`: empty and rebuild from the migrations; `drop`: delete everything and forget the definitions |
+
+`app_data_set_audience` with target `sql` sets the database's `audience` and
+never turns it on or creates it. `PUT /settings` takes `enabled` (required)
+and an optional `audience`, applied together or not at all; an omitted
+`audience` keeps the current one (none set for a new database).
 
 Ordinary authoring routes and tools except `app_sql_run` need the manager role on the
 Site; read tools also need `artifacts:read` and the rest `artifacts:publish`.

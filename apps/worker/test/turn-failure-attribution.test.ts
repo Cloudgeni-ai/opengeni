@@ -1,10 +1,29 @@
 import {
   attributedTurnRecoveryCause,
   recordSettledTurnFailureOrigin,
-  settledTurnFailureOrigin,
+  settlingTurnFailureOrigin,
   turnFailureOriginMetricFields,
 } from "../src/activities/agent-turn/failure-attribution";
 import { expect, test } from "bun:test";
+
+/** The origin of settled events alone, with no tool-server evidence. */
+const settledTurnFailureOrigin = (
+  billing: Parameters<typeof settlingTurnFailureOrigin>[1],
+  turnStatus: string,
+  events: Parameters<typeof settlingTurnFailureOrigin>[3],
+) => settlingTurnFailureOrigin({}, billing, turnStatus, events);
+
+/** Settlement as claim.ts runs it: one origin for the record and the metric. */
+const settle = (
+  control: Parameters<typeof recordSettledTurnFailureOrigin>[0],
+  billing: Parameters<typeof settlingTurnFailureOrigin>[1],
+  turnStatus: string,
+  events: Parameters<typeof settlingTurnFailureOrigin>[3],
+) =>
+  recordSettledTurnFailureOrigin(
+    control,
+    settlingTurnFailureOrigin(control, billing, turnStatus, events),
+  );
 
 test("a tool retry caused by a customer's own tool server is theirs; other causes keep theirs", () => {
   const customer = { customerToolServerFailure: true };
@@ -349,12 +368,7 @@ test("settlement attribution reaches the terminal turn counter through the turn 
   for (const { attemptId, upstreamPayer } of cases) {
     const control: { turnFailureOrigin?: FailureOrigin } = {};
     tracker.start({ attemptId });
-    recordSettledTurnFailureOrigin(
-      control,
-      { upstreamPayer, metering: "external" },
-      "failed",
-      events,
-    );
+    settle(control, { upstreamPayer, metering: "external" }, "failed", events);
     tracker.finish({ attemptId, outcome: "failed", ...turnFailureOriginMetricFields(control) });
   }
   const lines = (await observability.prometheusMetrics())
@@ -389,7 +403,7 @@ test("a turn a customer's own tool server failed is not ours; provider attributi
       customerToolServerFailure: flag,
     };
     tracker.start({ attemptId });
-    origins[attemptId] = recordSettledTurnFailureOrigin(
+    origins[attemptId] = settle(
       control,
       { upstreamPayer: payer, metering: "external" },
       "failed",
@@ -404,7 +418,7 @@ test("a turn a customer's own tool server failed is not ours; provider attributi
   });
   // A completed turn is never attributed, whatever the flag says.
   expect(
-    recordSettledTurnFailureOrigin(
+    settle(
       { customerToolServerFailure: true },
       { upstreamPayer: "deployment", metering: "external" },
       "completed",
@@ -417,10 +431,8 @@ test("a turn a customer's own tool server failed is not ours; provider attributi
     customerToolServerFailure: true,
   };
   const billing = { upstreamPayer: "deployment" as const, metering: "external" as const };
-  expect(recordSettledTurnFailureOrigin(reused, billing, "failed", transport)).toBe(
-    "customer_tool_server",
-  );
-  expect(recordSettledTurnFailureOrigin(reused, billing, "failed", transport)).toBe("platform");
+  expect(settle(reused, billing, "failed", transport)).toBe("customer_tool_server");
+  expect(settle(reused, billing, "failed", transport)).toBe("platform");
   const lines = (await observability.prometheusMetrics())
     .split("\n")
     .filter(

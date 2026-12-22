@@ -217,17 +217,15 @@ async function resolveTarget(input: Input) {
       instanceKey: integration.instanceKey,
       listedTools: integration.revision.tools
         .filter((tool) => integration.allowedTools.includes(tool.id))
-        .map(
-          (tool): ListedTool => ({
-            name: tool.id,
-            title: tool.name,
-            description: tool.description,
-            annotations: {
-              readOnlyHint: tool.safety === "read",
-              destructiveHint: tool.safety === "destructive",
-            },
-          }),
-        ),
+        .map((tool): ListedTool => ({
+          name: tool.id,
+          title: tool.name,
+          description: tool.description,
+          annotations: {
+            readOnlyHint: tool.safety === "read",
+            destructiveHint: tool.safety === "destructive",
+          },
+        })),
     };
   }
   const catalog = await buildCapabilityCatalog({
@@ -353,16 +351,14 @@ export function reviewedConnectorToolCatalog(
         ? slackRestMcpToolsForScopes(grantedScopes)
         : // Drive through Nango is served from Drive REST, never its hosted server.
           isNangoDriveConfig(server)
-          ? nangoDriveTools().map(
-              (tool): ListedTool => ({
-                name: tool.name,
-                description: tool.description,
-                annotations: {
-                  readOnlyHint: tool.annotations.readOnlyHint,
-                  destructiveHint: tool.annotations.destructiveHint,
-                },
-              }),
-            )
+          ? nangoDriveTools().map((tool): ListedTool => ({
+              name: tool.name,
+              description: tool.description,
+              annotations: {
+                readOnlyHint: tool.annotations.readOnlyHint,
+                destructiveHint: tool.annotations.destructiveHint,
+              },
+            }))
           : // A bridge's fixed tools: its hosted server is never what agents call.
             (fixedBridgeConnectorTools(server.url, server.connectionRef)?.map(
               (tool): ListedTool => ({
@@ -522,29 +518,27 @@ export async function getConnectorToolPermissions(
     connectionId: target.connectionId,
     serverId: target.server.id,
     defaultPermission: defaultPolicy?.policy ?? null,
-    tools: tools.map(
-      (tool): ConnectorToolPermissionEntry => ({
-        name: tool.name,
-        ...(changedTools.has(tool.name) ? { resetReason: "operation_changed" as const } : {}),
-        ...((tool.title ?? tool.annotations?.title)
-          ? { title: tool.title ?? tool.annotations?.title }
-          : {}),
-        ...(tool.description ? { description: tool.description } : {}),
-        group: connectorToolGroup(tool),
-        ...projectConnectorToolPermission(policies, {
-          connectionId: target.connectionId,
-          serverId: target.server.id,
-          toolName: tool.name,
-          defaultDecision:
-            target.server.requireApproval === true ||
-            (Array.isArray(target.server.requireApproval) &&
-              target.server.requireApproval.includes(tool.name)) ||
-            mcpToolRecommendsApproval(tool)
-              ? "ask"
-              : "allow",
-        }),
+    tools: tools.map((tool): ConnectorToolPermissionEntry => ({
+      name: tool.name,
+      ...(changedTools.has(tool.name) ? { resetReason: "operation_changed" as const } : {}),
+      ...((tool.title ?? tool.annotations?.title)
+        ? { title: tool.title ?? tool.annotations?.title }
+        : {}),
+      ...(tool.description ? { description: tool.description } : {}),
+      group: connectorToolGroup(tool),
+      ...projectConnectorToolPermission(policies, {
+        connectionId: target.connectionId,
+        serverId: target.server.id,
+        toolName: tool.name,
+        defaultDecision:
+          target.server.requireApproval === true ||
+          (Array.isArray(target.server.requireApproval) &&
+            target.server.requireApproval.includes(tool.name)) ||
+          mcpToolRecommendsApproval(tool)
+            ? "ask"
+            : "allow",
       }),
-    ),
+    })),
     discoveryError,
     canManage: canManageConnectorPermissions(input.grant),
     appliesTo: "next_attempt",

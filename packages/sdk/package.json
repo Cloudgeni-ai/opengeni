@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/sdk",
-  "version": "6.56.1",
+  "version": "6.61.1",
   "description": "Framework-agnostic TypeScript SDK for the Opengeni API: typed client, session lifecycle, SSE event streaming with reconnect + replay-by-sequence, and proxy re-streaming helpers.",
   "license": "Apache-2.0",
   "repository": {
@@ -150,6 +150,10 @@
       "types": "./src/organization-private-session-settings.ts",
       "default": "./src/organization-private-session-settings.ts"
     },
+    "./custom-model-definitions": {
+      "types": "./src/custom-model-definitions.ts",
+      "default": "./src/custom-model-definitions.ts"
+    },
     "./organization-user-setup": {
       "types": "./src/organization-user-setup.ts",
       "default": "./src/organization-user-setup.ts"
@@ -214,6 +218,10 @@
       "types": "./src/session-proxy.ts",
       "default": "./src/session-proxy.ts"
     },
+    "./text-choice-features": {
+      "types": "./src/text-choice-features.ts",
+      "default": "./src/text-choice-features.ts"
+    },
     "./tool-auth": {
       "types": "./src/tool-auth.ts",
       "default": "./src/tool-auth.ts"
@@ -238,6 +246,10 @@
     "./teams": {
       "types": "./src/teams.ts",
       "default": "./src/teams.ts"
+    },
+    "./custom-api-oauth": {
+      "types": "./src/custom-api-oauth.ts",
+      "default": "./src/custom-api-oauth.ts"
     }
   },
   "publishConfig": {

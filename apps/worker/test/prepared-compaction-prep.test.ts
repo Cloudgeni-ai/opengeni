@@ -69,16 +69,18 @@ for (const [maintenance, requestTrigger] of [
   });
 }
 
-// Claude caches tools → system → messages. Portable Claude compaction must wait
-// for the ordinary request preparation, exactly like Responses, so the
-// checkpoint call reuses that warm prefix instead of a tool-less request.
-test("only Chat Completions providers keep the standalone checkpoint request", () => {
+// Every provider caches tools → system → messages. Portable compaction on any
+// wire API waits for the ordinary request preparation, so the checkpoint call
+// reuses that warm prefix instead of a tool-less request. Chat Completions
+// (Gemini through Antigravity included) summarizes through the route's model.
+test("every wire API summarizes on the prepared prefix; only a turn without a route stays standalone", () => {
   expect(portableCompactionUsesPreparedPrefix("anthropic-messages")).toBe(true);
   expect(portableCompactionUsesPreparedPrefix("responses")).toBe(true);
-  expect(portableCompactionUsesPreparedPrefix("chat")).toBe(false);
+  expect(portableCompactionUsesPreparedPrefix("chat")).toBe(true);
+  expect(portableCompactionUsesPreparedPrefix(undefined)).toBe(false);
 });
 
-for (const api of ["anthropic-messages", "responses"] as const) {
+for (const api of ["anthropic-messages", "responses", "chat"] as const) {
   test(`portable ${api} compaction waits for the prepared request`, async () => {
     const requested = spyOn(db, "sessionCompactionRequestTrigger").mockResolvedValue(null);
     const settings = testSettings({ contextAutoCompactThresholdTokens: 100 });

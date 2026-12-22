@@ -194,7 +194,11 @@ describe("fixed turn admission refusals", () => {
       "monthly token limit reached (100)",
     ]) {
       expect(
-        workflowFailureMessage(asRunAgentTurnFailure(new TurnAdmissionRefusedError(message))),
+        workflowFailureMessage(
+          asRunAgentTurnFailure(
+            new TurnAdmissionRefusedError(message, { code: "insufficient_credits" }),
+          ),
+        ),
       ).toBe(message);
     }
     // Any other plain error stays behind the generic Temporal message.

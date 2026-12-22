@@ -187,28 +187,82 @@ function rootAndDescendant(selector: Selector, root: typeof scope = scope): Sele
   return [direct, descendant];
 }
 
-function hasRoot() {
-  return selectorParser.pseudo({
-    value: ":has",
-    nodes: [selectorParser.selector({ value: "", nodes: [scope.clone()] })],
-  });
+function isOgToken(property: string): boolean {
+  return /^--_?og-/u.test(property);
 }
 
-function tokenContextTargets(selector: Selector): Selector[] {
+/** A rule that only sets inherited `--og-*` / `--_og-*` tokens (comments aside). */
+function declaresOnlyTokens(rule: Rule): boolean {
+  let declares = false;
+  for (const node of rule.nodes) {
+    if (node.type === "comment") continue;
+    if (node.type !== "decl" || !isOgToken(node.prop)) return false;
+    declares = true;
+  }
+  return declares;
+}
+
+/** A theme or density context on one element, such as `[data-og-theme="light"]`. */
+function isElementTokenContext(selector: Selector): boolean {
+  let combinator = false;
+  selector.walkCombinators(() => {
+    combinator = true;
+  });
+  return !combinator && isTokenContext(selector);
+}
+
+/**
+ * Where a theme or density context applies. Its tokens go on the context
+ * element itself, at zero specificity, whether or not a root sits inside it:
+ * they are inherited `--og-*` custom properties a host page never reads (the
+ * bridge's tokens.css sets them the same way), so a root below inherits them
+ * and a host override on the context or a nearer ancestor still wins. Matching
+ * the context only when it contains a root (`:has(.og-root)`) would restyle
+ * the context's whole subtree, often the entire host page, every time the
+ * first root mounts or the last one unmounts. Anything else the context sets
+ * (`color-scheme`, a logo filter) applies on a root and inside it only; a root
+ * takes its scheme from the inherited `--_og-color-scheme`.
+ */
+function tokenContextTargets(selector: Selector, rule: Rule): Selector[] {
   const condition = wrapWhere(selector);
+  if (declaresOnlyTokens(rule) && isElementTokenContext(selector)) {
+    return [selectorParser.selector({ value: "", nodes: [condition] })];
+  }
   const direct = selectorParser.selector({
     value: "",
     nodes: [condition.clone(), scope.clone()],
-  });
-  const ancestor = selectorParser.selector({
-    value: "",
-    nodes: [condition.clone(), hasRoot()],
   });
   const nested = selectorParser.selector({
     value: "",
     nodes: [scope.clone(), selectorParser.combinator({ value: " " }), condition.clone()],
   });
-  return [direct, ancestor, nested];
+  return [direct, nested];
+}
+
+/**
+ * Splits a context rule that sets tokens and other properties (the light
+ * theme sets `color-scheme` beside its tokens) into a token-only rule, which
+ * applies on the context element, and the rest, which stays inside roots.
+ * The two halves set disjoint properties, so their order does not matter.
+ */
+function splitTokenContextRules(root: ReturnType<typeof parse>): void {
+  const rules: Rule[] = [];
+  root.walkRules((rule) => {
+    if (isInsideKeyframes(rule) || parentRule(rule)) return;
+    const selectors = selectorParser().astSync(rule.selector);
+    if (!selectors.nodes.some((selector) => isElementTokenContext(selector))) return;
+    rules.push(rule);
+  });
+  for (const rule of rules) {
+    const tokens = rule.nodes.filter(
+      (node): node is Declaration => node.type === "decl" && isOgToken(node.prop),
+    );
+    if (tokens.length === 0 || declaresOnlyTokens(rule)) continue;
+    const tokenRule = rule.clone({ nodes: [] });
+    for (const declaration of tokens) tokenRule.append(declaration.clone());
+    rule.before(tokenRule);
+    for (const declaration of tokens) declaration.remove();
+  }
 }
 
 function isTopLevelDocumentRoot(rule: Rule): boolean {
@@ -454,8 +508,9 @@ function isInLayer(rule: Rule, name: string): boolean {
 /**
  * The selector a top-level rule gets inside `.og-root`: rules that already
  * name a root keep it (at zero specificity outside the scoped base), the
- * document root becomes the root itself, a theme context applies on, around
- * and inside a root, and anything else matches a root and its descendants.
+ * document root becomes the root itself, a theme context applies as
+ * `tokenContextTargets` describes, and anything else matches a root and its
+ * descendants.
  * The scope adds no specificity, so the rule cascades as its source does.
  */
 function scopeRuleSelector(rule: Rule): string {
@@ -473,7 +528,7 @@ function scopeRuleSelector(rule: Rule): string {
     if (isDocumentRoot(selector)) {
       return [selectorParser.selector({ value: "", nodes: [scope.clone()] })];
     }
-    if (isTokenContext(selector)) return tokenContextTargets(selector);
+    if (isTokenContext(selector)) return tokenContextTargets(selector, rule);
     return rootAndDescendant(isScopedBase ? selector : lowerRootSpecificity(selector));
   });
   const unique = new Map(scoped.map((selector) => [selector.toString(), selector]));
@@ -497,7 +552,7 @@ function scopeBaseRuleSelector(rule: Rule): string {
     if (isDocumentRoot(selector)) {
       return [selectorParser.selector({ value: "", nodes: [rootClass.clone()] })];
     }
-    if (isTokenContext(selector)) return tokenContextTargets(selector);
+    if (isTokenContext(selector)) return tokenContextTargets(selector, rule);
     return rootAndDescendant(selector, rootClass);
   });
   const unique = new Map(scoped.map((selector) => [selector.toString(), selector]));
@@ -514,6 +569,7 @@ export function scopeSelectors(css: string): string {
   const tailwindInitializers = extractTailwindInitializers(root);
   rewriteDerivedTokenConsumers(root, tokenDefaults);
   preserveColorSchemeInheritance(root);
+  splitTokenContextRules(root);
   root.walkAtRules("property", (atRule) => {
     if (atRule.params.startsWith("--tw-")) atRule.remove();
   });
@@ -544,7 +600,10 @@ export function assertScoped(css: string): void {
     }
     const parsed = selectorParser().astSync(rule.selector);
     for (const selector of parsed.nodes) {
-      if (!containsRoot(selector)) {
+      if (
+        !containsRoot(selector) &&
+        !(declaresOnlyTokens(rule) && isElementTokenContext(selector))
+      ) {
         throw new Error(`Compiled CSS selector escaped .og-root: ${selector.toString()}`);
       }
     }
@@ -591,6 +650,7 @@ export async function buildSessionAppCss(): Promise<string> {
   root.walkRules((rule) => {
     if (rule.nodes.length === 0) rule.remove();
   });
+  splitTokenContextRules(root);
   root.walkRules((rule) => {
     if (isInsideKeyframes(rule) || parentRule(rule)) return;
     rule.selector = isInLayer(rule, "base") ? scopeBaseRuleSelector(rule) : scopeRuleSelector(rule);

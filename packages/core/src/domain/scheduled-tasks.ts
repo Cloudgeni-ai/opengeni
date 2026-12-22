@@ -63,8 +63,9 @@ import {
   deleteScheduledTask,
   acknowledgeScheduledTaskScheduleReconciliation,
   discardScheduledTaskScheduleReconciliation,
-  enqueueScheduledTaskScheduleReconciliation,
-  pendingScheduledTaskScheduleReconciliationId,
+  parkScheduledTaskScheduleReconciliation,
+  getScheduledTaskForTemporalSync,
+  requeueScheduledTaskScheduleReconciliation,
   wakeScheduledTaskEventSubscriptions,
   getEnrollment,
   getLiveEnrollmentConnection,
@@ -114,8 +115,10 @@ import {
   resolveAgentPersonalGitHubRepositoryResources,
 } from "./agent-personal-github-resources";
 import { knowledgeContextForAccess } from "./knowledge";
+import { noteSecretReferencesSaved } from "./vaults/saved-references";
 import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owner";
 import { isDeepStrictEqual } from "node:util";
+import { scheduledTaskTimeZoneName, scheduledTaskTimeZoneProblem } from "./scheduled-task-clock";
 import {
   hasPermission,
   requireAgentOrganizationPermissionsHeld,
@@ -432,6 +435,11 @@ export async function createValidatedScheduledTask(input: {
   eventSourceFetch?: typeof fetch | undefined;
   /** Asks GitHub as the person in All my repositories; tests replace it. */
   githubPersonalFetch?: typeof fetch | undefined;
+  /**
+   * The new task's id, for a caller that creates one task at most once (a
+   * guided agent setup's trigger). Omitted: a new random id.
+   */
+  id?: string | undefined;
 }): Promise<ScheduledTask> {
   // Integration Knowledge sync was removed. The request field stays in the
   // public schema until the next SDK major, so refuse it clearly.
@@ -564,8 +572,8 @@ export async function createValidatedScheduledTask(input: {
     reusableSessionCanPost: null,
     verifySlackChannel: input.verifySlackChannel,
   });
-  const id = crypto.randomUUID();
-  validateScheduledTaskSchedule(input.payload.schedule);
+  const id = input.id ?? crypto.randomUUID();
+  const schedule = scheduledTaskScheduleAsSaved(input.payload.schedule);
   const target = await validateScheduledTaskTarget({
     db: input.db,
     sessionAuthorization: input.sessionAuthorization,
@@ -781,7 +789,7 @@ export async function createValidatedScheduledTask(input: {
         workspaceId: input.grant.workspaceId,
         ownerSubjectId,
         actorSubjectId: input.grant.subjectId,
-        schedule: input.payload.schedule,
+        schedule,
         action,
         events: requestedEvents,
         ...(input.eventSourceFetch ? { fetch: input.eventSourceFetch } : {}),
@@ -817,7 +825,7 @@ export async function createValidatedScheduledTask(input: {
               input.grant.workspaceId,
               {
                 runMode: input.payload.runMode,
-                schedule: input.payload.schedule,
+                schedule,
                 agentConfig,
                 events: "events" in input.payload ? input.payload.events : undefined,
               },
@@ -831,6 +839,13 @@ export async function createValidatedScheduledTask(input: {
           "events" in input.payload ? input.payload.events?.triggers : undefined,
         ),
     });
+  // Secret references the task keeps are used by its runs, in other chats.
+  await noteSecretReferencesSaved(input.db, {
+    accountId: input.grant.accountId,
+    workspaceId: input.grant.workspaceId,
+    subjectId: input.grant.subjectId,
+    value: input.payload,
+  });
   // Every run is billed as whoever set the task up: in the app, plan credit
   // first; over the API, credits only.
   const billingOrigin = await resolveTurnBillingOrigin(input.db, {
@@ -847,7 +862,7 @@ export async function createValidatedScheduledTask(input: {
         name: trimmedScheduledTaskName(input.payload.name),
         status: input.payload.status,
         visibility,
-        schedule: input.payload.schedule,
+        schedule,
         temporalScheduleId: scheduledTaskTemporalScheduleId(id),
         runMode: input.payload.runMode,
         overlapPolicy: input.payload.overlapPolicy,
@@ -1167,6 +1182,13 @@ export async function updateScheduledTaskForApi(
 ): Promise<ScheduledTask> {
   const workspaceId = grant.workspaceId;
   const beforeUpdateCommit = update.beforeUpdateCommit;
+  // Secret references the task keeps are used by its runs, in other chats.
+  await noteSecretReferencesSaved(db, {
+    accountId: grant.accountId,
+    workspaceId,
+    subjectId: grant.subjectId,
+    value: update,
+  });
   // An API caller's edit makes every later run API use (credits only).
   // Pausing spends nothing, so it leaves the origin alone.
   const pauseOnly = Object.keys(update).length === 1 && update.status === "paused";
@@ -2157,6 +2179,16 @@ async function withScheduledTaskEventsUpdate(
         ...(input.eventSourceFetch ? { fetch: input.eventSourceFetch } : {}),
       })
     : null;
+  // Secret references the triggers keep (MCP arguments, conditions) are used
+  // by every event that fires them, in other chats.
+  if (events) {
+    await noteSecretReferencesSaved(input.db, {
+      accountId: existing.accountId,
+      workspaceId: existing.workspaceId,
+      subjectId: input.grant.subjectId,
+      value: input.payload.events,
+    });
+  }
   if (!events && update.schedule) {
     await validateScheduleForExistingEvents({
       db: input.db,
@@ -2444,8 +2476,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     update.status = input.payload.status;
   }
   if (input.payload.schedule !== undefined) {
-    validateScheduledTaskSchedule(input.payload.schedule);
-    update.schedule = input.payload.schedule;
+    update.schedule = scheduledTaskScheduleAsSaved(input.payload.schedule);
   }
   if (input.payload.runMode !== undefined) {
     update.runMode = input.payload.runMode;
@@ -2998,7 +3029,7 @@ export async function restoreScheduledTask(
   previous: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
   const { task } = previous;
-  return await updateScheduledTask(db, task.workspaceId, task.id, {
+  const restored = {
     name: task.name,
     status: task.status,
     schedule: task.schedule,
@@ -3012,7 +3043,20 @@ export async function restoreScheduledTask(
     rigId: task.rigId,
     metadata: task.metadata,
     clonePersonalResourceAuthorityFromRevision: task.authorityRevision,
-  });
+  };
+  // The old payload is saved again, with the references it keeps; an item
+  // one of them names may have been created since they were first saved.
+  // Best effort: the payload was noted when it was first saved, and this runs
+  // while undoing a failed edit, which must not fail over bookkeeping (for
+  // example when the owner has left the workspace). The note runs in its own
+  // savepoint, so a failure leaves this transaction usable.
+  await noteSecretReferencesSaved(db, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    subjectId: task.ownerSubjectId ?? task.createdBy.subjectId,
+    value: restored,
+  }).catch(() => undefined);
+  return await updateScheduledTask(db, task.workspaceId, task.id, restored);
 }
 
 /**
@@ -3042,13 +3086,31 @@ export class ScheduledTaskScheduleRefusedError extends Error {
 }
 
 /**
+ * The scheduler rejected this schedule as written: Temporal answered
+ * INVALID_ARGUMENT, or the writer couldn't build the schedule (for example a
+ * time zone this runtime's zone data doesn't know). Retrying the same write
+ * is expected to fail the same way until the schedule changes, so it is
+ * retried only rarely (a release may fix a fault on our side).
+ */
+export class ScheduledTaskScheduleRejectedError extends Error {
+  /** The schedule itself can't be built (not Temporal's own refusal of the write). */
+  readonly scheduleUnbuildable: boolean;
+  constructor(cause: unknown, options: { scheduleUnbuildable?: boolean } = {}) {
+    super(errorMessage(cause), { cause });
+    this.name = "ScheduledTaskScheduleRejectedError";
+    this.scheduleUnbuildable = options.scheduleUnbuildable ?? false;
+  }
+}
+
+/**
  * Why a scheduled-task write could not be brought in line with Temporal:
  * - `scheduler_unavailable`: Temporal was unreachable and the retry could not
  *   be queued durably either.
  * - `scheduler_refused`: Temporal refused the write for now (a rate or
  *   capacity limit); retrying later can succeed.
  * - `scheduler_error`: Temporal (or the sync itself) answered with an error;
- *   repeating the same write is expected to fail the same way.
+ *   repeating the same write is expected to fail the same way (always so
+ *   for ScheduledTaskScheduleRejectedError).
  * - `storage_error`: the writer lock or its transaction commit failed.
  */
 export type ScheduledTaskSyncFailureReason =
@@ -3080,9 +3142,11 @@ export class ScheduledTaskSyncError extends Error {
 /**
  * `synced`: Temporal holds the saved schedule. `pending`: Temporal was
  * unreachable, the saved write stands, and the lifecycle pump installs it from
- * the outbox once Temporal answers again.
+ * the outbox once Temporal answers again. `failed`: a kept write the
+ * scheduler rejected as written; it stands, unregistered, retried at once
+ * when its schedule or status changes and otherwise only rarely.
  */
-export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" };
+export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" | "failed" };
 
 /**
  * Keep a saved write when Temporal is only unreachable. The task row is the
@@ -3094,22 +3158,44 @@ export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" };
  * A write that pauses the task is also kept when the scheduler refused it
  * for a limit (`keepRefused`): undoing it would set the task active again
  * and its schedule would keep firing while the scheduler throttles.
+ *
+ * Retries only the write's own entry (`registration`): a newer write has its
+ * own entry, already due, and one already settled needs nothing more.
  */
 async function deferUnavailableScheduleSync(
   db: Database,
   task: Pick<ScheduledTask, "id" | "workspaceId">,
+  registration: string | null,
   error: unknown,
   keepRefused = false,
+  keepAny = false,
 ): Promise<boolean> {
-  if (!keptOnScheduleFailure(error, keepRefused)) return false;
+  if (!keepAny && !keptOnScheduleFailure(error, keepRefused)) return false;
+  if (registration === null) return true;
   try {
     await db.transaction(async (tx) => {
-      await enqueueScheduledTaskScheduleReconciliation(tx, task.workspaceId, task.id);
+      await requeueScheduledTaskScheduleReconciliation(tx, task.workspaceId, registration);
     });
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * The reconciliation entry of this very save: read with the task in one
+ * statement, and only while the task is still exactly as this save left it.
+ * Every completion of the save's sync changes only this entry, so a result
+ * for this save can never touch a newer write's entry. Null when a newer
+ * write (or a delete) already landed, the entry is settled, or the read
+ * failed: then this save has nothing of its own left to settle or park.
+ */
+async function ownScheduleRegistration(db: Database, saved: ScheduledTask): Promise<string | null> {
+  const current = await getScheduledTaskForTemporalSync(db, saved.workspaceId, saved.id).catch(
+    () => null,
+  );
+  if (!current || current.deleted || !isDeepStrictEqual(current.task, saved)) return null;
+  return current.receiptId ?? null;
 }
 
 function keptOnScheduleFailure(error: unknown, keepRefused: boolean): boolean {
@@ -3167,22 +3253,51 @@ export async function syncCreatedScheduledTask(input: {
   db: Database;
   workflowClient: SessionWorkflowClient;
   task: ScheduledTask;
+  /**
+   * Keep the saved task whatever the sync's failure, for the scheduler to
+   * register from its registration entry (retried until it is), instead of
+   * undoing it. For a task others may already have read (a guided setup's
+   * one trigger): a task that was seen never disappears again except when
+   * someone removes it. Its pending entry says it isn't registered yet.
+   */
+  keepOnFailure?: boolean | undefined;
 }): Promise<ScheduledTaskSyncResult> {
   let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
-  // The registration entry committed with the row. Read before the sync, so
-  // an entry queued again later (a new id) is never acknowledged here.
-  const registration = await pendingScheduledTaskScheduleReconciliationId(
-    input.db,
-    input.task.workspaceId,
-    input.task.id,
-  ).catch(() => null);
+  // The registration entry committed with the row, read before the sync, so
+  // an entry queued again later (a new id) is never settled or parked here.
+  const registration = await ownScheduleRegistration(input.db, input.task);
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
-        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+        if (await deferUnavailableScheduleSync(db, input.task, registration, error)) {
           schedule = "pending";
           return null;
+        }
+        if (input.keepOnFailure) {
+          if (error instanceof ScheduledTaskScheduleRejectedError) {
+            // Retrying every minute can't help: park the entry saved with the
+            // row (retried rarely) so the task reads as failed until it is
+            // registered, which a change to its schedule tries at once.
+            // Should that fail, the entry stays due and the pump parks it.
+            const parked =
+              registration !== null &&
+              (await db
+                .transaction((tx) =>
+                  parkScheduledTaskScheduleReconciliation(tx, input.task.workspaceId, registration),
+                )
+                .catch(() => false));
+            schedule = parked ? "failed" : "pending";
+            return null;
+          }
+          // Never undone: its own entry is retried. A null result is never
+          // acknowledged by the synchronizer, so the entry saved with the row
+          // stays even when this retry can't be queued.
+          if (await deferUnavailableScheduleSync(db, input.task, registration, error, true, true)) {
+            schedule = "pending";
+            return null;
+          }
+          return new ScheduledTaskSyncError(error, false);
         }
         let persistenceRestored = true;
         try {
@@ -3251,18 +3366,52 @@ export async function syncUpdatedScheduledTask(input: {
   // an admin or an agent turned off. Anything that starts or widens runs is
   // still undone on a refusal.
   const pauses = input.previous.task.status !== "paused" && input.task.status === "paused";
+  // A change that leaves the schedule and status as they were (a rename, a
+  // new prompt) can't have made the saved schedule unbuildable: it already
+  // was, so the change stands, and the schedule stays parked as failed until
+  // it's fixed. Temporal's own refusal of such a change is still undone.
+  const scheduleKept =
+    isDeepStrictEqual(input.previous.task.schedule, input.task.schedule) &&
+    input.previous.task.status === input.task.status;
+  // This save's own entry: every completion below changes only it.
+  const registration = await ownScheduleRegistration(input.db, input.task);
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
-        if (await deferUnavailableScheduleSync(db, input.task, error, pauses)) {
+        if (await deferUnavailableScheduleSync(db, input.task, registration, error, pauses)) {
           schedule = "pending";
           return null;
+        }
+        if (
+          error instanceof ScheduledTaskScheduleRejectedError &&
+          (pauses || (scheduleKept && error.scheduleUnbuildable))
+        ) {
+          // A newer write landed since this save (its own entry is due) or
+          // the entry is settled: this change stands, and the newer state
+          // is judged on its own.
+          if (registration === null) {
+            schedule = "pending";
+            return null;
+          }
+          const parked = await db
+            .transaction((tx) =>
+              parkScheduledTaskScheduleReconciliation(tx, input.task.workspaceId, registration),
+            )
+            .catch(() => null);
+          if (parked !== null) {
+            schedule = parked ? "failed" : "pending";
+            return null;
+          }
         }
         // The retry could not be queued, but the saved pause already stops
         // runs: answer the pause as done, with the scheduler still behind it,
         // rather than as a failure the caller would show as not paused.
-        if (pauses && keptOnScheduleFailure(error, true)) {
+        if (
+          pauses &&
+          (keptOnScheduleFailure(error, true) ||
+            error instanceof ScheduledTaskScheduleRejectedError)
+        ) {
           schedule = "pending";
           return null;
         }
@@ -3704,13 +3853,25 @@ export function validateIncidentTelemetryPreflightSelection(
   }
 }
 
-function validateScheduledTaskSchedule(schedule: ScheduledTask["schedule"]): void {
+/** The schedule as it is saved, or a 422 for one the scheduler would refuse. */
+function scheduledTaskScheduleAsSaved(
+  schedule: ScheduledTask["schedule"],
+): ScheduledTask["schedule"] {
+  if (schedule.type === "calendar") {
+    // Refused here, with the scheduler's own check, rather than saved and
+    // then never registered.
+    const problem = scheduledTaskTimeZoneProblem(schedule.timeZone);
+    if (problem) throw new HTTPException(422, { message: problem });
+    const timeZone = scheduledTaskTimeZoneName(schedule.timeZone);
+    return timeZone === schedule.timeZone ? schedule : { ...schedule, timeZone };
+  }
   if (schedule.type !== "interval" || !schedule.startAt || !schedule.endAt) {
-    return;
+    return schedule;
   }
   if (new Date(schedule.startAt).getTime() >= new Date(schedule.endAt).getTime()) {
     throw new HTTPException(422, { message: "interval schedule endAt must be after startAt" });
   }
+  return schedule;
 }
 
 function trimmedScheduledTaskName(name: string): string {

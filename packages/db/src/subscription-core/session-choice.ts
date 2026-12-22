@@ -381,19 +381,17 @@ export async function readSubscriptionCoreSessionAccountChoice(
         : null;
       const bindings = stored
         .filter((row) => !input.disabledProviders?.includes(row.provider))
-        .map(
-          (binding): SubscriptionCoreSessionChoiceBinding => ({
-            provider: binding.provider,
-            connectionId: connections.some(
-              (connection) =>
-                connection.provider === binding.provider &&
-                connection.connectionId === binding.connection_id,
-            )
-              ? binding.connection_id
-              : null,
-            choice: binding.choice === "explicit" ? "explicit" : "automatic",
-          }),
-        );
+        .map((binding): SubscriptionCoreSessionChoiceBinding => ({
+          provider: binding.provider,
+          connectionId: connections.some(
+            (connection) =>
+              connection.provider === binding.provider &&
+              connection.connectionId === binding.connection_id,
+          )
+            ? binding.connection_id
+            : null,
+          choice: binding.choice === "explicit" ? "explicit" : "automatic",
+        }));
       return {
         serving:
           serving?.success && !input.disabledProviders?.includes(serving.data.provider)
@@ -854,15 +852,6 @@ async function chooseOnce(
           ),
         )
         .returning();
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: session.lastSequence + 1, updatedAt: new Date() })
-        .where(
-          and(
-            eq(schema.sessions.workspaceId, input.workspaceId),
-            eq(schema.sessions.id, input.sessionId),
-          ),
-        );
       // Wake this session's waiters of the providers the choice touched: a
       // choice changes nothing another session can place on.
       return {

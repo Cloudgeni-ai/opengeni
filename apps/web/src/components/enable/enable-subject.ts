@@ -1,6 +1,6 @@
 /**
  * Enable (docs/agents.md#enable): one guided page that turns on a ready-made
- * agent, a ready-made app or a Get started setup. Three steps: Connect,
+ * agent or a ready-made app. Three steps: Connect,
  * Check, Turn on. This file is the page's pure logic; enable-page.tsx draws it.
  *
  * What an item needs comes from its template's `setup` and the server's

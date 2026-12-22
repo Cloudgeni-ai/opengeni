@@ -49,9 +49,48 @@ function wallClockFormat(timeZone: string): Intl.DateTimeFormat {
       second: "2-digit",
       hourCycle: "h23",
     });
+    // Names come from requests too: keep the cache bounded.
+    if (formats.size >= 512) formats.clear();
     formats.set(timeZone, format);
   }
   return format;
+}
+
+/**
+ * Why a calendar schedule can't run in `timeZone`, in plain words, or null
+ * when it can. Read with the same formatter the schedule is built with, which
+ * throws for a name this runtime's zone data doesn't know. A known name in
+ * other letter case can run: it is saved as scheduledTaskTimeZoneName writes it.
+ * A fixed offset ("+01:00") is refused too: this runtime accepts it, but
+ * Temporal loads zones by name (Go's time.LoadLocation), and an offset isn't one.
+ */
+export function scheduledTaskTimeZoneProblem(timeZone: string): string | null {
+  let known: string;
+  try {
+    known = wallClockFormat(timeZone).resolvedOptions().timeZone;
+  } catch {
+    return `"${timeZone}" isn't a time zone the scheduler knows. Use a name such as Europe/Oslo.`;
+  }
+  if (/^[+-]/.test(known) || /^[+-]/.test(timeZone.trim())) {
+    return `"${timeZone}" is a fixed offset, not a time zone the scheduler knows. Use a name such as Europe/Oslo.`;
+  }
+  return null;
+}
+
+/**
+ * The name a calendar schedule's time zone is saved with: a known name in
+ * other letter case ("europe/oslo") as the zone data writes it
+ * ("Europe/Oslo"), since Temporal reads zone names exactly as written. Any
+ * other name (an alias, or one the check refuses) is kept as given.
+ */
+export function scheduledTaskTimeZoneName(timeZone: string): string {
+  let known: string;
+  try {
+    known = wallClockFormat(timeZone).resolvedOptions().timeZone;
+  } catch {
+    return timeZone;
+  }
+  return known.toLowerCase() === timeZone.toLowerCase() ? known : timeZone;
 }
 
 /**

@@ -28,6 +28,7 @@ import type {
   Agent,
   AgentTemplateTrigger,
   AutomationTemplateEventSource,
+  CreateScheduledTaskRequest,
   EventSource,
   ReadyEventSource,
   ScheduledTask,
@@ -112,7 +113,7 @@ import {
   type AgentTriggerOutcome,
 } from "./agent-trigger-words";
 
-// The one-click add beside the dialog, for pages outside this package (Get started).
+// The one-click add beside the dialog, for pages outside this package (Enable).
 export { addAgentSuggestedTrigger, agentTriggerSaveError } from "./agent-trigger-model";
 export { agentTriggerRunsAs } from "./agent-trigger-words";
 
@@ -124,7 +125,8 @@ function openedWords(names: readonly string[]): string {
 }
 
 export interface AgentTriggerDialogProps {
-  agent: Agent;
+  /** The agent it starts; a guided setup's agent before it is added has only these. */
+  agent: Pick<Agent, "id" | "name" | "visibility" | "repositories">;
   workspaceId: string;
   /** A suggested trigger to start from; undefined starts at the picker. */
   suggestion?: AgentTemplateTrigger | undefined;
@@ -132,15 +134,44 @@ export interface AgentTriggerDialogProps {
   repositories?: readonly string[] | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * Keeps its picks (source, event, filters, a webhook made here) while
+   * closed, for a caller that opens it again for the same choice.
+   */
+  keepWhileClosed?: boolean | undefined;
   /** The automation it saved. */
   /** `unconfirmed`: it was saved, but whether it's on couldn't be read. */
   onCreated: (task: ScheduledTask, options?: { unconfirmed?: boolean }) => void;
+  /**
+   * Saves the automation in place of `createScheduledTask`, for a caller
+   * that keeps it elsewhere (a guided setup, which adds it at most once).
+   */
+  createTask?: ((request: CreateScheduledTaskRequest) => Promise<ScheduledTask>) | undefined;
+  /** Saving it turns the agent on with it (a guided setup's last step): it reads Turn on. */
+  turnsOn?: boolean | undefined;
+  /**
+   * A webhook the suggestion still needs is created right here (Create
+   * webhook, then its URL and secret) rather than on the Add a source page,
+   * so a guided setup never leaves its chat for it.
+   */
+  webhookHere?: boolean | undefined;
+  /**
+   * Names the webhook Create webhook makes (with its kind) so the server
+   * makes it once for this caller: another tab or a retry gets the same
+   * source and URL, without its secret. A guided setup passes its chat.
+   */
+  webhookKey?: string | undefined;
+  /**
+   * Each run starts a new chat with the agent (a guided setup's trigger,
+   * which the server saves that way): it offers no Chat choice.
+   */
+  newChatEachRun?: boolean | undefined;
   /**
    * The full New automation form, for settings this dialog doesn't show,
    * starting at the source picked here when there is one, with the note,
    * chat choice and chosen repositories.
    */
-  onOpenFullForm: (start: AgentTriggerFullFormStart) => void;
+  onOpenFullForm?: ((start: AgentTriggerFullFormStart) => void) | undefined;
   /** The "Add a source" page, at the kind a trigger needs. */
   onAddSource: (choice?: EventSourceChoice) => void;
 }
@@ -173,13 +204,27 @@ export function agentTriggerFullFormState(start: AgentTriggerFullFormStart) {
 }
 
 export function AgentTriggerDialog(props: AgentTriggerDialogProps) {
-  // Each opening starts again, and nothing is read while closed.
-  if (!props.open) return null;
+  // Each opening starts again, and nothing is read while closed, unless the
+  // caller keeps it for reopening.
+  if (!props.open && !props.keepWhileClosed) return null;
   return <AgentTriggerDialogBody key={props.suggestion?.name ?? ""} {...props} />;
 }
 
 /** Where events don't run: no sources, the same array every render. */
 const NO_SOURCES: EventSource[] = [];
+
+type TaskClient = Parameters<typeof createScheduledTaskRunningAs>[0];
+
+/** The automation calls a save makes, bound to the client. */
+function pickTaskClient(client: TaskClient): TaskClient {
+  return {
+    createScheduledTask: client.createScheduledTask.bind(client),
+    deleteScheduledTask: client.deleteScheduledTask.bind(client),
+    getScheduledTask: client.getScheduledTask.bind(client),
+    pauseScheduledTask: client.pauseScheduledTask.bind(client),
+    resumeScheduledTask: client.resumeScheduledTask.bind(client),
+  };
+}
 
 function AgentTriggerDialogBody({
   agent,
@@ -189,6 +234,11 @@ function AgentTriggerDialogBody({
   open,
   onOpenChange,
   onCreated,
+  createTask,
+  turnsOn,
+  webhookHere,
+  webhookKey,
+  newChatEachRun,
   onOpenFullForm,
   onAddSource,
 }: AgentTriggerDialogProps) {
@@ -288,6 +338,13 @@ function AgentTriggerDialogBody({
   const [chat, setChat] = useState<AgentTriggerChat>(AGENT_TRIGGER_NEW_CHAT);
   const [chatIssue, setChatIssue] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  // Kept closed: a webhook's signing secret, shown once, isn't kept, only its
+  // source and URL. Opened again: what went wrong before was reported.
+  useEffect(() => {
+    if (open) setError(null);
+    else
+      setWebhook((shown) => (shown?.secret ? { sourceId: shown.sourceId, url: shown.url } : shown));
+  }, [open]);
   // A pasted webhook's secret: typed here, read once on save, never kept in
   // state or shown again. The field is uncontrolled, so the value isn't
   // mirrored into the page's HTML.
@@ -362,7 +419,9 @@ function AgentTriggerDialogBody({
     pick?.kind === "new"
       ? (option?.setup ?? "add_source")
       : missing
-        ? agentTriggerSourceStep(missing, { githubConnected })
+        ? webhookHere && missingChoice === "webhook"
+          ? "create_webhook"
+          : agentTriggerSourceStep(missing, { githubConnected })
         : undefined;
   // A suggestion's GitHub, Slack or This workspace source is added when it saves.
   const setupReady = !setup || (activeSuggestion !== undefined && setup === "create");
@@ -424,11 +483,27 @@ function AgentTriggerDialogBody({
   const connectGitHub = () => leave(() => void navigate({ href: githubConnectHref(workspaceId) }));
 
   /** Adds a source of the chosen kind; its events can start the agent right away. */
-  const addSourceHere = async (choice: EventSourceChoice) => {
-    const created = await client.createEventSource(
-      workspaceId,
-      createEventSourceRequest(t, { choice, name: "", visibility }),
-    );
+  const addSourceHere = async (choice: EventSourceChoice, idempotencyKey?: string) => {
+    const request = createEventSourceRequest(t, { choice, name: "", visibility });
+    const keyed =
+      idempotencyKey && request.kind === "webhook"
+        ? // Visibility is in the key: the same key with another request is refused.
+          { ...request, idempotencyKey: `${idempotencyKey}:${visibility}` }
+        : null;
+    let created;
+    try {
+      created = await client.createEventSource(workspaceId, keyed ?? request);
+    } catch (refusal) {
+      // The key made one from another view's request (another language or visibility).
+      if (keyed && (refusal as { status?: unknown } | null)?.status === 409) {
+        throw new Error("This webhook was already added in another view. Reload to use it.", {
+          cause: refusal,
+        });
+      }
+      // An older server refuses the key; it still takes the rest.
+      if (!keyed || !refusesIdempotencyKey(refusal)) throw refusal;
+      created = await client.createEventSource(workspaceId, request);
+    }
     setAdded((current) => [...current, created.source]);
     return created;
   };
@@ -449,6 +524,54 @@ function AgentTriggerDialogBody({
     }
     if (setup === "add_source") {
       leave(() => onAddSource(setupChoice));
+      return false;
+    }
+    if (setup === "create_webhook" && missing && missingChoice) {
+      // Only on this press: the webhook is added to the workspace and its
+      // URL and secret show; the agent and its trigger wait for Turn on.
+      try {
+        // One made since this opened (another tab or view) is used, with its
+        // URL; its secret was shown where it was made.
+        const listed = await client.listEventSources(workspaceId).catch(() => null);
+        // Only one that delivers: a turned-off webhook is no use to an alert.
+        const existing = listed?.find(
+          (source) => source.status === "active" && eventSourceFitsTemplate(missing, source),
+        );
+        let source: EventSource;
+        if (existing) {
+          source = existing;
+          setAdded((current) =>
+            current.some((entry) => entry.id === existing.id) ? current : [...current, existing],
+          );
+          setWebhook({ sourceId: existing.id, url: existing.webhookUrl ?? "" });
+        } else {
+          // Keyed, so two tabs pressing it together still make one webhook;
+          // the one that didn't make it gets no secret.
+          const created = await addSourceHere(
+            missingChoice,
+            webhookKey ? `${webhookKey}:${missing.kind}` : undefined,
+          );
+          source = created.source;
+          setWebhook({
+            sourceId: created.source.id,
+            url: created.source.webhookUrl ?? "",
+            secret: created.signingSecret,
+          });
+        }
+        setDraft((current) => ({
+          ...current,
+          events: {
+            ...current.events,
+            triggers: current.events.triggers.map((trigger) =>
+              !trigger.sourceId && trigger.templateSource?.kind === missing.kind
+                ? { ...trigger, sourceId: source.id }
+                : trigger,
+            ),
+          },
+        }));
+      } catch (caught) {
+        setError(userErrorText(caught));
+      }
       return false;
     }
     if (
@@ -531,7 +654,12 @@ function AgentTriggerDialogBody({
       };
       let unconfirmed = false;
       const created = await createScheduledTaskRunningAs(
-        client,
+        createTask
+          ? {
+              ...pickTaskClient(client),
+              createScheduledTask: async (_workspaceId, request) => await createTask(request),
+            }
+          : client,
         workspaceId,
         agentTriggerCreateRequest(t, {
           agent,
@@ -594,9 +722,34 @@ function AgentTriggerDialogBody({
           : "Add a source"
     : awaitingSecret && pasted
       ? `Save ${pasted.secretName}`
-      : "Add automation";
+      : turnsOn
+        ? "Turn on"
+        : "Add automation";
+  // The webhooks it listens to: the one made here (with its secret, once),
+  // else a chosen webhook's URL (made before, or already there).
+  const listensTo = (sourceId: string) =>
+    (pick?.kind === "source" && pick.sourceId === sourceId) ||
+    (!!activeSuggestion && draft.events.triggers.some((trigger) => trigger.sourceId === sourceId));
+  const chosenWebhook = formSources?.find(
+    (source) => source.kind === "webhook" && !!source.webhookUrl && listensTo(source.id),
+  );
   const shownWebhook =
-    webhook && pick?.kind === "source" && pick.sourceId === webhook.sourceId ? webhook : null;
+    webhook && webhook.url && listensTo(webhook.sourceId)
+      ? webhook
+      : chosenWebhook?.webhookUrl
+        ? { sourceId: chosenWebhook.id, url: chosenWebhook.webhookUrl }
+        : null;
+  // Its secret, when not shown here: a standard webhook's page rotates it for
+  // whoever may change it (one just made has no access level yet and is theirs).
+  const shownSource = shownWebhook
+    ? formSources?.find((source) => source.id === shownWebhook.sourceId)
+    : undefined;
+  const rotate: "page" | "owner" | undefined =
+    shownSource?.adapter !== "standard"
+      ? undefined
+      : shownSource.viewerAccess === "use"
+        ? "owner"
+        : "page";
   // The full form can start at a source the person has (not a stand-in).
   const fullFormSourceId =
     !activeSuggestion &&
@@ -679,29 +832,33 @@ function AgentTriggerDialogBody({
         visibility === "private" ? "Only you see it." : "Visible to the workspace."
       }`}
       submitLabel={submitLabel}
-      pendingLabel={awaitingSecret ? "Saving…" : ready ? "Adding…" : "Working…"}
+      pendingLabel={
+        awaitingSecret ? "Saving…" : ready ? (turnsOn ? "Turning on…" : "Adding…") : "Working…"
+      }
       onSubmit={submit}
       error={error ?? undefined}
       footerStart={
-        <button
-          type="button"
-          className="og-link text-xs"
-          data-agent-trigger-full-form=""
-          onClick={() =>
-            leave(() =>
-              onOpenFullForm({
-                sourceId: fullFormSourceId,
-                note: draft.instructions.trim() || undefined,
-                chat,
-                // The repository this was opened for, or the ones chosen here.
-                repositories: chosenRepositories,
-                runAs: chosenRunAs,
-              }),
-            )
-          }
-        >
-          Open full form
-        </button>
+        onOpenFullForm ? (
+          <button
+            type="button"
+            className="og-link text-xs"
+            data-agent-trigger-full-form=""
+            onClick={() =>
+              leave(() =>
+                onOpenFullForm({
+                  sourceId: fullFormSourceId,
+                  note: draft.instructions.trim() || undefined,
+                  chat,
+                  // The repository this was opened for, or the ones chosen here.
+                  repositories: chosenRepositories,
+                  runAs: chosenRunAs,
+                }),
+              )
+            }
+          >
+            Open full form
+          </button>
+        ) : undefined
       }
     >
       <FieldStack>
@@ -752,6 +909,7 @@ function AgentTriggerDialogBody({
             setup={setup}
             name={setupName}
             ownSecret={setupChoice ? eventSourceChoiceSecretIsOwn(setupChoice) : false}
+            stays={webhookHere === true && pick?.kind !== "new"}
           />
         ) : awaitingSecret && pickedSource && pasted ? (
           <div data-agent-trigger-secret="" className="min-w-0">
@@ -793,17 +951,24 @@ function AgentTriggerDialogBody({
           !showEvents &&
           // An outcome asks for its source only while it has none.
           (!outcomeSuggestion || draft.events.triggers.some((trigger) => !trigger.sourceId)) ? (
-          <SuggestionSources
-            draft={draft}
-            sources={formSources}
-            pendingSource={missing && setup === "create" ? setupName : undefined}
-            onChange={(events) => update({ events })}
-            onEdit={outcomeSuggestion ? undefined : () => setShowEvents(true)}
-            sourceIssue={issues.events ? "Choose a source." : undefined}
-          />
+          <div className="flex min-w-0 flex-col gap-4">
+            {shownWebhook ? (
+              <WebhookCreated workspaceId={workspaceId} rotate={rotate} {...shownWebhook} />
+            ) : null}
+            <SuggestionSources
+              draft={draft}
+              sources={formSources}
+              pendingSource={missing && setup === "create" ? setupName : undefined}
+              onChange={(events) => update({ events })}
+              onEdit={outcomeSuggestion ? undefined : () => setShowEvents(true)}
+              sourceIssue={issues.events ? "Choose a source." : undefined}
+            />
+          </div>
         ) : outcomeSuggestion && !showEvents ? null : (
           <div className="flex min-w-0 flex-col gap-2">
-            {shownWebhook ? <WebhookCreated {...shownWebhook} /> : null}
+            {shownWebhook ? (
+              <WebhookCreated workspaceId={workspaceId} rotate={rotate} {...shownWebhook} />
+            ) : null}
             {pasted && pickedSource ? (
               <SecretSet
                 name={pasted.secretName}
@@ -881,7 +1046,7 @@ function AgentTriggerDialogBody({
             />
           </Field>
         ) : null}
-        {picked && ready && advanced ? (
+        {picked && ready && advanced && !newChatEachRun ? (
           <AgentTriggerChatField
             agent={agent}
             workspaceId={workspaceId}
@@ -923,11 +1088,14 @@ function SetupStep({
   setup,
   name,
   ownSecret,
+  stays,
 }: {
   setup: AgentTriggerSetup;
   name: string;
   /** The app can't sign: the person adds a secret of their own to the URL. */
   ownSecret: boolean;
+  /** A guided setup's webhook: it stays in the workspace whether or not the agent is turned on. */
+  stays?: boolean | undefined;
 }) {
   if (setup === "connect_github") {
     return (
@@ -940,7 +1108,9 @@ function SetupStep({
     setup === "create"
       ? `Opengeni adds ${name} to this workspace.`
       : setup === "create_webhook"
-        ? "Opengeni creates a URL that apps can send events to."
+        ? stays
+          ? "Opengeni adds a webhook to this workspace and shows its URL. It stays there even if you don't turn this on."
+          : "Opengeni creates a URL that apps can send events to."
         : setup === "create_pasted"
           ? ownSecret
             ? `Opengeni creates a webhook URL for ${name}, then takes the secret you add to it.`
@@ -953,11 +1123,66 @@ function SetupStep({
   );
 }
 
-/** The new webhook's URL, and its signing secret, shown once. */
-function WebhookCreated({ url, secret }: { url: string; secret?: string | undefined }) {
+/** An older server's refusal of a create's `idempotencyKey` (its schema doesn't know it). */
+function refusesIdempotencyKey(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { status, body, message } = error as {
+    status?: unknown;
+    body?: unknown;
+    message?: unknown;
+  };
+  return (
+    status === 400 &&
+    [body, message].some((text) => typeof text === "string" && text.includes("idempotencyKey"))
+  );
+}
+
+/**
+ * The webhook's URL, and its signing secret, shown once when it is made.
+ * Without it (made before, or by another tab), its page can rotate it for
+ * whoever may change it; someone who may only use it asks who can.
+ */
+function WebhookCreated({
+  workspaceId,
+  sourceId,
+  url,
+  secret,
+  rotate,
+}: {
+  workspaceId: string;
+  sourceId: string;
+  url: string;
+  secret?: string | undefined;
+  /** Without its secret: `page` links to its page, `owner` names who has it. */
+  rotate?: "page" | "owner" | undefined;
+}) {
   return (
     <div data-agent-trigger-webhook="" className="flex min-w-0 flex-col gap-2">
-      <Field label="Webhook URL" hint="Send events here.">
+      <Field
+        label="Webhook URL"
+        hint={
+          secret || !rotate ? (
+            "Send events here."
+          ) : rotate === "owner" ? (
+            "Send events here. Its owner or a workspace admin has its secret."
+          ) : (
+            <>
+              Send events here. Need its secret? Rotate it on{" "}
+              <a
+                data-agent-trigger-webhook-page=""
+                // A new tab, so the setup stays open.
+                href={`/workspaces/${encodeURIComponent(workspaceId)}/automations/sources/${encodeURIComponent(sourceId)}`}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="font-medium og-link"
+              >
+                its page
+              </a>
+              .
+            </>
+          )
+        }
+      >
         <CopyField value={url} label="webhook URL" variant="field" />
       </Field>
       {secret ? (
@@ -1035,7 +1260,8 @@ function SuggestionSources({
         }
         const fitting = (sources ?? []).filter(
           (source) =>
-            source.id === trigger.sourceId || !wanted || eventSourceFitsTemplate(wanted, source),
+            source.id === trigger.sourceId ||
+            (source.status !== "disabled" && (!wanted || eventSourceFitsTemplate(wanted, source))),
         );
         return (
           <Field

@@ -135,7 +135,6 @@ export async function repairEmptyQueuedSessionProjection(
         .update(schema.sessions)
         .set({
           status: "idle",
-          lastSequence: session.lastSequence + 1,
           updatedAt: now,
         })
         .where(

@@ -72,6 +72,8 @@ import { exactLogoutAllSessionListSearch } from "./logout-all-session-list-searc
 
 // Signup first asks how to use Opengeni; these flows take the cloud path.
 const USE_CASE_HEADING = "How will you use Opengeni?";
+// Engineering then offers an optional first agent before the model step.
+const FIRST_AGENT_HEADING = "What should your first agent do?";
 // The model-access step leads with credits the organization already holds, or
 // the included default model when the deployment provides one, otherwise it
 // asks how to power chats.
@@ -2292,7 +2294,7 @@ async function signIn(page: Page, account: AccountFixture): Promise<void> {
   if (!account.workspaceId) {
     try {
       const continueAsAccount = page.getByRole("button", {
-        name: new RegExp(`^Continue as ${escapeRegExp(account.displayName)}$`),
+        name: new RegExp(`^Continue as ${RegExp.escape(account.displayName)}$`),
       });
       await continueAsAccount.waitFor({ timeout: 30_000 });
       const unselected = await sessionSet(page);
@@ -2325,6 +2327,8 @@ async function signIn(page: Page, account: AccountFixture): Promise<void> {
       );
     }
     await page.getByRole("button", { name: /^For engineering/ }).click();
+    await page.getByRole("heading", { name: FIRST_AGENT_HEADING }).waitFor();
+    await page.getByRole("button", { name: "Skip", exact: true }).click();
     await page.getByRole("heading", { name: MODEL_ACCESS_HEADING }).waitFor();
     expect(await page.getByLabel("Organization name").count()).toBe(0);
     await page
@@ -2373,12 +2377,8 @@ async function signIn(page: Page, account: AccountFixture): Promise<void> {
 
 function accountMenuTrigger(page: Page, displayName: string) {
   return page.getByRole("button", {
-    name: new RegExp(`^Account menu\\. ${escapeRegExp(displayName)} is active\\.$`),
+    name: new RegExp(`^Account menu\\. ${RegExp.escape(displayName)} is active\\.$`),
   });
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function accountMenuSurface(page: Page): Locator {

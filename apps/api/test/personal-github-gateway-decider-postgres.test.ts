@@ -18,6 +18,8 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   databaseGatewayDecider,
+  databaseGatewayPushFloor,
+  databaseGatewayReadDecider,
   PERSONAL_GITHUB_POLICY_SERVER_ID,
   type GatewayDecisionIdentity,
   type GatewayDecisionInput,
@@ -59,7 +61,9 @@ afterAll(async () => {
 }, 60_000);
 
 /** A person's chat with one claimed turn, as the gateway sees it. */
-async function claimedTurn(): Promise<GatewayDecisionIdentity> {
+async function claimedTurn(
+  metadata: Record<string, unknown> = {},
+): Promise<GatewayDecisionIdentity> {
   const db = client.db;
   const subjectId = workspace.subjectId;
   const session = await createSession(db, {
@@ -67,7 +71,7 @@ async function claimedTurn(): Promise<GatewayDecisionIdentity> {
     workspaceId: workspace.workspaceId,
     initialMessage: "gateway decider fixture",
     resources: [],
-    metadata: {},
+    metadata,
     model: "scripted-model",
     reasoningEffort: "medium" as const,
     latencyMode: "standard" as const,
@@ -265,5 +269,44 @@ describe("personal GitHub gateway decisions in PostgreSQL", () => {
       kind: "refuse",
       waiting: false,
     });
+  });
+
+  test("an agent setup's chat reads GitHub but changes nothing", async () => {
+    if (!shared) return;
+    const setup = (tools: string[]) => ({
+      agentSetup: { v: 1, templateKey: "triage", choice: { when: { kind: "manual" }, tools } },
+    });
+    const merge: GatewayDecisionInput["action"] = {
+      kind: "write",
+      tools: ["pull_request_merge"],
+      sensitive: false,
+      title: "Merge pull request",
+    };
+    const decide = databaseGatewayDecider(client.db);
+    const read = databaseGatewayReadDecider(client.db);
+    const pushFloor = databaseGatewayPushFloor(client.db);
+
+    // An ordinary chat follows the person's settings.
+    const plain = await claimedTurn();
+    await setPolicies(plain, { "*": "allow" });
+    expect(await decide(plain, request(merge))).toEqual({ kind: "allow" });
+    // Its ordinary pushes go on without a decision.
+    expect(await pushFloor(plain)).toBeNull();
+
+    const withGitHub = await claimedTurn(setup(["github.com"]));
+    await setPolicies(withGitHub, { "*": "allow" });
+    expect(await decide(withGitHub, request(merge))).toMatchObject({
+      kind: "refuse",
+      waiting: false,
+      message: expect.stringContaining("Can use"),
+    });
+    expect(await read(withGitHub, "List pull requests")).toEqual({ kind: "allow" });
+    // Its ordinary pushes (new branches, fast-forwards) are blocked too.
+    expect(await pushFloor(withGitHub)).toBe("block");
+
+    // GitHub not chosen: reads are closed too.
+    const without = await claimedTurn(setup(["linear.app"]));
+    expect(await read(without, "List pull requests")).toMatchObject({ kind: "refuse" });
+    expect(await pushFloor(without)).toBe("block");
   });
 });

@@ -33,7 +33,7 @@ import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import { useListSearch } from "@opengeni/react/app/lib/list-search";
 import { useLocation } from "@opengeni/react/app/lib/navigation";
 
-import { agentForSetup } from "../get-started/guided-setups";
+import { agentForSetup } from "../enable/enable-setup";
 import { errorText, useArchiveKnowledge } from "./knowledge-data";
 import { AddKnowledgePage, EntryEditPage, EntryPage, NewCollectionDialog } from "./knowledge-entry";
 import {

@@ -31,13 +31,13 @@ import { clearPendingDeveloperSetup } from "@/lib/pending-developer-setup";
 
 /**
  * Where onboarding sends the person when it finishes somewhere other than
- * home: a chat, the workspace's guided setups (`page: "get-started"`), or a
- * workspace's new-chat page when there is neither.
+ * home: a chat, a ready-made agent's guided setup (`agentSetup`, its
+ * template key), or a workspace's new-chat page when there is neither.
  */
 export type OnboardingDestination = {
   workspaceId: string;
   sessionId?: string;
-  page?: "get-started";
+  agentSetup?: string;
 };
 
 type DeveloperSetupClient = Pick<

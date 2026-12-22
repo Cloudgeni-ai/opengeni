@@ -17,7 +17,7 @@ export {
 } from "./mcp-account-parameters";
 import type { SearchRecordForm } from "./hosted-search-evidence";
 import type { NangoIntegrationDefinition, NangoProxyTransport } from "@opengeni/contracts/nango";
-import type { DestinationPolicyReason } from "@opengeni/network";
+import { withModelProviderConnections, type DestinationPolicyReason } from "@opengeni/network";
 import { NANGO_TOOLS_MCP_BRIDGE_ADAPTER, type NangoToolsMcpBridgeContext } from "./nango-tools-mcp";
 import {
   NANGO_PROXY_TRANSPORTS as NANGO_PREFLIGHT_TRANSPORTS,
@@ -119,6 +119,9 @@ export {
 } from "./prepared-compaction-request";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { anthropicCompactionRequest } from "./anthropic-compaction";
+import { chatCompactionRequest } from "./chat-compaction";
+export { chatCompactionRequest } from "./chat-compaction";
+export { PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION } from "./prepared-compaction-request";
 export {
   createAnthropicCompactionSizer,
   fitCompactionPrefix,
@@ -127,6 +130,7 @@ export {
 export {
   AnthropicProviderRejection,
   AnthropicProtocolError,
+  AnthropicSchemaEnforcementError,
   AnthropicStreamInterruptedError,
   ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
   anthropicApiKeyOrder,
@@ -165,7 +169,12 @@ export {
 } from "./single-model-call";
 import { instrumentedModelFetch } from "./model-provider-client";
 import { inferenceResidencyRequirement, sideFeatureRouteRunnable } from "./inference-residency";
-import type { ModelProviderApi, ResolvedModelProvider, Settings } from "@opengeni/config";
+import type {
+  ClaudeNativeModelProfile,
+  ModelProviderApi,
+  ResolvedModelProvider,
+  Settings,
+} from "@opengeni/config";
 import { isRunMcpCredentialError, RunMcpCredentials } from "./mcp-run-credentials";
 import {
   mcpToolRecommendsApproval,
@@ -209,6 +218,11 @@ import {
 } from "./sandbox/routing/tool-call-sandbox-timing";
 export * from "./anthropic-request-size";
 export * from "./prompt-epoch";
+export {
+  isProviderStreamFailure,
+  observeProviderStream,
+  providerStreamFailureOf,
+} from "./provider-stream-failure";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {
   captureMcpOperationDispatch,
@@ -485,7 +499,12 @@ export function fixedBridgeConnectorTools(
   return null;
 }
 
-import { McpResultCustomDataBridge, unwrapSdkMcpResultProjection } from "./mcp-result-custom-data";
+import {
+  McpResultCustomDataBridge,
+  unwrapSdkMcpResultProjection,
+  isRecordingAudioToolIdentity,
+  withRecordingExcerptAudioForSdk,
+} from "./mcp-result-custom-data";
 import {
   McpAccountParameterChoiceError,
   isMcpAccountParameterChoiceError,
@@ -859,6 +878,7 @@ import type {
 } from "./metrics";
 import { mcpToolMetricLabel } from "./metrics";
 import {
+  IncompleteChatCompletionError,
   MultiProviderModelProvider,
   OpenGeniResponsesModel,
   buildOpenAIClientFromSettings,
@@ -1201,8 +1221,10 @@ export {
   OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY,
   mcpResultFromCustomData,
   mcpResultModelContent,
+  RECORDING_EXCERPT_AUDIO_META_KEY,
   releaseMcpResultCustomDataFromSdkEvent,
 } from "./mcp-result-custom-data";
+export { responsesAudioInputBody } from "./responses-audio-input";
 export type {
   ModelResponseServiceTierEvent,
   ModelResponseUsage,
@@ -1758,6 +1780,9 @@ export async function generateSessionTitle(
         provider: binding.provider,
         modelId: binding.modelId,
         residency: inferenceResidencyRequirement(settings),
+        ...("claudeProfile" in binding && binding.claudeProfile
+          ? { claudeProfile: binding.claudeProfile }
+          : {}),
       }
     : { model: options.model! };
   const result = await runSingleModelCall(target, {
@@ -1824,6 +1849,40 @@ function normalizeGeneratedSessionTitle(
 /** A trailing "_TITLE", "NO_TITLE" or "_NO_TITLE" after a title, with any closing punctuation. */
 const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
 
+type SummarizeForCompactionBaseOptions = {
+  client?: OpenAI;
+  provider?: ResolvedModelProvider;
+  maxOutputTokens?: number;
+  model?: string;
+  /** The model's resolved Claude profile (a live definition's); omitted: the compiled one. */
+  claudeProfile?: ClaudeNativeModelProfile;
+  promptCacheKey?: string;
+  systemInstructions?: string;
+  signal?: AbortSignal;
+  onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
+};
+
+type PreparedCompactionPrefix = Omit<ModelRequest, "input">;
+
+/**
+ * Options for {@link summarizeForCompaction}. A Chat Completions checkpoint on
+ * the agent's prepared prefix also needs `routeModel`, the Model the turn's
+ * ordinary requests use on this route: the checkpoint is sent through it, so
+ * it serializes exactly as the ordinary requests do. Responses and Anthropic
+ * Messages build their prepared checkpoint without it.
+ */
+export type SummarizeForCompactionRouteOptions =
+  | {
+      api?: Exclude<ModelProviderApi, "chat">;
+      preparedRequest?: PreparedCompactionPrefix;
+      routeModel?: Model;
+    }
+  | { api: "chat"; preparedRequest?: undefined; routeModel?: Model }
+  | { api: "chat"; preparedRequest: PreparedCompactionPrefix; routeModel: Model };
+
+export type SummarizeForCompactionOptions = SummarizeForCompactionBaseOptions &
+  SummarizeForCompactionRouteOptions;
+
 /**
  * Run the compaction summarizer as one plain, tool-less, non-streaming model
  * call against the resolved provider. `input` is the active history plus
@@ -1832,6 +1891,8 @@ const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
  * It is a single summary call: prepared Responses requests retain tool schemas
  * and provider settings for the existing prefix, but tool selection is disabled
  * and no tool execution loop or inline provider compaction runs.
+ * With a prepared request, every wire API summarizes on the agent's prepared
+ * prefix (Chat Completions through `routeModel`, the route's own chat model).
  *
  * Provider-aware: the summary always runs on the SAME provider that serves the
  * turn (registry providers can't summarize through OpenAI/Azure, and vice
@@ -1844,18 +1905,7 @@ const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
 export async function summarizeForCompaction(
   settings: Settings,
   input: Array<Record<string, unknown>>,
-  options: {
-    client?: OpenAI;
-    provider?: ResolvedModelProvider;
-    api?: ModelProviderApi;
-    maxOutputTokens?: number;
-    model?: string;
-    promptCacheKey?: string;
-    systemInstructions?: string;
-    preparedRequest?: Omit<ModelRequest, "input">;
-    signal?: AbortSignal;
-    onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
-  } = {},
+  options: SummarizeForCompactionOptions = {},
 ): Promise<string> {
   const client = options.client ?? buildOpenAIClientFromSettings(settings);
   const api = options.api ?? "responses";
@@ -1868,6 +1918,23 @@ export async function summarizeForCompaction(
   // Set when an endpoint refused the output cap and the summary was requested
   // without one; the summary is then held to the cap here instead.
   let outputCapDropped = false;
+  if (api === "chat" && options.preparedRequest) {
+    if (!options.routeModel) {
+      // The options type requires it; a caller that bypassed the type gets a
+      // classified checkpoint failure, never a turn-ending plain error.
+      throw new CompactionProviderResponseError({
+        stage: "chat_completion",
+        reason: "missing_route_model",
+      });
+    }
+    return await summarizeOnPreparedChatPrefix(input, {
+      preparedRequest: options.preparedRequest,
+      routeModel: options.routeModel,
+      maxOutputTokens: maxTokens,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.onUsage ? { onUsage: options.onUsage } : {}),
+    });
+  }
   if (api === "chat") {
     const transcript = renderCompactionPromptInputForChat(input);
     const requestCompletion = (outputCap: boolean) => {
@@ -1982,10 +2049,11 @@ export async function summarizeForCompaction(
       model,
       instrumentedModelFetch(
         provider.id,
-        globalThis.fetch,
+        withModelProviderConnections(globalThis.fetch),
         false,
         inferenceResidencyRequirement(settings),
       ),
+      options.claudeProfile,
     );
     const claudeRequest = (forbidToolCalls: boolean) =>
       anthropicCompactionRequest(input, {
@@ -2034,6 +2102,86 @@ export async function summarizeForCompaction(
     throw new EmptyCompactionSummaryError(compactionResponseDiagnostics(response, summary));
   }
   return outputCapDropped ? truncateCompactionSummary(summary, maxTokens) : summary;
+}
+
+/**
+ * A Chat Completions checkpoint on the agent's prepared prefix. It streams
+ * through the route's own chat model, as the ordinary requests do, so the
+ * system message, tools, settings and history serialize exactly as the chat's
+ * last request sent them; for Gemini through Antigravity that is the same
+ * system instruction, function declarations and contents. The request keeps
+ * the ordinary tool choice; if the model calls a tool instead of summarizing,
+ * it is asked once more with tool selection disabled, and partial text beside
+ * a tool call is never accepted as the summary.
+ *
+ * The request also keeps the ordinary output cap (see chatCompactionRequest),
+ * so the stored summary is held to the compaction output budget here. Only a
+ * `stop` finish is a summary: `length`, `content_filter` or any other finish
+ * preserves the active history, as the standalone checkpoint does.
+ */
+async function summarizeOnPreparedChatPrefix(
+  input: Array<Record<string, unknown>>,
+  options: {
+    preparedRequest: Omit<ModelRequest, "input">;
+    routeModel: Model;
+    maxOutputTokens: number;
+    signal?: AbortSignal;
+    onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
+  },
+): Promise<string> {
+  const model = options.routeModel;
+  const send = async (forbidToolCalls: boolean) => {
+    const request = chatCompactionRequest(input, {
+      preparedRequest: options.preparedRequest,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(forbidToolCalls ? { forbidToolCalls } : {}),
+    });
+    const response = await sendCompactionRequest(async () => {
+      let done: ModelResponse | undefined;
+      for await (const event of model.getStreamedResponse(request)) {
+        if (event.type === "response_done") {
+          done = {
+            usage: Usage.fromJSON(
+              event.response.usage as NonNullable<Parameters<typeof Usage.fromJSON>[0]>,
+            ),
+            output: event.response.output,
+            responseId: event.response.id,
+            ...(event.response.providerData ? { providerData: event.response.providerData } : {}),
+          };
+        }
+      }
+      if (!done) throw new IncompleteChatCompletionError();
+      return done;
+    });
+    const usage = modelResponseUsageFromResponse(response);
+    if (usage) await options.onUsage?.(usage);
+    return response;
+  };
+  let response = await send(false);
+  if (compactionResponseCalledTool(response)) response = await send(true);
+  if (compactionResponseCalledTool(response)) {
+    throw new EmptyCompactionSummaryError({ stage: "checkpoint_response", reason: "tool_call" });
+  }
+  // The route's chat model reports the primary choice's finish reason. Like
+  // the standalone Chat Completions checkpoint, only `stop` is a summary.
+  const finishReason = (response.providerData as { finish_reason?: unknown } | undefined)
+    ?.finish_reason;
+  if (finishReason !== "stop") {
+    throw new EmptyCompactionSummaryError({
+      stage: "chat_completion",
+      reason: "non_stop_finish",
+      finishReason: ["length", "content_filter", "tool_calls", "function_call"].includes(
+        String(finishReason),
+      )
+        ? finishReason
+        : "unknown",
+    });
+  }
+  const summary = extractResponseOutputText(response).trim();
+  if (!summary) {
+    throw new EmptyCompactionSummaryError(compactionResponseDiagnostics(response, summary));
+  }
+  return truncateCompactionSummary(summary, options.maxOutputTokens);
 }
 
 /** Send one checkpoint request; any provider or transport failure becomes the content-free error. */
@@ -2768,6 +2916,12 @@ export type ConnectorActionToolCall = {
    * refusal name them. Absent when another floor set it.
    */
   minimumDecisionBy?: ConnectorActionAgentRule;
+  /**
+   * Opengeni's own in-process connector lists this tool as only reading
+   * (a remote server's own hints never set it). An agent setup's first
+   * look runs these without asking (see the worker's agent Can use).
+   */
+  onlyReads?: true;
   /**
    * This execution only tells the provider that the person declined the
    * question it asked mid-call (MCP elicitation); the ledger admits it once
@@ -5646,6 +5800,7 @@ function installMcpApprovalPolicy(
         accountLabel?: string | undefined;
         connector?: string;
         recommendsApproval: boolean;
+        onlyReads: boolean;
         readReview: ToolReviewReader;
         accountChoice: (
           toolName: string,
@@ -5671,11 +5826,13 @@ function installMcpApprovalPolicy(
             ? `${display.connector} · ${display.accountLabel}`
             : display.connector
           : display?.accountLabel;
+        const toolName = await server.unprefixedToolName(descriptor.name);
         identities.set(descriptor.name, {
           serverId: server.registryId,
-          toolName: await server.unprefixedToolName(descriptor.name),
+          toolName,
           inputSchema: descriptor.inputSchema,
           recommendsApproval: mcpToolRecommendsApproval(descriptor),
+          onlyReads: server.bridgeListsOnlyReads(toolName),
           readReview: (name, args, options) => server.reviewContext(name, args, options),
           accountChoice: (name, args) => server.accountParameterChoice(name, args),
           ...(descriptor.title ? { title: descriptor.title } : {}),
@@ -5735,6 +5892,7 @@ function installMcpApprovalPolicy(
           actionName: toolPolicyActionName(unprefixed, identity?.inputSchema, args),
           ...(legacyApproval ? { approvalMode: "session_mcp" as const } : {}),
           defaultDecision: recommendsApproval ? "ask" : "allow",
+          ...(identity?.onlyReads ? { onlyReads: true as const } : {}),
         };
       };
       serverCalls.set(unprefixed, connectorCall);
@@ -7330,6 +7488,11 @@ class DeferredPreparedMcpServer implements MCPServer {
     return target.unprefixedToolName(name);
   }
 
+  /** Only meaningful after listTools (see PrefixedMcpServer.bridgeListsOnlyReads). */
+  bridgeListsOnlyReads(toolName: string): boolean {
+    return this.preparedTarget?.bridgeListsOnlyReads(toolName) ?? false;
+  }
+
   /** Only meaningful after listTools; an unprepared server owns no first-party tool. */
   isFirstPartyCatalog(): boolean {
     return this.preparedTarget?.isFirstPartyCatalog() ?? false;
@@ -7415,6 +7578,18 @@ function fitMcpServerSelection(
     );
   }
   return tools.filter((tool) => kept.has(tool));
+}
+
+/** The turn can narrow the server allowlist. Undefined is unrestricted, [] allows nothing. */
+export function effectiveMcpAllowedTools(
+  server: Settings["mcpServers"][number],
+  tool: ToolRef,
+): string[] | undefined {
+  if (tool.allowedTools === undefined) return server.allowedTools;
+  const allowed = server.allowedTools;
+  return allowed === undefined
+    ? tool.allowedTools
+    : tool.allowedTools.filter((name) => allowed.includes(name));
 }
 
 export async function prepareAgentTools(
@@ -7536,17 +7711,9 @@ export async function prepareAgentTools(
         const eagerToolNames =
           Array.isArray(tool.eager) && tool.eager.length > 0 ? tool.eager : undefined;
         const firstRequestTools = tool.eager === true || eagerToolNames !== undefined;
+        const allowedTools = effectiveMcpAllowedTools(registeredConfig, tool);
         const config =
-          tool.allowedTools === undefined
-            ? registeredConfig
-            : {
-                ...registeredConfig,
-                allowedTools: tool.allowedTools.filter(
-                  (name) =>
-                    registeredConfig.allowedTools === undefined ||
-                    registeredConfig.allowedTools.includes(name),
-                ),
-              };
+          allowedTools === undefined ? registeredConfig : { ...registeredConfig, allowedTools };
         if (config.id === CODEX_APPS_MCP_SERVER_ID && !isCodexAppsMcpServer(config)) {
           throw new Error("Codex Apps server id is reserved for the canonical endpoint");
         }
@@ -8524,6 +8691,8 @@ async function prepareAttemptToolEnvironment(
           server.reviewContext(name, args, readOptions),
       ]),
     ),
+    (serverId, toolName) =>
+      serversByRegistryId.get(serverId)?.bridgeListsOnlyReads(toolName) ?? false,
   );
   const subjectId = options.subjectId ?? "worker:mcp-model";
   const secretArguments = createSecretArgumentResolver({ resolver: options.secretResolver });
@@ -8614,6 +8783,7 @@ function installAttemptConnectorActionGatewayLifecycle(
   connectorActionPolicy?: ConnectorActionPolicyHooks,
   accountLabels?: ReadonlyMap<string, McpAccountRouteLabel>,
   reviewReaders?: ReadonlyMap<string, ToolReviewReader>,
+  bridgeListsOnlyReads?: (serverId: string, toolName: string) => boolean,
 ): AttemptToolDefinition[] {
   const byIdentity = connectorActionBindingsByIdentity(bindings);
   // How a direct call of each tool is checked, so an update's paired read is
@@ -8640,6 +8810,12 @@ function installAttemptConnectorActionGatewayLifecycle(
     if (definition.lifecycle) {
       throw new Error(`Connector action tool already owns a lifecycle: ${definition.modelName}`);
     }
+    const onlyReads = bridgeListsOnlyReads?.(
+      definition.identity.serverId,
+      definition.identity.toolName,
+    )
+      ? { onlyReads: true as const }
+      : {};
     const call = binding
       ? binding.call
       : config!.connectionRef
@@ -8663,6 +8839,7 @@ function installAttemptConnectorActionGatewayLifecycle(
                 arguments_,
               ),
               defaultDecision: definition.approval === "human" ? "ask" : "allow",
+              ...onlyReads,
             };
           }
         : (approvalId: string, arguments_: unknown): ConnectorActionToolCall => ({
@@ -8678,6 +8855,7 @@ function installAttemptConnectorActionGatewayLifecycle(
             ),
             ...(legacyMcpApproval ? { approvalMode: "session_mcp" as const } : {}),
             defaultDecision: legacyMcpApproval ? "ask" : "allow",
+            ...onlyReads,
           });
     direct(definition.identity, call);
     return {
@@ -11756,16 +11934,21 @@ class AttemptDefinitionMcpServer implements MCPServer {
     // A name this server did not list (or left out this turn) is not found.
     const expectedIdentity = this.catalogIdentities.get(toolName)?.identity;
     if (expectedIdentity === undefined) throw new ToolGatewayToolNotFoundError();
-    return await this.resultCustomDataBridge.captureResult(args, async (cleanArgs) =>
-      environment.callModel({
-        modelName: toolName,
-        ...(sourceCallId === undefined ? {} : { sourceCallId }),
-        expectedIdentity,
-        arguments: cleanArgs ?? {},
-        subjectId: this.subjectId,
-        ...(meta === undefined ? {} : { transportMeta: meta }),
-        ...(options?.signal ? { signal: options.signal } : {}),
-      }),
+    // The bridge keeps the exact result; the SDK gets recording audio as a
+    // file, from the built-in recording tool only.
+    return withRecordingExcerptAudioForSdk(
+      await this.resultCustomDataBridge.captureResult(args, async (cleanArgs) =>
+        environment.callModel({
+          modelName: toolName,
+          ...(sourceCallId === undefined ? {} : { sourceCallId }),
+          expectedIdentity,
+          arguments: cleanArgs ?? {},
+          subjectId: this.subjectId,
+          ...(meta === undefined ? {} : { transportMeta: meta }),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        }),
+      ),
+      isRecordingAudioToolIdentity(this.catalogIdentities.get(toolName)),
     );
   }
 
@@ -12420,6 +12603,19 @@ export class PrefixedMcpServer implements MCPServer {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * True when Opengeni's own in-process bridge (trusted code, for example
+   * Gmail, Calendar or a Nango integration) lists `toolName` (unprefixed) as
+   * only reading. A remote server's own hints never count, including a remote
+   * tool a bridge passes through.
+   */
+  bridgeListsOnlyReads(toolName: string): boolean {
+    if (this.inner instanceof PrefixedMcpServer) return false;
+    const inner = this.inner;
+    if (!isLocalMcpBridgeServer(inner) || !this.readOnlyTools.has(toolName)) return false;
+    return inner.bridge.toolSurface === "static_reviewed" || inner.definesTool?.(toolName) === true;
   }
 
   /** True when the wrapped local bridge supplies its own model-visible result copy. */

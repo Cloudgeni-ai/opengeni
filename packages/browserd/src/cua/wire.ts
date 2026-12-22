@@ -48,11 +48,49 @@ export const Windows = z.object({
         // holds ordinary app windows and higher layers menus and overlays.
         z_index: z.number().int().nullish(),
         layer: z.number().int().nullish(),
+        // macOS: "window_sharing_indicator" marks the system's screen-sharing
+        // indicator, which CUA lists like a window, even on layer 0.
+        kind: z.string().max(64).nullish(),
       }),
     )
     .max(4096),
 });
 export type ListedWindow = z.infer<typeof Windows>["windows"][number];
+
+/** Whether a window CUA lists is one a person or an agent works in. The
+ * system's screen-sharing indicator is listed like a window and can sit in
+ * front of the document being shared; it is never one to act on. */
+export function isWorkWindow(window: ListedWindow): boolean {
+  return window.kind !== "window_sharing_indicator";
+}
+
+/** The windows of a CUA list_windows result that are work windows. */
+export function workWindows(data: unknown): ListedWindow[] {
+  return Windows.parse(data).windows.filter(isWorkWindow);
+}
+
+/** How far a value CUA wrote is known to have been taken by its app, when
+ * that is less than CUA confirming the write itself: "not_committed" is an
+ * edit CUA could not end, or one whose value the app replaced when it ended;
+ * "unproven" is a value whose only evidence is the field reading it back,
+ * which a field bound to the app's data does whether or not the app took it. */
+export type ValueCommit = "not_committed" | "unproven";
+
+/** The ValueCommit of a CUA result's `committed` field, or null when CUA
+ * reported the edit committed or reported nothing about it. */
+export function valueCommit(committed: unknown): ValueCommit | null {
+  return committed === "not_committed" || committed === "unproven" ? committed : null;
+}
+
+/** The weaker of two ValueCommits: one not committed outweighs one unproven. */
+export function weakerCommit(
+  current: ValueCommit | null,
+  next: ValueCommit | null,
+): ValueCommit | null {
+  return current === "not_committed" || next === "not_committed"
+    ? "not_committed"
+    : (current ?? next);
+}
 export const Element = z.object({
   element_index: id,
   element_token: z.string().max(256).optional(),
@@ -206,6 +244,9 @@ const RunStepsReport = z.object({
         /** What the step's tool could confirm about its effect: "unverifiable"
          * is input it sent with nothing confirming the app took it. */
         effect: z.string().max(64).optional(),
+        /** Whether the value the step wrote was taken by its app (see
+         * ValueCommit); absent when the step wrote no value. */
+        committed: z.string().max(64).nullish(),
         /** The element the step's lookup found. `stand_in` is set when no
          * element had the role named and the one element of a role pressed
          * alike with that exact name was used: its own role and label. */
@@ -235,6 +276,9 @@ export type RunStepsOutcome =
       /** The steps, by index in the call, whose input CUA sent with nothing
        * confirming the app took it. */
       unconfirmed: number[];
+      /** Each step's ValueCommit, by index in the call: null for a step
+       * that wrote no value or whose value CUA reported committed. */
+      commits: (ValueCommit | null)[];
     }
   | {
       kind: "stopped";
@@ -303,6 +347,9 @@ export async function runSteps(
       standIns: standIns(total),
       unconfirmed: report.steps.flatMap((step, index) =>
         step.effect === "unverifiable" ? [index] : [],
+      ),
+      commits: Array.from({ length: total }, (_, index) =>
+        valueCommit(report.steps[index]?.committed),
       ),
     };
   }

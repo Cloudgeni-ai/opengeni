@@ -205,11 +205,10 @@ async function world(options: { operations?: VaultProviderOperations } = {}) {
       if (controls.gate) await controls.gate;
       const vaults = await fake.listVaults(ctx);
       if (controls.freshness) ctx.onFreshness?.(controls.freshness);
-      return vaults.map(
-        (vault): ProviderVault =>
-          controls.readOnlyVaults.has(vault.externalVaultId)
-            ? { ...vault, writeAccess: "read_only" }
-            : vault,
+      return vaults.map((vault): ProviderVault =>
+        controls.readOnlyVaults.has(vault.externalVaultId)
+          ? { ...vault, writeAccess: "read_only" }
+          : vault,
       );
     },
     async readFields(ctx, externalVaultId, externalItemId, externalFieldIds) {
@@ -852,7 +851,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       );
       expect(removal.details).toMatchObject({ operation: "removeField" });
       const archive = await refusal(
-        w.service.archiveForAgent(w.principal, { reference: "Company/Company card" }),
+        w.service.deleteForAgent(w.principal, { reference: "Company/Company card" }),
       );
       expect(archive.details).toMatchObject({ operation: "archiveItem" });
 
