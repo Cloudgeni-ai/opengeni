@@ -98,7 +98,7 @@ import type { ComposerQueuedRecall } from "../hooks/use-queued-prompt-recall";
 import { cn } from "../lib/cn";
 import { inertProps } from "../lib/inert";
 import { useErrorMessage } from "../lib/error-message";
-import { formatClockTime } from "../lib/format";
+import { formatClockTime } from "../lib/clock-time";
 import {
   countAuthoritativeQueuedTurns,
   QUEUE_REPLACE_DRAFT_COPY,

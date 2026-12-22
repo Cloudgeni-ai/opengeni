@@ -39,8 +39,8 @@ import type { SubscriptionCoreTurn } from "./turn-context";
 import {
   reconcileCoreCapacityWait,
   type CapacityWaitBinding,
-  type CoreWaitBinding,
 } from "../subscription-core-codex-waits";
+import { type CoreWaitBinding } from "../subscription-core-codex-wait-binding";
 import {
   subscriptionCapacityArmingDiagnostic,
   subscriptionCapacityArmingFailure,

@@ -4,7 +4,6 @@ import * as coreApi from "@opengeni/core";
 import * as events from "@opengeni/events";
 import { createCodexCapacityActivities } from "../src/activities/codex-capacity";
 import {
-  CODEX_CORE_WAIT_BINDING,
   CORE_CODEX_WAKE_DELIVERY_MAX_ATTEMPTS,
   coreCodexWakeRetryDelayMs,
   deliverSubscriptionCoreCodexWakes,
@@ -12,6 +11,7 @@ import {
   reconcileCoreCodexCapacityWait,
   wakeSubscriptionCoreCodexWaitersAndDeliver,
 } from "../src/activities/subscription-core-codex-waits";
+import { CODEX_CORE_WAIT_BINDING } from "../src/activities/subscription-core-codex-wait-binding";
 import { XAI_CORE_WAIT_BINDING } from "../src/activities/subscription-core-xai-waits";
 import * as xaiQuota from "../src/activities/subscription-core-xai-quota";
 import * as codexQuota from "../src/activities/subscription-core-codex-quota";

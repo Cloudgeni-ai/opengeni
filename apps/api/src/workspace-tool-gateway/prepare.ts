@@ -102,6 +102,7 @@ import {
 } from "./authorization";
 import { ToolReviewAuthNeededError, toolServerUnreachableError } from "./errors";
 import type { PreparedWorkspaceToolGateway, WorkspaceToolGatewayAuthorization } from "./types";
+import { allGatewayToolRefs } from "./tool-refs";
 
 export async function prepareWorkspaceToolGateway(
   routeDeps: ApiRouteDeps,
@@ -1109,14 +1110,6 @@ export function workspaceToolGatewayDefinitionFilter(
 
 function workspaceToolGatewayIdentityKey(identity: ToolGatewayIdentity): string {
   return JSON.stringify([identity.serverId, identity.toolName]);
-}
-
-export function allGatewayToolRefs(settings: Settings): ToolRef[] {
-  return settings.mcpServers.map((server) => ({
-    kind: "mcp" as const,
-    id: server.id,
-    ...(server.connectionRef ? { optional: true } : {}),
-  }));
 }
 
 const FIRST_PARTY_GATEWAY_SERVER_IDS: ReadonlySet<string> = new Set(["opengeni", "files", "docs"]);

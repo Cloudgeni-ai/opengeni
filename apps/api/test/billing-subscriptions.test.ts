@@ -18,11 +18,8 @@ import {
   serializedStripeCustomer,
   type StripeCustomerTransaction,
 } from "../src/billing-stripe-customer";
-import {
-  registerBillingRoutes,
-  requireSelectedAccount,
-  stripeCheckoutCreditDecision,
-} from "../src/routes/billing";
+import { registerBillingRoutes, stripeCheckoutCreditDecision } from "../src/routes/billing";
+import { requireSelectedAccount } from "../src/routes/billing-stripe";
 
 const accountId = "7d6c2b1e-4a5f-4e3d-9c8b-1a2b3c4d5e6f";
 const requestKey = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

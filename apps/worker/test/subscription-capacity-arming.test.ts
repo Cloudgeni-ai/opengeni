@@ -9,7 +9,7 @@ import {
 } from "../src/activities/agent-turn/subscription-capacity-arming";
 import { parkCoreSubscriptionTurn } from "../src/activities/agent-turn/subscription-core-capacity";
 import type { CapacityPhaseDeps } from "../src/activities/agent-turn/codex-capacity";
-import type { CoreWaitBinding } from "../src/activities/subscription-core-codex-waits";
+import type { CoreWaitBinding } from "../src/activities/subscription-core-codex-wait-binding";
 
 const restorers: Array<{ mockRestore(): void }> = [];
 afterEach(() => {

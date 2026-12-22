@@ -72,7 +72,8 @@ import {
   authorizeOrganizationAdministrator,
   authorizeOrganizationIntegrationAdministration,
 } from "./organization-integration-policy";
-import { awsRoleProjection, integrationBody, newAwsExternalId } from "./workspace-integrations";
+import { integrationBody } from "./integration-body";
+import { awsRoleProjection, newAwsExternalId } from "./workspace-aws-role";
 
 const CLOUDS = new Set(["aws", "azure", "gcp"]);
 const CLOUD_STORES = {

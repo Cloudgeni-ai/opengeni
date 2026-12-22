@@ -68,7 +68,7 @@ export {
   tailPeek,
   unwrapMcpOutput,
 } from "./timeline/parsers";
-export { formatClockTime } from "./lib/format";
+export { formatClockTime } from "./lib/clock-time";
 export {
   applyPatchPresentation,
   askPresentation,

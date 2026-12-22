@@ -12,7 +12,7 @@ import {
   sessionChromeShouldOfferQueue,
   sessionChromeWaitPresentation,
 } from "../src/components/session-chrome";
-import { formatClockTime } from "../src/lib/format";
+import { formatClockTime } from "../src/lib/clock-time";
 import { sessionInputWait } from "../src/session-list-model";
 import type { ComposerOptimisticMessage, ComposerState } from "../src/hooks/use-composer";
 import type { UseGoalResult } from "../src/hooks/use-goal";

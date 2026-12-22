@@ -97,7 +97,8 @@ import {
   MessageSenderSlot,
   type RenderMessageSender,
 } from "../timeline/message-sender";
-import { formatClockTime, formatRelativeTime, truncate } from "../lib/format";
+import { formatRelativeTime, truncate } from "../lib/format";
+import { formatClockTime } from "../lib/clock-time";
 import { prefersReducedMotion } from "../lib/motion";
 import { copySelectionWithoutPageStyles } from "../lib/selection-clipboard";
 import {
