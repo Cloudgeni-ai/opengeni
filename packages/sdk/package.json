@@ -150,6 +150,10 @@
       "types": "./src/organization-private-session-settings.ts",
       "default": "./src/organization-private-session-settings.ts"
     },
+    "./custom-model-definitions": {
+      "types": "./src/custom-model-definitions.ts",
+      "default": "./src/custom-model-definitions.ts"
+    },
     "./organization-user-setup": {
       "types": "./src/organization-user-setup.ts",
       "default": "./src/organization-user-setup.ts"

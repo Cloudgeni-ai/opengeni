@@ -1883,6 +1883,10 @@ const SettingsSchema = z.object({
   resolvedOpenRouterModelsJson: z.string().optional(),
   resolvedOpperModelsJson: z.string().optional(),
   resolvedCodexModelsJson: z.string().optional(),
+  // The catalog document's `modelDefinitions` (database mode), or the code
+  // mode OPENGENI_MANAGED_MODELS_JSON `modelDefinitions`. Internal like the
+  // other resolved overlays.
+  resolvedModelDefinitionsJson: z.string().optional(),
   // Extra (non-built-in) model providers, declared by the host as a JSON
   // provider registry. Each entry carries its own base URL, API key, wire API
   // ("responses" | "chat") and the models it exposes. The models a client may
@@ -5048,6 +5052,165 @@ const ModelLogoUrlSchema = z
 // on the provider is ignored, never a catalog error.
 const ModelSupersedesSchema = z.string().min(1).max(256);
 
+/**
+ * Claude Messages wire features one model supports. Each is an existing
+ * runtime behaviour a model opts into; a wire feature the runtime has never
+ * implemented still needs code. See docs/model-providers.md, "Live model
+ * definitions".
+ */
+export const ClaudeModelProtocolSchema = z
+  .object({
+    /** Signed thinking is bound to the exact earlier prefix (`drop_block`, replay scope). */
+    prefixBoundThinking: z.boolean().optional(),
+    /** The model may write its notes between tool calls as progress-update thinking. */
+    progressUpdates: z.boolean().optional(),
+    /** The model accepts `role: "system"` messages inside `messages`. */
+    conversationSystemMessages: z.boolean().optional(),
+  })
+  .strict();
+export type ClaudeModelProtocol = z.infer<typeof ClaudeModelProtocolSchema>;
+
+const ModelDefinitionTokenCount = z.number().int().positive().max(100_000_000);
+
+type ModelDefinitionLimits = {
+  contextWindowTokens?: number | undefined;
+  effectiveContextWindowTokens?: number | undefined;
+  autoCompactTokenLimit?: number | undefined;
+  maxOutputTokens?: number | undefined;
+  reasoningEfforts?: readonly string[] | undefined;
+  defaultReasoningEffort?: string | null | undefined;
+};
+
+/** Consistency problems of one definition or of a resolved model, as path + message. */
+function modelDefinitionShapeProblems(
+  definition: ModelDefinitionLimits,
+): Array<{ path: string; message: string }> {
+  const problems: Array<{ path: string; message: string }> = [];
+  const window = definition.contextWindowTokens;
+  if (window !== undefined) {
+    if (
+      definition.effectiveContextWindowTokens !== undefined &&
+      definition.effectiveContextWindowTokens > window
+    )
+      problems.push({
+        path: "effectiveContextWindowTokens",
+        message: "the effective context window cannot exceed the context window",
+      });
+    if (
+      definition.autoCompactTokenLimit !== undefined &&
+      definition.autoCompactTokenLimit >= window
+    )
+      problems.push({
+        path: "autoCompactTokenLimit",
+        message: "the automatic compaction limit must be below the context window",
+      });
+    if (definition.maxOutputTokens !== undefined && definition.maxOutputTokens >= window)
+      problems.push({
+        path: "maxOutputTokens",
+        message: "the output limit must be below the context window",
+      });
+  }
+  const efforts = definition.reasoningEfforts;
+  if (efforts && new Set(efforts).size !== efforts.length)
+    problems.push({
+      path: "reasoningEfforts",
+      message: "reasoning efforts must be unique",
+    });
+  if (
+    efforts &&
+    definition.defaultReasoningEffort !== undefined &&
+    definition.defaultReasoningEffort !== null &&
+    !efforts.includes(definition.defaultReasoningEffort)
+  )
+    problems.push({
+      path: "defaultReasoningEffort",
+      message: "the default reasoning effort must be one of reasoningEfforts",
+    });
+  return problems;
+}
+
+const ModelDefinitionFieldsShape = {
+  label: z.string().min(1).max(256).optional(),
+  shortLabel: z.string().min(1).max(64).optional(),
+  logoUrl: ModelLogoUrlSchema.optional(),
+  contextWindowTokens: ModelDefinitionTokenCount.optional(),
+  effectiveContextWindowTokens: ModelDefinitionTokenCount.optional(),
+  autoCompactTokenLimit: ModelDefinitionTokenCount.optional(),
+  toolOutputTruncationTokens: ModelDefinitionTokenCount.optional(),
+  /** Claude Messages only: the model's own output limit (`max_tokens` cap). */
+  maxOutputTokens: ModelDefinitionTokenCount.optional(),
+  /** A complete V1 capability declaration that replaces the model's own. */
+  capabilities: ModelCapabilitiesV1Schema.optional(),
+  /** Patch on `capabilities.reasoning`: the efforts the model accepts ([] = none). */
+  reasoningEfforts: z.array(ReasoningEffort).max(16).optional(),
+  /** Patch on `capabilities.reasoning.defaultEffort`. */
+  defaultReasoningEffort: ReasoningEffort.nullable().optional(),
+  /** Claude Messages only: wire features this model supports. */
+  claude: ClaudeModelProtocolSchema.optional(),
+};
+
+function refineModelDefinition(definition: ModelDefinitionLimits, ctx: z.RefinementCtx): void {
+  for (const problem of modelDefinitionShapeProblems(definition))
+    ctx.addIssue({
+      code: "custom",
+      path: [problem.path],
+      message: problem.message,
+    });
+}
+
+/**
+ * A live model definition an organization or workspace stores on its own
+ * custom model. Every field is optional and wins over the deployment catalog
+ * and the compiled profile of the same model. Prices are never set here.
+ */
+export const ModelDefinitionSchema = z
+  .object(ModelDefinitionFieldsShape)
+  .strict()
+  .superRefine(refineModelDefinition);
+export type ModelDefinition = z.infer<typeof ModelDefinitionSchema>;
+
+/**
+ * A live model definition in the deployment catalog (`modelDefinitions`).
+ * Operators may also set the model's price, with the authority of
+ * OPENGENI_MODEL_PRICING_JSON.
+ */
+export const CatalogModelDefinitionSchema = z
+  .object({
+    ...ModelDefinitionFieldsShape,
+    pricing: z.union([ModelPricingSchema, ModelPricingScheduleSchema]).optional(),
+  })
+  .strict()
+  .superRefine(refineModelDefinition);
+export type CatalogModelDefinition = z.infer<typeof CatalogModelDefinitionSchema>;
+
+/** The `claude/<upstream id>` key that defines a Claude model on every Claude route. */
+export const CLAUDE_MODEL_DEFINITION_KEY_PREFIX = "claude/" as const;
+
+/**
+ * `modelDefinitions`: product model id (or `claude/<upstream id>`) to its
+ * live definition.
+ */
+export const ModelDefinitionsMapSchema = z
+  .record(
+    z
+      .string()
+      .min(1)
+      .max(512)
+      .regex(
+        /^[^\u0000-\u001f|]+$/u,
+        "model definition keys must not contain control characters or |",
+      ),
+    CatalogModelDefinitionSchema,
+  )
+  .superRefine((map, ctx) => {
+    if (Object.keys(map).length > 1_000)
+      ctx.addIssue({
+        code: "custom",
+        message: "at most 1000 model definitions",
+      });
+  });
+export type ModelDefinitionsMap = z.infer<typeof ModelDefinitionsMapSchema>;
+
 const RegistryModelSchema = z
   .object({
     id: z.string().min(1), // canonical Opengeni product id
@@ -5067,6 +5230,14 @@ const RegistryModelSchema = z
     hostedWebSearchContextSize: z.enum(["low", "medium", "high"]).optional(),
     capabilities: ModelCapabilitiesV1Schema.optional(),
     pricing: z.union([ModelPricingSchema, ModelPricingScheduleSchema]).optional(),
+    // Claude Messages only: the model's output limit and wire features. Absent
+    // keeps the compiled profile of the upstream model (CLAUDE_NATIVE_MODEL_PROFILES).
+    maxOutputTokens: ModelDefinitionTokenCount.optional(),
+    claude: ClaudeModelProtocolSchema.optional(),
+    // A tenant's own live definition of this model (an organization's or a
+    // workspace's custom model), applied over everything else. Set only by
+    // Opengeni's connection overlays; catalog documents refuse it.
+    definition: ModelDefinitionSchema.optional(),
     // Reference price of a model whose provider reports no cost (an Azure
     // deployment, an OpenAI-compatible endpoint): the catalogue model whose
     // list rate it shares, such as a deployment's base model, or its own
@@ -5739,6 +5910,7 @@ const DeploymentRegistryModelSchema = RegistryModelSchema.safeExtend({
   listPricingModelId: z.never().optional(),
   listPricing: z.never().optional(),
   listPricingAzureDeployment: z.never().optional(),
+  definition: z.never().optional(),
 }).strict();
 
 const DeploymentRegistryProviderSchema = RegistryProviderSchema.safeExtend({
@@ -5768,6 +5940,9 @@ const CodexCatalogModelSchema = RegistryModelSchema.safeExtend({
   capabilities: ModelCapabilitiesV1Schema,
   pricing: z.never().optional(),
   residency: z.never().optional(),
+  definition: z.never().optional(),
+  maxOutputTokens: z.never().optional(),
+  claude: z.never().optional(),
 })
   .strict()
   .superRefine((model, context) => {
@@ -5800,6 +5975,13 @@ export const ModelCatalogDocument = z
      * per-response reported cost, with the reviewed code snapshot (or
      * OPENGENI_MODEL_PRICING_JSON) as fallback/validation, never here. */
     opperModels: z.array(DeploymentOpperCatalogModelSchema).default([]),
+    /**
+     * Live definitions of models any provider offers, by product id or
+     * `claude/<upstream id>`: limits, efforts, capabilities, Claude wire
+     * features, labels and price. Each wins over the compiled profile.
+     * Definitions add no membership; a key no model uses is inert.
+     */
+    modelDefinitions: ModelDefinitionsMapSchema.default({}),
     modelNotes: z.record(z.string().min(1), ModelNote).default({}),
     billing: z.never().optional(),
     enabled: z.never().optional(),
@@ -6111,12 +6293,17 @@ function deploymentRegistryProvidersWithHostCredentials(
  * cost (Gateway/Opper), the reviewed code snapshot, and
  * OPENGENI_MODEL_PRICING_JSON, which boot validation requires for every
  * credits-billed product without a reviewed price.
+ *
+ * `modelDefinitions` carries the deployment's live model definitions (see
+ * CatalogModelDefinitionSchema). A definition's `pricing` is operator
+ * authority like OPENGENI_MODEL_PRICING_JSON: it prices the model it names.
  */
 export const ManagedModelsOverride = z
   .object({
     gatewayModels: z.array(DeploymentGatewayCatalogModelSchema).optional(),
     openrouterModels: z.array(OpenRouterCatalogModel).optional(),
     opperModels: z.array(DeploymentOpperCatalogModelSchema).optional(),
+    modelDefinitions: ModelDefinitionsMapSchema.optional(),
   })
   .strict()
   .superRefine((override, context) => {
@@ -6205,6 +6392,7 @@ export function applyModelCatalogDocument(settings: Settings, rawDocument: unkno
     resolvedOpperModelsJson: JSON.stringify(document.opperModels),
     resolvedCodexModelsJson:
       document.codexModels === undefined ? undefined : JSON.stringify(document.codexModels),
+    resolvedModelDefinitionsJson: JSON.stringify(document.modelDefinitions),
     modelNotesJson: JSON.stringify(document.modelNotes),
   };
   return resolved;
@@ -6347,6 +6535,13 @@ export interface ConfiguredModel {
   hostedWebSearch: boolean;
   /** Operator route setting; absent preserves the hosted-search SDK default. */
   hostedWebSearchContextSize?: "low" | "medium" | "high" | undefined;
+  /**
+   * The complete Claude Messages profile of a Claude model that a live
+   * definition names (`liveModelDefinitionFor`). The runtime sends requests
+   * by it. Absent: the compiled profile of the upstream model
+   * (`claudeNativeModelProfile`), exactly as before live definitions.
+   */
+  claudeProfile?: ClaudeNativeModelProfile | undefined;
 }
 
 /**
@@ -9740,6 +9935,7 @@ function gatewayRegistryProvider(
         customModels?: readonly {
           upstreamModelId: string;
           label?: string | null;
+          definition?: unknown;
         }[];
       },
 ): InternalRegistryProvider {
@@ -9804,9 +10000,11 @@ function gatewayRegistryProvider(
       upstreamIds.add(custom.upstreamModelId);
       productIds.add(productId);
       const reviewed = configuredByUpstream.get(custom.upstreamModelId);
+      const definition = storedModelDefinition(custom.definition, productId);
       models.push({
         id: productId,
         upstreamModelId: custom.upstreamModelId,
+        ...(definition ? { definition } : {}),
         label: custom.label?.trim() || reviewed?.label || custom.upstreamModelId,
         ...(reviewed?.shortLabel && !custom.label?.trim()
           ? { shortLabel: reviewed.shortLabel }
@@ -9853,6 +10051,7 @@ function openRouterRegistryProvider(
         customModels?: readonly {
           upstreamModelId: string;
           label?: string | null;
+          definition?: unknown;
         }[];
       },
 ): InternalRegistryProvider | null {
@@ -9919,9 +10118,11 @@ function openRouterRegistryProvider(
       upstreamIds.add(custom.upstreamModelId);
       productIds.add(productId);
       const reviewed = configuredByUpstream.get(custom.upstreamModelId);
+      const definition = storedModelDefinition(custom.definition, productId);
       models.push({
         id: productId,
         upstreamModelId: custom.upstreamModelId,
+        ...(definition ? { definition } : {}),
         aliases: [],
         label: custom.label?.trim() || reviewed?.label || custom.upstreamModelId,
         ...(reviewed?.shortLabel && !custom.label?.trim()
@@ -9978,6 +10179,7 @@ function opperRegistryProvider(
         customModels?: readonly {
           upstreamModelId: string;
           label?: string | null;
+          definition?: unknown;
         }[];
       },
 ): InternalRegistryProvider | null {
@@ -10046,9 +10248,11 @@ function opperRegistryProvider(
       upstreamIds.add(custom.upstreamModelId);
       productIds.add(productId);
       const reviewed = configuredByUpstream.get(custom.upstreamModelId);
+      const definition = storedModelDefinition(custom.definition, productId);
       models.push({
         id: productId,
         upstreamModelId: custom.upstreamModelId,
+        ...(definition ? { definition } : {}),
         aliases: [],
         label: custom.label?.trim() || reviewed?.label || custom.upstreamModelId,
         ...(reviewed?.shortLabel && !custom.label?.trim()
@@ -10242,7 +10446,11 @@ function scaledPricing(price: ModelPricing, factor: number): ModelPricing {
  * route's multiplier; for a Chat Completions model, its model card price at
  * the same multiplier.
  */
-export function bedrockModelPricing(upstreamModelId: string): ModelPricingScheduleV1 | undefined {
+export function bedrockModelPricing(
+  upstreamModelId: string,
+  /** The deployment's live definitions: a `claude/<base>` price replaces the compiled one. */
+  definitions: ModelDefinitionsMap = {},
+): ModelPricingScheduleV1 | undefined {
   const chat = bedrockChatModelProfile(upstreamModelId);
   if (chat) {
     const micros = (usd: number) => Math.round(usd * 1_000_000);
@@ -10261,7 +10469,16 @@ export function bedrockModelPricing(upstreamModelId: string): ModelPricingSchedu
   }
   const base = bedrockClaudeBaseModelId(upstreamModelId);
   const factor = bedrockPriceMultiplier(upstreamModelId);
-  const schedule = base === undefined ? undefined : reviewedModelListPricing[base];
+  const claudeKey = base === undefined ? undefined : `${CLAUDE_MODEL_DEFINITION_KEY_PREFIX}${base}`;
+  const livePricing =
+    claudeKey !== undefined && Object.hasOwn(definitions, claudeKey)
+      ? definitions[claudeKey]?.pricing
+      : undefined;
+  const schedule = livePricing
+    ? normalizeModelPricingSchedule(livePricing)
+    : base === undefined
+      ? undefined
+      : reviewedModelListPricing[base];
   if (!schedule || factor === undefined) return undefined;
   return {
     ...schedule,
@@ -10371,7 +10588,7 @@ function bedrockRegistryProviders(settings: Settings): InternalRegistryProvider[
           : scope === "geo"
             ? `${baseLabel} (${(geo && BEDROCK_GEO_LABELS[geo]) ?? geo})`
             : `${baseLabel} (${region})`;
-    const pricing = bedrockModelPricing(upstreamModelId);
+    const pricing = bedrockModelPricing(upstreamModelId, configuredModelDefinitions(settings));
     const residency = bedrockModelResidency(upstreamModelId, region);
     models.push({
       ...nativeClaudeModelDefinition(settings, {
@@ -10585,6 +10802,7 @@ export function withWorkspaceGatewayCatalogProvider(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   const providers = parseModelProvidersJson(settings.modelProvidersJson);
@@ -10612,6 +10830,7 @@ export function withWorkspaceGatewayCredential(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   if (!apiKey.trim()) {
@@ -10630,6 +10849,7 @@ export function withWorkspaceOpenRouterCatalogProvider(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   const providers = parseModelProvidersJson(settings.modelProvidersJson);
@@ -10654,6 +10874,7 @@ export function withWorkspaceOpenRouterCredential(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   if (!apiKey.trim()) {
@@ -10672,6 +10893,7 @@ export function withWorkspaceOpperCatalogProvider(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   const providers = parseModelProvidersJson(settings.modelProvidersJson);
@@ -10696,6 +10918,7 @@ export function withWorkspaceOpperCredential(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   if (!apiKey.trim()) {
@@ -10714,6 +10937,7 @@ export function withOrganizationOpperCatalogProvider(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   const providers = parseModelProvidersJson(settings.modelProvidersJson).filter(
@@ -10737,6 +10961,7 @@ export function withOrganizationOpperCredential(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   if (!apiKey.trim()) throw new Error("organization Opper credential is empty");
@@ -10797,6 +11022,7 @@ function organizationDirectRegistryProvider(
       upstreamModelId: string;
       label?: string | null;
       kind?: OrganizationCustomModelKind;
+      definition?: unknown;
     } & ConnectedModelListPrice)[];
     apiKey?: string;
     azureEntra?: AzureEntraProviderCredential;
@@ -10823,9 +11049,14 @@ function organizationDirectRegistryProvider(
     if ((model.kind ?? "chat") !== purpose) continue;
     if (seen.has(model.upstreamModelId)) continue;
     seen.add(model.upstreamModelId);
+    const definition = storedModelDefinition(
+      model.definition,
+      `${route.prefix}${model.upstreamModelId}`,
+    );
     models.push({
       id: `${route.prefix}${model.upstreamModelId}`,
       upstreamModelId: model.upstreamModelId,
+      ...(definition ? { definition } : {}),
       aliases: [],
       label: model.label?.trim() || model.upstreamModelId,
       capabilities: directOpenAIModelCapabilities(settings, {
@@ -10911,6 +11142,7 @@ export function withOrganizationDirectEmbeddingProvider(
       upstreamModelId: string;
       label?: string | null;
       kind?: OrganizationCustomModelKind;
+      definition?: unknown;
     } & ConnectedModelListPrice)[];
     apiKey?: string;
     azureEntra?: AzureEntraProviderCredential;
@@ -10942,7 +11174,7 @@ export function withOrganizationDirectCatalogProvider(
   provider: OrganizationDirectModelProvider,
   input: {
     endpoint?: string | null | undefined;
-    models: readonly { upstreamModelId: string; label?: string | null }[];
+    models: readonly { upstreamModelId: string; label?: string | null; definition?: unknown }[];
   },
 ): Settings {
   return withOrganizationDirectProvider(
@@ -10959,7 +11191,7 @@ export function withOrganizationDirectCredential(
   apiKey: string,
   input: {
     endpoint?: string | null | undefined;
-    models: readonly { upstreamModelId: string; label?: string | null }[];
+    models: readonly { upstreamModelId: string; label?: string | null; definition?: unknown }[];
   },
 ): Settings {
   if (!apiKey.trim()) throw new Error(`organization ${provider} credential is empty`);
@@ -10978,7 +11210,7 @@ export function withOrganizationAzureOpenAICatalogProvider(
   settings: Settings,
   input: {
     endpoint: string | null | undefined;
-    models: readonly { upstreamModelId: string; label?: string | null }[];
+    models: readonly { upstreamModelId: string; label?: string | null; definition?: unknown }[];
   },
 ): Settings {
   return withOrganizationDirectCatalogProvider(settings, "azure_openai", input);
@@ -10990,7 +11222,7 @@ export function withOrganizationAzureOpenAICredential(
   apiKey: string,
   input: {
     endpoint: string | null | undefined;
-    models: readonly { upstreamModelId: string; label?: string | null }[];
+    models: readonly { upstreamModelId: string; label?: string | null; definition?: unknown }[];
   },
 ): Settings {
   return withOrganizationDirectCredential(settings, "azure_openai", apiKey, input);
@@ -11007,7 +11239,7 @@ export function withOrganizationAzureOpenAIEntraCredential(
   azureEntra: AzureEntraProviderCredential,
   input: {
     endpoint: string | null | undefined;
-    models: readonly { upstreamModelId: string; label?: string | null }[];
+    models: readonly { upstreamModelId: string; label?: string | null; definition?: unknown }[];
   },
 ): Settings {
   const credential = AzureEntraProviderCredential.parse(azureEntra);
@@ -11228,6 +11460,7 @@ export function withOrganizationGatewayCatalogProvider(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   if (customModels.length === 0) return settings;
@@ -11250,6 +11483,7 @@ export function withOrganizationGatewayCredential(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   if (!apiKey.trim()) throw new Error("organization AI Gateway credential is empty");
@@ -11266,6 +11500,7 @@ export function withOrganizationOpenRouterCatalogProvider(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   const providers = parseModelProvidersJson(settings.modelProvidersJson).filter(
@@ -11289,6 +11524,7 @@ export function withOrganizationOpenRouterCredential(
   customModels: readonly {
     upstreamModelId: string;
     label?: string | null;
+    definition?: unknown;
   }[] = [],
 ): Settings {
   if (!apiKey.trim()) throw new Error("organization OpenRouter credential is empty");
@@ -12265,6 +12501,13 @@ function definitionVersionFor(
       ? {}
       : { hostedWebSearchContextSize: model.hostedWebSearchContextSize }),
     pricing: model.pricing ?? null,
+    // A live Claude profile is executable identity: it changes the request.
+    // Only a model a live definition names carries one, so every compiled
+    // model keeps its digest. Its compaction trigger stays outside, like the
+    // model's own `autoCompactTokenLimit` above.
+    ...(model.claudeProfile
+      ? { claudeProfile: claudeProfileDigestInput(model.claudeProfile) }
+      : {}),
     // Where an operator declares a route processes data is executable
     // identity: moving it fails accepted turns instead of silently moving them.
     // Only what moves processing is hashed, so re-verifying evidence keeps the
@@ -13387,25 +13630,33 @@ export function configuredModels(
           inputModalities: [...capabilities.inputModalities, "audio"],
         }).inputModalities;
       }
-      return finalizeConfiguredModel(settings, builtinProvider, {
-        id,
-        aliases: [],
-        label: productLabelForModelId(id),
-        providerId: builtinId,
-        providerLabel: builtinLabel,
-        api: "responses" as const,
-        upstreamModelId: id,
-        deployment: { upstreamModelId: id, wireApi: "responses" },
-        credentialSource: builtinProvider.credentialSource,
-        billing: builtinProvider.billing,
-        residency: builtinModelResidency(settings, id),
-        capabilities,
-        ...(pricingSchedules[id] === undefined ? {} : { pricing: pricingSchedules[id] }),
-        ...builtinContextLimitsForModel(settings, id),
-        toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
-        reasoningEffort: capabilities.reasoning.runnable,
-        hostedWebSearch: capabilities.hostedTools.webSearch.runnable,
-      });
+      return finalizeConfiguredModel(
+        settings,
+        builtinProvider,
+        applyLiveModelDefinition(
+          settings,
+          {
+            id,
+            aliases: [],
+            label: productLabelForModelId(id),
+            providerId: builtinId,
+            providerLabel: builtinLabel,
+            api: "responses" as const,
+            upstreamModelId: id,
+            deployment: { upstreamModelId: id, wireApi: "responses" },
+            credentialSource: builtinProvider.credentialSource,
+            billing: builtinProvider.billing,
+            residency: builtinModelResidency(settings, id),
+            capabilities,
+            ...(pricingSchedules[id] === undefined ? {} : { pricing: pricingSchedules[id] }),
+            ...builtinContextLimitsForModel(settings, id),
+            toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
+            reasoningEffort: capabilities.reasoning.runnable,
+            hostedWebSearch: capabilities.hostedTools.webSearch.runnable,
+          },
+          {},
+        ),
+      );
     });
   for (const provider of parsedRegistry) {
     const providerLabel = provider.label ?? provider.id;
@@ -13422,47 +13673,63 @@ export function configuredModels(
           });
       const upstreamModelId = model.upstreamModelId ?? model.id;
       out.push(
-        finalizeConfiguredModel(settings, resolvedProvider, {
-          id: model.id,
-          aliases: [...(model.aliases ?? [])],
-          label: model.label ?? productLabelForModelId(model.id),
-          ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
-          ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),
-          providerId: provider.id,
-          providerLabel,
-          api: provider.api,
-          upstreamModelId,
-          deployment: { upstreamModelId, wireApi: provider.api },
-          credentialSource: resolvedProvider.credentialSource,
-          billing: resolvedProvider.billing,
-          residency: registryModelResidency(provider, {
-            ...model,
-            upstreamModelId,
-          }),
-          capabilities,
-          ...(pricingSchedules[model.id] === undefined
-            ? {}
-            : { pricing: pricingSchedules[model.id] }),
-          ...(model.contextWindowTokens === undefined
-            ? {}
-            : { contextWindowTokens: model.contextWindowTokens }),
-          ...(model.effectiveContextWindowTokens === undefined
-            ? {}
-            : {
-                effectiveContextWindowTokens: model.effectiveContextWindowTokens,
+        finalizeConfiguredModel(
+          settings,
+          resolvedProvider,
+          applyLiveModelDefinition(
+            settings,
+            {
+              id: model.id,
+              aliases: [...(model.aliases ?? [])],
+              label: model.label ?? productLabelForModelId(model.id),
+              ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
+              ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),
+              providerId: provider.id,
+              providerLabel,
+              api: provider.api,
+              upstreamModelId,
+              deployment: { upstreamModelId, wireApi: provider.api },
+              credentialSource: resolvedProvider.credentialSource,
+              billing: resolvedProvider.billing,
+              residency: registryModelResidency(provider, {
+                ...model,
+                upstreamModelId,
               }),
-          ...(model.autoCompactTokenLimit === undefined
-            ? {}
-            : { autoCompactTokenLimit: model.autoCompactTokenLimit }),
-          ...(model.toolOutputTruncationTokens === undefined
-            ? {}
-            : { toolOutputTruncationTokens: model.toolOutputTruncationTokens }),
-          reasoningEffort: capabilities.reasoning.runnable,
-          hostedWebSearch: capabilities.hostedTools.webSearch.runnable,
-          ...(model.hostedWebSearchContextSize === undefined
-            ? {}
-            : { hostedWebSearchContextSize: model.hostedWebSearchContextSize }),
-        }),
+              capabilities,
+              ...(pricingSchedules[model.id] === undefined
+                ? {}
+                : { pricing: pricingSchedules[model.id] }),
+              ...(model.contextWindowTokens === undefined
+                ? {}
+                : { contextWindowTokens: model.contextWindowTokens }),
+              ...(model.effectiveContextWindowTokens === undefined
+                ? {}
+                : {
+                    effectiveContextWindowTokens: model.effectiveContextWindowTokens,
+                  }),
+              ...(model.autoCompactTokenLimit === undefined
+                ? {}
+                : { autoCompactTokenLimit: model.autoCompactTokenLimit }),
+              ...(model.toolOutputTruncationTokens === undefined
+                ? {}
+                : {
+                    toolOutputTruncationTokens: model.toolOutputTruncationTokens,
+                  }),
+              reasoningEffort: capabilities.reasoning.runnable,
+              hostedWebSearch: capabilities.hostedTools.webSearch.runnable,
+              ...(model.hostedWebSearchContextSize === undefined
+                ? {}
+                : {
+                    hostedWebSearchContextSize: model.hostedWebSearchContextSize,
+                  }),
+            },
+            {
+              maxOutputTokens: model.maxOutputTokens,
+              claude: model.claude,
+              definition: model.definition,
+            },
+          ),
+        ),
       );
     }
   }
@@ -14234,13 +14501,33 @@ export function configuredModelPricingSchedules(
     ]),
   );
   const registry: Record<string, ModelPricingScheduleV1> = {};
+  // A live catalog definition's price wins over every other source.
+  const live: Record<string, ModelPricingScheduleV1> = {};
+  const definitions = configuredModelDefinitions(settings);
+  const hasDefinitions = Object.keys(definitions).length > 0;
   for (const provider of configuredRegistryProviders(settings)) {
     for (const model of provider.models) {
       if (model.pricing) {
         registry[model.id] = normalizeModelPricingSchedule(model.pricing);
       }
+      // A product-id definition prices that model; a `claude/<upstream>`
+      // definition's price is the model's list price on every Claude route
+      // (reviewedProviderModelPricing), as a compiled Claude price is.
+      const pricing =
+        hasDefinitions && Object.hasOwn(definitions, model.id)
+          ? definitions[model.id]?.pricing
+          : undefined;
+      if (pricing) live[model.id] = normalizeModelPricingSchedule(pricing);
     }
   }
+  if (hasDefinitions)
+    for (const id of uniqueValues([
+      settings.openaiModel,
+      ...splitCsv(settings.openaiAllowedModels),
+    ])) {
+      const pricing = Object.hasOwn(definitions, id) ? definitions[id]?.pricing : undefined;
+      if (pricing && live[id] === undefined) live[id] = normalizeModelPricingSchedule(pricing);
+    }
   const configured = Object.fromEntries(
     Object.entries(parseModelPricingJson(settings.modelPricingJson)).map(([model, pricing]) => [
       model,
@@ -14251,6 +14538,7 @@ export function configuredModelPricingSchedules(
     ...defaults,
     ...registry,
     ...configured,
+    ...live,
   };
 }
 
@@ -14404,7 +14692,10 @@ export type DeploymentModelListPriceTarget = {
 export function deploymentModelListPriceTargets(
   settings: Settings,
 ): DeploymentModelListPriceTarget[] {
-  const unpriced = { ...settings, organizationDeploymentModelListPrices: undefined };
+  const unpriced = {
+    ...settings,
+    organizationDeploymentModelListPrices: undefined,
+  };
   const schedules = configuredModelListPricingSchedules(unpriced);
   const charged = servedModelPricingSchedules(unpriced);
   const providers = new Map(
@@ -14666,7 +14957,7 @@ function reviewedProviderModelPricing(
     case "claude-subscription-workspace":
     case "claude-subscription-organization":
     case "claude-subscription":
-      if (claudeNativeModelProfile(upstream)) {
+      if (claudeModelIsDefined(settings, upstream)) {
         priceId = upstream;
         nativeClaude = true;
       }
@@ -14716,7 +15007,7 @@ function reviewedProviderModelPricing(
       } else if (
         provider.api === "anthropic-messages" &&
         provider.baseUrl.replace(/\/$/u, "") === "https://api.anthropic.com/v1" &&
-        claudeNativeModelProfile(upstream)
+        claudeModelIsDefined(settings, upstream)
       ) {
         priceId = upstream;
         nativeClaude = true;
@@ -14726,10 +15017,17 @@ function reviewedProviderModelPricing(
       return undefined;
   }
   if (!priceId) return undefined;
+  // A live `claude/<upstream>` definition's price is that Claude model's list price.
+  const definitions = nativeClaude ? configuredModelDefinitions(settings) : {};
+  const claudeKey = nativeClaude ? claudeModelDefinitionKey(upstream) : "";
+  const livePricing = Object.hasOwn(definitions, claudeKey)
+    ? definitions[claudeKey]?.pricing
+    : undefined;
   // Explicit upstream overrides retain the existing Codex comparison behavior;
   // a product-ID override or inline registry rate still has higher precedence.
-  if (configured[priceId]) return configured[priceId];
+  if (!livePricing && configured[priceId]) return configured[priceId];
   const schedule =
+    (livePricing ? normalizeModelPricingSchedule(livePricing) : undefined) ??
     reviewedModelListPricing[priceId] ??
     defaultModelPricing[priceId] ??
     (priceId === DEFAULT_OPENROUTER_MODEL_ID ? reviewedFreeOpenRouterListPricing : undefined);
@@ -15196,7 +15494,7 @@ function nativeClaudeListWriteContext(
     const published = reviewedModelListPricing[upstream]?.default;
     if (
       !official ||
-      !claudeNativeModelProfile(upstream) ||
+      !claudeModelIsDefined(settings, upstream) ||
       !published?.cacheWriteMicrosPerMillionTokens ||
       model.pricing ||
       overrides[modelId] !== undefined ||
@@ -18394,6 +18692,16 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
 export function validateModelCatalogSettings(
   settings: Settings,
   source: NodeJS.ProcessEnv = process.env,
+  options: {
+    /**
+     * Refuse a catalog whose live model definitions have problems. Catalog
+     * writes (`model-catalog:upsert`) set it. It defaults to true in code
+     * mode, whose definitions come from this deploy's environment, and to
+     * false in database mode, so a stored definition that a later release
+     * stops accepting is skipped with a warning instead of stopping boot.
+     */
+    refuseInvalidModelDefinitions?: boolean;
+  } = {},
 ): ConfiguredModel[] {
   const costPolicy = configuredModelCostPolicy(settings);
   const notes = configuredModelNotes(settings);
@@ -18488,6 +18796,24 @@ export function validateModelCatalogSettings(
   // aliases, definition digests, and capability/pricing normalization are
   // validated even when managed billing is disabled.
   const models = configuredModels(settings, source);
+  // Reading skips an invalid live definition with a warning (the compiled
+  // one stays). A catalog write that carries one is refused, and so is
+  // OPENGENI_MANAGED_MODELS_JSON in code mode: the operator wrote it for
+  // this deploy. A stored database catalog only warns at boot.
+  const refuseInvalidModelDefinitions =
+    options.refuseInvalidModelDefinitions ?? settings.modelCatalogSource === "code";
+  const definedLive =
+    Object.keys(configuredModelDefinitions(settings)).length > 0 ||
+    registryProviders.some((provider) =>
+      provider.models.some(
+        (model) => model.maxOutputTokens !== undefined || model.claude !== undefined,
+      ),
+    );
+  if (refuseInvalidModelDefinitions && definedLive) {
+    const definitionProblems = modelDefinitionProblems(settings, source);
+    if (definitionProblems.length > 0)
+      throw new Error(`Invalid live model definitions: ${definitionProblems.join("; ")}`);
+  }
   const defaultCatalogSettings = settingsForTurnExecutionPolicy(settings, settings.openaiModel);
   const policy = settings.creditPromotionPolicy;
   const promotionalModelIds = new Set([
@@ -19027,101 +19353,99 @@ export const CLAUDE_CONNECTION_KINDS = ["anthropic", "claude_subscription"] as c
 export type ClaudeConnectionKind = (typeof CLAUDE_CONNECTION_KINDS)[number];
 // Per-model native Messages controls. Unknown IDs never inherit adaptive
 // thinking merely because they share a provider with a supported model.
-const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
-  Record<
-    string,
-    Readonly<{
-      efforts: readonly ReasoningEffort[];
-      defaultEffort: ReasoningEffort | null;
-      contextWindowTokens: number;
-      maxOutputTokens: number;
-      autoCompactTokenLimit?: number;
-      prefixBoundThinking?: boolean;
-      /**
-       * The model may write its notes for the person between tool calls as
-       * progress-update `thinking` blocks instead of `text` blocks. Requests
-       * ask for summarized thinking, so such a note comes back only as a
-       * summary; its signature tells it apart from reasoning.
-       */
-      progressUpdates?: boolean;
-      /**
-       * The model accepts `role: "system"` messages inside `messages`
-       * (mid-conversation system messages). Others, and models without a
-       * profile, refuse them with HTTP 400 on every platform.
-       * https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
-       */
-      conversationSystemMessages?: boolean;
-    }>
-  >
-> = Object.fromEntries([
-  ...[
-    ["claude-fable-5-2", "high"],
-    ["claude-opus-5-6", "medium"],
-    ["claude-sonnet-5-6", "medium"],
-    ["claude-opus-5-5", "medium"],
-    ["claude-sonnet-5-5", "medium"],
-    ["claude-haiku-5-5", "medium"],
-    ["claude-opus-5", "high"],
-    ["claude-sonnet-5", "high"],
-    ["claude-opus-4-8", "high"],
-    ["claude-opus-4-7", "xhigh"],
-  ].map(([id, defaultEffort]) => [
-    id,
-    {
-      efforts: ["low", "medium", "high", "xhigh", "max"],
-      defaultEffort,
-      contextWindowTokens: 1_000_000,
-      maxOutputTokens: 128_000,
-      // Fable 5.2 binds its thinking to the exact earlier prefix on every
-      // account and writes progress updates between tool calls.
-      // https://platform.claude.com/docs/en/models/fable-5-2/migration-guide
-      // Opus and Sonnet 5.6 keep Opus 5.5's thinking, progress-update and
-      // system-message behaviour.
-      // https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
-      prefixBoundThinking:
-        id === "claude-fable-5-2" ||
+/** A Claude model's native Messages controls: efforts, limits and wire features. */
+export type ClaudeNativeModelProfile = Readonly<{
+  efforts: readonly ReasoningEffort[];
+  defaultEffort: ReasoningEffort | null;
+  contextWindowTokens: number;
+  maxOutputTokens: number;
+  autoCompactTokenLimit?: number;
+  prefixBoundThinking?: boolean;
+  /**
+   * The model may write its notes for the person between tool calls as
+   * progress-update `thinking` blocks instead of `text` blocks. Requests
+   * ask for summarized thinking, so such a note comes back only as a
+   * summary; its signature tells it apart from reasoning.
+   */
+  progressUpdates?: boolean;
+  /**
+   * The model accepts `role: "system"` messages inside `messages`
+   * (mid-conversation system messages). Others, and models without a
+   * profile, refuse them with HTTP 400 on every platform.
+   * https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+   */
+  conversationSystemMessages?: boolean;
+}>;
+const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<Record<string, ClaudeNativeModelProfile>> =
+  Object.fromEntries([
+    ...[
+      ["claude-fable-5-2", "high"],
+      ["claude-opus-5-6", "medium"],
+      ["claude-sonnet-5-6", "medium"],
+      ["claude-opus-5-5", "medium"],
+      ["claude-sonnet-5-5", "medium"],
+      ["claude-haiku-5-5", "medium"],
+      ["claude-opus-5", "high"],
+      ["claude-sonnet-5", "high"],
+      ["claude-opus-4-8", "high"],
+      ["claude-opus-4-7", "xhigh"],
+    ].map(([id, defaultEffort]) => [
+      id,
+      {
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort,
+        contextWindowTokens: 1_000_000,
+        maxOutputTokens: 128_000,
+        // Fable 5.2 binds its thinking to the exact earlier prefix on every
+        // account and writes progress updates between tool calls.
+        // https://platform.claude.com/docs/en/models/fable-5-2/migration-guide
+        // Opus and Sonnet 5.6 keep Opus 5.5's thinking, progress-update and
+        // system-message behaviour.
+        // https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
+        prefixBoundThinking:
+          id === "claude-fable-5-2" ||
+          id === "claude-opus-5-6" ||
+          id === "claude-sonnet-5-6" ||
+          id === "claude-opus-5-5" ||
+          id === "claude-sonnet-5-5" ||
+          id === "claude-haiku-5-5",
+        ...(id === "claude-fable-5-2" ||
         id === "claude-opus-5-6" ||
         id === "claude-sonnet-5-6" ||
         id === "claude-opus-5-5" ||
-        id === "claude-sonnet-5-5" ||
-        id === "claude-haiku-5-5",
-      ...(id === "claude-fable-5-2" ||
-      id === "claude-opus-5-6" ||
-      id === "claude-sonnet-5-6" ||
-      id === "claude-opus-5-5" ||
-      id === "claude-sonnet-5-5"
-        ? { progressUpdates: true }
-        : {}),
-      // Every model in this group except Sonnet 5 and Opus 4.7.
-      ...(id === "claude-sonnet-5" || id === "claude-opus-4-7"
-        ? {}
-        : { conversationSystemMessages: true }),
-      ...(id === "claude-haiku-5-5"
-        ? { autoCompactTokenLimit: 95_000 }
-        : id === "claude-opus-5-6" || id === "claude-opus-5-5" || id === "claude-fable-5-2"
-          ? { autoCompactTokenLimit: OPUS_5_5_AUTO_COMPACT_TOKEN_LIMIT }
+        id === "claude-sonnet-5-5"
+          ? { progressUpdates: true }
           : {}),
-    },
-  ]),
-  ...["claude-opus-4-6", "claude-sonnet-4-6"].map((id) => [
-    id,
-    {
-      efforts: ["low", "medium", "high", "max"],
-      defaultEffort: "high",
-      contextWindowTokens: 1_000_000,
-      maxOutputTokens: 128_000,
-    },
-  ]),
-  [
-    "claude-haiku-4-5-20251001",
-    {
-      efforts: [],
-      defaultEffort: null,
-      contextWindowTokens: 200_000,
-      maxOutputTokens: 64_000,
-    },
-  ],
-]);
+        // Every model in this group except Sonnet 5 and Opus 4.7.
+        ...(id === "claude-sonnet-5" || id === "claude-opus-4-7"
+          ? {}
+          : { conversationSystemMessages: true }),
+        ...(id === "claude-haiku-5-5"
+          ? { autoCompactTokenLimit: 95_000 }
+          : id === "claude-opus-5-6" || id === "claude-opus-5-5" || id === "claude-fable-5-2"
+            ? { autoCompactTokenLimit: OPUS_5_5_AUTO_COMPACT_TOKEN_LIMIT }
+            : {}),
+      },
+    ]),
+    ...["claude-opus-4-6", "claude-sonnet-4-6"].map((id) => [
+      id,
+      {
+        efforts: ["low", "medium", "high", "max"],
+        defaultEffort: "high",
+        contextWindowTokens: 1_000_000,
+        maxOutputTokens: 128_000,
+      },
+    ]),
+    [
+      "claude-haiku-4-5-20251001",
+      {
+        efforts: [],
+        defaultEffort: null,
+        contextWindowTokens: 200_000,
+        maxOutputTokens: 64_000,
+      },
+    ],
+  ]);
 export function claudeNativeModelProfile(upstreamModelId: string) {
   if (Object.hasOwn(CLAUDE_NATIVE_MODEL_PROFILES, upstreamModelId))
     return CLAUDE_NATIVE_MODEL_PROFILES[upstreamModelId];
@@ -19146,6 +19470,621 @@ function claudeModelLabel(upstreamModelId: string): string {
     : upstreamModelId;
 }
 
+/**
+ * What a Claude model without a compiled profile runs with when a live
+ * definition names it: no thinking, a 200K window and a 32K output limit,
+ * until the definition says otherwise.
+ */
+const GENERIC_CLAUDE_MODEL_PROFILE: ClaudeNativeModelProfile = {
+  efforts: [],
+  defaultEffort: null,
+  contextWindowTokens: 200_000,
+  maxOutputTokens: 32_000,
+};
+
+/** Whether two Claude profiles produce the same requests (the compaction trigger aside). */
+function sameClaudeRequestProfile(
+  left: ClaudeNativeModelProfile,
+  right: ClaudeNativeModelProfile,
+): boolean {
+  return (
+    left.efforts.length === right.efforts.length &&
+    left.efforts.every((effort, index) => effort === right.efforts[index]) &&
+    left.defaultEffort === right.defaultEffort &&
+    left.contextWindowTokens === right.contextWindowTokens &&
+    left.maxOutputTokens === right.maxOutputTokens &&
+    (left.prefixBoundThinking ?? false) === (right.prefixBoundThinking ?? false) &&
+    (left.progressUpdates ?? false) === (right.progressUpdates ?? false) &&
+    (left.conversationSystemMessages ?? false) === (right.conversationSystemMessages ?? false)
+  );
+}
+
+/** Whether a definition sets anything that shapes a Claude model's requests. */
+function definesClaudeRequest(live: CatalogModelDefinition): boolean {
+  return (
+    live.reasoningEfforts !== undefined ||
+    live.defaultReasoningEffort !== undefined ||
+    live.capabilities !== undefined ||
+    live.contextWindowTokens !== undefined ||
+    live.maxOutputTokens !== undefined ||
+    Object.values(live.claude ?? {}).some((value) => value !== undefined)
+  );
+}
+
+/** A live Claude profile as the definition digest hashes it: without the compaction trigger. */
+function claudeProfileDigestInput(
+  profile: ClaudeNativeModelProfile,
+): Omit<ClaudeNativeModelProfile, "autoCompactTokenLimit"> {
+  const { autoCompactTokenLimit: _trigger, ...executable } = profile;
+  return executable;
+}
+
+/** The automatic compaction limit of a Claude model that sets none. */
+function claudeAutoCompactDefault(contextWindowTokens: number, maxOutputTokens: number): number {
+  return contextWindowTokens >= 1_000_000
+    ? Math.floor(contextWindowTokens * 0.8)
+    : Math.min(150_000, contextWindowTokens - maxOutputTokens - 18_000);
+}
+
+/** The `modelDefinitions` key that defines a Claude upstream model on every Claude route. */
+export function claudeModelDefinitionKey(upstreamModelId: string): string {
+  return `${CLAUDE_MODEL_DEFINITION_KEY_PREFIX}${bedrockClaudeBaseModelId(upstreamModelId) ?? upstreamModelId}`;
+}
+
+const parsedModelDefinitions = new Map<string, ModelDefinitionsMap>();
+
+/**
+ * The deployment's live model definitions: the catalog document's
+ * `modelDefinitions` in database mode, else OPENGENI_MANAGED_MODELS_JSON's in
+ * code mode. Empty when neither sets any.
+ */
+export function configuredModelDefinitions(
+  settings: Pick<
+    Settings,
+    "resolvedModelDefinitionsJson" | "modelCatalogSource" | "managedModelsJson"
+  >,
+): ModelDefinitionsMap {
+  const raw = settings.resolvedModelDefinitionsJson;
+  if (raw === undefined) {
+    if (settings.modelCatalogSource !== "code" || !settings.managedModelsJson?.trim()) return {};
+    return parseManagedModelsJson(settings.managedModelsJson).modelDefinitions ?? {};
+  }
+  const cached = parsedModelDefinitions.get(raw);
+  if (cached) return cached;
+  const parsed = ModelDefinitionsMapSchema.parse(JSON.parse(raw));
+  if (parsedModelDefinitions.size > 16) parsedModelDefinitions.clear();
+  parsedModelDefinitions.set(raw, parsed);
+  return parsed;
+}
+
+/**
+ * Later definitions win field by field; `claude` features merge one level
+ * deep. A later complete `capabilities` declaration also replaces earlier
+ * `reasoningEfforts`/`defaultReasoningEffort` patches: a patch applies to the
+ * capabilities declared at its own level or below, never over a more
+ * specific declaration.
+ */
+function mergeModelDefinitions(
+  definitions: ReadonlyArray<CatalogModelDefinition | undefined>,
+): CatalogModelDefinition | undefined {
+  let merged: CatalogModelDefinition | undefined;
+  for (const definition of definitions) {
+    if (!definition || Object.keys(definition).length === 0) continue;
+    let earlier = merged;
+    if (definition.capabilities !== undefined && earlier) {
+      const {
+        reasoningEfforts: _replacedEfforts,
+        defaultReasoningEffort: _replacedDefault,
+        ...rest
+      } = earlier;
+      earlier = rest;
+    }
+    const claude =
+      earlier?.claude || definition.claude
+        ? { ...earlier?.claude, ...definition.claude }
+        : undefined;
+    merged = { ...earlier, ...definition, ...(claude ? { claude } : {}) };
+  }
+  return merged;
+}
+
+/**
+ * The live definition of one configured model, most specific last: its
+ * registry entry's own Claude fields, the deployment's `claude/<upstream>`
+ * entry (Claude routes only), the deployment's product-id entry, and the
+ * tenant's own custom-model definition. Undefined when nothing live names
+ * the model, which keeps it exactly as its compiled definition.
+ */
+export function liveModelDefinitionFor(
+  settings: Settings,
+  model: {
+    api: ModelProviderApi;
+    id: string;
+    upstreamModelId: string;
+    maxOutputTokens?: number | undefined;
+    claude?: ClaudeModelProtocol | undefined;
+    definition?: ModelDefinition | undefined;
+  },
+): CatalogModelDefinition | undefined {
+  const definitions = configuredModelDefinitions(settings);
+  const entry = (key: string) => (Object.hasOwn(definitions, key) ? definitions[key] : undefined);
+  const claudeKey =
+    model.api === "anthropic-messages" ? claudeModelDefinitionKey(model.upstreamModelId) : null;
+  return mergeModelDefinitions([
+    model.maxOutputTokens !== undefined || model.claude !== undefined
+      ? {
+          ...(model.maxOutputTokens === undefined
+            ? {}
+            : { maxOutputTokens: model.maxOutputTokens }),
+          ...(model.claude === undefined ? {} : { claude: model.claude }),
+        }
+      : undefined,
+    claudeKey === null ? undefined : entry(claudeKey),
+    claudeKey === model.id ? undefined : entry(model.id),
+    model.definition,
+  ]);
+}
+
+/** Whether a Claude upstream model has a compiled profile or a deployment definition. */
+export function claudeModelIsDefined(
+  settings: Pick<
+    Settings,
+    "resolvedModelDefinitionsJson" | "modelCatalogSource" | "managedModelsJson"
+  >,
+  upstreamModelId: string,
+): boolean {
+  if (claudeNativeModelProfile(upstreamModelId)) return true;
+  return Object.hasOwn(
+    configuredModelDefinitions(settings),
+    claudeModelDefinitionKey(upstreamModelId),
+  );
+}
+
+type ConfiguredModelInput = Omit<
+  ConfiguredModel,
+  "schemaVersion" | "definitionVersion" | "executionLimits" | "cost"
+>;
+
+/**
+ * A configured model with its live definition applied, and the definition's
+ * problems. A Claude Messages model gets its complete resolved profile
+ * (`claudeProfile`): the live fields over its compiled profile (or the
+ * generic one), and its limits and reasoning capability derived from that
+ * profile as for a compiled model. Any other model takes the fields as given.
+ */
+type LiveDefinableModel = Pick<
+  ConfiguredModelInput,
+  | "id"
+  | "api"
+  | "upstreamModelId"
+  | "label"
+  | "capabilities"
+  | "contextWindowTokens"
+  | "effectiveContextWindowTokens"
+  | "autoCompactTokenLimit"
+  | "reasoningEffort"
+  | "hostedWebSearch"
+>;
+
+function withLiveModelDefinition<Model extends LiveDefinableModel>(
+  model: Model,
+  live: CatalogModelDefinition,
+): {
+  model: Model & { claudeProfile?: ClaudeNativeModelProfile };
+  problems: string[];
+} {
+  const problems: string[] = [];
+  const claude = model.api === "anthropic-messages";
+  if (!claude && (live.maxOutputTokens !== undefined || live.claude !== undefined))
+    problems.push("maxOutputTokens and claude apply only to Claude Messages models");
+  let capabilities = live.capabilities ?? model.capabilities;
+  const reasoningPatched =
+    live.reasoningEfforts !== undefined || live.defaultReasoningEffort !== undefined;
+  let limits: Pick<
+    LiveDefinableModel,
+    "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
+  > = {
+    contextWindowTokens: live.contextWindowTokens ?? model.contextWindowTokens,
+    effectiveContextWindowTokens:
+      live.effectiveContextWindowTokens ?? model.effectiveContextWindowTokens,
+    autoCompactTokenLimit: live.autoCompactTokenLimit ?? model.autoCompactTokenLimit,
+  };
+  let claudeProfile: ClaudeNativeModelProfile | undefined;
+  if (claude) {
+    const compiled = claudeNativeModelProfile(model.upstreamModelId);
+    const base = compiled ?? GENERIC_CLAUDE_MODEL_PROFILE;
+    const efforts =
+      live.reasoningEfforts ??
+      (live.capabilities
+        ? live.capabilities.reasoning.runnable
+          ? live.capabilities.reasoning.efforts
+          : []
+        : base.efforts);
+    const baseDefault = live.capabilities
+      ? live.capabilities.reasoning.defaultEffort
+      : base.defaultEffort;
+    const defaultEffort =
+      live.defaultReasoningEffort !== undefined
+        ? live.defaultReasoningEffort
+        : baseDefault !== null && efforts.includes(baseDefault)
+          ? baseDefault
+          : null;
+    const contextWindowTokens = live.contextWindowTokens ?? base.contextWindowTokens;
+    const maxOutputTokens = live.maxOutputTokens ?? base.maxOutputTokens;
+    // The compiled trigger holds while the window is the compiled one and
+    // the trigger still fits below the window minus the output limit; a
+    // changed output limit alone doesn't move it to the generic default.
+    const autoCompactTokenLimit =
+      live.autoCompactTokenLimit ??
+      (contextWindowTokens === base.contextWindowTokens &&
+      base.autoCompactTokenLimit !== undefined &&
+      base.autoCompactTokenLimit < contextWindowTokens - maxOutputTokens
+        ? base.autoCompactTokenLimit
+        : claudeAutoCompactDefault(contextWindowTokens, maxOutputTokens));
+    const resolved: ClaudeNativeModelProfile = {
+      efforts: [...efforts],
+      defaultEffort,
+      contextWindowTokens,
+      maxOutputTokens,
+      autoCompactTokenLimit,
+      prefixBoundThinking: live.claude?.prefixBoundThinking ?? base.prefixBoundThinking ?? false,
+      progressUpdates: live.claude?.progressUpdates ?? base.progressUpdates ?? false,
+      conversationSystemMessages:
+        live.claude?.conversationSystemMessages ?? base.conversationSystemMessages ?? false,
+    };
+    // Only a profile that changes the request becomes the model's own. A
+    // definition that relabels a compiled model or moves its compaction
+    // trigger keeps the compiled profile, its request bytes and its digest;
+    // one that sets nothing executable on a model without a compiled profile
+    // keeps it as it was.
+    const changesRequest = compiled
+      ? !sameClaudeRequestProfile(resolved, compiled)
+      : definesClaudeRequest(live);
+    if (changesRequest) {
+      claudeProfile = resolved;
+      capabilities = {
+        ...capabilities,
+        reasoning: {
+          ...capabilities.reasoning,
+          upstream: efforts.length > 0 ? "supported" : "unknown",
+          runnable: efforts.length > 0,
+          efforts: [...efforts],
+          defaultEffort,
+          required: capabilities.reasoning.required && efforts.length > 0,
+        },
+      };
+      limits = {
+        contextWindowTokens,
+        effectiveContextWindowTokens:
+          live.effectiveContextWindowTokens ?? contextWindowTokens - maxOutputTokens,
+        autoCompactTokenLimit,
+      };
+    }
+  } else if (reasoningPatched) {
+    const efforts = live.reasoningEfforts ?? capabilities.reasoning.efforts;
+    const current = capabilities.reasoning.defaultEffort;
+    const defaultEffort =
+      live.defaultReasoningEffort !== undefined
+        ? live.defaultReasoningEffort
+        : current !== null && efforts.includes(current)
+          ? current
+          : null;
+    capabilities = {
+      ...capabilities,
+      reasoning: {
+        ...capabilities.reasoning,
+        upstream: efforts.length > 0 ? "supported" : capabilities.reasoning.upstream,
+        runnable: efforts.length > 0,
+        efforts: [...efforts],
+        defaultEffort,
+        required: capabilities.reasoning.required && efforts.length > 0,
+      },
+    };
+  }
+  try {
+    capabilities = normalizeCapabilities(capabilities);
+  } catch (error) {
+    problems.push(`capabilities are invalid: ${errorMessage(error)}`);
+  }
+  for (const problem of modelDefinitionShapeProblems({
+    ...limits,
+    ...(claudeProfile ? { maxOutputTokens: claudeProfile.maxOutputTokens } : {}),
+  }))
+    problems.push(`${problem.path}: ${problem.message}`);
+  if (limits.autoCompactTokenLimit !== undefined && limits.autoCompactTokenLimit < 1)
+    problems.push(
+      "autoCompactTokenLimit: the window leaves no room for automatic compaction; set autoCompactTokenLimit",
+    );
+  if (limits.effectiveContextWindowTokens !== undefined && limits.effectiveContextWindowTokens < 1)
+    problems.push("effectiveContextWindowTokens: the output limit leaves no input window");
+  return {
+    model: {
+      ...model,
+      ...(live.label === undefined ? {} : { label: live.label }),
+      ...(live.shortLabel === undefined ? {} : { shortLabel: live.shortLabel }),
+      ...(live.logoUrl === undefined ? {} : { logoUrl: live.logoUrl }),
+      capabilities,
+      ...limits,
+      ...(live.toolOutputTruncationTokens === undefined
+        ? {}
+        : { toolOutputTruncationTokens: live.toolOutputTruncationTokens }),
+      reasoningEffort: capabilities.reasoning.runnable,
+      hostedWebSearch: capabilities.hostedTools.webSearch.runnable,
+      ...(claudeProfile ? { claudeProfile } : {}),
+    },
+    problems,
+  };
+}
+
+const warnedModelDefinitions = new Set<string>();
+
+/**
+ * Apply a model's live definition, if any. A definition with problems is
+ * left out (the compiled definition stays) and logged once: a stored
+ * definition must never break the catalog or a turn. Writes refuse such
+ * definitions before they are stored (`modelDefinitionProblems`).
+ */
+function applyLiveModelDefinition(
+  settings: Settings,
+  model: ConfiguredModelInput,
+  sources: {
+    maxOutputTokens?: number | undefined;
+    claude?: ClaudeModelProtocol | undefined;
+    definition?: ModelDefinition | undefined;
+  },
+): ConfiguredModelInput {
+  const live = liveModelDefinitionFor(settings, { ...model, ...sources });
+  if (!live) return model;
+  const applied = withLiveModelDefinition(model, live);
+  if (applied.problems.length === 0)
+    return sources.definition?.capabilities
+      ? withinOperatorHostedTools(
+          settings,
+          model,
+          { maxOutputTokens: sources.maxOutputTokens, claude: sources.claude },
+          applied.model,
+        )
+      : applied.model;
+  if (liveDefinitionProblemSink) {
+    liveDefinitionProblemSink.push(...applied.problems.map((problem) => `${model.id}: ${problem}`));
+    return model;
+  }
+  const message = `live definition of model ${model.id} is ignored: ${applied.problems.join("; ")}`;
+  if (!warnedModelDefinitions.has(message)) {
+    if (warnedModelDefinitions.size > 256) warnedModelDefinitions.clear();
+    warnedModelDefinitions.add(message);
+    console.warn(message);
+  }
+  return model;
+}
+
+/**
+ * A tenant's own capability declaration never makes a hosted tool (web or X
+ * search, code execution, image generation) runnable where the deployment's
+ * definition of the same model does not: those follow deployment switches
+ * such as OPENGENI_WEB_SEARCH_ENABLED. It may only turn them off.
+ */
+function withinOperatorHostedTools(
+  settings: Settings,
+  model: ConfiguredModelInput,
+  sources: {
+    maxOutputTokens?: number | undefined;
+    claude?: ClaudeModelProtocol | undefined;
+  },
+  applied: ConfiguredModelInput,
+): ConfiguredModelInput {
+  const operatorLive = liveModelDefinitionFor(settings, { ...model, ...sources });
+  const operator = operatorLive ? withLiveModelDefinition(model, operatorLive) : undefined;
+  const ceiling = (operator && operator.problems.length === 0 ? operator.model : model).capabilities
+    .hostedTools;
+  const within = <State extends { runnable: boolean }>(state: State, allowed: boolean): State =>
+    state.runnable && !allowed ? { ...state, runnable: false } : state;
+  const hostedTools = applied.capabilities.hostedTools;
+  const capabilities = {
+    ...applied.capabilities,
+    hostedTools: {
+      ...hostedTools,
+      webSearch: within(hostedTools.webSearch, ceiling.webSearch.runnable),
+      xSearch: within(hostedTools.xSearch, ceiling.xSearch.runnable),
+      codeExecution: within(hostedTools.codeExecution, ceiling.codeExecution.runnable),
+      imageGeneration: within(hostedTools.imageGeneration, ceiling.imageGeneration.runnable),
+    },
+  };
+  return {
+    ...applied,
+    capabilities,
+    hostedWebSearch: capabilities.hostedTools.webSearch.runnable,
+  };
+}
+
+/** While set, `applyLiveModelDefinition` collects problems here instead of logging them. */
+let liveDefinitionProblemSink: string[] | null = null;
+
+/**
+ * Every problem of the deployment's live definitions, as `<model id>:
+ * <problem>`: each definition that applies to a model of the configured
+ * catalog, and each `claude/<upstream id>` definition on its own (a Claude
+ * connection may add that model later). Catalog upserts and boot refuse a
+ * catalog with any.
+ */
+export function modelDefinitionProblems(
+  settings: Settings,
+  source: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const problems: string[] = [];
+  const previous = liveDefinitionProblemSink;
+  liveDefinitionProblemSink = problems;
+  try {
+    configuredModels(settings, source);
+  } finally {
+    liveDefinitionProblemSink = previous;
+  }
+  for (const key of Object.keys(configuredModelDefinitions(settings))) {
+    if (!key.startsWith(CLAUDE_MODEL_DEFINITION_KEY_PREFIX)) continue;
+    const upstreamModelId = key.slice(CLAUDE_MODEL_DEFINITION_KEY_PREFIX.length);
+    problems.push(
+      ...catalogRouteDefinitionProblems(settings, {
+        scope: "organization",
+        providerKind: "anthropic",
+        upstreamModelId,
+      }).map((problem) => `${key}: ${problem}`),
+    );
+  }
+  return [...new Set(problems)];
+}
+
+/** Custom-model providers whose models take a live definition. */
+export type DefinableCustomModelProviderKind =
+  | "anthropic"
+  | "claude_subscription"
+  | "vercel_gateway"
+  | "openrouter"
+  | "opper"
+  | "openai"
+  | "azure_openai";
+
+/** The catalog a scope's custom models of one provider produce, as tenant overlays build it. */
+function withCustomModelRows(
+  settings: Settings,
+  scope: "workspace" | "organization",
+  providerKind: DefinableCustomModelProviderKind,
+  rows: readonly { upstreamModelId: string; definition?: unknown }[],
+): Settings {
+  switch (providerKind) {
+    case "anthropic":
+    case "claude_subscription":
+      return withClaudeConnectionCatalog(
+        settings,
+        { [providerKind]: { active: true, models: rows } },
+        scope,
+      );
+    case "vercel_gateway":
+      return scope === "workspace"
+        ? withWorkspaceGatewayCatalogProvider(settings, rows)
+        : withOrganizationGatewayCatalogProvider(settings, rows);
+    case "openrouter":
+      return scope === "workspace"
+        ? withWorkspaceOpenRouterCatalogProvider(settings, rows)
+        : withOrganizationOpenRouterCatalogProvider(settings, rows);
+    case "opper":
+      return scope === "workspace"
+        ? withWorkspaceOpperCatalogProvider(settings, rows)
+        : withOrganizationOpperCatalogProvider(settings, rows);
+    case "openai":
+    case "azure_openai":
+      // Organization-only. The Azure resource doesn't change a model's
+      // definition; any valid resource builds the same route.
+      return scope === "organization"
+        ? withOrganizationDirectCatalogProvider(settings, providerKind, {
+            endpoint:
+              providerKind === "azure_openai" ? "https://definition-check.openai.azure.com" : null,
+            models: rows,
+          })
+        : settings;
+  }
+}
+
+/**
+ * The problems a custom model's definition adds, found exactly as reading
+ * the catalog would: the model is added to its scope's catalog with the
+ * definition, under the deployment's definitions of the same product and
+ * upstream model, with its real product id, wire API and base model.
+ * Problems the deployment's own definitions already have without it (which
+ * boot reports as warnings) are not the tenant's and are left out. Empty
+ * when it adds none, or when the catalog wouldn't serve the model (a
+ * deployment model with the same identity wins). Custom-model writes refuse
+ * a definition with any problem.
+ */
+export function customModelDefinitionProblems(
+  settings: Settings,
+  model: {
+    scope: "workspace" | "organization";
+    providerKind: DefinableCustomModelProviderKind;
+    upstreamModelId: string;
+    definition?: ModelDefinition | undefined;
+  },
+): string[] {
+  const problems = catalogRouteDefinitionProblems(settings, model);
+  if (problems.length === 0 || model.definition === undefined) return problems;
+  const operatorOnly = new Set(
+    catalogRouteDefinitionProblems(settings, { ...model, definition: undefined }),
+  );
+  return problems.filter((problem) => !operatorOnly.has(problem));
+}
+
+/**
+ * Every problem of a model's merged definition on its scope's catalog
+ * route: the deployment's definitions of that model with `definition`, if
+ * any, over them.
+ */
+function catalogRouteDefinitionProblems(
+  settings: Settings,
+  model: {
+    scope: "workspace" | "organization";
+    providerKind: DefinableCustomModelProviderKind;
+    upstreamModelId: string;
+    definition?: ModelDefinition | undefined;
+  },
+): string[] {
+  if (model.definition !== undefined) {
+    const parsed = ModelDefinitionSchema.safeParse(model.definition);
+    if (!parsed.success) {
+      return parsed.error.issues.map(
+        (issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`,
+      );
+    }
+  }
+  const existing = new Set(
+    configuredModels(withCustomModelRows(settings, model.scope, model.providerKind, [])).map(
+      (configured) => configured.id,
+    ),
+  );
+  const candidate = withCustomModelRows(settings, model.scope, model.providerKind, [
+    {
+      upstreamModelId: model.upstreamModelId,
+      ...(model.definition ? { definition: model.definition } : {}),
+    },
+  ]);
+  const problems: string[] = [];
+  const previous = liveDefinitionProblemSink;
+  liveDefinitionProblemSink = problems;
+  let added: string[];
+  try {
+    added = configuredModels(candidate)
+      .map((configured) => configured.id)
+      .filter((id) => !existing.has(id));
+  } finally {
+    liveDefinitionProblemSink = previous;
+  }
+  return problems.flatMap((problem) => {
+    const id = added.find((candidateId) => problem.startsWith(`${candidateId}: `));
+    return id === undefined ? [] : [problem.slice(id.length + 2)];
+  });
+}
+
+/**
+ * A custom model's stored definition, or undefined. A stored value that no
+ * longer parses is left out with a warning instead of failing the catalog;
+ * writes validate definitions before they are stored.
+ */
+export function storedModelDefinition(
+  value: unknown,
+  modelId: string,
+): ModelDefinition | undefined {
+  if (value === null || value === undefined) return undefined;
+  const parsed = ModelDefinitionSchema.safeParse(value);
+  if (parsed.success) return Object.keys(parsed.data).length > 0 ? parsed.data : undefined;
+  const message = `stored definition of model ${modelId} is ignored: ${parsed.error.issues
+    .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+    .join("; ")}`;
+  if (!warnedModelDefinitions.has(message)) {
+    if (warnedModelDefinitions.size > 256) warnedModelDefinitions.clear();
+    warnedModelDefinitions.add(message);
+    console.warn(message);
+  }
+  return undefined;
+}
+
 /** A native Claude Messages model: limits, thinking and caching from its profile. */
 function nativeClaudeModelDefinition(
   settings: Settings,
@@ -19154,6 +20093,7 @@ function nativeClaudeModelDefinition(
     upstreamModelId: string;
     label: string;
     hostedWebSearch: boolean;
+    definition?: ModelDefinition | null | undefined;
   },
 ): RegistryProvider["models"][number] {
   const profile = claudeNativeModelProfile(input.upstreamModelId);
@@ -19165,14 +20105,13 @@ function nativeClaudeModelDefinition(
     effectiveContextWindowTokens: contextWindowTokens - outputReserve,
     autoCompactTokenLimit:
       profile?.autoCompactTokenLimit ??
-      (contextWindowTokens === 1_000_000
-        ? 800_000
-        : Math.min(150_000, contextWindowTokens - outputReserve - 18_000)),
+      claudeAutoCompactDefault(contextWindowTokens, outputReserve),
     id: input.id,
     upstreamModelId: input.upstreamModelId,
     label: input.label,
     reasoningEffort: adaptiveThinking,
     hostedWebSearch: input.hostedWebSearch,
+    ...(input.definition ? { definition: input.definition } : {}),
     capabilities: {
       ...legacyModelCapabilities(settings, {
         reasoningEffort: adaptiveThinking,
@@ -19217,7 +20156,12 @@ export type ClaudeConnectionCatalog = Partial<
     ClaudeConnectionKind,
     {
       active?: boolean;
-      models: readonly { upstreamModelId: string; label?: string | null }[];
+      models: readonly {
+        upstreamModelId: string;
+        label?: string | null;
+        /** The custom model's own live definition (`ModelDefinitionSchema`). */
+        definition?: unknown;
+      }[];
     }
   >
 >;
@@ -19258,6 +20202,7 @@ export function withClaudeConnectionCatalog(
           // Claude's server-side web search runs on every Claude route (API
           // key and subscription) under the deployment's web search switch.
           hostedWebSearch: settings.webSearchEnabled,
+          definition: storedModelDefinition(model.definition, id + "/" + model.upstreamModelId),
         }),
       ),
     });

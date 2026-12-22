@@ -3,7 +3,12 @@ import {
   REASONING_EFFORT_LEVELS,
   type ReasoningEffort,
 } from "@opengeni/contracts";
-import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
+import type {
+  ClaudeNativeModelProfile,
+  ConfiguredModel,
+  ResolvedModelProvider,
+  Settings,
+} from "@opengeni/config";
 import {
   BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
@@ -767,6 +772,8 @@ export function buildModelInstance(
   modelId: string,
   residency: InferenceResidencyRequirement | null = null,
   declaredReasoning?: DeclaredModelReasoning,
+  /** The configured model's resolved Claude profile (a live definition's, else compiled). */
+  claudeProfile?: ClaudeNativeModelProfile,
 ): Model {
   if (provider.api === "anthropic-messages")
     return new AnthropicMessagesModel(
@@ -778,6 +785,7 @@ export function buildModelInstance(
         false,
         residency,
       ),
+      claudeProfile,
     );
   return provider.api === "chat"
     ? new OpenGeniChatCompletionsModel(client, modelId, declaredReasoning, provider.id)
@@ -839,6 +847,7 @@ export function resolveTurnModel(
       resolved.model.upstreamModelId,
       inferenceResidencyRequirement(settings),
       declaredReasoningFor(resolved.provider, resolved.model),
+      resolved.model.claudeProfile,
     ),
     configured: resolved.model,
   };
@@ -969,6 +978,9 @@ export class MultiProviderModelProvider implements ModelProvider {
           model: resolved.model,
           modelId: resolved.configured.upstreamModelId,
           residency: resolved.configured.residency,
+          ...(resolved.configured.claudeProfile
+            ? { claudeProfile: resolved.configured.claudeProfile }
+            : {}),
         };
       }
       // A `codex/<slug>` id only resolves when the per-workspace worker overlay
@@ -1030,6 +1042,8 @@ export type ModelProviderBinding = {
   modelId: string;
   /** The residency record of the route that serves the binding (never from a name). */
   residency: ConfiguredModel["residency"];
+  /** The resolved Claude profile of the bound model, when it has one. */
+  claudeProfile?: ClaudeNativeModelProfile;
 };
 
 function settingsForRunScopedModelResolution(settings: Settings, modelName: string): Settings {
