@@ -523,7 +523,7 @@ export function longestFirst(
   if (!weights) return [...processes];
   const time = (task: UnitTestProcess) =>
     task.files.reduce((total, path) => total + (weights.get(path) ?? 1), 0);
-  return processes.toSorted((left, right) => time(right) - time(left));
+  return [...processes].sort((left, right) => time(right) - time(left));
 }
 
 export function deterministicUnitTestShards(
