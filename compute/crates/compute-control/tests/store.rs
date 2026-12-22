@@ -3568,3 +3568,50 @@ async fn a_fleets_pointers_are_imported_once_no_earlier_host_can_write_them() {
     importing(MemoryStore::new()).await;
     own_schema(importing).await;
 }
+
+/// A standby asks for the lead every second, for as long as another replica
+/// leads: it must not open a connection for each question.
+#[tokio::test]
+async fn a_standby_asks_for_the_lead_on_the_connection_it_has() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (watcher, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let standby_name = format!("standby-{}", random());
+    let mut config: tokio_postgres::Config = url.parse().unwrap();
+    config.application_name(&standby_name);
+    let standby = PostgresStore::connect_with(config, None, 1).await.unwrap();
+    let leader = PostgresStore::connect(&url, None, 1).await.unwrap();
+    let connections = async || -> Vec<i32> {
+        let statement = "select pid from pg_stat_activity where application_name = $1";
+        let rows = watcher.query(statement, &[&standby_name]).await.unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
+    };
+
+    let lead = leader.try_lead().await.unwrap().expect("no one else leads");
+    let before = connections().await;
+    assert_eq!(before.len(), 1);
+    for _ in 0..5 {
+        assert!(standby.try_lead().await.unwrap().is_none());
+        assert_eq!(connections().await, before);
+    }
+
+    // The leader's connection ends: the same standby leads, and what it leads
+    // with is no longer the pool's to hand to a request.
+    drop(lead);
+    let mut taken = None;
+    for _ in 0..100 {
+        taken = standby.try_lead().await.unwrap();
+        if taken.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let mut taken = taken.expect("the standby leads once the leader is gone");
+    standby.renewals().await.unwrap();
+    assert!(standby.leads(&mut taken).await);
+    assert_eq!(connections().await.len(), 2);
+}
