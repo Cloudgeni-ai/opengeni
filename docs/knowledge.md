@@ -406,10 +406,12 @@ retrieval path ships:
   1,024, normalized, as `halfvec(1024)`. Every other row maps to `NULL`, which
   HNSW does not index, so it stays on exact search. The index is an expression
   index over this function, so no column is stored.
-- The function names every pgvector object with the extension's own schema, so
-  PostgreSQL 17+ index builds (search path `pg_catalog`) and inserts from any
-  session resolve them. A `SET search_path` clause would stop the planner from
-  inlining it into every index insert.
+- Its body is a parsed SQL `RETURN` body, so PostgreSQL binds every pgvector
+  object when the function is created. PostgreSQL 17+ index builds (search path
+  `pg_catalog`) and inserts from any session resolve them, and they keep
+  working after pgvector moves to another schema
+  (`ALTER EXTENSION vector SET SCHEMA`). A `SET search_path` clause would stop
+  the planner from inlining it into every index insert.
 - It is owned by the migration owner and no other role has `EXECUTE`: only
   owner-run `SECURITY DEFINER` code writes or searches `knowledge_entry_vectors`.
 - It needs pgvector 0.8.0 (`-- opengeni:requires-extension vector>=0.8.0`, see

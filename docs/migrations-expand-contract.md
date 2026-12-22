@@ -115,17 +115,24 @@ concurrent-index or batched-backfill file.
 -- opengeni:requires-extension vector>=0.8.0
 ```
 
-When the runner reaches such a file and the extension is missing or older
-(`pg_extension.extversion`, compared as dotted numbers), it leaves the file out
-of `schema_migrations`, prints a notice on stderr and goes on. The first run
-after the extension is upgraded applies it, in its phase. The phase receipt and
-`--plan` list such files in `waitingForExtension`, present only when there are
-any. `--plan` leaves out of `pending` a file whose extension is installed at an
-older version, and keeps one whose extension is not installed yet, since an
-earlier pending file (the baseline) may install it. Only rolling migrations may
-carry a requirement, because the file can run in any later release, after files
-with higher ordinals: it may depend only on objects that earlier files create,
-and a later file that depends on it carries the same requirement.
+Before it splits the pending files into phases, the runner leaves out a file
+whose extension is installed at an older version (`pg_extension.extversion`,
+compared as dotted numbers), and with it every later file guarded on the same
+extension, even one a migration earlier in the same run would satisfy by
+upgrading the extension: a later guarded file may build on the waiting one.
+`--plan` applies the same rule, so the phases it lists are the phases the
+runner applies. A file whose extension is not installed yet is checked again
+when the runner reaches it, since an earlier pending file (the baseline) may
+install it; if the extension is still missing or older then, that file and
+every later file guarded on the extension wait the same way. A waiting file
+stays out of `schema_migrations`, the runner prints a notice on stderr, and the
+first run after the upgrade applies it, in its phase. The phase receipt and
+`--plan` list waiting files in `waitingForExtension`, present only when there
+are any, and leave them out of `remaining`, `pending` and `phases`. Only
+rolling migrations may carry a requirement, because the file can run in any
+later release, after files with higher ordinals: it may depend only on objects
+that earlier files create, and a later file that depends on it carries the same
+requirement.
 `check:migration-deployment-mode` rejects a malformed, repeated or non-rolling
 requirement.
 

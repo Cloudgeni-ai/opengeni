@@ -6,9 +6,10 @@ import postgres from "postgres";
 import { executeMigrationFile } from "../src/migrate";
 
 // Migration 2113: knowledge_ann_v1, the projection the Knowledge HNSW index
-// will be built on. Every pgvector name in it carries the extension's schema,
-// so the index builds (PostgreSQL 17+ builds with search_path pg_catalog) and
-// takes inserts from any session wherever pgvector is installed.
+// will be built on. Its body is a parsed SQL RETURN body, bound by OID when the
+// function is created, so the index builds (PostgreSQL 17+ builds with
+// search_path pg_catalog) and takes inserts from any session wherever pgvector
+// is installed, and keeps doing so after pgvector moves to another schema.
 const FILE = "2113_knowledge_ann_projection.sql";
 const source = readFileSync(join(import.meta.dir, "../drizzle", FILE), "utf8");
 const PROBE_INDEX = "knowledge_entry_vectors_ann_probe";
@@ -78,6 +79,7 @@ test("the function is owned like the Knowledge functions, inlinable, and not gra
       parallel: string;
       strict: boolean;
       config: string[] | null;
+      parsed_body: boolean;
       public_execute: boolean;
       app_execute: boolean;
     }[]
@@ -87,7 +89,7 @@ test("the function is owned like the Knowledge functions, inlinable, and not gra
         WHERE r.proname = 'knowledge_entry_read' AND r.pronamespace = p.pronamespace
         LIMIT 1) AS reader_owner,
       p.provolatile AS volatility, p.proparallel AS parallel, p.proisstrict AS strict,
-      p.proconfig AS config,
+      p.proconfig AS config, p.prosqlbody IS NOT NULL AS parsed_body,
       EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
         WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_execute,
       has_function_privilege('opengeni_app', p.oid, 'EXECUTE') AS app_execute
@@ -101,6 +103,7 @@ test("the function is owned like the Knowledge functions, inlinable, and not gra
     parallel: "s",
     strict: false,
     config: null,
+    parsed_body: true,
     public_execute: false,
     app_execute: false,
   });
@@ -130,79 +133,129 @@ test("only text-embedding-3 rows of at least 1,024 dimensions are projected", as
   expect(nullEmbedding!.projected_null).toBe(true);
 }, 60_000);
 
-for (const layout of ["public", "ext", '"Vector-Ext"']) {
-  test(`with pgvector in ${layout}, the index builds concurrently and takes inserts from a pg_catalog-only session`, async () => {
-    const schema = await dataSchema();
-    const [current] = await sql<{ quoted: string }[]>`
-      SELECT quote_ident(n.nspname) AS quoted FROM pg_extension e
-      JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`;
-    if (current!.quoted !== layout) {
-      // Move the extension, then create the function again from the migration
-      // body, as a database with pgvector already there would have.
-      await sql.unsafe(`CREATE SCHEMA IF NOT EXISTS ${layout};
-        DROP INDEX IF EXISTS ${schema}.${PROBE_INDEX};
-        DROP FUNCTION ${schema}.knowledge_ann_v1;
-        ALTER EXTENSION vector SET SCHEMA ${layout};`);
-      await executeMigrationFile(sql, FILE, source);
-    }
-    const [created] = await sql<{ signature: string; result: string }[]>`
-      SELECT pg_get_function_identity_arguments(p.oid) AS signature,
-        pg_get_function_result(p.oid) AS result
-      FROM pg_proc p WHERE p.proname = 'knowledge_ann_v1'`;
-    const typeSchema = layout === "public" ? "" : `${layout}.`;
-    expect(created).toEqual({
-      signature: `p_model text, p_dimensions integer, p_embedding ${typeSchema}vector`,
-      // PostgreSQL keeps no type modifier on a result; the index casts to 1,024.
-      result: `${typeSchema}halfvec`,
-    });
+async function installedVectorSchema(): Promise<string> {
+  const [current] = await sql<{ quoted: string }[]>`
+    SELECT quote_ident(n.nspname) AS quoted FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`;
+  return current!.quoted;
+}
 
-    await sql`TRUNCATE knowledge_entry_vectors`;
-    for (const [chunk, row] of rows.slice(0, 20).entries()) {
-      await sql.unsafe(insertStatement(schema, layout, row, chunk));
-    }
-    await sql.unsafe(`DROP INDEX IF EXISTS ${schema}.${PROBE_INDEX}`);
-    await sql.unsafe(`CREATE INDEX CONCURRENTLY ${PROBE_INDEX} ON ${schema}.knowledge_entry_vectors
-      USING hnsw ((knowledge_ann_v1(model, dimensions, embedding)::${layout}.halfvec(1024))
-        ${layout}.halfvec_cosine_ops)
-      WITH (m = 16, ef_construction = 64)`);
+async function functionOid(schema: string): Promise<string> {
+  const [row] = await sql<{ oid: string }[]>`
+    SELECT p.oid::text AS oid FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE p.proname = 'knowledge_ann_v1' AND n.nspname = ${schema}`;
+  return row!.oid;
+}
 
-    // Each insert evaluates the index expression under this session's path.
-    await sql.begin(async (transaction) => {
-      await transaction.unsafe("SET LOCAL search_path = pg_catalog");
-      for (const [chunk, row] of rows.slice(20).entries()) {
-        await transaction.unsafe(insertStatement(schema, layout, row, 20 + chunk));
-      }
-    });
+/** A new connection that sees nothing but pg_catalog, as an index build on PostgreSQL 17+. */
+function catalogOnlyConnection() {
+  return postgres(shared.adminUrl, {
+    max: 1,
+    onnotice: () => {},
+    connection: { session_replication_role: "replica", search_path: "pg_catalog" },
+  });
+}
 
-    const [index] = await sql<{ valid: boolean; ready: boolean }[]>`
-      SELECT i.indisvalid AS valid, i.indisready AS ready FROM pg_index i
-      JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = ${PROBE_INDEX}`;
-    expect(index).toEqual({ valid: true, ready: true });
+test("the index and its writes keep working after pgvector moves, without recreating the function", async () => {
+  const schema = await dataSchema();
+  expect(await installedVectorSchema()).toBe("public");
+  const created = await functionOid(schema);
 
-    // A walk through the index finds a row by its own projection and returns
-    // only projected rows.
-    const target = rows.find((row) => row.seed === 29)!;
-    const walked = await sql.begin(async (transaction) => {
-      await transaction.unsafe(
-        "SET LOCAL search_path = pg_catalog; SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off",
+  await sql`TRUNCATE knowledge_entry_vectors`;
+  for (const [chunk, row] of rows.slice(0, 8).entries()) {
+    await sql.unsafe(insertStatement(schema, "public", row, chunk));
+  }
+  await sql.unsafe(`DROP INDEX IF EXISTS ${schema}.${PROBE_INDEX}`);
+  await sql.unsafe(`CREATE INDEX CONCURRENTLY ${PROBE_INDEX} ON ${schema}.knowledge_entry_vectors
+    USING hnsw ((knowledge_ann_v1(model, dimensions, embedding)::halfvec(1024)) halfvec_cosine_ops)
+    WITH (m = 16, ef_construction = 64)`);
+
+  let inserted = 8;
+  for (const layout of ["ext", '"Vector-Ext"', "public"]) {
+    // The function and the index stay; only the extension moves.
+    await sql.unsafe(`CREATE SCHEMA IF NOT EXISTS ${layout};
+      ALTER EXTENSION vector SET SCHEMA ${layout};`);
+    expect(await installedVectorSchema()).toBe(layout);
+    expect(await functionOid(schema)).toBe(created);
+
+    const fresh = catalogOnlyConnection();
+    try {
+      const [direct] = await fresh.unsafe(
+        `SELECT ${schema}.knowledge_ann_v1('text-embedding-3-large', 3072,
+          '${literal(vector(3072, 3))}'::${layout}.vector)::text AS projected`,
       );
+      expect(JSON.parse(direct!.projected as string)).toHaveLength(1024);
+
+      // Each insert evaluates the index expression under this session's path.
+      const batch = rows.slice(inserted, inserted + 9);
+      for (const [offset, row] of batch.entries()) {
+        await fresh.unsafe(insertStatement(schema, layout, row, inserted + offset));
+      }
+      inserted += batch.length;
+
+      // The planner inlines the index expression to match it to the query:
+      // the plan names the index and shows the CASE, not a function call.
+      const target = rows.find((row) => row.seed === 5)!;
       const order = `${schema}.knowledge_ann_v1(model, dimensions, embedding)::${layout}.halfvec(1024)
         OPERATOR(${layout}.<=>)
         ${schema}.knowledge_ann_v1('${target.model}', ${target.dimensions},
           '${literal(vector(target.dimensions, target.seed))}'::${layout}.vector)::${layout}.halfvec(1024)`;
-      const plan = await transaction.unsafe(
-        `EXPLAIN SELECT model FROM ${schema}.knowledge_entry_vectors ORDER BY ${order} LIMIT 100`,
-      );
-      const found = await transaction.unsafe(
-        `SELECT model, dimensions FROM ${schema}.knowledge_entry_vectors ORDER BY ${order} LIMIT 100`,
-      );
-      return { plan: plan.map((line) => Object.values(line)[0]).join("\n"), found };
+      const walked = await fresh.begin(async (transaction) => {
+        await transaction.unsafe("SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off");
+        const plan = await transaction.unsafe(
+          `EXPLAIN (VERBOSE, COSTS OFF) SELECT model FROM ${schema}.knowledge_entry_vectors
+            ORDER BY ${order} LIMIT 100`,
+        );
+        const found = await transaction.unsafe(
+          `SELECT model, dimensions FROM ${schema}.knowledge_entry_vectors ORDER BY ${order} LIMIT 100`,
+        );
+        return { plan: plan.map((line) => Object.values(line)[0]).join("\n"), found };
+      });
+      expect(walked.plan).toContain(PROBE_INDEX);
+      expect(walked.plan).toContain("CASE WHEN");
+      expect(walked.plan).not.toContain("knowledge_ann_v1(");
+      expect([walked.found[0]!.model, walked.found[0]!.dimensions]).toEqual([
+        target.model,
+        target.dimensions,
+      ]);
+      const written = rows.slice(0, inserted);
+      expect(walked.found).toHaveLength(written.filter((row) => row.eligible).length);
+    } finally {
+      await fresh.end();
+    }
+  }
+  expect(inserted).toBe(rows.length);
+}, 180_000);
+
+test("created on a database whose pgvector is in a quoted schema off the path", async () => {
+  const schema = await dataSchema();
+  await sql.unsafe(`DROP INDEX IF EXISTS ${schema}.${PROBE_INDEX};
+    DROP FUNCTION ${schema}.knowledge_ann_v1;
+    CREATE SCHEMA IF NOT EXISTS "Vector-Ext";
+    ALTER EXTENSION vector SET SCHEMA "Vector-Ext";`);
+  try {
+    await executeMigrationFile(sql, FILE, source);
+    const [created] = await sql<{ signature: string; result: string }[]>`
+      SELECT pg_get_function_identity_arguments(p.oid) AS signature,
+        pg_get_function_result(p.oid) AS result
+      FROM pg_proc p WHERE p.proname = 'knowledge_ann_v1'`;
+    expect(created).toEqual({
+      signature: 'p_model text, p_dimensions integer, p_embedding "Vector-Ext".vector',
+      // PostgreSQL keeps no type modifier on a result; the index casts to 1,024.
+      result: '"Vector-Ext".halfvec',
     });
-    expect(walked.plan).toContain(PROBE_INDEX);
-    expect([walked.found[0]!.model, walked.found[0]!.dimensions]).toEqual([
-      target.model,
-      target.dimensions,
-    ]);
-    expect(walked.found).toHaveLength(rows.filter((row) => row.eligible).length);
-  }, 180_000);
-}
+    const fresh = catalogOnlyConnection();
+    try {
+      await fresh.unsafe(insertStatement(schema, '"Vector-Ext"', rows[0]!, 99));
+      const [direct] = await fresh.unsafe(
+        `SELECT ${schema}.knowledge_ann_v1('text-embedding-3-small', 512,
+          '${literal(vector(512, 1))}'::"Vector-Ext".vector) IS NULL AS skipped`,
+      );
+      expect(direct!.skipped).toBe(true);
+    } finally {
+      await fresh.end();
+    }
+  } finally {
+    await sql.unsafe(`ALTER EXTENSION vector SET SCHEMA public`);
+  }
+}, 180_000);
