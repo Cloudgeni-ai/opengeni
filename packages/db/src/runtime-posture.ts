@@ -135,6 +135,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "sandbox_fleet_warm_boxes_v1()",
   "discard_refused_session_create_v1(uuid, uuid)",
   "sync_subscription_relogin_notice_v1(uuid)",
+  "claim_subscription_pool_notice_sweep_v1(integer)",
+  "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "sync_scheduled_task_blocker_inbox_notice_v1(uuid)",
@@ -229,6 +231,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted them.
  * 2036 withheld the workspace archive retirement definers and 2081 granted
  * them (retirement itself stays off by default).
+ * 2111 withholds the check of which subscription pools may run out and the
+ * notice about one; until both are granted, nobody is told.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -239,6 +243,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "end_agent_call_rings_v1(uuid)",
   "discard_refused_session_create_v1(uuid, uuid)",
   "sync_subscription_relogin_notice_v1(uuid)",
+  "claim_subscription_pool_notice_sweep_v1(integer)",
+  "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
@@ -476,6 +482,13 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.native_push_devices",
     "opengeni_private.native_push_deliveries",
   ],
+  // Pinned by their own private tables, created with them in 2111.
+  "claim_subscription_pool_notice_sweep_v1(integer)": [
+    "opengeni_private.subscription_pool_notices",
+    "opengeni_private.subscription_pool_notice_sweep",
+  ],
+  "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)":
+    ["opengeni_private.subscription_pool_notices"],
   "sync_scheduled_task_blocker_inbox_notice_v1(uuid)": [
     "scheduled_tasks",
     "scheduled_task_blocker_reviews",

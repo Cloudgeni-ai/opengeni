@@ -4490,6 +4490,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "activity_dirty_hours",
     "activity_scopes",
     "activity_seed",
+    "subscription_pool_notices",
+    "subscription_pool_notice_sweep",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4612,6 +4614,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "sandbox_fleet_warm_boxes_v1()",
       "discard_refused_session_create_v1(uuid, uuid)",
       "sync_subscription_relogin_notice_v1(uuid)",
+      "claim_subscription_pool_notice_sweep_v1(integer)",
+      "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "sync_scheduled_task_blocker_inbox_notice_v1(uuid)",
@@ -4647,6 +4651,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "end_agent_call_rings_v1(uuid)",
       "discard_refused_session_create_v1(uuid, uuid)",
       "sync_subscription_relogin_notice_v1(uuid)",
+      "claim_subscription_pool_notice_sweep_v1(integer)",
+      "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "summarize_automation_inventory_v1()",

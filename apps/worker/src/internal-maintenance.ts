@@ -24,6 +24,8 @@ import {
   sandboxMaintenanceDue,
   sessionWorkflowWakesDue,
   siteAuthMaintenanceDue,
+  subscriptionPoolNoticesAvailable,
+  sweepSubscriptionPoolNotices,
   subscriptionPlanMaintenanceDue,
   subscriptionUsageHistoryPruneDue,
   pruneSubscriptionUsageHistory,
@@ -70,6 +72,8 @@ export const SITE_AUTH_MAINTENANCE_PERIOD_MS = 60 * 1_000;
 export const SANDBOX_REAPER_SCHEDULE_ID = "opengeni-sandbox-lease-reaper";
 /** Small bounded DB-only pass; no Temporal execution for plan maintenance. */
 export const SUBSCRIPTION_PLAN_MAINTENANCE_PERIOD_MS = 60_000;
+/** How often one process checks whether a subscription pool is about to run out. */
+export const SUBSCRIPTION_POOL_NOTICE_PERIOD_MS = 10 * 60_000;
 /** Spend's charge queues are folded within a few seconds of a charge. */
 export const INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS = 5_000;
 /** Each tick folds and backfills for at most this long, so ticks stay short. */
@@ -92,6 +96,7 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "subscription-plan-maintenance",
   "subscription-usage-retention",
   "billing-credit-alerts",
+  "subscription-pool-notices",
   "automation-run-counter-compaction",
   "insights-usage-charge-fold",
   "usage-allowance-fold",
@@ -271,6 +276,32 @@ export async function internalMaintenanceCadences(input: {
           cursor = accountId;
         }
         if (accounts.length < 50) cursor = null;
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("subscription-pool-notices")) {
+    // Until a release grants the routines (DEFERRED_RUNTIME_PRIVATE_ROUTINES),
+    // there is nothing this process can do.
+    let available = false;
+    cadences.push({
+      job: "subscription-pool-notices",
+      // Every process asks each minute; the claim lets one check per period.
+      periodMs: 60_000,
+      hasWork: async () => {
+        available ||= await subscriptionPoolNoticesAvailable(db);
+        return available;
+      },
+      start: async () => {
+        await sweepSubscriptionPoolNotices(db, {
+          periodSeconds: SUBSCRIPTION_POOL_NOTICE_PERIOD_MS / 1_000,
+          providers: settings.claudeSubscriptionEnabled ? ["codex", "claude"] : ["codex"],
+          onError: (error, accountId) =>
+            observability.warn("Subscription pool notice check failed", {
+              accountId,
+              error: errorMessage(error),
+            }),
+        });
         return "started";
       },
     });
