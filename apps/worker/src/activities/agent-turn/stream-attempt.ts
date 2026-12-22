@@ -4696,18 +4696,13 @@ export async function runTurnStreamAttempt(
 ): Promise<RunAgentTurnResult> {
   const {
     input,
-
     db,
     bus,
     runtime,
     observability,
-
     runtimeCancellationSignal,
-
     eventing,
-
     turn,
-
     generateSessionTitleInParallel,
   } = deps;
 
