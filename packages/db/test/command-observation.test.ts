@@ -9,12 +9,8 @@ import {
   settleRetainedProcess,
   type DbClient,
 } from "../src";
-import {
-  observeSessionBackgroundCommandCompletion as observe,
-  readSessionBackgroundCommandOutput as read,
-  getSessionBackgroundCommand,
-  backgroundCommandActivityForSessions,
-} from "../src/session-background-commands";
+import { observeSessionBackgroundCommandCompletion as observe, getSessionBackgroundCommand, backgroundCommandActivityForSessions } from "../src/session-background-commands/commands";
+import { readSessionBackgroundCommandOutput as read } from "../src/session-background-commands/output-pages";
 import { appendSessionCommandOutput } from "../src/session-command-output";
 
 let shared: SharedTestDatabase;

@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { CommandReadResult } from "@opengeni/contracts";
-import {
-  parseCommandOutputCursor,
-  projectCommandOutputPage,
-  projectCommandOutputTail,
-} from "../src/session-background-commands";
+import { parseCommandOutputCursor, projectCommandOutputPage, projectCommandOutputTail } from "../src/session-background-commands/output-pages";
 import { toPostgresLosslessJson } from "../src/lossless-json";
 
 const commandId = "a4b6175d-cfc8-4e99-bbef-2ed8f684f3a1";

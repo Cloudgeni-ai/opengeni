@@ -6,36 +6,26 @@ import {
   type Database,
   type SessionActivityDatabase,
 } from "./database";
-import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth";
+import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth/interventions";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
-import {
-  requestSessionBackgroundCommandCancellationsInTransaction,
-  visibleBackgroundCommand,
-} from "./session-background-commands";
-import {
-  assertAgentCommandAuthorityInTransaction,
-  canonicalSessionCommandHash,
-  enqueueCancelledChildRequiresActionResolvedOutboxInTransaction,
-  evaluateSessionControl,
-  interruptDescendantAttempts,
-  loadCancellationTurnIds,
-  loadSessionSubtreeIds,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
-  pendingSessionControlWorkflowWake,
-  registerInterruptionWakes,
-  registerSessionWorkflowWakeInTransaction,
-  reserveSessionCommandReceipt,
-  SessionControlInvariantError,
-  updateSessionCommandReceiptResult,
-  type SessionCommandActor,
-  type SessionControlMutationResult,
-} from "./session-control";
+import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands/cancellation";
+import { visibleBackgroundCommand } from "./session-background-commands/commands";
+import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
+import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "./session-control/command-receipts";
+import { enqueueCancelledChildRequiresActionResolvedOutboxInTransaction, loadCancellationTurnIds, loadSessionSubtreeIds } from "./session-control/cancellation";
+import { evaluateSessionControl } from "./session-control/effective-control";
+import { interruptDescendantAttempts } from "./session-control/interruptions";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "./session-control/workspace-lock";
+import { pendingSessionControlWorkflowWake, registerInterruptionWakes, registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
+import { SessionControlInvariantError } from "./session-control/errors";
+import { type SessionCommandActor } from "./session-control/types";
+import { type SessionControlMutationResult } from "./session-control/session-mutation";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "./session-goal-pacing";
 import { SESSION_STOPPED_REASON } from "./session-input-hold";
-import { restoreQueuedPromptsToDraftInTransaction } from "./session-queue-commands";
+import { restoreQueuedPromptsToDraftInTransaction } from "./session-queue-commands/composer-draft";
 import {
   mirrorSessionRealtimeContextInTransaction,
   renderRealtimeHumanInputResponseContext,

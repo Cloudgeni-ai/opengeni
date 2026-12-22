@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext } from "../database";
 import { sessionQueueIsEmptyInTransaction } from "../empty-session-queue";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { type SitePublishingScope, UUID, date, jsonValue } from "./rows";
 
 // --- conversations and budgets ---------------------------------------------------

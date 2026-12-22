@@ -12,10 +12,8 @@ import {
   recordOrganizationSignupUseCase,
   setOrganizationSignupUseCase,
 } from "../src/organization-signup-use-cases";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 const migration = new URL("../drizzle/1007_signup_use_case_current.sql", import.meta.url);
 const TABLE = "organization_signup_current_use_cases";

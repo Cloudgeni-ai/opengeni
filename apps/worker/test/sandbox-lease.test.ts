@@ -35,11 +35,7 @@ import {
   captureRetainedRouterOutput,
   createProviderCommandRetainer,
 } from "@opengeni/db/retained-provider-commands";
-import {
-  backgroundCommandActivityForSessions,
-  getSessionBackgroundCommand,
-  listSessionBackgroundCommands,
-} from "../../../packages/db/src/session-background-commands";
+import { backgroundCommandActivityForSessions, getSessionBackgroundCommand, listSessionBackgroundCommands } from "../../../packages/db/src/session-background-commands/commands";
 import { getSettings, type Settings, admitSandboxCreate } from "@opengeni/config";
 import {
   acquireLease,

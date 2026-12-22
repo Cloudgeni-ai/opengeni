@@ -769,7 +769,7 @@ export {
   organizationUsageWindow,
 } from "./organization-usage";
 export { getScheduledTaskRevisionAuthority } from "./scheduled-task-revision-authority";
-export { GOAL_IDLE_BACKOFF_WAKE_REASON } from "./session-control";
+export { GOAL_IDLE_BACKOFF_WAKE_REASON } from "./session-control/wakes";
 export { definitivelyDeletedSessions, isSessionDefinitivelyDeleted } from "./session-deletion";
 export {
   buildCodexTokenResolver,
@@ -897,10 +897,7 @@ export * from "./workspace-model-key-list-price";
 export * from "./organization-model-defaults";
 export * from "./session-admin-access";
 export * from "./subscription-core-claude-oauth";
-export {
-  setWorkspacePauseTimerInTransaction,
-  fireWorkspacePauseTimerInTransaction,
-} from "./session-control";
+export { setWorkspacePauseTimerInTransaction, fireWorkspacePauseTimerInTransaction } from "./session-control/pause-timer";
 export * from "./feedback";
 export * from "./console";
 export * from "./console-roles";

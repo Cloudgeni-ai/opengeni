@@ -1,11 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
 import { automationsListenTo, triggerHearsSource } from "./event-trigger-listening";
-import {
-  recordEventDeliveryInTransaction,
-  type RecordEventDeliveryInput,
-  type RecordEventDeliveryResult,
-} from "./event-triggers";
+import { recordEventDeliveryInTransaction, type RecordEventDeliveryInput, type RecordEventDeliveryResult } from "./event-triggers/deliveries";
 import * as schema from "./schema";
 
 // Migration 0935. A source whose events Opengeni reads from the app's change

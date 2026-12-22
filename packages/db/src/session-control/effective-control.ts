@@ -1,7 +1,7 @@
 import { type SQL, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
-import { visibleBackgroundCommandAs } from "../session-background-commands";
+import { visibleBackgroundCommandAs } from "../session-background-commands/commands";
 import {
   TARGET_PATH_PROJECTION_LIMIT,
   ancestryRowsForTarget,

@@ -17,15 +17,11 @@ import {
   sessionAttemptPendingWritersSql,
   sessionPendingWriterAttemptIdsSql,
 } from "./session-attempt-writers";
-import {
-  canonicalSessionCommandHash,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  registerSessionWorkflowWakeInTransaction,
-  reserveSessionCommandReceipt,
-  updateSessionCommandReceiptResult,
-  SessionCommandIdempotencyError,
-} from "./session-control";
+import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "./session-control/command-receipts";
+import { evaluateSessionControl } from "./session-control/effective-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
+import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
+import { SessionCommandIdempotencyError } from "./session-control/errors";
 
 export class SessionRetryConflictError extends Error {
   constructor(

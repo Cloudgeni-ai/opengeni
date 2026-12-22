@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
 import { LOSSLESS_CONTENT_CODEC_VERSION } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { SessionRealtimeConflictError } from "../session-realtime";
 import { mirrorSessionRealtimeContextInTransaction } from "../session-realtime-mirror";
 import { deterministicUuid, sourceEventProvenance } from "./delegation";

@@ -11,12 +11,9 @@ import {
   type Database,
   type DbClient,
 } from "../src/index";
-import {
-  claimConnectedMachineSessionBackgroundCommands,
-  deferConnectedMachineBackgroundCommandReconciliation,
-  rearmUnansweredConnectedCommands,
-  requestSessionBackgroundCommandCancellation,
-} from "../src/session-background-commands";
+import { claimConnectedMachineSessionBackgroundCommands, deferConnectedMachineBackgroundCommandReconciliation } from "../src/session-background-commands/connected-claims";
+import { rearmUnansweredConnectedCommands } from "../src/session-background-commands/connected-reconciliation";
+import { requestSessionBackgroundCommandCancellation } from "../src/session-background-commands/cancellation";
 
 // 0860: a message to a compute sandbox's agent wakes the sandbox, so the
 // connected-command reconciler never polls a running command on a sandbox

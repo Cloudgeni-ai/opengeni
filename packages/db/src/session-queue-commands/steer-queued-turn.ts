@@ -3,20 +3,15 @@ import * as schema from "../schema";
 import type { SessionActivityDatabase } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { sessionMachineOwnerSubject, waitsForMachineOwnerSql } from "../machine-owner-wait";
-import {
-  type SessionCommandActor,
-  SessionControlConflictError,
-  SessionControlInvariantError,
-  assertAgentCommandAuthorityInTransaction,
-  autoResumeSessionBranchInTransaction,
-  canonicalSessionCommandHash,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControlForAdmission,
-  registerSessionWorkflowWakeInTransaction,
-  reserveSessionCommandReceipt,
-  updateSessionCommandReceiptResult,
-} from "../session-control";
+import { type SessionCommandActor } from "../session-control/types";
+import { SessionControlConflictError, SessionControlInvariantError } from "../session-control/errors";
+import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
+import { autoResumeSessionBranchInTransaction } from "../session-control/session-mutation";
+import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";
+import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { TURN_ADDITION_TARGET_METADATA_KEY } from "../turn-additions";
 import { QueueCommandConflictError } from "./errors";

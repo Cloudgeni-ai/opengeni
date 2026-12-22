@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Database } from "../src/database";
-import {
-  RUNTIME_DATABASE_READINESS_TTL_MS,
-  RuntimeDatabasePostureError,
-  runCachedRuntimeDatabaseReadiness,
-  runtimeDatabaseReadyCheck,
-} from "../src/runtime-posture";
+import { RUNTIME_DATABASE_READINESS_TTL_MS, runCachedRuntimeDatabaseReadiness, runtimeDatabaseReadyCheck } from "../src/runtime-posture/readiness";
+import { RuntimeDatabasePostureError } from "../src/runtime-posture/inspection";
 
 function fakeDatabase() {
   const inspections: { reject: (error: Error) => void }[] = [];

@@ -21,16 +21,9 @@ import {
   withWorkspaceSubjectRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import {
-  boundedLockStep,
-  canonicalSessionCommandHash,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
-  reserveSessionCommandReceipt,
-  updateSessionCommandReceiptResult,
-  workspaceControlLockBudget,
-  workspaceControlRequestLockTimeoutMs,
-} from "../session-control";
+import { boundedLockStep, lockWorkspaceInferenceControl, workspaceControlLockBudget, workspaceControlRequestLockTimeoutMs } from "../session-control/workspace-lock";
+import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendSessionEventToSandboxGroup } from "../sessions/event-append";
 import { transactionNow } from "../transaction-clock";
 import { subjectHasLiveWorkspaceAuthorityInScope } from "../workspace-authority";

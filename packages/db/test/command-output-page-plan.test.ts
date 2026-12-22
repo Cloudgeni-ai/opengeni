@@ -2,10 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
 import { bootstrapWorkspace, createDb, createSession, withRlsContext } from "../src";
-import {
-  commandOutputPageQuery,
-  readSessionBackgroundCommandOutput,
-} from "../src/session-background-commands";
+import { commandOutputPageQuery, readSessionBackgroundCommandOutput } from "../src/session-background-commands/output-pages";
 import { commandOutputClientEventIdPrefix } from "../src/session-command-output";
 
 let shared: SharedTestDatabase;

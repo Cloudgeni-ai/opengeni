@@ -7,7 +7,8 @@ import { and, eq } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
-import { type SessionCommandActor, SessionControlInvariantError } from "../session-control";
+import { type SessionCommandActor } from "../session-control/types";
+import { SessionControlInvariantError } from "../session-control/errors";
 
 export async function personalConnectionDelegationsForAgentActor(
   db: Database,

@@ -17,7 +17,7 @@ import {
   parseConnectionAccountIntent,
 } from "../mcp-account-bindings";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
-import { submitHumanPromptInTransaction } from "../session-queue-commands";
+import { submitHumanPromptInTransaction } from "../session-queue-commands/submit-prompt";
 import { SessionRealtimeConflictError } from "../session-realtime";
 import { callClockMetadata, realtimeEntryCallClockMs } from "../session-realtime-context";
 import { renderRealtimeAgentInboxContext } from "../session-realtime-mirror";

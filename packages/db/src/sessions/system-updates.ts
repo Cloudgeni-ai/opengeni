@@ -25,12 +25,9 @@ import {
   withLosslessContentWriteVersion,
 } from "../lossless-json";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
-import {
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  registerInternalUpdateWakeInTransaction,
-  selectSequencedSessionRows,
-} from "../session-control";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows, selectSequencedSessionRows } from "../session-control/write-lock";
+import { registerInternalUpdateWakeInTransaction } from "../session-control/wakes";
 import {
   type SessionGoalAutoResumedByExternalInput,
   autoResumeGoalPausedByCapInTransaction,

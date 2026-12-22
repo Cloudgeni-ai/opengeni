@@ -11,11 +11,7 @@ import { type SQL, and, eq, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { getAcceptedSubscriptionTaskAuthority } from "../accepted-subscription-authority";
 import { type Database, withWorkspaceRls } from "../database";
-import {
-  MEETING_SUMMARY_POLICY_ROLE,
-  MEETING_SUMMARY_RECORDING_METADATA_KEY,
-  MEETING_SUMMARY_SUBJECT_ID,
-} from "../recordings";
+import { MEETING_SUMMARY_POLICY_ROLE, MEETING_SUMMARY_RECORDING_METADATA_KEY, MEETING_SUMMARY_SUBJECT_ID } from "../recordings/meeting-summary";
 import type { TurnAttemptEventFenceResult } from "../session-attempt-fence";
 import {
   type AgentSessionCreationActor,

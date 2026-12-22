@@ -19,13 +19,9 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "../lossless-json";
-import {
-  type SessionCommandActor,
-  type SessionCommandReceiptRow,
-  SessionControlInvariantError,
-  getCompletedSessionPromptCommandReceipt,
-  lockSessionPromptCommandOperation,
-} from "../session-control";
+import { type SessionCommandActor, type SessionCommandReceiptRow } from "../session-control/types";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { getCompletedSessionPromptCommandReceipt, lockSessionPromptCommandOperation } from "../session-control/command-receipts";
 import { initiatorFromStorage } from "../turn-initiator";
 import { getComposerDraftInTransaction, withEffectiveComposerDraftPolicy } from "./composer-draft";
 import type { ComposerDraftRow } from "./types";

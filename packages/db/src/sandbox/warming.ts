@@ -3,7 +3,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendSessionEventToSandboxGroup } from "../sessions/event-append";
 import { wakeSandboxLifecycleWaitersTx } from "../sessions/turn-metadata";
 import {

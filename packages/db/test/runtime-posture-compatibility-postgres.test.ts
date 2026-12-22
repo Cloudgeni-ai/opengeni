@@ -6,14 +6,9 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb, type DbClient } from "../src/database";
-import {
-  assertRuntimeDatabasePosture,
-  assertRuntimeDatabaseReadiness,
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-  RuntimeDatabasePostureError,
-  runtimeDatabaseReadyCheck,
-} from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture, assertRuntimeDatabaseReadiness, runtimeDatabaseReadyCheck } from "../src/runtime-posture/readiness";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture, RuntimeDatabasePostureError } from "../src/runtime-posture/inspection";
 import {
   loadRuntimePostureBaseline,
   PRE_COMPATIBILITY_PRODUCTION_SOURCE,

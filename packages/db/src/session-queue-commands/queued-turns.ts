@@ -2,14 +2,10 @@ import { eq } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database, SessionActivityDatabase } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import {
-  type SessionCommandActor,
-  canonicalSessionCommandHash,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
-  reserveSessionCommandReceipt,
-  updateSessionCommandReceiptResult,
-} from "../session-control";
+import { type SessionCommandActor } from "../session-control/types";
+import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { notifyActorDraftChanged } from "../session-list-notifications";
 import {
   draftAnnotationsFromTurn,

@@ -18,7 +18,8 @@ import {
   withLosslessContentWriteVersion,
 } from "../lossless-json";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
-import { SessionControlInvariantError, lockSessionEventWriteRows } from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { type ChildLifecycleOutboxPayload, parseChildLifecycleOutboxPayload } from "./child-outbox";

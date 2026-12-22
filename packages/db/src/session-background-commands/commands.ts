@@ -7,7 +7,7 @@ import {
 import { type SQL, and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext, withSessionActivityRlsContext } from "../database";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { UNOBSERVABLE_RETAINED_PROCESS_OUTCOMES } from "./connected-output";
 import type { SessionCommandIdentity } from "./identity";
 

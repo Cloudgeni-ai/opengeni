@@ -55,15 +55,9 @@ import { rawRows, withRlsContext } from "../src/database";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "../src/environment-crypto";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-  SUBSCRIPTION_ADMINISTRATION_OWNER_ROUTINES,
-  SUBSCRIPTION_AUTHORITY_COMPAT_OWNER_ROUTINES,
-  SUBSCRIPTION_AUTHORITY_FENCE_OWNER_ROUTINES,
-  SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES,
-  SUBSCRIPTION_CORE_PRECURSOR_OWNER_ROUTINES,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { SUBSCRIPTION_ADMINISTRATION_OWNER_ROUTINES, SUBSCRIPTION_AUTHORITY_COMPAT_OWNER_ROUTINES, SUBSCRIPTION_AUTHORITY_FENCE_OWNER_ROUTINES, SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES, SUBSCRIPTION_CORE_PRECURSOR_OWNER_ROUTINES } from "../src/runtime-posture/subscription-objects";
 
 setDefaultTimeout(180_000);
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";

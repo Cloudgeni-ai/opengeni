@@ -14,11 +14,7 @@ import {
   withRlsContext,
   withWorkspaceRls,
 } from "./database";
-import {
-  InteractionResourceConflictError,
-  InteractionResourceNotFoundError,
-  InteractionResourceStateError,
-} from "./browser-auth";
+import { InteractionResourceConflictError, InteractionResourceNotFoundError, InteractionResourceStateError } from "./browser-auth/operations";
 import * as schema from "./schema";
 
 type OperationRow = typeof schema.interactionResourceOperations.$inferSelect;

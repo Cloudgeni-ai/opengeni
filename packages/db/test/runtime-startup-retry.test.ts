@@ -1,9 +1,6 @@
 import { expect, test } from "bun:test";
 import { retryStartupDependency } from "@opengeni/config";
-import {
-  isRetryableRuntimeDatabaseStartupError,
-  RuntimeDatabasePostureError,
-} from "../src/runtime-posture";
+import { isRetryableRuntimeDatabaseStartupError, RuntimeDatabasePostureError } from "../src/runtime-posture/inspection";
 
 test("permanent posture violations preserve their diagnostic and do not retry", async () => {
   const failure = new RuntimeDatabasePostureError([

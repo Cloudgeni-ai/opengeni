@@ -1,21 +1,18 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "../schema";
-import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth";
+import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth/interventions";
 import {
   type Database,
   type SessionActivityDatabase,
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import {
-  type SequencedSessionRow,
-  type SessionCommandActor,
-  SessionControlInvariantError,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControlForAdmission,
-  registerSessionWorkflowWakeInTransaction,
-} from "../session-control";
+import { type SequencedSessionRow, lockSessionEventWriteRows } from "../session-control/write-lock";
+import { type SessionCommandActor } from "../session-control/types";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";
+import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import {
   mirrorSessionRealtimeContextInTransaction,

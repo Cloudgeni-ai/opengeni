@@ -7,7 +7,7 @@ import {
   withSessionActivityRlsContext,
   withWorkspaceSessionActivityRls,
 } from "../database";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { SESSION_ARCHIVE_PURGE_TABLES, type SessionArchivePurgeTable } from "./export";
 import type {
   SessionArchiveManifest,

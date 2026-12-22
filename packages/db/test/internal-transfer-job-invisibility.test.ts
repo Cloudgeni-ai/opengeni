@@ -17,19 +17,12 @@ import {
   withWorkspaceRls,
   withWorkspaceSessionActivityRls,
 } from "../src/index";
-import {
-  backgroundCommandActivityForSessions,
-  claimPendingBackgroundCommandResults,
-  getSessionBackgroundCommand,
-  insertConnectedMachineSessionBackgroundCommandInTransaction,
-  listSessionBackgroundCommands,
-  observeSessionBackgroundCommandCompletion,
-  readSessionBackgroundCommandOutput,
-  requestSessionBackgroundCommandCancellation,
-  requestSessionBackgroundCommandCancellationsInTransaction,
-  readWorkspaceTransferCommandOutput,
-  runningConnectedCommandLocator,
-} from "../src/session-background-commands";
+import { backgroundCommandActivityForSessions, getSessionBackgroundCommand, listSessionBackgroundCommands, observeSessionBackgroundCommandCompletion } from "../src/session-background-commands/commands";
+import { claimPendingBackgroundCommandResults } from "../src/session-background-commands/results";
+import { insertConnectedMachineSessionBackgroundCommandInTransaction } from "../src/session-background-commands/admission";
+import { readSessionBackgroundCommandOutput, readWorkspaceTransferCommandOutput } from "../src/session-background-commands/output-pages";
+import { requestSessionBackgroundCommandCancellation, requestSessionBackgroundCommandCancellationsInTransaction } from "../src/session-background-commands/cancellation";
+import { runningConnectedCommandLocator } from "../src/session-background-commands/connected-reconciliation";
 import { createConnectedCommandOutputCapture } from "../src/session-command-output";
 
 let shared: SharedTestDatabase;

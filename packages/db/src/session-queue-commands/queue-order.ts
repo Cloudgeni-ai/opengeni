@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database, SessionActivityDatabase } from "../database";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import type { QueuedTurnRow } from "./types";
 
 export async function loadQueuedTurns(

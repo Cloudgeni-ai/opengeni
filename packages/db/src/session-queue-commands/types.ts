@@ -1,5 +1,5 @@
 import type * as schema from "../schema";
-import type { SessionCommandReceiptRow } from "../session-control";
+import type { SessionCommandReceiptRow } from "../session-control/types";
 
 export type SessionEventInsertWithPayload = typeof schema.sessionEvents.$inferInsert & {
   payload: unknown;

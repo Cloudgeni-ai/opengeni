@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import {
   SessionRealtimeConflictError,
   assertSessionRealtimeOwnerInTransaction,

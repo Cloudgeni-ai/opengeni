@@ -6,7 +6,7 @@ import {
   fromPostgresLosslessJson,
   fromPostgresLosslessText,
 } from "../lossless-json";
-import { lockWorkspaceInferenceControlForAdmission } from "../session-control";
+import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";
 import {
   SessionRealtimeConflictError,
   assertSessionRealtimeOwnerInTransaction,

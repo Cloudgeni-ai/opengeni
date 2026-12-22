@@ -1,8 +1,9 @@
 import { type SessionStatus, sessionActivity } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { type Database, rawRows } from "../database";
-import { visibleBackgroundCommandAs } from "../session-background-commands";
-import { evaluateSessionControls, lockSessionEventWriteRows } from "../session-control";
+import { visibleBackgroundCommandAs } from "../session-background-commands/commands";
+import { evaluateSessionControls } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 
 /**
  * Days a person's own message keeps a sub-chat "in use": a sub-chat someone

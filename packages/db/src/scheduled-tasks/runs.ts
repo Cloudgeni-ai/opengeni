@@ -29,12 +29,9 @@ import {
   ObsoleteScheduledTaskFire,
   requireCurrentScheduledTaskClock,
 } from "../scheduled-task-fire-state";
-import {
-  SessionControlInvariantError,
-  SessionMissingFromWorkspaceError,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { SessionControlInvariantError, SessionMissingFromWorkspaceError } from "../session-control/errors";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { mapEvent } from "../sessions/event-rows";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { mapScheduledTaskRun } from "./rows";

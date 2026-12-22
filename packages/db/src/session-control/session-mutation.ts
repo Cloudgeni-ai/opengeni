@@ -4,10 +4,8 @@ import { releaseCapacityWaitingTurnInTransaction } from "../capacity-wait-releas
 import { childLifecycleNoticesEnabled } from "../child-lifecycle-notices";
 import type { Database, SessionActivityDatabase } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import {
-  requestSessionBackgroundCommandCancellationsInTransaction,
-  visibleBackgroundCommandAs,
-} from "../session-background-commands";
+import { requestSessionBackgroundCommandCancellationsInTransaction } from "../session-background-commands/cancellation";
+import { visibleBackgroundCommandAs } from "../session-background-commands/commands";
 import type { WorkspaceControlAdmissionLock } from "./admission-lock";
 import { assertAgentCommandAuthorityInTransaction } from "./agent-authority";
 import {

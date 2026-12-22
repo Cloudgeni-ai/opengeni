@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows, withRlsContext, withSessionActivityRlsContext } from "../database";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 
 /**
  * Idle-session archive (see docs/session-storage-lifecycle.md).

@@ -11,7 +11,8 @@ import {
 import { and, eq } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database, SessionActivityDatabase } from "../database";
-import { lockSessionEventWriteRows, lockWorkspaceInferenceControl } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { effectiveSessionPolicyQuery } from "../session-execution-policy";
 import { notifyActorDraftChanged } from "../session-list-notifications";
 import { QueueCommandConflictError } from "./errors";

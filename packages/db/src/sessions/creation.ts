@@ -32,7 +32,7 @@ import {
   withSessionActivityRlsContext,
   withSessionActivitySavepoint,
 } from "../database";
-import { scheduledTaskRunOwnerOnly } from "../event-triggers";
+import { scheduledTaskRunOwnerOnly } from "../event-triggers/occurrences";
 import { allowedGitHubRepositoryIdsByInstallation } from "../github/installations";
 import { withoutLapsedWorkspaceAccountBindings } from "../lapsed-workspace-account-bindings";
 import { withLosslessContentWriteVersion } from "../lossless-json";
@@ -42,12 +42,7 @@ import {
 } from "../mcp-account-bindings";
 import { inheritedSessionOrgAgentInTransaction } from "../organization-agent-runtime";
 import { assertActiveManagedHumanOrganizationMembership } from "../organization-membership-lifecycle";
-import {
-  MEETING_SUMMARY_POLICY_ROLE,
-  MEETING_SUMMARY_RECORDING_METADATA_KEY,
-  MEETING_SUMMARY_SUBJECT_ID,
-  MEETING_SUMMARY_TOOLS,
-} from "../recordings";
+import { MEETING_SUMMARY_POLICY_ROLE, MEETING_SUMMARY_RECORDING_METADATA_KEY, MEETING_SUMMARY_SUBJECT_ID, MEETING_SUMMARY_TOOLS } from "../recordings/meeting-summary";
 import {
   bindScheduledTaskRunSessionInTransaction,
   getScheduledTaskRunAcceptedExecution,

@@ -48,20 +48,14 @@ import {
 } from "../mcp-account-bindings";
 import { assertActiveManagedHumanOrganizationMembership } from "../organization-membership-lifecycle";
 import { SessionArchivedError } from "../session-archive-errors";
-import {
-  type SessionCommandActor,
-  SessionControlConflictError,
-  SessionControlInvariantError,
-  autoResumeSessionBranchInTransaction,
-  canonicalSessionCommandHash,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControlForAdmission,
-  registerSessionWorkflowWakeInTransaction,
-  reserveSessionCommandReceipt,
-  reserveSessionPromptCommandReceipt,
-  updateSessionCommandReceiptResult,
-} from "../session-control";
+import { type SessionCommandActor } from "../session-control/types";
+import { SessionControlConflictError, SessionControlInvariantError } from "../session-control/errors";
+import { autoResumeSessionBranchInTransaction } from "../session-control/session-mutation";
+import { canonicalSessionCommandHash, reserveSessionCommandReceipt, reserveSessionPromptCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";
+import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import { acceptSessionFileAttachments } from "../session-file-attachments";

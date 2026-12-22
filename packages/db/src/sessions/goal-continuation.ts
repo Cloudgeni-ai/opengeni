@@ -26,12 +26,9 @@ import {
 import { LOSSLESS_CONTENT_CODEC_VERSION, withLosslessContentWriteVersion } from "../lossless-json";
 import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
-import {
-  GOAL_IDLE_BACKOFF_WAKE_REASON,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  registerInternalUpdateWakeInTransaction,
-} from "../session-control";
+import { GOAL_IDLE_BACKOFF_WAKE_REASON, registerInternalUpdateWakeInTransaction } from "../session-control/wakes";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { SESSION_GOAL_CAP_PAUSED_REASON } from "../session-goal-pacing";
 import { sessionInputHoldTx } from "../session-input-hold";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";

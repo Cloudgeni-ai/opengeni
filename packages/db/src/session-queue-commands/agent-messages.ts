@@ -9,23 +9,16 @@ import type { Database, SessionActivityDatabase } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { SessionArchivedError } from "../session-archive-errors";
-import {
-  AgentCommandAuthorityError,
-  type SessionCommandActor,
-  type SessionCommandReceiptRow,
-  SessionControlInvariantError,
-  assertAgentCommandAuthorityInTransaction,
-  autoResumeSessionBranchInTransaction,
-  canonicalSessionCommandHash,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
-  lockWorkspaceInferenceControlForAdmission,
-  registerInternalUpdateWakeInTransaction,
-  registerSessionWorkflowWakeInTransaction,
-  reserveSessionCommandReceipt,
-  updateSessionCommandReceiptResult,
-} from "../session-control";
+import { AgentCommandAuthorityError, assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
+import { type SessionCommandActor, type SessionCommandReceiptRow } from "../session-control/types";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { autoResumeSessionBranchInTransaction } from "../session-control/session-mutation";
+import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
+import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";
+import { registerInternalUpdateWakeInTransaction, registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { autoResumeGoalPausedByCapInTransaction } from "../session-goal-pacing";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime-state";

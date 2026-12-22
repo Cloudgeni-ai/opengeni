@@ -7,7 +7,7 @@ import {
   withSessionActivityRlsContext,
 } from "../database";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionSecretRedactorInTransaction } from "../session-secret-output-redactions";
 import { visibleBackgroundCommand } from "./commands";
 import type { SessionCommandIdentity } from "./identity";

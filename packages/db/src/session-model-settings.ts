@@ -11,16 +11,11 @@ import * as schema from "./schema";
 import { releaseCapacityWaitingTurnInTransaction } from "./capacity-wait-release";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import { withEffectiveSessionPolicy } from "./session-execution-policy";
-import {
-  assertAgentCommandAuthorityInTransaction,
-  canonicalSessionCommandHash,
-  lockSessionEventWriteRows,
-  reserveSessionCommandReceipt,
-  SessionCommandIdempotencyError,
-  SessionMissingFromWorkspaceError,
-  updateSessionCommandReceiptResult,
-  type SessionCommandActor,
-} from "./session-control";
+import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
+import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "./session-control/command-receipts";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
+import { SessionCommandIdempotencyError, SessionMissingFromWorkspaceError } from "./session-control/errors";
+import { type SessionCommandActor } from "./session-control/types";
 
 export class SessionModelSettingsMismatchError extends Error {
   constructor(readonly current: SessionModelSettings) {

@@ -3,10 +3,8 @@ import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { releaseCapacityWaitingTurnInTransaction } from "../capacity-wait-release";
 import type { Database, SessionActivityDatabase } from "../database";
-import {
-  requestWorkspaceBackgroundCommandCancellationsInTransaction,
-  visibleBackgroundCommandAs,
-} from "../session-background-commands";
+import { requestWorkspaceBackgroundCommandCancellationsInTransaction } from "../session-background-commands/cancellation";
+import { visibleBackgroundCommandAs } from "../session-background-commands/commands";
 import { loadCapacityWaitingTurns } from "./cancellation";
 import {
   canonicalSessionCommandHash,

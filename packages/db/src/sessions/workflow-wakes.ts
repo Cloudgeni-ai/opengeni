@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
-import { evaluateSessionControl } from "../session-control";
+import { evaluateSessionControl } from "../session-control/effective-control";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime";
 
 export type SessionWorkflowWake = {
