@@ -9,6 +9,7 @@ import {
   updateSubscriptionCoreConnectionAccess,
   withSubscriptionCoreAccessScope,
   type SubscriptionCoreAccess,
+  type SubscriptionCoreAccessAudit,
   type SubscriptionCoreAccessTarget,
 } from "./access";
 
@@ -114,6 +115,7 @@ export async function updateSubscriptionCoreModelConnectionAccess(
   provider: ProviderId,
   target: SubscriptionCoreAccessTarget,
   policy: ModelConnectionAccess,
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<ModelConnectionAccess | null> {
   const binding = subscriptionCoreProvider(provider);
   try {
@@ -122,6 +124,7 @@ export async function updateSubscriptionCoreModelConnectionAccess(
       binding,
       coreTarget(target),
       policy,
+      options,
     );
     return access ? legacyCorePolicy(access) : null;
   } catch (error) {
@@ -141,12 +144,14 @@ export async function removeSubscriptionCoreModelConnectionFromWorkspace(
   db: Database,
   provider: ProviderId,
   target: SubscriptionCoreAccessTarget & { workspaceId: string },
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<true | null> {
   try {
     return await removeSubscriptionCoreConnectionFromWorkspace(
       db,
       subscriptionCoreProvider(provider),
       { ...coreTarget(target), workspaceId: target.workspaceId },
+      options,
     );
   } catch (error) {
     if (error instanceof SubscriptionCoreAccessForbiddenError)

@@ -21,6 +21,7 @@ import {
 import {
   listSubscriptionCoreAdministeredWorkspaceIds,
   type SubscriptionCoreAccess,
+  type SubscriptionCoreAccessAudit,
 } from "./subscription-core/access";
 
 // The policy shape, its errors and the route scope are shared with the
@@ -187,10 +188,11 @@ export async function updateSubscriptionCoreProviderModelConnectionAccess(
   db: Database,
   target: ModelConnectionTarget,
   policy: ModelConnectionAccess,
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<ModelConnectionAccess | null> {
   const provider = subscriptionCoreProviderOfKind(target.kind);
   if (!provider) throw new Error("This connection kind is not written to the core");
-  return await updateSubscriptionCoreModelConnectionAccess(db, provider, target, policy);
+  return await updateSubscriptionCoreModelConnectionAccess(db, provider, target, policy, options);
 }
 
 /**
@@ -201,10 +203,11 @@ export async function updateSubscriptionCoreProviderModelConnectionAccess(
 export async function removeSubscriptionCoreProviderModelConnectionFromWorkspace(
   db: Database,
   target: ModelConnectionTarget & { workspaceId: string },
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<true | null> {
   const provider = subscriptionCoreProviderOfKind(target.kind);
   if (!provider) throw new Error("This connection kind is not written to the core");
-  return await removeSubscriptionCoreModelConnectionFromWorkspace(db, provider, target);
+  return await removeSubscriptionCoreModelConnectionFromWorkspace(db, provider, target, options);
 }
 
 /**
@@ -244,9 +247,10 @@ export async function updateSubscriptionCoreCodexModelConnectionAccess(
   db: Database,
   target: ModelConnectionTarget,
   policy: ModelConnectionAccess,
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<ModelConnectionAccess | null> {
   if (target.kind !== "codex") throw new Error("Only Codex connections are written to the core");
-  return await updateSubscriptionCoreProviderModelConnectionAccess(db, target, policy);
+  return await updateSubscriptionCoreProviderModelConnectionAccess(db, target, policy, options);
 }
 
 export async function updateModelConnectionAccess(
