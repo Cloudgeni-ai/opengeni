@@ -1737,7 +1737,7 @@ impl Platform for NativePlatform {
         let recursive = req.recursive;
         crate::run_as::run(identity, move || async move {
             let mut entries = Vec::new();
-            let _left_out = list_dir(&root, &root, recursive, &mut entries).await?;
+            list_dir(&root, &root, recursive, &mut entries).await?;
             Ok(v1::FsListResponse { entries })
         })
         .await
@@ -1930,21 +1930,24 @@ async fn fs_remove_at(path: PathBuf, recursive: bool) -> PlatformResult<v1::FsRe
 /// open directory, so a directory renamed or removed mid-listing makes every
 /// later entry look removed. When anything was left out, the directory itself
 /// is checked again: if it is gone, `root` reports not found and a nested
-/// directory contributes no entries, rather than a partial listing.
-/// Returns whether anything was left out, so each parent checks itself too.
+/// directory is left out whole, its own entry included, rather than listed
+/// partly or empty. A directory replaced by a file is treated the same way,
+/// except that `root` then reports that it is no longer a directory.
 fn list_dir<'a>(
     root: &'a Path,
     dir: &'a Path,
     recursive: bool,
     entries: &'a mut Vec<v1::FsEntry>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = PlatformResult<bool>> + Send + 'a>> {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = PlatformResult<Listed>> + Send + 'a>> {
     Box::pin(async move {
         let nested = dir != root;
         let start = entries.len();
         let mut left_out = false;
         let mut rd = match tokio::fs::read_dir(dir).await {
             Ok(rd) => rd,
-            Err(e) if nested && e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) if nested && (is_not_found(&e) || is_not_a_directory(&e)) => {
+                return Ok(Listed::Gone)
+            }
             Err(e) => {
                 return Err(PlatformError::from_io(
                     &format!("readdir {}", dir.display()),
@@ -1956,7 +1959,7 @@ fn list_dir<'a>(
             let de = match rd.next_entry().await {
                 Ok(Some(de)) => de,
                 Ok(None) => break,
-                Err(e) if nested && e.kind() == std::io::ErrorKind::NotFound => {
+                Err(e) if nested && is_not_found(&e) => {
                     left_out = true;
                     break;
                 }
@@ -1970,7 +1973,9 @@ fn list_dir<'a>(
             let full = de.path();
             let meta = match de.metadata().await {
                 Ok(meta) => meta,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Not a directory: the directory being listed was replaced by
+                // a file, so this entry is gone too (musl stats by path).
+                Err(e) if is_not_found(&e) || is_not_a_directory(&e) => {
                     left_out = true;
                     continue;
                 }
@@ -1987,27 +1992,73 @@ fn list_dir<'a>(
                 .to_string_lossy()
                 .into_owned();
             let name = de.file_name().to_string_lossy().into_owned();
+            let at = entries.len();
             entries.push(metadata_to_entry(&name, &rel, &meta));
-            if recursive && meta.is_dir() && list_dir(root, &full, recursive, entries).await? {
-                left_out = true;
-            }
-        }
-        if left_out {
-            if let Err(e) = tokio::fs::symlink_metadata(dir).await {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    if nested {
-                        entries.truncate(start);
-                        return Ok(true);
+            if recursive && meta.is_dir() {
+                match list_dir(root, &full, recursive, entries).await? {
+                    Listed::Complete => {}
+                    Listed::LeftOut => left_out = true,
+                    Listed::Gone => {
+                        entries.truncate(at);
+                        left_out = true;
                     }
-                    return Err(PlatformError::from_io(
-                        &format!("readdir {}", dir.display()),
-                        &e,
-                    ));
                 }
             }
         }
-        Ok(left_out)
+        if !left_out {
+            return Ok(Listed::Complete);
+        }
+        // A nested directory was entered as a real directory, never through a
+        // symlink; the listed directory itself may be reached through one.
+        let now = if nested {
+            tokio::fs::symlink_metadata(dir).await
+        } else {
+            tokio::fs::metadata(dir).await
+        };
+        let gone = match now {
+            Err(e) if is_not_found(&e) => e,
+            Ok(meta) if !meta.is_dir() => {
+                std::io::Error::other(format!("{} is no longer a directory", dir.display()))
+            }
+            _ => return Ok(Listed::LeftOut),
+        };
+        if !nested {
+            return Err(PlatformError::from_io(
+                &format!("readdir {}", dir.display()),
+                &gone,
+            ));
+        }
+        entries.truncate(start);
+        Ok(Listed::Gone)
     })
+}
+
+/// What [`list_dir`] found while listing one directory.
+enum Listed {
+    /// Every entry it read was listed.
+    Complete,
+    /// It left out entries that vanished; the directory itself is still there.
+    LeftOut,
+    /// The nested directory is gone (or no longer a directory) and none of
+    /// its entries were listed.
+    Gone,
+}
+
+fn is_not_found(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+}
+
+/// `ErrorKind::NotADirectory` needs Rust 1.83; the agent supports 1.82.
+fn is_not_a_directory(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(nix::errno::Errno::ENOTDIR as i32)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
 }
 
 /// Converts filesystem metadata into a wire [`v1::FsEntry`].
@@ -4351,40 +4402,48 @@ mod tests {
     }
 
     /// The directory being listed, or a subdirectory, is renamed away
-    /// mid-listing. On targets that stat entries by full path (musl, which the
-    /// released Linux agent uses) every later entry then looks removed; the
-    /// listing must not pass that off as a complete, partly empty directory.
-    /// When the listed directory moves, the listing is complete or not found,
-    /// even if the move happened while a subdirectory was being read; a moved
-    /// subdirectory is listed whole or not at all. Unix only: Windows refuses
-    /// to rename a directory that is open.
+    /// mid-listing, or the subdirectory is replaced by a file. On targets that
+    /// stat entries by full path (musl, which the released Linux agent uses)
+    /// every later entry then looks removed; the listing must not pass that
+    /// off as a complete, partly empty directory. When the listed directory
+    /// moves, the listing is complete or not found, even if the move happened
+    /// while a subdirectory was being read; a moved or replaced subdirectory
+    /// is listed whole (its entry and all its files) or not at all. Unix only:
+    /// Windows refuses to rename a directory that is open.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fs_list_never_returns_part_of_a_directory_renamed_away() {
         const FILES: usize = 2000;
         let (platform, dir) = rooted();
-        for round in 0..60u64 {
+        for round in 0..80u64 {
             // 0: the listed directory moves; 1: its subdirectory moves;
-            // 2: the listed directory, holding only a subdirectory, moves.
-            let mode = round % 3;
+            // 2: the listed directory, holding only a subdirectory, moves;
+            // 3: the subdirectory is moved away and a file takes its name.
+            // Only mode 0 has files beside the subdirectory, so in the others
+            // the move lands while the subdirectory is being read.
+            let mode = round % 4;
+            let nested_moves = mode == 1 || mode == 3;
             let listed = dir.path().join(format!("ws-{round}"));
             let sub = listed.join("sub");
             std::fs::create_dir_all(&sub).expect("mkdir");
             for i in 0..FILES {
-                if mode != 2 {
+                if mode == 0 {
                     std::fs::write(listed.join(format!("f-{i}")), b"x").expect("write");
                 }
                 std::fs::write(sub.join(format!("g-{i}")), b"x").expect("write");
             }
-            let (moved, away) = if mode == 1 {
-                (sub.clone(), listed.join("sub-away"))
-            } else {
-                (listed.clone(), dir.path().join(format!("ws-{round}-away")))
+            let (moved, away) = match mode {
+                1 => (sub.clone(), listed.join("sub-away")),
+                3 => (sub.clone(), dir.path().join(format!("sub-{round}-away"))),
+                _ => (listed.clone(), dir.path().join(format!("ws-{round}-away"))),
             };
-            let delay = std::time::Duration::from_micros(round / 3 * 150);
+            let delay = std::time::Duration::from_micros(round / 4 * 150);
             let renamer = std::thread::spawn(move || {
                 std::thread::sleep(delay);
                 std::fs::rename(&moved, &away).expect("rename");
+                if mode == 3 {
+                    std::fs::write(&moved, b"x").expect("replace with a file");
+                }
             });
             let result = platform
                 .fs_list(&FsListRequest {
@@ -4404,17 +4463,24 @@ mod tests {
                             .count()
                     };
                     let top = under("f-");
-                    let expected_top = if mode == 2 { 0 } else { FILES };
+                    let expected_top = if mode == 0 { FILES } else { 0 };
                     assert_eq!(
                         top, expected_top,
                         "round {round} returned a partial listing"
                     );
                     let nested = under("sub/");
-                    if mode == 1 {
-                        for (parent, count) in [("sub", nested), ("sub-away", under("sub-away/"))] {
+                    if nested_moves {
+                        for parent in ["sub", "sub-away"] {
+                            let count = under(&format!("{parent}/"));
+                            let listed_as_dir = listing.entries.iter().any(|entry| {
+                                entry.path == parent
+                                    && entry.kind == v1::FsEntryKind::Directory as i32
+                            });
+                            let expected = if listed_as_dir { FILES } else { 0 };
                             assert!(
-                                count == 0 || count == FILES,
-                                "round {round} listed {count} of {FILES} entries under {parent}"
+                                count == expected,
+                                "round {round} listed {count} of {FILES} entries under {parent} \
+                                 (listed as a directory: {listed_as_dir})"
                             );
                         }
                     } else {
@@ -4422,7 +4488,7 @@ mod tests {
                     }
                 }
                 // Only a whole-directory rename may make the listing not found.
-                Err(PlatformError::NotFound(_)) if mode != 1 => {}
+                Err(PlatformError::NotFound(_)) if !nested_moves => {}
                 Err(error) => panic!("round {round} failed: {error}"),
             }
         }
