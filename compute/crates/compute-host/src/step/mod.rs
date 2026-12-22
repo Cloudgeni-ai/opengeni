@@ -528,7 +528,8 @@ impl<E: Engine, S: Store> Job<E, S> {
                 Ok(()) => {}
                 // Only the count of running commands was new, which is told
                 // for watching alone: a store that fails to write it, leaving
-                // the record as it was, keeps no VM awake.
+                // the record as it was, keeps no VM awake. The count of the
+                // pause before is then told until a later pause writes one.
                 Err(StateError::Io(error)) if !needed => {
                     tracing::warn!(id = %self.id, %error, "could not record the commands running as the sandbox paused; it pauses all the same");
                 }

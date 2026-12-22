@@ -125,9 +125,12 @@ fn write(dir: &Path, record: &BootRecord) -> std::io::Result<()> {
     file.sync_all()?;
     drop(file);
     std::fs::rename(&scratch, dir.join(BOOT_FILE))?;
-    // The rename itself survives a power cut too.
+    // The rename itself survives a power cut too. The record is in place
+    // whether or not this filesystem syncs directories.
     #[cfg(unix)]
-    std::fs::File::open(dir)?.sync_all()?;
+    if let Err(error) = std::fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+        tracing::debug!(%error, dir = %dir.display(), "could not sync the config dir after recording this boot");
+    }
     Ok(())
 }
 

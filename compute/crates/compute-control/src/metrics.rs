@@ -530,7 +530,7 @@ fn host_gauges() -> [HostGauge; 17] {
         ),
         (
             "compute_fleet_host_memory_paused_holding_commands_bytes",
-            "Host memory the VMs of those sandboxes asleep with running commands hold, which ending them frees, as it last reported.",
+            "Host memory the VMs of those sandboxes asleep with running commands hold, which ending them frees, as it last reported. Pages of a compressed VM held in compressed host memory may not count.",
             |host| bytes(host.capacity.paused_holding_memory_mib),
         ),
         (
