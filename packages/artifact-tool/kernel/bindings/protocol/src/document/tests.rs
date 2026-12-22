@@ -1,4 +1,12 @@
+use opengeni_artifact_kernel::document::{
+    CommentReply, DocumentBatch, DocumentCommand, DocumentIdKind, DocumentProjectionItem,
+    DocumentQuery, DocumentQueryLimits, ListKind, ListStyle, PageGeometry, PageGeometryProjection,
+    ParagraphAlignment, ParagraphStyle, SectionIds, StoryKind, StoryTarget, StoryVariant,
+    TableStyle, TextRange, TextRun, TextStyle, TextStylePatch, TrackedChangeKind,
+};
 
+use super::super::checksum;
+use super::wire::document_id_kind_tag;
 use super::*;
 
 const NS: u64 = 0x444f_4355_4d45_4e54;

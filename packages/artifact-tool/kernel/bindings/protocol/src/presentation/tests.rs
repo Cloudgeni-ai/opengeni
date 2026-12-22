@@ -1,9 +1,15 @@
+use opengeni_artifact_kernel::presentation::{
+    Chart, ChartSeries, ChartType, Color, Connector, ConnectorEndpoint, ConnectorKind, Emu, Fill,
+    Group, HorizontalAlignment, LineDash, LineStyle, MediaFit, MediaReference, NewSceneNode,
+    NodeKind, Placeholder, PresentationCommand, PresentationTextStyle, Rect, RichText, SceneOwner,
+    Shape, ShapeGeometry, Table, TableCell, TextParagraph, TextRun, Transform, VerticalAlignment,
+    EMU_PER_CSS_PIXEL,
+};
+use opengeni_artifact_kernel::{Number, StableId};
 
+use super::queries::decode_query_envelope;
 use super::*;
 use crate::{encode_namespace, MAX_CELLS_PER_BATCH, MAX_COMMAND_ENVELOPE_BYTES};
-use opengeni_artifact_kernel::presentation::{
-    Color, Fill, LineStyle, PresentationTextStyle, TextParagraph, TextRun, EMU_PER_CSS_PIXEL,
-};
 
 const NAMESPACE: u64 = 77;
 
