@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
 import { visibleBackgroundCommand } from "./commands";
-import type { ConnectedCommandOutputIdentity } from "./connected-output";
+import type { ConnectedCommandOutputIdentity } from "./connected-claims";
 import type { SessionCommandIdentity } from "./identity";
 
 /** The immutable machine locator of one of this session's RUNNING connected

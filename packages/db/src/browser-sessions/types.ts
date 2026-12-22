@@ -107,7 +107,3 @@ export type BrowserSessionNetworkRouteAuthority = {
   configuration: NetworkRouteConfigurationValue;
   consistency: NetworkRouteConsistencyValue;
 };
-
-export function iso(value: Date): string {
-  return value.toISOString();
-}

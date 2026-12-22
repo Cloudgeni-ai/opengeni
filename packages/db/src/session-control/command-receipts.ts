@@ -333,3 +333,7 @@ export async function updateSessionCommandReceiptResult(
   if (!receipt) throw new SessionControlInvariantError("Command receipt disappeared");
   return receipt;
 }
+
+export function controlEtag(value: unknown): string {
+  return `sc1:${canonicalSessionCommandHash(value)}`;
+}

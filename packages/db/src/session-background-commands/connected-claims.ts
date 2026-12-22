@@ -4,9 +4,9 @@ import { isDeepStrictEqual } from "node:util";
 import * as schema from "../schema";
 import { type Database, withRlsContext, withSessionActivityRlsContext } from "../database";
 import { mapCommand } from "./commands";
-import type { ConnectedCommandOutputIdentity } from "./connected-output";
 import { boundedSessionBackgroundCommandReason } from "./identity";
 import type { SessionBackgroundCommandTerminalMutation } from "./settlement";
+import type { SessionCommandIdentity } from "./identity";
 
 export type ConnectedMachineBackgroundCommandProof = {
   outcome: "exited" | "lost";
@@ -434,3 +434,10 @@ export async function settleClaimedConnectedMachineBackgroundCommandWithMutation
     },
   );
 }
+
+export type ConnectedCommandOutputIdentity = SessionCommandIdentity & {
+  controlWorkspaceId: string;
+  enrollmentId: string;
+  connectionInstanceId: string;
+  opId: string;
+};

@@ -13,42 +13,16 @@ import type {
 } from "@opengeni/contracts";
 import type { ConnectionUseAttribution } from "@opengeni/contracts/connection-authority";
 import type { NangoProxyTransport } from "@opengeni/contracts/nango";
-import type { DnsLookup, FetchLike } from "@opengeni/network";
 import type {
   AcceptedConnectionUseContext,
   AcceptedConnectionUseResolution,
 } from "../connection-authority";
-import type { ConnectionOAuthClient } from "../connection-oauth-client";
 import type { withConnectionRefreshLock } from "../connection-refresh-lock";
 import type { Database } from "../database";
 import type { encryptEnvironmentValue } from "../environment-crypto";
 import type { OAuthGrantLookup, OAuthGrantSibling } from "../oauth-grant-siblings";
 import type { refreshOAuthConnectionCredential } from "./oauth-refresh";
-
-export type ConnectionCredentialForBroker = {
-  id: string;
-  accountId: string;
-  workspaceId: string;
-  subjectId: string | null;
-  providerDomain: string;
-  kind: ConnectionKind;
-  status: ConnectionStatus;
-  credential: Record<string, unknown>;
-  grantedScopes: string[];
-  expiresAt: Date | null;
-  lastRefreshAt: Date | null;
-  version: number;
-  /** Immutable execution authority generation; distinct from token refresh version. */
-  authorityGeneration?: number;
-  metadata: Record<string, unknown>;
-  /** The connection's saved diagnostic, such as an MCP destination refusal. */
-  lastError?: string | null;
-  /**
-   * The OAuth client its refresh authenticates with (connection-oauth-client.ts).
-   * Null or absent on rows saved before it existed.
-   */
-  oauthClient?: ConnectionOAuthClient | null;
-};
+import type { ConnectionCredentialForBroker, RefreshTransportOptions } from "./oauth-refresh";
 
 export type ConnectionCredentialLookupInput = {
   workspaceId: string;
@@ -346,13 +320,6 @@ export type ConnectionNeedsReauth = {
   };
 };
 
-export type RefreshTransportOptions = {
-  fetchImpl?: FetchLike;
-  dnsLookup?: DnsLookup;
-};
-
 export const inflight = new Map<string, Promise<ConnectionCredentialForBroker>>();
 
 export const REFRESH_WINDOW_MS = 60_000;
-
-export const CONNECTION_REFRESH_TIMEOUT_MS = 10_000;

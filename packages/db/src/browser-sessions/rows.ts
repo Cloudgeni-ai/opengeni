@@ -17,7 +17,6 @@ import * as schema from "../schema";
 import type { Database } from "../database";
 import { safeDatabaseErrorFacts } from "../persistence-errors";
 import { BrowserSessionNotFoundError, BrowserSessionOperationConflictError } from "./capabilities";
-import { iso } from "./types";
 
 export type BrowserSessionRow = typeof schema.browserSessions.$inferSelect;
 
@@ -289,4 +288,8 @@ export function assertOperationResource(
 
 export function postgresConstraint(error: unknown): string | null {
   return safeDatabaseErrorFacts(error).constraint ?? null;
+}
+
+export function iso(value: Date): string {
+  return value.toISOString();
 }

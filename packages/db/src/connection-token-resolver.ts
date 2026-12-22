@@ -13,7 +13,6 @@ export {
 } from "./connection-token-resolver/oauth-refresh";
 export * from "./connection-token-resolver/resolver";
 export type {
-  ConnectionCredentialForBroker,
   ConnectionCredentialLookupInput,
   ConnectionTokenRefreshInput,
   ConnectionStatusGuard,
@@ -24,5 +23,8 @@ export type {
   ConnectionTokenResolverOptions,
   CredentialReferenceResolution,
   ConnectionNeedsReauth,
-  RefreshTransportOptions,
 } from "./connection-token-resolver/types";
+export type {
+  ConnectionCredentialForBroker,
+  RefreshTransportOptions,
+} from "./connection-token-resolver/oauth-refresh";

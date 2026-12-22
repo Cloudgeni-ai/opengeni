@@ -3,7 +3,6 @@ import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
-import type { Cursor } from "./deliveries";
 import { asDate } from "./rows";
 
 type EventRow = typeof schema.inboundEvents.$inferSelect;
@@ -146,3 +145,5 @@ export async function getInboundEvents(
     });
   });
 }
+
+export type Cursor = { at: Date; id: string };

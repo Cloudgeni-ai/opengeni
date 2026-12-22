@@ -1,5 +1,3 @@
-import { PGBOUNCER_PORT } from "./provider-read-lock";
-
 /**
  * Whether a pool should use named prepared statements when the operator has not
  * said. A direct Postgres connection should: postgres-js otherwise sends every
@@ -15,3 +13,6 @@ export function defaultDatabasePreparedStatements(databaseUrl: string): boolean 
   const authority = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#]*)/i.exec(databaseUrl)?.[1] ?? "";
   return !authority.split(",").some((host) => host.endsWith(`:${PGBOUNCER_PORT}`));
 }
+
+/** PgBouncer's port, which Azure Flexible Server's built-in pooler always uses. */
+export const PGBOUNCER_PORT = "6432";

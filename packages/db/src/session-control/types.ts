@@ -1,6 +1,5 @@
 import type { TurnInitiatorContext } from "@opengeni/contracts";
 import type * as schema from "../schema";
-import { canonicalSessionCommandHash } from "./command-receipts";
 import { SessionControlInvariantError } from "./errors";
 
 export type SessionEventInsertWithPayload = typeof schema.sessionEvents.$inferInsert & {
@@ -127,10 +126,6 @@ export function asSafeRevision(value: number | string | null, label: string): nu
 export function asDate(value: Date | string | null): Date | null {
   if (value === null) return null;
   return value instanceof Date ? value : new Date(value);
-}
-
-export function controlEtag(value: unknown): string {
-  return `sc1:${canonicalSessionCommandHash(value)}`;
 }
 
 export type SessionControlWorkflowWake = {

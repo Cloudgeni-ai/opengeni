@@ -99,11 +99,3 @@ export async function withSandboxProviderReadLock<T>(
     }
   });
 }
-
-/** Jittered reconnect delay in seconds after `retries` consecutive connection failures. */
-export function databaseReconnectBackoffSeconds(retries: number): number {
-  return (0.5 + Math.random() / 2) * Math.min(3 ** retries / 100, 2);
-}
-
-/** PgBouncer's port, which Azure Flexible Server's built-in pooler always uses. */
-export const PGBOUNCER_PORT = "6432";

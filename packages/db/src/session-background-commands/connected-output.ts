@@ -2,16 +2,9 @@ import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withSessionActivityRlsContext } from "../database";
 import type { ConnectedMachineBackgroundCommandClaimRow } from "./connected-claims";
-import type { SessionCommandIdentity } from "./identity";
+import type { ConnectedCommandOutputIdentity } from "./connected-claims";
 
 export type ConnectedCommandOutputReceipt = { exitSeq: string; attachGeneration: string };
-
-export type ConnectedCommandOutputIdentity = SessionCommandIdentity & {
-  controlWorkspaceId: string;
-  enrollmentId: string;
-  connectionInstanceId: string;
-  opId: string;
-};
 
 export type ConnectedCommandOutputClaim = ConnectedCommandOutputIdentity & {
   claimId: string;
@@ -377,15 +370,3 @@ export function commandPreview(value: string): string {
   if (/[\uD800-\uDBFF]$/.test(preview)) preview = preview.slice(0, -1);
   return `${preview}…`;
 }
-
-/** Reconciliation outcomes under which the retained process cannot currently be
- * observed. This is a read projection and a probe-backoff hint only; it is never
- * containment policy or exit proof. */
-export const UNOBSERVABLE_RETAINED_PROCESS_OUTCOMES = [
-  "process_observation_unavailable",
-  "quarantined_process_observation_unavailable",
-  "provider_binding_missing",
-  "quarantined_provider_binding_missing",
-  "provider_binding_mismatch",
-  "quarantined_provider_binding_mismatch",
-] as const;

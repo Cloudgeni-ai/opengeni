@@ -37,8 +37,8 @@ export {
   type ConnectedCommandOutputExpiry,
   settleConnectedCommandOutputRetry,
   settleConnectedCommandOutputReleaseClaim,
-  UNOBSERVABLE_RETAINED_PROCESS_OUTCOMES,
 } from "./session-background-commands/connected-output";
+export { UNOBSERVABLE_RETAINED_PROCESS_OUTCOMES } from "./session-background-commands/commands";
 export * from "./session-background-commands/connected-reconciliation";
 export * from "./session-background-commands/identity";
 export {

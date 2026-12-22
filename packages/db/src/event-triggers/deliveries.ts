@@ -709,8 +709,6 @@ export async function getEventDeliveryForReplay(
   });
 }
 
-export type Cursor = { at: Date; id: string };
-
 export async function listEventDeliveries(
   db: Database,
   workspaceId: string,

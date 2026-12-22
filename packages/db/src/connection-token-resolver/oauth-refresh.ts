@@ -28,11 +28,9 @@ import {
   storedOAuthClientValues,
 } from "../connection-oauth-client";
 import type { CustomApiAppRefreshClient } from "../custom-api-oauth-apps";
-import {
-  CONNECTION_REFRESH_TIMEOUT_MS,
-  type ConnectionCredentialForBroker,
-  type RefreshTransportOptions,
-} from "./types";
+import type { ConnectionKind, ConnectionStatus } from "@opengeni/contracts";
+import type { DnsLookup, FetchLike } from "@opengeni/network";
+import type { ConnectionOAuthClient } from "../connection-oauth-client";
 
 export class ConnectionRefreshHttpError extends Error {
   readonly httpStatus: number;
@@ -536,3 +534,35 @@ export function stringValue(value: unknown): string | undefined {
 async function cancelResponseBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
 }
+
+export type ConnectionCredentialForBroker = {
+  id: string;
+  accountId: string;
+  workspaceId: string;
+  subjectId: string | null;
+  providerDomain: string;
+  kind: ConnectionKind;
+  status: ConnectionStatus;
+  credential: Record<string, unknown>;
+  grantedScopes: string[];
+  expiresAt: Date | null;
+  lastRefreshAt: Date | null;
+  version: number;
+  /** Immutable execution authority generation; distinct from token refresh version. */
+  authorityGeneration?: number;
+  metadata: Record<string, unknown>;
+  /** The connection's saved diagnostic, such as an MCP destination refusal. */
+  lastError?: string | null;
+  /**
+   * The OAuth client its refresh authenticates with (connection-oauth-client.ts).
+   * Null or absent on rows saved before it existed.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
+};
+
+export type RefreshTransportOptions = {
+  fetchImpl?: FetchLike;
+  dnsLookup?: DnsLookup;
+};
+
+export const CONNECTION_REFRESH_TIMEOUT_MS = 10_000;

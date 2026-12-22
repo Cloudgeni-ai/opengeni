@@ -49,17 +49,16 @@ import {
 import {
   type AuthNeededReason,
   type ConnectionBrokerDeps,
-  type ConnectionCredentialForBroker,
   type ConnectionCredentialLookupInput,
   type ConnectionTokenRefreshInput,
   type ConnectionTokenResolverOptions,
   type CredentialReferenceResolution,
   REFRESH_WINDOW_MS,
-  type RefreshTransportOptions,
   type ResolveConnectionCredentialInput,
   type ResolveConnectionCredentialResult,
   inflight,
 } from "./types";
+import { type ConnectionCredentialForBroker, type RefreshTransportOptions } from "./oauth-refresh";
 
 /** last_error of a connection refused along with another one of the same grant. */
 export const SHARED_GRANT_REFUSED_ERROR =

@@ -17,13 +17,11 @@ export {
   type SandboxProviderReadLockIdentity,
   SandboxProviderReadLockUnavailableError,
   withSandboxProviderReadLock,
-  databaseReconnectBackoffSeconds,
 } from "./database/provider-read-lock";
+export { databaseReconnectBackoffSeconds } from "./database/client";
 export * from "./database/raw-rows";
 export {
   type RlsContext,
-  type RlsStrategy,
-  type UserLookup,
   setRlsContext,
   type RlsScopeLock,
   type RlsScopeInput,
@@ -37,5 +35,6 @@ export {
   isTransactionHandle,
   type OrganizationMembershipFence,
 } from "./database/rls-context";
+export { type RlsStrategy, type UserLookup } from "./database/client";
 export * from "./database/scoped-rls";
 export * from "./database/session-activity-rls";

@@ -24,8 +24,8 @@ import {
   type WorkspaceControlRow,
   asDate,
   asSafeRevision,
-  controlEtag,
 } from "./types";
+import { controlEtag } from "./command-receipts";
 import { lockWorkspaceInferenceControl } from "./workspace-lock";
 
 export function projectEffectiveControl(

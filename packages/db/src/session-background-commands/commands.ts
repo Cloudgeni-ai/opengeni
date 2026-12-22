@@ -8,8 +8,19 @@ import { type SQL, and, asc, desc, eq, getTableColumns, inArray, isNull, sql } f
 import * as schema from "../schema";
 import { type Database, withRlsContext, withSessionActivityRlsContext } from "../database";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
-import { UNOBSERVABLE_RETAINED_PROCESS_OUTCOMES } from "./connected-output";
 import type { SessionCommandIdentity } from "./identity";
+
+/** Reconciliation outcomes under which the retained process cannot currently be
+ * observed. This is a read projection and a probe-backoff hint only; it is never
+ * containment policy or exit proof. */
+export const UNOBSERVABLE_RETAINED_PROCESS_OUTCOMES = [
+  "process_observation_unavailable",
+  "quarantined_process_observation_unavailable",
+  "provider_binding_missing",
+  "quarantined_provider_binding_missing",
+  "provider_binding_mismatch",
+  "quarantined_provider_binding_mismatch",
+] as const;
 
 export function unobservableRetainedProcessOutcomeSql(outcome: SQL): SQL<boolean> {
   return sql<boolean>`${outcome} in (${sql.join(

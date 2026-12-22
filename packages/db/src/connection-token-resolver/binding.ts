@@ -23,7 +23,8 @@ import {
   isOfficialSlackRestDestination,
 } from "./destinations";
 import { stringValue } from "./oauth-refresh";
-import { type ConnectionCredentialForBroker, OFFICIAL_GMAIL_MCP_RESOURCE } from "./types";
+import { OFFICIAL_GMAIL_MCP_RESOURCE } from "./types";
+import { type ConnectionCredentialForBroker } from "./oauth-refresh";
 
 export function connectionBindingMatches(
   cred: Pick<ConnectionCredentialForBroker, "providerDomain" | "kind" | "credential" | "metadata">,
