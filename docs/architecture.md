@@ -2454,6 +2454,13 @@ behind a generic 500, so its session lookups run through
 | `packages/deployment` | `@opengeni/deployment` | Typed deployment profiles, preflight, plans, and generated runtime artifacts |
 | `packages/testing` | `@opengeni/testing` | Shared test services, fixtures, scripted models, and sandbox helpers; import the package's leaf exports so pure tests do not initialize unrelated services or schema graphs |
 
+Database code is grouped by domain in `packages/db/src/<domain>/` (`sessions/`,
+`sandbox/`, `machines/`, `connections/`, `workspaces/`, `subscriptions/`, ...).
+A folder's `index.ts` lists what the package exports; anything else its modules
+share stays internal. `packages/db/src/index.ts` only re-exports. Modules import
+each other directly, never through an `index.ts`, and domain modules have no
+import cycles (`packages/db/test/module-layout.test.ts`).
+
 ### 6.3 Examples
 
 | Path | Package | Owns |
