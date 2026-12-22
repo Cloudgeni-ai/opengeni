@@ -12,7 +12,10 @@
 # Requirements:
 #  - at least three schedulable nodes (the anti-affinity below is hard);
 #  - the route certificate from official-nats.ha.route-tls.yaml (cert-manager)
-#    applied before this overlay. Routes use mutual TLS: a server joins the
+#    applied and Ready before this overlay:
+#      kubectl -n opengeni-platform wait --for=condition=Ready \
+#        certificate/opengeni-nats-route-tls --timeout=2m
+#    Routes use mutual TLS: a server joins the
 #    cluster only with a certificate from that CA, so nothing else that can
 #    reach port 6222 can join and read or publish traffic. The route rule in
 #    opengeni-platform-networkpolicies.yaml adds defence in depth where the
@@ -31,9 +34,11 @@
 #
 # Turn it on in two steps (docs/deployment.md, "Clustered NATS"): first with
 # --set config.cluster.replicas=1, which restarts the one server once, as in
-# a node drain today; then without, which adds two servers without a restart.
-# Turn it off with --reset-values and the value files without this one:
-# --reuse-values would keep these values. That restarts NATS once.
+# a node drain today; then immediately without, which adds two servers
+# without a restart (between the steps the one server is evictable).
+# Turn it off with --reset-values and the value files without this one, or
+# helm rollback to the revision before step 1: --reuse-values would keep
+# these values. That restarts NATS once.
 config:
   cluster:
     enabled: true

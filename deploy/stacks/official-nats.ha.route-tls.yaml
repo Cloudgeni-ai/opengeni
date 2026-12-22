@@ -4,6 +4,8 @@
 # release's own servers can join the cluster. Apply it before the overlay:
 #
 #   kubectl apply -f deploy/stacks/official-nats.ha.route-tls.yaml
+#   kubectl -n opengeni-platform wait --for=condition=Ready \
+#     certificate/opengeni-nats-route-tls --timeout=2m
 #
 # Names assume release opengeni-nats in namespace opengeni-platform. The
 # chart's reloader picks up renewed certificates without a restart.

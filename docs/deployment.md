@@ -4901,8 +4901,8 @@ work unchanged across the servers.
 The servers' routes use mutual TLS from a private CA: apply
 `deploy/stacks/official-nats.ha.route-tls.yaml` (cert-manager issuer and
 certificate for release `opengeni-nats` in `opengeni-platform`) before the
-overlay. Without it, anything that can reach port 6222 could join the cluster
-as a server. The route rule in
+overlay, and wait until the certificate is issued. Without it, anything that
+can reach port 6222 could join the cluster as a server. The route rule in
 `deploy/stacks/opengeni-platform-networkpolicies.yaml` adds defence in depth
 where the CNI enforces NetworkPolicy. When machines connect from outside the
 cluster, also set `config.websocket.merge.advertise` to the public websocket
@@ -4939,19 +4939,26 @@ the overlay, and return NATS to one server before rolling the app back past
 that release: older releases miss what a broken route drops.
 
 Turn the overlay on in two steps, so the first server already listens for
-routes when the others start:
+routes when the others start. First wait for the route certificate, because
+the server can't start without its secret:
+
+```sh
+kubectl -n opengeni-platform wait --for=condition=Ready \
+  certificate/opengeni-nats-route-tls --timeout=2m
+```
 
 1. Apply the overlay with `--set config.cluster.replicas=1`. The one server
    restarts once and clients reconnect once, as in a node drain today.
-2. Right after, apply it without that override. The second and third servers
+2. Apply it again without that override immediately: until then the one
+   server can be evicted like any other pod. The second and third servers
    start and join; the first one only reloads its configuration.
 
 Applied in one step, the new servers start before the old one restarts, and
 for about a minute clients on either side miss each other's messages and new
 machine logins can fail. To turn the overlay off, upgrade with
 `--reset-values` and the value files without the overlay (or `helm rollback`
-to the revision before it); `--reuse-values` would keep the overlay's values,
-including its `safe-to-evict: "true"`. That restarts NATS once.
+to the revision before step 1); `--reuse-values` would keep the overlay's
+values, including its `safe-to-evict: "true"`. That restarts NATS once.
 
 ### Sandbox backend and the Modal box image
 
