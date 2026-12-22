@@ -1920,6 +1920,17 @@ async fn fs_remove_at(path: PathBuf, recursive: bool) -> PlatformResult<v1::FsRe
 /// build's temp file). Such an entry no longer exists, so it is left out, as
 /// is a subdirectory removed before or while it is read. Only the directory
 /// the caller asked for (`root`) reports its own absence as not found.
+///
+/// On Windows an entry's metadata comes with the directory read, so a removed
+/// file cannot fail the listing; a subdirectory still being deleted, though,
+/// cannot be opened and reports access denied, which stays an error because
+/// it cannot be told apart from a real permission problem.
+///
+/// Some targets (musl) stat an entry by its full path rather than through the
+/// open directory, so a directory renamed or removed mid-listing makes every
+/// later entry look removed. When anything was left out, the directory itself
+/// is checked again: if it is gone, `root` reports not found and a nested
+/// directory contributes no entries, rather than a partial listing.
 fn list_dir<'a>(
     root: &'a Path,
     dir: &'a Path,
@@ -1928,6 +1939,8 @@ fn list_dir<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PlatformResult<()>> + Send + 'a>> {
     Box::pin(async move {
         let nested = dir != root;
+        let start = entries.len();
+        let mut left_out = false;
         let mut rd = match tokio::fs::read_dir(dir).await {
             Ok(rd) => rd,
             Err(e) if nested && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1942,7 +1955,10 @@ fn list_dir<'a>(
             let de = match rd.next_entry().await {
                 Ok(Some(de)) => de,
                 Ok(None) => break,
-                Err(e) if nested && e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) if nested && e.kind() == std::io::ErrorKind::NotFound => {
+                    left_out = true;
+                    break;
+                }
                 Err(e) => {
                     return Err(PlatformError::from_io(
                         &format!("readdir {}", dir.display()),
@@ -1953,7 +1969,10 @@ fn list_dir<'a>(
             let full = de.path();
             let meta = match de.metadata().await {
                 Ok(meta) => meta,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    left_out = true;
+                    continue;
+                }
                 Err(e) => {
                     return Err(PlatformError::from_io(
                         &format!("stat {}", full.display()),
@@ -1970,6 +1989,20 @@ fn list_dir<'a>(
             entries.push(metadata_to_entry(&name, &rel, &meta));
             if recursive && meta.is_dir() {
                 list_dir(root, &full, recursive, entries).await?;
+            }
+        }
+        if left_out {
+            if let Err(e) = tokio::fs::symlink_metadata(dir).await {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    if nested {
+                        entries.truncate(start);
+                        return Ok(());
+                    }
+                    return Err(PlatformError::from_io(
+                        &format!("readdir {}", dir.display()),
+                        &e,
+                    ));
+                }
             }
         }
         Ok(())
@@ -4260,11 +4293,15 @@ mod tests {
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let _ = std::fs::write(&lock, b"");
-                    let _ = std::fs::create_dir(&transient);
-                    let _ = std::fs::write(transient.join("f"), b"");
                     let _ = std::fs::remove_file(&lock);
-                    let _ = std::fs::remove_file(transient.join("f"));
-                    let _ = std::fs::remove_dir(&transient);
+                    // On Windows a subdirectory being deleted reports access
+                    // denied rather than not found (see `list_dir`).
+                    if cfg!(unix) {
+                        let _ = std::fs::create_dir(&transient);
+                        let _ = std::fs::write(transient.join("f"), b"");
+                        let _ = std::fs::remove_file(transient.join("f"));
+                        let _ = std::fs::remove_dir(&transient);
+                    }
                 }
             })
         };
@@ -4310,6 +4347,72 @@ mod tests {
             .await
             .expect_err("a missing listed directory is not found");
         assert!(matches!(missing, PlatformError::NotFound(_)), "{missing}");
+    }
+
+    /// The directory being listed is renamed away mid-listing. On targets
+    /// that stat entries by full path (musl, which the released Linux agent
+    /// uses) every later entry then looks removed; the listing must not pass
+    /// that off as a complete, partly empty directory. Each listing is either
+    /// complete or not found, and a nested directory is listed whole or not
+    /// at all. Unix only: Windows refuses to rename a directory that is open.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fs_list_never_returns_part_of_a_directory_renamed_away() {
+        const FILES: usize = 2000;
+        let (platform, dir) = rooted();
+        for round in 0..40u64 {
+            let listed = dir.path().join(format!("ws-{round}"));
+            let sub = listed.join("sub");
+            std::fs::create_dir_all(&sub).expect("mkdir");
+            for i in 0..FILES {
+                std::fs::write(listed.join(format!("f-{i}")), b"x").expect("write");
+                std::fs::write(sub.join(format!("g-{i}")), b"x").expect("write");
+            }
+            let nested_only = round % 2 == 1;
+            let (moved, away) = if nested_only {
+                (sub.clone(), listed.join("sub-away"))
+            } else {
+                (listed.clone(), dir.path().join(format!("ws-{round}-away")))
+            };
+            let delay = std::time::Duration::from_micros(round * 150);
+            let renamer = std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                std::fs::rename(&moved, &away).expect("rename");
+            });
+            let result = platform
+                .fs_list(&FsListRequest {
+                    run_as: String::new(),
+                    path: format!("ws-{round}"),
+                    recursive: true,
+                })
+                .await;
+            renamer.join().expect("renamer");
+            match result {
+                Ok(listing) => {
+                    let top = listing
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.name.starts_with("f-"))
+                        .count();
+                    assert_eq!(top, FILES, "round {round} returned a partial listing");
+                    for parent in ["sub", "sub-away"] {
+                        let prefix = format!("{parent}/");
+                        let nested = listing
+                            .entries
+                            .iter()
+                            .filter(|entry| entry.path.starts_with(&prefix))
+                            .count();
+                        assert!(
+                            nested == 0 || nested == FILES,
+                            "round {round} listed {nested} of {FILES} entries under {parent}"
+                        );
+                    }
+                }
+                // Only a whole-directory rename may make the listing not found.
+                Err(PlatformError::NotFound(_)) if !nested_only => {}
+                Err(error) => panic!("round {round} failed: {error}"),
+            }
+        }
     }
 
     #[tokio::test]
