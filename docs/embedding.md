@@ -978,7 +978,7 @@ successor attempt.
 
 Canonical sources: `@opengeni/tool-gateway`,
 `prepareWorkspaceToolGatewayTools` in `@opengeni/runtime/workspace-tool-gateway`,
-and the current-human adapters in `apps/api/src/workspace-tool-gateway.ts`.
+and the current-human adapters in `apps/api/src/workspace-tool-gateway/`.
 
 Runtime preparation is the one provider-assembly seam for enabled first-party
 and integration tools. Model MCP, Codemode, current-human MCP, HTTP/SDK, and

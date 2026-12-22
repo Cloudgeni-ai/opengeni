@@ -58,10 +58,8 @@ import { buildDocumentsMcpServer } from "../mcp/documents";
 import { mcpOAuthAuthenticateHeader, resolveMcpOAuthRouteAccess } from "../mcp-oauth";
 import { requireCallingWorkspaceContentExchange } from "../mcp/workspace-content-flow";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
-import {
-  buildWorkspaceToolGatewayMcpServer,
-  prepareMcpOAuthWorkspaceToolGateway,
-} from "../workspace-tool-gateway";
+import { buildWorkspaceToolGatewayMcpServer } from "../workspace-tool-gateway/call";
+import { prepareMcpOAuthWorkspaceToolGateway } from "../workspace-tool-gateway/prepare";
 import { sanitizeFilename } from "./files";
 import { userContentSignedGetUrlOptions } from "../http/user-content";
 import { parseRequestBody, parseRequestJson, parseRequestQuery } from "../http/request-body";

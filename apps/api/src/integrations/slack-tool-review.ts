@@ -4,7 +4,7 @@ import {
   type McpElicitationKind,
   type ToolActionReview,
 } from "@opengeni/contracts";
-import type { SlackMessageBlock } from "./slack-bot";
+import type { SlackMessageBlock } from "./slack-bot/messages";
 
 /**
  * An MCP server's question, as plain text from the approval event itself so a

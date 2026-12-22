@@ -14,16 +14,14 @@ import { contractToolInput } from "./contract-input";
 import {
   defineSiteSqlQuery,
   describeSiteSql,
-  exportSiteSql,
-  importSiteSql,
   inspectSiteSql,
   migrateSiteSql,
   resetSiteSql,
-  runSiteSqlQuery,
-  runSiteSqlStatement,
   setSiteSqlSettings,
-  SiteSqlError,
-} from "../site-sql/service";
+} from "../site-sql/manage";
+import { exportSiteSql, importSiteSql } from "../site-sql/transfer";
+import { runSiteSqlQuery, runSiteSqlStatement } from "../site-sql/run";
+import { SiteSqlError } from "../site-sql/access";
 import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   SITE_AGENT_OTHER_SITE_MESSAGE,

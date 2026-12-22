@@ -6,7 +6,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { GitHubRepository } from "@opengeni/contracts";
-import { repositoryWithScheduledTaskResource } from "../src/mcp/server";
+import { repositoryWithScheduledTaskResource } from "../src/mcp/scheduled-task-tool-inputs";
 
 function githubRepository(patch: Partial<GitHubRepository> = {}): GitHubRepository {
   return {

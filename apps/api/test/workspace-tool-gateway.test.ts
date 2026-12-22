@@ -20,20 +20,24 @@ import { HTTPException } from "hono/http-exception";
 import { mcpOAuthConsentToolIdentities } from "../src/mcp-oauth";
 import {
   allGatewayToolRefs,
+  mcpRequestCalledToolNames,
+  prepareWorkspaceToolGatewayForMcpRequest,
+  workspaceToolGatewayDefinitionFilter,
+  workspaceToolGatewayPreparationRefs,
+} from "../src/workspace-tool-gateway/prepare";
+import {
   buildWorkspaceToolGatewayMcpServer,
   approveWorkspaceToolGatewayCall,
   callWorkspaceToolGateway,
-  mcpRequestCalledToolNames,
-  prepareWorkspaceToolGatewayForMcpRequest,
+  workspaceToolGatewayDeclarations,
+} from "../src/workspace-tool-gateway/call";
+import {
   requireWorkspaceToolGatewayGrant,
   requireWorkspaceToolGatewayAuthorization,
   requireWorkspaceSiteToolAuthorization,
-  workspaceToolGatewayDefinitionFilter,
-  workspaceToolGatewayPreparationRefs,
   workspaceToolGatewaySettingsForGrant,
-  workspaceToolGatewayDeclarations,
-  type PreparedWorkspaceToolGateway,
-} from "../src/workspace-tool-gateway";
+} from "../src/workspace-tool-gateway/authorization";
+import { type PreparedWorkspaceToolGateway } from "../src/workspace-tool-gateway/types";
 
 const accountId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";

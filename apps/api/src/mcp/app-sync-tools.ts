@@ -12,14 +12,9 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import { SiteDataError } from "@opengeni/db";
 import * as z4 from "zod/v4";
-import {
-  createAppSync,
-  deleteAppSync,
-  listAppSyncs,
-  runAppSyncNow,
-  setAppSyncOptIn,
-  updateAppSync,
-} from "../app-sync/service";
+import { createAppSync, deleteAppSync, listAppSyncs, updateAppSync } from "../app-sync/manage";
+import { runAppSyncNow } from "../app-sync/run";
+import { setAppSyncOptIn } from "../app-sync/opt-in";
 import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   type SiteAgentDataResolution,

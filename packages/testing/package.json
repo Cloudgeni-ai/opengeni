@@ -26,6 +26,7 @@
     "./screenshot": "./src/screenshot.ts",
     "./mcp-elicitation-server": "./src/mcp-elicitation-server.ts",
     "./mcp-events-server": "./src/mcp-events-server.ts",
+    "./module-source": "./src/module-source.ts",
     "./quarantine": "./src/quarantine.ts"
   },
   "scripts": {

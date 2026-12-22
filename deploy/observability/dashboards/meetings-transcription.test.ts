@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { moduleSource } from "../../../packages/testing/src/module-source";
 
 describe("Meetings and transcription dashboard", () => {
   test("scopes every Opengeni panel to one exact namespace, environment, and release", async () => {
@@ -62,14 +63,9 @@ describe("Meetings and transcription dashboard", () => {
         .flatMap((expression) => expression.match(/opengeni_recording_[a-z_]+/gu) ?? [])
         .map((name) => name.replace(/_bucket$/u, "")),
     );
-    const sources = (
-      await Promise.all(
-        [
-          "../../../apps/worker/src/activities/recording-usage.ts",
-          "../../../apps/api/src/routes/recordings.ts",
-        ].map((path) => readFile(new URL(path, import.meta.url), "utf8")),
-      )
-    ).join("\n");
+    const sources = ["apps/worker/src/activities/recording-usage", "apps/api/src/routes/recordings"]
+      .map(moduleSource)
+      .join("\n");
     expect(used.size).toBeGreaterThan(10);
     for (const name of used) expect(sources).toContain(`"${name}"`);
   });

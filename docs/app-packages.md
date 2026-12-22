@@ -276,7 +276,7 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   isn't one of the installer's accounts here (one from the workspace the
   package came from) is bound to the one connector the code declares the
   same tool for (`appServerAccountRouteBindings` in
-  `apps/api/src/app-server/service.ts`), and the binding is stored on the
+  `apps/api/src/app-server/`), and the binding is stored on the
   version's server manifest as `accountRoutes` (`{ "account-<hex>":
   "<connector>" }`; the digest still covers only the code). Runs route the
   route's calls through that connector's shared account

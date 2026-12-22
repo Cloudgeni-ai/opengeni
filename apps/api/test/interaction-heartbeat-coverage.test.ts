@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { moduleFiles, sourceUnit } from "@opengeni/testing/module-source";
 
+/** Each route module and how many times its handlers dispatch an operation. */
 const routes = {
-  computer: new URL("../src/routes/computer-sessions.ts", import.meta.url),
-  browser: new URL("../src/routes/browser-sessions.ts", import.meta.url),
+  computer: { module: "apps/api/src/routes/computer-sessions", dispatches: 2 },
+  browser: { module: "apps/api/src/routes/browser-sessions", dispatches: 4 },
 };
 
 /** Calls that move a lifecycle operation to dispatched inside a route. */
@@ -23,9 +24,11 @@ const PROVISION_CALLS = [
 
 const HEARTBEAT_CALL = "withInteractionHolderHeartbeat(";
 
-function occurrences(source: string, needle: string, end: number): number[] {
+const DISPATCH_HELPER = "async function ensureDispatchedGeneration(";
+
+function occurrences(source: string, needle: string): number[] {
   const found: number[] = [];
-  for (let at = source.indexOf(needle); at !== -1 && at < end; at = source.indexOf(needle, at + 1))
+  for (let at = source.indexOf(needle); at !== -1; at = source.indexOf(needle, at + 1))
     found.push(at);
   return found;
 }
@@ -40,24 +43,28 @@ describe("interaction lifecycle heartbeat", () => {
   // quiet as lost. Provisioning a controller on a slow or reconnecting machine
   // can take minutes, so a request that provisions after dispatch without a
   // heartbeat loses its operation while it is still working on it.
-  for (const [name, url] of Object.entries(routes)) {
-    test(`${name} routes heartbeat every dispatched operation before provisioning its controller`, async () => {
-      const source = await readFile(url, "utf8");
-      // Route handlers come before the dispatch helper's own definition.
-      const helper = source.indexOf("function ensureDispatchedGeneration(");
-      expect(helper).toBeGreaterThan(-1);
-      const dispatches = DISPATCH_CALLS.flatMap((call) => occurrences(source, call, helper));
-      expect(dispatches.length).toBeGreaterThan(1);
-      for (const dispatch of dispatches) {
-        const provision = nextOf(source, PROVISION_CALLS, dispatch);
-        if (provision === -1) continue;
-        const heartbeat = source.indexOf(HEARTBEAT_CALL, dispatch);
-        const line = source.slice(0, dispatch).split("\n").length;
-        expect({ line, heartbeatFirst: heartbeat !== -1 && heartbeat < provision }).toEqual({
-          line,
-          heartbeatFirst: true,
-        });
+  for (const [name, { module, dispatches: expected }] of Object.entries(routes)) {
+    test(`${name} routes heartbeat every dispatched operation before provisioning its controller`, () => {
+      let found = 0;
+      for (const { path, text } of moduleFiles(module)) {
+        // The dispatch helper's own dispatch is what its callers heartbeat.
+        const source = text.includes(DISPATCH_HELPER)
+          ? text.replace(sourceUnit(text, DISPATCH_HELPER), "")
+          : text;
+        for (const dispatch of DISPATCH_CALLS.flatMap((call) => occurrences(source, call))) {
+          found += 1;
+          const provision = nextOf(source, PROVISION_CALLS, dispatch);
+          if (provision === -1) continue;
+          const heartbeat = source.indexOf(HEARTBEAT_CALL, dispatch);
+          const call = source.slice(dispatch, source.indexOf("\n", dispatch));
+          expect({
+            path,
+            call,
+            heartbeatFirst: heartbeat !== -1 && heartbeat < provision,
+          }).toEqual({ path, call, heartbeatFirst: true });
+        }
       }
+      expect(found).toBe(expected);
     });
   }
 });

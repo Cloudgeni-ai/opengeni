@@ -7,6 +7,7 @@ import {
   apiRequestBindingsForIdleTimeout,
   withoutRequestIdleTimeout,
 } from "../src/http/request-idle-timeout";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 /** A server wired exactly as the API server wires it, with a one-second idle
  * timeout standing in for the production 255 seconds. */
@@ -111,24 +112,22 @@ describe("request idle timeout", () => {
   });
 
   test("browser and computer action routes run the controller call without it", async () => {
-    for (const [file, route, controller] of [
+    for (const [module, route, controller] of [
       [
-        "browser-sessions.ts",
+        "apps/api/src/routes/browser-sessions",
         '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions"',
         "withActiveBrowserController(",
       ],
       [
-        "computer-sessions.ts",
+        "apps/api/src/routes/computer-sessions",
         '"/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/actions"',
         "withActiveComputerController(",
       ],
     ] as const) {
-      const source = await readFile(new URL(`../src/routes/${file}`, import.meta.url), "utf8");
-      const start = source.indexOf(route);
-      const lift = source.indexOf("withoutRequestIdleTimeout(", start);
-      expect(start).toBeGreaterThan(0);
-      expect(lift).toBeGreaterThan(start);
-      expect(lift).toBeLessThan(source.indexOf(controller, start));
+      const handler = sourceUnit(moduleSource(module), route);
+      const lift = handler.indexOf("withoutRequestIdleTimeout(");
+      expect(lift).toBeGreaterThan(0);
+      expect(lift).toBeLessThan(handler.indexOf(controller));
     }
     const server = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
     expect(server).toContain("idleTimeout: API_SERVER_IDLE_TIMEOUT_SECONDS");

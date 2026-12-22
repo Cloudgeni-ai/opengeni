@@ -140,9 +140,10 @@ describe("unified Insights route discipline", () => {
   test("registers all four endpoints and bounded route labels", () => {
     const app = readFileSync(new URL("../src/app.ts", import.meta.url), "utf8");
     expect(app).toContain("registerInsightsUsageRoutes(app, routeDeps)");
+    const labels = readFileSync(new URL("../src/http/route-labels.ts", import.meta.url), "utf8");
     for (const scope of ["workspaces/:workspaceId", "organizations/:accountId"]) {
       for (const leaf of ["usage", "calls"]) {
-        expect(app).toContain(`label: "/v1/${scope}/insights/${leaf}"`);
+        expect(labels).toContain(`label: "/v1/${scope}/insights/${leaf}"`);
       }
     }
   });

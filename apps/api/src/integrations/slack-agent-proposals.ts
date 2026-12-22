@@ -41,7 +41,8 @@ import { requireUsableSessionAvatar } from "../routes/session-avatar";
 import { createSlackAgent, slackAgentDeterministicUuid } from "./slack-agent-create";
 import { loadSlackAgentsForConnection, slackAgentCallText } from "./slack-agents";
 import { escapeSlackMrkdwn } from "./slack-app-home";
-import { createOpenGeniSlackBotInteractionClient, type SlackMessageBlock } from "./slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
+import { type SlackMessageBlock } from "./slack-bot/messages";
 import { sessionAvatarImageUrl } from "./session-avatar-image";
 
 export const SLACK_AGENT_PROPOSAL_CREATE_ACTION_ID = "opengeni.agent_proposal.create";

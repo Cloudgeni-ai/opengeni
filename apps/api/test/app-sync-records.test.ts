@@ -1,12 +1,7 @@
 import { expect, test } from "bun:test";
 import { APP_SYNC_MAX_RECORDS } from "@opengeni/contracts";
-import {
-  appSyncRecords,
-  connectorToolOf,
-  readPath,
-  resolveAppSyncTool,
-  toolResultValue,
-} from "../src/app-sync/service";
+import { appSyncRecords, readPath, toolResultValue } from "../src/app-sync/records";
+import { connectorToolOf, resolveAppSyncTool } from "../src/app-sync/tool-routes";
 
 const settings = { recordsPath: null, key: "id", fields: null } as const;
 
