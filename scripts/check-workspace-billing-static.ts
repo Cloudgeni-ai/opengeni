@@ -146,7 +146,7 @@ const organizationMcpSurfaceFiles = new Set([
   "apps/api/test/personal-api-keys.test.ts",
   "apps/api/test/workspace-content-flow-e2e.test.ts",
   "apps/api/test/workspace-content-flow-mcp.test.ts",
-  "apps/web/src/App.tsx",
+  "apps/web/src/app-routes/public.tsx",
   "apps/web/src/components/organization-access/auto-connect.test.tsx",
   "apps/web/src/components/organization-access/connected-agents.test.tsx",
   "apps/web/src/components/organization-access/organization-connected-agents.tsx",

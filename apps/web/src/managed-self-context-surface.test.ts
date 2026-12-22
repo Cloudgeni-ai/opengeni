@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { moduleSource } from "../../../packages/testing/src/module-source";
 
 // The web shell (context.tsx) composes the shared state machine (app-state.tsx).
 const contextSource = [
   await Bun.file(`${import.meta.dir}/context.tsx`).text(),
-  await Bun.file(`${import.meta.dir}/../../../packages/react/src/app/app-state.tsx`).text(),
+  moduleSource("packages/react/src/app/app-state.tsx"),
 ].join("\n");
 const switcherSource = await Bun.file(
   `${import.meta.dir}/components/rail/workspace-switcher.tsx`,
