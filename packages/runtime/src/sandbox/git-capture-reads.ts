@@ -155,11 +155,13 @@ const PRIVATE_INDEX_STATUS_TRACE = "status.trace2";
 
 /** `name` is chosen by the caller and is a directory directly inside the
  * runtime temporary directory; `directory` is its resolved path, which Git is
- * pointed at; `identity` is its device and inode. */
+ * pointed at; `identity` is its device and inode; `copied` is whether the
+ * repository had an index to copy (an unborn repository has none). */
 export type PrivateGitIndexLocation = {
   name: string;
   directory: string;
   identity: string;
+  copied: boolean;
 };
 
 /** Why a repository read ran without a private index (bounded labels). */
@@ -256,7 +258,7 @@ export function privateGitIndexOpenCommand(name: string): string {
     "            wrote = False",
     "        finally:",
     "            os.close(src)",
-    `    sys.stdout.write('${PRIVATE_INDEX_FRAME}' + os.path.join(root, name) + '\\t' + str(info.st_dev) + ':' + str(info.st_ino) + '\\n')`,
+    `    sys.stdout.write('${PRIVATE_INDEX_FRAME}' + os.path.join(root, name) + '\\t' + str(info.st_dev) + ':' + str(info.st_ino) + ('\\t0' if src is None else '\\t1') + '\\n')`,
     "    sys.stdout.flush()",
     "    made = False",
     "except Exception:",
@@ -292,9 +294,10 @@ export function parsePrivateGitIndexOpen(
 ): PrivateGitIndexLocation | null {
   const line = stdout.split("\n").find((candidate) => candidate.startsWith(PRIVATE_INDEX_FRAME));
   if (!line) return null;
-  const [directory, identity, ...rest] = line.slice(PRIVATE_INDEX_FRAME.length).split("\t");
+  const [directory, identity, copied, ...rest] = line.slice(PRIVATE_INDEX_FRAME.length).split("\t");
   if (
     rest.length > 0 ||
+    (copied !== "0" && copied !== "1") ||
     !directory ||
     !identity ||
     !directory.startsWith("/") ||
@@ -305,7 +308,7 @@ export function parsePrivateGitIndexOpen(
   ) {
     return null;
   }
-  return { name, directory, identity };
+  return { name, directory, identity, copied: copied === "1" };
 }
 
 /** Environment for every Git command of one repository read. Status also
@@ -314,7 +317,11 @@ export function privateGitIndexEnvironment(
   location: PrivateGitIndexLocation,
   command: "status" | "diff",
 ): string {
-  const index = `export GIT_INDEX_FILE=${quote(`${location.directory}/index`)}`;
+  // A copied index that is gone fails the read rather than letting Git read
+  // an empty index and report every tracked file as deleted.
+  const index = `export GIT_INDEX_FILE=${quote(`${location.directory}/index`)}${
+    location.copied ? '; [ -f "$GIT_INDEX_FILE" ] || exit 70' : ""
+  }`;
   return command === "status"
     ? `${index}; export GIT_TRACE2_EVENT=${quote(`${location.directory}/${PRIVATE_INDEX_STATUS_TRACE}`)}`
     : index;

@@ -465,6 +465,53 @@ describe("capture diagnostics parsing", () => {
     }
   }, 120_000);
 
+  test("a read fails when its copied private index is gone", async () => {
+    const root = temporary("opengeni-private-index-gone-");
+    initRepo(root);
+    const spool = temporary("opengeni-private-index-gone-spool-");
+    const svc = new SandboxChannelAService({
+      workspaceRoot: root,
+      session: spoolSession(root, spool),
+    });
+    const opened = await svc.openPrivateGitIndex("");
+    expect(opened.index?.location.copied).toBe(true);
+    rmSync(join(opened.index!.location.directory, "index"));
+    await expect(svc.gitStatus({ path: "" }, { privateIndex: opened.index })).rejects.toThrow();
+    await svc.closePrivateGitIndex(opened.index!);
+    expect(readdirSync(spool)).toEqual([]);
+  }, 60_000);
+
+  test("a relative temporary directory is cleaned up where it was opened", async () => {
+    const root = temporary("opengeni-private-index-relative-");
+    mkdirSync(join(root, "proj"));
+    initRepo(join(root, "proj"));
+    mkdirSync(join(root, "proj", "tmp"));
+    sh(join(root, "proj"), "echo tmp/ >> .git/info/exclude");
+    const svc = new SandboxChannelAService({
+      workspaceRoot: root,
+      session: {
+        exec: async (args: { cmd: string; cwd?: string }) => {
+          const child = Bun.spawn(["/bin/bash", "-c", args.cmd], {
+            cwd: args.cwd ?? root,
+            env: { ...process.env, TMPDIR: "tmp", PATH: SYSTEM_PATH },
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [stdout, stderr, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+          ]);
+          return { stdout, stderr, exitCode };
+        },
+      },
+    });
+    const opened = await svc.openPrivateGitIndex("proj");
+    expect(opened.skipped).toBeNull();
+    expect(await svc.closePrivateGitIndex(opened.index!)).not.toBeNull();
+    expect(readdirSync(join(root, "proj", "tmp"))).toEqual([]);
+  }, 60_000);
+
   test("host pressure keeps only known numbers", () => {
     expect(
       parseHostPressure(
@@ -490,18 +537,21 @@ describe("capture diagnostics parsing", () => {
   test("private index receipts are strict", () => {
     const frame = "__OPENGENI_GIT_PRIVATE_INDEX_V1__";
     const name = "opengeni-capture-index.0123456789abcdef01234567";
-    const good = `${frame}/home/my tmp/${name}\t2049:12345\n`;
+    const good = `${frame}/home/my tmp/${name}\t2049:12345\t1\n`;
     expect(parsePrivateGitIndexOpen(good, name)).toEqual({
       name,
       directory: `/home/my tmp/${name}`,
       identity: "2049:12345",
+      copied: true,
     });
     for (const bad of [
-      `${frame}/tmp/../etc/${name}\t1:2`,
-      `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234568\t1:2`,
-      `${frame}relative/${name}\t1:2`,
-      `${frame}/tmp/${name}\tx:2`,
-      `${frame}/tmp/${name}\t1:2\textra`,
+      `${frame}/tmp/../etc/${name}\t1:2\t1`,
+      `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234568\t1:2\t1`,
+      `${frame}relative/${name}\t1:2\t1`,
+      `${frame}/tmp/${name}\tx:2\t1`,
+      `${frame}/tmp/${name}\t1:2`,
+      `${frame}/tmp/${name}\t1:2\t2`,
+      `${frame}/tmp/${name}\t1:2\t1\textra`,
       "",
     ]) {
       expect(parsePrivateGitIndexOpen(bad, name)).toBeNull();

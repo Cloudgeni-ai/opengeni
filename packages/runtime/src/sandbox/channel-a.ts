@@ -1013,7 +1013,9 @@ export class SandboxChannelAService {
   private readonly runAs?: string | undefined;
   private readonly untrackedSnapshotReader: "auto" | "shell";
   // Only indexes this service opened may steer its Git commands or be removed.
-  private readonly privateIndexes = new WeakSet<PrivateGitIndex>();
+  /** Issued private indexes and the repository each was opened in, where its
+   * close runs too (the temporary directory may be relative). */
+  private readonly privateIndexes = new WeakMap<PrivateGitIndex, string>();
 
   constructor(opts: SandboxChannelAServiceOptions) {
     this.session = opts.session;
@@ -3656,17 +3658,17 @@ export class SandboxChannelAService {
       cmd: privateGitIndexOpenCommand(name),
       maxOutputTokens: 1_024,
     }).catch(async (error: unknown) => {
-      await this.discardPrivateGitIndex(name);
+      await this.discardPrivateGitIndex(repo, name);
       throw error;
     });
     if (result.exitCode === 0) {
       const location = parsePrivateGitIndexOpen(result.stdout, name);
       if (location) {
         const index: PrivateGitIndex = Object.freeze({ location: Object.freeze({ ...location }) });
-        this.privateIndexes.add(index);
+        this.privateIndexes.set(index, repo);
         return { index, skipped: null };
       }
-      await this.discardPrivateGitIndex(name);
+      await this.discardPrivateGitIndex(repo, name);
       return { index: null, skipped: "open_failed" };
     }
     switch (result.exitCode) {
@@ -3680,16 +3682,16 @@ export class SandboxChannelAService {
       case 127:
         return { index: null, skipped: "interpreter_unavailable" };
       default:
-        await this.discardPrivateGitIndex(name);
+        await this.discardPrivateGitIndex(repo, name);
         return { index: null, skipped: "open_failed" };
     }
   }
 
   /** Best-effort removal of whatever a failed open may have left under its
    * name. Never throws: the read goes on with the user's index. */
-  private async discardPrivateGitIndex(name: string): Promise<void> {
+  private async discardPrivateGitIndex(repo: string, name: string): Promise<void> {
     try {
-      await this.runInConfinedDirectory("", {
+      await this.runInConfinedDirectory(repo, {
         cmd: privateGitIndexCloseCommand(name, null),
         maxOutputTokens: 2_048,
       });
@@ -3704,11 +3706,12 @@ export class SandboxChannelAService {
   async closePrivateGitIndex(
     index: PrivateGitIndex,
   ): Promise<{ report: PrivateGitIndexReport | null } | null> {
-    if (!this.privateIndexes.has(index)) {
+    const repo = this.privateIndexes.get(index);
+    if (repo === undefined) {
       throw new ChannelAValidationError("unknown private Git index");
     }
     this.privateIndexes.delete(index);
-    const result = await this.runInConfinedDirectory("", {
+    const result = await this.runInConfinedDirectory(repo, {
       cmd: privateGitIndexCloseCommand(index.location.name, index.location.identity),
       maxOutputTokens: 2_048,
     });
