@@ -24,12 +24,15 @@ import { spawnSync } from "node:child_process";
 import { SandboxChannelAService, untrackedSnapshotCommand } from "../src/sandbox/channel-a";
 import {
   CAPTURE_READER_UNSUPPORTED_EXIT,
+  captureStatusCommand,
   newPrivateGitIndexName,
   parseCaptureStatus,
   parsePrivateGitIndexClose,
   parseStatusTraceReport,
   parsePrivateGitIndexOpen,
+  privateGitIndexCloseCommand,
   privateGitIndexOpenCommand,
+  untrackedSnapshotReaderInvocation,
   untrackedSnapshotReaderScript,
 } from "../src/sandbox/git-capture-reads";
 import { parseHostPressure } from "../src/sandbox/channel-a";
@@ -581,6 +584,31 @@ describe("capture diagnostics parsing", () => {
     });
     expect(parseHostPressure("")).toBeNull();
     expect(parseHostPressure(" load1=/etc load5=-1;")).toBeNull();
+  });
+
+  test("every case pattern has a leading parenthesis (bash 3.2 on macOS)", () => {
+    // Bash 3.2, /bin/bash on stock macOS, cannot parse `case … in pattern)`
+    // inside `$(…)`, and it parses a whole `if` block before running it, so
+    // one such pattern fails every status read there.
+    const name = newPrivateGitIndexName();
+    const scripts = [
+      captureStatusCommand(name, "git status --porcelain=v2 -z"),
+      privateGitIndexOpenCommand(name),
+      privateGitIndexCloseCommand(name, null),
+      untrackedSnapshotReaderInvocation(1024).join("\n"),
+    ];
+    for (const script of scripts) {
+      // Single-quoted text (the interpreter scripts) is not shell syntax.
+      const shell = script.replace(/'[^']*'/g, "''");
+      const bare: string[] = [];
+      for (const match of shell.matchAll(/\bcase\s+(?:"[^"]*"|\S+)\s+in\s+(\S)/g)) {
+        if (match[1] !== "(") bare.push(match[0]);
+      }
+      for (const match of shell.matchAll(/;;\s*(\S+)/g)) {
+        if (!match[1]!.startsWith("(") && !match[1]!.startsWith("esac")) bare.push(match[0]);
+      }
+      expect(bare).toEqual([]);
+    }
   });
 
   test("private index receipts are strict", () => {

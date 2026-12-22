@@ -139,7 +139,7 @@ export function untrackedSnapshotReaderInvocation(maxBytesPerFile: number): stri
     'if [ -n "$opengeni_capture_python" ]; then',
     `  "$opengeni_capture_python" -I -S -c ${quote(untrackedSnapshotReaderScript())} "$list" ${maxBytesPerFile}`,
     "  opengeni_capture_status=$?",
-    `  case "$opengeni_capture_status" in ${CAPTURE_READER_UNSUPPORTED_EXIT}|126|127) ;; *) exit "$opengeni_capture_status" ;; esac`,
+    `  case "$opengeni_capture_status" in (${CAPTURE_READER_UNSUPPORTED_EXIT}|126|127) ;; (*) exit "$opengeni_capture_status" ;; esac`,
     "fi",
   ];
 }
@@ -285,7 +285,7 @@ export function privateGitIndexOpenCommand(name: string): string {
     'opengeni_shared_index=$(printf "%s\\n" "$opengeni_index_paths" | sed -n 2p)',
     '[ -n "$opengeni_index_source" ] || exit 71',
     '[ -z "$opengeni_shared_index" ] || exit 73',
-    'case "$(git config --type=bool --get core.splitIndex 2>/dev/null)" in true) exit 73 ;; esac',
+    'case "$(git config --type=bool --get core.splitIndex 2>/dev/null)" in (true) exit 73 ;; esac',
     `opengeni_capture_python=$(${CAPTURE_PYTHON_LOOKUP}) || exit ${CAPTURE_READER_UNSUPPORTED_EXIT}`,
     `exec "$opengeni_capture_python" -I -S -c ${quote(script)} "$opengeni_index_source" ${name}`,
   ].join("\n");
@@ -417,20 +417,20 @@ export function captureStatusCommand(name: string, statusCommand: string): strin
     "  case $? in",
     // The directory Git is pointed at must be exactly the receipt's path up to
     // its first tab, and end in this read's name.
-    `    0) opengeni_index_dir=\${opengeni_index#${quote(PRIVATE_INDEX_FRAME)}}`,
+    `    (0) opengeni_index_dir=\${opengeni_index#${quote(PRIVATE_INDEX_FRAME)}}`,
     `       opengeni_index_dir=\${opengeni_index_dir%%"$(printf '\\t')"*}`,
-    `       case "$opengeni_index" in ${quote(PRIVATE_INDEX_FRAME)}/*) case "$opengeni_index_dir" in /*/${name}) ;; *) ${skip("open_failed")} ;; esac ;; *) ${skip("open_failed")} ;; esac ;;`,
-    `    71) ${skip("not_repository")} ;;`,
-    `    73) ${skip("split_index")} ;;`,
-    `    75|126|127) ${skip("interpreter_unavailable")} ;;`,
-    `    *) ${skip("open_failed")} ;;`,
+    `       case "$opengeni_index" in (${quote(PRIVATE_INDEX_FRAME)}/*) case "$opengeni_index_dir" in (/*/${name}) ;; (*) ${skip("open_failed")} ;; esac ;; (*) ${skip("open_failed")} ;; esac ;;`,
+    `    (71) ${skip("not_repository")} ;;`,
+    `    (73) ${skip("split_index")} ;;`,
+    `    (75|126|127) ${skip("interpreter_unavailable")} ;;`,
+    `    (*) ${skip("open_failed")} ;;`,
     "  esac",
     `  case "$opengeni_index" in`,
-    `    ${quote(PRIVATE_INDEX_FRAME)}*)`,
+    `    (${quote(PRIVATE_INDEX_FRAME)}*)`,
     '      export GIT_INDEX_FILE="$opengeni_index_dir/index"',
-    `      case "$opengeni_index" in *"$(printf '\\t')"1) opengeni_index_check=1 ;; esac ;;`,
+    `      case "$opengeni_index" in (*"$(printf '\\t')"1) opengeni_index_check=1 ;; esac ;;`,
     // Whatever a failed open left under this name is removed here.
-    `    *open_failed) ( ${privateGitIndexCloseCommand(name, null)} ) >/dev/null 2>&1 ;;`,
+    `    (*open_failed) ( ${privateGitIndexCloseCommand(name, null)} ) >/dev/null 2>&1 ;;`,
     "  esac",
     "fi",
     `printf '%s\\0' "$opengeni_index"`,
