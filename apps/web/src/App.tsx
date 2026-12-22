@@ -1,4 +1,3 @@
-import "./app-host";
 // Route assembly only — components live under src/routes, shared state in
 // src/context.tsx, logic in src/lib. Route map:
 //   /                                        → remembered/default workspace redirect
@@ -63,6 +62,7 @@ import "./app-host";
 //   /dev/connect-return                      → DEV-only browser pages a desktop sign-in ends on
 //   /dev/ui-kit                              → DEV-only component studio (src/dev/ui-kit)
 // The shared session UI renders through this app's router and API helpers.
+import "./app-host";
 import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
 import { installDesktopShell } from "@opengeni/react/app/lib/desktop";
 import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
@@ -97,7 +97,6 @@ export {
   workspaceSessionPath,
   workspaceSessionsPath,
 } from "@opengeni/react/app/lib/routes";
-export * from "../";
 export { appRoutePattern, appDestinationRoutePattern } from "./app-routes/router";
 
 installDesktopShell((path) => router.history.push(path));

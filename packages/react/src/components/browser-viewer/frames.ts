@@ -1,6 +1,6 @@
 import type { BrowserSession, BrowserTarget } from "@opengeni/sdk/interaction";
 import type { BrowserFrameInputFence } from "../../hooks/use-browser-session";
-import type { BrowserFrame } from "./address-bar";
+import type { BrowserFrame } from "@opengeni/sdk";
 import type { BrowserViewportFrame } from "./types";
 
 export function paintCanvas(

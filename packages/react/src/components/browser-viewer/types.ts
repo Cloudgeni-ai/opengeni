@@ -8,7 +8,7 @@ import type {
 import type { ReactNode } from "react";
 import type { BrowserFrameWebSocketFactory } from "../../hooks/use-browser-frame-stream";
 import type { EmbeddedBrowserInteractionClientOverride } from "../../session-context";
-import type { BrowserFrame } from "./address-bar";
+import type { BrowserFrame } from "@opengeni/sdk";
 
 /** Auto-ending a lost attached-device browser: bounded retries for transient failures only. */
 const STALE_BROWSER_END_MAX_ATTEMPTS = 3;
