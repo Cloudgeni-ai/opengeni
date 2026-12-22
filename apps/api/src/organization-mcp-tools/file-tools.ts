@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { OrganizationActionContext } from "../organization-mcp";
+import type { OrganizationActionContext } from "../organization-mcp/caller";
 import {
   type PutTarget,
   SAVE_RETRY_WINDOW_MS,

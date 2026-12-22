@@ -1,7 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "node:crypto";
 import type { z } from "zod";
-import type { OrganizationActionContext } from "../organization-mcp";
+import type { OrganizationActionContext } from "../organization-mcp/caller";
 import {
   type ActionOutcome,
   type PutTarget,

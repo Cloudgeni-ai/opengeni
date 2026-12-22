@@ -30,7 +30,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { isAgentSetupChat } from "../src/mcp/agent-setup-tools";
-import { callOrganizationAction } from "../src/organization-mcp";
+import { callOrganizationAction } from "../src/organization-mcp/run";
 import { reconcileExhaustedScheduledTasks } from "../src/scheduled-task-lifecycle";
 
 // Guided agent setup through the API (real PostgreSQL): the setup kept on

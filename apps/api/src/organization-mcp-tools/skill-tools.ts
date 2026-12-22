@@ -2,7 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { PublicSkillSourcesDisabledError } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { createHash } from "node:crypto";
-import type { OrganizationActionContext } from "../organization-mcp";
+import type { OrganizationActionContext } from "../organization-mcp/caller";
 import {
   action,
   callerKey,

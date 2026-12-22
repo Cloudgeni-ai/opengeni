@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { OrganizationActionContext } from "../organization-mcp";
+import type { OrganizationActionContext } from "../organization-mcp/caller";
 import {
   action,
   callerKey,

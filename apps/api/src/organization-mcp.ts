@@ -12,19 +12,6 @@ import { describeActionResult, searchActions } from "./organization-mcp/catalog-
 import { failure, invalid, json } from "./organization-mcp/results";
 import { callOrganizationAction } from "./organization-mcp/run";
 
-export {
-  type OrganizationMcpCaller,
-  externalPersonWorkspace,
-  actionInOneWorkspace,
-  type OrganizationActionContext,
-} from "./organization-mcp/caller";
-export {
-  searchActions,
-  describeActionResult,
-  describeAction,
-} from "./organization-mcp/catalog-search";
-export * from "./organization-mcp/run";
-
 export const OrganizationActionSearchInput = z
   .object({
     query: z.string().max(200).default(""),

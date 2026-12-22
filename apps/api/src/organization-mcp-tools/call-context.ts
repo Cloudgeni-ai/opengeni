@@ -2,7 +2,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ToolGatewayInvokeResponse } from "@opengeni/contracts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { type OrganizationActionContext, runOrganizationAction } from "../organization-mcp";
+import { type OrganizationActionContext } from "../organization-mcp/caller";
+import { runOrganizationAction } from "../organization-mcp/run";
 import { FIRST_PARTY_SERVER_ID, INVOKE_ACTION } from "./inputs";
 
 export type ToolSpec = {

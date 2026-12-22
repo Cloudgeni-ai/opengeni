@@ -32,7 +32,8 @@ import { createSharedConnectionRateLimiter } from "../mcp/connection-rate-limit"
 import { handleMcpRequestWithClientAbort } from "../mcp/request-abort";
 import { createApiMcpTransport } from "../mcp/transport";
 import { requireCallingWorkspaceContentExchange } from "../mcp/workspace-content-flow";
-import { type OrganizationMcpCaller, buildOrganizationMcpServer } from "../organization-mcp";
+import { type OrganizationMcpCaller } from "../organization-mcp/caller";
+import { buildOrganizationMcpServer } from "../organization-mcp";
 
 export function registerOrganizationMcpRoute(
   deps: AppDependencies,

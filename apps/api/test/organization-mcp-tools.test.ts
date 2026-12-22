@@ -20,10 +20,8 @@ import {
   createConnectionRateLimiter,
   createSharedConnectionRateLimiter,
 } from "../src/mcp/connection-rate-limit";
-import {
-  buildOrganizationMcpServer,
-  type OrganizationActionContext,
-} from "../src/organization-mcp";
+import { buildOrganizationMcpServer } from "../src/organization-mcp";
+import { type OrganizationActionContext } from "../src/organization-mcp/caller";
 import { NAMED_TOOLS, NAMED_TOOL_ALIASES } from "../src/organization-mcp-tools";
 import { skillFrontmatterName, skillKey } from "../src/organization-mcp-tools/skill-tools";
 import {
