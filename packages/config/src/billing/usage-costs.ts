@@ -142,10 +142,12 @@ export function calculateModelListUsageCostSnapshot(
         costs.cacheWrite =
           Math.ceil((fiveMinute * native.publishedRates.fiveMinute) / 1_000_000) +
           Math.ceil((oneHour * native.publishedRates.oneHour) / 1_000_000);
-      } else if (!(
-        (native.declaredTtl === "5m" && oneHour === 0) ||
-        (native.declaredTtl === "1h" && fiveMinute === 0)
-      )) {
+      } else if (
+        !(
+          (native.declaredTtl === "5m" && oneHour === 0) ||
+          (native.declaredTtl === "1h" && fiveMinute === 0)
+        )
+      ) {
         // A single explicit override cannot establish two different TTL prices.
         return unknown;
       }
