@@ -45,9 +45,9 @@ import {
   type TurnAttemptFenceResult,
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
-import { projectSessionRealtimeDelegationProgressInTransaction } from "../session-realtime-ledger";
+import { projectSessionRealtimeDelegationProgressInTransaction } from "../session-realtime-ledger/outbound";
 import { collectSessionSkillSets, storeSessionSkills } from "../session-skill-sets";
 import { withoutRepeatedTurnFinalAnswersTx } from "../session-turn-final-answer";
 import { mapSessionTurn } from "../session-turn-mapping";

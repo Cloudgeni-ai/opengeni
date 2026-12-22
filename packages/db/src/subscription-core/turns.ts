@@ -56,7 +56,6 @@ import {
   acquireSubscriptionTurnLease,
   advanceSubscriptionBindingCacheClock,
   assertSubscriptionTurnLeaseCurrent,
-  decodeSubscriptionQuota,
   isSubscriptionSessionBindingRollingConflict,
   persistSubscriptionCoreRefreshWithPlan,
   readSubscriptionSessionBinding,
@@ -65,6 +64,7 @@ import {
   writeSubscriptionSessionBinding,
   type SubscriptionSessionBinding,
 } from "../subscription-core-repository";
+import { decodeSubscriptionQuota } from "./quota-codec";
 
 import {
   decodeSubscriptionCoreCredential,

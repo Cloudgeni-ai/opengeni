@@ -12,11 +12,9 @@ import {
   StoredSessionAdmissionBlock,
   projectSessionAdmissionBlock,
 } from "../session-admission-block";
-import {
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  registerSessionWorkflowWakeInTransaction,
-} from "../session-control";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { mapEvent } from "./event-rows";
 
 /** Park only the exact pre-dispatch snapshot; late failures cannot block new work. */

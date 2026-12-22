@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../src";
-import { sessionHasRunningBackgroundCommandOnBox } from "../src/session-background-commands";
+import { sessionHasRunningBackgroundCommandOnBox } from "../src/session-background-commands/commands";
 
 let shared: SharedTestDatabase;
 let client: DbClient;

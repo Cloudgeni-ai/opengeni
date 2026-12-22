@@ -11,13 +11,10 @@ import { settleExitedWorkerAdmissions } from "../exited-worker-admissions";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { enrollRetainedCommandContainment } from "../sandbox/command-containment";
 import { sessionAttemptPendingWritersSql } from "../session-attempt-writers";
-import {
-  type SequencedSessionRow,
-  SessionControlInvariantError,
-  type SessionTurnAttemptOutcome,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { type SequencedSessionRow, lockSessionEventWriteRows } from "../session-control/write-lock";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { type SessionTurnAttemptOutcome } from "../session-control/command-receipts";
+import { evaluateSessionControl } from "../session-control/effective-control";
 import { mapEvent } from "./event-rows";
 import {
   type SessionAttemptActivityRef,

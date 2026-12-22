@@ -17,7 +17,7 @@ import {
 } from "./database";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 
 /**
  * Per-task (root session) API-equivalent usage limits.

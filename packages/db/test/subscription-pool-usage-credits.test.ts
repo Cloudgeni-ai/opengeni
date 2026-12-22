@@ -3,16 +3,14 @@
 // packages/config/test/fixtures/claude-usage-live.ts).
 import { describe, expect, test } from "bun:test";
 import { parseClaudeUsageHeaders, parseClaudeUsageResponse } from "@opengeni/config";
-import {
-  decodeSubscriptionCoreClaudeQuota,
-  SUBSCRIPTION_CORE_CLAUDE,
-} from "../src/subscription-core-claude-adapter";
+import { SUBSCRIPTION_CORE_CLAUDE } from "../src/subscription-core-claude-adapter";
+import { decodeSubscriptionCoreClaudeQuota } from "../src/subscription-core-claude-quota";
 import {
   subscriptionCoreClaudeUpstreamModelIds,
   subscriptionCoreClaudeUsageDetails,
 } from "../src/subscription-core-claude-usage";
 import { subscriptionCoreOperations } from "../src/subscription-core/operations";
-import { decodeSubscriptionQuota } from "../src/subscription-core-repository";
+import { decodeSubscriptionQuota } from "../src/subscription-core/quota-codec";
 import { subscriptionPoolUsageCredits } from "../src/subscription-usage-pool";
 import {
   CLAUDE_HEADERS_OUT_OF_CREDITS,

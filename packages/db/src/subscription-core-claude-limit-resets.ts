@@ -32,10 +32,8 @@ import {
   type SubscriptionCoreConnectionReadRun,
 } from "./subscription-core/operation-connections";
 import { subscriptionCoreProvider } from "./subscription-core-providers";
-import {
-  SUBSCRIPTION_CORE_CLAUDE_PROVIDER,
-  type SubscriptionCoreClaudeCredential,
-} from "./subscription-core-claude-adapter";
+import { SUBSCRIPTION_CORE_CLAUDE_PROVIDER } from "./subscription-core-claude-adapter";
+import { type SubscriptionCoreClaudeCredential } from "./subscription-core-claude-quota";
 import {
   refreshSubscriptionCoreClaudeOrganizationUsage,
   refreshSubscriptionCoreClaudeWorkspaceUsage,

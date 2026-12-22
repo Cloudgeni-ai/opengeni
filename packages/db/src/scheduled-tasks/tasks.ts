@@ -21,7 +21,7 @@ import * as schema from "../schema";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
 import { canonicalSecretPermissions } from "../canonical-secret-permissions";
 import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
-import { wakeScheduledTaskEventSubscriptions } from "../event-triggers";
+import { wakeScheduledTaskEventSubscriptions } from "../event-triggers/subscriptions";
 import { cloneExternalLinkTaskAuthority } from "../external-link-work";
 import { enqueueScheduledTaskScheduleReconciliation } from "../scheduled-task-lifecycle";
 import {

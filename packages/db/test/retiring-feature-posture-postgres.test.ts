@@ -7,13 +7,11 @@ import {
 import { createDb, type DbClient } from "../src/database";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import {
-  assertRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-  RETIRING_FEATURE_TABLES,
-  RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
-} from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture/retiring-features";
+import { RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES } from "../src/runtime-posture/target-schema-routines";
 
 let database: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;

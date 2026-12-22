@@ -34,7 +34,7 @@ import {
   withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
 import * as schema from "../src/schema";
-import { insertConnectedMachineSessionBackgroundCommandInTransaction } from "../src/session-background-commands";
+import { insertConnectedMachineSessionBackgroundCommandInTransaction } from "../src/session-background-commands/admission";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
 /*

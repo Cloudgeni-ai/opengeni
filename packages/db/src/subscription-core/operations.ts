@@ -61,7 +61,6 @@ import {
 
 import {
   acquireSubscriptionOperationLease,
-  decodeSubscriptionQuota,
   persistSubscriptionCoreRefreshWithPlan,
   releaseSubscriptionOperationLease,
   renewSubscriptionOperationLease,
@@ -69,6 +68,7 @@ import {
   type SubscriptionOperationKind,
   type SubscriptionOperationLeaseIdentity,
 } from "../subscription-core-repository";
+import { decodeSubscriptionQuota } from "./quota-codec";
 
 const CORE_SUBSCRIPTION_SUBJECT = "service:subscription-core";
 

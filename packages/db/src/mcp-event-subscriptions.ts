@@ -7,7 +7,7 @@ import {
   recordEventDeliveryInTransaction,
   type RecordEventDeliveryInput,
   type RecordEventDeliveryResult,
-} from "./event-triggers";
+} from "./event-triggers/deliveries";
 import * as schema from "./schema";
 
 // Migration 0932. One MCP Events subscription per (source, event name,

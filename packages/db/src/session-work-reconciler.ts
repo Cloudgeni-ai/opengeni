@@ -3,12 +3,12 @@ import { and, eq, sql, type SQL } from "drizzle-orm";
 import { rawRows, withSessionActivityRlsContext, type Database } from "./database";
 import { pauseResponseTrigger } from "./pause-response-trigger";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { evaluateSessionControl } from "./session-control/effective-control";
 import {
-  evaluateSessionControl,
   GOAL_IDLE_BACKOFF_WAKE_REASON,
-  lockSessionEventWriteRows,
   registerSessionWorkflowWakeInTransaction,
-} from "./session-control";
+} from "./session-control/wakes";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import * as schema from "./schema";
 
 /**
