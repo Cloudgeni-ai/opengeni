@@ -1579,6 +1579,57 @@ describe("concurrent deliveries to one source", () => {
     expect(origin?.billing_origin).toBe("api");
   });
 
+  test("an earlier release's delivery and this one lock a source's rows in the same order", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("first")]);
+    // Quiet for a while: the next delivery refreshes the source and moves the due time.
+    await withWorkspaceRls(client.db, space.workspaceId, async (scoped) => {
+      await scoped.execute(
+        sql`update event_sources set last_delivery_at = null where id = ${source.id}::uuid`,
+      );
+      await scoped.execute(
+        sql`update scheduled_task_event_settings set dispatch_due_at = null
+          where task_id = ${automation.id}::uuid`,
+      );
+    });
+    // An earlier release's delivery writes the settings row, then the source row.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const oldHolds = new Promise<void>((resolve) => (locked = resolve));
+    const old = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.transaction(async (tx) => {
+        await tx.execute(
+          sql`update scheduled_task_event_settings set dispatch_due_at = now()
+            where task_id = ${automation.id}::uuid`,
+        );
+        locked();
+        await released;
+        await tx.execute(
+          sql`update event_sources set last_delivery_at = now() where id = ${source.id}::uuid`,
+        );
+      }),
+    );
+    await oldHolds;
+    const delivery = deliver(space, source.id, [event("during", { subject: "deploy-2" })]);
+    const delivered = { settled: false };
+    void delivery.finally(() => (delivered.settled = true)).catch(() => {});
+    for (let waited = 0; waited < 2_000 && !delivered.settled; waited += 50) {
+      const [waiting] = await shared!.admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      if (waiting!.count > 0) break;
+      await Bun.sleep(50);
+    }
+    release();
+    // Neither side is chosen as a deadlock victim.
+    const [older, newer] = await Promise.allSettled([old, delivery]);
+    expect(older.status).toBe("fulfilled");
+    expect(newer.status).toBe("fulfilled");
+    expect((await settings(space, automation.id))?.dispatch_due_at).toBeTruthy();
+  });
+
   test("an earlier due time still moves the automation's due time forward", async () => {
     const space = await workspace();
     const { source, automation } = await armed(space);

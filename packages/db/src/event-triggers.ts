@@ -967,7 +967,6 @@ export async function recordEventDeliveryInTransaction(
     .set({ eventCount: inserted.length })
     .where(eq(schema.eventDeliveries.id, deliveryRow.id))
     .returning();
-  await touchEventSourceLastDelivery(tx, input.workspaceId, input.sourceId);
   // Near the end, so the automations' settings rows stay locked against a
   // dispatcher's claim only from here to the commit.
   await moveEventDispatchDue(tx, input.workspaceId, matched, settleMs);
@@ -986,6 +985,10 @@ export async function recordEventDeliveryInTransaction(
           ORDER BY id FOR UPDATE)`,
     );
   }
+  // Last: earlier releases update the settings rows before the source row, so
+  // holding the source row while waiting for a settings row could deadlock
+  // with one of their deliveries during a rolling deploy.
+  await touchEventSourceLastDelivery(tx, input.workspaceId, input.sourceId);
   return {
     delivery: mapDelivery(
       updated ?? deliveryRow,
