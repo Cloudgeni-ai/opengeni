@@ -77,8 +77,9 @@ type Layout = {
   name: string;
   /** Migration schema (embedded mode), or undefined for standalone. */
   schema: string | undefined;
-  /** Where pgvector starts, and where it is when the index is built. */
+  /** Where pgvector is when 2113 runs. */
   initialVector: string;
+  /** Where pgvector moves after 2113 and before 2114. */
   movedVector?: string;
   /** The path the runner keeps for ordinary files. */
   runnerPath: string;
@@ -98,7 +99,7 @@ const layouts: Layout[] = [
     runnerPath: '"$user", public',
   },
   {
-    name: 'embedded, pgvector moved to "Vector-Ext"',
+    name: 'embedded, pgvector moved to "Vector-Ext" after 2113',
     schema: "og",
     initialVector: "og",
     movedVector: '"Vector-Ext"',
@@ -132,16 +133,16 @@ for (const layout of layouts) {
       const run = () =>
         migrate(database.databaseUrl, layout.schema, { migrationsDirectory: directory });
 
-      // A moved extension (ALTER EXTENSION ... SET SCHEMA) before this release:
-      // 2113 then writes the new schema into the function, and the index
-      // statement's unqualified halfvec needs the runner's appended path.
+      copyFileSync(join(shipped, PROJECTION), join(directory, PROJECTION));
+      await run();
+      // An extension moved (ALTER EXTENSION ... SET SCHEMA) after 2113 ran:
+      // the function's parsed body follows it, and the index statement's
+      // unqualified halfvec needs the runner's appended path.
       const vectorSchema = layout.movedVector ?? layout.initialVector;
       if (layout.movedVector) {
         await sql.unsafe(`CREATE SCHEMA ${layout.movedVector};
           ALTER EXTENSION vector SET SCHEMA ${layout.movedVector};`);
       }
-      copyFileSync(join(shipped, PROJECTION), join(directory, PROJECTION));
-      await run();
       await insertRows(sql, dataSchema, vectorSchema, rows.slice(0, 12));
 
       copyFileSync(join(shipped, INDEX), join(directory, INDEX));

@@ -427,10 +427,6 @@ retrieval path ships:
   `pg_index.indisvalid` is true.
 - A different model list or dimension means a new `_v2` function and index,
   built beside this one; never change this function in place.
-- Keep pgvector where it was when 2113 ran. The function names that schema, so
-  `ALTER EXTENSION vector SET SCHEMA` afterwards breaks it and, through the
-  index, every chunk insert, as it already breaks vector search in
-  `knowledge_entry_read`. Moving the extension back repairs both.
 
 ### Measuring search
 
