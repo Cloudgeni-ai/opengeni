@@ -170,6 +170,8 @@ export type ToolRowPresentation = {
    * names), so plain rows leave it out.
    */
   detailPreview?: boolean | undefined;
+  /** The preview says how the call ended without running, so a row never cuts it. */
+  outcomePreview?: boolean | undefined;
   body: ToolBody;
 };
 

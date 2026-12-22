@@ -238,6 +238,7 @@ export function PresentedToolRow({
       {...(p.failed !== undefined ? { failed: p.failed } : {})}
       {...(p.cancelled !== undefined ? { cancelled: p.cancelled } : {})}
       preview={p.preview ? presentedPreviewNode(msg, p.preview) : undefined}
+      {...(p.outcomePreview ? { outcomePreview: true } : {})}
       expandable={p.body.kind !== "none"}
     >
       <PresentedBody body={p.body} />

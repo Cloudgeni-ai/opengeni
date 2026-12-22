@@ -1,6 +1,7 @@
 import {
   type SessionEvent,
   isConnectedMachineOutcomeUnknownOutput,
+  normalizeMcpOutput,
   parseToolDisplayMetadata,
 } from "@opengeni/sdk";
 import { learningRefusalFromToolOutput } from "@opengeni/sdk/learning-refusal";
@@ -358,9 +359,12 @@ function isErrorOutput(payload: Record<string, unknown>): boolean {
   const output = payload.output;
   // Older receipts predate the explicit event error flag.
   if (isConnectedMachineOutcomeUnknownOutput(output)) return true;
-  return (
-    !!output && typeof output === "object" && (output as { isError?: unknown }).isError === true
-  );
+  const record = asRecord(output);
+  // An older result recovered from history is its history item's text block,
+  // which holds a failed MCP result as JSON. Other tools answer in plain
+  // strings, where the same JSON is only something they printed.
+  if (record.type === "text") return normalizeMcpOutput(record).isError;
+  return record.isError === true;
 }
 
 function toolCallTruncation(payload: Record<string, unknown>): ToolCallTruncation | null {

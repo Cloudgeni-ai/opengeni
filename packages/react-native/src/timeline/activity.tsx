@@ -452,6 +452,7 @@ export function PresentedToolRow({
       cancelled={p.cancelled}
       compact={compact}
       preview={p.preview ? previewContent(p.preview, compact) : undefined}
+      {...(p.outcomePreview ? { outcomePreview: true } : {})}
       expandable={p.body.kind !== "none"}
       outputPreview={outputPreview}
     >
