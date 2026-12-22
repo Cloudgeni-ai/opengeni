@@ -1063,6 +1063,17 @@ describe("a voice request counts as one run (sync route, real PostgreSQL)", () =
         model: "gpt-5.6-terra",
       },
       {
+        // A subscription whose funding is checked before the transaction.
+        chat: async () => {
+          const call = Object.assign(await paidChat(false), { server: cappedPaidApp });
+          await connectSubscription(call, "claude");
+          return call;
+        },
+        model: CLAUDE_MODEL,
+      },
+      {
+        // Codex is funded on acceptance, so each request was already checked
+        // inside the transaction; it stays so.
         chat: async () => {
           const call = Object.assign(await paidChat(false), { server: cappedPaidApp });
           await connectSubscription(call, "codex");
