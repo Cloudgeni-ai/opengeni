@@ -1261,6 +1261,27 @@ export type CreateInteractionAttemptToolsInput = {
   ephemeralBrowserContexts?: boolean;
 };
 
+/** The sessions on the placement this chat runs on now. One left on a
+ * machine the chat has since moved away from is used only when named, as
+ * computer_open and browser_open reuse. The person's own Chrome and an
+ * external provider's session are on neither machine. */
+async function onCurrentPlacement<T extends { placement: z.infer<typeof InteractionPlacement> }>(
+  input: CreateInteractionAttemptToolsInput,
+  listed: Promise<T[]>,
+): Promise<T[]> {
+  const [sessions, current] = await Promise.all([
+    listed,
+    readCurrentInteractionPlacement(input.transport, input.workspaceId, input.sessionId),
+  ]);
+  return sessions.filter(
+    (session) =>
+      current === null ||
+      (session.placement.kind !== "sandbox_group" &&
+        session.placement.kind !== "connected_machine") ||
+      placementFieldsMatch(session.placement, current),
+  );
+}
+
 export function createInteractionAttemptToolDefinitions(
   input: CreateInteractionAttemptToolsInput,
 ): AttemptToolDefinition[] {
@@ -1496,30 +1517,12 @@ export function createInteractionAttemptToolDefinitions(
     }
     return known;
   };
-  /** The sessions on the placement this chat runs on now. One left on a
-   * machine the chat has since moved away from is used only when named, as
-   * computer_open and browser_open reuse. The person's own Chrome and an
-   * external provider's session are on neither machine. */
-  const onCurrentPlacement = async <T extends { placement: z.infer<typeof InteractionPlacement> }>(
-    listed: Promise<T[]>,
-  ): Promise<T[]> => {
-    const [sessions, current] = await Promise.all([
-      listed,
-      readCurrentInteractionPlacement(input.transport, input.workspaceId, input.sessionId),
-    ]);
-    return sessions.filter(
-      (session) =>
-        current === null ||
-        (session.placement.kind !== "sandbox_group" &&
-          session.placement.kind !== "connected_machine") ||
-        placementFieldsMatch(session.placement, current),
-    );
-  };
   const currentTab = new CurrentBrowserTab({
     listLiveSessions: async () =>
       await onCurrentPlacement<
         Awaited<ReturnType<InteractionTransport["listBrowserSessions"]>>["sessions"][number]
       >(
+        input,
         input.transport
           .listBrowserSessions(input.workspaceId, {
             associatedSessionId: input.sessionId,
@@ -1560,6 +1563,7 @@ export function createInteractionAttemptToolDefinitions(
     latestLiveSession: async () =>
       newestRelevant(
         await onCurrentPlacement(
+          input,
           input.transport
             .listComputerSessions(input.workspaceId, {
               associatedSessionId: input.sessionId,
@@ -1636,7 +1640,7 @@ export function createInteractionAttemptToolDefinitions(
               includeTerminal: false,
             })
             .then(({ sessions }) => sessions);
-    return (await onCurrentPlacement<SessionListing>(listed))
+    return (await onCurrentPlacement<SessionListing>(input, listed))
       .filter(
         (session) =>
           !MISSING_SESSION_HINT_EXCLUDED_LIFECYCLES.has(session.lifecycle) &&
@@ -3251,7 +3255,7 @@ export function createInteractionAttemptToolDefinitions(
             ),
         );
       } catch (error) {
-        throw await withReachableComputers(error, value.placement, lookUpPersonalComputers);
+        throw await withReachableComputers(error, value.placement, () => lookUpPersonalComputers());
       }
       const { unavailable, ...opened } = openResult;
       currentComputer.use(opened.session.id);
