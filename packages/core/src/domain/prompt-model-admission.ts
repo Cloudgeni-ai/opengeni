@@ -13,7 +13,7 @@ import {
 } from "@opengeni/db";
 
 import type { AccessGrantAuthorization } from "../access";
-import { requireLimit } from "../billing/limits";
+import { requireLimit, requireMonthlyAgentRunLimit } from "../billing/limits";
 import type { ApiRouteDeps } from "../dependencies";
 import { withDeveloperSetupCredentialRestriction } from "../developer-setup-credential-ceiling";
 import { lockActiveCustomModelForAdmission, workspaceCustomModelReference } from "../model-catalog";
@@ -113,8 +113,9 @@ export async function admitPromptModel<
     /**
      * Inside it, once the exact turn's authority is frozen; a refusal rolls the
      * work back. `afterOtherAcceptedWork`: this transaction already accepted
-     * other work, which the check before it could not count, so it is checked
-     * again here, where that work is visible.
+     * other runs, which the check before it could not count. Of that check,
+     * only the monthly run limit depends on how many runs there are, so that
+     * limit is checked again here, where those runs are visible.
      */
     requireAcceptedFunding: async (
       tx: Database,
@@ -128,7 +129,7 @@ export async function admitPromptModel<
           { ...limit(initiatingHumanSubjectId), acceptedTurn },
         );
       else if (afterOtherAcceptedWork)
-        await requireLimit({ ...deps, db: tx }, limit(initiatingHumanSubjectId));
+        await requireMonthlyAgentRunLimit({ ...deps, db: tx }, { workspaceId, quantity: 1 });
     },
   };
 }
