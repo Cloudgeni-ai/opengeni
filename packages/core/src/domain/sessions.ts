@@ -7009,6 +7009,7 @@ export async function updateSessionAgent(
           deployment: deploymentPolicy,
           onlyNarrow: agentAttemptCaller,
           ...(parentCeiling ? { parentCeiling } : {}),
+          parentReadChats: parent?.agent?.readChats === true,
           goal: goalOpen,
         }),
       );
@@ -7023,6 +7024,7 @@ export async function updateSessionAgent(
             previousCapabilities,
             next,
             parentTools?.firstPartyMcpTools ?? defaultFirstPartyTools,
+            session.agent?.readChats === true,
           );
       let tools = [...session.tools];
       let toolPolicy: SessionToolPolicy = { ...session.toolPolicy };

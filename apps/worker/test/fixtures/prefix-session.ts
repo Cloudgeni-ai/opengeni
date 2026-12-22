@@ -836,7 +836,8 @@ async function sdkFunctionCallResult(
  * `firstPartyToolConfigs` serves those first-party tools with their real
  * registrations instead of placeholders. `firstPartyMcpTools` is the chat's
  * own first-party selection: an explicit list, or "workspace_default" for a
- * chat that follows today's defaults (every tool by default).
+ * chat that follows today's defaults (every tool by default). `agent` is the
+ * chat's configured agent.
  */
 export function prefixChat(
   wire: Wire,
@@ -849,6 +850,8 @@ export function prefixChat(
     directOpenAi?: boolean;
     firstPartyToolConfigs?: ReadonlyMap<string, Parameters<McpServer["registerTool"]>[1]>;
     firstPartyMcpTools?: readonly contracts.FirstPartyMcpToolName[] | "workspace_default";
+    /** The configured agent; `agentConfig()` when omitted. */
+    agent?: ResolvedAgentConfig;
   } = {},
 ) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
@@ -1311,7 +1314,7 @@ export function prefixChat(
       titleSource: state.titled ? "human" : null,
       metadata: {},
       ...(state.unattendedNow ? { unattended: true } : {}),
-      agent: agentConfig(),
+      agent: chatOptions.agent ?? agentConfig(),
       instructions: state.sessionInstructions,
       resources: [],
       // Connectors stay behind tool search unless a product lists them

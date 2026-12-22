@@ -76,6 +76,8 @@ Personal accounts belong to whoever sends the message, even in a shared session;
 
 The stricter side wins, and children can only narrow their parent's scope. This does not hide sessions from workspace members; your backend still authorizes each user's requests.
 
+To let an agent only read the person's other chats, keep `"session"` and set [`agent.readChats`](/integrate/configure-the-agent#read-the-persons-other-chats).
+
 The chat API defaults to private chats with `agentAccess: "session"` (`chats: "shared"` uses `"workspace"`). Raw session creation defaults to `"workspace"`. Access and [Knowledge](/concepts/memory-and-knowledge) scope are set when a conversation is created. See [Users, tenants & privacy](/integrate/users-and-tenants#choose-who-shares-chats).
 
 ## Browsing and archiving

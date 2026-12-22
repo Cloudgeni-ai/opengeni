@@ -3548,6 +3548,12 @@ async function validateScheduledTaskAgentConfig(input: {
       message: "Scheduled Skill selection requires the creating agent's session",
     });
   }
+  // An agent's schedule never gives its runs chat reading the agent lacks.
+  if (actor && input.payload.agentConfig.agent?.readChats && parent?.agent?.readChats !== true) {
+    throw new HTTPException(422, {
+      message: "agent.readChats is set by a person or the app that manages the agent",
+    });
+  }
   let bundledSkillIds: ScheduledTaskAgentConfig["bundledSkillIds"];
   try {
     bundledSkillIds = existingChat

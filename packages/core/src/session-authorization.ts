@@ -17,12 +17,15 @@ import {
   currentSiteViewerRlsContext,
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
+  getWorkspaceGrant,
   isTransactionHandle,
+  readTurnSenderAccess,
   withSessionRlsActorContext,
   type Database,
   type SessionAuthorizationFacts,
   type SessionRlsActorContext,
 } from "@opengeni/db";
+import { hasPermission } from "./access";
 import type { AppDependencies } from "./dependencies";
 import { currentSiteSessionOrigin } from "./site-session-origin";
 
@@ -130,6 +133,11 @@ export type ResolvedSessionAuthorization = {
   target: SessionAuthorizationTarget;
   relatedSessionAccess: "target" | "root";
   reauthorizeAfterMs: number | null;
+  /**
+   * Only `requireSessionChatAuthorization` sets this: `agent.readChats` alone
+   * admitted the read, so nothing but conversation text may be returned.
+   */
+  conversationOnly?: true;
 };
 
 /** The frozen agent-access facts of one session, as the pairwise rule sees them. */
@@ -142,7 +150,14 @@ type ResolvedSessionAuthorizationActor = {
   actor: SessionAuthorizationActor;
   callerParentSessionId: string | null;
   /** The caller session's own access facts; null for non-agent principals. */
-  callerAccess: SessionAgentAccessFacts | null;
+  callerAccess:
+    | (SessionAgentAccessFacts & {
+        /** The stored `agent.readChats` opt-in. */
+        readChats: boolean;
+        /** Whether the caller has the `subagents` capability's own session tools. */
+        subagents: boolean;
+      })
+    | null;
 };
 
 function sameScopeSubject(
@@ -334,6 +349,79 @@ export async function requireSessionAuthorizations(
   return decisions;
 }
 
+/**
+ * Authorize reading one chat's conversation text. Ordinary authorization,
+ * except that a session with the `agent.readChats` opt-in also reaches every
+ * chat the person its turn acts for can open. `conversationOnly` tells the
+ * caller that the opt-in, not the session's own access, admitted the read.
+ *
+ * Only `sessions_list` and `session_events` use the opt-in. Every other tool
+ * and route asks `requireSessionAuthorization`, which never considers it.
+ */
+export async function requireSessionChatAuthorization(
+  deps: SessionAuthorizationDependencies,
+  grant: AccessGrant,
+  input: { sessionId: string; surface: SessionAuthorizationSurface },
+): Promise<ResolvedSessionAuthorization | null> {
+  const reads = claimSessionAuthorizationReads();
+  const claims = agentAttemptClaims(grant);
+  const facts = await readSessionAuthorizationFacts(deps.db, grant, input.sessionId, claims, reads);
+  const personSubjectId = await chatReaderPerson(deps.db, grant, claims, facts);
+  return await authorizeSessionFromFacts(
+    deps,
+    grant,
+    { ...input, operation: "session.events.read" },
+    claims,
+    facts,
+    { personSubjectId },
+  );
+}
+
+/**
+ * The person whose chats this attempt may read under `agent.readChats`, or
+ * null. Decided per call from durable state: the caller session's stored
+ * opt-in, its live turn's person, and that person's own `sessions:read`.
+ */
+async function chatReaderPerson(
+  db: Database,
+  grant: AccessGrant,
+  claims: AgentAttemptClaims | null,
+  facts: SessionAuthorizationFacts | null,
+): Promise<string | null> {
+  if (!claims || !facts?.caller?.session?.readChats) return null;
+  const { actor } = resolveSessionAuthorizationActor(grant, claims, facts);
+  if (actor.kind !== "agent_attempt" || !actor.initiatingHumanSubjectId) return null;
+  const person = await initiatingPersonGrant(db, grant, {
+    sessionId: claims.callerSessionId,
+    turnId: claims.turnId,
+    subjectId: actor.initiatingHumanSubjectId,
+  });
+  return person && hasPermission(person.permissions, "sessions:read", person.permissionMode)
+    ? actor.initiatingHumanSubjectId
+    : null;
+}
+
+/**
+ * What the person an agent's turn acts for may do here: what their sign-in
+ * could do when they sent this turn's message, or their latest message in this
+ * chat for a turn the platform started for them (frozen with each message: an
+ * embed's token narrows it, and their own workspace counts without a
+ * membership). Without such a message it falls back to their membership.
+ */
+export async function initiatingPersonGrant(
+  db: Database,
+  grant: Pick<AccessGrant, "accountId" | "workspaceId">,
+  input: { sessionId: string; turnId: string; subjectId: string },
+): Promise<Pick<AccessGrant, "permissions" | "permissionMode"> | null> {
+  const sent = await readTurnSenderAccess(db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    ...input,
+  });
+  if (sent) return { permissions: sent.permissions, permissionMode: "explicit" };
+  return await getWorkspaceGrant(db, input.subjectId, grant.workspaceId);
+}
+
 async function authorizeSessionFromFacts(
   deps: SessionAuthorizationDependencies,
   grant: AccessGrant,
@@ -344,6 +432,8 @@ async function authorizeSessionFromFacts(
   },
   claims: AgentAttemptClaims | null,
   facts: SessionAuthorizationFacts,
+  /** Set only by `requireSessionChatAuthorization`; the person `agent.readChats` reads for. */
+  chatRead: { personSubjectId: string | null } | null = null,
 ): Promise<ResolvedSessionAuthorization | null> {
   const port = deps.sessionAuthorization;
   const isAgentAttempt = grantHasAgentAttemptAuthority(grant);
@@ -436,12 +526,22 @@ async function authorizeSessionFromFacts(
         : actor.initiatingHumanSubjectId === authority.ownerSubjectId);
     if (!allowed) throw new SessionAuthorizationDeniedError("forbidden");
   }
+  // Without the session tools of its own (`subagents` off), an opted-in session
+  // holds `session_events` for conversation text alone, its own tree included.
+  let conversationOnly =
+    chatRead !== null &&
+    resolvedActor.callerAccess?.readChats === true &&
+    !resolvedActor.callerAccess.subagents;
   if (slackAccess?.visibility === "private") {
     const allowed =
       actor.kind === "subject"
         ? actor.subjectId === slackAccess.owningSubjectId
         : actor.callerRootSessionId === target.rootSessionId;
-    if (!allowed) throw new SessionAuthorizationDeniedError("forbidden");
+    if (!allowed) {
+      if (chatRead?.personSubjectId !== slackAccess.owningSubjectId)
+        throw new SessionAuthorizationDeniedError("forbidden");
+      conversationOnly = true;
+    }
   }
   // Agent-access scope (migration 0427): an attempt always keeps its own root
   // tree; across trees only its own outgoing task scope restricts reach.
@@ -456,7 +556,8 @@ async function authorizeSessionFromFacts(
         scopeSubjectId: authority.scopeSubjectId,
       })
     ) {
-      throw new SessionAuthorizationDeniedError("forbidden");
+      if (!chatRead?.personSubjectId) throw new SessionAuthorizationDeniedError("forbidden");
+      conversationOnly = true;
     }
   }
   if (!port) {
@@ -465,6 +566,7 @@ async function authorizeSessionFromFacts(
       target,
       relatedSessionAccess: agentRelatedSessionAccess ?? "root",
       reauthorizeAfterMs: null,
+      ...(conversationOnly ? { conversationOnly } : {}),
     };
   }
 
@@ -502,6 +604,7 @@ async function authorizeSessionFromFacts(
         ? "target"
         : (parsed.data.relatedSessionAccess ?? "target"),
     reauthorizeAfterMs: parsed.data.reauthorizeAfterMs ?? null,
+    ...(conversationOnly ? { conversationOnly } : {}),
   };
 }
 
@@ -512,14 +615,62 @@ export async function requireSessionAuthorizationListScope(
   surface: SessionAuthorizationSurface,
 ): Promise<SessionAuthorizationListScope | null> {
   const reads = claimSessionAuthorizationReads();
-  const port = deps.sessionAuthorization;
-  const isAgentAttempt = grantHasAgentAttemptAuthority(grant);
-  if (!port && !isAgentAttempt) return null;
+  if (!deps.sessionAuthorization && !grantHasAgentAttemptAuthority(grant)) return null;
   const claims = agentAttemptClaims(grant);
   const facts = claims
     ? await readSessionAuthorizationFacts(deps.db, grant, claims.callerSessionId, claims, reads)
     : null;
-  const { actor, callerAccess } = resolveSessionAuthorizationActor(grant, claims, facts);
+  const resolved = resolveSessionAuthorizationActor(grant, claims, facts);
+  return await resolveSessionListScope(deps, grant, surface, resolved);
+}
+
+/**
+ * The list scope of `sessions_list`: `requireSessionAuthorizationListScope`,
+ * widened for a session with the `agent.readChats` opt-in to the chats of the
+ * person its turn acts for (`personSubjectId`). See
+ * `requireSessionChatAuthorization`.
+ */
+export async function requireSessionChatListScope(
+  deps: SessionAuthorizationDependencies,
+  grant: AccessGrant,
+  surface: SessionAuthorizationSurface,
+): Promise<{
+  scope: SessionAuthorizationListScope | null;
+  personSubjectId: string | null;
+  conversationOnly: boolean;
+}> {
+  const reads = claimSessionAuthorizationReads();
+  if (!deps.sessionAuthorization && !grantHasAgentAttemptAuthority(grant))
+    return { scope: null, personSubjectId: null, conversationOnly: false };
+  const claims = agentAttemptClaims(grant);
+  const facts = claims
+    ? await readSessionAuthorizationFacts(deps.db, grant, claims.callerSessionId, claims, reads)
+    : null;
+  const resolved = resolveSessionAuthorizationActor(grant, claims, facts);
+  const personSubjectId = await chatReaderPerson(deps.db, grant, claims, facts);
+  const callerAccess = resolved.callerAccess;
+  return {
+    scope: await resolveSessionListScope(
+      deps,
+      grant,
+      surface,
+      callerAccess && personSubjectId !== null
+        ? { ...resolved, callerAccess: { ...callerAccess, agentAccess: "workspace" } }
+        : resolved,
+    ),
+    personSubjectId,
+    conversationOnly:
+      callerAccess?.readChats === true && (!callerAccess.subagents || personSubjectId !== null),
+  };
+}
+
+async function resolveSessionListScope(
+  deps: SessionAuthorizationDependencies,
+  grant: AccessGrant,
+  surface: SessionAuthorizationSurface,
+  { actor, callerAccess }: ResolvedSessionAuthorizationActor,
+): Promise<SessionAuthorizationListScope | null> {
+  const port = deps.sessionAuthorization;
   // Standalone agents retain compact workspace discovery only while the signed
   // caller attempt is still the exact live attempt, and only within their own
   // declared agent-access reach (migration 0427). The viewer is derived from
@@ -668,6 +819,8 @@ function resolveSessionAuthorizationActor(
     callerAccess: {
       agentAccess: callerSession.agentAccess,
       scopeSubjectId: callerSession.scopeSubjectId,
+      readChats: callerSession.readChats,
+      subagents: callerSession.subagents,
     },
   };
 }

@@ -73,6 +73,25 @@ Switch any item back on with its capability, for example `{ from: "none", privac
 
 Put facts about the current page in the message's `modelContext`, not in instructions.
 
+## Read the person's other chats
+
+An assistant in your product can look things up in the person's other chats ("what did we decide last week?") without being able to do anything to them:
+
+```ts
+await og.asUser(user.id).createSession(workspaceId, {
+  initialMessage: "What did we decide last week?",
+  agentAccess: "session",
+  agent: { capabilities: { from: "all", subagents: false }, readChats: true },
+});
+```
+
+`readChats` adds two tools: `sessions_list` finds chats and `session_events` reads their messages. The agent sees exactly the chats the person whose message it is answering can open, checked on every call. A colleague's private chat stays invisible, and a chat the person loses is gone at once. It never sees tool calls, tool results or files from those chats, and it can't start, message, steer, pause or rename a chat.
+
+- It works from any starting point, `"none"` included, and `"all"` doesn't include it.
+- Create sessions as the person (`asUser`, or a token for them) with the `sessions:read` permission. A turn started by an API key has no person, so the agent sees only its own chat.
+- If you set `firstPartyMcpTools` or `firstPartyMcpPermissions` yourself, include both tools and `sessions:read`.
+- Child sessions inherit it and may turn it off. Your app can switch it on a running session; the agent can't.
+
 ## Title instructions
 
 Opengeni titles each new chat automatically, in the language the person writes in. `titleInstructions` tells that title request how your product wants titles written. It is added after the request's fixed rules, for example:

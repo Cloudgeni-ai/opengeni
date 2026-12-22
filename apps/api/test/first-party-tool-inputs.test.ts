@@ -18,6 +18,12 @@ import {
   withMcpClient as withServer,
 } from "./helpers/first-party-tool-client";
 
+test("no tool offers an agent the readChats opt-in", async () => {
+  await withClient(async (client) => {
+    expect(JSON.stringify((await client.listTools()).tools)).not.toContain("readChats");
+  });
+});
+
 describe("first-party tool input discovery and validation", () => {
   test("publishes message destinations and separate-agent settings through real MCP discovery", async () => {
     await withClient(async (client) => {

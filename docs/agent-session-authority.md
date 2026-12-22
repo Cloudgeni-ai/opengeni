@@ -78,6 +78,41 @@ The same predicate filters REST/MCP lists, topology, and Slack discovery through
 `SessionAuthorizationListScope.agentAccessViewer`. Human visibility is separate:
 private-session ownership and ordinary authorization still apply.
 
+### Reading the person's other chats (`agent.readChats`)
+
+`agentAccess` decides which chats an agent reaches with every session operation
+it holds. An embedding app that only wants its agent to look things up in the
+person's other chats keeps the narrow scope and adds one opt-in:
+
+```ts
+agentAccess: "session",
+agent: { capabilities: { from: "all", subagents: false }, readChats: true },
+```
+
+The session then also gets `sessions_list` and `session_events`, for
+conversation text only. `packages/core/src/session-authorization.ts` decides it
+in two functions that only those two tools call
+(`requireSessionChatListScope`, `requireSessionChatAuthorization`); every other
+tool, REST route, SDK call and Codemode proxy asks `requireSessionAuthorization`
+or `requireSessionAuthorizationListScope`, which never consider the opt-in. So:
+
+| | With `readChats` | Decided by |
+| --- | --- | --- |
+| Chats the person the turn acts for can open, including their own private and Slack-private ones, archived too | Find and read | That person's visibility, read on every call |
+| A colleague's private chat, another workspace, a chat the person lost | Not found | The same rule |
+| Conversation text, search in it, titles, previews | Yes | `session_events` `view: "conversation"` or `query` |
+| Tool calls and results, files, `debug`, work claims | No, not even for the session's own tree | Refused by the two tools |
+| Starting, messaging, steering, pausing, renaming, waiting on or configuring another chat | No | `agentAccess` and `capabilities`, unchanged |
+
+The reach is the person's, so a turn with no person (an API key, a service)
+keeps the session's own tree, and a person without `sessions:read` gives the
+agent nothing. A `SessionAuthorizationPort` still narrows it and sees
+`session.events.read`. With `subagents` also on, the session keeps its full
+session tools inside its `agentAccess` reach and reads conversation text beyond
+it. Children inherit the opt-in and may drop it; an agent can never turn it on
+for itself, a child or a schedule. A person or the managing app can switch it on
+a running session with `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/agent`.
+
 Memory selection is `workspace`, `user`, or `off`. User Memory uses the verified
 active-turn user. Children may only narrow the selection. New `session` Memory
 requests are rejected; stored historical selectors hydrate as `off`, without

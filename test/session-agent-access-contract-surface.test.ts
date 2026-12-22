@@ -347,7 +347,8 @@ describe("agent-access scope stays enforced at every session entry point", () =>
         seen.add(name);
         const direct =
           chunk.includes("authorizeFirstPartySession(") ||
-          chunk.includes("requireSessionAuthorization(");
+          chunk.includes("requireSessionAuthorization(") ||
+          (name === "session_events" && chunk.includes("requireSessionChatAuthorization("));
         const delegated = MCP_DELEGATED_TOOLS[name];
         if (direct) continue;
         expect(
@@ -375,6 +376,37 @@ describe("agent-access scope stays enforced at every session entry point", () =>
         true,
       );
     }
+  });
+
+  test("only sessions_list and session_events consider the agent.readChats opt-in", async () => {
+    const callers: Record<string, string[]> = {};
+    for (const root of ["apps/api/src", "apps/worker/src", "packages/core/src"]) {
+      for (const file of await sourceFiles(root)) {
+        if (file === "packages/core/src/session-authorization.ts") continue;
+        const source = await read(file);
+        for (const [index, chunk] of source.split(/registerTool\(/gu).entries()) {
+          const calls = chunk.match(/requireSessionChat(?:Authorization|ListScope)\(/gu);
+          if (!calls) continue;
+          const tool = index === 0 ? "" : (chunk.match(/^\s*"([^"]+)"/u)?.[1] ?? "");
+          callers[`${file}#${tool}`] = calls.sort();
+        }
+      }
+    }
+    expect(callers).toEqual({
+      "apps/api/src/mcp/server.ts#sessions_list": ["requireSessionChatListScope("],
+      // The list scope here only refuses a workspaceId reach elsewhere.
+      "apps/api/src/mcp/server.ts#session_events": [
+        "requireSessionChatAuthorization(",
+        "requireSessionChatListScope(",
+      ],
+    });
+    const seam = await read("packages/core/src/session-authorization.ts");
+    const ordinary = seam.slice(
+      seam.indexOf("export async function requireSessionAuthorization("),
+      seam.indexOf("export async function requireSessionChatAuthorization("),
+    );
+    expect(ordinary).not.toContain("chatReaderPerson(");
+    expect(ordinary).not.toContain("personSubjectId");
   });
 
   test("the pairwise rule and its list predicate live only in the seam and the database filter", async () => {

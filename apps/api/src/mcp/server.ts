@@ -200,8 +200,6 @@ import {
   upsertWorkClaim,
   acceptSessionHumanInputResponse,
   HumanInputResponseValidationError,
-  getWorkspaceGrant,
-  readTurnSenderAccess,
   getPersonalGitHubRepositorySelectionState,
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced, publishDurableSessionEvents } from "@opengeni/events";
@@ -257,6 +255,7 @@ import { siteSqlGatewayConfig } from "../site-sql/gateway";
 import { resolveSiteAgentDataContext } from "../site-publishing/agent-data-tools";
 import {
   resolveScheduledTaskCreateInput,
+  scheduledTaskAgentToolInput,
   SCHEDULED_TASK_TOOL_OMITTED_AGENT_CONFIG,
   scheduledTaskCreateToolInput as buildScheduledTaskCreateToolInput,
   scheduledTaskScheduleToolInput,
@@ -301,6 +300,7 @@ import {
   hasPermission,
   authorizedSocialConnectionsForGrant,
   buildCapabilityCatalog,
+  initiatingPersonGrant,
   CONNECTED_MACHINE_CAPABILITY_ID,
   EXCEL_ADDIN_CAPABILITY_ID,
   browserExtension,
@@ -308,7 +308,8 @@ import {
   userSetupCardPayload,
   requireLiveAgentAttemptAuthorization,
   requireSessionAuthorization,
-  requireSessionAuthorizationListScope,
+  requireSessionChatAuthorization,
+  requireSessionChatListScope,
   resolveWorkspaceCatalogSettings,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
@@ -1123,6 +1124,7 @@ const buildScheduledTaskUpdateToolInput = (events: boolean) =>
         agentConfig: z4
           .object(ScheduledTaskAgentConfigInput.shape)
           .omit(SCHEDULED_TASK_TOOL_OMITTED_AGENT_CONFIG)
+          .extend({ agent: scheduledTaskAgentToolInput() })
           .strict()
           .optional(),
         agentConfigPatch: z4
@@ -1555,11 +1557,7 @@ export function isOpenGeniMcpProtocolOnlyMessage(message: unknown): boolean {
 
 /**
  * The grant of the person an in-chat setup card is for, as their chat sees it.
- * For an agent, that is the human it acts for, with what their sign-in could
- * do when they sent this turn's message, or their latest message in this chat
- * for a turn the platform started for them (frozen with each message: an
- * embed's token narrows it, and their own workspace counts without a
- * membership). Without such a message it falls back to their membership. Any
+ * For an agent, that is the human it acts for (`initiatingPersonGrant`). Any
  * other caller is the person, with this request's own (already effective)
  * grant.
  */
@@ -1584,15 +1582,11 @@ async function connectingPersonGrant(
     sessionId,
   );
   if (!initiatingHumanSubjectId) return null;
-  const sent = await readTurnSenderAccess(db, {
-    accountId: grant.accountId,
-    workspaceId: grant.workspaceId,
+  return await initiatingPersonGrant(db, grant, {
     sessionId,
     turnId: claims.turnId,
     subjectId: initiatingHumanSubjectId,
   });
-  if (sent) return { permissions: sent.permissions, permissionMode: "explicit" };
-  return await getWorkspaceGrant(db, initiatingHumanSubjectId, grant.workspaceId);
 }
 
 export function buildOpenGeniMcpServer(
@@ -6490,10 +6484,12 @@ function registerWorkspaceOrchestrationTools(
       toolName: OtherWorkspaceSessionTool,
       handler: (args: Omit<A, "workspaceId">, extra: E) => Promise<R>,
       adjust?: (value: unknown, args: Omit<A, "workspaceId">) => Promise<unknown>,
+      beforeReachingOtherWorkspace?: () => Promise<void>,
     ) =>
     async (args: A, extra: E): Promise<R | CallToolResult> => {
       const { workspaceId, ...rest } = args;
       if (workspaceId !== undefined && workspaceId !== grant.workspaceId) {
+        await beforeReachingOtherWorkspace?.();
         return await reachSessionInOtherWorkspace({
           reach: sessionAdminReach,
           db: deps.db,
@@ -6843,11 +6839,14 @@ function registerWorkspaceOrchestrationTools(
         subject,
         claimLimit,
       }) => {
-        const authorizationScope = await requireSessionAuthorizationListScope(
-          deps,
-          grant,
-          "first_party_mcp",
-        );
+        // `agent.readChats` lists the chats of the person this turn acts for.
+        const {
+          scope: authorizationScope,
+          personSubjectId,
+          conversationOnly,
+        } = await requireSessionChatListScope(deps, grant, "first_party_mcp");
+        if (conversationOnly && (subject || includeRelatedWork))
+          throw new ToolArgumentError(CONVERSATION_ONLY_MESSAGE);
         // Mine is the person the agent's turn acts for. The worker signs every
         // agent call under its own subject, which starts and prompts nothing;
         // a turn that acts for no person keeps it, so its Mine stays empty.
@@ -6862,12 +6861,14 @@ function registerWorkspaceOrchestrationTools(
           authorizationScope?.kind === "scoped" ? "scoped" : "workspace";
         const decodedCursor = cursor ? decodeSessionDiscoveryCursor(cursor) : undefined;
         const relevanceRequested = Boolean(query?.trim() || subject);
-        const relatedWorkRequested = sessionMcpIncludesRelatedWork({
-          detail,
-          includeRelatedWork,
-          query,
-          subject,
-        });
+        const relatedWorkRequested =
+          !conversationOnly &&
+          sessionMcpIncludesRelatedWork({
+            detail,
+            includeRelatedWork,
+            query,
+            subject,
+          });
         try {
           const orderBy: SessionDiscoveryOrderBy =
             requestedOrderBy ??
@@ -6905,7 +6906,7 @@ function registerWorkspaceOrchestrationTools(
             ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
             ...(claimLimit !== undefined ? { claimLimit } : {}),
             includeWorkDiscovery: relatedWorkRequested,
-            subjectId: grant.subjectId,
+            subjectId: personSubjectId ?? grant.subjectId,
             ...(mineOnly === true ? { mineSubjectId } : {}),
             ...(authorizationScope ? { authorizationScope } : {}),
           });
@@ -7126,7 +7127,10 @@ function registerWorkspaceOrchestrationTools(
           },
           extra,
         ) => {
-          await authorizeFirstPartySession(deps, grant, sessionId, "session.events.read");
+          const authorization = await requireSessionChatAuthorization(deps, grant, {
+            sessionId,
+            surface: "first_party_mcp",
+          });
           // Keep the model schema compact without weakening either MCP validation
           // or direct adapter calls: the canonical registry owns accepted types.
           const canonicalType = (type: string) => {
@@ -7195,6 +7199,30 @@ function registerWorkspaceOrchestrationTools(
             excludeClasses,
             latest,
           ].some((value) => value !== undefined);
+          const selection = {
+            sessionId,
+            cursor,
+            callId,
+            toolName,
+            includeArguments,
+            includeOutput,
+            after,
+            before,
+            direction: requestedDirection,
+            limit,
+          };
+          // `agent.readChats` alone admitted this read: conversation text only,
+          // whatever a selector or a continued cursor asks for.
+          if (
+            authorization?.conversationOnly &&
+            (view === "debug" ||
+              auditRequested ||
+              (await import("./session-event-view")).resolveSessionEventView({
+                view,
+                ...selection,
+              }).selection.view !== "conversation")
+          )
+            throw new ToolArgumentError(CONVERSATION_ONLY_MESSAGE);
           if (
             ((view !== undefined && view !== "debug") || cursor !== undefined) &&
             auditRequested
@@ -7221,29 +7249,15 @@ function registerWorkspaceOrchestrationTools(
           if (view !== "debug" && !auditRequested) {
             const { readSessionEventView } = await import("./session-event-view");
             const { listSessionEventSlices } = await import("@opengeni/db/session-event-slices");
-            const page = await readSessionEventView(
-              {
+            const page = await readSessionEventView({ view, ...selection }, (options) =>
+              listSessionEventSlices(
+                deps.db,
+                grant.workspaceId,
                 sessionId,
-                view,
-                cursor,
-                callId,
-                toolName,
-                includeArguments,
-                includeOutput,
-                after,
-                before,
-                direction: requestedDirection,
-                limit,
-              },
-              (options) =>
-                listSessionEventSlices(
-                  deps.db,
-                  grant.workspaceId,
-                  sessionId,
-                  options,
-                  (legacyOptions) =>
-                    listSessionEventPage(deps.db, grant.workspaceId, sessionId, legacyOptions),
-                ),
+                options,
+                (legacyOptions) =>
+                  listSessionEventPage(deps.db, grant.workspaceId, sessionId, legacyOptions),
+              ),
             );
             const consumed = [{ sessionId, sequences: completeChildReadSequences(page) }];
             await acknowledgeReads(consumed);
@@ -7360,6 +7374,13 @@ function registerWorkspaceOrchestrationTools(
             await recordConsumedChildResults(consumed, extra);
           }
           return json(page);
+        },
+        undefined,
+        // Full access reaches every view of a chat elsewhere; this agent holds
+        // the tool for conversation text alone.
+        async () => {
+          if ((await requireSessionChatListScope(deps, grant, "first_party_mcp")).conversationOnly)
+            throw new ToolArgumentError(CONVERSATION_ONLY_MESSAGE);
         },
       ),
     );
@@ -10081,6 +10102,9 @@ const SESSION_DISCOVERY_TEXT_CHARS = 600;
 const SESSION_DISCOVERY_PREVIEW_MAX_BYTES = 16_384;
 const SESSION_DISCOVERY_PREVIEW_OMISSION_REASON = "aggregatePreviewBudget" as const;
 const SESSION_DISCOVERY_PAGE_MAX_BYTES = 128_000;
+/** Refusal for a session that holds the chat-reading tools through `agent.readChats`. */
+const CONVERSATION_ONLY_MESSAGE =
+  "This agent may only list and search chats and read their conversation text. Call sessions_list without subject or includeRelatedWork, and session_events with view=conversation (or query) and no workspaceId, tool, result or audit selectors.";
 const SESSION_DISCOVERY_PREVIEW_DRILL_DOWN_TOOL = "session_events" as const;
 const SESSION_DISCOVERY_PREVIEW_DRILL_DOWN_BASE_INPUT = {
   view: "debug",

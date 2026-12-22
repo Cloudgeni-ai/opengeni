@@ -140,6 +140,12 @@ export const AgentConfigRequest = /* @__PURE__ */ defineSchema(() =>
       /** Added after the automatic title request's fixed rules; null clears it. */
       titleInstructions: AgentTitleInstructions.nullable().optional(),
       /**
+       * Lets the agent find and read, as conversation text only, every chat the
+       * person its turn acts for can open (`sessions_list`, `session_events`).
+       * It widens no other tool, route or scope. Off unless set.
+       */
+      readChats: primitives.optionalBoolean,
+      /**
        * Vaults this session may use (input only, Q-08). Intersected with the
        * parent's policy and any session-level `vaultPolicy`.
        */
@@ -252,6 +258,8 @@ export const ResolvedAgentConfig = /* @__PURE__ */ defineSchema(() =>
         source: ResolvedAgentConfigSource,
         /** Absent when the host set none. */
         titleInstructions: AgentTitleInstructions.optional(),
+        /** Present only when the host opted in; see `AgentConfigRequest.readChats`. */
+        readChats: z.literal(true).optional(),
       })
       .strict(),
   ),
@@ -828,6 +836,24 @@ export const HARNESS_CONTROL_FIRST_PARTY_TOOLS = [
   "sandbox_file_publish",
 ] as const satisfies readonly FirstPartyMcpToolName[];
 
+/**
+ * The `subagents` tools `agent.readChats` offers without that capability. The
+ * API serves them such a session for conversation text only.
+ */
+export const AGENT_READ_CHATS_TOOL_NAMES = [
+  "sessions_list",
+  "session_events",
+] as const satisfies readonly FirstPartyMcpToolName[];
+
+function readChatsAllows(
+  config: Pick<ResolvedAgentConfig, "readChats"> | null | undefined,
+  name: FirstPartyMcpToolName,
+): boolean {
+  return (
+    config?.readChats === true && (AGENT_READ_CHATS_TOOL_NAMES as readonly string[]).includes(name)
+  );
+}
+
 /** First-party tools a configured agent receives whenever compute is attached. */
 export const AGENT_SANDBOX_MECHANIC_TOOL_NAMES = [
   "command_read",
@@ -884,7 +910,7 @@ export function resolveAgentToolFamilies(
     if (name === "wait_for_input") return waitForInput;
     if (name === "capability_authorization_request") return connectCards;
     if (owner === "notifications") return notifications;
-    return owner === "runtime" || enabled(owner);
+    return owner === "runtime" || enabled(owner) || readChatsAllows(config, name);
   };
   return {
     webSearch,
@@ -1295,6 +1321,7 @@ function agentConfigFromCapabilities(input: {
   renderer: AgentRenderer;
   source: ResolvedAgentConfigSource;
   titleInstructions?: string | null | undefined;
+  readChats?: boolean | undefined;
   inheritedUnavailable?: readonly AgentCapabilityId[] | undefined;
   inheritedUnavailableReasons?: Partial<Record<AgentCapabilityId, string>> | undefined;
 }): ResolvedAgentConfig {
@@ -1333,6 +1360,7 @@ function agentConfigFromCapabilities(input: {
     renderer: input.renderer,
     source: input.source,
     ...(input.titleInstructions ? { titleInstructions: input.titleInstructions } : {}),
+    ...(input.readChats ? { readChats: true as const } : {}),
   };
 }
 
@@ -1381,7 +1409,8 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
       request.identity !== undefined ||
       request.renderer !== undefined ||
       request.instructions !== undefined ||
-      request.titleInstructions !== undefined);
+      request.titleInstructions !== undefined ||
+      request.readChats !== undefined);
 
   const parent = input.parent;
   const workspaceDefaults = withoutRetiredWorkspaceIdentity(input.workspace.defaults);
@@ -1411,13 +1440,14 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
 
   // --- Explicit agent ---------------------------------------------------------
   if (!parent) {
-    const merged: WorkspaceAgentDefaults = {
+    const merged: TopLevelAgentSource = {
       capabilities: request.capabilities ?? workspaceDefaults?.capabilities ?? "all",
       ...(request.identity !== undefined ? { identity: request.identity } : {}),
       ...((request.renderer ?? workspaceDefaults?.renderer)
         ? { renderer: request.renderer ?? workspaceDefaults?.renderer }
         : {}),
       ...(request.titleInstructions ? { titleInstructions: request.titleInstructions } : {}),
+      ...(request.readChats ? { readChats: true } : {}),
     };
     return {
       config: resolveTopLevel(input, merged, "request", request.capabilities === undefined),
@@ -1445,6 +1475,12 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
       widened,
     );
   }
+  if (request.readChats && !parentConfig?.readChats) {
+    throw new AgentConfigError(
+      "agent_config_widening",
+      "a child session may only narrow its parent's agent: readChats",
+    );
+  }
   const config = agentConfigFromCapabilities({
     from: requested.from,
     wanted,
@@ -1457,6 +1493,7 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
       request.titleInstructions !== undefined
         ? request.titleInstructions
         : parentConfig?.titleInstructions,
+    readChats: request.readChats ?? parentConfig?.readChats,
     inheritedUnavailable: parentConfig?.unavailable,
     inheritedUnavailableReasons: parentConfig?.unavailableReasons,
   });
@@ -1479,9 +1516,14 @@ function withoutRetiredWorkspaceIdentity(
   return rest;
 }
 
+type TopLevelAgentSource = WorkspaceAgentDefaults & {
+  titleInstructions?: string | null | undefined;
+  readChats?: boolean | undefined;
+};
+
 function resolveTopLevel(
   input: ResolveAgentConfigInput,
-  source: WorkspaceAgentDefaults & { titleInstructions?: string | null | undefined },
+  source: TopLevelAgentSource,
   sourceKind: ResolvedAgentConfigSource,
   capabilitiesFromWorkspace = false,
 ): ResolvedAgentConfig {
@@ -1527,6 +1569,7 @@ function resolveTopLevel(
     renderer: source.renderer ?? defaultRenderer(input.creator),
     source: sourceKind,
     titleInstructions: source.titleInstructions,
+    readChats: source.readChats,
   });
   return withGoalImplication(config, input.goal, explicitGoalsOff, allAgentCapabilities());
 }
@@ -1570,6 +1613,8 @@ export function resolveAgentConfigUpdate(input: {
   onlyNarrow: boolean;
   /** A parent's configuration or legacy ceiling; children never widen past it. */
   parentCeiling?: ResolvedAgentCapabilities | undefined;
+  /** For a child: whether its parent has `readChats`. */
+  parentReadChats?: boolean | undefined;
   goal: boolean;
 }): ResolvedAgentConfig {
   const current: ResolvedAgentConfig = input.current ?? {
@@ -1615,6 +1660,14 @@ export function resolveAgentConfigUpdate(input: {
       throw new AgentConfigError("agent_config_widening", `${who}: ${widened}`, widened);
     }
   }
+  if (input.request.readChats && !current.readChats) {
+    if (input.onlyNarrow || (input.parentCeiling && !input.parentReadChats)) {
+      throw new AgentConfigError(
+        "agent_config_widening",
+        `${input.onlyNarrow ? "an agent may only narrow its session" : "a child session may only narrow its parent's agent"}: readChats`,
+      );
+    }
+  }
   const config = agentConfigFromCapabilities({
     from,
     wanted,
@@ -1627,6 +1680,7 @@ export function resolveAgentConfigUpdate(input: {
       input.request.titleInstructions !== undefined
         ? input.request.titleInstructions
         : current.titleInstructions,
+    readChats: input.request.readChats ?? current.readChats,
     // Capabilities a human re-enables are re-checked against the deployment.
     inheritedUnavailable: current.unavailable.filter(
       (id) => input.deployment.unavailable[id] !== undefined,
@@ -1663,7 +1717,11 @@ export function agentConfigFirstPartyMcpTools(
 ): FirstPartyMcpToolName[] {
   for (const tool of explicit ?? []) {
     const owner: AgentFirstPartyToolOwner = FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool];
-    if (!isDerivedAgentToolOwner(owner) && capabilityFilteredOut(config, owner)) {
+    if (
+      !isDerivedAgentToolOwner(owner) &&
+      capabilityFilteredOut(config, owner) &&
+      !readChatsAllows(config, tool)
+    ) {
       throw new AgentConfigError(
         "agent_config_conflict",
         `firstPartyMcpTools lists ${tool}, but agent capability ${owner} is off`,
@@ -1673,26 +1731,32 @@ export function agentConfigFirstPartyMcpTools(
   }
   return baseline.filter((tool) => {
     const owner: AgentFirstPartyToolOwner = FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool];
-    return isDerivedAgentToolOwner(owner) || !capabilityFilteredOut(config, owner);
+    return (
+      isDerivedAgentToolOwner(owner) ||
+      !capabilityFilteredOut(config, owner) ||
+      readChatsAllows(config, tool)
+    );
   });
 }
 
 /**
  * First-party tools a capability change adds on top of the current selection:
- * the default-selection tools of every capability that `next` enables and
- * `previous` did not. Unchanged capabilities keep their exact current tools.
+ * the default-selection tools of every capability (and of `readChats`) that
+ * `next` enables and `previous` did not. Unchanged capabilities keep their
+ * exact current tools.
  */
 export function agentConfigAddedFirstPartyMcpTools(
   previous: ResolvedAgentCapabilities,
   next: ResolvedAgentConfig,
   defaults: readonly FirstPartyMcpToolName[],
+  previousReadChats = false,
 ): FirstPartyMcpToolName[] {
   return defaults.filter((tool) => {
     const owner: AgentFirstPartyToolOwner = FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool];
+    if (isDerivedAgentToolOwner(owner) || agentCapabilityEnabled(previous, owner)) return false;
     return (
-      !isDerivedAgentToolOwner(owner) &&
-      !agentCapabilityEnabled(previous, owner) &&
-      agentCapabilityEnabled(next.capabilities, owner)
+      agentCapabilityEnabled(next.capabilities, owner) ||
+      (!previousReadChats && readChatsAllows(next, tool))
     );
   });
 }
