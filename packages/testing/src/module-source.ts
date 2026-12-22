@@ -11,18 +11,18 @@ const repo = join(import.meta.dir, "../../..");
  */
 export function moduleFiles(name: string): { path: string; text: string }[] {
   const path = name.replace(/\.tsx?$/u, "");
-  const read = (name: string) => ({
-    path: name,
-    text: readFileSync(join(repo, name), "utf8"),
+  const read = (file: string) => ({
+    path: file,
+    text: readFileSync(join(repo, file), "utf8"),
   });
   const entry = [`${path}.ts`, `${path}.tsx`]
-    .filter((name) => existsSync(join(repo, name)))
+    .filter((file) => existsSync(join(repo, file)))
     .map(read);
   const files = existsSync(join(repo, path))
     ? readdirSync(join(repo, path), { recursive: true, encoding: "utf8" })
-        .filter((name) => /\.tsx?$/u.test(name) && !/\.(?:test|e2e)\.tsx?$/u.test(name))
+        .filter((file) => /\.tsx?$/u.test(file) && !/\.(?:test|e2e)\.tsx?$/u.test(file))
         .sort()
-        .map((name) => read(join(path, name)))
+        .map((file) => read(join(path, file)))
     : [];
   if (entry.length + files.length === 0) throw new Error(`No module is at: ${name}`);
   const registered = entry
