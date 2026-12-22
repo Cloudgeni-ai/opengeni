@@ -6,6 +6,7 @@ import {
   type FunctionDeclaration,
   type Node,
 } from "oxc-parser";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 function creditAdmissionBoundary(
   source: string,
@@ -158,10 +159,8 @@ describe("allowance admission lifecycle boundaries", () => {
     );
   });
 
-  test("non-Codex credit refusal is checked before core create and prompt persistence", async () => {
-    const source = await Bun.file(
-      new URL("../../../packages/core/src/domain/sessions.ts", import.meta.url),
-    ).text();
+  test("non-Codex credit refusal is checked before core create and prompt persistence", () => {
+    const source = moduleSource("packages/core/src/domain/sessions");
     creditAdmissionBoundary(
       source,
       "createSessionForRequestInFileScope",

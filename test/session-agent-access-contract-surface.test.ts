@@ -91,7 +91,7 @@ const MCP_DELEGATED_TOOLS: Record<
 > = {
   session_set_model: {
     delegate: "setSessionModel(",
-    coreFile: "packages/core/src/domain/sessions.ts",
+    coreFile: "packages/core/src/domain/sessions/model.ts",
     coreMarker: "requireSessionAuthorization(",
   },
   session_pause: {
@@ -111,12 +111,12 @@ const MCP_DELEGATED_TOOLS: Record<
   },
   scheduled_tasks_create: {
     delegate: "createValidatedScheduledTask(",
-    coreFile: "packages/core/src/domain/scheduled-tasks.ts",
+    coreFile: "packages/core/src/domain/scheduled-tasks/target.ts",
     coreMarker: "requireSessionAuthorization(",
   },
   scheduled_tasks_update: {
     delegate: "updateScheduledTask",
-    coreFile: "packages/core/src/domain/scheduled-tasks.ts",
+    coreFile: "packages/core/src/domain/scheduled-tasks/target.ts",
     coreMarker: "requireSessionAuthorization(",
   },
 };
