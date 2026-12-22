@@ -427,12 +427,202 @@ type BrowserHoldCaller = {
   subjectId: string | null;
 };
 
-export function registerBrowserSessionRoutes(
-  app: Hono,
+function controllerOnlySession(url: string): BrowserControlPlacementSession {
+  const endpoint = exposedPortEndpointFromUrl(url);
+  return {
+    resolveExposedPort: async (port: number) => {
+      if (port !== BROWSER_CONTROL_PORT) {
+        throw new BrowserControlUnsupportedError(`cached controller cannot expose port ${port}`);
+      }
+      return endpoint;
+    },
+  };
+}
+
+async function withBrowserCreationController<T>(
+  routeDeps: ApiRouteDeps,
+  grant: AccessGrant,
+  workspaceId: string,
+  placement: BrowserPlacement,
+  adminToken: string,
+  origin: string | null,
+  operation: (client: BrowserControlClient) => Promise<T>,
+): Promise<T> {
+  const sandboxGroupId = placement.controllerHostSandboxGroupId;
+  const cachedUrl = placement.lease?.controllerDataPlaneUrl;
+  return await withCachedController({
+    cachedUrl:
+      sandboxGroupId && cachedUrl && controllerCachedUrlIsUsable(cachedUrl) ? cachedUrl : null,
+    createCachedClient: (url) =>
+      new BrowserControlClient(controllerOnlySession(url), {
+        adminToken,
+        ...placementClientOptions(placement),
+      }),
+    prepareCachedClient: async (client) => {
+      if (origin) await client.addAllowedOrigins([origin]);
+    },
+    invalidateCachedUrl: async () => {
+      if (!sandboxGroupId || !placement.lease) return;
+      await recordLeaseControllerDataPlaneUrl(routeDeps.db, {
+        accountId: grant.accountId,
+        workspaceId,
+        sandboxGroupId,
+        expectedEpoch: placement.lease.leaseEpoch,
+        expectedInstanceId: placement.placementInstanceId,
+        controllerDataPlaneUrl: null,
+      });
+    },
+    provisionClient: async () => {
+      const { client } = await provisionBrowserControlClient(placement.session, {
+        adminToken,
+        nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
+        ...(origin ? { allowedOrigins: [origin] } : {}),
+        ...placementClientOptions(placement),
+      });
+      return client;
+    },
+    use: operation,
+  });
+}
+
+async function recoverActiveBrowserController(
+  routeDeps: ApiRouteDeps,
+  grant: AccessGrant,
+  record: BrowserSessionControlRecord,
+  binding: NonNullable<BrowserSessionControlRecord["session"]["controller"]>,
+  placement: BrowserPlacement,
+  client: BrowserControlClient,
+  tokens: ReturnType<typeof deriveBrowserSessionControllerTokens>,
+  authorizationOperation: SessionAuthorizationOperation,
+): Promise<void> {
+  if (browserSessionStorageMode(record.session) === "ephemeral_context") {
+    throw new BrowserSessionStateError(
+      "Ephemeral browser context was lost; create a new BrowserSession. Its identity and operations cannot be restored or replayed.",
+    );
+  }
+  const transport = browserRuntimeTransport(record.session, placement.transport);
+  const recoverWorkingDirectory =
+    transport.kind === "managed" &&
+    transport.engine === "chromium" &&
+    !transport.ephemeralPartition &&
+    browserSessionStorageMode(record.session) === "private_profile";
+  if (recoverWorkingDirectory) {
+    // Missing controller memory cannot admit a stale source, token, placement
+    // or route snapshot. Reuse the existing durable authority before recovery.
+    await authorizeSourceSession(routeDeps, grant, record.sourceSessionId, authorizationOperation);
+    const current = await getBrowserSessionControlRecord(routeDeps.db, {
+      accountId: grant.accountId,
+      workspaceId: record.session.workspaceId,
+      browserSessionId: record.session.id,
+    });
+    if (
+      current.sourceSessionId !== record.sourceSessionId ||
+      current.session.lifecycle !== "active" ||
+      current.session.controller?.controllerGeneration !== binding.controllerGeneration ||
+      current.session.controller.placementInstanceId !== placement.placementInstanceId ||
+      current.session.controller.controllerId !== binding.controllerId ||
+      current.tokenGeneration !== record.tokenGeneration ||
+      !sameInteractionPlacement(current.session.placement, record.session.placement) ||
+      current.session.driverId !== record.session.driverId ||
+      current.session.engine !== record.session.engine ||
+      current.session.headless !== record.session.headless ||
+      current.session.linkedComputerSessionId !== record.session.linkedComputerSessionId ||
+      current.session.networkRouteId !== record.session.networkRouteId ||
+      JSON.stringify(current.networkRouteAuthority) !== JSON.stringify(record.networkRouteAuthority)
+    ) {
+      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+    }
+    if (record.session.placement.kind === "connected_machine") {
+      const source = await browserRouteSession(
+        routeDeps,
+        grant,
+        record,
+        await requireSourceSession(routeDeps, record.session.workspaceId, record.sourceSessionId),
+        authorizationOperation,
+      );
+      if (source.activeSandboxId !== record.session.placement.sandboxId) {
+        throw sourcePlacementElsewhereApiError(
+          "browser_session",
+          record.session.placement.sandboxId,
+        );
+      }
+    }
+  }
+  const linkedComputer = await ensureLinkedComputerController(
+    routeDeps,
+    grant,
+    record.session,
+    placement,
+    client,
+  );
+  const networkRoute = await resolveActiveBrowserNetworkRouteLaunch({
+    deps: routeDeps,
+    grant,
+    record,
+    placement: placement.placement,
+  });
+  try {
+    await ensureHeadedBrowserDisplayStack(
+      placement.session,
+      record.session.headless,
+      linkedComputer !== null,
+    );
+    if (
+      recoverWorkingDirectory &&
+      !(await touchBrowserSessionController(routeDeps.db, {
+        accountId: grant.accountId,
+        workspaceId: record.session.workspaceId,
+        browserSessionId: record.session.id,
+        controllerGeneration: binding.controllerGeneration,
+      }))
+    ) {
+      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+    }
+    const recovered = await client.createSession({
+      browserSessionId: record.session.id,
+      controllerGeneration: binding.controllerGeneration,
+      tokenGeneration: record.tokenGeneration,
+      ...tokens,
+      headed: !record.session.headless,
+      transport,
+      ...(recoverWorkingDirectory ? { recoverExistingWorkingDirectory: true } : {}),
+      ...(linkedComputer ? { linkedComputer } : {}),
+      ...(networkRoute ? { networkRoute } : {}),
+    });
+    // A relaunch can land in another environment (for example after the
+    // agent restarted outside the desktop session), so store the display
+    // this launch reports rather than keeping the previous one. The browser
+    // is already recovered, so a failed write only leaves the old report.
+    await recordBrowserSessionDisplay(routeDeps.db, {
+      accountId: grant.accountId,
+      workspaceId: record.session.workspaceId,
+      browserSessionId: record.session.id,
+      controllerGeneration: binding.controllerGeneration,
+      display: recovered.display ?? null,
+    }).catch((error: unknown) => {
+      console.warn("browser.recovered_display_record_failed", {
+        browserSessionId: record.session.id,
+        controllerGeneration: binding.controllerGeneration,
+        failure: interactionFailure(error),
+      });
+    });
+  } catch (error) {
+    console.error("browser controller recovery failed", {
+      browserSessionId: record.session.id,
+      controllerGeneration: binding.controllerGeneration,
+      failure: interactionFailure(error),
+    });
+    throw error;
+  }
+}
+
+/** Resolves which machine runs a browser session and reaches its controller there. */
+function createBrowserPlacements(
   deps: ApiRouteDeps,
-  options: { interactionSecrets?: InteractionSecretsPort | null } = {},
-): { renewBrowserHolds: () => Promise<BrowserHoldRenewal> } {
+  options: { interactionSecrets?: InteractionSecretsPort | null },
+) {
   const interactionSecrets = options.interactionSecrets ?? null;
+
   const channelServices = {
     db: deps.db,
     settings: deps.settings,
@@ -441,6 +631,1222 @@ export function registerBrowserSessionRoutes(
     observability: deps.observability,
   };
 
+  async function withBrowserPlacement<T>(
+    sourceSession: Session,
+    /** A request's grant, or a renewal reaching the controller as a person. */
+    caller: AccessGrant | (BrowserHoldCaller & { subjectId: string }),
+    expectedPlacement: InteractionPlacement | null,
+    /** An existing session's attached profile workspace, which pins the
+     *  profile copy its controller check uses. */
+    expectedDeviceWorkspaceId: string | null,
+    expectedPlacementInstanceId: string | null,
+    operation: ChannelAOperation,
+    waitSignal: AbortSignal,
+    callback: (placement: BrowserPlacement) => Promise<T>,
+    allowOperationReplay = true,
+  ): Promise<T> {
+    if (expectedPlacement?.kind === "attached_device") {
+      waitSignal.throwIfAborted();
+      // A renewal is the control plane's own best-effort keepalive, which no
+      // agent or person waits on; a browser it cannot reach just keeps its
+      // plain idle release. Only refusals someone sees count as unavailable.
+      const unavailable = (reason: AttachedBrowserUnavailableReason) => {
+        if (!("hold" in caller)) recordAttachedBrowserUnavailable(deps.observability, reason);
+      };
+      // Personal machines are controlled only for their owner, as everywhere else.
+      const viewer =
+        "hold" in caller
+          ? {
+              accountId: caller.accountId,
+              workspaceId: sourceSession.workspaceId,
+              subjectId: caller.subjectId,
+            }
+          : await attachedBrowserViewer(deps, caller, sourceSession.workspaceId);
+      const device = await getAttachedBrowserDevice(deps.db, {
+        ...viewer,
+        deviceId: expectedPlacement.deviceId,
+        deviceWorkspaceId: expectedDeviceWorkspaceId,
+      });
+      if (device.state !== "connected") {
+        unavailable("disconnected");
+        throw attachedBrowserUnavailableError("disconnected");
+      }
+      const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
+      if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
+        unavailable("machine_unavailable");
+        throw attachedBrowserUnavailableError("machine_unavailable");
+      }
+      if (!enrollment.workspaceRoot) {
+        unavailable("no_workspace_root");
+        throw new BrowserSessionStateError(
+          "Attached browser machine has not reported an absolute workspace root",
+        );
+      }
+      const placementInstanceId = attachedEndPlacementInstanceId(
+        operation,
+        expectedPlacementInstanceId,
+        device.connectionGeneration,
+      );
+      const built = await buildSelfhostedBackendSession({
+        workspaceId: sourceSession.workspaceId,
+        // Addressed where the machine is enrolled, which can be another
+        // workspace its owner allowed it in.
+        controlWorkspaceId: enrollment.workspaceId,
+        agentId: device.enrollmentId,
+        connectionInstanceId: enrollment.connectionInstanceId,
+        workspaceRoot: enrollment.workspaceRoot,
+        relay: relayConfigFromSettings(deps.settings),
+        controlRpcFactory: () => new NatsControlRpc(async () => deps.bus.getRequestConnection()),
+        // Browser-profile generation is the physical controller fence. Epoch 0
+        // deliberately addresses the enrollment itself rather than borrowing an
+        // unrelated session routing epoch.
+        epoch: 0,
+        timeoutMs: deps.settings.sandboxSelfhostedControlTimeoutMs,
+        execTimeoutMs: deps.settings.sandboxSelfhostedExecTimeoutMs,
+        operationResourcePolicy: enrollment.operationPolicy,
+        operationResourcePolicySupported:
+          enrollment.agentCapabilities.operationResourcePolicy === true,
+        operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
+        transactionalFsWriteSupported: enrollment.agentCapabilities.transactionalFsWrite === true,
+        transactionalFsWriteMachineSupported:
+          enrollment.agentCapabilities.transactionalFsWriteMachine === true,
+        browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+        runAsSupported: enrollment.agentCapabilities.runAs === true,
+        ...(enrollment.opStream === true && deps.bus.getOpStreamConnection
+          ? {
+              opStream: {
+                transport: new NatsOpStreamTransport(
+                  async () => deps.bus.getOpStreamConnection?.() ?? null,
+                ),
+                ...(enrollment.agentCapabilities.opRelease === true
+                  ? { outputReleaseSupported: true }
+                  : {}),
+                connectionGeneration: String(enrollment.connectionGeneration),
+              },
+            }
+          : {}),
+      });
+      waitSignal.throwIfAborted();
+      return await callback({
+        placement: expectedPlacement,
+        controllerHostSandboxGroupId: null,
+        placementInstanceId,
+        session: built.session as unknown as BrowserControlPlacementSession,
+        lease: null,
+        transport: {
+          kind: "attached_chrome",
+          deviceId: device.id,
+          connectionGeneration: placementInstanceId,
+          browserName: device.browserName,
+          browserVersion: device.browserVersion,
+        },
+        attachedDeviceWorkspaceId: device.workspaceId,
+      });
+    }
+    const runWithChannelA =
+      operation === "browser.read" ||
+      operation === "browser.action" ||
+      operation === "browser.control" ||
+      operation === "browser.attach" ||
+      operation === "browser.hold"
+        ? withChannelARead
+        : withChannelA;
+    try {
+      return await runWithChannelA(
+        channelServices,
+        {
+          accountId: caller.accountId,
+          workspaceId: sourceSession.workspaceId,
+          session: sourceSession,
+          subjectId: caller.subjectId,
+          grant: "hold" in caller ? undefined : caller,
+          waitSignal,
+          operation,
+          retryControllerTransport: operation === "browser.read" || operation === "browser.action",
+          allowOperationReplay,
+          ...(expectedPlacement?.kind === "sandbox_group" ? { managedHome: true } : {}),
+          ...(expectedPlacementInstanceId &&
+          (expectedPlacement?.kind === "sandbox_group" ||
+            expectedPlacement?.kind === "external_provider")
+            ? { retainedInstanceId: expectedPlacementInstanceId }
+            : {}),
+        },
+        async (handle) => {
+          if (expectedPlacement?.kind === "sandbox_group") {
+            if (
+              sourceSession.sandboxGroupId !== expectedPlacement.sandboxGroupId ||
+              !handle.lease?.instanceId
+            ) {
+              throw new BrowserSessionStateError("BrowserSession home placement is unavailable");
+            }
+            assertPlacementInstance(expectedPlacementInstanceId, handle.lease.instanceId);
+            return await callback({
+              placement: expectedPlacement,
+              controllerHostSandboxGroupId: expectedPlacement.sandboxGroupId,
+              placementInstanceId: handle.lease.instanceId,
+              session: handle.homeSession,
+              lease: handle.lease,
+              transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
+            });
+          }
+
+          if (expectedPlacement?.kind === "external_provider") {
+            if (!handle.lease?.instanceId) {
+              throw new BrowserSessionStateError(
+                "Remote BrowserSession controller placement is unavailable",
+              );
+            }
+            assertPlacementInstance(expectedPlacementInstanceId, handle.lease.instanceId);
+            return await callback({
+              placement: expectedPlacement,
+              controllerHostSandboxGroupId: sourceSession.sandboxGroupId,
+              placementInstanceId: handle.lease.instanceId,
+              session: handle.homeSession,
+              lease: handle.lease,
+              transport: externalBrowserTransport(deps, expectedPlacement),
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
+            });
+          }
+
+          const resolved = await handle.routingSession.prime();
+          if (expectedPlacement?.kind === "connected_machine") {
+            if (
+              resolved.kind !== "selfhosted" ||
+              resolved.sandboxId !== expectedPlacement.sandboxId
+            ) {
+              if (operation === "browser.create") {
+                throw new HTTPException(422, {
+                  message: wrongInteractionPlacementMessage(expectedPlacement.sandboxId),
+                });
+              }
+              if ("hold" in caller) {
+                throw new BrowserSessionStateError("BrowserSession source placement changed");
+              }
+              throw sourcePlacementElsewhereApiError(
+                "browser_session",
+                expectedPlacement.sandboxId,
+              );
+            }
+            const placementInstanceId = resolved.providerInstanceId ?? expectedPlacement.sandboxId;
+            assertPlacementInstance(expectedPlacementInstanceId, placementInstanceId);
+            return await callback({
+              placement: expectedPlacement,
+              controllerHostSandboxGroupId: null,
+              placementInstanceId,
+              session: resolved.session as unknown as BrowserControlPlacementSession,
+              lease: null,
+              transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackMachineControllerRequest,
+            });
+          }
+          if (resolved.sandboxId === null) {
+            if (!handle.lease?.instanceId) {
+              throw new BrowserSessionStateError("BrowserSession home placement is unavailable");
+            }
+            if (
+              resolved.providerInstanceId &&
+              resolved.providerInstanceId !== handle.lease.instanceId
+            ) {
+              throw new BrowserSessionStateError("BrowserSession home placement fence changed");
+            }
+            return await callback({
+              placement: {
+                kind: "sandbox_group",
+                sandboxGroupId: sourceSession.sandboxGroupId,
+              },
+              controllerHostSandboxGroupId: sourceSession.sandboxGroupId,
+              placementInstanceId: handle.lease.instanceId,
+              session: handle.homeSession,
+              lease: handle.lease,
+              transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
+            });
+          }
+          if (resolved.kind === "selfhosted") {
+            const placement = {
+              kind: "connected_machine" as const,
+              sandboxId: resolved.sandboxId,
+            };
+            return await callback({
+              placement,
+              controllerHostSandboxGroupId: null,
+              placementInstanceId: resolved.providerInstanceId ?? resolved.sandboxId,
+              session: resolved.session as unknown as BrowserControlPlacementSession,
+              lease: null,
+              transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackMachineControllerRequest,
+            });
+          }
+          throw new BrowserControlUnsupportedError(
+            "browser creation on a non-home provider sandbox is not supported",
+          );
+        },
+      );
+    } catch (error) {
+      if (operation !== "browser.create" || expectedPlacement?.kind !== "connected_machine")
+        throw error;
+      throw await wrongPlacementInsteadOfOffline(
+        error,
+        expectedPlacement.sandboxId,
+        async () =>
+          (await readActiveSandbox(deps.db, sourceSession.workspaceId, sourceSession.id))
+            ?.activeSandboxId ?? null,
+      );
+    }
+  }
+
+  async function browserRoutePreamble(
+    context: Context,
+    permission: "sessions:read" | "sessions:control" | "stream:view",
+  ): Promise<{
+    workspaceId: string;
+    grant: AccessGrant;
+    browserSessionId: string;
+  }> {
+    const workspaceId = context.req.param("workspaceId") ?? "";
+    const grant = await requireAccessGrant(context, deps, workspaceId, permission);
+    return {
+      workspaceId,
+      grant,
+      browserSessionId: requireUuidParam(context, "browserSessionId"),
+    };
+  }
+
+  async function cachedBrowserPlacement(
+    record: BrowserSessionControlRecord,
+  ): Promise<BrowserPlacement | null> {
+    const binding = record.session.controller;
+    const sandboxGroupId = record.controllerHostSandboxGroupId;
+    if (!binding || !sandboxGroupId) return null;
+    const lease = await readLease(deps.db, record.session.workspaceId, sandboxGroupId);
+    if (
+      !lease ||
+      (lease.liveness !== "warm" && lease.liveness !== "draining") ||
+      lease.instanceId !== binding.placementInstanceId ||
+      !lease.controllerDataPlaneUrl ||
+      !controllerCachedUrlIsUsable(lease.controllerDataPlaneUrl)
+    ) {
+      return null;
+    }
+    return {
+      placement: record.session.placement,
+      controllerHostSandboxGroupId: sandboxGroupId,
+      placementInstanceId: binding.placementInstanceId,
+      session: controllerOnlySession(lease.controllerDataPlaneUrl),
+      lease,
+      transport:
+        record.session.placement.kind === "external_provider"
+          ? externalBrowserTransport(deps, record.session.placement)
+          : { kind: "managed" },
+    };
+  }
+
+  async function cacheBrowserControllerPlacement(
+    grant: AccessGrant,
+    workspaceId: string,
+    placement: BrowserPlacement,
+  ): Promise<BrowserPlacement> {
+    const sandboxGroupId = placement.controllerHostSandboxGroupId;
+    if (
+      !sandboxGroupId ||
+      !placement.lease?.instanceId ||
+      !controllerHasCacheableDataPlane(placement.session)
+    ) {
+      return placement;
+    }
+    const endpoint = await placement.session.resolveExposedPort(BROWSER_CONTROL_PORT);
+    const url = buildStreamUrl(endpoint);
+    if (!controllerCachedUrlIsUsable(url)) return placement;
+    const lease = await recordLeaseControllerDataPlaneUrl(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      sandboxGroupId,
+      expectedEpoch: placement.lease.leaseEpoch,
+      expectedInstanceId: placement.lease.instanceId,
+      controllerDataPlaneUrl: url,
+    });
+    if (!lease) return placement;
+    if (!controllerCacheAllowsHostFetch(url)) {
+      return { ...placement, lease };
+    }
+    return { ...placement, session: controllerOnlySession(url), lease };
+  }
+
+  return {
+    interactionSecrets,
+    channelServices,
+    withBrowserPlacement,
+    browserRoutePreamble,
+    cachedBrowserPlacement,
+    cacheBrowserControllerPlacement,
+  };
+}
+
+type BrowserPlacements = ReturnType<typeof createBrowserPlacements>;
+
+/** Runs work against a session's live controller, recovering one that restarted. */
+function createActiveBrowserControllers(deps: ApiRouteDeps, placements: BrowserPlacements) {
+  const { withBrowserPlacement, cachedBrowserPlacement, cacheBrowserControllerPlacement } =
+    placements;
+  async function withActiveBrowserController<T>(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    browserSessionId: string,
+    authorizationOperation: SessionAuthorizationOperation,
+    channelOperation: ChannelAOperation,
+    callback: ActiveBrowserControllerCallback<T>,
+    recoverMissing = true,
+    stages?: InteractionRouteStages,
+  ): Promise<T> {
+    // The source-session check and the machine-route check that follows it
+    // prove the same live agent attempt; they share those reads. Everything
+    // from the controller call onward reads fresh.
+    return await withSessionAuthorizationReadReuse((authorizationReads) =>
+      withActiveBrowserControllerReads(
+        context,
+        grant,
+        workspaceId,
+        browserSessionId,
+        authorizationOperation,
+        channelOperation,
+        callback,
+        recoverMissing,
+        stages,
+        authorizationReads,
+      ),
+    );
+  }
+
+  async function withActiveBrowserControllerReads<T>(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    browserSessionId: string,
+    authorizationOperation: SessionAuthorizationOperation,
+    channelOperation: ChannelAOperation,
+    callback: ActiveBrowserControllerCallback<T>,
+    recoverMissing: boolean,
+    stages: InteractionRouteStages | undefined,
+    authorizationReads: { handOffToToolDispatch(): void },
+  ): Promise<T> {
+    try {
+      const record = await getBrowserSessionControlRecord(deps.db, {
+        accountId: grant.accountId,
+        workspaceId,
+        browserSessionId,
+      });
+      stages?.mark("record");
+      // A Connected Machine (or any placement without a cached controller URL)
+      // always needs the source session; read it alongside authorization. A
+      // denial still wins, and the session is only used once authorized.
+      const sourceSessionNeeded =
+        record.session.placement?.kind === "connected_machine" ||
+        !record.controllerHostSandboxGroupId;
+      const [authorized, sourceRead] = await Promise.allSettled([
+        authorizeSourceSession(deps, grant, record.sourceSessionId, authorizationOperation),
+        sourceSessionNeeded
+          ? requireSourceSession(deps, workspaceId, record.sourceSessionId)
+          : Promise.resolve(null),
+      ]);
+      if (authorized.status === "rejected") throw authorized.reason;
+      if (sourceRead.status === "rejected") throw sourceRead.reason;
+      const sourceAuthorization = authorized.value;
+      stages?.mark("authorize");
+      let sourceSession: Session | null = sourceRead.value;
+      if (record.session.placement?.kind === "connected_machine") {
+        if (sourceSession) {
+          sourceSession = await browserRouteSession(
+            deps,
+            grant,
+            record,
+            sourceSession,
+            authorizationOperation,
+          );
+        }
+        if (sourceSession?.activeSandboxId !== record.session.placement.sandboxId) {
+          throw sourcePlacementElsewhereApiError(
+            "browser_session",
+            record.session.placement.sandboxId,
+          );
+        }
+      }
+      stages?.mark("source_session");
+      if (record.session.lifecycle !== "active" || !record.session.controller) {
+        throw new BrowserSessionStateError("BrowserSession is not active");
+      }
+      const binding = record.session.controller;
+      const admitted = await touchBrowserSessionController(deps.db, {
+        accountId: grant.accountId,
+        workspaceId,
+        browserSessionId,
+        controllerGeneration: binding.controllerGeneration,
+      });
+      if (!admitted) {
+        throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      }
+      stages?.mark("control");
+      const safelyReplayable =
+        browserSessionStorageMode(record.session) !== "ephemeral_context" &&
+        (channelOperation === "browser.read" || channelOperation === "browser.action");
+      let controllerTransportFailed = false;
+      const controllerRecoveryState = { attempted: false };
+      const run = async (
+        placement: BrowserPlacement,
+        provisionedClient?: BrowserControlClient,
+      ): Promise<T> => {
+        authorizationReads.handOffToToolDispatch();
+        // An active binding already proves browserd was provisioned. Reusing
+        // it avoids restarting/checking the sidecar on every live input.
+        const client = provisionedClient ?? connectController(deps, grant, record, placement);
+        const tokens = deriveBrowserSessionControllerTokens({
+          rootSecret: browserAuthorityRoot(deps),
+          accountId: grant.accountId,
+          workspaceId,
+          placement: record.session.placement,
+          placementInstanceId: placement.placementInstanceId,
+          browserSessionId,
+          controllerGeneration: binding.controllerGeneration,
+          tokenGeneration: record.tokenGeneration,
+        });
+        const controller = {
+          client,
+          sessionClient: client.sessionClient({
+            reference: {
+              browserSessionId,
+              controllerGeneration: binding.controllerGeneration,
+            },
+            ...tokens,
+          }),
+          record,
+          binding,
+          placement,
+          sourceAuthorization,
+        };
+        let result: T;
+        try {
+          result = await callback(controller);
+        } catch (error) {
+          if (
+            browserSessionStorageMode(record.session) === "ephemeral_context" &&
+            (isMissingBrowserControllerSession(error) ||
+              (error instanceof BrowserControlRequestError &&
+                error.error.code === "controller_lost"))
+          ) {
+            const retired = await markEphemeralBrowserSessionLost(deps.db, {
+              accountId: grant.accountId,
+              workspaceId,
+              browserSessionId,
+              controllerGeneration: binding.controllerGeneration,
+            });
+            if (retired)
+              await releaseInteractionHolder(
+                deps,
+                grant,
+                workspaceId,
+                browserSessionId,
+                record.controllerHostSandboxGroupId,
+              );
+            throw new BrowserSessionStateError(
+              "Ephemeral browser context was lost; create a new BrowserSession. No identity or operation was replayed.",
+            );
+          }
+          if (!recoverMissing || !isMissingBrowserControllerSession(error)) throw error;
+          await recoverActiveBrowserController(
+            deps,
+            grant,
+            record,
+            binding,
+            placement,
+            client,
+            tokens,
+            authorizationOperation,
+          );
+          result = await callback(controller);
+        }
+        return result;
+      };
+      const cached = await cachedBrowserPlacement(record);
+      stages?.mark("placement_cache");
+      if (cached) {
+        try {
+          return await run(cached);
+        } catch (error) {
+          if (!safelyReplayable || !isRetryableControllerTransport(error)) {
+            throw error;
+          }
+          controllerTransportFailed = true;
+          await recordLeaseControllerDataPlaneUrl(deps.db, {
+            accountId: grant.accountId,
+            workspaceId,
+            sandboxGroupId: cached.controllerHostSandboxGroupId!,
+            expectedEpoch: cached.lease!.leaseEpoch,
+            expectedInstanceId: cached.placementInstanceId,
+            controllerDataPlaneUrl: null,
+          }).catch(() => null);
+        }
+      }
+
+      sourceSession ??= await requireSourceSession(deps, workspaceId, record.sourceSessionId);
+      return await withBrowserPlacement(
+        sourceSession,
+        grant,
+        record.session.placement,
+        record.deviceWorkspaceId,
+        binding.placementInstanceId,
+        channelOperation,
+        context.req.raw.signal,
+        async (placement) => {
+          stages?.mark("placement_resolve");
+          const use = async () => {
+            const cachedPlacement = await cacheBrowserControllerPlacement(
+              grant,
+              workspaceId,
+              placement,
+            ).catch(() => placement);
+            stages?.mark("placement_cache_write");
+            return await run(cachedPlacement);
+          };
+          if (browserSessionStorageMode(record.session) === "ephemeral_context") return await use();
+          return await withControllerTransportRecovery({
+            channelOperation,
+            placementKind: placement.placement.kind,
+            recoveryState: controllerRecoveryState,
+            transportAlreadyFailed: controllerTransportFailed,
+            use,
+            admitRecovery: async () => {
+              if (
+                !(await touchBrowserSessionController(deps.db, {
+                  accountId: grant.accountId,
+                  workspaceId,
+                  browserSessionId,
+                  controllerGeneration: binding.controllerGeneration,
+                }))
+              ) {
+                throw new BrowserSessionStateError("BrowserSession controller authority changed");
+              }
+            },
+            recover: async () => {
+              // Provision and restore through the original exec-capable session;
+              // the cached tunnel alone cannot start browserd or its display.
+              const client = await provisionController(
+                deps,
+                grant,
+                record,
+                placement,
+                requestOrigin(context, deps.settings),
+              );
+              await cacheBrowserControllerPlacement(grant, workspaceId, placement).catch(
+                () => placement,
+              );
+              return await run(placement, client);
+            },
+          });
+        },
+        browserSessionStorageMode(record.session) !== "ephemeral_context",
+      );
+    } catch (error) {
+      throw browserRouteError(error, interactionControlRequestFor(channelOperation));
+    }
+  }
+
+  return { withActiveBrowserController };
+}
+
+type ActiveBrowserControllers = ReturnType<typeof createActiveBrowserControllers>;
+
+/** Saves a browser session's state and releases its controller. */
+function createBrowserSuspension(
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+) {
+  const { withBrowserPlacement } = placements;
+  const { withActiveBrowserController } = controllers;
+  /**
+   * Makes room on a full browser controller by saving and stopping its least
+   * recently used idle browser, which resumes from that save on its next open.
+   * Each candidate is claimed atomically: one used again, already saved by a
+   * concurrent create, or with an operation in flight is skipped. A save that
+   * fails after it was handed to the controller leaves its browser for the
+   * normal transition reconciliation and stops the search, so one outage
+   * strands at most one browser. When nothing is freed the retried create or
+   * resume reports the controller's own capacity error. The waiting create or
+   * resume keeps its operation and holder alive throughout.
+   */
+  async function suspendLeastRecentlyUsedBrowser(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    routeSourceSession: Session,
+    full: BrowserControllerFull,
+    creatingBrowserSessionId: string,
+  ): Promise<boolean> {
+    if (!deps.objectStorage) return false;
+    return await withInteractionHolderHeartbeat(
+      deps,
+      {
+        grant,
+        workspaceId,
+        sandboxGroupId: full.waiting.sandboxGroupId,
+        holderId: interactionHolderId(full.waiting.browserSessionId),
+        operationId: full.waiting.operationId,
+        resourceId: full.waiting.browserSessionId,
+        controllerGeneration: full.waiting.controllerGeneration,
+      },
+      async () =>
+        await saveLeastRecentlyUsedBrowser(
+          context,
+          grant,
+          workspaceId,
+          routeSourceSession,
+          full,
+          creatingBrowserSessionId,
+        ),
+    );
+  }
+
+  async function saveLeastRecentlyUsedBrowser(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    routeSourceSession: Session,
+    full: BrowserControllerFull,
+    creatingBrowserSessionId: string,
+  ): Promise<boolean> {
+    const idleBefore = Date.now() - BROWSER_CAPACITY_SUSPEND_IDLE_MS;
+    const candidates = await listBrowserCapacitySuspendCandidates(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      placement: full.placement,
+      placementInstanceId: full.placementInstanceId,
+      excludeBrowserSessionId: creatingBrowserSessionId,
+      idleBefore: new Date(idleBefore),
+      limit: BROWSER_CAPACITY_SUSPEND_CANDIDATES,
+    }).catch((error: unknown) => {
+      console.warn("browser.capacity_suspend_failed", {
+        workspaceId,
+        browserSessionId: null,
+        failure: interactionFailure(error),
+      });
+      return [];
+    });
+    for (const browserSessionId of candidates) {
+      try {
+        const before = await getBrowserSessionControlRecord(deps.db, {
+          accountId: grant.accountId,
+          workspaceId,
+          browserSessionId,
+        });
+        if (
+          before.session.lifecycle !== "active" ||
+          !before.session.controller ||
+          Date.parse(before.session.lastUsedAt) >= idleBefore
+        ) {
+          continue;
+        }
+        const result = await suspendBrowserSessionCheckpoint(
+          context,
+          grant,
+          workspaceId,
+          browserSessionId,
+          randomUUID(),
+          {
+            before,
+            recoverController: false,
+            capacityFor: {
+              routeSourceSession,
+              claim: {
+                idleBefore: new Date(idleBefore),
+                placementInstanceId: full.placementInstanceId,
+                controllerGeneration: before.session.controller.controllerGeneration,
+              },
+            },
+          },
+        );
+        if (result.operation.state === "completed") {
+          console.info("browser.capacity_suspended", {
+            workspaceId,
+            browserSessionId,
+            forBrowserSessionId: creatingBrowserSessionId,
+          });
+          return true;
+        }
+        if (result.session.lifecycle !== "active") return false;
+      } catch (error) {
+        if (error instanceof BrowserCapacitySuspendClaimRejectedError) continue;
+        console.warn("browser.capacity_suspend_failed", {
+          workspaceId,
+          browserSessionId,
+          failure: interactionFailure(error),
+        });
+        // A save restored before it reached the controller leaves the browser
+        // active; any other outcome is uncertain, so stop here.
+        const after = await getBrowserSessionControlRecord(deps.db, {
+          accountId: grant.accountId,
+          workspaceId,
+          browserSessionId,
+        }).catch(() => null);
+        if (after?.session.lifecycle !== "active") return false;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Saves one browser's encrypted private working copy and stops its process.
+   * The suspend route and capacity eviction share this. `routeSourceSession`
+   * reaches the placement through another chat on the same machine, because
+   * the browser's own chat may have moved elsewhere since it last used it.
+   */
+  async function suspendBrowserSessionCheckpoint(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    browserSessionId: string,
+    operationId: string,
+    checkpoint: {
+      before: BrowserSessionControlRecord;
+      recoverController: boolean;
+      /** Set for a save the system makes to free capacity: the browser's own
+       * chat may have moved, and neither the save nor the downloads it keeps
+       * belong to the caller. */
+      capacityFor?: { routeSourceSession: Session; claim: BrowserCapacitySuspendClaim };
+    },
+  ): Promise<ReturnType<typeof BrowserSessionMutationResponse.parse>> {
+    const origin = requestOrigin(context, deps.settings);
+    const { before } = checkpoint;
+    let preparedForDispatch = false;
+    try {
+      if (!before.session.capabilities.privateCheckpoint) {
+        throw new BrowserControlUnsupportedError(
+          "this browser placement does not support private checkpoint suspension",
+        );
+      }
+      browserAuthorityRoot(deps);
+      if (!deps.objectStorage) {
+        throw new HTTPException(503, {
+          message: "browser state storage is not configured",
+        });
+      }
+      if (checkpoint.recoverController) {
+        await recoverRestartedBrowserControllerBeforeSuspend(context, grant, workspaceId, before);
+      }
+      const prepared = await prepareBrowserSessionSuspend(deps.db, {
+        accountId: grant.accountId,
+        workspaceId,
+        browserSessionId,
+        operationId,
+        actorSubjectId: checkpoint.capacityFor ? BROWSER_CAPACITY_SUSPEND_ACTOR : grant.subjectId,
+        ...(checkpoint.capacityFor ? { capacityClaim: checkpoint.capacityFor.claim } : {}),
+      });
+      if (isTerminalOperation(prepared.operation.state)) {
+        if (prepared.operation.state === "completed") {
+          await finishSuspendedBrowserControllerCleanup(
+            context,
+            grant,
+            workspaceId,
+            browserSessionId,
+          );
+          return BrowserSessionMutationResponse.parse({
+            session: (
+              await getBrowserSessionControlRecord(deps.db, {
+                accountId: grant.accountId,
+                workspaceId,
+                browserSessionId,
+              })
+            ).session,
+            operation: prepared.operation,
+          });
+        }
+        return BrowserSessionMutationResponse.parse(prepared);
+      }
+
+      preparedForDispatch = true;
+
+      const record = await getBrowserSessionControlRecord(deps.db, {
+        accountId: grant.accountId,
+        workspaceId,
+        browserSessionId,
+        operationId,
+      });
+      const binding = record.session.controller;
+      if (!binding) {
+        throw new BrowserSessionStateError("BrowserSession suspension controller is absent");
+      }
+      const sourceSession =
+        checkpoint.capacityFor?.routeSourceSession ??
+        (await browserRouteSession(
+          deps,
+          grant,
+          record,
+          await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+          "session.control",
+        ));
+      const response = await withBrowserPlacement(
+        sourceSession,
+        grant,
+        record.session.placement,
+        record.deviceWorkspaceId,
+        binding.placementInstanceId,
+        "browser.suspend",
+        context.req.raw.signal,
+        async (placement) => {
+          const objectStorage = deps.objectStorage!;
+          const rootKey = requireBrowserStateRoot(deps);
+          const objectKey = browserStateObjectKey(workspaceId, operationId);
+          const dataKey = deriveBrowserStateDataKey(rootKey, {
+            accountId: grant.accountId,
+            workspaceId,
+            browserSessionId,
+            operationId: operationId,
+            objectKey,
+          });
+          const aad = browserStateArtifactAad({
+            accountId: grant.accountId,
+            workspaceId,
+            objectKey,
+          });
+          try {
+            // Everything that can fail before the controller is asked to
+            // capture runs while the operation is still only prepared, so a
+            // failure here restores the browser instead of stranding it.
+            const signed = await objectStorage.createPutUrl({
+              key: objectKey,
+              contentType: BROWSER_STATE_ARTIFACT_CONTENT_TYPE,
+              audience: signedUrlAudienceForPlacement(record.session.placement),
+            });
+            const client = await provisionController(deps, grant, record, placement, origin);
+            await dispatchBrowserSessionOperation(deps.db, {
+              accountId: grant.accountId,
+              workspaceId,
+              operationId: operationId,
+              browserSessionId,
+              controllerGeneration: binding.controllerGeneration,
+              stateUpload: {
+                objectKey,
+                cleanupAfter: new Date(Date.now() + BROWSER_STATE_UPLOAD_CLEANUP_GRACE_MS),
+              },
+            });
+            let receipt: PlacementBrowserStateCaptureReceipt;
+            try {
+              // The heartbeat covers everything after dispatch, including
+              // keeping downloads, so slow exports never let the transition
+              // expire before capture.
+              receipt = await withInteractionHolderHeartbeat(
+                deps,
+                {
+                  grant,
+                  workspaceId,
+                  sandboxGroupId: record.controllerHostSandboxGroupId,
+                  holderId: interactionHolderId(browserSessionId),
+                  operationId: operationId,
+                  resourceId: browserSessionId,
+                  controllerGeneration: binding.controllerGeneration,
+                },
+                async () => {
+                  // Suspension removes the browser's working directory, and
+                  // with it every download. Keep completed ones as files,
+                  // private to the chat's owner when the chat is private.
+                  // Best effort: never throws.
+                  await retainBrowserDownloads(
+                    grant,
+                    workspaceId,
+                    record,
+                    binding,
+                    placement,
+                    client,
+                    { subjectId: checkpoint.capacityFor ? null : grant.subjectId },
+                  );
+                  return await client.captureState({
+                    browserSessionId,
+                    controllerGeneration: binding.controllerGeneration,
+                    operationId: operationId,
+                    objectKey,
+                    afterCapture: "stop",
+                    dataKey,
+                    aad,
+                    upload: {
+                      url: signed.url,
+                      requiredHeaders: signed.requiredHeaders,
+                      expiresAt: signed.expiresAt.toISOString(),
+                    },
+                  });
+                },
+              );
+            } catch (error) {
+              const failed = await settleBrowserSessionSuspensionCaptureFailure(
+                deps,
+                {
+                  accountId: grant.accountId,
+                  workspaceId,
+                  operationId: operationId,
+                  browserSessionId,
+                  controllerGeneration: binding.controllerGeneration,
+                },
+                error,
+              );
+              if (failed) return failed;
+              throw error;
+            }
+            const materialization = browserRevisionMaterialization(
+              receipt.manifest,
+              record.session.placement,
+            );
+            const manifestDigest = browserStateManifestDigest(receipt.manifest);
+            const encryptedDataKey = wrapBrowserStateDataKey(rootKey, dataKey, {
+              accountId: grant.accountId,
+              workspaceId,
+              objectKey,
+              artifactDigest: receipt.artifactDigest,
+              contentDigest: receipt.contentDigest,
+            });
+            const committed = await commitBrowserSessionSuspension(deps.db, {
+              accountId: grant.accountId,
+              workspaceId,
+              operationId: operationId,
+              browserSessionId,
+              controllerGeneration: binding.controllerGeneration,
+              artifact: {
+                kind: "chromium_profile",
+                format: receipt.format,
+                artifactDigest: receipt.artifactDigest,
+                contentDigest: receipt.contentDigest,
+                manifestDigest,
+                objectKey,
+                encryptedDataKey,
+                sizeBytes: receipt.sizeBytes,
+                materialization,
+              },
+            });
+            await endCapturedBrowserController(client, browserSessionId, binding);
+            await clearSuspendedBrowserSessionController(deps.db, {
+              accountId: grant.accountId,
+              workspaceId,
+              browserSessionId,
+              expectedControllerGeneration: binding.controllerGeneration,
+            });
+            await releaseInteractionHolder(
+              deps,
+              grant,
+              workspaceId,
+              browserSessionId,
+              record.controllerHostSandboxGroupId,
+            );
+            return BrowserSessionMutationResponse.parse({
+              session: (
+                await getBrowserSessionControlRecord(deps.db, {
+                  accountId: grant.accountId,
+                  workspaceId,
+                  browserSessionId,
+                })
+              ).session,
+              operation: committed.operation,
+            });
+          } finally {
+            dataKey.fill(0);
+            rootKey.fill(0);
+            aad.fill(0);
+          }
+        },
+      );
+      return BrowserSessionMutationResponse.parse(response);
+    } catch (error) {
+      if (preparedForDispatch) {
+        await failPreparedBrowserSessionSuspend(deps.db, {
+          accountId: grant.accountId,
+          workspaceId,
+          browserSessionId,
+          operationId,
+          error: interactionFailure(error),
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** Keep a running browser's completed downloads as workspace files before
+   * suspension removes its working directory. Never blocks the suspension. */
+  async function retainBrowserDownloads(
+    grant: AccessGrant,
+    workspaceId: string,
+    record: BrowserSessionControlRecord,
+    binding: NonNullable<BrowserSessionControlRecord["session"]["controller"]>,
+    placement: BrowserPlacement,
+    client: BrowserControlClient,
+    attribution: { subjectId: string | null },
+  ): Promise<void> {
+    const objectStorage = deps.objectStorage;
+    if (!objectStorage || !record.session.capabilities.downloads) return;
+    const browserSessionId = record.session.id;
+    try {
+      const source = client.sessionClient({
+        reference: { browserSessionId, controllerGeneration: binding.controllerGeneration },
+        ...deriveBrowserSessionControllerTokens({
+          rootSecret: browserAuthorityRoot(deps),
+          accountId: grant.accountId,
+          workspaceId,
+          placement: record.session.placement,
+          placementInstanceId: placement.placementInstanceId,
+          browserSessionId,
+          controllerGeneration: binding.controllerGeneration,
+          tokenGeneration: record.tokenGeneration,
+        }),
+      });
+      const result = await retainCompletedBrowserDownloads(
+        { db: deps.db, settings: deps.settings, objectStorage },
+        {
+          accountId: grant.accountId,
+          workspaceId,
+          subjectId: attribution.subjectId,
+          browserSessionId,
+          sourceSessionId: record.sourceSessionId,
+          source,
+          uploadAudience: signedUrlAudienceForPlacement(record.session.placement),
+        },
+      );
+      for (const failure of result.failed) {
+        console.warn("browser.download_retention_failed", {
+          workspaceId,
+          browserSessionId,
+          ...failure,
+        });
+      }
+    } catch (error) {
+      console.warn("browser.download_retention_failed", {
+        workspaceId,
+        browserSessionId,
+        downloadId: null,
+        error: errorMessage(error),
+      });
+    }
+  }
+
+  /**
+   * A controller restart (an agent update, a crash) forgets its live browsers
+   * while their private profiles stay on disk. Every use relaunches such a
+   * browser from that working copy, but suspension captures through the
+   * controller and would otherwise record the browser as lost, discarding a
+   * profile that was intact. Reach the controller the way a use does first,
+   * so suspension saves what the browser actually had. A browser that cannot
+   * be recovered falls through to suspension, which records the loss as
+   * before.
+   */
+  async function recoverRestartedBrowserControllerBeforeSuspend(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    before: BrowserSessionControlRecord,
+  ): Promise<void> {
+    if (
+      before.session.lifecycle !== "active" ||
+      !before.session.controller ||
+      browserSessionStorageMode(before.session) !== "private_profile"
+    ) {
+      return;
+    }
+    try {
+      await withActiveBrowserController(
+        context,
+        grant,
+        workspaceId,
+        before.session.id,
+        "session.control",
+        "browser.read",
+        async ({ sessionClient }) => {
+          await sessionClient.listTargets();
+        },
+      );
+    } catch (error) {
+      console.warn("browser.suspend_controller_recovery_failed", {
+        workspaceId,
+        browserSessionId: before.session.id,
+        failure: interactionFailure(error),
+      });
+    }
+  }
+
+  async function finishSuspendedBrowserControllerCleanup(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    browserSessionId: string,
+  ): Promise<void> {
+    const record = await getBrowserSessionControlRecord(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      browserSessionId,
+    });
+    if (record.session.lifecycle !== "suspended") {
+      throw new BrowserSessionStateError("BrowserSession is not suspended");
+    }
+    const binding = record.session.controller;
+    if (binding) {
+      const sourceSession = await browserRouteSession(
+        deps,
+        grant,
+        record,
+        await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+        "session.control",
+      );
+      await withBrowserPlacement(
+        sourceSession,
+        grant,
+        record.session.placement,
+        record.deviceWorkspaceId,
+        binding.placementInstanceId,
+        "browser.suspend",
+        context.req.raw.signal,
+        async (placement) => {
+          const client = await provisionController(
+            deps,
+            grant,
+            record,
+            placement,
+            requestOrigin(context, deps.settings),
+          );
+          await endCapturedBrowserController(client, browserSessionId, binding);
+          await clearSuspendedBrowserSessionController(deps.db, {
+            accountId: grant.accountId,
+            workspaceId,
+            browserSessionId,
+            expectedControllerGeneration: binding.controllerGeneration,
+          });
+        },
+      );
+    }
+    await releaseInteractionHolder(
+      deps,
+      grant,
+      workspaceId,
+      browserSessionId,
+      record.controllerHostSandboxGroupId,
+    );
+  }
+
+  return {
+    suspendLeastRecentlyUsedBrowser,
+    suspendBrowserSessionCheckpoint,
+    finishSuspendedBrowserControllerCleanup,
+  };
+}
+
+type BrowserSuspension = ReturnType<typeof createBrowserSuspension>;
+
+function registerBrowserCollectionRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  suspension: BrowserSuspension,
+): void {
+  const { withBrowserPlacement, cacheBrowserControllerPlacement } = placements;
+  const { suspendLeastRecentlyUsedBrowser } = suspension;
   app.get("/v1/workspaces/:workspaceId/attached-browsers", async (context) => {
     const workspaceId = context.req.param("workspaceId") ?? "";
     const grant = await requireAccessGrant(context, deps, workspaceId, "sessions:read");
@@ -867,7 +2273,16 @@ export function registerBrowserSessionRoutes(
       throw browserRouteError(error, "open");
     }
   });
+}
 
+function registerBrowserTargetRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+): void {
+  const { browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
   app.get(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/targets",
     async (context) => {
@@ -990,7 +2405,16 @@ export function registerBrowserSessionRoutes(
       return context.json(result);
     },
   );
+}
 
+function registerBrowserDownloadRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+): void {
+  const { channelServices, browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
   app.get(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/downloads",
     async (context) => {
@@ -1488,6 +2912,48 @@ export function registerBrowserSessionRoutes(
     },
   );
 
+  /** Downloads kept as workspace files for this browser, and whether no
+   * controller runs it now (so only kept downloads can be read). */
+  async function retainedDownloadsFor(
+    grant: AccessGrant,
+    workspaceId: string,
+    browserSessionId: string,
+    downloadId?: string,
+  ) {
+    const record = await getBrowserSessionControlRecord(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      browserSessionId,
+    });
+    const notRunning = record.session.lifecycle !== "active" || !record.session.controller;
+    // Kept downloads may be private to the chat's owner: authorize the chat
+    // before reading them as that owner, running or not.
+    await authorizeSourceSession(deps, grant, record.sourceSessionId, "session.read");
+    const scope = { accountId: grant.accountId, workspaceId, browserSessionId };
+    // A private chat's kept downloads are files private to its owner.
+    const owner = await getBrowserDownloadPrivateOwner(deps.db, {
+      ...scope,
+      sourceSessionId: record.sourceSessionId,
+    });
+    const downloads = await withBrowserDownloadFileOwner(owner, async () =>
+      downloadId
+        ? [await getRetainedBrowserDownload(deps.db, { ...scope, downloadId })].filter(
+            (entry) => entry !== null,
+          )
+        : await listRetainedBrowserDownloads(deps.db, scope),
+    );
+    return { notRunning, downloads };
+  }
+}
+
+function registerBrowserRecordingRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+): void {
+  const { channelServices, browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
   app.post(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/recordings",
     async (context) => {
@@ -1788,7 +3254,16 @@ export function registerBrowserSessionRoutes(
       }
     },
   );
+}
 
+function registerBrowserObservationRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+): void {
+  const { browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
   app.get(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/targets/:targetId/observation",
     async (context) => {
@@ -1913,7 +3388,16 @@ export function registerBrowserSessionRoutes(
       return browserScreenshotResponse(frame);
     },
   );
+}
 
+function registerBrowserActionRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+): void {
+  const { interactionSecrets, browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
   app.post(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions",
     async (context) => {
@@ -2129,7 +3613,16 @@ export function registerBrowserSessionRoutes(
       return context.json(result);
     },
   );
+}
 
+function registerBrowserAuthRunRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+): void {
+  const { browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
   app.get(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/auth-runs",
     async (context) => {
@@ -2514,7 +4007,16 @@ export function registerBrowserSessionRoutes(
       return context.json(result);
     },
   );
+}
 
+function registerBrowserOperationRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+): void {
+  const { browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
   app.get(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/operations/:operationId",
     async (context) => {
@@ -2716,7 +4218,22 @@ export function registerBrowserSessionRoutes(
       return context.json(result, 201);
     },
   );
+}
 
+function registerBrowserLifecycleRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+  suspension: BrowserSuspension,
+): void {
+  const { withBrowserPlacement, browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
+  const {
+    suspendLeastRecentlyUsedBrowser,
+    suspendBrowserSessionCheckpoint,
+    finishSuspendedBrowserControllerCleanup,
+  } = suspension;
   app.post(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/heartbeat",
     async (context) => {
@@ -3292,6 +4809,304 @@ export function registerBrowserSessionRoutes(
     },
   );
 
+  /** Continue an expired resume on its retained controller generation when the
+   * controller still holds that generation's own working copy (a resident
+   * browser, or its preserved profile and launch receipt after the controller
+   * restarted). The controller's existing same-generation recovery adopts or
+   * relaunches it from that directory, so the record, its history and the
+   * possibly newer working profile all survive. When the browser cannot be
+   * continued this way it returns why, leaving the record unchanged for the
+   * settle-and-restore path. */
+  async function continueExpiredBrowserResume(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    browserSessionId: string,
+    operationId: string,
+  ): Promise<ExpiredBrowserResumeContinuation> {
+    const expired = await getExpiredBrowserSessionResume(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      browserSessionId,
+    });
+    if (!expired?.controllerGeneration) return { unavailable: null };
+    const controllerGeneration = expired.controllerGeneration;
+    const record = await getBrowserSessionControlRecord(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      browserSessionId,
+    });
+    const retained = record.session.controller;
+    // A restarted controller's binding was cleared when its suspension failed;
+    // the generation of that suspension still owns the working copy.
+    if (retained ? retained.controllerGeneration !== controllerGeneration : expired.settleable) {
+      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+    }
+    // Only a private profile has a working copy the controller can adopt.
+    if (browserSessionStorageMode(record.session) !== "private_profile") {
+      return { unavailable: "It kept no private profile to continue" };
+    }
+    const rootSecret = browserAuthorityRoot(deps);
+    const sourceSession = await browserRouteSession(
+      deps,
+      grant,
+      record,
+      await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+      "session.control",
+    );
+    if (
+      record.session.placement.kind === "connected_machine" &&
+      sourceSession.activeSandboxId !== record.session.placement.sandboxId
+    ) {
+      return {
+        unavailable:
+          "The chat that created it is no longer attached to the machine the browser ran on",
+      };
+    }
+    return await withBrowserPlacement(
+      sourceSession,
+      grant,
+      record.session.placement,
+      record.deviceWorkspaceId,
+      retained?.placementInstanceId ?? null,
+      "browser.resume",
+      context.req.raw.signal,
+      async (placement): Promise<ExpiredBrowserResumeContinuation> => {
+        const binding = retained ?? {
+          controllerId: "opengeni-browserd",
+          controllerGeneration,
+          placementInstanceId: placement.placementInstanceId,
+        };
+        const transport = browserRuntimeTransport(record.session, placement.transport);
+        if (
+          transport.kind !== "managed" ||
+          transport.engine !== "chromium" ||
+          transport.ephemeralPartition
+        ) {
+          return { unavailable: "Its browser keeps no working copy that can be continued" };
+        }
+        const client = await provisionController(
+          deps,
+          grant,
+          record,
+          placement,
+          requestOrigin(context, deps.settings),
+        );
+        let linkedComputer: Awaited<ReturnType<typeof ensureLinkedComputerController>>;
+        try {
+          linkedComputer = await ensureLinkedComputerController(
+            deps,
+            grant,
+            record.session,
+            placement,
+            client,
+          );
+        } catch (error) {
+          // Its working copy was launched on a desktop that is gone.
+          if (error instanceof BrowserSessionStateError) {
+            return { unavailable: "The desktop it was launched on is gone" };
+          }
+          throw error;
+        }
+        const networkRoute = await resolveActiveBrowserNetworkRouteLaunch({
+          deps,
+          grant,
+          record,
+          placement: placement.placement,
+        });
+        const tokens = deriveBrowserSessionControllerTokens({
+          rootSecret,
+          accountId: grant.accountId,
+          workspaceId,
+          browserSessionId,
+          placement: placement.placement,
+          placementInstanceId: placement.placementInstanceId,
+          controllerGeneration: binding.controllerGeneration,
+          tokenGeneration: record.tokenGeneration,
+        });
+        const interactionHeld = await ensureInteractionHolder(
+          deps,
+          grant,
+          sourceSession,
+          browserSessionId,
+          placement,
+          context.req.raw.signal,
+        );
+        const release = async () => {
+          if (!interactionHeld) return;
+          await releaseInteractionHolder(
+            deps,
+            grant,
+            workspaceId,
+            browserSessionId,
+            placement.controllerHostSandboxGroupId,
+          ).catch(() => undefined);
+        };
+        const adopted: {
+          result: Awaited<ReturnType<BrowserControlClient["createSession"]>> | null;
+        } = { result: null };
+        try {
+          await withInteractionHolderHeartbeat(
+            deps,
+            {
+              grant,
+              workspaceId,
+              sandboxGroupId: placement.controllerHostSandboxGroupId,
+              holderId: interactionHolderId(browserSessionId),
+              operationId,
+              // This operation is recorded only after the controller adopts
+              // the working copy; until then the expired resume holds authority.
+              continuesExpiredBrowserResume: true,
+              resourceId: browserSessionId,
+              controllerGeneration: binding.controllerGeneration,
+            },
+            async () => {
+              await ensureHeadedBrowserDisplayStack(
+                placement.session,
+                record.session.headless,
+                linkedComputer !== null,
+              );
+              adopted.result = await client.createSession({
+                browserSessionId,
+                controllerGeneration: binding.controllerGeneration,
+                tokenGeneration: record.tokenGeneration,
+                ...tokens,
+                headed: !record.session.headless,
+                transport,
+                recoverExistingWorkingDirectory: true,
+                ...(linkedComputer ? { linkedComputer } : {}),
+                ...(networkRoute ? { networkRoute } : {}),
+              });
+            },
+          );
+        } catch (error) {
+          // The controller proves no adoptable working copy for this generation
+          // (none was completed, or its authority or profile changed): leave
+          // the record for the settle-and-restore path.
+          if (
+            isDefiniteBrowserControllerFailure(error) &&
+            error instanceof BrowserControlRequestError &&
+            error.error.code === "resource_unavailable"
+          ) {
+            await release();
+            console.warn("browser working copy could not be continued", {
+              browserSessionId,
+              controllerGeneration: binding.controllerGeneration,
+              failure: interactionFailure(error),
+            });
+            return { unavailable: error.error.message };
+          }
+          throw error;
+        }
+        return {
+          continued: await continueExpiredBrowserSessionResume(deps.db, {
+            accountId: grant.accountId,
+            workspaceId,
+            browserSessionId,
+            operationId,
+            actorSubjectId: grant.subjectId,
+            controller: binding,
+            display: adopted.result?.display ?? null,
+          }),
+        };
+      },
+    );
+  }
+
+  /** End the retained controller generation of an expired resume and return
+   * the browser to suspended. Other lost browsers are left unchanged so the
+   * normal resume preparation refuses them. */
+  async function settleExpiredBrowserResume(
+    context: Context,
+    grant: AccessGrant,
+    workspaceId: string,
+    browserSessionId: string,
+    unavailable: string | null,
+  ): Promise<void> {
+    const expired = await getExpiredBrowserSessionResume(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      browserSessionId,
+    });
+    if (!expired) return;
+    if (!expired.settleable) {
+      // It ran past its checkpoint, so returning it to that checkpoint would
+      // silently discard newer state.
+      throw new BrowserSessionStateError(
+        unavailable
+          ? `BrowserSession was lost when its controller restarted, and its working copy could not be recovered. ${unavailable}`
+          : "BrowserSession was lost when its controller restarted, and its working copy could not be recovered",
+      );
+    }
+    const record = await getBrowserSessionControlRecord(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      browserSessionId,
+    });
+    const binding = record.session.controller;
+    if ((binding?.controllerGeneration ?? null) !== expired.controllerGeneration) {
+      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+    }
+    if (binding) {
+      browserAuthorityRoot(deps);
+      const sourceSession = await browserRouteSession(
+        deps,
+        grant,
+        record,
+        await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+        "session.control",
+      );
+      await withBrowserPlacement(
+        sourceSession,
+        grant,
+        record.session.placement,
+        record.deviceWorkspaceId,
+        binding.placementInstanceId,
+        "browser.resume",
+        context.req.raw.signal,
+        async (placement) => {
+          const client = await provisionController(
+            deps,
+            grant,
+            record,
+            placement,
+            requestOrigin(context, deps.settings),
+          );
+          // A resident or provably never-completed launch is ended exactly; an
+          // interrupted launch whose profile no browser runs is set aside
+          // intact; a launch that completed (adoptable) or whose profile may
+          // be in use stays preserved and refuses this resume.
+          await endExpiredResumeSettingAsideInterruptedLaunch(client, {
+            browserSessionId,
+            controllerGeneration: binding.controllerGeneration,
+          });
+        },
+      );
+    }
+    await settleExpiredBrowserSessionResume(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      browserSessionId,
+      expectedControllerGeneration: expired.controllerGeneration,
+    });
+    await releaseInteractionHolder(
+      deps,
+      grant,
+      workspaceId,
+      browserSessionId,
+      record.controllerHostSandboxGroupId,
+    ).catch(() => undefined);
+  }
+}
+
+function registerBrowserWorkingCopyRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+  controllers: ActiveBrowserControllers,
+): void {
+  const { withBrowserPlacement, browserRoutePreamble } = placements;
+  const { withActiveBrowserController } = controllers;
   /** Run one working-copy request against the controller generation that owns
    * the browser's working copy, with the same session.control and placement
    * authority as any browser control: an active browser's own generation, or
@@ -3634,7 +5449,14 @@ export function registerBrowserSessionRoutes(
       return context.json(result);
     },
   );
+}
 
+function registerBrowserEndRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  placements: BrowserPlacements,
+): void {
+  const { interactionSecrets, channelServices, withBrowserPlacement } = placements;
   app.post(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end",
     async (context) => {
@@ -3866,1165 +5688,6 @@ export function registerBrowserSessionRoutes(
     },
   );
 
-  /**
-   * Makes room on a full browser controller by saving and stopping its least
-   * recently used idle browser, which resumes from that save on its next open.
-   * Each candidate is claimed atomically: one used again, already saved by a
-   * concurrent create, or with an operation in flight is skipped. A save that
-   * fails after it was handed to the controller leaves its browser for the
-   * normal transition reconciliation and stops the search, so one outage
-   * strands at most one browser. When nothing is freed the retried create or
-   * resume reports the controller's own capacity error. The waiting create or
-   * resume keeps its operation and holder alive throughout.
-   */
-  async function suspendLeastRecentlyUsedBrowser(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    routeSourceSession: Session,
-    full: BrowserControllerFull,
-    creatingBrowserSessionId: string,
-  ): Promise<boolean> {
-    if (!deps.objectStorage) return false;
-    return await withInteractionHolderHeartbeat(
-      deps,
-      {
-        grant,
-        workspaceId,
-        sandboxGroupId: full.waiting.sandboxGroupId,
-        holderId: interactionHolderId(full.waiting.browserSessionId),
-        operationId: full.waiting.operationId,
-        resourceId: full.waiting.browserSessionId,
-        controllerGeneration: full.waiting.controllerGeneration,
-      },
-      async () =>
-        await saveLeastRecentlyUsedBrowser(
-          context,
-          grant,
-          workspaceId,
-          routeSourceSession,
-          full,
-          creatingBrowserSessionId,
-        ),
-    );
-  }
-
-  async function saveLeastRecentlyUsedBrowser(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    routeSourceSession: Session,
-    full: BrowserControllerFull,
-    creatingBrowserSessionId: string,
-  ): Promise<boolean> {
-    const idleBefore = Date.now() - BROWSER_CAPACITY_SUSPEND_IDLE_MS;
-    const candidates = await listBrowserCapacitySuspendCandidates(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      placement: full.placement,
-      placementInstanceId: full.placementInstanceId,
-      excludeBrowserSessionId: creatingBrowserSessionId,
-      idleBefore: new Date(idleBefore),
-      limit: BROWSER_CAPACITY_SUSPEND_CANDIDATES,
-    }).catch((error: unknown) => {
-      console.warn("browser.capacity_suspend_failed", {
-        workspaceId,
-        browserSessionId: null,
-        failure: interactionFailure(error),
-      });
-      return [];
-    });
-    for (const browserSessionId of candidates) {
-      try {
-        const before = await getBrowserSessionControlRecord(deps.db, {
-          accountId: grant.accountId,
-          workspaceId,
-          browserSessionId,
-        });
-        if (
-          before.session.lifecycle !== "active" ||
-          !before.session.controller ||
-          Date.parse(before.session.lastUsedAt) >= idleBefore
-        ) {
-          continue;
-        }
-        const result = await suspendBrowserSessionCheckpoint(
-          context,
-          grant,
-          workspaceId,
-          browserSessionId,
-          randomUUID(),
-          {
-            before,
-            recoverController: false,
-            capacityFor: {
-              routeSourceSession,
-              claim: {
-                idleBefore: new Date(idleBefore),
-                placementInstanceId: full.placementInstanceId,
-                controllerGeneration: before.session.controller.controllerGeneration,
-              },
-            },
-          },
-        );
-        if (result.operation.state === "completed") {
-          console.info("browser.capacity_suspended", {
-            workspaceId,
-            browserSessionId,
-            forBrowserSessionId: creatingBrowserSessionId,
-          });
-          return true;
-        }
-        if (result.session.lifecycle !== "active") return false;
-      } catch (error) {
-        if (error instanceof BrowserCapacitySuspendClaimRejectedError) continue;
-        console.warn("browser.capacity_suspend_failed", {
-          workspaceId,
-          browserSessionId,
-          failure: interactionFailure(error),
-        });
-        // A save restored before it reached the controller leaves the browser
-        // active; any other outcome is uncertain, so stop here.
-        const after = await getBrowserSessionControlRecord(deps.db, {
-          accountId: grant.accountId,
-          workspaceId,
-          browserSessionId,
-        }).catch(() => null);
-        if (after?.session.lifecycle !== "active") return false;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Saves one browser's encrypted private working copy and stops its process.
-   * The suspend route and capacity eviction share this. `routeSourceSession`
-   * reaches the placement through another chat on the same machine, because
-   * the browser's own chat may have moved elsewhere since it last used it.
-   */
-  async function suspendBrowserSessionCheckpoint(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    browserSessionId: string,
-    operationId: string,
-    checkpoint: {
-      before: BrowserSessionControlRecord;
-      recoverController: boolean;
-      /** Set for a save the system makes to free capacity: the browser's own
-       * chat may have moved, and neither the save nor the downloads it keeps
-       * belong to the caller. */
-      capacityFor?: { routeSourceSession: Session; claim: BrowserCapacitySuspendClaim };
-    },
-  ): Promise<ReturnType<typeof BrowserSessionMutationResponse.parse>> {
-    const origin = requestOrigin(context, deps.settings);
-    const { before } = checkpoint;
-    let preparedForDispatch = false;
-    try {
-      if (!before.session.capabilities.privateCheckpoint) {
-        throw new BrowserControlUnsupportedError(
-          "this browser placement does not support private checkpoint suspension",
-        );
-      }
-      browserAuthorityRoot(deps);
-      if (!deps.objectStorage) {
-        throw new HTTPException(503, {
-          message: "browser state storage is not configured",
-        });
-      }
-      if (checkpoint.recoverController) {
-        await recoverRestartedBrowserControllerBeforeSuspend(context, grant, workspaceId, before);
-      }
-      const prepared = await prepareBrowserSessionSuspend(deps.db, {
-        accountId: grant.accountId,
-        workspaceId,
-        browserSessionId,
-        operationId,
-        actorSubjectId: checkpoint.capacityFor ? BROWSER_CAPACITY_SUSPEND_ACTOR : grant.subjectId,
-        ...(checkpoint.capacityFor ? { capacityClaim: checkpoint.capacityFor.claim } : {}),
-      });
-      if (isTerminalOperation(prepared.operation.state)) {
-        if (prepared.operation.state === "completed") {
-          await finishSuspendedBrowserControllerCleanup(
-            context,
-            grant,
-            workspaceId,
-            browserSessionId,
-          );
-          return BrowserSessionMutationResponse.parse({
-            session: (
-              await getBrowserSessionControlRecord(deps.db, {
-                accountId: grant.accountId,
-                workspaceId,
-                browserSessionId,
-              })
-            ).session,
-            operation: prepared.operation,
-          });
-        }
-        return BrowserSessionMutationResponse.parse(prepared);
-      }
-
-      preparedForDispatch = true;
-
-      const record = await getBrowserSessionControlRecord(deps.db, {
-        accountId: grant.accountId,
-        workspaceId,
-        browserSessionId,
-        operationId,
-      });
-      const binding = record.session.controller;
-      if (!binding) {
-        throw new BrowserSessionStateError("BrowserSession suspension controller is absent");
-      }
-      const sourceSession =
-        checkpoint.capacityFor?.routeSourceSession ??
-        (await browserRouteSession(
-          deps,
-          grant,
-          record,
-          await requireSourceSession(deps, workspaceId, record.sourceSessionId),
-          "session.control",
-        ));
-      const response = await withBrowserPlacement(
-        sourceSession,
-        grant,
-        record.session.placement,
-        record.deviceWorkspaceId,
-        binding.placementInstanceId,
-        "browser.suspend",
-        context.req.raw.signal,
-        async (placement) => {
-          const objectStorage = deps.objectStorage!;
-          const rootKey = requireBrowserStateRoot(deps);
-          const objectKey = browserStateObjectKey(workspaceId, operationId);
-          const dataKey = deriveBrowserStateDataKey(rootKey, {
-            accountId: grant.accountId,
-            workspaceId,
-            browserSessionId,
-            operationId: operationId,
-            objectKey,
-          });
-          const aad = browserStateArtifactAad({
-            accountId: grant.accountId,
-            workspaceId,
-            objectKey,
-          });
-          try {
-            // Everything that can fail before the controller is asked to
-            // capture runs while the operation is still only prepared, so a
-            // failure here restores the browser instead of stranding it.
-            const signed = await objectStorage.createPutUrl({
-              key: objectKey,
-              contentType: BROWSER_STATE_ARTIFACT_CONTENT_TYPE,
-              audience: signedUrlAudienceForPlacement(record.session.placement),
-            });
-            const client = await provisionController(deps, grant, record, placement, origin);
-            await dispatchBrowserSessionOperation(deps.db, {
-              accountId: grant.accountId,
-              workspaceId,
-              operationId: operationId,
-              browserSessionId,
-              controllerGeneration: binding.controllerGeneration,
-              stateUpload: {
-                objectKey,
-                cleanupAfter: new Date(Date.now() + BROWSER_STATE_UPLOAD_CLEANUP_GRACE_MS),
-              },
-            });
-            let receipt: PlacementBrowserStateCaptureReceipt;
-            try {
-              // The heartbeat covers everything after dispatch, including
-              // keeping downloads, so slow exports never let the transition
-              // expire before capture.
-              receipt = await withInteractionHolderHeartbeat(
-                deps,
-                {
-                  grant,
-                  workspaceId,
-                  sandboxGroupId: record.controllerHostSandboxGroupId,
-                  holderId: interactionHolderId(browserSessionId),
-                  operationId: operationId,
-                  resourceId: browserSessionId,
-                  controllerGeneration: binding.controllerGeneration,
-                },
-                async () => {
-                  // Suspension removes the browser's working directory, and
-                  // with it every download. Keep completed ones as files,
-                  // private to the chat's owner when the chat is private.
-                  // Best effort: never throws.
-                  await retainBrowserDownloads(
-                    grant,
-                    workspaceId,
-                    record,
-                    binding,
-                    placement,
-                    client,
-                    { subjectId: checkpoint.capacityFor ? null : grant.subjectId },
-                  );
-                  return await client.captureState({
-                    browserSessionId,
-                    controllerGeneration: binding.controllerGeneration,
-                    operationId: operationId,
-                    objectKey,
-                    afterCapture: "stop",
-                    dataKey,
-                    aad,
-                    upload: {
-                      url: signed.url,
-                      requiredHeaders: signed.requiredHeaders,
-                      expiresAt: signed.expiresAt.toISOString(),
-                    },
-                  });
-                },
-              );
-            } catch (error) {
-              const failed = await settleBrowserSessionSuspensionCaptureFailure(
-                deps,
-                {
-                  accountId: grant.accountId,
-                  workspaceId,
-                  operationId: operationId,
-                  browserSessionId,
-                  controllerGeneration: binding.controllerGeneration,
-                },
-                error,
-              );
-              if (failed) return failed;
-              throw error;
-            }
-            const materialization = browserRevisionMaterialization(
-              receipt.manifest,
-              record.session.placement,
-            );
-            const manifestDigest = browserStateManifestDigest(receipt.manifest);
-            const encryptedDataKey = wrapBrowserStateDataKey(rootKey, dataKey, {
-              accountId: grant.accountId,
-              workspaceId,
-              objectKey,
-              artifactDigest: receipt.artifactDigest,
-              contentDigest: receipt.contentDigest,
-            });
-            const committed = await commitBrowserSessionSuspension(deps.db, {
-              accountId: grant.accountId,
-              workspaceId,
-              operationId: operationId,
-              browserSessionId,
-              controllerGeneration: binding.controllerGeneration,
-              artifact: {
-                kind: "chromium_profile",
-                format: receipt.format,
-                artifactDigest: receipt.artifactDigest,
-                contentDigest: receipt.contentDigest,
-                manifestDigest,
-                objectKey,
-                encryptedDataKey,
-                sizeBytes: receipt.sizeBytes,
-                materialization,
-              },
-            });
-            await endCapturedBrowserController(client, browserSessionId, binding);
-            await clearSuspendedBrowserSessionController(deps.db, {
-              accountId: grant.accountId,
-              workspaceId,
-              browserSessionId,
-              expectedControllerGeneration: binding.controllerGeneration,
-            });
-            await releaseInteractionHolder(
-              deps,
-              grant,
-              workspaceId,
-              browserSessionId,
-              record.controllerHostSandboxGroupId,
-            );
-            return BrowserSessionMutationResponse.parse({
-              session: (
-                await getBrowserSessionControlRecord(deps.db, {
-                  accountId: grant.accountId,
-                  workspaceId,
-                  browserSessionId,
-                })
-              ).session,
-              operation: committed.operation,
-            });
-          } finally {
-            dataKey.fill(0);
-            rootKey.fill(0);
-            aad.fill(0);
-          }
-        },
-      );
-      return BrowserSessionMutationResponse.parse(response);
-    } catch (error) {
-      if (preparedForDispatch) {
-        await failPreparedBrowserSessionSuspend(deps.db, {
-          accountId: grant.accountId,
-          workspaceId,
-          browserSessionId,
-          operationId,
-          error: interactionFailure(error),
-        });
-      }
-      throw error;
-    }
-  }
-
-  async function withBrowserPlacement<T>(
-    sourceSession: Session,
-    /** A request's grant, or a renewal reaching the controller as a person. */
-    caller: AccessGrant | (BrowserHoldCaller & { subjectId: string }),
-    expectedPlacement: InteractionPlacement | null,
-    /** An existing session's attached profile workspace, which pins the
-     *  profile copy its controller check uses. */
-    expectedDeviceWorkspaceId: string | null,
-    expectedPlacementInstanceId: string | null,
-    operation: ChannelAOperation,
-    waitSignal: AbortSignal,
-    callback: (placement: BrowserPlacement) => Promise<T>,
-    allowOperationReplay = true,
-  ): Promise<T> {
-    if (expectedPlacement?.kind === "attached_device") {
-      waitSignal.throwIfAborted();
-      // A renewal is the control plane's own best-effort keepalive, which no
-      // agent or person waits on; a browser it cannot reach just keeps its
-      // plain idle release. Only refusals someone sees count as unavailable.
-      const unavailable = (reason: AttachedBrowserUnavailableReason) => {
-        if (!("hold" in caller)) recordAttachedBrowserUnavailable(deps.observability, reason);
-      };
-      // Personal machines are controlled only for their owner, as everywhere else.
-      const viewer =
-        "hold" in caller
-          ? {
-              accountId: caller.accountId,
-              workspaceId: sourceSession.workspaceId,
-              subjectId: caller.subjectId,
-            }
-          : await attachedBrowserViewer(deps, caller, sourceSession.workspaceId);
-      const device = await getAttachedBrowserDevice(deps.db, {
-        ...viewer,
-        deviceId: expectedPlacement.deviceId,
-        deviceWorkspaceId: expectedDeviceWorkspaceId,
-      });
-      if (device.state !== "connected") {
-        unavailable("disconnected");
-        throw attachedBrowserUnavailableError("disconnected");
-      }
-      const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
-      if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
-        unavailable("machine_unavailable");
-        throw attachedBrowserUnavailableError("machine_unavailable");
-      }
-      if (!enrollment.workspaceRoot) {
-        unavailable("no_workspace_root");
-        throw new BrowserSessionStateError(
-          "Attached browser machine has not reported an absolute workspace root",
-        );
-      }
-      const placementInstanceId = attachedEndPlacementInstanceId(
-        operation,
-        expectedPlacementInstanceId,
-        device.connectionGeneration,
-      );
-      const built = await buildSelfhostedBackendSession({
-        workspaceId: sourceSession.workspaceId,
-        // Addressed where the machine is enrolled, which can be another
-        // workspace its owner allowed it in.
-        controlWorkspaceId: enrollment.workspaceId,
-        agentId: device.enrollmentId,
-        connectionInstanceId: enrollment.connectionInstanceId,
-        workspaceRoot: enrollment.workspaceRoot,
-        relay: relayConfigFromSettings(deps.settings),
-        controlRpcFactory: () => new NatsControlRpc(async () => deps.bus.getRequestConnection()),
-        // Browser-profile generation is the physical controller fence. Epoch 0
-        // deliberately addresses the enrollment itself rather than borrowing an
-        // unrelated session routing epoch.
-        epoch: 0,
-        timeoutMs: deps.settings.sandboxSelfhostedControlTimeoutMs,
-        execTimeoutMs: deps.settings.sandboxSelfhostedExecTimeoutMs,
-        operationResourcePolicy: enrollment.operationPolicy,
-        operationResourcePolicySupported:
-          enrollment.agentCapabilities.operationResourcePolicy === true,
-        operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
-        transactionalFsWriteSupported: enrollment.agentCapabilities.transactionalFsWrite === true,
-        transactionalFsWriteMachineSupported:
-          enrollment.agentCapabilities.transactionalFsWriteMachine === true,
-        browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
-        runAsSupported: enrollment.agentCapabilities.runAs === true,
-        ...(enrollment.opStream === true && deps.bus.getOpStreamConnection
-          ? {
-              opStream: {
-                transport: new NatsOpStreamTransport(
-                  async () => deps.bus.getOpStreamConnection?.() ?? null,
-                ),
-                ...(enrollment.agentCapabilities.opRelease === true
-                  ? { outputReleaseSupported: true }
-                  : {}),
-                connectionGeneration: String(enrollment.connectionGeneration),
-              },
-            }
-          : {}),
-      });
-      waitSignal.throwIfAborted();
-      return await callback({
-        placement: expectedPlacement,
-        controllerHostSandboxGroupId: null,
-        placementInstanceId,
-        session: built.session as unknown as BrowserControlPlacementSession,
-        lease: null,
-        transport: {
-          kind: "attached_chrome",
-          deviceId: device.id,
-          connectionGeneration: placementInstanceId,
-          browserName: device.browserName,
-          browserVersion: device.browserVersion,
-        },
-        attachedDeviceWorkspaceId: device.workspaceId,
-      });
-    }
-    const runWithChannelA =
-      operation === "browser.read" ||
-      operation === "browser.action" ||
-      operation === "browser.control" ||
-      operation === "browser.attach" ||
-      operation === "browser.hold"
-        ? withChannelARead
-        : withChannelA;
-    try {
-      return await runWithChannelA(
-        channelServices,
-        {
-          accountId: caller.accountId,
-          workspaceId: sourceSession.workspaceId,
-          session: sourceSession,
-          subjectId: caller.subjectId,
-          grant: "hold" in caller ? undefined : caller,
-          waitSignal,
-          operation,
-          retryControllerTransport: operation === "browser.read" || operation === "browser.action",
-          allowOperationReplay,
-          ...(expectedPlacement?.kind === "sandbox_group" ? { managedHome: true } : {}),
-          ...(expectedPlacementInstanceId &&
-          (expectedPlacement?.kind === "sandbox_group" ||
-            expectedPlacement?.kind === "external_provider")
-            ? { retainedInstanceId: expectedPlacementInstanceId }
-            : {}),
-        },
-        async (handle) => {
-          if (expectedPlacement?.kind === "sandbox_group") {
-            if (
-              sourceSession.sandboxGroupId !== expectedPlacement.sandboxGroupId ||
-              !handle.lease?.instanceId
-            ) {
-              throw new BrowserSessionStateError("BrowserSession home placement is unavailable");
-            }
-            assertPlacementInstance(expectedPlacementInstanceId, handle.lease.instanceId);
-            return await callback({
-              placement: expectedPlacement,
-              controllerHostSandboxGroupId: expectedPlacement.sandboxGroupId,
-              placementInstanceId: handle.lease.instanceId,
-              session: handle.homeSession,
-              lease: handle.lease,
-              transport: { kind: "managed" },
-              extendDeadline: handle.extendDeadline,
-              trackControllerRequest: handle.trackControllerRequest,
-            });
-          }
-
-          if (expectedPlacement?.kind === "external_provider") {
-            if (!handle.lease?.instanceId) {
-              throw new BrowserSessionStateError(
-                "Remote BrowserSession controller placement is unavailable",
-              );
-            }
-            assertPlacementInstance(expectedPlacementInstanceId, handle.lease.instanceId);
-            return await callback({
-              placement: expectedPlacement,
-              controllerHostSandboxGroupId: sourceSession.sandboxGroupId,
-              placementInstanceId: handle.lease.instanceId,
-              session: handle.homeSession,
-              lease: handle.lease,
-              transport: externalBrowserTransport(deps, expectedPlacement),
-              extendDeadline: handle.extendDeadline,
-              trackControllerRequest: handle.trackControllerRequest,
-            });
-          }
-
-          const resolved = await handle.routingSession.prime();
-          if (expectedPlacement?.kind === "connected_machine") {
-            if (
-              resolved.kind !== "selfhosted" ||
-              resolved.sandboxId !== expectedPlacement.sandboxId
-            ) {
-              if (operation === "browser.create") {
-                throw new HTTPException(422, {
-                  message: wrongInteractionPlacementMessage(expectedPlacement.sandboxId),
-                });
-              }
-              if ("hold" in caller) {
-                throw new BrowserSessionStateError("BrowserSession source placement changed");
-              }
-              throw sourcePlacementElsewhereApiError(
-                "browser_session",
-                expectedPlacement.sandboxId,
-              );
-            }
-            const placementInstanceId = resolved.providerInstanceId ?? expectedPlacement.sandboxId;
-            assertPlacementInstance(expectedPlacementInstanceId, placementInstanceId);
-            return await callback({
-              placement: expectedPlacement,
-              controllerHostSandboxGroupId: null,
-              placementInstanceId,
-              session: resolved.session as unknown as BrowserControlPlacementSession,
-              lease: null,
-              transport: { kind: "managed" },
-              extendDeadline: handle.extendDeadline,
-              trackControllerRequest: handle.trackMachineControllerRequest,
-            });
-          }
-          if (resolved.sandboxId === null) {
-            if (!handle.lease?.instanceId) {
-              throw new BrowserSessionStateError("BrowserSession home placement is unavailable");
-            }
-            if (
-              resolved.providerInstanceId &&
-              resolved.providerInstanceId !== handle.lease.instanceId
-            ) {
-              throw new BrowserSessionStateError("BrowserSession home placement fence changed");
-            }
-            return await callback({
-              placement: {
-                kind: "sandbox_group",
-                sandboxGroupId: sourceSession.sandboxGroupId,
-              },
-              controllerHostSandboxGroupId: sourceSession.sandboxGroupId,
-              placementInstanceId: handle.lease.instanceId,
-              session: handle.homeSession,
-              lease: handle.lease,
-              transport: { kind: "managed" },
-              extendDeadline: handle.extendDeadline,
-              trackControllerRequest: handle.trackControllerRequest,
-            });
-          }
-          if (resolved.kind === "selfhosted") {
-            const placement = {
-              kind: "connected_machine" as const,
-              sandboxId: resolved.sandboxId,
-            };
-            return await callback({
-              placement,
-              controllerHostSandboxGroupId: null,
-              placementInstanceId: resolved.providerInstanceId ?? resolved.sandboxId,
-              session: resolved.session as unknown as BrowserControlPlacementSession,
-              lease: null,
-              transport: { kind: "managed" },
-              extendDeadline: handle.extendDeadline,
-              trackControllerRequest: handle.trackMachineControllerRequest,
-            });
-          }
-          throw new BrowserControlUnsupportedError(
-            "browser creation on a non-home provider sandbox is not supported",
-          );
-        },
-      );
-    } catch (error) {
-      if (operation !== "browser.create" || expectedPlacement?.kind !== "connected_machine")
-        throw error;
-      throw await wrongPlacementInsteadOfOffline(
-        error,
-        expectedPlacement.sandboxId,
-        async () =>
-          (await readActiveSandbox(deps.db, sourceSession.workspaceId, sourceSession.id))
-            ?.activeSandboxId ?? null,
-      );
-    }
-  }
-
-  async function browserRoutePreamble(
-    context: Context,
-    permission: "sessions:read" | "sessions:control" | "stream:view",
-  ): Promise<{
-    workspaceId: string;
-    grant: AccessGrant;
-    browserSessionId: string;
-  }> {
-    const workspaceId = context.req.param("workspaceId") ?? "";
-    const grant = await requireAccessGrant(context, deps, workspaceId, permission);
-    return {
-      workspaceId,
-      grant,
-      browserSessionId: requireUuidParam(context, "browserSessionId"),
-    };
-  }
-
-  function controllerOnlySession(url: string): BrowserControlPlacementSession {
-    const endpoint = exposedPortEndpointFromUrl(url);
-    return {
-      resolveExposedPort: async (port: number) => {
-        if (port !== BROWSER_CONTROL_PORT) {
-          throw new BrowserControlUnsupportedError(`cached controller cannot expose port ${port}`);
-        }
-        return endpoint;
-      },
-    };
-  }
-
-  async function cachedBrowserPlacement(
-    record: BrowserSessionControlRecord,
-  ): Promise<BrowserPlacement | null> {
-    const binding = record.session.controller;
-    const sandboxGroupId = record.controllerHostSandboxGroupId;
-    if (!binding || !sandboxGroupId) return null;
-    const lease = await readLease(deps.db, record.session.workspaceId, sandboxGroupId);
-    if (
-      !lease ||
-      (lease.liveness !== "warm" && lease.liveness !== "draining") ||
-      lease.instanceId !== binding.placementInstanceId ||
-      !lease.controllerDataPlaneUrl ||
-      !controllerCachedUrlIsUsable(lease.controllerDataPlaneUrl)
-    ) {
-      return null;
-    }
-    return {
-      placement: record.session.placement,
-      controllerHostSandboxGroupId: sandboxGroupId,
-      placementInstanceId: binding.placementInstanceId,
-      session: controllerOnlySession(lease.controllerDataPlaneUrl),
-      lease,
-      transport:
-        record.session.placement.kind === "external_provider"
-          ? externalBrowserTransport(deps, record.session.placement)
-          : { kind: "managed" },
-    };
-  }
-
-  async function cacheBrowserControllerPlacement(
-    grant: AccessGrant,
-    workspaceId: string,
-    placement: BrowserPlacement,
-  ): Promise<BrowserPlacement> {
-    const sandboxGroupId = placement.controllerHostSandboxGroupId;
-    if (
-      !sandboxGroupId ||
-      !placement.lease?.instanceId ||
-      !controllerHasCacheableDataPlane(placement.session)
-    ) {
-      return placement;
-    }
-    const endpoint = await placement.session.resolveExposedPort(BROWSER_CONTROL_PORT);
-    const url = buildStreamUrl(endpoint);
-    if (!controllerCachedUrlIsUsable(url)) return placement;
-    const lease = await recordLeaseControllerDataPlaneUrl(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      sandboxGroupId,
-      expectedEpoch: placement.lease.leaseEpoch,
-      expectedInstanceId: placement.lease.instanceId,
-      controllerDataPlaneUrl: url,
-    });
-    if (!lease) return placement;
-    if (!controllerCacheAllowsHostFetch(url)) {
-      return { ...placement, lease };
-    }
-    return { ...placement, session: controllerOnlySession(url), lease };
-  }
-
-  async function withBrowserCreationController<T>(
-    routeDeps: ApiRouteDeps,
-    grant: AccessGrant,
-    workspaceId: string,
-    placement: BrowserPlacement,
-    adminToken: string,
-    origin: string | null,
-    operation: (client: BrowserControlClient) => Promise<T>,
-  ): Promise<T> {
-    const sandboxGroupId = placement.controllerHostSandboxGroupId;
-    const cachedUrl = placement.lease?.controllerDataPlaneUrl;
-    return await withCachedController({
-      cachedUrl:
-        sandboxGroupId && cachedUrl && controllerCachedUrlIsUsable(cachedUrl) ? cachedUrl : null,
-      createCachedClient: (url) =>
-        new BrowserControlClient(controllerOnlySession(url), {
-          adminToken,
-          ...placementClientOptions(placement),
-        }),
-      prepareCachedClient: async (client) => {
-        if (origin) await client.addAllowedOrigins([origin]);
-      },
-      invalidateCachedUrl: async () => {
-        if (!sandboxGroupId || !placement.lease) return;
-        await recordLeaseControllerDataPlaneUrl(routeDeps.db, {
-          accountId: grant.accountId,
-          workspaceId,
-          sandboxGroupId,
-          expectedEpoch: placement.lease.leaseEpoch,
-          expectedInstanceId: placement.placementInstanceId,
-          controllerDataPlaneUrl: null,
-        });
-      },
-      provisionClient: async () => {
-        const { client } = await provisionBrowserControlClient(placement.session, {
-          adminToken,
-          nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
-          ...(origin ? { allowedOrigins: [origin] } : {}),
-          ...placementClientOptions(placement),
-        });
-        return client;
-      },
-      use: operation,
-    });
-  }
-
-  /** Downloads kept as workspace files for this browser, and whether no
-   * controller runs it now (so only kept downloads can be read). */
-  async function retainedDownloadsFor(
-    grant: AccessGrant,
-    workspaceId: string,
-    browserSessionId: string,
-    downloadId?: string,
-  ) {
-    const record = await getBrowserSessionControlRecord(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      browserSessionId,
-    });
-    const notRunning = record.session.lifecycle !== "active" || !record.session.controller;
-    // Kept downloads may be private to the chat's owner: authorize the chat
-    // before reading them as that owner, running or not.
-    await authorizeSourceSession(deps, grant, record.sourceSessionId, "session.read");
-    const scope = { accountId: grant.accountId, workspaceId, browserSessionId };
-    // A private chat's kept downloads are files private to its owner.
-    const owner = await getBrowserDownloadPrivateOwner(deps.db, {
-      ...scope,
-      sourceSessionId: record.sourceSessionId,
-    });
-    const downloads = await withBrowserDownloadFileOwner(owner, async () =>
-      downloadId
-        ? [await getRetainedBrowserDownload(deps.db, { ...scope, downloadId })].filter(
-            (entry) => entry !== null,
-          )
-        : await listRetainedBrowserDownloads(deps.db, scope),
-    );
-    return { notRunning, downloads };
-  }
-
-  /** Keep a running browser's completed downloads as workspace files before
-   * suspension removes its working directory. Never blocks the suspension. */
-  async function retainBrowserDownloads(
-    grant: AccessGrant,
-    workspaceId: string,
-    record: BrowserSessionControlRecord,
-    binding: NonNullable<BrowserSessionControlRecord["session"]["controller"]>,
-    placement: BrowserPlacement,
-    client: BrowserControlClient,
-    attribution: { subjectId: string | null },
-  ): Promise<void> {
-    const objectStorage = deps.objectStorage;
-    if (!objectStorage || !record.session.capabilities.downloads) return;
-    const browserSessionId = record.session.id;
-    try {
-      const source = client.sessionClient({
-        reference: { browserSessionId, controllerGeneration: binding.controllerGeneration },
-        ...deriveBrowserSessionControllerTokens({
-          rootSecret: browserAuthorityRoot(deps),
-          accountId: grant.accountId,
-          workspaceId,
-          placement: record.session.placement,
-          placementInstanceId: placement.placementInstanceId,
-          browserSessionId,
-          controllerGeneration: binding.controllerGeneration,
-          tokenGeneration: record.tokenGeneration,
-        }),
-      });
-      const result = await retainCompletedBrowserDownloads(
-        { db: deps.db, settings: deps.settings, objectStorage },
-        {
-          accountId: grant.accountId,
-          workspaceId,
-          subjectId: attribution.subjectId,
-          browserSessionId,
-          sourceSessionId: record.sourceSessionId,
-          source,
-          uploadAudience: signedUrlAudienceForPlacement(record.session.placement),
-        },
-      );
-      for (const failure of result.failed) {
-        console.warn("browser.download_retention_failed", {
-          workspaceId,
-          browserSessionId,
-          ...failure,
-        });
-      }
-    } catch (error) {
-      console.warn("browser.download_retention_failed", {
-        workspaceId,
-        browserSessionId,
-        downloadId: null,
-        error: errorMessage(error),
-      });
-    }
-  }
-
-  async function withActiveBrowserController<T>(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    browserSessionId: string,
-    authorizationOperation: SessionAuthorizationOperation,
-    channelOperation: ChannelAOperation,
-    callback: ActiveBrowserControllerCallback<T>,
-    recoverMissing = true,
-    stages?: InteractionRouteStages,
-  ): Promise<T> {
-    // The source-session check and the machine-route check that follows it
-    // prove the same live agent attempt; they share those reads. Everything
-    // from the controller call onward reads fresh.
-    return await withSessionAuthorizationReadReuse((authorizationReads) =>
-      withActiveBrowserControllerReads(
-        context,
-        grant,
-        workspaceId,
-        browserSessionId,
-        authorizationOperation,
-        channelOperation,
-        callback,
-        recoverMissing,
-        stages,
-        authorizationReads,
-      ),
-    );
-  }
-
-  async function withActiveBrowserControllerReads<T>(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    browserSessionId: string,
-    authorizationOperation: SessionAuthorizationOperation,
-    channelOperation: ChannelAOperation,
-    callback: ActiveBrowserControllerCallback<T>,
-    recoverMissing: boolean,
-    stages: InteractionRouteStages | undefined,
-    authorizationReads: { handOffToToolDispatch(): void },
-  ): Promise<T> {
-    try {
-      const record = await getBrowserSessionControlRecord(deps.db, {
-        accountId: grant.accountId,
-        workspaceId,
-        browserSessionId,
-      });
-      stages?.mark("record");
-      // A Connected Machine (or any placement without a cached controller URL)
-      // always needs the source session; read it alongside authorization. A
-      // denial still wins, and the session is only used once authorized.
-      const sourceSessionNeeded =
-        record.session.placement?.kind === "connected_machine" ||
-        !record.controllerHostSandboxGroupId;
-      const [authorized, sourceRead] = await Promise.allSettled([
-        authorizeSourceSession(deps, grant, record.sourceSessionId, authorizationOperation),
-        sourceSessionNeeded
-          ? requireSourceSession(deps, workspaceId, record.sourceSessionId)
-          : Promise.resolve(null),
-      ]);
-      if (authorized.status === "rejected") throw authorized.reason;
-      if (sourceRead.status === "rejected") throw sourceRead.reason;
-      const sourceAuthorization = authorized.value;
-      stages?.mark("authorize");
-      let sourceSession: Session | null = sourceRead.value;
-      if (record.session.placement?.kind === "connected_machine") {
-        if (sourceSession) {
-          sourceSession = await browserRouteSession(
-            deps,
-            grant,
-            record,
-            sourceSession,
-            authorizationOperation,
-          );
-        }
-        if (sourceSession?.activeSandboxId !== record.session.placement.sandboxId) {
-          throw sourcePlacementElsewhereApiError(
-            "browser_session",
-            record.session.placement.sandboxId,
-          );
-        }
-      }
-      stages?.mark("source_session");
-      if (record.session.lifecycle !== "active" || !record.session.controller) {
-        throw new BrowserSessionStateError("BrowserSession is not active");
-      }
-      const binding = record.session.controller;
-      const admitted = await touchBrowserSessionController(deps.db, {
-        accountId: grant.accountId,
-        workspaceId,
-        browserSessionId,
-        controllerGeneration: binding.controllerGeneration,
-      });
-      if (!admitted) {
-        throw new BrowserSessionStateError("BrowserSession controller authority changed");
-      }
-      stages?.mark("control");
-      const safelyReplayable =
-        browserSessionStorageMode(record.session) !== "ephemeral_context" &&
-        (channelOperation === "browser.read" || channelOperation === "browser.action");
-      let controllerTransportFailed = false;
-      const controllerRecoveryState = { attempted: false };
-      const run = async (
-        placement: BrowserPlacement,
-        provisionedClient?: BrowserControlClient,
-      ): Promise<T> => {
-        authorizationReads.handOffToToolDispatch();
-        // An active binding already proves browserd was provisioned. Reusing
-        // it avoids restarting/checking the sidecar on every live input.
-        const client = provisionedClient ?? connectController(deps, grant, record, placement);
-        const tokens = deriveBrowserSessionControllerTokens({
-          rootSecret: browserAuthorityRoot(deps),
-          accountId: grant.accountId,
-          workspaceId,
-          placement: record.session.placement,
-          placementInstanceId: placement.placementInstanceId,
-          browserSessionId,
-          controllerGeneration: binding.controllerGeneration,
-          tokenGeneration: record.tokenGeneration,
-        });
-        const controller = {
-          client,
-          sessionClient: client.sessionClient({
-            reference: {
-              browserSessionId,
-              controllerGeneration: binding.controllerGeneration,
-            },
-            ...tokens,
-          }),
-          record,
-          binding,
-          placement,
-          sourceAuthorization,
-        };
-        let result: T;
-        try {
-          result = await callback(controller);
-        } catch (error) {
-          if (
-            browserSessionStorageMode(record.session) === "ephemeral_context" &&
-            (isMissingBrowserControllerSession(error) ||
-              (error instanceof BrowserControlRequestError &&
-                error.error.code === "controller_lost"))
-          ) {
-            const retired = await markEphemeralBrowserSessionLost(deps.db, {
-              accountId: grant.accountId,
-              workspaceId,
-              browserSessionId,
-              controllerGeneration: binding.controllerGeneration,
-            });
-            if (retired)
-              await releaseInteractionHolder(
-                deps,
-                grant,
-                workspaceId,
-                browserSessionId,
-                record.controllerHostSandboxGroupId,
-              );
-            throw new BrowserSessionStateError(
-              "Ephemeral browser context was lost; create a new BrowserSession. No identity or operation was replayed.",
-            );
-          }
-          if (!recoverMissing || !isMissingBrowserControllerSession(error)) throw error;
-          await recoverActiveBrowserController(
-            deps,
-            grant,
-            record,
-            binding,
-            placement,
-            client,
-            tokens,
-            authorizationOperation,
-          );
-          result = await callback(controller);
-        }
-        return result;
-      };
-      const cached = await cachedBrowserPlacement(record);
-      stages?.mark("placement_cache");
-      if (cached) {
-        try {
-          return await run(cached);
-        } catch (error) {
-          if (!safelyReplayable || !isRetryableControllerTransport(error)) {
-            throw error;
-          }
-          controllerTransportFailed = true;
-          await recordLeaseControllerDataPlaneUrl(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            sandboxGroupId: cached.controllerHostSandboxGroupId!,
-            expectedEpoch: cached.lease!.leaseEpoch,
-            expectedInstanceId: cached.placementInstanceId,
-            controllerDataPlaneUrl: null,
-          }).catch(() => null);
-        }
-      }
-
-      sourceSession ??= await requireSourceSession(deps, workspaceId, record.sourceSessionId);
-      return await withBrowserPlacement(
-        sourceSession,
-        grant,
-        record.session.placement,
-        record.deviceWorkspaceId,
-        binding.placementInstanceId,
-        channelOperation,
-        context.req.raw.signal,
-        async (placement) => {
-          stages?.mark("placement_resolve");
-          const use = async () => {
-            const cachedPlacement = await cacheBrowserControllerPlacement(
-              grant,
-              workspaceId,
-              placement,
-            ).catch(() => placement);
-            stages?.mark("placement_cache_write");
-            return await run(cachedPlacement);
-          };
-          if (browserSessionStorageMode(record.session) === "ephemeral_context") return await use();
-          return await withControllerTransportRecovery({
-            channelOperation,
-            placementKind: placement.placement.kind,
-            recoveryState: controllerRecoveryState,
-            transportAlreadyFailed: controllerTransportFailed,
-            use,
-            admitRecovery: async () => {
-              if (
-                !(await touchBrowserSessionController(deps.db, {
-                  accountId: grant.accountId,
-                  workspaceId,
-                  browserSessionId,
-                  controllerGeneration: binding.controllerGeneration,
-                }))
-              ) {
-                throw new BrowserSessionStateError("BrowserSession controller authority changed");
-              }
-            },
-            recover: async () => {
-              // Provision and restore through the original exec-capable session;
-              // the cached tunnel alone cannot start browserd or its display.
-              const client = await provisionController(
-                deps,
-                grant,
-                record,
-                placement,
-                requestOrigin(context, deps.settings),
-              );
-              await cacheBrowserControllerPlacement(grant, workspaceId, placement).catch(
-                () => placement,
-              );
-              return await run(placement, client);
-            },
-          });
-        },
-        browserSessionStorageMode(record.session) !== "ephemeral_context",
-      );
-    } catch (error) {
-      throw browserRouteError(error, interactionControlRequestFor(channelOperation));
-    }
-  }
-
   /** See `interactionControllerGone`: a removed machine, or a Chrome profile
    * that is disconnected, restarted, gone or no longer reachable here; a
    * managed browser on a machine that is only offline waits. */
@@ -5046,535 +5709,28 @@ export function registerBrowserSessionRoutes(
         : placement,
     );
   }
+}
 
-  /**
-   * A controller restart (an agent update, a crash) forgets its live browsers
-   * while their private profiles stay on disk. Every use relaunches such a
-   * browser from that working copy, but suspension captures through the
-   * controller and would otherwise record the browser as lost, discarding a
-   * profile that was intact. Reach the controller the way a use does first,
-   * so suspension saves what the browser actually had. A browser that cannot
-   * be recovered falls through to suspension, which records the loss as
-   * before.
-   */
-  async function recoverRestartedBrowserControllerBeforeSuspend(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    before: BrowserSessionControlRecord,
-  ): Promise<void> {
-    if (
-      before.session.lifecycle !== "active" ||
-      !before.session.controller ||
-      browserSessionStorageMode(before.session) !== "private_profile"
-    ) {
-      return;
-    }
-    try {
-      await withActiveBrowserController(
-        context,
-        grant,
-        workspaceId,
-        before.session.id,
-        "session.control",
-        "browser.read",
-        async ({ sessionClient }) => {
-          await sessionClient.listTargets();
-        },
-      );
-    } catch (error) {
-      console.warn("browser.suspend_controller_recovery_failed", {
-        workspaceId,
-        browserSessionId: before.session.id,
-        failure: interactionFailure(error),
-      });
-    }
-  }
-
-  async function recoverActiveBrowserController(
-    routeDeps: ApiRouteDeps,
-    grant: AccessGrant,
-    record: BrowserSessionControlRecord,
-    binding: NonNullable<BrowserSessionControlRecord["session"]["controller"]>,
-    placement: BrowserPlacement,
-    client: BrowserControlClient,
-    tokens: ReturnType<typeof deriveBrowserSessionControllerTokens>,
-    authorizationOperation: SessionAuthorizationOperation,
-  ): Promise<void> {
-    if (browserSessionStorageMode(record.session) === "ephemeral_context") {
-      throw new BrowserSessionStateError(
-        "Ephemeral browser context was lost; create a new BrowserSession. Its identity and operations cannot be restored or replayed.",
-      );
-    }
-    const transport = browserRuntimeTransport(record.session, placement.transport);
-    const recoverWorkingDirectory =
-      transport.kind === "managed" &&
-      transport.engine === "chromium" &&
-      !transport.ephemeralPartition &&
-      browserSessionStorageMode(record.session) === "private_profile";
-    if (recoverWorkingDirectory) {
-      // Missing controller memory cannot admit a stale source, token, placement
-      // or route snapshot. Reuse the existing durable authority before recovery.
-      await authorizeSourceSession(
-        routeDeps,
-        grant,
-        record.sourceSessionId,
-        authorizationOperation,
-      );
-      const current = await getBrowserSessionControlRecord(routeDeps.db, {
-        accountId: grant.accountId,
-        workspaceId: record.session.workspaceId,
-        browserSessionId: record.session.id,
-      });
-      if (
-        current.sourceSessionId !== record.sourceSessionId ||
-        current.session.lifecycle !== "active" ||
-        current.session.controller?.controllerGeneration !== binding.controllerGeneration ||
-        current.session.controller.placementInstanceId !== placement.placementInstanceId ||
-        current.session.controller.controllerId !== binding.controllerId ||
-        current.tokenGeneration !== record.tokenGeneration ||
-        !sameInteractionPlacement(current.session.placement, record.session.placement) ||
-        current.session.driverId !== record.session.driverId ||
-        current.session.engine !== record.session.engine ||
-        current.session.headless !== record.session.headless ||
-        current.session.linkedComputerSessionId !== record.session.linkedComputerSessionId ||
-        current.session.networkRouteId !== record.session.networkRouteId ||
-        JSON.stringify(current.networkRouteAuthority) !==
-          JSON.stringify(record.networkRouteAuthority)
-      ) {
-        throw new BrowserSessionStateError("BrowserSession controller authority changed");
-      }
-      if (record.session.placement.kind === "connected_machine") {
-        const source = await browserRouteSession(
-          routeDeps,
-          grant,
-          record,
-          await requireSourceSession(routeDeps, record.session.workspaceId, record.sourceSessionId),
-          authorizationOperation,
-        );
-        if (source.activeSandboxId !== record.session.placement.sandboxId) {
-          throw sourcePlacementElsewhereApiError(
-            "browser_session",
-            record.session.placement.sandboxId,
-          );
-        }
-      }
-    }
-    const linkedComputer = await ensureLinkedComputerController(
-      routeDeps,
-      grant,
-      record.session,
-      placement,
-      client,
-    );
-    const networkRoute = await resolveActiveBrowserNetworkRouteLaunch({
-      deps: routeDeps,
-      grant,
-      record,
-      placement: placement.placement,
-    });
-    try {
-      await ensureHeadedBrowserDisplayStack(
-        placement.session,
-        record.session.headless,
-        linkedComputer !== null,
-      );
-      if (
-        recoverWorkingDirectory &&
-        !(await touchBrowserSessionController(routeDeps.db, {
-          accountId: grant.accountId,
-          workspaceId: record.session.workspaceId,
-          browserSessionId: record.session.id,
-          controllerGeneration: binding.controllerGeneration,
-        }))
-      ) {
-        throw new BrowserSessionStateError("BrowserSession controller authority changed");
-      }
-      const recovered = await client.createSession({
-        browserSessionId: record.session.id,
-        controllerGeneration: binding.controllerGeneration,
-        tokenGeneration: record.tokenGeneration,
-        ...tokens,
-        headed: !record.session.headless,
-        transport,
-        ...(recoverWorkingDirectory ? { recoverExistingWorkingDirectory: true } : {}),
-        ...(linkedComputer ? { linkedComputer } : {}),
-        ...(networkRoute ? { networkRoute } : {}),
-      });
-      // A relaunch can land in another environment (for example after the
-      // agent restarted outside the desktop session), so store the display
-      // this launch reports rather than keeping the previous one. The browser
-      // is already recovered, so a failed write only leaves the old report.
-      await recordBrowserSessionDisplay(routeDeps.db, {
-        accountId: grant.accountId,
-        workspaceId: record.session.workspaceId,
-        browserSessionId: record.session.id,
-        controllerGeneration: binding.controllerGeneration,
-        display: recovered.display ?? null,
-      }).catch((error: unknown) => {
-        console.warn("browser.recovered_display_record_failed", {
-          browserSessionId: record.session.id,
-          controllerGeneration: binding.controllerGeneration,
-          failure: interactionFailure(error),
-        });
-      });
-    } catch (error) {
-      console.error("browser controller recovery failed", {
-        browserSessionId: record.session.id,
-        controllerGeneration: binding.controllerGeneration,
-        failure: interactionFailure(error),
-      });
-      throw error;
-    }
-  }
-
-  /** Continue an expired resume on its retained controller generation when the
-   * controller still holds that generation's own working copy (a resident
-   * browser, or its preserved profile and launch receipt after the controller
-   * restarted). The controller's existing same-generation recovery adopts or
-   * relaunches it from that directory, so the record, its history and the
-   * possibly newer working profile all survive. When the browser cannot be
-   * continued this way it returns why, leaving the record unchanged for the
-   * settle-and-restore path. */
-  async function continueExpiredBrowserResume(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    browserSessionId: string,
-    operationId: string,
-  ): Promise<ExpiredBrowserResumeContinuation> {
-    const expired = await getExpiredBrowserSessionResume(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      browserSessionId,
-    });
-    if (!expired?.controllerGeneration) return { unavailable: null };
-    const controllerGeneration = expired.controllerGeneration;
-    const record = await getBrowserSessionControlRecord(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      browserSessionId,
-    });
-    const retained = record.session.controller;
-    // A restarted controller's binding was cleared when its suspension failed;
-    // the generation of that suspension still owns the working copy.
-    if (retained ? retained.controllerGeneration !== controllerGeneration : expired.settleable) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
-    }
-    // Only a private profile has a working copy the controller can adopt.
-    if (browserSessionStorageMode(record.session) !== "private_profile") {
-      return { unavailable: "It kept no private profile to continue" };
-    }
-    const rootSecret = browserAuthorityRoot(deps);
-    const sourceSession = await browserRouteSession(
-      deps,
-      grant,
-      record,
-      await requireSourceSession(deps, workspaceId, record.sourceSessionId),
-      "session.control",
-    );
-    if (
-      record.session.placement.kind === "connected_machine" &&
-      sourceSession.activeSandboxId !== record.session.placement.sandboxId
-    ) {
-      return {
-        unavailable:
-          "The chat that created it is no longer attached to the machine the browser ran on",
-      };
-    }
-    return await withBrowserPlacement(
-      sourceSession,
-      grant,
-      record.session.placement,
-      record.deviceWorkspaceId,
-      retained?.placementInstanceId ?? null,
-      "browser.resume",
-      context.req.raw.signal,
-      async (placement): Promise<ExpiredBrowserResumeContinuation> => {
-        const binding = retained ?? {
-          controllerId: "opengeni-browserd",
-          controllerGeneration,
-          placementInstanceId: placement.placementInstanceId,
-        };
-        const transport = browserRuntimeTransport(record.session, placement.transport);
-        if (
-          transport.kind !== "managed" ||
-          transport.engine !== "chromium" ||
-          transport.ephemeralPartition
-        ) {
-          return { unavailable: "Its browser keeps no working copy that can be continued" };
-        }
-        const client = await provisionController(
-          deps,
-          grant,
-          record,
-          placement,
-          requestOrigin(context, deps.settings),
-        );
-        let linkedComputer: Awaited<ReturnType<typeof ensureLinkedComputerController>>;
-        try {
-          linkedComputer = await ensureLinkedComputerController(
-            deps,
-            grant,
-            record.session,
-            placement,
-            client,
-          );
-        } catch (error) {
-          // Its working copy was launched on a desktop that is gone.
-          if (error instanceof BrowserSessionStateError) {
-            return { unavailable: "The desktop it was launched on is gone" };
-          }
-          throw error;
-        }
-        const networkRoute = await resolveActiveBrowserNetworkRouteLaunch({
-          deps,
-          grant,
-          record,
-          placement: placement.placement,
-        });
-        const tokens = deriveBrowserSessionControllerTokens({
-          rootSecret,
-          accountId: grant.accountId,
-          workspaceId,
-          browserSessionId,
-          placement: placement.placement,
-          placementInstanceId: placement.placementInstanceId,
-          controllerGeneration: binding.controllerGeneration,
-          tokenGeneration: record.tokenGeneration,
-        });
-        const interactionHeld = await ensureInteractionHolder(
-          deps,
-          grant,
-          sourceSession,
-          browserSessionId,
-          placement,
-          context.req.raw.signal,
-        );
-        const release = async () => {
-          if (!interactionHeld) return;
-          await releaseInteractionHolder(
-            deps,
-            grant,
-            workspaceId,
-            browserSessionId,
-            placement.controllerHostSandboxGroupId,
-          ).catch(() => undefined);
-        };
-        const adopted: {
-          result: Awaited<ReturnType<BrowserControlClient["createSession"]>> | null;
-        } = { result: null };
-        try {
-          await withInteractionHolderHeartbeat(
-            deps,
-            {
-              grant,
-              workspaceId,
-              sandboxGroupId: placement.controllerHostSandboxGroupId,
-              holderId: interactionHolderId(browserSessionId),
-              operationId,
-              // This operation is recorded only after the controller adopts
-              // the working copy; until then the expired resume holds authority.
-              continuesExpiredBrowserResume: true,
-              resourceId: browserSessionId,
-              controllerGeneration: binding.controllerGeneration,
-            },
-            async () => {
-              await ensureHeadedBrowserDisplayStack(
-                placement.session,
-                record.session.headless,
-                linkedComputer !== null,
-              );
-              adopted.result = await client.createSession({
-                browserSessionId,
-                controllerGeneration: binding.controllerGeneration,
-                tokenGeneration: record.tokenGeneration,
-                ...tokens,
-                headed: !record.session.headless,
-                transport,
-                recoverExistingWorkingDirectory: true,
-                ...(linkedComputer ? { linkedComputer } : {}),
-                ...(networkRoute ? { networkRoute } : {}),
-              });
-            },
-          );
-        } catch (error) {
-          // The controller proves no adoptable working copy for this generation
-          // (none was completed, or its authority or profile changed): leave
-          // the record for the settle-and-restore path.
-          if (
-            isDefiniteBrowserControllerFailure(error) &&
-            error instanceof BrowserControlRequestError &&
-            error.error.code === "resource_unavailable"
-          ) {
-            await release();
-            console.warn("browser working copy could not be continued", {
-              browserSessionId,
-              controllerGeneration: binding.controllerGeneration,
-              failure: interactionFailure(error),
-            });
-            return { unavailable: error.error.message };
-          }
-          throw error;
-        }
-        return {
-          continued: await continueExpiredBrowserSessionResume(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            browserSessionId,
-            operationId,
-            actorSubjectId: grant.subjectId,
-            controller: binding,
-            display: adopted.result?.display ?? null,
-          }),
-        };
-      },
-    );
-  }
-
-  /** End the retained controller generation of an expired resume and return
-   * the browser to suspended. Other lost browsers are left unchanged so the
-   * normal resume preparation refuses them. */
-  async function settleExpiredBrowserResume(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    browserSessionId: string,
-    unavailable: string | null,
-  ): Promise<void> {
-    const expired = await getExpiredBrowserSessionResume(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      browserSessionId,
-    });
-    if (!expired) return;
-    if (!expired.settleable) {
-      // It ran past its checkpoint, so returning it to that checkpoint would
-      // silently discard newer state.
-      throw new BrowserSessionStateError(
-        unavailable
-          ? `BrowserSession was lost when its controller restarted, and its working copy could not be recovered. ${unavailable}`
-          : "BrowserSession was lost when its controller restarted, and its working copy could not be recovered",
-      );
-    }
-    const record = await getBrowserSessionControlRecord(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      browserSessionId,
-    });
-    const binding = record.session.controller;
-    if ((binding?.controllerGeneration ?? null) !== expired.controllerGeneration) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
-    }
-    if (binding) {
-      browserAuthorityRoot(deps);
-      const sourceSession = await browserRouteSession(
-        deps,
-        grant,
-        record,
-        await requireSourceSession(deps, workspaceId, record.sourceSessionId),
-        "session.control",
-      );
-      await withBrowserPlacement(
-        sourceSession,
-        grant,
-        record.session.placement,
-        record.deviceWorkspaceId,
-        binding.placementInstanceId,
-        "browser.resume",
-        context.req.raw.signal,
-        async (placement) => {
-          const client = await provisionController(
-            deps,
-            grant,
-            record,
-            placement,
-            requestOrigin(context, deps.settings),
-          );
-          // A resident or provably never-completed launch is ended exactly; an
-          // interrupted launch whose profile no browser runs is set aside
-          // intact; a launch that completed (adoptable) or whose profile may
-          // be in use stays preserved and refuses this resume.
-          await endExpiredResumeSettingAsideInterruptedLaunch(client, {
-            browserSessionId,
-            controllerGeneration: binding.controllerGeneration,
-          });
-        },
-      );
-    }
-    await settleExpiredBrowserSessionResume(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      browserSessionId,
-      expectedControllerGeneration: expired.controllerGeneration,
-    });
-    await releaseInteractionHolder(
-      deps,
-      grant,
-      workspaceId,
-      browserSessionId,
-      record.controllerHostSandboxGroupId,
-    ).catch(() => undefined);
-  }
-
-  async function finishSuspendedBrowserControllerCleanup(
-    context: Context,
-    grant: AccessGrant,
-    workspaceId: string,
-    browserSessionId: string,
-  ): Promise<void> {
-    const record = await getBrowserSessionControlRecord(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      browserSessionId,
-    });
-    if (record.session.lifecycle !== "suspended") {
-      throw new BrowserSessionStateError("BrowserSession is not suspended");
-    }
-    const binding = record.session.controller;
-    if (binding) {
-      const sourceSession = await browserRouteSession(
-        deps,
-        grant,
-        record,
-        await requireSourceSession(deps, workspaceId, record.sourceSessionId),
-        "session.control",
-      );
-      await withBrowserPlacement(
-        sourceSession,
-        grant,
-        record.session.placement,
-        record.deviceWorkspaceId,
-        binding.placementInstanceId,
-        "browser.suspend",
-        context.req.raw.signal,
-        async (placement) => {
-          const client = await provisionController(
-            deps,
-            grant,
-            record,
-            placement,
-            requestOrigin(context, deps.settings),
-          );
-          await endCapturedBrowserController(client, browserSessionId, binding);
-          await clearSuspendedBrowserSessionController(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            browserSessionId,
-            expectedControllerGeneration: binding.controllerGeneration,
-          });
-        },
-      );
-    }
-    await releaseInteractionHolder(
-      deps,
-      grant,
-      workspaceId,
-      browserSessionId,
-      record.controllerHostSandboxGroupId,
-    );
-  }
-
+export function registerBrowserSessionRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  options: { interactionSecrets?: InteractionSecretsPort | null } = {},
+): { renewBrowserHolds: () => Promise<BrowserHoldRenewal> } {
+  const placements = createBrowserPlacements(deps, options);
+  const controllers = createActiveBrowserControllers(deps, placements);
+  const suspension = createBrowserSuspension(deps, placements, controllers);
+  const { withBrowserPlacement, cachedBrowserPlacement } = placements;
+  registerBrowserCollectionRoutes(app, deps, placements, suspension);
+  registerBrowserTargetRoutes(app, deps, placements, controllers);
+  registerBrowserDownloadRoutes(app, deps, placements, controllers);
+  registerBrowserRecordingRoutes(app, deps, placements, controllers);
+  registerBrowserObservationRoutes(app, deps, placements, controllers);
+  registerBrowserActionRoutes(app, deps, placements, controllers);
+  registerBrowserAuthRunRoutes(app, deps, placements, controllers);
+  registerBrowserOperationRoutes(app, deps, placements, controllers);
+  registerBrowserLifecycleRoutes(app, deps, placements, controllers, suspension);
+  registerBrowserWorkingCopyRoutes(app, deps, placements, controllers);
+  registerBrowserEndRoutes(app, deps, placements);
   /**
    * Renews the hold on every browser an agent session holds right now (see
    * `listAgentHeldBrowserSessions`): each controller keeps its browser

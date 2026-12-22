@@ -394,7 +394,35 @@ function workspacePageRequest(
   return { ...(size === undefined ? {} : { limit: size }), cursor: cursor || null };
 }
 
-export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
+/**
+ * A workspace an organization API key creates is managed by the product
+ * that holds the key: Opengeni Console lists it, and its end users'
+ * sessions there are reviewable by the organization's owners and admins.
+ * A marker only; failing to write it never fails the creation.
+ */
+async function markProductManagedWorkspace(
+  routeDeps: ApiRouteDeps,
+  context: AccessContext,
+  accountId: string,
+  workspaceId: string,
+): Promise<void> {
+  if (!context.subjectId.startsWith("api_key:")) return;
+  const apiKeyId = context.subjectId.slice("api_key:".length);
+  try {
+    await markWorkspaceManagedByApiKey(routeDeps.db, {
+      accountId,
+      workspaceId,
+      apiKeyId: /^[0-9a-f-]{36}$/i.test(apiKeyId) ? apiKeyId : null,
+    });
+  } catch (error) {
+    console.warn("[console] could not mark a key-created workspace as managed", {
+      workspaceId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/external-members", async (c) => {
     // Validate at the HTTP boundary so a malformed body is a 400, not a raw
     // schema error from the application layer.
@@ -404,6 +432,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       await addExternalWorkspaceMemberForRequest(c, deps, c.req.param("workspaceId"), body),
     );
   });
+
   app.get("/v1/access/me", async (c) => {
     return c.json(await requireAccessContext(c, deps));
   });
@@ -500,34 +529,6 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       ),
     );
   });
-
-  /**
-   * A workspace an organization API key creates is managed by the product
-   * that holds the key: Opengeni Console lists it, and its end users'
-   * sessions there are reviewable by the organization's owners and admins.
-   * A marker only; failing to write it never fails the creation.
-   */
-  async function markProductManagedWorkspace(
-    routeDeps: ApiRouteDeps,
-    context: AccessContext,
-    accountId: string,
-    workspaceId: string,
-  ): Promise<void> {
-    if (!context.subjectId.startsWith("api_key:")) return;
-    const apiKeyId = context.subjectId.slice("api_key:".length);
-    try {
-      await markWorkspaceManagedByApiKey(routeDeps.db, {
-        accountId,
-        workspaceId,
-        apiKeyId: /^[0-9a-f-]{36}$/i.test(apiKeyId) ? apiKeyId : null,
-      });
-    } catch (error) {
-      console.warn("[console] could not mark a key-created workspace as managed", {
-        workspaceId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
 
   app.put("/v1/workspaces/external", async (c) => {
     const context = await requireAccessContext(c, deps);
@@ -728,7 +729,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
     return c.json(Workspace.parse(workspace));
   });
+}
 
+function registerWorkspaceSettingsRoutes(app: Hono, deps: ApiRouteDeps): void {
   // Read is via GET /v1/workspaces/:workspaceId (Workspace.settings). This PATCH
   // deep-merges (top-level) a settings patch, preserving unknown/future keys.
   app.patch("/v1/workspaces/:workspaceId/settings", async (c) => {
@@ -843,7 +846,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     await setWorkspaceMemberExecutionDefault(deps.db, { ...access, target: parsed.target });
     return c.json(MemberDefaultExecutionTarget.parse({ target: parsed.target, usable: true }));
   });
+}
 
+function registerModelCatalogRoutes(app: Hono, deps: ApiRouteDeps): void {
   // Per-workspace model/provider availability policy (the HARD blocker over
   // which providers/models may serve a turn at all). Absent row reads as
   // unrestricted {null, null}. No Azure AD credential resolver is wired here,
@@ -1139,7 +1144,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       }),
     );
   });
+}
 
+function registerCustomModelRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/gateway-custom-models", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
@@ -1587,7 +1594,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     return c.body(null, 204);
   });
+}
 
+function registerRealtimeModelCatalogRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/realtime-model-catalog", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
@@ -1835,7 +1844,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     c.header("cache-control", "private, no-store");
     return c.json(WorkspaceRealtimeModelCatalogResponse.parse({ models: withVoiceSettings }));
   });
+}
 
+function registerModelPolicyRoutes(app: Hono, deps: ApiRouteDeps): void {
   // The policy the workspace runs with and where it comes from: its own
   // saved policy, else its organization's default, else no restriction.
   app.get("/v1/workspaces/:workspaceId/model-policy", async (c) => {
@@ -1878,7 +1889,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
     return c.json(await workspaceModelPolicyResponse(deps, workspaceId));
   });
+}
 
+function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/pause-timer", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireWorkspaceSettingsGrant(c, deps, workspaceId);
@@ -2002,7 +2015,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       },
     );
   });
+}
 
+function registerDefaultRigRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.put("/v1/workspaces/:workspaceId/default-rig", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "rigs:manage");
@@ -2033,7 +2048,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
     return c.body(null, 204);
   });
+}
 
+function registerWorkspaceMemberRoutes(app: Hono, deps: ApiRouteDeps): void {
   // --- Members ("People with access") ---------------------------------------
 
   app.get("/v1/workspaces/:workspaceId/members", async (c) => {
@@ -2224,6 +2241,18 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
     return c.body(null, 204);
   });
+}
+
+export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
+  registerWorkspaceCollectionRoutes(app, deps);
+  registerWorkspaceSettingsRoutes(app, deps);
+  registerModelCatalogRoutes(app, deps);
+  registerCustomModelRoutes(app, deps);
+  registerRealtimeModelCatalogRoutes(app, deps);
+  registerModelPolicyRoutes(app, deps);
+  registerWorkspaceControlRoutes(app, deps);
+  registerDefaultRigRoutes(app, deps);
+  registerWorkspaceMemberRoutes(app, deps);
 }
 
 async function workspaceModelPolicyResponse(

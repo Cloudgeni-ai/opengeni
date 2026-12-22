@@ -181,23 +181,22 @@ async function requireConnectAuthorization(
   });
 }
 
-/** Shared durable setup entry. Provider completion is distinct from
- * subsequent preview/install; never report an OAuth token as a ready integration. */
-export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
-  const canReadAttempt = (
-    permissions: Parameters<typeof hasPermission>[0],
-    attempt: Parameters<typeof connectSetupPermission>[0],
-  ) => {
-    const providerId = attempt.providerId;
-    return ["x", "reddit", "mcp-install"].includes(providerId)
-      ? hasPermission(permissions, "workspace:read")
-      : providerId === "github-app"
-        ? hasPermission(permissions, "github:use") || hasPermission(permissions, "github:manage")
-        : hasPermission(permissions, "connections:read") ||
-          // One's own sign-in attempt is readable with the permission that started it.
-          (connectSetupPermission(attempt) === "connections:personal" &&
-            hasPermission(permissions, "connections:personal"));
-  };
+const canReadAttempt = (
+  permissions: Parameters<typeof hasPermission>[0],
+  attempt: Parameters<typeof connectSetupPermission>[0],
+) => {
+  const providerId = attempt.providerId;
+  return ["x", "reddit", "mcp-install"].includes(providerId)
+    ? hasPermission(permissions, "workspace:read")
+    : providerId === "github-app"
+      ? hasPermission(permissions, "github:use") || hasPermission(permissions, "github:manage")
+      : hasPermission(permissions, "connections:read") ||
+        // One's own sign-in attempt is readable with the permission that started it.
+        (connectSetupPermission(attempt) === "connections:personal" &&
+          hasPermission(permissions, "connections:personal"));
+};
+
+function registerConnectCatalogRoute(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/connect/catalog", async (c) => {
     const authorization = await requireAccessGrantAuthorization(
       c,
@@ -525,6 +524,9 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       ),
     );
   });
+}
+
+function registerConnectAccountsRoute(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/connect/accounts", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const { grant } = await requireAccessGrantAuthorization(c, deps, workspaceId, "workspace:read");
@@ -724,10 +726,14 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       }),
     ]);
   });
+}
+
+function registerAdvanceConnectAttemptRoute(app: Hono, deps: ApiRouteDeps): void {
   const transport = createPinnedIntegrationTransport({
     network: deps.settings,
     ...(deps.apiIntegrationSourceFetch ? { fetchImpl: deps.apiIntegrationSourceFetch } : {}),
   });
+
   app.post("/v1/workspaces/:workspaceId/connect/attempts/:attemptId/advance", async (c) => {
     const input = await parseRequestJson(c, AdvanceConnectRequest);
     const action = input.action;
@@ -1520,6 +1526,9 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       }),
     );
   });
+}
+
+function registerCancelConnectAttemptRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/connect/attempts/:attemptId/cancel", async (c) => {
     const input = await parseRequestJson(c, ConnectOperationRequest);
     const workspaceId = c.req.param("workspaceId");
@@ -1577,10 +1586,14 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       }),
     );
   });
+
   // Public and content-free: the sign-in popup's last page (finishInPopup).
   app.get(CONNECT_FINISHED_PATH, () =>
     connectFinishedPage(parseConnectResultPageTextJson(deps.settings.connectResultPageTextJson)),
   );
+}
+
+function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/connect/attempts", async (c) => {
     if (!deps.settings.integrationsEnabled)
       throw new HTTPException(403, { message: "integrations disabled" });
@@ -2300,6 +2313,9 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       })(),
     );
   });
+}
+
+function registerConnectAttemptReadRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/connect/attempts", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
@@ -2313,6 +2329,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       ),
     );
   });
+
   // Finishes the caller's built-in integration setups that saved an account
   // but never added its tools (the app was closed before the last step),
   // with exactly the caller's own rights. The app calls it when Capabilities
@@ -2333,6 +2350,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
     return c.json(await finishUnfinishedCuratedSetups(deps, actor.scope, finishPermissions));
   });
+
   app.get("/v1/workspaces/:workspaceId/connect/attempts/:attemptId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
@@ -2344,4 +2362,15 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       throw new HTTPException(403, { message: "Connect read permission required" });
     return c.json(attempt);
   });
+}
+
+/** Shared durable setup entry. Provider completion is distinct from
+ * subsequent preview/install; never report an OAuth token as a ready integration. */
+export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
+  registerConnectCatalogRoute(app, deps);
+  registerConnectAccountsRoute(app, deps);
+  registerAdvanceConnectAttemptRoute(app, deps);
+  registerCancelConnectAttemptRoutes(app, deps);
+  registerCreateConnectAttemptRoute(app, deps);
+  registerConnectAttemptReadRoutes(app, deps);
 }

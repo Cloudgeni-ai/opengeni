@@ -534,173 +534,20 @@ type RuntimeRequest = {
   domain: string;
 };
 
-export function registerSiteRuntimeRoutes(app: Hono, deps: ApiRouteDeps): void {
+/** This Site's viewer (`user:<subject>` or `guest:<visitor>`) as Site Data and Site SQL see it. */
+const publishedViewer = (
+  host: SiteRuntimeHost & { versionId: string },
+  viewer: SiteRuntimeViewer,
+): PublishedSiteDataViewer =>
+  sitePublishedDataViewer(host, viewer.principal, viewer.kind === "guest", {
+    access: viewer.kind,
+    email: viewer.email,
+  });
+
+/** State and helpers that several of the route groups below share. */
+function createSiteViewerAccess(app: Hono, deps: ApiRouteDeps) {
   const dispatch = async (request: Request): Promise<Response> =>
     await app.fetch(markLocalInternalDispatch(request));
-  // Lifecycle cancellation is a native internal command, never viewer dispatch.
-  setSitePublishingCancellation(deps.settings, (input) => cancelPublishedSiteSession(deps, input));
-
-  /**
-   * Every site-runtime request is measured by Site operation (a closed
-   * label set) and answers with Server-Timing: `auth` is the signature check
-   * and body read, `app` the operation itself.
-   */
-  const handler = async (context: Context): Promise<Response> => {
-    const started = performance.now();
-    const timing = { authMs: 0 };
-    let status = 500;
-    let op = "other";
-    try {
-      const url = new URL(context.req.url);
-      const method = context.req.method.toUpperCase();
-      op = siteRuntimeOpLabel(method, url.pathname.slice(SITE_RUNTIME_API_PREFIX.length));
-      const response = await handle(context, timing);
-      status = response.status;
-      const appMs = performance.now() - started - timing.authMs;
-      return withServerTiming(
-        response,
-        `auth;dur=${timing.authMs.toFixed(1)}, app;dur=${appMs.toFixed(1)}`,
-      );
-    } catch (error) {
-      status = errorStatus(error);
-      throw error;
-    } finally {
-      deps.observability?.observeHistogram({
-        ...SITE_RUNTIME_REQUEST_METRIC,
-        labels: { op, status_class: statusClass(status) },
-        value: (performance.now() - started) / 1000,
-        buckets: SITE_TIMING_BUCKETS,
-      });
-    }
-  };
-
-  const handle = async (context: Context, timing: { authMs: number }): Promise<Response> => {
-    const authStarted = performance.now();
-    const domain = configuredSitesDomain(deps.settings);
-    if (!domain || !deps.settings.sitesGatewaySecret)
-      throw sitePublishingError(
-        404,
-        "not_found",
-        "sites_publishing_disabled",
-        "Publishing apps is not enabled on this deployment",
-      );
-    const url = new URL(context.req.url);
-    const method = context.req.method.toUpperCase();
-    const secrets = [deps.settings.sitesGatewaySecret, deps.settings.sitesGatewaySecretPrevious];
-    const refuse = (reason: SiteGatewayRefusalReason) =>
-      sitePublishingError(
-        401,
-        "unauthenticated",
-        "site_gateway_signature_invalid",
-        "This request was not signed by the app gateway",
-        { reason },
-      );
-    // The gateway signature first: nothing about the request is trusted before
-    // it. It is checked from the headers alone (the gateway signs the body
-    // hash and sends it as a header), so an unsigned request is refused
-    // before its body is read; the body is then read under the cap, hashed
-    // as it arrives, and must match the signed hash.
-    const headers = context.req.raw.headers;
-    const pathWithQuery = `${url.pathname}${url.search}`;
-    const verified = verifySiteGatewayRequest({ method, pathWithQuery, headers, secrets });
-    if (!verified.ok) throw refuse(verified.reason);
-    const suffix = url.pathname.slice(SITE_RUNTIME_API_PREFIX.length);
-    const read =
-      method === "GET" || method === "HEAD"
-        ? { body: new Uint8Array(), sha256: EMPTY_BODY_SHA256 }
-        : await readCappedBody(
-            context.req.raw,
-            method === "POST" && suffix === FILE_UPLOAD_SUFFIX
-              ? SITE_RUNTIME_FILE_BODY_LIMIT
-              : SITE_RUNTIME_JSON_BODY_LIMIT,
-          );
-    if (!sameSha256Hex(read.sha256, verified.bodySha256)) throw refuse("body_mismatch");
-    timing.authMs = performance.now() - authStarted;
-    const body = read.body;
-    context.header("cache-control", "no-store");
-    const runtime: RuntimeRequest = {
-      context,
-      url,
-      method,
-      suffix,
-      body,
-      fields: verified.fields,
-      domain,
-    };
-    return await route(runtime);
-  };
-
-  const route = async (request: RuntimeRequest): Promise<Response> => {
-    const { method, suffix } = request;
-    if (method === "GET" && suffix === "/host") return await hostLookup(request);
-    const version = /^\/versions\/([^/]+)\/html$/u.exec(suffix);
-    if (method === "GET" && version) return await versionHtml(request, version[1]!);
-    if ((method === "GET" || method === "HEAD") && suffix.startsWith("/assets/"))
-      return await versionAsset(request, suffix.slice("/assets/".length), method);
-    if (method === "POST" && suffix === "/auth/exchange") return await exchange(request);
-    if (method === "POST" && suffix === "/auth/logout") return await logout(request);
-    if (method === "POST" && suffix === "/auth/view-as") return await viewAs(request);
-    if (method === "POST" && suffix === "/platform/requests")
-      return await platformRequests(request);
-    if (method === "POST" && suffix === "/platform/timings") return await platformTimings(request);
-    if (method === "POST" && suffix === "/live/admit") return await liveAdmit(request);
-    const serverHost = /^\/app-server\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/host$/u.exec(suffix);
-    if (method === "POST" && serverHost)
-      return await appServerHost(request, serverHost[1]!, serverHost[2]!);
-    if (method === "POST" && suffix === "/site/reports") return await report(request);
-    const tool = /^\/tools\/([a-z][a-z-]*)$/u.exec(suffix);
-    if (method === "POST" && tool) return await tools(request, tool[1]!);
-    const sitePath = suffix === "/v1/config/client" ? suffix : `/v1/workspaces/site-host${suffix}`;
-    const matched = matchSiteOperation(method, sitePath);
-    if (!matched) throw unsupported();
-    return await operation(request, matched.operation.id);
-  };
-
-  /**
-   * A call back to Opengeni from an app's server code (docs/app-server-code.md),
-   * forwarded by the gateway's `AppServerHost` entrypoint and signed on the
-   * Sites domain apex with the isolate's own app and version in the path. The
-   * run's token must name the same app and version.
-   */
-  const appServerHost = async (
-    request: RuntimeRequest,
-    siteId: string,
-    versionId: string,
-  ): Promise<Response> => {
-    const apex = request.domain.toLowerCase();
-    if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
-      throw invalid("App server calls are signed for the Sites domain");
-    const token = request.context.req.header(APP_SERVER_RUN_TOKEN_HEADER) ?? "";
-    return request.context.json(
-      await runAppServerRoute(() =>
-        handleAppServerHostCall(deps, {
-          siteId,
-          versionId,
-          token,
-          body: parseJson(request.body, z.unknown()),
-        }),
-      ),
-    );
-  };
-
-  /**
-   * The host map record for the signed host (the gateway's fallback on a KV
-   * miss). The signed host header names it; an optional `host` query must agree.
-   */
-  const hostLookup = async (request: RuntimeRequest): Promise<Response> => {
-    const asked = request.url.searchParams.get("host");
-    const normalize = (host: string) => host.trim().toLowerCase().replace(/\.$/u, "");
-    if (asked !== null && normalize(asked) !== normalize(request.fields.host))
-      throw invalid("host must be the signed app host");
-    const found = await findSiteRuntimeHost(deps, request.domain, request.fields.host);
-    if (!found)
-      throw sitePublishingError(404, "not_found", "site_not_found", "This app does not exist");
-    // A lookup reaches the API only on an edge miss: repair a lost edge sync.
-    healSiteEdgeIfStale(deps, found.publication);
-    return request.context.json(
-      siteHostMapRecord(deps.settings, request.domain, found.publication, found.site),
-    );
-  };
 
   /** A viewer whose access is checked, with per-visitor request limits applied. */
   const viewing = async (request: RuntimeRequest) => {
@@ -732,441 +579,6 @@ export function registerSiteRuntimeRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (assistant.viewer.kind === viewer.kind) return { ...assistant, limits };
     const outside = await siteRuntimeLimitProfile(deps, host, assistant.viewer);
     return { ...assistant, limits: outside.limits };
-  };
-
-  /**
-   * Immutable HTML of the Site's current version, or of a version a publish
-   * or rollback replaced within the last ten minutes (pages already open).
-   * Never another Site's version, nor an older one of this Site.
-   */
-  const versionHtml = async (request: RuntimeRequest, versionId: string): Promise<Response> => {
-    const { host } = await viewing(request);
-    if (!deps.objectStorage)
-      throw sitePublishingError(
-        503,
-        "upstream_unavailable",
-        "site_storage_unavailable",
-        "Storage is not configured",
-      );
-    const parsed = VersionId.safeParse(versionId);
-    const version = parsed.success
-      ? await getServableSiteVersion(deps.db, host.scope, {
-          siteId: host.site.id,
-          versionId: parsed.data,
-          currentVersionId: host.versionId,
-          graceSeconds: SITE_VERSION_GRACE_SECONDS,
-        })
-      : null;
-    const object = version ? await deps.objectStorage.getObjectBytes(version.contentKey) : null;
-    if (!version || !object)
-      throw sitePublishingError(404, "not_found", "site_version_not_found", "Version not found");
-    // A multi-file build loads its files from this host (`/_og/a/...`); a
-    // single-file app is served byte for byte.
-    const body = version.assetManifest
-      ? new TextEncoder().encode(
-          injectSiteAssetBase(
-            new TextDecoder().decode(object.bytes),
-            siteAssetGatewayBase(version.id, version.assetManifest.token),
-          ),
-        )
-      : (object.bytes as Uint8Array<ArrayBuffer>);
-    return new Response(body, {
-      headers: {
-        ...USER_CONTENT_SECURITY_HEADERS,
-        "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": SITE_VERSION_CONTENT_SECURITY_POLICY,
-        // A version's bytes never change; the gateway caches them after its own access check.
-        "Cache-Control": "private, max-age=31536000, immutable",
-        "Referrer-Policy": "no-referrer",
-        ...(version.contentSha256 ? { ETag: `"${version.contentSha256}"` } : {}),
-      },
-    });
-  };
-
-  /**
-   * One asset file of a multi-file version of this Site. Frames are
-   * opaque-origin and send no cookies, so there is no viewer: the version's
-   * unguessable token (only its access-checked HTML names it) is the
-   * capability. Only this Site's own versions are served, any of them, so a
-   * page open since an earlier version keeps loading its chunks; the
-   * gateway's host check already refuses unpublished and taken-down Sites.
-   */
-  const versionAsset = async (
-    request: RuntimeRequest,
-    address: string,
-    method: string,
-  ): Promise<Response> => {
-    const host = await requireServedSiteRuntimeHost(deps, request.domain, request.fields.host);
-    if (!deps.objectStorage)
-      throw sitePublishingError(
-        503,
-        "upstream_unavailable",
-        "site_storage_unavailable",
-        "Storage is not configured",
-      );
-    const parsed = parseSiteAssetAddress(address);
-    const version = parsed
-      ? await getPublishedSiteVersion(deps.db, host.scope, host.site.id, parsed.versionId)
-      : null;
-    const file = parsed
-      ? siteAssetFile(version?.assetManifest ?? null, parsed.token, parsed.path)
-      : null;
-    if (!file)
-      throw sitePublishingError(404, "not_found", "site_asset_not_found", "File not found");
-    return await siteAssetResponse(deps.objectStorage, host.scope.workspaceId, file, {
-      method,
-      ifNoneMatch: request.context.req.header("if-none-match") ?? null,
-    });
-  };
-
-  /** Viewer sign-in, step two: the gateway trades the one-time code for a site-session. */
-  const exchange = async (request: RuntimeRequest): Promise<Response> => {
-    const host = await requireServedSiteRuntimeHost(deps, request.domain, request.fields.host);
-    const input = parseJson(request.body, SiteAuthExchangeRequest);
-    await enforceSiteRuntimeRate(
-      deps,
-      host,
-      siteClientAddressPrincipal(request.fields),
-      "sign_in",
-      EXCHANGES_PER_MINUTE,
-    );
-    const refused = () =>
-      sitePublishingError(
-        400,
-        "validation_failed",
-        "site_auth_code_invalid",
-        "This sign-in link is no longer valid",
-      );
-    const code = await consumeSiteAuthCode(deps.db, host.scope, {
-      siteId: host.site.id,
-      codeHash: sha256Text(input.code),
-      hostname: host.hostname,
-    });
-    if (!code) throw refused();
-    const callback = `https://${host.hostname}${SITE_GATEWAY_CALLBACK_PATH}`;
-    const challenge = createHash("sha256").update(input.codeVerifier, "utf8").digest("base64url");
-    if (
-      input.redirectUri !== callback ||
-      !sameText(code.redirectUri, input.redirectUri) ||
-      !sameText(code.codeChallenge, challenge)
-    )
-      throw refused();
-    // Access is decided again now: membership or an invitation may have changed.
-    const kind = signedInSiteViewerKind({
-      access: effectiveSiteAccess(host.publication.access, deps.settings),
-      member: await isSiteWorkspaceMember(deps.db, host.scope, code.subjectId),
-      email: code.email,
-      invitedEmails: host.publication.invitedEmails,
-    });
-    if (!kind)
-      throw sitePublishingError(
-        403,
-        "forbidden",
-        "site_access_denied",
-        "You do not have access to this app",
-      );
-    const sessionToken = randomBytes(32).toString("base64url");
-    const session = await createSiteViewerSession(deps.db, host.scope, {
-      siteId: host.site.id,
-      tokenHash: sha256Text(sessionToken),
-      subjectId: code.subjectId,
-      kind,
-      email: code.email,
-      displayName: code.displayName,
-      absoluteSeconds: deps.settings.sitesViewerSessionAbsoluteSeconds,
-    });
-    const viewer: SiteRuntimeViewer = {
-      kind,
-      principal: `user:${code.subjectId}`,
-      subjectId: code.subjectId,
-      name: code.displayName,
-      email: code.email,
-      sessionId: session.id,
-    };
-    await meterSiteRuntime(deps, host, { type: "sign_in", viewer });
-    const response: SiteAuthExchangeResponse = {
-      sessionToken,
-      expiresAt: session.expiresAt.toISOString(),
-      viewer: publicSiteViewer(viewer),
-    };
-    return request.context.json(response);
-  };
-
-  const logout = async (request: RuntimeRequest): Promise<Response> => {
-    const host = await findSiteRuntimeHost(deps, request.domain, request.fields.host);
-    // Signing out always succeeds for the gateway, even for a Site that is gone.
-    if (!host) return request.context.json({ revoked: false });
-    const revoked = request.fields.session
-      ? await revokeSiteViewerSession(deps.db, host.scope, {
-          siteId: host.site.id,
-          tokenHash: sha256Text(request.fields.session),
-        })
-      : false;
-    return request.context.json({ revoked });
-  };
-
-  /**
-   * "View as visitor": a workspace member starts (`invited`, `public`) or
-   * ends (null) previewing this Site as that role on their own site-session.
-   * Refused for anyone else; the preview only ever shows less (see
-   * resolveSiteRuntimeViewer).
-   */
-  const viewAs = async (request: RuntimeRequest): Promise<Response> => {
-    const host = await requireServedSiteRuntimeHost(deps, request.domain, request.fields.host);
-    const input = parseJson(request.body, z.object({ viewAs: SiteViewAs.nullable() }));
-    const viewer = await resolveSiteRuntimeViewer(deps, host, request.fields, {
-      ignoreViewAs: true,
-    });
-    if (viewer.kind !== "member" || !viewer.sessionId)
-      throw sitePublishingError(
-        403,
-        "forbidden",
-        "site_view_as_members_only",
-        "Only workspace members can preview an app as a visitor",
-      );
-    await setSiteViewerSessionViewAs(deps.db, host.scope, {
-      siteId: host.site.id,
-      sessionId: viewer.sessionId,
-      viewAs: input.viewAs,
-    });
-    return request.context.json({ viewAs: input.viewAs });
-  };
-
-  /**
-   * Batched gateway request counts (platform usage): the gateway counts
-   * every request it serves for a Site host, cache hits included, and
-   * reports them in signed batches on the Sites domain apex. Each host's
-   * count is recorded once per report id, so a retried report never counts
-   * twice. Hosts that no longer resolve are skipped. Hosts are recorded a few
-   * at a time, and each workspace's charges are settled once per report.
-   */
-  const platformRequests = async (request: RuntimeRequest): Promise<Response> => {
-    const apex = request.domain.toLowerCase();
-    if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
-      throw invalid("Platform reports are signed for the Sites domain");
-    const input = parseJson(request.body, SitePlatformRequestReport);
-    const perHost = new Map<string, number>();
-    for (const entry of input.hosts) {
-      const name = entry.host.toLowerCase();
-      perHost.set(name, (perHost.get(name) ?? 0) + entry.requests);
-    }
-    const entries = [...perHost];
-    const workspaces = new Map<string, SiteRuntimeHost["scope"]>();
-    let counted = 0;
-    const recordOne = async ([name, requests]: [string, number]) => {
-      const host = await findSiteRuntimeHost(deps, request.domain, name);
-      if (!host) return;
-      const recorded = await recordSitePlatformRequests(deps.db, host.scope, {
-        siteId: host.site.id,
-        requests,
-        idempotencyKey: `site_platform.requests:${input.reportId}:${name}`,
-      });
-      if (!recorded) return;
-      counted += requests;
-      workspaces.set(host.scope.workspaceId, host.scope);
-    };
-    for (let next = 0; next < entries.length; next += SITE_PLATFORM_REPORT_CONCURRENCY)
-      await Promise.all(
-        entries.slice(next, next + SITE_PLATFORM_REPORT_CONCURRENCY).map(recordOne),
-      );
-    for (const scope of workspaces.values()) {
-      const usage = await readSitePlatformUsage(deps.db, scope);
-      if (usage) await afterSitePlatformUsage(deps, scope, usage);
-    }
-    return request.context.json({ counted });
-  };
-
-  /**
-   * Batched speed measurements from the gateway (its own handling time and
-   * the beacons Site pages sent it), signed on the Sites domain apex like
-   * request counts. Samples become Prometheus histograms with closed labels.
-   */
-  const platformTimings = async (request: RuntimeRequest): Promise<Response> => {
-    const apex = request.domain.toLowerCase();
-    if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
-      throw invalid("Platform reports are signed for the Sites domain");
-    const input = parseJson(request.body, SitePlatformTimingReport);
-    const recorded = deps.observability
-      ? recordSiteTimingReport(
-          (metric) => deps.observability!.observeHistogram(metric),
-          input,
-          (metric) => deps.observability!.incrementCounter(metric),
-        )
-      : 0;
-    return request.context.json({ recorded });
-  };
-
-  /**
-   * Admit a live connection (the gateway's `/_og/live`): the viewer is
-   * checked like any other request, the Site is marked watched so its
-   * writes send hints, and the answer names the collections this viewer
-   * may hear about. A viewer without Site Data (an archived Site, or no
-   * collections) still hears about new versions.
-   */
-  const liveAdmit = async (request: RuntimeRequest): Promise<Response> => {
-    // Off here: the page keeps its own checks and never hears a hint.
-    if (!siteLiveConfigured(deps.settings))
-      throw sitePublishingError(404, "not_found", "site_live_disabled", "Live updates are off");
-    const { host, viewer } = await viewing(request);
-    let seq = 0;
-    let collections: string[] = [];
-    let ttlSeconds = SITE_LIVE_TTL_SECONDS;
-    try {
-      const watched = await watchSiteData(deps, publishedViewer(host, viewer), host.site.id, {
-        frameSiteId: host.site.id,
-      });
-      seq = watched.seq;
-      collections = watched.collections;
-      ttlSeconds = watched.ttlSeconds;
-    } catch (error) {
-      // Without Site Data access the page still hears about new versions.
-      if (!(error instanceof SiteDataError)) throw error;
-    }
-    const admission: SiteLiveAdmission = { siteId: host.site.id, seq, collections, ttlSeconds };
-    return request.context.json(admission);
-  };
-
-  /**
-   * Abuse reports: anyone who reaches a served Site host, rate limited per
-   * reporter, per client address and per Site. A reporter and a client
-   * address each get the same small share (5 a minute by default) of the
-   * Site's 60, so no one reporter fills the Site's cap. Each report also
-   * reaches the platform (a structured log line, and an email when an abuse
-   * address is set).
-   */
-  const report = async (request: RuntimeRequest): Promise<Response> => {
-    const host = await requireServedSiteRuntimeHost(deps, request.domain, request.fields.host);
-    const input = parseJson(request.body, SiteAbuseReportRequest);
-    const address = siteClientAddressPrincipal(request.fields);
-    const reporter = request.fields.session
-      ? `session:${sha256Text(request.fields.session).slice(0, 32)}`
-      : request.fields.visitor
-        ? `guest:${request.fields.visitor.slice(0, 128)}`
-        : address;
-    const perVisitor = deps.settings.sitesReportsPerMinutePerVisitor;
-    await enforceSiteRuntimeRate(deps, host, reporter, "reports", perVisitor);
-    if (reporter !== address)
-      await enforceSiteRuntimeRate(deps, host, address, "reports", perVisitor);
-    await enforceSiteRuntimeRate(
-      deps,
-      host,
-      SITE_RUNTIME_SITE_PRINCIPAL,
-      "reports",
-      SITE_REPORTS_PER_MINUTE,
-    );
-    const created = await createSiteAbuseReport(deps.db, host.scope, {
-      siteId: host.site.id,
-      hostname: host.hostname,
-      category: input.category,
-      message: input.message,
-      contactEmail: input.contactEmail,
-      reporterPrincipal: reporter,
-    });
-    await meterSiteRuntime(deps, host, { type: "report" });
-    notifySiteAbuse(deps, {
-      scope: host.scope,
-      siteId: host.site.id,
-      hostname: host.hostname,
-      kind: "report",
-      detail: `${input.category}: ${input.message}`,
-    });
-    return request.context.json({ id: created.id, received: true }, 201);
-  };
-
-  /** Page tools use the signed-in member, not the Site's assistant or owner. */
-  const tools = async (request: RuntimeRequest, method: string): Promise<Response> => {
-    if (!(SITE_TOOL_METHODS as readonly string[]).includes(method)) throw unsupported();
-    await viewing(request);
-    const authorization = await authorizePublishedSiteTools(deps, request.domain, request.fields);
-    const authority = publishedSiteToolAuthority(authorization);
-    // Host-selected association overwrites any page-supplied Site context.
-    const site = {
-      siteArtifactId: authority.origin.siteId,
-      siteVersionId: authority.origin.versionId,
-    };
-    const authorizeSite: typeof requireWorkspaceSiteToolAuthorization = (db, grant, context) =>
-      requireWorkspaceSiteToolAuthorization(db, grant, context, authority.readVersion);
-    const options = { signal: request.context.req.raw.signal };
-    let result: unknown;
-    if (method === "resolve") {
-      result = await resolveWorkspaceToolTarget(
-        deps,
-        authorization,
-        { ...parseJson(request.body, ToolGatewayResolveRequest), ...site },
-        options,
-      );
-    } else if (method === "readiness") {
-      result = await describeWorkspaceSiteToolReadiness(
-        deps,
-        authorization,
-        { ...parseJson(request.body, ToolGatewaySiteReadinessTargets), ...site },
-        options,
-      );
-    } else if (method === "setup") {
-      // The host's connect card; the page sends no body worth reading.
-      result = await describeWorkspaceSiteToolSetup(deps, authorization, site, options);
-    } else if (method === "sync-review" || method === "sync-opt-in") {
-      // Only the host's own page reaches tool methods: it shows the platform's
-      // confirmation and posts the opt-in after the viewer confirms.
-      const input = parseJson(request.body, SiteSyncOptInToolRequest);
-      result = await runSiteData(() =>
-        method === "sync-review"
-          ? appSyncOptInReview(deps, authorization.grant, site.siteArtifactId, input.syncId)
-          : setAppSyncOptIn(
-              deps,
-              authorization.grant,
-              site.siteArtifactId,
-              input.syncId,
-              input.optedIn !== false,
-              {},
-              input.account ? { account: input.account } : {},
-            ),
-      );
-    } else if (method === "invoke") {
-      result = await withSiteSecretContext(
-        { siteId: site.siteArtifactId, siteVersion: site.siteVersionId },
-        () =>
-          invokeWorkspaceToolTarget(
-            deps,
-            authorization,
-            { ...parseJson(request.body, ToolGatewayInvokeRequest), ...site },
-            options,
-          ),
-      );
-    } else {
-      const call =
-        method === "call" ? { ...parseJson(request.body, ToolGatewayCallRequest), ...site } : null;
-      // Reject undeclared identities before any connector is prepared.
-      if (call)
-        await authorizeSite(deps.db, authorization.grant, { ...site, identity: call.identity });
-      // A server that is down is left out of a listing; a call keeps only its
-      // own server required.
-      const prepared = await prepareWorkspaceToolGateway(
-        deps,
-        authorization,
-        call ? { ...options, callServerId: call.identity.serverId } : { ...options, listing: true },
-      );
-      try {
-        result = call
-          ? await callWorkspaceToolGateway(
-              prepared,
-              authorization.grant,
-              call,
-              deps.db,
-              undefined,
-              deps.observability,
-              authorizeSite,
-              async () => authority.origin,
-            )
-          : method === "declarations"
-            ? workspaceToolGatewayDeclarations(prepared)
-            : prepared.toolGatewayCatalog;
-        if (!call) await authority.reauthorize();
-      } finally {
-        await prepared.close();
-      }
-    }
-    return Response.json(result, { headers: { "cache-control": "no-store" } });
   };
 
   /**
@@ -1290,130 +702,416 @@ export function registerSiteRuntimeRoutes(app: Hono, deps: ApiRouteDeps): void {
     return { ...base, agent, workspaceTools };
   };
 
-  const operation = async (request: RuntimeRequest, id: string): Promise<Response> => {
-    const { host, viewer, limits, profileKind } = await viewing(request);
-    const { context } = request;
-    switch (id) {
-      case "config.client":
-        return siteRuntimeForwardedResponse(
-          await dispatch(new Request(new URL("/v1/config/client", request.url.origin))),
-        );
-      case "workspace.get":
-        // The Site's own view of "its workspace": no tenant data.
-        return context.json({ id: host.scope.workspaceId, name: host.site.title });
-      case "site.config": {
-        const capabilities = await viewerCapabilities(host, viewer, limits);
-        const config: SiteRuntimeConfig = {
-          siteId: host.site.id,
-          title: host.site.title,
-          hostname: host.hostname,
-          versionId: host.versionId,
-          access: effectiveSiteAccess(host.publication.access, deps.settings),
-          viewer: publicSiteViewer(viewer),
-          capabilities,
-          agent: {
-            enabled: capabilities.agent,
-            model: host.publication.agent.model,
-          },
-          siteData: true,
-          noindex: host.publication.noindex || deps.settings.sitesForceNoindex,
-          abuseEmail: deps.settings.sitesAbuseEmail ?? `abuse@${request.domain}`,
-        };
-        return context.json(config);
-      }
-      case "models.list": {
-        const assistant = await agentViewing(host, viewer, limits);
-        // No assistant for this viewer here: no models to choose from.
-        if (assistant.unavailable) return context.json({ models: [], defaultModel: null });
-        const models = await siteViewerModels(host, assistant.viewer, assistant.limits);
-        // The in-Site SDK reads this as the workspace model catalog, so each
-        // row carries the same definition, readiness and availability as
-        // GET /v1/workspaces/:id/model-catalog, limited to this viewer.
-        return context.json({
-          models: projectWorkspaceModelCatalog(models.selections).models,
-          defaultModel: models.default,
-        });
-      }
-      case "site.report":
-        return await report(request);
-      case "data.read":
-      case "data.write":
-      case "data.put":
-      case "data.patch":
-      case "data.delete":
-        return await siteData(request, host, viewer, limits.guestWritesPerMinute);
-      case "sql.run":
-        return await siteSql(request, host, viewer, limits.guestWritesPerMinute, profileKind);
-      case "server.fetch":
-        // The app's server code, told who is asking; it runs as the app. A
-        // guest's runs also count against the guest write limit, per visitor
-        // and per client address, like their data writes.
-        if (viewer.kind === "guest")
-          await enforceSiteRuntimeViewerRate(
-            deps,
-            host,
-            viewer,
-            request.fields,
-            "guest_writes",
-            limits.guestWritesPerMinute,
-          );
-        return context.json(
-          await runAppServerRoute(() =>
-            runAppServerAs(
-              deps,
-              publishedViewer(host, viewer),
-              host.site.id,
-              parseJson(request.body, z.unknown()),
-              {
-                frameSiteId: host.site.id,
-                viewer: {
-                  id: viewer.principal,
-                  email: viewer.kind === "guest" ? null : viewer.email,
-                  name: viewer.kind === "guest" ? null : viewer.name,
-                  kind: viewer.kind,
-                },
-              },
-            ),
-          ),
-        );
-      case "site.notify":
-        // Members only: notifyFromApp refuses guests and invited viewers.
-        return context.json(
-          await runSiteData(() =>
-            notifyFromApp(
-              deps,
-              publishedViewer(host, viewer),
-              host.site.id,
-              parseJson(request.body, z.unknown()),
-              { frameSiteId: host.site.id },
-            ),
-          ),
-        );
-      default:
-        if (id.startsWith("sessions.")) {
-          const assistant = await agentViewing(host, viewer, limits);
-          if (assistant.unavailable)
-            throw siteNotAvailableForViewer(
-              "agent",
-              "This app's assistant is not available to you",
-              { reason: "sessions_permission_required" },
-            );
-          return await sessions(request, id, host, assistant.viewer, assistant.limits);
-        }
-        throw unsupported();
-    }
+  return { dispatch, viewing, agentViewing, siteViewerModels, viewerCapabilities };
+}
+
+type SiteViewerAccess = ReturnType<typeof createSiteViewerAccess>;
+
+/** State and helpers that several of the route groups below share. */
+function createSiteHostHandlers(deps: ApiRouteDeps, access: SiteViewerAccess) {
+  const { viewing } = access;
+  /**
+   * A call back to Opengeni from an app's server code (docs/app-server-code.md),
+   * forwarded by the gateway's `AppServerHost` entrypoint and signed on the
+   * Sites domain apex with the isolate's own app and version in the path. The
+   * run's token must name the same app and version.
+   */
+  const appServerHost = async (
+    request: RuntimeRequest,
+    siteId: string,
+    versionId: string,
+  ): Promise<Response> => {
+    const apex = request.domain.toLowerCase();
+    if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
+      throw invalid("App server calls are signed for the Sites domain");
+    const token = request.context.req.header(APP_SERVER_RUN_TOKEN_HEADER) ?? "";
+    return request.context.json(
+      await runAppServerRoute(() =>
+        handleAppServerHostCall(deps, {
+          siteId,
+          versionId,
+          token,
+          body: parseJson(request.body, z.unknown()),
+        }),
+      ),
+    );
   };
 
-  /** This Site's viewer (`user:<subject>` or `guest:<visitor>`) as Site Data and Site SQL see it. */
-  const publishedViewer = (
-    host: SiteRuntimeHost & { versionId: string },
-    viewer: SiteRuntimeViewer,
-  ): PublishedSiteDataViewer =>
-    sitePublishedDataViewer(host, viewer.principal, viewer.kind === "guest", {
-      access: viewer.kind,
-      email: viewer.email,
-    });
+  /**
+   * The host map record for the signed host (the gateway's fallback on a KV
+   * miss). The signed host header names it; an optional `host` query must agree.
+   */
+  const hostLookup = async (request: RuntimeRequest): Promise<Response> => {
+    const asked = request.url.searchParams.get("host");
+    const normalize = (host: string) => host.trim().toLowerCase().replace(/\.$/u, "");
+    if (asked !== null && normalize(asked) !== normalize(request.fields.host))
+      throw invalid("host must be the signed app host");
+    const found = await findSiteRuntimeHost(deps, request.domain, request.fields.host);
+    if (!found)
+      throw sitePublishingError(404, "not_found", "site_not_found", "This app does not exist");
+    // A lookup reaches the API only on an edge miss: repair a lost edge sync.
+    healSiteEdgeIfStale(deps, found.publication);
+    return request.context.json(
+      siteHostMapRecord(deps.settings, request.domain, found.publication, found.site),
+    );
+  };
 
+  /**
+   * Immutable HTML of the Site's current version, or of a version a publish
+   * or rollback replaced within the last ten minutes (pages already open).
+   * Never another Site's version, nor an older one of this Site.
+   */
+  const versionHtml = async (request: RuntimeRequest, versionId: string): Promise<Response> => {
+    const { host } = await viewing(request);
+    if (!deps.objectStorage)
+      throw sitePublishingError(
+        503,
+        "upstream_unavailable",
+        "site_storage_unavailable",
+        "Storage is not configured",
+      );
+    const parsed = VersionId.safeParse(versionId);
+    const version = parsed.success
+      ? await getServableSiteVersion(deps.db, host.scope, {
+          siteId: host.site.id,
+          versionId: parsed.data,
+          currentVersionId: host.versionId,
+          graceSeconds: SITE_VERSION_GRACE_SECONDS,
+        })
+      : null;
+    const object = version ? await deps.objectStorage.getObjectBytes(version.contentKey) : null;
+    if (!version || !object)
+      throw sitePublishingError(404, "not_found", "site_version_not_found", "Version not found");
+    // A multi-file build loads its files from this host (`/_og/a/...`); a
+    // single-file app is served byte for byte.
+    const body = version.assetManifest
+      ? new TextEncoder().encode(
+          injectSiteAssetBase(
+            new TextDecoder().decode(object.bytes),
+            siteAssetGatewayBase(version.id, version.assetManifest.token),
+          ),
+        )
+      : (object.bytes as Uint8Array<ArrayBuffer>);
+    return new Response(body, {
+      headers: {
+        ...USER_CONTENT_SECURITY_HEADERS,
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": SITE_VERSION_CONTENT_SECURITY_POLICY,
+        // A version's bytes never change; the gateway caches them after its own access check.
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "Referrer-Policy": "no-referrer",
+        ...(version.contentSha256 ? { ETag: `"${version.contentSha256}"` } : {}),
+      },
+    });
+  };
+
+  /**
+   * One asset file of a multi-file version of this Site. Frames are
+   * opaque-origin and send no cookies, so there is no viewer: the version's
+   * unguessable token (only its access-checked HTML names it) is the
+   * capability. Only this Site's own versions are served, any of them, so a
+   * page open since an earlier version keeps loading its chunks; the
+   * gateway's host check already refuses unpublished and taken-down Sites.
+   */
+  const versionAsset = async (
+    request: RuntimeRequest,
+    address: string,
+    method: string,
+  ): Promise<Response> => {
+    const host = await requireServedSiteRuntimeHost(deps, request.domain, request.fields.host);
+    if (!deps.objectStorage)
+      throw sitePublishingError(
+        503,
+        "upstream_unavailable",
+        "site_storage_unavailable",
+        "Storage is not configured",
+      );
+    const parsed = parseSiteAssetAddress(address);
+    const version = parsed
+      ? await getPublishedSiteVersion(deps.db, host.scope, host.site.id, parsed.versionId)
+      : null;
+    const file = parsed
+      ? siteAssetFile(version?.assetManifest ?? null, parsed.token, parsed.path)
+      : null;
+    if (!file)
+      throw sitePublishingError(404, "not_found", "site_asset_not_found", "File not found");
+    return await siteAssetResponse(deps.objectStorage, host.scope.workspaceId, file, {
+      method,
+      ifNoneMatch: request.context.req.header("if-none-match") ?? null,
+    });
+  };
+
+  /**
+   * Admit a live connection (the gateway's `/_og/live`): the viewer is
+   * checked like any other request, the Site is marked watched so its
+   * writes send hints, and the answer names the collections this viewer
+   * may hear about. A viewer without Site Data (an archived Site, or no
+   * collections) still hears about new versions.
+   */
+  const liveAdmit = async (request: RuntimeRequest): Promise<Response> => {
+    // Off here: the page keeps its own checks and never hears a hint.
+    if (!siteLiveConfigured(deps.settings))
+      throw sitePublishingError(404, "not_found", "site_live_disabled", "Live updates are off");
+    const { host, viewer } = await viewing(request);
+    let seq = 0;
+    let collections: string[] = [];
+    let ttlSeconds = SITE_LIVE_TTL_SECONDS;
+    try {
+      const watched = await watchSiteData(deps, publishedViewer(host, viewer), host.site.id, {
+        frameSiteId: host.site.id,
+      });
+      seq = watched.seq;
+      collections = watched.collections;
+      ttlSeconds = watched.ttlSeconds;
+    } catch (error) {
+      // Without Site Data access the page still hears about new versions.
+      if (!(error instanceof SiteDataError)) throw error;
+    }
+    const admission: SiteLiveAdmission = { siteId: host.site.id, seq, collections, ttlSeconds };
+    return request.context.json(admission);
+  };
+
+  return { appServerHost, hostLookup, versionHtml, versionAsset, liveAdmit };
+}
+
+/** State and helpers that several of the route groups below share. */
+function createSiteSignInHandlers(deps: ApiRouteDeps) {
+  /** Viewer sign-in, step two: the gateway trades the one-time code for a site-session. */
+  const exchange = async (request: RuntimeRequest): Promise<Response> => {
+    const host = await requireServedSiteRuntimeHost(deps, request.domain, request.fields.host);
+    const input = parseJson(request.body, SiteAuthExchangeRequest);
+    await enforceSiteRuntimeRate(
+      deps,
+      host,
+      siteClientAddressPrincipal(request.fields),
+      "sign_in",
+      EXCHANGES_PER_MINUTE,
+    );
+    const refused = () =>
+      sitePublishingError(
+        400,
+        "validation_failed",
+        "site_auth_code_invalid",
+        "This sign-in link is no longer valid",
+      );
+    const code = await consumeSiteAuthCode(deps.db, host.scope, {
+      siteId: host.site.id,
+      codeHash: sha256Text(input.code),
+      hostname: host.hostname,
+    });
+    if (!code) throw refused();
+    const callback = `https://${host.hostname}${SITE_GATEWAY_CALLBACK_PATH}`;
+    const challenge = createHash("sha256").update(input.codeVerifier, "utf8").digest("base64url");
+    if (
+      input.redirectUri !== callback ||
+      !sameText(code.redirectUri, input.redirectUri) ||
+      !sameText(code.codeChallenge, challenge)
+    )
+      throw refused();
+    // Access is decided again now: membership or an invitation may have changed.
+    const kind = signedInSiteViewerKind({
+      access: effectiveSiteAccess(host.publication.access, deps.settings),
+      member: await isSiteWorkspaceMember(deps.db, host.scope, code.subjectId),
+      email: code.email,
+      invitedEmails: host.publication.invitedEmails,
+    });
+    if (!kind)
+      throw sitePublishingError(
+        403,
+        "forbidden",
+        "site_access_denied",
+        "You do not have access to this app",
+      );
+    const sessionToken = randomBytes(32).toString("base64url");
+    const session = await createSiteViewerSession(deps.db, host.scope, {
+      siteId: host.site.id,
+      tokenHash: sha256Text(sessionToken),
+      subjectId: code.subjectId,
+      kind,
+      email: code.email,
+      displayName: code.displayName,
+      absoluteSeconds: deps.settings.sitesViewerSessionAbsoluteSeconds,
+    });
+    const viewer: SiteRuntimeViewer = {
+      kind,
+      principal: `user:${code.subjectId}`,
+      subjectId: code.subjectId,
+      name: code.displayName,
+      email: code.email,
+      sessionId: session.id,
+    };
+    await meterSiteRuntime(deps, host, { type: "sign_in", viewer });
+    const response: SiteAuthExchangeResponse = {
+      sessionToken,
+      expiresAt: session.expiresAt.toISOString(),
+      viewer: publicSiteViewer(viewer),
+    };
+    return request.context.json(response);
+  };
+
+  const logout = async (request: RuntimeRequest): Promise<Response> => {
+    const host = await findSiteRuntimeHost(deps, request.domain, request.fields.host);
+    // Signing out always succeeds for the gateway, even for a Site that is gone.
+    if (!host) return request.context.json({ revoked: false });
+    const revoked = request.fields.session
+      ? await revokeSiteViewerSession(deps.db, host.scope, {
+          siteId: host.site.id,
+          tokenHash: sha256Text(request.fields.session),
+        })
+      : false;
+    return request.context.json({ revoked });
+  };
+
+  /**
+   * "View as visitor": a workspace member starts (`invited`, `public`) or
+   * ends (null) previewing this Site as that role on their own site-session.
+   * Refused for anyone else; the preview only ever shows less (see
+   * resolveSiteRuntimeViewer).
+   */
+  const viewAs = async (request: RuntimeRequest): Promise<Response> => {
+    const host = await requireServedSiteRuntimeHost(deps, request.domain, request.fields.host);
+    const input = parseJson(request.body, z.object({ viewAs: SiteViewAs.nullable() }));
+    const viewer = await resolveSiteRuntimeViewer(deps, host, request.fields, {
+      ignoreViewAs: true,
+    });
+    if (viewer.kind !== "member" || !viewer.sessionId)
+      throw sitePublishingError(
+        403,
+        "forbidden",
+        "site_view_as_members_only",
+        "Only workspace members can preview an app as a visitor",
+      );
+    await setSiteViewerSessionViewAs(deps.db, host.scope, {
+      siteId: host.site.id,
+      sessionId: viewer.sessionId,
+      viewAs: input.viewAs,
+    });
+    return request.context.json({ viewAs: input.viewAs });
+  };
+
+  return { exchange, logout, viewAs };
+}
+
+/** State and helpers that several of the route groups below share. */
+function createSiteReportHandlers(deps: ApiRouteDeps) {
+  /**
+   * Batched gateway request counts (platform usage): the gateway counts
+   * every request it serves for a Site host, cache hits included, and
+   * reports them in signed batches on the Sites domain apex. Each host's
+   * count is recorded once per report id, so a retried report never counts
+   * twice. Hosts that no longer resolve are skipped. Hosts are recorded a few
+   * at a time, and each workspace's charges are settled once per report.
+   */
+  const platformRequests = async (request: RuntimeRequest): Promise<Response> => {
+    const apex = request.domain.toLowerCase();
+    if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
+      throw invalid("Platform reports are signed for the Sites domain");
+    const input = parseJson(request.body, SitePlatformRequestReport);
+    const perHost = new Map<string, number>();
+    for (const entry of input.hosts) {
+      const name = entry.host.toLowerCase();
+      perHost.set(name, (perHost.get(name) ?? 0) + entry.requests);
+    }
+    const entries = [...perHost];
+    const workspaces = new Map<string, SiteRuntimeHost["scope"]>();
+    let counted = 0;
+    const recordOne = async ([name, requests]: [string, number]) => {
+      const host = await findSiteRuntimeHost(deps, request.domain, name);
+      if (!host) return;
+      const recorded = await recordSitePlatformRequests(deps.db, host.scope, {
+        siteId: host.site.id,
+        requests,
+        idempotencyKey: `site_platform.requests:${input.reportId}:${name}`,
+      });
+      if (!recorded) return;
+      counted += requests;
+      workspaces.set(host.scope.workspaceId, host.scope);
+    };
+    for (let next = 0; next < entries.length; next += SITE_PLATFORM_REPORT_CONCURRENCY)
+      await Promise.all(
+        entries.slice(next, next + SITE_PLATFORM_REPORT_CONCURRENCY).map(recordOne),
+      );
+    for (const scope of workspaces.values()) {
+      const usage = await readSitePlatformUsage(deps.db, scope);
+      if (usage) await afterSitePlatformUsage(deps, scope, usage);
+    }
+    return request.context.json({ counted });
+  };
+
+  /**
+   * Batched speed measurements from the gateway (its own handling time and
+   * the beacons Site pages sent it), signed on the Sites domain apex like
+   * request counts. Samples become Prometheus histograms with closed labels.
+   */
+  const platformTimings = async (request: RuntimeRequest): Promise<Response> => {
+    const apex = request.domain.toLowerCase();
+    if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
+      throw invalid("Platform reports are signed for the Sites domain");
+    const input = parseJson(request.body, SitePlatformTimingReport);
+    const recorded = deps.observability
+      ? recordSiteTimingReport(
+          (metric) => deps.observability!.observeHistogram(metric),
+          input,
+          (metric) => deps.observability!.incrementCounter(metric),
+        )
+      : 0;
+    return request.context.json({ recorded });
+  };
+
+  /**
+   * Abuse reports: anyone who reaches a served Site host, rate limited per
+   * reporter, per client address and per Site. A reporter and a client
+   * address each get the same small share (5 a minute by default) of the
+   * Site's 60, so no one reporter fills the Site's cap. Each report also
+   * reaches the platform (a structured log line, and an email when an abuse
+   * address is set).
+   */
+  const report = async (request: RuntimeRequest): Promise<Response> => {
+    const host = await requireServedSiteRuntimeHost(deps, request.domain, request.fields.host);
+    const input = parseJson(request.body, SiteAbuseReportRequest);
+    const address = siteClientAddressPrincipal(request.fields);
+    const reporter = request.fields.session
+      ? `session:${sha256Text(request.fields.session).slice(0, 32)}`
+      : request.fields.visitor
+        ? `guest:${request.fields.visitor.slice(0, 128)}`
+        : address;
+    const perVisitor = deps.settings.sitesReportsPerMinutePerVisitor;
+    await enforceSiteRuntimeRate(deps, host, reporter, "reports", perVisitor);
+    if (reporter !== address)
+      await enforceSiteRuntimeRate(deps, host, address, "reports", perVisitor);
+    await enforceSiteRuntimeRate(
+      deps,
+      host,
+      SITE_RUNTIME_SITE_PRINCIPAL,
+      "reports",
+      SITE_REPORTS_PER_MINUTE,
+    );
+    const created = await createSiteAbuseReport(deps.db, host.scope, {
+      siteId: host.site.id,
+      hostname: host.hostname,
+      category: input.category,
+      message: input.message,
+      contactEmail: input.contactEmail,
+      reporterPrincipal: reporter,
+    });
+    await meterSiteRuntime(deps, host, { type: "report" });
+    notifySiteAbuse(deps, {
+      scope: host.scope,
+      siteId: host.site.id,
+      hostname: host.hostname,
+      kind: "report",
+      detail: `${input.category}: ${input.message}`,
+    });
+    return request.context.json({ id: created.id, received: true }, 201);
+  };
+
+  return { platformRequests, platformTimings, report };
+}
+
+type SiteReportHandlers = ReturnType<typeof createSiteReportHandlers>;
+
+/** State and helpers that several of the route groups below share. */
+function createSiteStorageOperations(deps: ApiRouteDeps) {
   /**
    * Site SQL: run one named query of this Site as the viewer. The query's
    * audience decides who may run it (guests only `everyone`), and `:viewer`
@@ -1583,6 +1281,14 @@ export function registerSiteRuntimeRoutes(app: Hono, deps: ApiRouteDeps): void {
     throw unsupported();
   };
 
+  return { siteSql, siteData };
+}
+
+type SiteStorageOperations = ReturnType<typeof createSiteStorageOperations>;
+
+/** State and helpers that several of the route groups below share. */
+function createSiteSessionOperations(deps: ApiRouteDeps, access: SiteViewerAccess) {
+  const { dispatch, siteViewerModels } = access;
   /** The viewer's own conversations, with native member or viewer-bound outsider authority. */
   const sessions = async (
     request: RuntimeRequest,
@@ -2362,6 +2068,368 @@ export function registerSiteRuntimeRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (!exists) await releaseSiteRuntimeConversationStart(deps.db, scope, { sessionId });
   };
 
+  return { sessions };
+}
+
+type SiteSessionOperations = ReturnType<typeof createSiteSessionOperations>;
+
+/** State and helpers that several of the route groups below share. */
+function createSiteOperationHandlers(
+  deps: ApiRouteDeps,
+  access: SiteViewerAccess,
+  reports: SiteReportHandlers,
+  storage: SiteStorageOperations,
+  sessionOperations: SiteSessionOperations,
+) {
+  const { dispatch, viewing, agentViewing, siteViewerModels, viewerCapabilities } = access;
+  const { report } = reports;
+  const { siteSql, siteData } = storage;
+  const { sessions } = sessionOperations;
+  /** Page tools use the signed-in member, not the Site's assistant or owner. */
+  const tools = async (request: RuntimeRequest, method: string): Promise<Response> => {
+    if (!(SITE_TOOL_METHODS as readonly string[]).includes(method)) throw unsupported();
+    await viewing(request);
+    const authorization = await authorizePublishedSiteTools(deps, request.domain, request.fields);
+    const authority = publishedSiteToolAuthority(authorization);
+    // Host-selected association overwrites any page-supplied Site context.
+    const site = {
+      siteArtifactId: authority.origin.siteId,
+      siteVersionId: authority.origin.versionId,
+    };
+    const authorizeSite: typeof requireWorkspaceSiteToolAuthorization = (db, grant, context) =>
+      requireWorkspaceSiteToolAuthorization(db, grant, context, authority.readVersion);
+    const options = { signal: request.context.req.raw.signal };
+    let result: unknown;
+    if (method === "resolve") {
+      result = await resolveWorkspaceToolTarget(
+        deps,
+        authorization,
+        { ...parseJson(request.body, ToolGatewayResolveRequest), ...site },
+        options,
+      );
+    } else if (method === "readiness") {
+      result = await describeWorkspaceSiteToolReadiness(
+        deps,
+        authorization,
+        { ...parseJson(request.body, ToolGatewaySiteReadinessTargets), ...site },
+        options,
+      );
+    } else if (method === "setup") {
+      // The host's connect card; the page sends no body worth reading.
+      result = await describeWorkspaceSiteToolSetup(deps, authorization, site, options);
+    } else if (method === "sync-review" || method === "sync-opt-in") {
+      // Only the host's own page reaches tool methods: it shows the platform's
+      // confirmation and posts the opt-in after the viewer confirms.
+      const input = parseJson(request.body, SiteSyncOptInToolRequest);
+      result = await runSiteData(() =>
+        method === "sync-review"
+          ? appSyncOptInReview(deps, authorization.grant, site.siteArtifactId, input.syncId)
+          : setAppSyncOptIn(
+              deps,
+              authorization.grant,
+              site.siteArtifactId,
+              input.syncId,
+              input.optedIn !== false,
+              {},
+              input.account ? { account: input.account } : {},
+            ),
+      );
+    } else if (method === "invoke") {
+      result = await withSiteSecretContext(
+        { siteId: site.siteArtifactId, siteVersion: site.siteVersionId },
+        () =>
+          invokeWorkspaceToolTarget(
+            deps,
+            authorization,
+            { ...parseJson(request.body, ToolGatewayInvokeRequest), ...site },
+            options,
+          ),
+      );
+    } else {
+      const call =
+        method === "call" ? { ...parseJson(request.body, ToolGatewayCallRequest), ...site } : null;
+      // Reject undeclared identities before any connector is prepared.
+      if (call)
+        await authorizeSite(deps.db, authorization.grant, { ...site, identity: call.identity });
+      // A server that is down is left out of a listing; a call keeps only its
+      // own server required.
+      const prepared = await prepareWorkspaceToolGateway(
+        deps,
+        authorization,
+        call ? { ...options, callServerId: call.identity.serverId } : { ...options, listing: true },
+      );
+      try {
+        result = call
+          ? await callWorkspaceToolGateway(
+              prepared,
+              authorization.grant,
+              call,
+              deps.db,
+              undefined,
+              deps.observability,
+              authorizeSite,
+              async () => authority.origin,
+            )
+          : method === "declarations"
+            ? workspaceToolGatewayDeclarations(prepared)
+            : prepared.toolGatewayCatalog;
+        if (!call) await authority.reauthorize();
+      } finally {
+        await prepared.close();
+      }
+    }
+    return Response.json(result, { headers: { "cache-control": "no-store" } });
+  };
+
+  const operation = async (request: RuntimeRequest, id: string): Promise<Response> => {
+    const { host, viewer, limits, profileKind } = await viewing(request);
+    const { context } = request;
+    switch (id) {
+      case "config.client":
+        return siteRuntimeForwardedResponse(
+          await dispatch(new Request(new URL("/v1/config/client", request.url.origin))),
+        );
+      case "workspace.get":
+        // The Site's own view of "its workspace": no tenant data.
+        return context.json({ id: host.scope.workspaceId, name: host.site.title });
+      case "site.config": {
+        const capabilities = await viewerCapabilities(host, viewer, limits);
+        const config: SiteRuntimeConfig = {
+          siteId: host.site.id,
+          title: host.site.title,
+          hostname: host.hostname,
+          versionId: host.versionId,
+          access: effectiveSiteAccess(host.publication.access, deps.settings),
+          viewer: publicSiteViewer(viewer),
+          capabilities,
+          agent: {
+            enabled: capabilities.agent,
+            model: host.publication.agent.model,
+          },
+          siteData: true,
+          noindex: host.publication.noindex || deps.settings.sitesForceNoindex,
+          abuseEmail: deps.settings.sitesAbuseEmail ?? `abuse@${request.domain}`,
+        };
+        return context.json(config);
+      }
+      case "models.list": {
+        const assistant = await agentViewing(host, viewer, limits);
+        // No assistant for this viewer here: no models to choose from.
+        if (assistant.unavailable) return context.json({ models: [], defaultModel: null });
+        const models = await siteViewerModels(host, assistant.viewer, assistant.limits);
+        // The in-Site SDK reads this as the workspace model catalog, so each
+        // row carries the same definition, readiness and availability as
+        // GET /v1/workspaces/:id/model-catalog, limited to this viewer.
+        return context.json({
+          models: projectWorkspaceModelCatalog(models.selections).models,
+          defaultModel: models.default,
+        });
+      }
+      case "site.report":
+        return await report(request);
+      case "data.read":
+      case "data.write":
+      case "data.put":
+      case "data.patch":
+      case "data.delete":
+        return await siteData(request, host, viewer, limits.guestWritesPerMinute);
+      case "sql.run":
+        return await siteSql(request, host, viewer, limits.guestWritesPerMinute, profileKind);
+      case "server.fetch":
+        // The app's server code, told who is asking; it runs as the app. A
+        // guest's runs also count against the guest write limit, per visitor
+        // and per client address, like their data writes.
+        if (viewer.kind === "guest")
+          await enforceSiteRuntimeViewerRate(
+            deps,
+            host,
+            viewer,
+            request.fields,
+            "guest_writes",
+            limits.guestWritesPerMinute,
+          );
+        return context.json(
+          await runAppServerRoute(() =>
+            runAppServerAs(
+              deps,
+              publishedViewer(host, viewer),
+              host.site.id,
+              parseJson(request.body, z.unknown()),
+              {
+                frameSiteId: host.site.id,
+                viewer: {
+                  id: viewer.principal,
+                  email: viewer.kind === "guest" ? null : viewer.email,
+                  name: viewer.kind === "guest" ? null : viewer.name,
+                  kind: viewer.kind,
+                },
+              },
+            ),
+          ),
+        );
+      case "site.notify":
+        // Members only: notifyFromApp refuses guests and invited viewers.
+        return context.json(
+          await runSiteData(() =>
+            notifyFromApp(
+              deps,
+              publishedViewer(host, viewer),
+              host.site.id,
+              parseJson(request.body, z.unknown()),
+              { frameSiteId: host.site.id },
+            ),
+          ),
+        );
+      default:
+        if (id.startsWith("sessions.")) {
+          const assistant = await agentViewing(host, viewer, limits);
+          if (assistant.unavailable)
+            throw siteNotAvailableForViewer(
+              "agent",
+              "This app's assistant is not available to you",
+              { reason: "sessions_permission_required" },
+            );
+          return await sessions(request, id, host, assistant.viewer, assistant.limits);
+        }
+        throw unsupported();
+    }
+  };
+
+  return { tools, operation };
+}
+
+export function registerSiteRuntimeRoutes(app: Hono, deps: ApiRouteDeps): void {
+  const access = createSiteViewerAccess(app, deps);
+  const host = createSiteHostHandlers(deps, access);
+  const signIn = createSiteSignInHandlers(deps);
+  const reports = createSiteReportHandlers(deps);
+  const storage = createSiteStorageOperations(deps);
+  const sessionOperations = createSiteSessionOperations(deps, access);
+  const operations = createSiteOperationHandlers(deps, access, reports, storage, sessionOperations);
+  const { appServerHost, hostLookup, versionHtml, versionAsset, liveAdmit } = host;
+  const { exchange, logout, viewAs } = signIn;
+  const { platformRequests, platformTimings, report } = reports;
+  const { tools, operation } = operations;
+  // Lifecycle cancellation is a native internal command, never viewer dispatch.
+  setSitePublishingCancellation(deps.settings, (input) => cancelPublishedSiteSession(deps, input));
+
+  /**
+   * Every site-runtime request is measured by Site operation (a closed
+   * label set) and answers with Server-Timing: `auth` is the signature check
+   * and body read, `app` the operation itself.
+   */
+  const handler = async (context: Context): Promise<Response> => {
+    const started = performance.now();
+    const timing = { authMs: 0 };
+    let status = 500;
+    let op = "other";
+    try {
+      const url = new URL(context.req.url);
+      const method = context.req.method.toUpperCase();
+      op = siteRuntimeOpLabel(method, url.pathname.slice(SITE_RUNTIME_API_PREFIX.length));
+      const response = await handle(context, timing);
+      status = response.status;
+      const appMs = performance.now() - started - timing.authMs;
+      return withServerTiming(
+        response,
+        `auth;dur=${timing.authMs.toFixed(1)}, app;dur=${appMs.toFixed(1)}`,
+      );
+    } catch (error) {
+      status = errorStatus(error);
+      throw error;
+    } finally {
+      deps.observability?.observeHistogram({
+        ...SITE_RUNTIME_REQUEST_METRIC,
+        labels: { op, status_class: statusClass(status) },
+        value: (performance.now() - started) / 1000,
+        buckets: SITE_TIMING_BUCKETS,
+      });
+    }
+  };
+
+  const handle = async (context: Context, timing: { authMs: number }): Promise<Response> => {
+    const authStarted = performance.now();
+    const domain = configuredSitesDomain(deps.settings);
+    if (!domain || !deps.settings.sitesGatewaySecret)
+      throw sitePublishingError(
+        404,
+        "not_found",
+        "sites_publishing_disabled",
+        "Publishing apps is not enabled on this deployment",
+      );
+    const url = new URL(context.req.url);
+    const method = context.req.method.toUpperCase();
+    const secrets = [deps.settings.sitesGatewaySecret, deps.settings.sitesGatewaySecretPrevious];
+    const refuse = (reason: SiteGatewayRefusalReason) =>
+      sitePublishingError(
+        401,
+        "unauthenticated",
+        "site_gateway_signature_invalid",
+        "This request was not signed by the app gateway",
+        { reason },
+      );
+    // The gateway signature first: nothing about the request is trusted before
+    // it. It is checked from the headers alone (the gateway signs the body
+    // hash and sends it as a header), so an unsigned request is refused
+    // before its body is read; the body is then read under the cap, hashed
+    // as it arrives, and must match the signed hash.
+    const headers = context.req.raw.headers;
+    const pathWithQuery = `${url.pathname}${url.search}`;
+    const verified = verifySiteGatewayRequest({ method, pathWithQuery, headers, secrets });
+    if (!verified.ok) throw refuse(verified.reason);
+    const suffix = url.pathname.slice(SITE_RUNTIME_API_PREFIX.length);
+    const read =
+      method === "GET" || method === "HEAD"
+        ? { body: new Uint8Array(), sha256: EMPTY_BODY_SHA256 }
+        : await readCappedBody(
+            context.req.raw,
+            method === "POST" && suffix === FILE_UPLOAD_SUFFIX
+              ? SITE_RUNTIME_FILE_BODY_LIMIT
+              : SITE_RUNTIME_JSON_BODY_LIMIT,
+          );
+    if (!sameSha256Hex(read.sha256, verified.bodySha256)) throw refuse("body_mismatch");
+    timing.authMs = performance.now() - authStarted;
+    const body = read.body;
+    context.header("cache-control", "no-store");
+    const runtime: RuntimeRequest = {
+      context,
+      url,
+      method,
+      suffix,
+      body,
+      fields: verified.fields,
+      domain,
+    };
+    return await route(runtime);
+  };
+
+  const route = async (request: RuntimeRequest): Promise<Response> => {
+    const { method, suffix } = request;
+    if (method === "GET" && suffix === "/host") return await hostLookup(request);
+    const version = /^\/versions\/([^/]+)\/html$/u.exec(suffix);
+    if (method === "GET" && version) return await versionHtml(request, version[1]!);
+    if ((method === "GET" || method === "HEAD") && suffix.startsWith("/assets/"))
+      return await versionAsset(request, suffix.slice("/assets/".length), method);
+    if (method === "POST" && suffix === "/auth/exchange") return await exchange(request);
+    if (method === "POST" && suffix === "/auth/logout") return await logout(request);
+    if (method === "POST" && suffix === "/auth/view-as") return await viewAs(request);
+    if (method === "POST" && suffix === "/platform/requests")
+      return await platformRequests(request);
+    if (method === "POST" && suffix === "/platform/timings") return await platformTimings(request);
+    if (method === "POST" && suffix === "/live/admit") return await liveAdmit(request);
+    const serverHost = /^\/app-server\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/host$/u.exec(suffix);
+    if (method === "POST" && serverHost)
+      return await appServerHost(request, serverHost[1]!, serverHost[2]!);
+    if (method === "POST" && suffix === "/site/reports") return await report(request);
+    const tool = /^\/tools\/([a-z][a-z-]*)$/u.exec(suffix);
+    if (method === "POST" && tool) return await tools(request, tool[1]!);
+    const sitePath = suffix === "/v1/config/client" ? suffix : `/v1/workspaces/site-host${suffix}`;
+    const matched = matchSiteOperation(method, sitePath);
+    if (!matched) throw unsupported();
+    return await operation(request, matched.operation.id);
+  };
+
   app.all(SITE_RUNTIME_API_PREFIX, handler);
+
   app.all(`${SITE_RUNTIME_API_PREFIX}/*`, handler);
 }

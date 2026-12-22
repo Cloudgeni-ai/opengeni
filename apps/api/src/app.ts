@@ -607,6 +607,8 @@ export {
 } from "@opengeni/core";
 export { workflowIdForSession } from "@opengeni/core";
 import { nangoBackendsFor, nangoReplacedSocialProviders } from "@opengeni/core";
+import type { Observability } from "@opengeni/observability";
+
 export { replaySessionEvents, sseSessionStream, sseWorkspaceControlStream } from "./http/sse";
 
 export { API_MAX_REQUEST_BODY_BYTES };
@@ -691,430 +693,11 @@ export function reportVoiceInputPricingIssues(
   }
 }
 
-export function createAppComposition(
+function installCors(
   deps: AppDependencies,
-  lifecycle: {
-    /** A router alone cannot own a background charge loop. Only opt in when
-     * the host will call stopBillingAutoTopUps before closing its database.
-     * The daily Entra SSO check runs with it. */
-    startBillingAutoTopUps?: boolean;
-  } = {},
-): {
-  app: Hono;
-  routeDeps: ApiRouteDeps;
-  /** One pass renewing the holds of the browsers agent sessions hold; the
-   * server runs it on a timer (see `startBrowserHoldRenewalPump`). */
-  renewBrowserHolds: () => Promise<BrowserHoldRenewal>;
-  /** Stop admission synchronously, then drain the current top-up pass (and
-   * Entra SSO check) before closing the database. Embedded composition owners
-   * must call this too. */
-  stopBillingAutoTopUps: () => Promise<void>;
-} {
-  assertOrganizationUserSetupQueryTransportConfigured(deps.settings);
-  // The request-scoped workspace control-prefix budget is validated once by
-  // @opengeni/config at boot; install it for every request-scoped db command
-  // (Send/Steer/control/queue/settings/delete) built by this app.
-  configureWorkspaceControlRequestLockTimeoutMs(deps.settings.workspaceControlLockTimeoutMs);
-  // Child lifecycle notice producers (human-input/approval resolutions, direct
-  // Pause) run inside API-originated db commands; install the boot-validated
-  // rollout flag once for this process.
-  configureChildLifecycleNotices({ enabled: deps.settings.childLifecycleNoticesEnabled });
-  // Model policies that include newer models read catalog predecessors in
-  // subscription funding checks too.
-  configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(deps.db, deps.settings));
-  // Internal accounts on the billing terms from before the app/API split.
-  configureBillingLegacyAccounts(deps.settings.billingLegacyAccountIds);
-  // Saved secret values in tool output are fingerprinted with this key, the
-  // same in every API and worker process (docs/secrets.md).
-  configureSecretRedactionKey(environmentsEncryptionKeyBytes(deps.settings));
-  configureStoredCommandOutputRedaction({
-    enabled: deps.settings.storedCommandOutputRedactionEnabled,
-  });
-  // Sessions created by this process freeze their code_search decision from
-  // the boot-parsed deployment policy.
-  configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));
-  const observability =
-    deps.observability ?? createObservability(deps.settings, { component: "api" });
-  const managedEmailTransport =
-    deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings, observability);
-  assertManagedEmailTransportMetadata(managedEmailTransport);
-  // Connect attempt state lives in the db layer; count its committed
-  // transitions with bounded provider/state labels (integration-connect-metrics).
-  setConnectAttemptTransitionObserver((transition) =>
-    observeConnectAttemptTransition(observability, transition),
-  );
-  // Readiness checks that couldn't run (and so didn't hold a trigger back).
-  setSetupReadinessMetricsSink(observability);
-  const managedAuthNewSignupsGate = createManagedAuthNewSignupsGate({
-    db: deps.db,
-    settings: deps.settings,
-    observability,
-  });
-  const firstAccountSetupGate = createDatabaseFirstAccountSetupGate(deps.db, deps.settings);
-  const managedAuth =
-    deps.managedAuth ??
-    createManagedAuth(deps.settings, deps.db, managedEmailTransport, {
-      observability,
-      newSignupsGate: managedAuthNewSignupsGate,
-      firstAccountSetupGate,
-    });
-  const managedAuthSessionAdapter =
-    deps.managedAuthSessionAdapter ??
-    (managedAuth ? createBetterAuthSessionAdapter(managedAuth, deps.db) : null);
-  if (managedAuth) startManagedSignInNotificationDelivery(deps.db, managedEmailTransport);
-  const objectStorage =
-    deps.objectStorage === undefined ? createObjectStorage(deps.settings) : deps.objectStorage;
-  let documentServices: DocumentServices | null = deps.documentServices ?? null;
-  const getDocumentServices = () => {
-    documentServices ??= createDocumentServices(deps.settings);
-    return documentServices;
-  };
-  // The Knowledge embedder for availability answers; none when it cannot be built.
-  const configuredEmbedder = () => {
-    try {
-      return getDocumentServices().embedder;
-    } catch {
-      return null;
-    }
-  };
-  const documentIndexer = deps.documentIndexer ?? {
-    indexDocument: async ({
-      accountId,
-      workspaceId,
-      documentId,
-      authorityKind,
-      authorityWorkspaceId,
-      authoritySubjectId,
-    }: {
-      accountId: string;
-      workspaceId: string;
-      documentId: string;
-      authorityKind: import("@opengeni/contracts").DocumentAuthorityKind;
-      authorityWorkspaceId: string | null;
-      authoritySubjectId: string | null;
-    }) => {
-      if (!objectStorage) {
-        throw new HTTPException(503, {
-          message: "object storage is not configured",
-        });
-      }
-      const context = await rlsContextForWorkspace(deps.db, workspaceId);
-      if (context.accountId !== accountId) {
-        throw new Error("document account/workspace authority mismatch");
-      }
-      // This is a metadata-only authority-tuple fence. Workspace and
-      // organization documents intentionally have no authority subject, so a
-      // viewer-scoped public read cannot supply the immutable human needed for
-      // Drive ACL evaluation. The byte boundary below reconstructs that
-      // subject from the stored document through indexDocumentNow.
-      const claimedDocument = await getDocumentForIndexing(deps.db, workspaceId, documentId);
-      if (
-        !claimedDocument ||
-        claimedDocument.authorityKind !== authorityKind ||
-        claimedDocument.authorityWorkspaceId !== authorityWorkspaceId ||
-        claimedDocument.authoritySubjectId !== authoritySubjectId
-      ) {
-        throw new Error("document authority changed before indexing");
-      }
-      const document = await indexDocumentNow(
-        deps.db,
-        objectStorage,
-        workspaceId,
-        documentId,
-        getDocumentServices(),
-        { viewerSubjectId: authoritySubjectId },
-      );
-      if (
-        document.authorityKind !== authorityKind ||
-        document.authorityWorkspaceId !== authorityWorkspaceId ||
-        document.authoritySubjectId !== authoritySubjectId
-      ) {
-        throw new Error("document authority changed before indexing");
-      }
-      return document;
-    },
-  };
-  // The API process's own agent-loop-free sandbox client — the API-direct
-  // control-plane seam. Constructed from settings (resumes boxes by id
-  // in-process) unless a client was injected (tests). resumeBoxById is always
-  // concrete for routes; it throws SandboxResumeError when sandboxBackend=none.
-  const sandboxClient = deps.sandboxClient ?? createApiSandboxClient(deps.settings);
-  const resumeBoxById = deps.resumeBoxById ?? makeResumeBoxById(sandboxClient);
-  if (
-    managedAuth &&
-    deps.settings.managedAuthSessionSetMode !== "legacy" &&
-    !managedAuthReaperDatabases.has(deps.db as object)
-  ) {
-    managedAuthReaperDatabases.add(deps.db as object);
-    const timer = setInterval(() => {
-      void Promise.all([
-        reapManagedAuthIsolatedSessions(deps.db, 100),
-        reapExpiredManagedAuthSessionSets(deps.db, 100),
-      ]).catch((error) => {
-        observability.error("Managed isolated-auth orphan reap failed", {
-          error,
-          errorClass: error instanceof Error ? error.name : "UnknownError",
-        });
-      });
-    }, MANAGED_AUTH_REAPER_INTERVAL_MS);
-    (timer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
-  }
-  if (deps.transcription === undefined) {
-    reportVoiceInputPricingIssues(deps.settings, observability);
-  }
-  const speechToText =
-    deps.speechToText ??
-    createSpeechToTextDeployment(
-      { settings: deps.settings, db: deps.db },
-      deps.codexFetch ? { codexFetch: deps.codexFetch } : {},
-    );
-  const transcription =
-    deps.transcription === undefined
-      ? createTranscriptionService({
-          settings: deps.settings,
-          db: deps.db,
-          deployment: speechToText,
-          ...(deps.codexFetch ? { codexFetch: deps.codexFetch } : {}),
-          log: (message, attributes) => observability.error(message, attributes),
-          warn: (message, attributes) => observability.warn(message, attributes),
-        })
-      : deps.transcription;
-  const transcriptionSegmenter =
-    deps.transcriptionSegmenter === undefined
-      ? createFfmpegTranscriptionSegmenter({
-          ffmpegPath: deps.settings.voiceInputFfmpegPath,
-        })
-      : deps.transcriptionSegmenter;
-  const modelCalls =
-    deps.modelCalls === undefined
-      ? createModelCallService({
-          db: deps.db,
-          settings: deps.settings,
-          ...(deps.catalogSourceSettings
-            ? { catalogSourceSettings: deps.catalogSourceSettings }
-            : {}),
-          entitlements: deps.entitlements ?? null,
-          ...(deps.codexFetch ? { codexFetch: deps.codexFetch } : {}),
-          log: (message, attributes) => observability.error(message, attributes),
-          usageLimitMetrics: observability,
-        })
-      : deps.modelCalls;
-  registerProductUsageMetricBaselines(observability);
-  // Server-side presence counts managed people, so it exists only where
-  // canonical managed browser sessions exist. Writes are batched off the
-  // request path; see packages/core/src/user-presence.ts.
-  const userPresence =
-    deps.userPresence !== undefined
-      ? deps.userPresence
-      : deps.settings.productAccessMode === "managed"
-        ? createUserPresenceRecorder({ db: deps.db, observability })
-        : null;
-  const routeDeps: ApiRouteDeps = {
-    ...deps,
-    resolveCatalogSettings: () => resolveCatalogSettings(deps.db, deps.settings),
-    observability,
-    userPresence,
-    githubStateSecret: deps.githubStateSecret ?? signedStateSecret(deps.settings, observability),
-    managedAuth,
-    managedAuthSessionAdapter,
-    managedEmailTransport,
-    objectStorage,
-    documentIndexer,
-    getDocumentServices,
-    speechToText,
-    transcription,
-    transcriptionSegmenter,
-    modelCalls,
-    decisions:
-      deps.decisions === undefined
-        ? createDecisionCallService({
-            db: deps.db,
-            settings: deps.settings,
-            log: (message, attributes) => observability.error(message, attributes),
-          })
-        : deps.decisions,
-    ...(sandboxClient ? { sandboxClient } : {}),
-    resumeBoxById,
-    // Repositories a person's message names are attached with it.
-    messageRepositories:
-      deps.messageRepositories !== undefined
-        ? deps.messageRepositories
-        : createMessageNamedRepositoryResolver(() => routeDeps),
-  };
-  // Every readiness check (routes, Opengeni's own tools, app sync, an admin's
-  // resume) reads the GitHub App as the GitHub integration page does.
-  setGitHubAppBindingReader(routeDeps.db, githubAppBoundReader(routeDeps));
-  const app = new Hono();
-  // Body/auth middleware may replace c.req.raw. The Hono context remains the
-  // same for the response, diagnostic and completion log of this request.
-  const correlationIds = new WeakMap<Context, string>();
-  const loggedHttpFailures = new WeakSet<Context>();
-  const logHttpFailure = (c: Context, status: number, code: ErrorCode, error?: unknown) => {
-    if (loggedHttpFailures.has(c)) return;
-    loggedHttpFailures.add(c);
-    const correlationId = correlationIds.get(c) ?? crypto.randomUUID();
-    const route = routeLabel(new URL(c.req.url).pathname, registeredHandlerRoutePath(c));
-    const input =
-      error === undefined
-        ? null
-        : {
-            code: "http_request_failed" as const,
-            stage: "http.request" as const,
-            error,
-          };
-    const diagnostic = input ? failureDiagnostic(input, deps.settings.deploymentRevision) : null;
-    // Diagnostics and logging are observers, never a new response failure.
-    try {
-      if (input && diagnostic) {
-        observability.recordFailureDiagnostic({ ...input, diagnosticId: diagnostic.diagnosticId });
-      }
-    } catch {
-      /* Preserve the original error response if the diagnostic sink fails. */
-    }
-    try {
-      // An internal error no route mapped to a response says why in the server
-      // log only (scrubbed and bounded); the response stays generic.
-      const causeMessage =
-        status === 500 &&
-        code === "internal_error" &&
-        error !== undefined &&
-        !(error instanceof ApiHttpError) &&
-        !(error instanceof HTTPException)
-          ? errorCauseMessage(error)
-          : undefined;
-      observability.error("HTTP request failed", {
-        method: c.req.method,
-        route,
-        status,
-        correlationId,
-        errorCode: code,
-        errorClass: "HttpOperationError",
-        origin: "api",
-        reasonKind: diagnostic?.causes[0]?.kind ?? "Response",
-        ...(diagnostic ? { diagnosticId: diagnostic.diagnosticId } : {}),
-        ...(error === undefined ? {} : errorCauseAttributes(error)),
-        ...(causeMessage === undefined ? {} : { causeMessage }),
-      });
-      observability.incrementCounter({
-        name: "opengeni_http_errors_total",
-        help: "Total Opengeni HTTP request failures by bounded route, status, and stable code.",
-        labels: { route, status: String(status), code },
-      });
-    } catch {
-      /* Preserve the original error response if the logger fails. */
-    }
-  };
-
-  // Every API response, including errors, Better Auth and streams, tells the
-  // browser never to sniff a different content type. Set after the handler
-  // ran so it covers responses a route built itself; a route's own value wins.
-  app.use("*", async (c, next) => {
-    await next();
-    if (!c.res.headers.has("x-content-type-options")) {
-      c.header("x-content-type-options", "nosniff");
-    }
-  });
-
-  // A trusted in-process dispatcher (a published Site, an organization
-  // action) fixed who pays for this exact request; read it before any
-  // middleware rebuilds the Request.
-  app.use("*", async (c, next) => {
-    const billingOrigin = requestBillingOrigin(c.req.raw);
-    if (billingOrigin) {
-      await withBillingOriginOverride(billingOrigin, next);
-      return;
-    }
-    await next();
-  });
-
-  app.use("*", async (c, next) => {
-    const correlationId =
-      boundedCorrelationId(c.req.header(OPENGENI_CORRELATION_HEADER)) ?? crypto.randomUUID();
-    correlationIds.set(c, correlationId);
-    c.header(OPENGENI_CORRELATION_HEADER, correlationId);
-    await next();
-    // A Response a route built itself replaces the prepared headers unless a
-    // later middleware materialized the response first; keep the id either way.
-    if (!c.res.headers.has(OPENGENI_CORRELATION_HEADER)) {
-      c.header(OPENGENI_CORRELATION_HEADER, correlationId);
-    }
-  });
-
-  // Unauthenticated local mode: admit only requests addressed to this computer
-  // and, when a browser sent them, from this stack's web app (see
-  // http/local-browser-boundary.ts). Runs before CORS so a refused preflight
-  // carries no CORS grant, and logs each distinct refused Host or Origin once
-  // because the browser shows only a generic CORS error. Null outside local
-  // development.
-  const localBrowserBoundary = createLocalBrowserBoundary(deps.settings, {
-    warn: (message, attributes) => observability.warn(message, attributes),
-  });
-  if (localBrowserBoundary) {
-    app.use("*", async (c, next) => {
-      const rejection = localBrowserBoundary.rejection(c.req.raw);
-      if (rejection) {
-        throw new ApiHttpError(rejection.status, {
-          code: "forbidden",
-          message: rejection.message,
-          retryable: false,
-          details: { code: rejection.code },
-        });
-      }
-      await next();
-    });
-  }
-
-  // Better Auth keys its rate limits and session addresses on a request
-  // header. Drop any caller-supplied copy everywhere and stamp the trusted
-  // source address on managed-auth routes before any route derives a Better
-  // Auth request from this one.
-  app.use("*", async (c, next) => {
-    replaceTrustedClientAddressHeader(c, deps.settings, c.req.path.startsWith("/v1/auth/"));
-    await next();
-  });
-
-  // While the Better Auth secret rotates, a sign-in cookie signed under the
-  // retired secret is re-signed under the current one before anything reads
-  // it, so nobody is signed out by the switch. Off outside a rotation.
-  const [currentManagedAuthSecret, ...retiredManagedAuthSecrets] =
-    resolveBetterAuthVerificationSecrets(deps.settings);
-  if (managedAuth && currentManagedAuthSecret && retiredManagedAuthSecrets.length > 0) {
-    // A failed Better Auth start fails its own routes; re-signing then stays off.
-    const cookieNames = managedAuth.$context.then(
-      (context) => managedAuthCookieNames(context.authCookies),
-      (error: unknown) => {
-        observability.warn("Better Auth cookie re-signing is off: Better Auth failed to start", {
-          error: error instanceof Error ? error.name : "unknown",
-        });
-        return null;
-      },
-    );
-    app.use("*", async (c, next) => {
-      const names = await cookieNames;
-      if (names) {
-        resignRetiredManagedAuthCookies(
-          c.req.raw.headers,
-          currentManagedAuthSecret,
-          retiredManagedAuthSecrets,
-          names,
-        );
-      }
-      await next();
-    });
-  }
-
-  app.use("*", async (c, next) => {
-    const oauthToken = mcpOAuthBearerToken(c.req.raw);
-    if (
-      oauthToken &&
-      (!deps.settings.mcpOauthEnabled || !isMcpOAuthResourcePath(new URL(c.req.url).pathname))
-    ) {
-      c.header("www-authenticate", 'Bearer error="invalid_token"');
-      return c.json({ error: "invalid_token" }, 401);
-    }
-    await next();
-  });
-
+  app: Hono,
+  localBrowserBoundary: ReturnType<typeof createLocalBrowserBoundary>,
+): void {
   const corsHeaders = {
     allowHeaders: [
       "Accept",
@@ -1146,11 +729,13 @@ export function createAppComposition(
     ],
     exposeHeaders: [...OPENGENI_BROWSER_RESPONSE_HEADERS],
   };
+
   const publicApiCors = cors({
     ...corsHeaders,
     credentials: false,
     origin: "*",
   });
+
   const credentialedCors = cors({
     ...corsHeaders,
     credentials: true,
@@ -1161,6 +746,7 @@ export function createAppComposition(
   // The marketing site may read only the display identity, with cookies, and
   // only from its exact configured origins. This never widens the regex above.
   const landingOrigins = new Set(landingOriginEntries(deps.settings.landingOrigins));
+
   const displayIdentityCors = cors({
     allowHeaders: ["Accept"],
     allowMethods: ["GET"],
@@ -1169,6 +755,7 @@ export function createAppComposition(
   });
 
   const localCorsOriginAllowed = createLocalCorsOriginPolicy(deps.settings, localBrowserBoundary);
+
   const localCors = localCorsOriginAllowed
     ? cors({
         ...corsHeaders,
@@ -1211,54 +798,15 @@ export function createAppComposition(
     // (the credentialed middleware adds Vary: Origin itself).
     return middleware(c, () => withVaryOrigin(c, next));
   });
+}
 
-  const standardRequestBodyLimit = bodyLimit({
-    maxSize: apiRequestBodyLimitBytes(deps.settings),
-    onError: (c) =>
-      c.json({ code: "PAYLOAD_TOO_LARGE", message: "Request body is too large." }, 413),
-  });
-  app.use("*", async (c, next) => {
-    // Git packfiles must stay streaming and can legitimately exceed the JSON
-    // request ceiling. The exact closed broker routes apply their own method,
-    // content-type, authority, and idle-deadline checks.
-    const pathname = new URL(c.req.url).pathname;
-    if (
-      isPersonalGitHubGitBrokerRequest(c.req.method, pathname) ||
-      isPersonalGitHubGatewayRequest(pathname)
-    ) {
-      await next();
-      return;
-    }
-    // The anonymous web beacons, the OAuth protocol posts, and Site Data
-    // uploads enforce their own limits on the streamed body; the generic
-    // ceiling would buffer far more first.
-    if (
-      isClientErrorReportRequest(c.req.method, pathname) ||
-      isAnalyticsConsentReportRequest(c.req.method, pathname) ||
-      isMcpOAuthProtocolPostRequest(c.req.method, pathname) ||
-      isSessionHistoryImportRequest(c.req.method, pathname) ||
-      isSiteDataFileUploadRequest(c.req.method, pathname)
-    ) {
-      await next();
-      return;
-    }
-    return await standardRequestBodyLimit(c, next);
-  });
-
-  // Large catalog, capture, and session-list responses are on the browser's
-  // critical path. Compress JSON at the API boundary while leaving SSE and
-  // other streaming transports byte-for-byte unchanged.
-  const compressJson = compress({
-    encoding: "gzip",
-    contentTypeFilter: /^application\/json(?:;|$)/i,
-  });
-  app.use("/v1/*", async (c, next) => {
-    await compressJson(c, next);
-    if (/^application\/json(?:;|$)/i.test(c.res.headers.get("content-type") ?? "")) {
-      c.res.headers.set("vary", appendVary(c.res.headers.get("vary"), "Accept-Encoding"));
-    }
-  });
-
+function installRequestCompletionLog(
+  deps: AppDependencies,
+  app: Hono,
+  observability: Observability,
+  correlationIds: WeakMap<Context, string>,
+  logHttpFailure: (c: Context, status: number, code: ErrorCode, error?: unknown) => void,
+): void {
   app.use("*", async (c, next) => {
     const url = new URL(c.req.url);
     const route = routeLabel(url.pathname, registeredHandlerRoutePath(c));
@@ -1423,23 +971,14 @@ export function createAppComposition(
       }),
     );
   });
+}
 
-  const accessKeyBoundary = requireAccessKey(deps.settings);
-  app.use("*", async (c, next) => {
-    // Git's credential helper supplies the exact encrypted broker bearer in
-    // Authorization. It cannot also supply the deployment access key, and the
-    // route performs its own attempt-bound authorization before every use.
-    const pathname = new URL(c.req.url).pathname;
-    if (
-      isPersonalGitHubGitBrokerRequest(c.req.method, pathname) ||
-      isPersonalGitHubGatewayRequest(pathname)
-    ) {
-      await next();
-      return;
-    }
-    return await accessKeyBoundary(c, next);
-  });
-
+function installApiRequestGuards(
+  deps: AppDependencies,
+  app: Hono,
+  observability: Observability,
+  correlationIds: WeakMap<Context, string>,
+): void {
   // Malformed JSON in a client request body is a 400 wherever a route reads it.
   app.use("/v1/*", async (c, next) => {
     tagRequestJsonParseErrors(c);
@@ -1549,27 +1088,17 @@ export function createAppComposition(
       });
     }
   });
+}
 
-  // Every Opengeni MCP endpoint, registered before any of them: EU-only
-  // content never answers an Opengeni workspace that isn't EU-only.
-  app.use("/v1/*", callingWorkspaceContentFlowGuard(routeDeps));
-
-  // Owners and admins confirm admin changes with a recent passkey; runs after
-  // personal API keys and agents acting as a person are stamped.
-  app.use("/v1/*", adminStepUpGuard(routeDeps));
-
-  // These product-owned auth routes must be registered before Better Auth's
-  // wildcard handler or the provider returns its own 404 first.
-  registerManagedOnboardingRoutes(app, routeDeps);
-  registerManagedAuthSessionSetRoutes(app, routeDeps);
-  registerManagedSignInMethodRoutes(app, routeDeps);
-  registerManagedPasskeyRoutes(app, routeDeps, { newSignupsGate: managedAuthNewSignupsGate });
-  registerNativeAppAuthRoutes(app, routeDeps);
-  registerAiProcessingConsentRoutes(app, routeDeps);
-  registerAppearanceRoutes(app, routeDeps);
-  registerModelPickerPreferencesRoutes(app, routeDeps);
-  registerAccountDeletionRoutes(app, routeDeps);
-  registerConsoleSignInRoutes(app, routeDeps);
+function registerManagedAuthHandler(
+  deps: AppDependencies,
+  app: Hono,
+  routeDeps: ApiRouteDeps,
+  observability: Observability,
+  managedAuth: ReturnType<typeof createManagedAuth>,
+  managedAuthNewSignupsGate: ReturnType<typeof createManagedAuthNewSignupsGate>,
+  managedAuthSessionAdapter: ApiRouteDeps["managedAuthSessionAdapter"],
+): void {
   if (managedAuth) {
     app.on(["GET", "POST"], "/v1/auth/*", async (c) => {
       const pathname = new URL(c.req.url).pathname;
@@ -1865,72 +1394,20 @@ export function createAppComposition(
       });
     });
   }
+}
 
-  app.get("/healthz", (c) => {
-    const warnings = githubAppBotIdentityWarnings(deps.settings);
-    return c.json({
-      service: deps.settings.serviceName,
-      environment: deps.settings.environment,
-      deploymentRevision: deps.settings.deploymentRevision,
-      ...(deps.settings.serverVersion ? { serverVersion: deps.settings.serverVersion } : {}),
-      ...(warnings.length > 0 ? { warnings } : {}),
-      ok: true,
-    });
-  });
-
-  // Kept across probes; dependencies are read when a probe runs, as before.
-  const catalogReady = readinessCatalogCheck(deps);
-  app.get("/readyz", async (c) => {
-    const result = await runReadinessChecks(readinessChecks(deps, catalogReady), 2_000);
-    return c.json(result, result.ok ? 200 : 503);
-  });
-
-  app.get("/traffic-readyz", async (c) => {
-    const { db } = readinessChecks(deps, catalogReady);
-    const result = await runReadinessChecks({ db }, 2_000);
-    return c.json(result, result.ok ? 200 : 503);
-  });
-
-  if (publicListenerServesMetrics(deps.settings)) {
-    registerPrometheusMetricsRoute(app, observability, () =>
-      automationRunMetrics(deps.db, deps.settings),
-    );
-  }
-
-  registerMcpOAuthRoutes(app, routeDeps);
-
-  registerClientErrorRoutes(app, { observability, settings: deps.settings });
-
-  // The external origins the console's Content-Security-Policy must allow;
-  // the web server reads them (see http/console-content-security.ts).
-  let consoleContentSecurity: {
-    expiresAt: number;
-    value: Promise<ConsoleContentSecuritySources>;
-  } | null = null;
-  app.get(CONSOLE_CONTENT_SECURITY_PATH, async (c) => {
-    const now = Date.now();
-    if (!consoleContentSecurity || consoleContentSecurity.expiresAt <= now) {
-      const value = resolveCatalogSettings(deps.db, deps.settings)
-        .then((resolved) => resolved.settings)
-        .catch(() => undefined)
-        .then((catalogSettings) =>
-          consoleContentSecuritySources({
-            settings: deps.settings,
-            ...(catalogSettings ? { catalogSettings } : {}),
-            objectStorage: routeDeps.objectStorage,
-            liveTranscriptionOrigins: [...speechToText.registry.values()].flatMap(
-              (provider) => provider.liveOrigins ?? [],
-            ),
-          }),
-        );
-      consoleContentSecurity = { expiresAt: now + 60_000, value };
-    }
-    c.header("cache-control", "no-store");
-    return c.json(await consoleContentSecurity.value);
-  });
-  registerImageProxyRoutes(app, routeDeps);
-  registerAnalyticsConsentRoutes(app, { observability, settings: deps.settings });
-
+function registerClientConfigRoute(
+  deps: AppDependencies,
+  app: Hono,
+  routeDeps: ApiRouteDeps,
+  observability: Observability,
+  managedAuthNewSignupsGate: ReturnType<typeof createManagedAuthNewSignupsGate>,
+  transcription: ApiRouteDeps["transcription"],
+  firstAccountSetupGate: ReturnType<typeof createDatabaseFirstAccountSetupGate>,
+  transcriptionSegmenter: ApiRouteDeps["transcriptionSegmenter"],
+  objectStorage: ApiRouteDeps["objectStorage"],
+  configuredEmbedder: () => DocumentServices["embedder"] | null,
+): void {
   app.get("/v1/config/client", async (c) => {
     c.header("cache-control", "no-store");
     const resolvedCatalog = await resolveCatalogSettings(deps.db, deps.settings);
@@ -2242,7 +1719,14 @@ export function createAppComposition(
       }),
     );
   });
+}
 
+function registerOrganizationMcpRoute(
+  deps: AppDependencies,
+  app: Hono,
+  routeDeps: ApiRouteDeps,
+  observability: Observability,
+): void {
   // Per connection: calls in general, and new delegated chats. Counted in
   // Postgres so every API process shares one budget per connection.
   const sharedMcpLimiter = (budget: string, capacity: number, refillPerSecond: number) =>
@@ -2256,10 +1740,14 @@ export function createAppComposition(
           error: error instanceof Error ? error.message : String(error),
         }),
     });
+
   const organizationMcpCallLimiter = sharedMcpLimiter("call", 120, 2);
+
   const organizationMcpDelegateLimiter = sharedMcpLimiter("delegate", 20, 1 / 30);
+
   // skills_sync from a repository reads public GitHub, like a Skill import.
   const skillRepositoryReader = createGitHubSkillSourceClient(routeDeps.settings);
+
   // The organization MCP server: every public action, as a person who signed
   // in (capped by their connection's access setting) or as an organization
   // API key. Each action runs the real route in this process.
@@ -2453,7 +1941,13 @@ export function createAppComposition(
       await mcp.close().catch(() => undefined);
     }
   });
+}
 
+function registerWorkspaceMcpRoute(
+  deps: AppDependencies,
+  app: Hono,
+  routeDeps: ApiRouteDeps,
+): void {
   app.use(
     "/v1/workspaces/:workspaceId/*",
     nativeWorkspaceMiddleware(async (c, next) => {
@@ -2718,7 +2212,9 @@ export function createAppComposition(
       }),
     );
   });
+}
 
+function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRouteDeps): void {
   // Known calls need no preceding full-catalog discovery or replica-local attestation.
   // Every targeted tool route, the Site consent prompt included, keeps the
   // caller's fresh grant: a person's request fence requires it. Organization
@@ -2740,6 +2236,7 @@ export function createAppComposition(
       )
         throw new HTTPException(403, { message: "tool_access_changed" });
     };
+
   for (const operation of [
     "resolve",
     "invoke",
@@ -2855,6 +2352,7 @@ export function createAppComposition(
       }
     });
   }
+
   // The Opengeni frame's consent prompt for a Site call: the viewer's own
   // accounts for the declared tool, or what to connect. Never Site code.
   app.post("/v1/workspaces/:workspaceId/tools/site-consent", async (c) => {
@@ -2880,6 +2378,7 @@ export function createAppComposition(
       }),
     );
   });
+
   // The person's own "Always allow for this Site" choices on one Site, from
   // the Opengeni frame's Site menu.
   app.post("/v1/workspaces/:workspaceId/tools/site-allowances/reset", async (c) => {
@@ -2903,8 +2402,10 @@ export function createAppComposition(
       }),
     );
   });
+
   // Legacy calls retain their content-free, per-process catalog attestations.
   const toolGatewayCatalogAttestations = createWorkspaceToolGatewayCatalogAttestations();
+
   app.get("/v1/workspaces/:workspaceId/tools/catalog", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
@@ -3024,7 +2525,9 @@ export function createAppComposition(
       await prepared.close();
     }
   });
+}
 
+function registerCodemodeRoutes(app: Hono, routeDeps: ApiRouteDeps): void {
   app.all("/v1/workspaces/:workspaceId/codemode/sdk/*", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, routeDeps, workspaceId);
@@ -3107,159 +2610,14 @@ export function createAppComposition(
       throw codemodeHttpError(error);
     }
   });
+}
 
-  registerConnectCallbackReturns(app, routeDeps);
-  registerFileRoutes(app, routeDeps);
-  registerSessionArtifactAssociationRoutes(app, routeDeps);
-  registerApiKeyRoutes(app, routeDeps);
-  registerOrganizationMcpConnectionRoutes(app, routeDeps);
-  registerPersonalApiKeyRoutes(app, routeDeps);
-  registerOrganizationServiceAccountRoutes(app, routeDeps);
-  registerBillingRoutes(app, routeDeps);
-  registerBrowserIdentityRoutes(app, routeDeps);
-  const interactionSecrets = createVaultInteractionSecretsPort({
-    db: routeDeps.db,
-    encryptionKey: environmentsEncryptionKeyBytes(routeDeps.settings) ?? null,
-    providersFor: (workspaceId, subjectId, principal) =>
-      vaultProviderRegistryFor(routeDeps, {
-        workspaceId,
-        subjectId,
-        ...(principal
-          ? {
-              executionContext: {
-                sessionId: principal.sessionId,
-                turnId: principal.turnId,
-                attemptId: principal.attemptId,
-              },
-            }
-          : {}),
-      }),
-    log: (event, fields) => console.warn(event, fields),
-  });
-  const browserSessionRoutes = registerBrowserSessionRoutes(app, routeDeps, { interactionSecrets });
-  registerComputerSessionRoutes(app, routeDeps, { interactionSecrets });
-  registerDocumentRoutes(app, routeDeps);
-  registerKnowledgeRoutes(app, routeDeps);
-  registerGitHubRoutes(app, routeDeps);
-  registerInstallRoutes(app, routeDeps);
-  registerDesktopDistributionRoutes(app, routeDeps);
-  registerInteractionResourceRoutes(app, routeDeps);
-  registerWorkspaceRoutes(app, routeDeps);
-  registerPersonalInstructionRoutes(app, routeDeps);
-  registerUsageAllowanceRoutes(app, routeDeps);
-  registerOfficeWorkbookRoutes(app, routeDeps);
-  registerInsightsRoutes(app, routeDeps);
-  registerInsightsUsageRoutes(app, routeDeps);
-  registerWorkspaceInstructionPolicyRoutes(app, routeDeps);
-  registerWorkspaceLearningRoutes(app, routeDeps);
-  registerCompanyProfileRoutes(app, routeDeps);
-  registerCompanyBrainRoutes(app, routeDeps);
-  registerSlackTaskPolicyRoutes(app, routeDeps);
-  registerSlackBotAccessRoutes(app, routeDeps);
-  registerSlackAgentRoutes(app, routeDeps);
-  registerSlackAgentUpdateRoutes(app, routeDeps);
-  registerWorkspaceStateRoutes(app, routeDeps);
-  registerMemorySlackPublicationRoutes(app, routeDeps);
-  registerWorkspaceArtifactRoutes(app, routeDeps);
-  registerSiteDataRoutes(app, routeDeps);
-  registerAppSyncRoutes(app, routeDeps);
-  registerAppWebhookRoutes(app, routeDeps);
-  registerAppServerRoutes(app, routeDeps);
-  registerSitePublishingRoutes(app, routeDeps);
-  registerSiteRuntimeRoutes(app, routeDeps);
-  registerArtifactCatalogRoutes(app, routeDeps);
-  registerSiteSqlRoutes(app, routeDeps);
-  setAppSyncHooks(APP_PACKAGE_SYNC_HOOKS);
-  registerAppPackageRoutes(app, routeDeps);
-  registerAppTemplateRoutes(app, routeDeps);
-  registerPreferenceRegistryRoutes(app, routeDeps);
-  registerSocialRoutes(app, routeDeps);
-  registerPersonalGitHubRoutes(app, routeDeps);
-  registerPersonalGitHubGitBrokerRoutes(app, routeDeps);
-  registerPersonalGitHubGatewayRoutes(app, routeDeps);
-  registerConnectionRoutes(app, routeDeps);
-  registerNangoRoutes(app, routeDeps);
-  registerWorkspaceModelKeyPriceRoutes(app, routeDeps);
-  registerVaultProviderRoutes(app, routeDeps);
-  registerConnectRoutes(app, routeDeps);
-
-  registerExternalIdentityLinkRoutes(app, routeDeps);
-  registerCapabilityRoutes(app, routeDeps);
-  registerApiIntegrationRoutes(app, routeDeps);
-  registerIntegrationFacetRoutes(app, routeDeps);
-  registerCatalogAssetRoutes(app, routeDeps);
-  registerAppAssetRoutes(app, routeDeps);
-  registerSessionAvatarImageRoutes(app, routeDeps);
-  registerEnrollmentRoutes(app, routeDeps);
-  registerMachineRoutes(app, routeDeps);
-  registerVaultRoutes(app, routeDeps);
-  registerCredentialProfileRoutes(app, routeDeps);
-  registerChannelRoutes(app, routeDeps);
-  registerSidebarLayoutRoutes(app, routeDeps);
-  registerRigRoutes(app, routeDeps);
-  registerPluginRoutes(app, routeDeps);
-  registerSkillRoutes(app, routeDeps);
-  // The inbox's per-session mute routes call the session seam themselves, so
-  // they register before the session module's fail-closed middleware, which
-  // only classifies the session module's own paths.
-  registerInboxRoutes(app, routeDeps);
-  registerSessionRoutes(app, routeDeps);
-  // After the session module, so its fail-closed middleware authorizes the
-  // per-chat share-link routes like every other session route.
-  registerSessionShareLinkRoutes(app, routeDeps);
-  // The Linked panel, after the session module for the same reason.
-  registerSessionLinkRoutes(app, routeDeps);
-  registerSessionLinkPullRequestRoutes(app, routeDeps);
-  registerSiteSessionAccessRoutes(app, routeDeps);
-  registerSessionHistoryImportRoutes(app, routeDeps);
-  registerFeedbackRoutes(app, routeDeps);
-  registerAgentCallRoutes(app, routeDeps);
-  registerWorkspaceIntegrationRoutes(app, routeDeps);
-  registerOrganizationIntegrationRoutes(app, routeDeps);
-  registerEntraSsoRoutes(app, routeDeps);
-  registerScheduledTaskRoutes(app, routeDeps);
-  registerWorkspaceAttentionRoutes(app, routeDeps);
-  registerEventSourceRoutes(app, routeDeps);
-  registerAutomationTemplateRoutes(app, routeDeps);
-  registerBotTemplateRoutes(app, routeDeps);
-  registerAgentRoutes(app, routeDeps);
-  registerRecordingRoutes(app, routeDeps);
-  registerCodexRoutes(app, routeDeps);
-  registerOrganizationModelProviderRoutes(app, routeDeps);
-  registerOrganizationDeploymentModelPriceRoutes(app, routeDeps);
-  registerOrganizationCompatibleModelEndpointRoutes(app, routeDeps);
-  registerOrganizationAnthropicApiKeyRoutes(app, routeDeps);
-  registerOrganizationModelDefaultsRoutes(app, routeDeps);
-  registerOrganizationInstructionPolicyRoutes(app, routeDeps);
-  registerModelAccountSettingsRoutes(app, routeDeps);
-  registerModelAccountChoiceRoutes(app, routeDeps);
-  registerSessionAdminAccessRoutes(app, routeDeps);
-  registerSecretRedactionRoutes(app, routeDeps);
-  registerWorkspaceModelProviderRoutes(app, routeDeps);
-  registerClaudeSubscriptionOAuthRoutes(app, routeDeps);
-  registerOrganizationIntegrationPolicyRoutes(app, routeDeps);
-  registerOrganizationConnectorRoutes(app, routeDeps);
-  registerModelConnectionAccessRoutes(app, routeDeps);
-  registerSuperGrokRoutes(app, routeDeps);
-  registerAntigravityRoutes(app, routeDeps);
-  registerClaudeSubscriptionAccountRoutes(app, routeDeps);
-  registerSubscriptionUsagePoolRoutes(app, routeDeps);
-  registerTranscriptionRoutes(app, routeDeps);
-  registerChatCompletionRoutes(app, { ...routeDeps, modelCalls });
-  registerDecisionRoutes(app, routeDeps);
-  registerEditableArtifactRoutes(app, routeDeps);
-  registerVideoGenerationRoutes(app, routeDeps);
-  registerCanonicalHumanIdentityRoutes(app, routeDeps);
-  registerOrganizationMembershipRoutes(app, routeDeps);
-  registerOrganizationSessionRoutes(app, routeDeps);
-  registerOrganizationAgentRoutes(app, routeDeps);
-  registerConsoleRoutes(app, routeDeps);
-  registerOrganizationRecoveryRoutes(app, routeDeps);
-  registerUserResourceAuthorityRoutes(app, routeDeps);
-  registerSlackInteractionRoutes(app, routeDeps);
-  registerTeamsBotRoutes(app, routeDeps);
-  registerTeamsBotReachRoutes(app, routeDeps);
-
+function installFallbackHandlers(
+  app: Hono,
+  routeDeps: ApiRouteDeps,
+  correlationIds: WeakMap<Context, string>,
+  logHttpFailure: (c: Context, status: number, code: ErrorCode, error?: unknown) => void,
+): void {
   app.notFound((c) => {
     if (!new URL(c.req.url).pathname.startsWith("/v1/")) return c.text("Not Found", 404);
     const requestId = correlationIds.get(c) ?? crypto.randomUUID();
@@ -3382,12 +2740,942 @@ export function createAppComposition(
     });
     return c.json(envelope, status as ContentfulStatusCode);
   });
+}
 
+export function createAppComposition(
+  deps: AppDependencies,
+  lifecycle: {
+    /** A router alone cannot own a background charge loop. Only opt in when
+     * the host will call stopBillingAutoTopUps before closing its database.
+     * The daily Entra SSO check runs with it. */
+    startBillingAutoTopUps?: boolean;
+  } = {},
+): {
+  app: Hono;
+  routeDeps: ApiRouteDeps;
+  /** One pass renewing the holds of the browsers agent sessions hold; the
+   * server runs it on a timer (see `startBrowserHoldRenewalPump`). */
+  renewBrowserHolds: () => Promise<BrowserHoldRenewal>;
+  /** Stop admission synchronously, then drain the current top-up pass (and
+   * Entra SSO check) before closing the database. Embedded composition owners
+   * must call this too. */
+  stopBillingAutoTopUps: () => Promise<void>;
+} {
+  assertOrganizationUserSetupQueryTransportConfigured(deps.settings);
+
+  // The request-scoped workspace control-prefix budget is validated once by
+  // @opengeni/config at boot; install it for every request-scoped db command
+  // (Send/Steer/control/queue/settings/delete) built by this app.
+  configureWorkspaceControlRequestLockTimeoutMs(deps.settings.workspaceControlLockTimeoutMs);
+
+  // Child lifecycle notice producers (human-input/approval resolutions, direct
+  // Pause) run inside API-originated db commands; install the boot-validated
+  // rollout flag once for this process.
+  configureChildLifecycleNotices({ enabled: deps.settings.childLifecycleNoticesEnabled });
+
+  // Model policies that include newer models read catalog predecessors in
+  // subscription funding checks too.
+  configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(deps.db, deps.settings));
+
+  // Internal accounts on the billing terms from before the app/API split.
+  configureBillingLegacyAccounts(deps.settings.billingLegacyAccountIds);
+
+  // Saved secret values in tool output are fingerprinted with this key, the
+  // same in every API and worker process (docs/secrets.md).
+  configureSecretRedactionKey(environmentsEncryptionKeyBytes(deps.settings));
+
+  configureStoredCommandOutputRedaction({
+    enabled: deps.settings.storedCommandOutputRedactionEnabled,
+  });
+
+  // Sessions created by this process freeze their code_search decision from
+  // the boot-parsed deployment policy.
+  configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));
+
+  const observability =
+    deps.observability ?? createObservability(deps.settings, { component: "api" });
+
+  const managedEmailTransport =
+    deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings, observability);
+
+  assertManagedEmailTransportMetadata(managedEmailTransport);
+
+  // Connect attempt state lives in the db layer; count its committed
+  // transitions with bounded provider/state labels (integration-connect-metrics).
+  setConnectAttemptTransitionObserver((transition) =>
+    observeConnectAttemptTransition(observability, transition),
+  );
+
+  // Readiness checks that couldn't run (and so didn't hold a trigger back).
+  setSetupReadinessMetricsSink(observability);
+
+  const managedAuthNewSignupsGate = createManagedAuthNewSignupsGate({
+    db: deps.db,
+    settings: deps.settings,
+    observability,
+  });
+
+  const firstAccountSetupGate = createDatabaseFirstAccountSetupGate(deps.db, deps.settings);
+
+  const managedAuth =
+    deps.managedAuth ??
+    createManagedAuth(deps.settings, deps.db, managedEmailTransport, {
+      observability,
+      newSignupsGate: managedAuthNewSignupsGate,
+      firstAccountSetupGate,
+    });
+
+  const managedAuthSessionAdapter =
+    deps.managedAuthSessionAdapter ??
+    (managedAuth ? createBetterAuthSessionAdapter(managedAuth, deps.db) : null);
+
+  if (managedAuth) startManagedSignInNotificationDelivery(deps.db, managedEmailTransport);
+
+  const objectStorage =
+    deps.objectStorage === undefined ? createObjectStorage(deps.settings) : deps.objectStorage;
+
+  let documentServices: DocumentServices | null = deps.documentServices ?? null;
+
+  const getDocumentServices = () => {
+    documentServices ??= createDocumentServices(deps.settings);
+    return documentServices;
+  };
+
+  // The Knowledge embedder for availability answers; none when it cannot be built.
+  const configuredEmbedder = () => {
+    try {
+      return getDocumentServices().embedder;
+    } catch {
+      return null;
+    }
+  };
+
+  const documentIndexer = deps.documentIndexer ?? {
+    indexDocument: async ({
+      accountId,
+      workspaceId,
+      documentId,
+      authorityKind,
+      authorityWorkspaceId,
+      authoritySubjectId,
+    }: {
+      accountId: string;
+      workspaceId: string;
+      documentId: string;
+      authorityKind: import("@opengeni/contracts").DocumentAuthorityKind;
+      authorityWorkspaceId: string | null;
+      authoritySubjectId: string | null;
+    }) => {
+      if (!objectStorage) {
+        throw new HTTPException(503, {
+          message: "object storage is not configured",
+        });
+      }
+      const context = await rlsContextForWorkspace(deps.db, workspaceId);
+      if (context.accountId !== accountId) {
+        throw new Error("document account/workspace authority mismatch");
+      }
+      // This is a metadata-only authority-tuple fence. Workspace and
+      // organization documents intentionally have no authority subject, so a
+      // viewer-scoped public read cannot supply the immutable human needed for
+      // Drive ACL evaluation. The byte boundary below reconstructs that
+      // subject from the stored document through indexDocumentNow.
+      const claimedDocument = await getDocumentForIndexing(deps.db, workspaceId, documentId);
+      if (
+        !claimedDocument ||
+        claimedDocument.authorityKind !== authorityKind ||
+        claimedDocument.authorityWorkspaceId !== authorityWorkspaceId ||
+        claimedDocument.authoritySubjectId !== authoritySubjectId
+      ) {
+        throw new Error("document authority changed before indexing");
+      }
+      const document = await indexDocumentNow(
+        deps.db,
+        objectStorage,
+        workspaceId,
+        documentId,
+        getDocumentServices(),
+        { viewerSubjectId: authoritySubjectId },
+      );
+      if (
+        document.authorityKind !== authorityKind ||
+        document.authorityWorkspaceId !== authorityWorkspaceId ||
+        document.authoritySubjectId !== authoritySubjectId
+      ) {
+        throw new Error("document authority changed before indexing");
+      }
+      return document;
+    },
+  };
+
+  // The API process's own agent-loop-free sandbox client — the API-direct
+  // control-plane seam. Constructed from settings (resumes boxes by id
+  // in-process) unless a client was injected (tests). resumeBoxById is always
+  // concrete for routes; it throws SandboxResumeError when sandboxBackend=none.
+  const sandboxClient = deps.sandboxClient ?? createApiSandboxClient(deps.settings);
+
+  const resumeBoxById = deps.resumeBoxById ?? makeResumeBoxById(sandboxClient);
+
+  if (
+    managedAuth &&
+    deps.settings.managedAuthSessionSetMode !== "legacy" &&
+    !managedAuthReaperDatabases.has(deps.db as object)
+  ) {
+    managedAuthReaperDatabases.add(deps.db as object);
+    const timer = setInterval(() => {
+      void Promise.all([
+        reapManagedAuthIsolatedSessions(deps.db, 100),
+        reapExpiredManagedAuthSessionSets(deps.db, 100),
+      ]).catch((error) => {
+        observability.error("Managed isolated-auth orphan reap failed", {
+          error,
+          errorClass: error instanceof Error ? error.name : "UnknownError",
+        });
+      });
+    }, MANAGED_AUTH_REAPER_INTERVAL_MS);
+    (timer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
+  }
+
+  if (deps.transcription === undefined) {
+    reportVoiceInputPricingIssues(deps.settings, observability);
+  }
+
+  const speechToText =
+    deps.speechToText ??
+    createSpeechToTextDeployment(
+      { settings: deps.settings, db: deps.db },
+      deps.codexFetch ? { codexFetch: deps.codexFetch } : {},
+    );
+
+  const transcription =
+    deps.transcription === undefined
+      ? createTranscriptionService({
+          settings: deps.settings,
+          db: deps.db,
+          deployment: speechToText,
+          ...(deps.codexFetch ? { codexFetch: deps.codexFetch } : {}),
+          log: (message, attributes) => observability.error(message, attributes),
+          warn: (message, attributes) => observability.warn(message, attributes),
+        })
+      : deps.transcription;
+
+  const transcriptionSegmenter =
+    deps.transcriptionSegmenter === undefined
+      ? createFfmpegTranscriptionSegmenter({
+          ffmpegPath: deps.settings.voiceInputFfmpegPath,
+        })
+      : deps.transcriptionSegmenter;
+
+  const modelCalls =
+    deps.modelCalls === undefined
+      ? createModelCallService({
+          db: deps.db,
+          settings: deps.settings,
+          ...(deps.catalogSourceSettings
+            ? { catalogSourceSettings: deps.catalogSourceSettings }
+            : {}),
+          entitlements: deps.entitlements ?? null,
+          ...(deps.codexFetch ? { codexFetch: deps.codexFetch } : {}),
+          log: (message, attributes) => observability.error(message, attributes),
+          usageLimitMetrics: observability,
+        })
+      : deps.modelCalls;
+
+  registerProductUsageMetricBaselines(observability);
+
+  // Server-side presence counts managed people, so it exists only where
+  // canonical managed browser sessions exist. Writes are batched off the
+  // request path; see packages/core/src/user-presence.ts.
+  const userPresence =
+    deps.userPresence !== undefined
+      ? deps.userPresence
+      : deps.settings.productAccessMode === "managed"
+        ? createUserPresenceRecorder({ db: deps.db, observability })
+        : null;
+
+  const routeDeps: ApiRouteDeps = {
+    ...deps,
+    resolveCatalogSettings: () => resolveCatalogSettings(deps.db, deps.settings),
+    observability,
+    userPresence,
+    githubStateSecret: deps.githubStateSecret ?? signedStateSecret(deps.settings, observability),
+    managedAuth,
+    managedAuthSessionAdapter,
+    managedEmailTransport,
+    objectStorage,
+    documentIndexer,
+    getDocumentServices,
+    speechToText,
+    transcription,
+    transcriptionSegmenter,
+    modelCalls,
+    decisions:
+      deps.decisions === undefined
+        ? createDecisionCallService({
+            db: deps.db,
+            settings: deps.settings,
+            log: (message, attributes) => observability.error(message, attributes),
+          })
+        : deps.decisions,
+    ...(sandboxClient ? { sandboxClient } : {}),
+    resumeBoxById,
+    // Repositories a person's message names are attached with it.
+    messageRepositories:
+      deps.messageRepositories !== undefined
+        ? deps.messageRepositories
+        : createMessageNamedRepositoryResolver(() => routeDeps),
+  };
+
+  // Every readiness check (routes, Opengeni's own tools, app sync, an admin's
+  // resume) reads the GitHub App as the GitHub integration page does.
+  setGitHubAppBindingReader(routeDeps.db, githubAppBoundReader(routeDeps));
+
+  const app = new Hono();
+
+  // Body/auth middleware may replace c.req.raw. The Hono context remains the
+  // same for the response, diagnostic and completion log of this request.
+  const correlationIds = new WeakMap<Context, string>();
+
+  const loggedHttpFailures = new WeakSet<Context>();
+
+  const logHttpFailure = (c: Context, status: number, code: ErrorCode, error?: unknown) => {
+    if (loggedHttpFailures.has(c)) return;
+    loggedHttpFailures.add(c);
+    const correlationId = correlationIds.get(c) ?? crypto.randomUUID();
+    const route = routeLabel(new URL(c.req.url).pathname, registeredHandlerRoutePath(c));
+    const input =
+      error === undefined
+        ? null
+        : {
+            code: "http_request_failed" as const,
+            stage: "http.request" as const,
+            error,
+          };
+    const diagnostic = input ? failureDiagnostic(input, deps.settings.deploymentRevision) : null;
+    // Diagnostics and logging are observers, never a new response failure.
+    try {
+      if (input && diagnostic) {
+        observability.recordFailureDiagnostic({ ...input, diagnosticId: diagnostic.diagnosticId });
+      }
+    } catch {
+      /* Preserve the original error response if the diagnostic sink fails. */
+    }
+    try {
+      // An internal error no route mapped to a response says why in the server
+      // log only (scrubbed and bounded); the response stays generic.
+      const causeMessage =
+        status === 500 &&
+        code === "internal_error" &&
+        error !== undefined &&
+        !(error instanceof ApiHttpError) &&
+        !(error instanceof HTTPException)
+          ? errorCauseMessage(error)
+          : undefined;
+      observability.error("HTTP request failed", {
+        method: c.req.method,
+        route,
+        status,
+        correlationId,
+        errorCode: code,
+        errorClass: "HttpOperationError",
+        origin: "api",
+        reasonKind: diagnostic?.causes[0]?.kind ?? "Response",
+        ...(diagnostic ? { diagnosticId: diagnostic.diagnosticId } : {}),
+        ...(error === undefined ? {} : errorCauseAttributes(error)),
+        ...(causeMessage === undefined ? {} : { causeMessage }),
+      });
+      observability.incrementCounter({
+        name: "opengeni_http_errors_total",
+        help: "Total Opengeni HTTP request failures by bounded route, status, and stable code.",
+        labels: { route, status: String(status), code },
+      });
+    } catch {
+      /* Preserve the original error response if the logger fails. */
+    }
+  };
+
+  // Every API response, including errors, Better Auth and streams, tells the
+  // browser never to sniff a different content type. Set after the handler
+  // ran so it covers responses a route built itself; a route's own value wins.
+  app.use("*", async (c, next) => {
+    await next();
+    if (!c.res.headers.has("x-content-type-options")) {
+      c.header("x-content-type-options", "nosniff");
+    }
+  });
+
+  // A trusted in-process dispatcher (a published Site, an organization
+  // action) fixed who pays for this exact request; read it before any
+  // middleware rebuilds the Request.
+  app.use("*", async (c, next) => {
+    const billingOrigin = requestBillingOrigin(c.req.raw);
+    if (billingOrigin) {
+      await withBillingOriginOverride(billingOrigin, next);
+      return;
+    }
+    await next();
+  });
+
+  app.use("*", async (c, next) => {
+    const correlationId =
+      boundedCorrelationId(c.req.header(OPENGENI_CORRELATION_HEADER)) ?? crypto.randomUUID();
+    correlationIds.set(c, correlationId);
+    c.header(OPENGENI_CORRELATION_HEADER, correlationId);
+    await next();
+    // A Response a route built itself replaces the prepared headers unless a
+    // later middleware materialized the response first; keep the id either way.
+    if (!c.res.headers.has(OPENGENI_CORRELATION_HEADER)) {
+      c.header(OPENGENI_CORRELATION_HEADER, correlationId);
+    }
+  });
+
+  // Unauthenticated local mode: admit only requests addressed to this computer
+  // and, when a browser sent them, from this stack's web app (see
+  // http/local-browser-boundary.ts). Runs before CORS so a refused preflight
+  // carries no CORS grant, and logs each distinct refused Host or Origin once
+  // because the browser shows only a generic CORS error. Null outside local
+  // development.
+  const localBrowserBoundary = createLocalBrowserBoundary(deps.settings, {
+    warn: (message, attributes) => observability.warn(message, attributes),
+  });
+
+  if (localBrowserBoundary) {
+    app.use("*", async (c, next) => {
+      const rejection = localBrowserBoundary.rejection(c.req.raw);
+      if (rejection) {
+        throw new ApiHttpError(rejection.status, {
+          code: "forbidden",
+          message: rejection.message,
+          retryable: false,
+          details: { code: rejection.code },
+        });
+      }
+      await next();
+    });
+  }
+
+  // Better Auth keys its rate limits and session addresses on a request
+  // header. Drop any caller-supplied copy everywhere and stamp the trusted
+  // source address on managed-auth routes before any route derives a Better
+  // Auth request from this one.
+  app.use("*", async (c, next) => {
+    replaceTrustedClientAddressHeader(c, deps.settings, c.req.path.startsWith("/v1/auth/"));
+    await next();
+  });
+
+  // While the Better Auth secret rotates, a sign-in cookie signed under the
+  // retired secret is re-signed under the current one before anything reads
+  // it, so nobody is signed out by the switch. Off outside a rotation.
+  const [currentManagedAuthSecret, ...retiredManagedAuthSecrets] =
+    resolveBetterAuthVerificationSecrets(deps.settings);
+
+  if (managedAuth && currentManagedAuthSecret && retiredManagedAuthSecrets.length > 0) {
+    // A failed Better Auth start fails its own routes; re-signing then stays off.
+    const cookieNames = managedAuth.$context.then(
+      (context) => managedAuthCookieNames(context.authCookies),
+      (error: unknown) => {
+        observability.warn("Better Auth cookie re-signing is off: Better Auth failed to start", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+        return null;
+      },
+    );
+    app.use("*", async (c, next) => {
+      const names = await cookieNames;
+      if (names) {
+        resignRetiredManagedAuthCookies(
+          c.req.raw.headers,
+          currentManagedAuthSecret,
+          retiredManagedAuthSecrets,
+          names,
+        );
+      }
+      await next();
+    });
+  }
+
+  app.use("*", async (c, next) => {
+    const oauthToken = mcpOAuthBearerToken(c.req.raw);
+    if (
+      oauthToken &&
+      (!deps.settings.mcpOauthEnabled || !isMcpOAuthResourcePath(new URL(c.req.url).pathname))
+    ) {
+      c.header("www-authenticate", 'Bearer error="invalid_token"');
+      return c.json({ error: "invalid_token" }, 401);
+    }
+    await next();
+  });
+  installCors(deps, app, localBrowserBoundary);
+  const standardRequestBodyLimit = bodyLimit({
+    maxSize: apiRequestBodyLimitBytes(deps.settings),
+    onError: (c) =>
+      c.json({ code: "PAYLOAD_TOO_LARGE", message: "Request body is too large." }, 413),
+  });
+
+  app.use("*", async (c, next) => {
+    // Git packfiles must stay streaming and can legitimately exceed the JSON
+    // request ceiling. The exact closed broker routes apply their own method,
+    // content-type, authority, and idle-deadline checks.
+    const pathname = new URL(c.req.url).pathname;
+    if (
+      isPersonalGitHubGitBrokerRequest(c.req.method, pathname) ||
+      isPersonalGitHubGatewayRequest(pathname)
+    ) {
+      await next();
+      return;
+    }
+    // The anonymous web beacons, the OAuth protocol posts, and Site Data
+    // uploads enforce their own limits on the streamed body; the generic
+    // ceiling would buffer far more first.
+    if (
+      isClientErrorReportRequest(c.req.method, pathname) ||
+      isAnalyticsConsentReportRequest(c.req.method, pathname) ||
+      isMcpOAuthProtocolPostRequest(c.req.method, pathname) ||
+      isSessionHistoryImportRequest(c.req.method, pathname) ||
+      isSiteDataFileUploadRequest(c.req.method, pathname)
+    ) {
+      await next();
+      return;
+    }
+    return await standardRequestBodyLimit(c, next);
+  });
+
+  // Large catalog, capture, and session-list responses are on the browser's
+  // critical path. Compress JSON at the API boundary while leaving SSE and
+  // other streaming transports byte-for-byte unchanged.
+  const compressJson = compress({
+    encoding: "gzip",
+    contentTypeFilter: /^application\/json(?:;|$)/i,
+  });
+
+  app.use("/v1/*", async (c, next) => {
+    await compressJson(c, next);
+    if (/^application\/json(?:;|$)/i.test(c.res.headers.get("content-type") ?? "")) {
+      c.res.headers.set("vary", appendVary(c.res.headers.get("vary"), "Accept-Encoding"));
+    }
+  });
+  installRequestCompletionLog(deps, app, observability, correlationIds, logHttpFailure);
+  const accessKeyBoundary = requireAccessKey(deps.settings);
+
+  app.use("*", async (c, next) => {
+    // Git's credential helper supplies the exact encrypted broker bearer in
+    // Authorization. It cannot also supply the deployment access key, and the
+    // route performs its own attempt-bound authorization before every use.
+    const pathname = new URL(c.req.url).pathname;
+    if (
+      isPersonalGitHubGitBrokerRequest(c.req.method, pathname) ||
+      isPersonalGitHubGatewayRequest(pathname)
+    ) {
+      await next();
+      return;
+    }
+    return await accessKeyBoundary(c, next);
+  });
+  installApiRequestGuards(deps, app, observability, correlationIds);
+  // Every Opengeni MCP endpoint, registered before any of them: EU-only
+  // content never answers an Opengeni workspace that isn't EU-only.
+  app.use("/v1/*", callingWorkspaceContentFlowGuard(routeDeps));
+
+  // Owners and admins confirm admin changes with a recent passkey; runs after
+  // personal API keys and agents acting as a person are stamped.
+  app.use("/v1/*", adminStepUpGuard(routeDeps));
+
+  // These product-owned auth routes must be registered before Better Auth's
+  // wildcard handler or the provider returns its own 404 first.
+  registerManagedOnboardingRoutes(app, routeDeps);
+
+  registerManagedAuthSessionSetRoutes(app, routeDeps);
+
+  registerManagedSignInMethodRoutes(app, routeDeps);
+
+  registerManagedPasskeyRoutes(app, routeDeps, { newSignupsGate: managedAuthNewSignupsGate });
+
+  registerNativeAppAuthRoutes(app, routeDeps);
+
+  registerAiProcessingConsentRoutes(app, routeDeps);
+
+  registerAppearanceRoutes(app, routeDeps);
+
+  registerModelPickerPreferencesRoutes(app, routeDeps);
+
+  registerAccountDeletionRoutes(app, routeDeps);
+
+  registerConsoleSignInRoutes(app, routeDeps);
+  registerManagedAuthHandler(
+    deps,
+    app,
+    routeDeps,
+    observability,
+    managedAuth,
+    managedAuthNewSignupsGate,
+    managedAuthSessionAdapter,
+  );
+  app.get("/healthz", (c) => {
+    const warnings = githubAppBotIdentityWarnings(deps.settings);
+    return c.json({
+      service: deps.settings.serviceName,
+      environment: deps.settings.environment,
+      deploymentRevision: deps.settings.deploymentRevision,
+      ...(deps.settings.serverVersion ? { serverVersion: deps.settings.serverVersion } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+      ok: true,
+    });
+  });
+
+  // Kept across probes; dependencies are read when a probe runs, as before.
+  const catalogReady = readinessCatalogCheck(deps);
+  app.get("/readyz", async (c) => {
+    const result = await runReadinessChecks(readinessChecks(deps, catalogReady), 2_000);
+    return c.json(result, result.ok ? 200 : 503);
+  });
+
+  app.get("/traffic-readyz", async (c) => {
+    const { db } = readinessChecks(deps, catalogReady);
+    const result = await runReadinessChecks({ db }, 2_000);
+    return c.json(result, result.ok ? 200 : 503);
+  });
+
+  if (publicListenerServesMetrics(deps.settings)) {
+    registerPrometheusMetricsRoute(app, observability, () =>
+      automationRunMetrics(deps.db, deps.settings),
+    );
+  }
+
+  registerMcpOAuthRoutes(app, routeDeps);
+
+  registerClientErrorRoutes(app, { observability, settings: deps.settings });
+
+  // The external origins the console's Content-Security-Policy must allow;
+  // the web server reads them (see http/console-content-security.ts).
+  let consoleContentSecurity: {
+    expiresAt: number;
+    value: Promise<ConsoleContentSecuritySources>;
+  } | null = null;
+
+  app.get(CONSOLE_CONTENT_SECURITY_PATH, async (c) => {
+    const now = Date.now();
+    if (!consoleContentSecurity || consoleContentSecurity.expiresAt <= now) {
+      const value = resolveCatalogSettings(deps.db, deps.settings)
+        .then((resolved) => resolved.settings)
+        .catch(() => undefined)
+        .then((catalogSettings) =>
+          consoleContentSecuritySources({
+            settings: deps.settings,
+            ...(catalogSettings ? { catalogSettings } : {}),
+            objectStorage: routeDeps.objectStorage,
+            liveTranscriptionOrigins: [...speechToText.registry.values()].flatMap(
+              (provider) => provider.liveOrigins ?? [],
+            ),
+          }),
+        );
+      consoleContentSecurity = { expiresAt: now + 60_000, value };
+    }
+    c.header("cache-control", "no-store");
+    return c.json(await consoleContentSecurity.value);
+  });
+
+  registerImageProxyRoutes(app, routeDeps);
+
+  registerAnalyticsConsentRoutes(app, { observability, settings: deps.settings });
+  registerClientConfigRoute(
+    deps,
+    app,
+    routeDeps,
+    observability,
+    managedAuthNewSignupsGate,
+    transcription,
+    firstAccountSetupGate,
+    transcriptionSegmenter,
+    objectStorage,
+    configuredEmbedder,
+  );
+  registerOrganizationMcpRoute(deps, app, routeDeps, observability);
+  registerWorkspaceMcpRoute(deps, app, routeDeps);
+  registerWorkspaceToolGatewayRoutes(app, routeDeps);
+  registerCodemodeRoutes(app, routeDeps);
+  registerConnectCallbackReturns(app, routeDeps);
+
+  registerFileRoutes(app, routeDeps);
+
+  registerSessionArtifactAssociationRoutes(app, routeDeps);
+
+  registerApiKeyRoutes(app, routeDeps);
+
+  registerOrganizationMcpConnectionRoutes(app, routeDeps);
+
+  registerPersonalApiKeyRoutes(app, routeDeps);
+
+  registerOrganizationServiceAccountRoutes(app, routeDeps);
+
+  registerBillingRoutes(app, routeDeps);
+
+  registerBrowserIdentityRoutes(app, routeDeps);
+
+  const interactionSecrets = createVaultInteractionSecretsPort({
+    db: routeDeps.db,
+    encryptionKey: environmentsEncryptionKeyBytes(routeDeps.settings) ?? null,
+    providersFor: (workspaceId, subjectId, principal) =>
+      vaultProviderRegistryFor(routeDeps, {
+        workspaceId,
+        subjectId,
+        ...(principal
+          ? {
+              executionContext: {
+                sessionId: principal.sessionId,
+                turnId: principal.turnId,
+                attemptId: principal.attemptId,
+              },
+            }
+          : {}),
+      }),
+    log: (event, fields) => console.warn(event, fields),
+  });
+
+  const browserSessionRoutes = registerBrowserSessionRoutes(app, routeDeps, { interactionSecrets });
+
+  registerComputerSessionRoutes(app, routeDeps, { interactionSecrets });
+
+  registerDocumentRoutes(app, routeDeps);
+
+  registerKnowledgeRoutes(app, routeDeps);
+
+  registerGitHubRoutes(app, routeDeps);
+
+  registerInstallRoutes(app, routeDeps);
+
+  registerDesktopDistributionRoutes(app, routeDeps);
+
+  registerInteractionResourceRoutes(app, routeDeps);
+
+  registerWorkspaceRoutes(app, routeDeps);
+
+  registerPersonalInstructionRoutes(app, routeDeps);
+
+  registerUsageAllowanceRoutes(app, routeDeps);
+
+  registerOfficeWorkbookRoutes(app, routeDeps);
+
+  registerInsightsRoutes(app, routeDeps);
+
+  registerInsightsUsageRoutes(app, routeDeps);
+
+  registerWorkspaceInstructionPolicyRoutes(app, routeDeps);
+
+  registerWorkspaceLearningRoutes(app, routeDeps);
+
+  registerCompanyProfileRoutes(app, routeDeps);
+
+  registerCompanyBrainRoutes(app, routeDeps);
+
+  registerSlackTaskPolicyRoutes(app, routeDeps);
+
+  registerSlackBotAccessRoutes(app, routeDeps);
+
+  registerSlackAgentRoutes(app, routeDeps);
+
+  registerSlackAgentUpdateRoutes(app, routeDeps);
+
+  registerWorkspaceStateRoutes(app, routeDeps);
+
+  registerMemorySlackPublicationRoutes(app, routeDeps);
+
+  registerWorkspaceArtifactRoutes(app, routeDeps);
+
+  registerSiteDataRoutes(app, routeDeps);
+
+  registerAppSyncRoutes(app, routeDeps);
+
+  registerAppWebhookRoutes(app, routeDeps);
+
+  registerAppServerRoutes(app, routeDeps);
+
+  registerSitePublishingRoutes(app, routeDeps);
+
+  registerSiteRuntimeRoutes(app, routeDeps);
+
+  registerArtifactCatalogRoutes(app, routeDeps);
+
+  registerSiteSqlRoutes(app, routeDeps);
+
+  setAppSyncHooks(APP_PACKAGE_SYNC_HOOKS);
+
+  registerAppPackageRoutes(app, routeDeps);
+
+  registerAppTemplateRoutes(app, routeDeps);
+
+  registerPreferenceRegistryRoutes(app, routeDeps);
+
+  registerSocialRoutes(app, routeDeps);
+
+  registerPersonalGitHubRoutes(app, routeDeps);
+
+  registerPersonalGitHubGitBrokerRoutes(app, routeDeps);
+
+  registerPersonalGitHubGatewayRoutes(app, routeDeps);
+
+  registerConnectionRoutes(app, routeDeps);
+
+  registerNangoRoutes(app, routeDeps);
+
+  registerWorkspaceModelKeyPriceRoutes(app, routeDeps);
+
+  registerVaultProviderRoutes(app, routeDeps);
+
+  registerConnectRoutes(app, routeDeps);
+
+  registerExternalIdentityLinkRoutes(app, routeDeps);
+
+  registerCapabilityRoutes(app, routeDeps);
+
+  registerApiIntegrationRoutes(app, routeDeps);
+
+  registerIntegrationFacetRoutes(app, routeDeps);
+
+  registerCatalogAssetRoutes(app, routeDeps);
+
+  registerAppAssetRoutes(app, routeDeps);
+
+  registerSessionAvatarImageRoutes(app, routeDeps);
+
+  registerEnrollmentRoutes(app, routeDeps);
+
+  registerMachineRoutes(app, routeDeps);
+
+  registerVaultRoutes(app, routeDeps);
+
+  registerCredentialProfileRoutes(app, routeDeps);
+
+  registerChannelRoutes(app, routeDeps);
+
+  registerSidebarLayoutRoutes(app, routeDeps);
+
+  registerRigRoutes(app, routeDeps);
+
+  registerPluginRoutes(app, routeDeps);
+
+  registerSkillRoutes(app, routeDeps);
+
+  // The inbox's per-session mute routes call the session seam themselves, so
+  // they register before the session module's fail-closed middleware, which
+  // only classifies the session module's own paths.
+  registerInboxRoutes(app, routeDeps);
+
+  registerSessionRoutes(app, routeDeps);
+
+  // After the session module, so its fail-closed middleware authorizes the
+  // per-chat share-link routes like every other session route.
+  registerSessionShareLinkRoutes(app, routeDeps);
+
+  // The Linked panel, after the session module for the same reason.
+  registerSessionLinkRoutes(app, routeDeps);
+
+  registerSessionLinkPullRequestRoutes(app, routeDeps);
+
+  registerSiteSessionAccessRoutes(app, routeDeps);
+
+  registerSessionHistoryImportRoutes(app, routeDeps);
+
+  registerFeedbackRoutes(app, routeDeps);
+
+  registerAgentCallRoutes(app, routeDeps);
+
+  registerWorkspaceIntegrationRoutes(app, routeDeps);
+
+  registerOrganizationIntegrationRoutes(app, routeDeps);
+
+  registerEntraSsoRoutes(app, routeDeps);
+
+  registerScheduledTaskRoutes(app, routeDeps);
+
+  registerWorkspaceAttentionRoutes(app, routeDeps);
+
+  registerEventSourceRoutes(app, routeDeps);
+
+  registerAutomationTemplateRoutes(app, routeDeps);
+
+  registerBotTemplateRoutes(app, routeDeps);
+
+  registerAgentRoutes(app, routeDeps);
+
+  registerRecordingRoutes(app, routeDeps);
+
+  registerCodexRoutes(app, routeDeps);
+
+  registerOrganizationModelProviderRoutes(app, routeDeps);
+
+  registerOrganizationDeploymentModelPriceRoutes(app, routeDeps);
+
+  registerOrganizationCompatibleModelEndpointRoutes(app, routeDeps);
+
+  registerOrganizationAnthropicApiKeyRoutes(app, routeDeps);
+
+  registerOrganizationModelDefaultsRoutes(app, routeDeps);
+
+  registerOrganizationInstructionPolicyRoutes(app, routeDeps);
+
+  registerModelAccountSettingsRoutes(app, routeDeps);
+
+  registerModelAccountChoiceRoutes(app, routeDeps);
+
+  registerSessionAdminAccessRoutes(app, routeDeps);
+
+  registerSecretRedactionRoutes(app, routeDeps);
+
+  registerWorkspaceModelProviderRoutes(app, routeDeps);
+
+  registerClaudeSubscriptionOAuthRoutes(app, routeDeps);
+
+  registerOrganizationIntegrationPolicyRoutes(app, routeDeps);
+
+  registerOrganizationConnectorRoutes(app, routeDeps);
+
+  registerModelConnectionAccessRoutes(app, routeDeps);
+
+  registerSuperGrokRoutes(app, routeDeps);
+
+  registerAntigravityRoutes(app, routeDeps);
+
+  registerClaudeSubscriptionAccountRoutes(app, routeDeps);
+
+  registerSubscriptionUsagePoolRoutes(app, routeDeps);
+
+  registerTranscriptionRoutes(app, routeDeps);
+
+  registerChatCompletionRoutes(app, { ...routeDeps, modelCalls });
+
+  registerDecisionRoutes(app, routeDeps);
+
+  registerEditableArtifactRoutes(app, routeDeps);
+
+  registerVideoGenerationRoutes(app, routeDeps);
+
+  registerCanonicalHumanIdentityRoutes(app, routeDeps);
+
+  registerOrganizationMembershipRoutes(app, routeDeps);
+
+  registerOrganizationSessionRoutes(app, routeDeps);
+
+  registerOrganizationAgentRoutes(app, routeDeps);
+
+  registerConsoleRoutes(app, routeDeps);
+
+  registerOrganizationRecoveryRoutes(app, routeDeps);
+
+  registerUserResourceAuthorityRoutes(app, routeDeps);
+
+  registerSlackInteractionRoutes(app, routeDeps);
+
+  registerTeamsBotRoutes(app, routeDeps);
+
+  registerTeamsBotReachRoutes(app, routeDeps);
+  installFallbackHandlers(app, routeDeps, correlationIds, logHttpFailure);
   const billingAutoTopUps = lifecycle.startBillingAutoTopUps
     ? startBillingAutoTopUpMaintenance(routeDeps)
     : null;
+
   // The daily Entra SSO check runs where the Microsoft credentials are: the API process.
   const entraSsoChecks = lifecycle.startBillingAutoTopUps ? startEntraSsoChecks(routeDeps) : null;
+
   return {
     app,
     routeDeps,

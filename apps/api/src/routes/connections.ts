@@ -239,15 +239,22 @@ type OpenGeniSlackInstallState = {
   iat: number;
 };
 
-export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
-  const { db, settings, observability } = deps;
-
+/** State and helpers that several of the route groups below share. */
+function createConnectionRouteHelpers(deps: ApiRouteDeps) {
+  const { settings } = deps;
   function assertIntegrationsEnabled(): void {
     if (!settings.integrationsEnabled) {
       throw new HTTPException(404, { message: "integrations are not enabled for this deployment" });
     }
   }
 
+  return { assertIntegrationsEnabled };
+}
+
+type ConnectionRouteHelpers = ReturnType<typeof createConnectionRouteHelpers>;
+
+function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
+  const { db, settings } = deps;
   app.get("/v1/workspaces/:workspaceId/connections", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId);
@@ -340,7 +347,10 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (!connection) throw new HTTPException(404, { message: "Connection operation not found" });
     return c.json(ConnectionResponse.parse({ connection }));
   });
+}
 
+function registerCreateConnectionRoute(app: Hono, deps: ApiRouteDeps): void {
+  const { db, settings } = deps;
   app.post("/v1/workspaces/:workspaceId/connections", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "connections:write");
@@ -630,7 +640,10 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           commit,
         );
   });
+}
 
+function registerSlackInstallRoutes(app: Hono, deps: ApiRouteDeps): void {
+  const { db, settings } = deps;
   app.post("/v1/workspaces/:workspaceId/connections/slack-bot/install", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "connections:write");
@@ -873,7 +886,15 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
     }
   });
+}
 
+function registerConnectorSetupRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: ConnectionRouteHelpers,
+): void {
+  const { db, settings } = deps;
+  const { assertIntegrationsEnabled } = helpers;
   // Verified paste-a-token install for the first-party Fiken connector. The
   // token is validated against Fiken (and its accessible companies discovered)
   // before it enters encrypted storage. Workspace-owned only.
@@ -976,7 +997,10 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     await requireAccessGrant(c, deps, c.req.param("workspaceId"), "connections:write");
     throw new HTTPException(410, { message: KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE });
   });
+}
 
+function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
+  const { db, settings } = deps;
   app.get("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "connections:read");
@@ -1589,7 +1613,15 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     await grantDisconnect?.revokeAtProvider?.();
     return c.json(ConnectionResponse.parse({ connection }));
   });
+}
 
+function registerConnectionOAuthRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: ConnectionRouteHelpers,
+): void {
+  const { db, settings, observability } = deps;
+  const { assertIntegrationsEnabled } = helpers;
   app.post("/v1/workspaces/:workspaceId/connections/oauth/start", async (c) => {
     assertIntegrationsEnabled();
     const workspaceId = c.req.param("workspaceId");
@@ -1888,6 +1920,16 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       }),
     );
   });
+}
+
+export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
+  const helpers = createConnectionRouteHelpers(deps);
+  registerConnectionListRoutes(app, deps);
+  registerCreateConnectionRoute(app, deps);
+  registerSlackInstallRoutes(app, deps);
+  registerConnectorSetupRoutes(app, deps, helpers);
+  registerConnectionDetailRoutes(app, deps);
+  registerConnectionOAuthRoutes(app, deps, helpers);
 }
 
 async function persistOpenGeniSlackBotConnection(input: {

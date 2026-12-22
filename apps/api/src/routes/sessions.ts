@@ -617,7 +617,128 @@ function requireViewerLifecyclePermission(grant: AccessGrant): void {
   });
 }
 
-export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
+const PARTIAL_DETAILS_TTL_MS = 2_000;
+
+const ptyIdentity = (pty: SandboxOpenPtySessionRow): SandboxPtyProcessIdentity => ({
+  leaseId: pty.leaseId,
+  sandboxGroupId: pty.sandboxGroupId,
+  retainedProcessId: pty.retainedProcessId,
+  openAdmissionId: pty.openAdmissionId,
+  execSessionId: pty.execSessionId,
+  leaseEpoch: pty.leaseEpoch,
+  providerBackend: pty.providerBackend,
+  providerInstanceId: pty.providerInstanceId,
+  routeKind: pty.routeKind,
+  routeTargetId: pty.routeTargetId,
+  routeEpoch: pty.routeEpoch,
+});
+
+const drainOpenedPty = async (handle: ChannelAHandle, execSessionId: number): Promise<void> => {
+  let chars = "\u0004";
+  while (handle.routingSession.hasRetainedProcess(execSessionId)) {
+    await handle.routingSession.writeStdinForProcessControl({
+      sessionId: execSessionId,
+      chars,
+      yieldTimeMs: 250,
+      maxOutputTokens: 128,
+    });
+    chars = "";
+  }
+};
+
+const failPtyPersistenceAndDrain = (persistenceError: unknown, drainError: unknown): never => {
+  throw new AggregateError(
+    [persistenceError, drainError],
+    "PTY persistence failed and the exact opened process could not be drained",
+    { cause: drainError },
+  );
+};
+
+const projectQueueSnapshot = (
+  snapshot: SessionQueueSnapshot,
+  sessionId: string,
+  access: "target" | "root",
+): SessionQueueSnapshot => ({
+  ...snapshot,
+  effectiveControl: projectEffectiveControlForRelatedAccess(
+    snapshot.effectiveControl,
+    sessionId,
+    access,
+  ),
+});
+
+/** The notices a finished card may have opened, by every name its continuation knows. */
+function connectionCardNoticeKeys(
+  payload: ContinueAfterCapabilitySetupRequest,
+  target: { capabilityId: string; endpointUrl?: string | undefined },
+  askedScopes: readonly string[],
+): ConnectionCardWithdrawalKey[] {
+  const keys = new Map<string, boolean>();
+  if ("connectionId" in payload) {
+    // The account works again, and holds the access this card asked for:
+    // other chats' cards for the same reconnect or the same access are done.
+    keys.set(
+      connectionCardNoticeKey({ providerDomain: "", connectionId: payload.connectionId }),
+      true,
+    );
+    if (askedScopes.length)
+      keys.set(
+        connectionCardNoticeKey({
+          providerDomain: "",
+          connectionId: payload.connectionId,
+          reason: "insufficient_scope",
+          scopes: askedScopes,
+        }),
+        true,
+      );
+  } else
+    keys.set(
+      connectionCardNoticeKey({ providerDomain: "", capability: { id: target.capabilityId } }),
+      false,
+    );
+  if (target.endpointUrl)
+    keys.set(
+      connectionCardNoticeKey({
+        providerDomain: "",
+        setupRequest: { endpointUrl: target.endpointUrl },
+      }),
+      false,
+    );
+  return [...keys].map(([key, accountWide]) => ({ key, accountWide }));
+}
+
+// ══════════════════════ Channel-A structured services (P4.4) ══════════════
+//
+// FileSystem (list/read/write/delete) + Git (status/diff/log/show) + Terminal
+// (exec + interactive PTY), all served API-DIRECT: each route does
+//   requireAccessGrant BEFORE Zod parse  ->  resume the box by id in-process
+//   (cold->warming CAS + viewer holder)  ->  SandboxChannelAService method
+//   ->  inline JSON  ->  release holder + drop handle.
+// NO Temporal, NO worker RPC, NO NATS round-trip — reads never ride the bus
+// (which would corrupt SSE gap-fill). The notifications (fs.changed/git.changed
+// /terminal.pty.*) ride A1 via appendAndPublishEvents. Gated behind
+// sandboxOwnershipEnabled (the lease is dormant otherwise). Explicit
+// HTTPException(400/404/409) — never a raw ZodError -> 500.
+
+// FS uses files:read for reads, files:write for mutations; Git is read-only
+// (rides files:read); Terminal exec + PTY ride terminal:attach.
+
+type ChannelARouteCtx = ChannelAContext & {
+  grant: AccessGrant;
+  waitSignal: AbortSignal;
+  operation: ChannelAOperation;
+};
+
+async function parseChannelABody<Schema extends z.ZodType>(
+  c: Context,
+  schema: Schema,
+): Promise<z.output<Schema>> {
+  const raw = await c.req.json().catch(() => undefined);
+  return parseRequestBody(schema, raw ?? {}, { status: 400, message: "invalid request body" });
+}
+
+/** State and helpers that several of the route groups below share. */
+function createSessionRouteHelpers(deps: SessionRouteDeps) {
   const { settings, db, bus, workflowClient, objectStorage } = deps;
   const channelAServices = {
     db,
@@ -629,213 +750,79 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     wakeSessionWorkflow: (input: Parameters<typeof workflowClient.wakeSessionWorkflow>[0]) =>
       workflowClient.wakeSessionWorkflow(input),
   };
-  const workspaceCaptureManifestCache = new WorkspaceCaptureManifestCache();
-  const sessionDetailsCache = new SessionDetailsCache();
-  const PARTIAL_DETAILS_TTL_MS = 2_000;
-  const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
-  /** Per-user budget for preparing call connections (eager, so bounded). */
-  const instantConnectRateLimit = createConnectionRateLimiter(INSTANT_CONNECT_RATE_LIMIT);
-  /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
-  const realtimeVoiceRefusalResponse = async (
-    c: Context,
-    error: unknown,
-  ): Promise<Response | null> => {
-    if (error instanceof TranscriptionBillingRefusedError) {
-      return transcriptionBillingRefusal(c, error, "live voice", await isNativeIosRequest(c, deps));
-    }
-    if (error instanceof InferenceRegionRestrictedError) {
-      return c.json(
-        {
-          error: {
-            status: 422,
-            code: error.code,
-            message: error.message,
-            retryable: false,
-          },
-        },
-        422,
-      );
-    }
-    if (error instanceof RealtimeVoiceUnavailableError) {
-      return c.json(
-        {
-          error: {
-            status: 409,
-            code: "realtime_voice_unavailable",
-            message: error.message,
-            retryable: false,
-            details: { reason: error.code },
-          },
-        },
-        409,
-      );
-    }
-    return null;
-  };
-  /**
-   * Bill every started minute observed so far for a deployment-funded call.
-   * Owner attribution only when the caller is the voice owner. A settlement
-   * failure is logged and retried idempotently on the next heartbeat.
-   */
-  const settleRealtimeVoice = async (input: {
-    grant: { subjectId: string };
-    attribution: CreditDebitAttribution;
-    workspaceId: string;
-    sessionId: string;
-    realtimeId: string;
-  }) => {
-    try {
-      return await realtimeVoiceBilling.settle({
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        realtimeId: input.realtimeId,
-        callerSubjectId: input.grant.subjectId,
-        attribution: input.attribution,
-      });
-    } catch (error) {
-      console.error("realtime voice settlement failed", {
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        realtimeId: input.realtimeId,
-        error: errorMessage(error),
-      });
-      return null;
-    }
-  };
-  const withSiteCommandOrigin = <T>(c: Context, grant: AccessGrant, run: () => Promise<T>) =>
-    withOptionalSiteCommandOrigin(
-      db,
-      grant,
-      c.req.header("x-opengeni-site-id"),
-      c.req.header("x-opengeni-site-version"),
-      run,
-    );
-  const ptyIdentity = (pty: SandboxOpenPtySessionRow): SandboxPtyProcessIdentity => ({
-    leaseId: pty.leaseId,
-    sandboxGroupId: pty.sandboxGroupId,
-    retainedProcessId: pty.retainedProcessId,
-    openAdmissionId: pty.openAdmissionId,
-    execSessionId: pty.execSessionId,
-    leaseEpoch: pty.leaseEpoch,
-    providerBackend: pty.providerBackend,
-    providerInstanceId: pty.providerInstanceId,
-    routeKind: pty.routeKind,
-    routeTargetId: pty.routeTargetId,
-    routeEpoch: pty.routeEpoch,
-  });
-  const adoptPtyProcess = async (
-    ctx: ChannelAContext,
-    handle: ChannelAHandle,
-    pty: SandboxOpenPtySessionRow,
-  ): Promise<SandboxRetainedProcess> => {
-    if (!handle.lease) {
-      throw new HTTPException(409, {
-        message: "durable interactive terminals require a session-home provider lease",
-      });
-    }
-    const process = await getRetainedProcess(db, {
-      workspaceId: ctx.workspaceId,
-      sessionId: ctx.session.id,
-      processId: pty.retainedProcessId,
-    });
-    if (
-      !process ||
-      process.state !== "active" ||
-      process.ownerActorKind !== "direct" ||
-      process.accountId !== ctx.accountId ||
-      process.leaseId !== pty.leaseId ||
-      process.sandboxGroupId !== pty.sandboxGroupId ||
-      process.parentAdmissionId !== pty.openAdmissionId ||
-      process.leaseEpoch !== pty.leaseEpoch ||
-      process.providerBackend !== pty.providerBackend ||
-      process.providerInstanceId !== pty.providerInstanceId ||
-      process.routeKind !== pty.routeKind ||
-      process.routeTargetId !== pty.routeTargetId ||
-      process.routeEpoch !== pty.routeEpoch ||
-      process.providerSessionId !== pty.execSessionId ||
-      // Only a persistable home backend can currently be reconstructed by an
-      // API request without consulting the mutable active pointer.
-      process.routeTargetId !== null ||
-      handle.lease.id !== process.leaseId ||
-      handle.lease.sandboxGroupId !== process.sandboxGroupId ||
-      handle.lease.leaseEpoch !== process.leaseEpoch ||
-      handle.lease.backend !== process.providerBackend ||
-      handle.lease.instanceId !== process.providerInstanceId
-    ) {
-      throw new HTTPException(409, {
-        message: "pty retained-process identity is stale; reopen the terminal",
-      });
-    }
-    const providerCommand = await getRetainedProviderCommand(db, {
-      accountId: ctx.accountId,
-      workspaceId: ctx.workspaceId,
-      sessionId: ctx.session.id,
-      processId: process.id,
-    });
-    handle.routingSession.adoptRetainedProcess({
-      process: {
-        id: process.id,
-        providerSessionId: process.providerSessionId,
-        ...(providerCommand ? { providerCommand } : {}),
-      },
-      backend: {
-        sandboxId: null,
-        leaseEpoch: process.leaseEpoch,
-        providerInstanceId: process.providerInstanceId,
-        activeEpoch: process.routeEpoch,
-      },
-    });
-    return process;
-  };
-  const emitPtyExited = async (
-    ctx: ChannelAContext,
-    ptyId: string,
-    process: SandboxRetainedProcess,
-  ): Promise<void> => {
-    const exited: TerminalPtyExitedPayload = {
-      ptyId,
-      exitCode: process.exitCode,
-      reason: process.state === "exited" ? "exit" : "lost",
-    };
-    await appendAndPublishEvents(db, bus, ctx.workspaceId, ctx.session.id, [
-      { type: "terminal.pty.exited", payload: exited },
-    ]);
-  };
-  const drainOpenedPty = async (handle: ChannelAHandle, execSessionId: number): Promise<void> => {
-    let chars = "\u0004";
-    while (handle.routingSession.hasRetainedProcess(execSessionId)) {
-      await handle.routingSession.writeStdinForProcessControl({
-        sessionId: execSessionId,
-        chars,
-        yieldTimeMs: 250,
-        maxOutputTokens: 128,
-      });
-      chars = "";
-    }
-  };
-  const failPtyPersistenceAndDrain = (persistenceError: unknown, drainError: unknown): never => {
-    throw new AggregateError(
-      [persistenceError, drainError],
-      "PTY persistence failed and the exact opened process could not be drained",
-      { cause: drainError },
-    );
-  };
+
   const requestSessionAuthorization = new WeakMap<Request, ResolvedSessionAuthorization>();
+
   const relatedSessionAccessFor = (c: Context): "target" | "root" =>
     requestSessionAuthorization.get(c.req.raw)?.relatedSessionAccess ?? "root";
-  const projectQueueSnapshot = (
-    snapshot: SessionQueueSnapshot,
-    sessionId: string,
-    access: "target" | "root",
-  ): SessionQueueSnapshot => ({
-    ...snapshot,
-    effectiveControl: projectEffectiveControlForRelatedAccess(
-      snapshot.effectiveControl,
-      sessionId,
-      access,
-    ),
-  });
 
+  // ── API-direct stream capabilities + viewer attach (P1.4) ─────────────────
+  //
+  // All IN-PROCESS: capability negotiation reads the descriptor + the group
+  // lease (liveness/epoch); viewer attach acquires a holder on the group lease
+  // and (when cold) spins the box up via resume-by-id — NO worker, NO Temporal.
+  // Gated behind sandboxOwnershipEnabled (the lease is inert with the flag off).
+  //
+  // ROUTE DISCIPLINE: requireAccessGrant BEFORE any Zod parse; explicit
+  // HTTPException(400) on a parse failure (never a raw ZodError → 500);
+  // HTTPException(409) on an epoch fence.
+
+  function assertOwnershipEnabled(): void {
+    if (!settings.sandboxOwnershipEnabled) {
+      // The viewer-holder lifecycle rides the sandbox lease, which is dormant
+      // until the flag flips per-environment. A 404 (not 403) keeps the route
+      // invisible while disabled — it does not exist for this deployment yet.
+      throw new HTTPException(404, {
+        message: "sandbox ownership is not enabled for this deployment",
+      });
+    }
+  }
+
+  // Shared preamble: grant BEFORE parse, ownership gate, session lookup. Returns
+  // the resolved context the channel-a seam needs (session narrowed non-null).
+  async function channelAPreamble(
+    c: Context,
+    permission: "files:read" | "files:write" | "terminal:attach",
+    operation: ChannelAOperation,
+  ): Promise<ChannelARouteCtx> {
+    const workspaceId = c.req.param("workspaceId") ?? "";
+    const grant = await requireAccessGrant(c, deps, workspaceId, permission);
+    assertOwnershipEnabled();
+    const sessionId = c.req.param("sessionId") ?? "";
+    const session = await getSession(db, workspaceId, sessionId);
+    if (!session) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    return {
+      grant,
+      accountId: grant.accountId,
+      workspaceId,
+      // A session stored on a removed backend (OpenSandbox) is served on the
+      // backend it runs on now.
+      session: withCurrentSandboxBackend(settings, session),
+      subjectId: grant.subjectId,
+      waitSignal: c.req.raw.signal,
+      operation,
+    };
+  }
+
+  return {
+    channelAServices,
+    requestSessionAuthorization,
+    relatedSessionAccessFor,
+    assertOwnershipEnabled,
+    channelAPreamble,
+  };
+}
+
+type SessionRouteHelpers = ReturnType<typeof createSessionRouteHelpers>;
+
+function registerSessionAccessMiddleware(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { requestSessionAuthorization } = helpers;
   // Every deployment has one fail-closed authorization seam for every HTTP
   // session surface. The core boundary always enforces durable Opengeni-owned
   // private-session rules; an embedding host port can add narrower policy.
@@ -904,6 +891,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
     await next();
   };
+
   const authorizeSessionHttp: MiddlewareHandler = async (c, next) => {
     // Reuse only facts for a bounded HTTP read; the host still decides each
     // operation. Streams reauthorize over time and writers must read live facts.
@@ -912,7 +900,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
     return await resolveSessionHttp(c, next);
   };
+
   app.use("/v1/workspaces/:workspaceId/sessions/:sessionId/*", authorizeSessionHttp);
+
   // Turn usage is the product server's billing data, never a relayed browser's.
   for (const route of ["events", "events/stream", "turns"]) {
     app.use(
@@ -920,17 +910,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       stripCreditUsageForRelayedBrowsers,
     );
   }
+}
 
-  const viewerServices: ViewerServices = {
-    db,
-    settings,
-    bus,
-    objectStorage,
-    ...(deps.establishSandboxSession
-      ? { establishSandboxSession: deps.establishSandboxSession }
-      : {}),
-  };
-
+function registerSessionCollectionRoutes(app: Hono, deps: SessionRouteDeps): void {
+  const { settings, db, objectStorage } = deps;
   app.get("/v1/workspaces/:workspaceId/session-tenancy/capabilities", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
@@ -1630,7 +1613,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       throw error;
     }
   });
+}
 
+function registerToolEventRoutes(app: Hono, deps: SessionRouteDeps): void {
+  const { db } = deps;
   // Server-to-server companion to the event read, never a browser route.
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-event-bindings", async (c) => {
     const workspaceId = c.req.param("workspaceId");
@@ -1708,6 +1694,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return c.json(page);
     },
   );
+}
+
+function registerSessionDetailRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { settings, db, bus } = deps;
+  const { relatedSessionAccessFor } = helpers;
+  const sessionDetailsCache = new SessionDetailsCache();
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
@@ -1927,7 +1923,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return c.json(body);
     },
   );
+}
 
+function registerSessionConfigurationRoutes(app: Hono, deps: SessionRouteDeps): void {
   app.put("/v1/workspaces/:workspaceId/sessions/:sessionId/model-settings", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const sessionId = c.req.param("sessionId");
@@ -2063,6 +2061,83 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       throw sessionTenancyHttpError(error);
     }
   });
+}
+
+function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void {
+  const { settings, db, bus, workflowClient } = deps;
+  const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
+
+  /** Per-user budget for preparing call connections (eager, so bounded). */
+  const instantConnectRateLimit = createConnectionRateLimiter(INSTANT_CONNECT_RATE_LIMIT);
+
+  /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
+  const realtimeVoiceRefusalResponse = async (
+    c: Context,
+    error: unknown,
+  ): Promise<Response | null> => {
+    if (error instanceof TranscriptionBillingRefusedError) {
+      return transcriptionBillingRefusal(c, error, "live voice", await isNativeIosRequest(c, deps));
+    }
+    if (error instanceof InferenceRegionRestrictedError) {
+      return c.json(
+        {
+          error: {
+            status: 422,
+            code: error.code,
+            message: error.message,
+            retryable: false,
+          },
+        },
+        422,
+      );
+    }
+    if (error instanceof RealtimeVoiceUnavailableError) {
+      return c.json(
+        {
+          error: {
+            status: 409,
+            code: "realtime_voice_unavailable",
+            message: error.message,
+            retryable: false,
+            details: { reason: error.code },
+          },
+        },
+        409,
+      );
+    }
+    return null;
+  };
+
+  /**
+   * Bill every started minute observed so far for a deployment-funded call.
+   * Owner attribution only when the caller is the voice owner. A settlement
+   * failure is logged and retried idempotently on the next heartbeat.
+   */
+  const settleRealtimeVoice = async (input: {
+    grant: { subjectId: string };
+    attribution: CreditDebitAttribution;
+    workspaceId: string;
+    sessionId: string;
+    realtimeId: string;
+  }) => {
+    try {
+      return await realtimeVoiceBilling.settle({
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        realtimeId: input.realtimeId,
+        callerSubjectId: input.grant.subjectId,
+        attribution: input.attribution,
+      });
+    } catch (error) {
+      console.error("realtime voice settlement failed", {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        realtimeId: input.realtimeId,
+        error: errorMessage(error),
+      });
+      return null;
+    }
+  };
 
   const publishRealtimeMutation = async (
     accountId: string,
@@ -2790,14 +2865,17 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     }
   };
+
   app.post(
     "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/websocket",
     negotiateRealtimeWebsocket,
   );
+
   app.post(
     "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/gateway",
     negotiateRealtimeWebsocket,
   );
+
   app.post(
     "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/supergrok",
     negotiateRealtimeWebsocket,
@@ -2919,7 +2997,15 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       }
     },
   );
+}
 
+function registerSessionStateRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { db } = deps;
+  const { relatedSessionAccessFor } = helpers;
   // Personal pin only: this is organization state for the authenticated member,
   // not a mutation of the shared session. It deliberately requires read access
   // (not session control) and returns 404 for a foreign/inaccessible session.
@@ -3188,7 +3274,15 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       children: decorateNodes(mapLineageNodes(lineage.children, policy)),
     });
   });
+}
 
+function registerSessionPolicyRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { db, bus } = deps;
+  const { relatedSessionAccessFor } = helpers;
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/codex-accounts", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     await requireAccessGrant(c, deps, workspaceId, "sessions:read");
@@ -3652,7 +3746,15 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       throw error;
     }
   });
+}
 
+function registerCapabilityContinuationRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { settings, db, bus, workflowClient } = deps;
+  const { relatedSessionAccessFor } = helpers;
   // The person finished setup from a capability card the agent posted. Wake
   // the agent once per card so it continues the request that needed it,
   // unless the person already wrote since the card or the capability is not
@@ -3765,46 +3867,6 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         })),
       ).catch(() => undefined);
     }
-  }
-
-  /** The notices a finished card may have opened, by every name its continuation knows. */
-  function connectionCardNoticeKeys(
-    payload: ContinueAfterCapabilitySetupRequest,
-    target: { capabilityId: string; endpointUrl?: string | undefined },
-    askedScopes: readonly string[],
-  ): ConnectionCardWithdrawalKey[] {
-    const keys = new Map<string, boolean>();
-    if ("connectionId" in payload) {
-      // The account works again, and holds the access this card asked for:
-      // other chats' cards for the same reconnect or the same access are done.
-      keys.set(
-        connectionCardNoticeKey({ providerDomain: "", connectionId: payload.connectionId }),
-        true,
-      );
-      if (askedScopes.length)
-        keys.set(
-          connectionCardNoticeKey({
-            providerDomain: "",
-            connectionId: payload.connectionId,
-            reason: "insufficient_scope",
-            scopes: askedScopes,
-          }),
-          true,
-        );
-    } else
-      keys.set(
-        connectionCardNoticeKey({ providerDomain: "", capability: { id: target.capabilityId } }),
-        false,
-      );
-    if (target.endpointUrl)
-      keys.set(
-        connectionCardNoticeKey({
-          providerDomain: "",
-          setupRequest: { endpointUrl: target.endpointUrl },
-        }),
-        false,
-      );
-    return [...keys].map(([key, accountWide]) => ({ key, accountWide }));
   }
 
   app.post(
@@ -4126,7 +4188,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       } satisfies ContinueAfterCapabilitySetupResponse);
     },
   );
+}
 
+function registerSessionAgentRoutes(app: Hono, deps: SessionRouteDeps): void {
   // Replace the session's agent configuration (capabilities, identity,
   // instructions alias, renderer). Shares the tool-policy version CAS and
   // applies from the next attempt.
@@ -4222,7 +4286,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       ),
     );
   });
+}
 
+function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): void {
+  const { db, bus, workflowClient } = deps;
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/goal", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     await requireAccessGrant(c, deps, workspaceId, "sessions:read");
@@ -4593,7 +4660,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
     return c.body(null, 204);
   });
+}
 
+function registerSessionContextRoutes(app: Hono, deps: SessionRouteDeps): void {
+  const { db, bus, workflowClient } = deps;
   // Operator context controls (slash-command palette: /clear, /compact). These
   // are session/operator actions — NOT a structured channel to the agent. Both
   // require sessions:control.
@@ -4658,7 +4728,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       message: "Compaction will run at the next safe boundary.",
     });
   });
+}
 
+function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps): void {
+  const { db, bus } = deps;
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/events", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
@@ -5042,7 +5115,15 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       await listSessionTurns(db, workspaceId, sessionId, boundedLimit(c.req.query("limit"))),
     );
   });
+}
 
+function registerSessionQueueRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { db } = deps;
+  const { relatedSessionAccessFor } = helpers;
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/mcp-credentials/rotate", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
@@ -5221,7 +5302,15 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return commandConflictResponse(c, error);
     }
   });
+}
 
+function registerSandboxRecoveryRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { db } = deps;
+  const { channelAServices } = helpers;
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/sandbox-recovery", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
@@ -5314,6 +5403,23 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       throw sessionTenancyHttpError(error);
     }
   });
+}
+
+function registerSessionCommandRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { settings, db, bus, workflowClient } = deps;
+  const { relatedSessionAccessFor } = helpers;
+  const withSiteCommandOrigin = <T>(c: Context, grant: AccessGrant, run: () => Promise<T>) =>
+    withOptionalSiteCommandOrigin(
+      db,
+      grant,
+      c.req.header("x-opengeni-site-id"),
+      c.req.header("x-opengeni-site-version"),
+      run,
+    );
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/retry", async (c) => {
     const workspaceId = c.req.param("workspaceId");
@@ -5700,7 +5806,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return c.json(accepted.event, accepted.action === "completed" ? 200 : 202);
     }
   });
+}
 
+function registerHumanInputRoutes(app: Hono, deps: SessionRouteDeps): void {
+  const { db } = deps;
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/human-input-requests", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
@@ -5750,28 +5859,24 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return c.json(projected!);
     },
   );
+}
 
-  // ── API-direct stream capabilities + viewer attach (P1.4) ─────────────────
-  //
-  // All IN-PROCESS: capability negotiation reads the descriptor + the group
-  // lease (liveness/epoch); viewer attach acquires a holder on the group lease
-  // and (when cold) spins the box up via resume-by-id — NO worker, NO Temporal.
-  // Gated behind sandboxOwnershipEnabled (the lease is inert with the flag off).
-  //
-  // ROUTE DISCIPLINE: requireAccessGrant BEFORE any Zod parse; explicit
-  // HTTPException(400) on a parse failure (never a raw ZodError → 500);
-  // HTTPException(409) on an epoch fence.
-
-  function assertOwnershipEnabled(): void {
-    if (!settings.sandboxOwnershipEnabled) {
-      // The viewer-holder lifecycle rides the sandbox lease, which is dormant
-      // until the flag flips per-environment. A 404 (not 403) keeps the route
-      // invisible while disabled — it does not exist for this deployment yet.
-      throw new HTTPException(404, {
-        message: "sandbox ownership is not enabled for this deployment",
-      });
-    }
-  }
+function registerViewerRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { settings, db, bus, objectStorage } = deps;
+  const { relatedSessionAccessFor, assertOwnershipEnabled } = helpers;
+  const viewerServices: ViewerServices = {
+    db,
+    settings,
+    bus,
+    objectStorage,
+    ...(deps.establishSandboxSession
+      ? { establishSandboxSession: deps.establishSandboxSession }
+      : {}),
+  };
 
   // Resolve the shared-exposure disclosure for a session's group: `shared` when
   // the group has >1 session (addendum E.1), and the OTHER sessions' ids ONLY
@@ -6373,64 +6478,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       });
     },
   );
+}
 
-  // ══════════════════════ Channel-A structured services (P4.4) ══════════════
-  //
-  // FileSystem (list/read/write/delete) + Git (status/diff/log/show) + Terminal
-  // (exec + interactive PTY), all served API-DIRECT: each route does
-  //   requireAccessGrant BEFORE Zod parse  ->  resume the box by id in-process
-  //   (cold->warming CAS + viewer holder)  ->  SandboxChannelAService method
-  //   ->  inline JSON  ->  release holder + drop handle.
-  // NO Temporal, NO worker RPC, NO NATS round-trip — reads never ride the bus
-  // (which would corrupt SSE gap-fill). The notifications (fs.changed/git.changed
-  // /terminal.pty.*) ride A1 via appendAndPublishEvents. Gated behind
-  // sandboxOwnershipEnabled (the lease is dormant otherwise). Explicit
-  // HTTPException(400/404/409) — never a raw ZodError -> 500.
-
-  // FS uses files:read for reads, files:write for mutations; Git is read-only
-  // (rides files:read); Terminal exec + PTY ride terminal:attach.
-
-  type ChannelARouteCtx = ChannelAContext & {
-    grant: AccessGrant;
-    waitSignal: AbortSignal;
-    operation: ChannelAOperation;
-  };
-
-  // Shared preamble: grant BEFORE parse, ownership gate, session lookup. Returns
-  // the resolved context the channel-a seam needs (session narrowed non-null).
-  async function channelAPreamble(
-    c: Context,
-    permission: "files:read" | "files:write" | "terminal:attach",
-    operation: ChannelAOperation,
-  ): Promise<ChannelARouteCtx> {
-    const workspaceId = c.req.param("workspaceId") ?? "";
-    const grant = await requireAccessGrant(c, deps, workspaceId, permission);
-    assertOwnershipEnabled();
-    const sessionId = c.req.param("sessionId") ?? "";
-    const session = await getSession(db, workspaceId, sessionId);
-    if (!session) {
-      throw new HTTPException(404, { message: "session not found" });
-    }
-    return {
-      grant,
-      accountId: grant.accountId,
-      workspaceId,
-      // A session stored on a removed backend (OpenSandbox) is served on the
-      // backend it runs on now.
-      session: withCurrentSandboxBackend(settings, session),
-      subjectId: grant.subjectId,
-      waitSignal: c.req.raw.signal,
-      operation,
-    };
-  }
-
-  async function parseChannelABody<Schema extends z.ZodType>(
-    c: Context,
-    schema: Schema,
-  ): Promise<z.output<Schema>> {
-    const raw = await c.req.json().catch(() => undefined);
-    return parseRequestBody(schema, raw ?? {}, { status: 400, message: "invalid request body" });
-  }
+function registerWorkspaceFileRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { db, objectStorage } = deps;
+  const { channelAServices, channelAPreamble } = helpers;
+  const workspaceCaptureManifestCache = new WorkspaceCaptureManifestCache();
 
   // ── FileSystem ──────────────────────────────────────────────────────────
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/fs/list", async (c) => {
@@ -6691,6 +6748,94 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       ),
     );
   });
+}
+
+function registerTerminalRoutes(
+  app: Hono,
+  deps: SessionRouteDeps,
+  helpers: SessionRouteHelpers,
+): void {
+  const { db, bus } = deps;
+  const { channelAServices, channelAPreamble } = helpers;
+  const adoptPtyProcess = async (
+    ctx: ChannelAContext,
+    handle: ChannelAHandle,
+    pty: SandboxOpenPtySessionRow,
+  ): Promise<SandboxRetainedProcess> => {
+    if (!handle.lease) {
+      throw new HTTPException(409, {
+        message: "durable interactive terminals require a session-home provider lease",
+      });
+    }
+    const process = await getRetainedProcess(db, {
+      workspaceId: ctx.workspaceId,
+      sessionId: ctx.session.id,
+      processId: pty.retainedProcessId,
+    });
+    if (
+      !process ||
+      process.state !== "active" ||
+      process.ownerActorKind !== "direct" ||
+      process.accountId !== ctx.accountId ||
+      process.leaseId !== pty.leaseId ||
+      process.sandboxGroupId !== pty.sandboxGroupId ||
+      process.parentAdmissionId !== pty.openAdmissionId ||
+      process.leaseEpoch !== pty.leaseEpoch ||
+      process.providerBackend !== pty.providerBackend ||
+      process.providerInstanceId !== pty.providerInstanceId ||
+      process.routeKind !== pty.routeKind ||
+      process.routeTargetId !== pty.routeTargetId ||
+      process.routeEpoch !== pty.routeEpoch ||
+      process.providerSessionId !== pty.execSessionId ||
+      // Only a persistable home backend can currently be reconstructed by an
+      // API request without consulting the mutable active pointer.
+      process.routeTargetId !== null ||
+      handle.lease.id !== process.leaseId ||
+      handle.lease.sandboxGroupId !== process.sandboxGroupId ||
+      handle.lease.leaseEpoch !== process.leaseEpoch ||
+      handle.lease.backend !== process.providerBackend ||
+      handle.lease.instanceId !== process.providerInstanceId
+    ) {
+      throw new HTTPException(409, {
+        message: "pty retained-process identity is stale; reopen the terminal",
+      });
+    }
+    const providerCommand = await getRetainedProviderCommand(db, {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: ctx.session.id,
+      processId: process.id,
+    });
+    handle.routingSession.adoptRetainedProcess({
+      process: {
+        id: process.id,
+        providerSessionId: process.providerSessionId,
+        ...(providerCommand ? { providerCommand } : {}),
+      },
+      backend: {
+        sandboxId: null,
+        leaseEpoch: process.leaseEpoch,
+        providerInstanceId: process.providerInstanceId,
+        activeEpoch: process.routeEpoch,
+      },
+    });
+    return process;
+  };
+
+  const emitPtyExited = async (
+    ctx: ChannelAContext,
+    ptyId: string,
+    process: SandboxRetainedProcess,
+  ): Promise<void> => {
+    const exited: TerminalPtyExitedPayload = {
+      ptyId,
+      exitCode: process.exitCode,
+      reason: process.state === "exited" ? "exit" : "lost",
+    };
+    await appendAndPublishEvents(db, bus, ctx.workspaceId, ctx.session.id, [
+      { type: "terminal.pty.exited", payload: exited },
+    ]);
+  };
 
   // ── Terminal: synchronous exec ────────────────────────────────────────────
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/terminal/exec", async (c) => {
@@ -6941,6 +7086,30 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
     return c.body(null, 204);
   });
+}
+
+export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
+  const helpers = createSessionRouteHelpers(deps);
+  registerSessionAccessMiddleware(app, deps, helpers);
+  registerSessionCollectionRoutes(app, deps);
+  registerToolEventRoutes(app, deps);
+  registerSessionDetailRoutes(app, deps, helpers);
+  registerSessionConfigurationRoutes(app, deps);
+  registerRealtimeRoutes(app, deps);
+  registerSessionStateRoutes(app, deps, helpers);
+  registerSessionPolicyRoutes(app, deps, helpers);
+  registerCapabilityContinuationRoutes(app, deps, helpers);
+  registerSessionAgentRoutes(app, deps);
+  registerSessionGoalRoutes(app, deps);
+  registerSessionContextRoutes(app, deps);
+  registerSessionEventReadRoutes(app, deps);
+  registerSessionQueueRoutes(app, deps, helpers);
+  registerSandboxRecoveryRoutes(app, deps, helpers);
+  registerSessionCommandRoutes(app, deps, helpers);
+  registerHumanInputRoutes(app, deps);
+  registerViewerRoutes(app, deps, helpers);
+  registerWorkspaceFileRoutes(app, deps, helpers);
+  registerTerminalRoutes(app, deps, helpers);
 }
 
 export function goalProposalMatchesExpectedRevision(

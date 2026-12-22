@@ -250,16 +250,122 @@ function refusalCode(refused: ApiHttpError): string {
   return typeof code === "string" && code ? code : refused.code;
 }
 
+const base = "/v1/workspaces/:workspaceId/recordings";
+
+/** A meeting as the workspace the request came through shows it. */
+function shownHere<T extends Recording>(
+  recording: T,
+  actor: { sourceWorkspace: { id: string; name: string } | null },
+): T {
+  return actor.sourceWorkspace
+    ? { ...recording, sourceWorkspace: actor.sourceWorkspace }
+    : recording;
+}
+
+function recordingIdParam(c: Context): string {
+  const recordingId = c.req.param("recordingId") ?? "";
+  if (!z.string().uuid().safeParse(recordingId).success) throw notFound();
+  return recordingId;
+}
+
+function imageIdParam(c: Context): string {
+  const imageId = c.req.param("imageId") ?? "";
+  if (!z.string().uuid().safeParse(imageId).success) throw notFound("Image not found");
+  return imageId;
+}
+
+function versionIdQuery(c: Context, name = "version"): string | undefined {
+  const value = c.req.query(name);
+  if (value === undefined) return undefined;
+  if (!z.string().uuid().safeParse(value).success) throw notFound("Transcript version not found");
+  return value;
+}
+
+function dictationUnavailable(): ApiHttpError {
+  return new ApiHttpError(503, {
+    code: "upstream_unavailable",
+    message: "Voice input isn't available on this deployment right now.",
+    retryable: true,
+    details: { code: "unavailable" },
+  });
+}
+
+/** A credit refusal as the same 402 or 429 a session admission gives; null when admitted. */
+async function creditRefusal(admit: () => Promise<void> | undefined): Promise<ApiHttpError | null> {
+  try {
+    await admit();
+    return null;
+  } catch (error) {
+    // Credits turned off in the workspace, or a payer that can't be
+    // identified: a policy refusal, final until that changes (403).
+    if (error instanceof TranscriptionServiceError && error.code === "policy_blocked") {
+      return new ApiHttpError(403, {
+        code: "forbidden",
+        message: error.message,
+        retryable: false,
+        outcomeUnknown: false,
+        details: { code: "policy_blocked" },
+      });
+    }
+    if (!(error instanceof TranscriptionBillingRefusedError)) throw error;
+    return new ApiHttpError(error.status, {
+      code:
+        error.code === "allowance_exhausted"
+          ? "allowance_exhausted"
+          : error.code === "insufficient_credits"
+            ? "payment_required"
+            : "limit_exceeded",
+      message: error.message,
+      retryable: false,
+      outcomeUnknown: false,
+      details: { ...error.details, code: error.code },
+    });
+  }
+}
+
 /**
- * Recordings: captured conversations made of audio tracks. Clients record
- * locally, upload chunks straight to storage with presigned URLs, then
- * finalize; the worker prepares the audio and makes transcript versions.
+ * The charge for one range of a track's live audio. The audio goes from the
+ * recorder straight to the provider, so the total the recorder reports (it
+ * never shrinks) is the measure, labelled `client_reported_duration` on the
+ * ledger. Each range is its own unit, named by both ends.
  */
-export function registerRecordingRoutes(
-  app: Hono,
+function liveSettlement(
+  actor: { accountId: string; workspaceId: string; creditAttribution: CreditDebitAttribution },
+  input: {
+    recordingId: string;
+    trackNumber: number;
+    live: RecordingLiveModel;
+    pricing: VoiceInputPricing;
+    range: RecordingLiveRange;
+  },
+): TranscriptionSettlement {
+  const { fromMilliseconds, toMilliseconds } = input.range;
+  return {
+    accountId: actor.accountId,
+    workspaceId: actor.workspaceId,
+    providerId: input.live.providerId,
+    model: input.live.model,
+    pricing: input.pricing,
+    usage: null,
+    billing: {
+      sourceId: `${input.recordingId}:live:${input.trackNumber}:${fromMilliseconds}-${toMilliseconds}`,
+      attribution: actor.creditAttribution,
+      clientReportedDurationSeconds: (toMilliseconds - fromMilliseconds) / 1_000,
+    },
+  };
+}
+
+function personIdParam(c: Context): string {
+  const personId = c.req.param("personId") ?? "";
+  if (!z.string().uuid().safeParse(personId).success) throw notFound("Person not found");
+  return personId;
+}
+
+/** State and helpers that several of the route groups below share. */
+function createRecordingRouteContext(
   deps: ApiRouteDeps,
-  options: { deployment?: SpeechToTextDeployment } = {},
-): void {
+  options: { deployment?: SpeechToTextDeployment },
+) {
   const { db, observability } = deps;
   /** Telemetry failures never reach the request. */
   const count = (name: string, help: string, labels: Record<string, string>, amount = 1) => {
@@ -269,12 +375,13 @@ export function registerRecordingRoutes(
       // Product execution never inherits an observability failure.
     }
   };
+
   const deployment =
     options.deployment ??
     deps.speechToText ??
     createSpeechToTextDeployment({ settings: deps.settings, db });
+
   const registry = deployment.registry;
-  const base = "/v1/workspaces/:workspaceId/recordings";
 
   /** The recording owner's own calendars, for naming their meeting. */
   const ownerCalendar = (actor: { workspaceId: string; subjectId: string }) =>
@@ -291,43 +398,6 @@ export function registerRecordingRoutes(
           reason: problem.reason,
         }),
     });
-
-  /**
-   * A meeting no person or calendar event named by its start is named once
-   * it ends, after the owner's calendar event at least half of it fell in
-   * (docs/recordings.md, "Names"): so a call that ended before the next
-   * meeting began keeps its own name, and a meeting joined a few minutes
-   * early gets its event's. Never fails: null leaves the name as it is.
-   */
-  const calendarTitleAtEnd = async (
-    actor: { workspaceId: string; subjectId: string },
-    recording: Recording,
-    endedAt: Date,
-  ): Promise<string | null> => {
-    if (
-      recording.purpose !== "meeting" ||
-      recording.ownerSubjectId !== actor.subjectId ||
-      (recording.titleSource !== "app" && recording.titleSource !== "default")
-    ) {
-      return null;
-    }
-    const hints = await recordingNameHints(db, {
-      workspaceId: actor.workspaceId,
-      subjectId: actor.subjectId,
-      recordingId: recording.id,
-    });
-    // Created by an earlier release, which kept no hints: what it was
-    // started for is unknown. Started for an event: that one named it, or
-    // (a private one) nothing does.
-    if (!hints || hints.calendarEvent) return null;
-    const callApp = hints.callApp;
-    return await meetingCalendarTitle(ownerCalendar(actor), {
-      subjectId: actor.subjectId,
-      at: new Date(recording.startedAt),
-      until: endedAt,
-      ...(callApp ? { callApp } : {}),
-    }).catch(() => null);
-  };
 
   /**
    * Who is asking, in which workspace. On a meeting's own routes that is the
@@ -421,35 +491,50 @@ export function registerRecordingRoutes(
       : null;
   }
 
-  /** The person's other workspaces of the organization this request may list meetings in. */
-  async function ownListableElsewhere(
-    c: Context,
-    actor: { workspaceId: string; subjectId: string; accountId: string },
-  ): Promise<{ id: string; name: string }[]> {
-    const candidates = await ownRecordingWorkspaces(db, actor);
-    const allowed: { id: string; name: string }[] = [];
-    for (let start = 0; start < candidates.length; start += 8) {
-      const batch = candidates.slice(start, start + 8);
-      const grants = await Promise.all(
-        batch.map((workspace) => sameGrantIn(c, workspace.id, "sessions:read", actor)),
-      );
-      batch.forEach((workspace, index) => {
-        if (grants[index]) allowed.push({ id: workspace.id, name: workspace.name });
+  function storage() {
+    if (!deps.objectStorage) {
+      throw new ApiHttpError(503, {
+        code: "upstream_unavailable",
+        message: "Recording storage is not configured on this deployment.",
+        retryable: false,
       });
     }
-    return allowed;
+    return deps.objectStorage;
   }
 
-  /** A meeting as the workspace the request came through shows it. */
-  function shownHere<T extends Recording>(
-    recording: T,
-    actor: { sourceWorkspace: { id: string; name: string } | null },
-  ): T {
-    return actor.sourceWorkspace
-      ? { ...recording, sourceWorkspace: actor.sourceWorkspace }
-      : recording;
+  /**
+   * Live audio on a model the deployment pays for is charged in credits while
+   * they're billed; an account on legacy billing (CloudGeni) keeps it free.
+   */
+  function liveChargedInCredits(
+    provider: { funding: string } | undefined,
+    accountId: string,
+  ): boolean {
+    return (
+      provider?.funding === "deployment" &&
+      voiceInputCreditBillingActive(deps.settings) &&
+      !isLegacyBillingAccount(deps.settings, accountId)
+    );
   }
 
+  return {
+    count,
+    deployment,
+    registry,
+    ownerCalendar,
+    actorFor,
+    sameGrantIn,
+    storage,
+    liveChargedInCredits,
+  };
+}
+
+type RecordingRouteContext = ReturnType<typeof createRecordingRouteContext>;
+
+/** State and helpers that several of the route groups below share. */
+function createRecordingChoices(deps: ApiRouteDeps, helpers: RecordingRouteContext) {
+  const { db, observability } = deps;
+  const { deployment, registry } = helpers;
   /**
    * Transcripts and live previews count toward the workspace's usage
    * allowance at the provider's list price (0976), so new transcription work
@@ -479,36 +564,6 @@ export function registerRecordingRoutes(
         ...(exhausted.subjectId ? { subjectId: exhausted.subjectId } : {}),
       },
     });
-  }
-
-  function recordingIdParam(c: Context): string {
-    const recordingId = c.req.param("recordingId") ?? "";
-    if (!z.string().uuid().safeParse(recordingId).success) throw notFound();
-    return recordingId;
-  }
-
-  function imageIdParam(c: Context): string {
-    const imageId = c.req.param("imageId") ?? "";
-    if (!z.string().uuid().safeParse(imageId).success) throw notFound("Image not found");
-    return imageId;
-  }
-
-  function versionIdQuery(c: Context, name = "version"): string | undefined {
-    const value = c.req.query(name);
-    if (value === undefined) return undefined;
-    if (!z.string().uuid().safeParse(value).success) throw notFound("Transcript version not found");
-    return value;
-  }
-
-  function storage() {
-    if (!deps.objectStorage) {
-      throw new ApiHttpError(503, {
-        code: "upstream_unavailable",
-        message: "Recording storage is not configured on this deployment.",
-        retryable: false,
-      });
-    }
-    return deps.objectStorage;
   }
 
   /**
@@ -662,15 +717,6 @@ export function registerRecordingRoutes(
     return WorkspaceVoiceInputSettings.safeParse(workspace?.settings.voiceInput).data;
   }
 
-  function dictationUnavailable(): ApiHttpError {
-    return new ApiHttpError(503, {
-      code: "upstream_unavailable",
-      message: "Voice input isn't available on this deployment right now.",
-      retryable: true,
-      details: { code: "unavailable" },
-    });
-  }
-
   /**
    * The transcription a recording's next version uses, with who it is
    * billed to. A model the deployment pays for is admitted against the
@@ -774,136 +820,6 @@ export function registerRecordingRoutes(
     return { ...choice, creditAttribution: actor.creditAttribution, refused };
   }
 
-  /** A credit refusal as the same 402 or 429 a session admission gives; null when admitted. */
-  async function creditRefusal(
-    admit: () => Promise<void> | undefined,
-  ): Promise<ApiHttpError | null> {
-    try {
-      await admit();
-      return null;
-    } catch (error) {
-      // Credits turned off in the workspace, or a payer that can't be
-      // identified: a policy refusal, final until that changes (403).
-      if (error instanceof TranscriptionServiceError && error.code === "policy_blocked") {
-        return new ApiHttpError(403, {
-          code: "forbidden",
-          message: error.message,
-          retryable: false,
-          outcomeUnknown: false,
-          details: { code: "policy_blocked" },
-        });
-      }
-      if (!(error instanceof TranscriptionBillingRefusedError)) throw error;
-      return new ApiHttpError(error.status, {
-        code:
-          error.code === "allowance_exhausted"
-            ? "allowance_exhausted"
-            : error.code === "insufficient_credits"
-              ? "payment_required"
-              : "limit_exceeded",
-        message: error.message,
-        retryable: false,
-        outcomeUnknown: false,
-        details: { ...error.details, code: error.code },
-      });
-    }
-  }
-
-  /**
-   * Live audio on a model the deployment pays for is charged in credits while
-   * they're billed; an account on legacy billing (CloudGeni) keeps it free.
-   */
-  function liveChargedInCredits(
-    provider: { funding: string } | undefined,
-    accountId: string,
-  ): boolean {
-    return (
-      provider?.funding === "deployment" &&
-      voiceInputCreditBillingActive(deps.settings) &&
-      !isLegacyBillingAccount(deps.settings, accountId)
-    );
-  }
-
-  /**
-   * Whether a live model's audio is charged in credits for this account, and
-   * the billing that can charge it: a receipt inside the save of live text,
-   * then the debit.
-   */
-  function liveCharging(
-    live: RecordingLiveModel,
-    accountId: string,
-  ): {
-    billing: TranscriptionBilling;
-    recordReceipt: NonNullable<TranscriptionBilling["recordReceipt"]>;
-    pricing: VoiceInputPricing;
-  } | null {
-    const provider = registry.get(live.providerId);
-    const pricing = findRecordingTranscriptionModel(registry, live.providerId, live.model, "live")
-      ?.spec.creditPricing;
-    const billing = deps.transcription?.billing;
-    const recordReceipt = billing?.recordReceipt?.bind(billing);
-    if (!pricing || !billing || !recordReceipt || !liveChargedInCredits(provider, accountId)) {
-      return null;
-    }
-    return { billing, recordReceipt, pricing };
-  }
-
-  /**
-   * The charge for one range of a track's live audio. The audio goes from the
-   * recorder straight to the provider, so the total the recorder reports (it
-   * never shrinks) is the measure, labelled `client_reported_duration` on the
-   * ledger. Each range is its own unit, named by both ends.
-   */
-  function liveSettlement(
-    actor: { accountId: string; workspaceId: string; creditAttribution: CreditDebitAttribution },
-    input: {
-      recordingId: string;
-      trackNumber: number;
-      live: RecordingLiveModel;
-      pricing: VoiceInputPricing;
-      range: RecordingLiveRange;
-    },
-  ): TranscriptionSettlement {
-    const { fromMilliseconds, toMilliseconds } = input.range;
-    return {
-      accountId: actor.accountId,
-      workspaceId: actor.workspaceId,
-      providerId: input.live.providerId,
-      model: input.live.model,
-      pricing: input.pricing,
-      usage: null,
-      billing: {
-        sourceId: `${input.recordingId}:live:${input.trackNumber}:${fromMilliseconds}-${toMilliseconds}`,
-        attribution: actor.creditAttribution,
-        clientReportedDurationSeconds: (toMilliseconds - fromMilliseconds) / 1_000,
-      },
-    };
-  }
-
-  /**
-   * Apply the debit for a live range whose receipt committed with its save.
-   * The text is saved, so a failure is logged, never an error response: the
-   * workspace's next voice admission applies the debit from the receipt.
-   */
-  async function debitLiveAudio(
-    billing: TranscriptionBilling,
-    settlement: TranscriptionSettlement,
-    input: { recordingId: string; trackNumber: number },
-  ): Promise<void> {
-    try {
-      await billing.settle(settlement);
-    } catch (error) {
-      observability?.error("live transcript debit is unsettled; its receipt is reconciled later", {
-        workspaceId: settlement.workspaceId,
-        recordingId: input.recordingId,
-        trackNumber: input.trackNumber,
-        providerId: settlement.providerId,
-        sourceId: settlement.billing.sourceId,
-        error: error instanceof Error ? error.message.slice(0, 500) : String(error),
-      });
-    }
-  }
-
   async function startTranscript(
     accountId: string,
     recording: Recording,
@@ -973,6 +889,47 @@ export function registerRecordingRoutes(
       });
     }
     return found;
+  }
+
+  return {
+    admitRecordingUsage,
+    transcriptionChoice,
+    dictationPolicy,
+    versionChoice,
+    startTranscript,
+    startSpeakerScan,
+    liveModelChoice,
+  };
+}
+
+type RecordingChoices = ReturnType<typeof createRecordingChoices>;
+
+function registerRecordingCollectionRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+  choices: RecordingChoices,
+): void {
+  const { db, observability } = deps;
+  const { deployment, ownerCalendar, actorFor, sameGrantIn } = helpers;
+  const { admitRecordingUsage, transcriptionChoice, dictationPolicy } = choices;
+  /** The person's other workspaces of the organization this request may list meetings in. */
+  async function ownListableElsewhere(
+    c: Context,
+    actor: { workspaceId: string; subjectId: string; accountId: string },
+  ): Promise<{ id: string; name: string }[]> {
+    const candidates = await ownRecordingWorkspaces(db, actor);
+    const allowed: { id: string; name: string }[] = [];
+    for (let start = 0; start < candidates.length; start += 8) {
+      const batch = candidates.slice(start, start + 8);
+      const grants = await Promise.all(
+        batch.map((workspace) => sameGrantIn(c, workspace.id, "sessions:read", actor)),
+      );
+      batch.forEach((workspace, index) => {
+        if (grants[index]) allowed.push({ id: workspace.id, name: workspace.name });
+      });
+    }
+    return allowed;
   }
 
   app.get(base, async (c) => {
@@ -1342,7 +1299,15 @@ export function registerRecordingRoutes(
     c.header("Cache-Control", "no-store");
     return c.json(UpcomingMeetingsResponse.parse(result));
   });
+}
 
+function registerRecordingAccessRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+): void {
+  const { db } = deps;
+  const { actorFor, sameGrantIn } = helpers;
   app.get(`${base}/:recordingId`, async (c) => {
     const actor = await actorFor(c, "sessions:read");
     return c.json(
@@ -1448,6 +1413,53 @@ export function registerRecordingRoutes(
     });
     return c.body(null, 204);
   });
+}
+
+function registerRecordingUploadRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+  choices: RecordingChoices,
+): void {
+  const { db, observability } = deps;
+  const { count, registry, ownerCalendar, actorFor, storage, liveChargedInCredits } = helpers;
+  const { versionChoice, startTranscript, startSpeakerScan } = choices;
+  /**
+   * A meeting no person or calendar event named by its start is named once
+   * it ends, after the owner's calendar event at least half of it fell in
+   * (docs/recordings.md, "Names"): so a call that ended before the next
+   * meeting began keeps its own name, and a meeting joined a few minutes
+   * early gets its event's. Never fails: null leaves the name as it is.
+   */
+  const calendarTitleAtEnd = async (
+    actor: { workspaceId: string; subjectId: string },
+    recording: Recording,
+    endedAt: Date,
+  ): Promise<string | null> => {
+    if (
+      recording.purpose !== "meeting" ||
+      recording.ownerSubjectId !== actor.subjectId ||
+      (recording.titleSource !== "app" && recording.titleSource !== "default")
+    ) {
+      return null;
+    }
+    const hints = await recordingNameHints(db, {
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      recordingId: recording.id,
+    });
+    // Created by an earlier release, which kept no hints: what it was
+    // started for is unknown. Started for an event: that one named it, or
+    // (a private one) nothing does.
+    if (!hints || hints.calendarEvent) return null;
+    const callApp = hints.callApp;
+    return await meetingCalendarTitle(ownerCalendar(actor), {
+      subjectId: actor.subjectId,
+      at: new Date(recording.startedAt),
+      until: endedAt,
+      ...(callApp ? { callApp } : {}),
+    }).catch(() => null);
+  };
 
   /**
    * Delete a meeting's stored audio now and keep its transcripts, speakers,
@@ -1740,7 +1752,17 @@ export function registerRecordingRoutes(
       end(finalized ? "complete" : "failed");
     }
   });
+}
 
+function registerRecordingTranscriptRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+  choices: RecordingChoices,
+): void {
+  const { db, observability } = deps;
+  const { count, actorFor } = helpers;
+  const { admitRecordingUsage, versionChoice, startTranscript } = choices;
   app.post(`${base}/:recordingId/timings`, async (c) => {
     // Authenticated diagnostic data, not a read or mutation of the recording.
     // A dictation must already be deleted when its composer insertion is measured.
@@ -1941,7 +1963,15 @@ export function registerRecordingRoutes(
       ),
     });
   });
+}
 
+function registerRecordingNoteRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+): void {
+  const { db } = deps;
+  const { actorFor } = helpers;
   /** The meeting's notepad and written-up notes. */
   app.get(`${base}/:recordingId/notes`, async (c) => {
     const actor = await actorFor(c, "sessions:read");
@@ -1970,7 +2000,15 @@ export function registerRecordingRoutes(
       ),
     );
   });
+}
 
+function registerRecordingImageRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+): void {
+  const { db } = deps;
+  const { count, actorFor, storage } = helpers;
   /** A short-lived link to an image's bytes, for showing it. */
   async function imageWithLink(image: RecordingImageRecord): Promise<RecordingImage> {
     const { objectKey, ...view } = image;
@@ -2095,7 +2133,15 @@ export function registerRecordingRoutes(
     if (!deleted) throw notFound("Image not found");
     return c.body(null, 204);
   });
+}
 
+function registerRecordingPeopleRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+): void {
+  const { db } = deps;
+  const { actorFor, storage } = helpers;
   /** A short-lived link to a track's prepared audio, for playback. */
   app.get(`${base}/:recordingId/tracks/:trackNumber/audio`, async (c) => {
     const actor = await actorFor(c, "sessions:read");
@@ -2166,12 +2212,6 @@ export function registerRecordingRoutes(
     return c.json(result.person, result.created ? 201 : 200);
   });
 
-  function personIdParam(c: Context): string {
-    const personId = c.req.param("personId") ?? "";
-    if (!z.string().uuid().safeParse(personId).success) throw notFound("Person not found");
-    return personId;
-  }
-
   /** Agree to have a person's voice remembered (members for themselves). */
   app.put("/v1/workspaces/:workspaceId/recording-people/:personId/voice", async (c) => {
     const actor = await actorFor(c, "sessions:create");
@@ -2218,7 +2258,15 @@ export function registerRecordingRoutes(
     });
     return c.json(person);
   });
+}
 
+function registerRecordingModelRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+): void {
+  const { db } = deps;
+  const { deployment, registry, actorFor, liveChargedInCredits } = helpers;
   app.get("/v1/workspaces/:workspaceId/recording-models", async (c) => {
     const actor = await actorFor(c, "sessions:read");
     const workspace = await getWorkspace(db, actor.workspaceId);
@@ -2366,6 +2414,64 @@ export function registerRecordingRoutes(
       liveTranscript: recordingSettings.liveTranscript === true && !liveRegionRestricted,
     });
   });
+}
+
+function registerLiveRecordingRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  helpers: RecordingRouteContext,
+  choices: RecordingChoices,
+): void {
+  const { db, observability } = deps;
+  const { count, deployment, registry, actorFor, liveChargedInCredits } = helpers;
+  const { admitRecordingUsage, liveModelChoice } = choices;
+  /**
+   * Whether a live model's audio is charged in credits for this account, and
+   * the billing that can charge it: a receipt inside the save of live text,
+   * then the debit.
+   */
+  function liveCharging(
+    live: RecordingLiveModel,
+    accountId: string,
+  ): {
+    billing: TranscriptionBilling;
+    recordReceipt: NonNullable<TranscriptionBilling["recordReceipt"]>;
+    pricing: VoiceInputPricing;
+  } | null {
+    const provider = registry.get(live.providerId);
+    const pricing = findRecordingTranscriptionModel(registry, live.providerId, live.model, "live")
+      ?.spec.creditPricing;
+    const billing = deps.transcription?.billing;
+    const recordReceipt = billing?.recordReceipt?.bind(billing);
+    if (!pricing || !billing || !recordReceipt || !liveChargedInCredits(provider, accountId)) {
+      return null;
+    }
+    return { billing, recordReceipt, pricing };
+  }
+
+  /**
+   * Apply the debit for a live range whose receipt committed with its save.
+   * The text is saved, so a failure is logged, never an error response: the
+   * workspace's next voice admission applies the debit from the receipt.
+   */
+  async function debitLiveAudio(
+    billing: TranscriptionBilling,
+    settlement: TranscriptionSettlement,
+    input: { recordingId: string; trackNumber: number },
+  ): Promise<void> {
+    try {
+      await billing.settle(settlement);
+    } catch (error) {
+      observability?.error("live transcript debit is unsettled; its receipt is reconciled later", {
+        workspaceId: settlement.workspaceId,
+        recordingId: input.recordingId,
+        trackNumber: input.trackNumber,
+        providerId: settlement.providerId,
+        sourceId: settlement.billing.sourceId,
+        error: error instanceof Error ? error.message.slice(0, 500) : String(error),
+      });
+    }
+  }
 
   /**
    * A grant to stream one track of a recording being captured to a live
@@ -2592,6 +2698,29 @@ export function registerRecordingRoutes(
       await guard(() => listRecordingLiveSegments(db, { ...actor, recordingId, after })),
     );
   });
+}
+
+/**
+ * Recordings: captured conversations made of audio tracks. Clients record
+ * locally, upload chunks straight to storage with presigned URLs, then
+ * finalize; the worker prepares the audio and makes transcript versions.
+ */
+export function registerRecordingRoutes(
+  app: Hono,
+  deps: ApiRouteDeps,
+  options: { deployment?: SpeechToTextDeployment } = {},
+): void {
+  const helpers = createRecordingRouteContext(deps, options);
+  const choices = createRecordingChoices(deps, helpers);
+  registerRecordingCollectionRoutes(app, deps, helpers, choices);
+  registerRecordingAccessRoutes(app, deps, helpers);
+  registerRecordingUploadRoutes(app, deps, helpers, choices);
+  registerRecordingTranscriptRoutes(app, deps, helpers, choices);
+  registerRecordingNoteRoutes(app, deps, helpers);
+  registerRecordingImageRoutes(app, deps, helpers);
+  registerRecordingPeopleRoutes(app, deps, helpers);
+  registerRecordingModelRoutes(app, deps, helpers);
+  registerLiveRecordingRoutes(app, deps, helpers, choices);
 }
 
 async function storedSize(

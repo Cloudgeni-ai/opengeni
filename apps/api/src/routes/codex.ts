@@ -812,9 +812,7 @@ async function codexWorkspaceSettingsWriter(
   };
 }
 
-export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
-  const { db, settings, githubStateSecret } = deps;
-
+function registerCodexSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/codex/source", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
@@ -838,7 +836,10 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
 
     return await coreCodexSetSource(c, deps, { ...writer, mode: parsed.mode });
   });
+}
 
+function registerOrganizationCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
+  const { db, settings, githubStateSecret } = deps;
   app.get("/v1/organizations/:organizationId/codex/accounts", async (c) => {
     const organizationId = c.req.param("organizationId");
     const human = await requireOrganizationSubscriptionAdministrator(c, deps, organizationId);
@@ -1152,7 +1153,10 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
       audit: disconnectAuditActor(c, { subjectId: human.subjectId }),
     });
   });
+}
 
+function registerWorkspaceCodexConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
+  const { db, settings, githubStateSecret } = deps;
   // Begin device-code login: returns the user code + verification URL and a
   // signed state that carries the device_auth_id back to `poll`.
   app.post("/v1/workspaces/:workspaceId/codex/connect/start", async (c) => {
@@ -1342,7 +1346,9 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
       grant.subjectId,
     );
   });
+}
 
+function registerWorkspaceCodexAccountRoutes(app: Hono, deps: ApiRouteDeps): void {
   // List every connected Codex account (metadata only, never decrypts) + the
   // workspace active pointer + rotation settings. Read access.
   app.get("/v1/workspaces/:workspaceId/codex/accounts", async (c) => {
@@ -1513,7 +1519,9 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
       audit: disconnectAuditActor(c, { subjectId: grant.subjectId, grant }),
     });
   });
+}
 
+function registerWorkspaceCodexUsageRoutes(app: Hono, deps: ApiRouteDeps): void {
   // Back-compat: remaining usage / limits for the ACTIVE account only. Repointed
   // through the refreshing wrapper (P2) so it no longer 401s on an idle account's
   // stale access token. Deprecated in favor of the /accounts + /usage/refresh pair.
@@ -1590,6 +1598,14 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
       return await coreCodexResetRedeem(c, deps, { human, accountId, workspaceId, credentialId });
     },
   );
+}
+
+export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
+  registerCodexSourceRoutes(app, deps);
+  registerOrganizationCodexRoutes(app, deps);
+  registerWorkspaceCodexConnectRoutes(app, deps);
+  registerWorkspaceCodexAccountRoutes(app, deps);
+  registerWorkspaceCodexUsageRoutes(app, deps);
 }
 
 // ---------------------------------------------------------------------------
