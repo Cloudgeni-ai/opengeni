@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "defaultModel": "provider-a/model-a",
+  "builtInModels": [
+    "gpt-5.6-luna"
+  ],
+  "registryProviders": [
+    {
+      "id": "provider-a",
+      "baseUrl": "https://provider-a.example.test/v1",
+      "models": [
+        {
+          "id": "provider-a/model-a",
+          "upstreamModelId": "model-a",
+          "label": "Model A",
+          "contextWindowTokens": 200000
+        }
+      ]
+    }
+  ],
+  "gatewayModels": [
+    {
+      "productId": "gateway/model-g",
+      "workspaceProductId": "workspace-gateway/model-g",
+      "upstreamModelId": "vendor/model-g",
+      "label": "Model G",
+      "providers": [
+        "vendor"
+      ]
+    }
+  ],
+  "openrouterModels": [
+    {
+      "upstreamModelId": "vendor/model-o:free",
+      "label": "Model O",
+      "capabilities": {
+        "reasoning": {
+          "upstream": "supported",
+          "runnable": true,
+          "efforts": [
+            "low",
+            "medium"
+          ],
+          "defaultEffort": "medium",
+          "required": false
+        },
+        "functionCalling": {
+          "upstream": "supported",
+          "runnable": true
+        },
+        "structuredOutput": {
+          "upstream": "unknown",
+          "runnable": false
+        },
+        "hostedTools": {
+          "webSearch": {
+            "upstream": "unknown",
+            "runnable": false
+          },
+          "xSearch": {
+            "upstream": "unknown",
+            "runnable": false
+          },
+          "codeExecution": {
+            "upstream": "unknown",
+            "runnable": false
+          },
+          "imageGeneration": {
+            "upstream": "unknown",
+            "runnable": false
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "transports": {
+          "sse": {
+            "upstream": "supported",
+            "runnable": true
+          },
+          "responsesWebSocket": {
+            "upstream": "unsupported",
+            "runnable": false
+          },
+          "realtimeAudio": {
+            "upstream": "unsupported",
+            "runnable": false
+          }
+        },
+        "promptCaching": {
+          "upstream": "unknown",
+          "runnable": false,
+          "mode": "none"
+        },
+        "latencyModes": [
+          {
+            "id": "standard",
+            "upstream": "supported",
+            "runnable": true
+          }
+        ]
+      }
+    }
+  ],
+  "opperModels": [
+    {
+      "upstreamModelId": "vendor/model-p",
+      "label": "Model P",
+      "capabilities": {
+        "reasoning": {
+          "upstream": "supported",
+          "runnable": true,
+          "efforts": [
+            "low",
+            "medium"
+          ],
+          "defaultEffort": "medium",
+          "required": false
+        },
+        "functionCalling": {
+          "upstream": "supported",
+          "runnable": true
+        },
+        "structuredOutput": {
+          "upstream": "unknown",
+          "runnable": false
+        },
+        "hostedTools": {
+          "webSearch": {
+            "upstream": "unknown",
+            "runnable": false
+          },
+          "xSearch": {
+            "upstream": "unknown",
+            "runnable": false
+          },
+          "codeExecution": {
+            "upstream": "unknown",
+            "runnable": false
+          },
+          "imageGeneration": {
+            "upstream": "unknown",
+            "runnable": false
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "transports": {
+          "sse": {
+            "upstream": "supported",
+            "runnable": true
+          },
+          "responsesWebSocket": {
+            "upstream": "unsupported",
+            "runnable": false
+          },
+          "realtimeAudio": {
+            "upstream": "unsupported",
+            "runnable": false
+          }
+        },
+        "promptCaching": {
+          "upstream": "unknown",
+          "runnable": false,
+          "mode": "none"
+        },
+        "latencyModes": [
+          {
+            "id": "standard",
+            "upstream": "supported",
+            "runnable": true
+          }
+        ]
+      }
+    }
+  ],
+  "modelNotes": {
+    "provider-a/model-a": "Fast"
+  }
+}

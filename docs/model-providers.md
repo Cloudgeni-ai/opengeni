@@ -1476,15 +1476,17 @@ window minus the output limit, so a new output limit alone doesn't move it.
   `bun run model-catalog:upsert`; running processes read the new document
   without a restart.
 
-  Releases before live definitions refuse a catalog that has the
-  `modelDefinitions` key: database-mode API and worker readiness fails, and
-  code mode refuses to boot. The upsert stores the key only when it defines at
-  least one model, so an ordinary catalog update stays readable by them during
-  a rolling deploy or after a rollback. Once a deployment catalog defines
-  models, roll back past live definitions only after upserting it without
-  them (from the current release), and remove `modelDefinitions` from
-  `OPENGENI_MANAGED_MODELS_JSON` before running an older image. A Helm
-  rollback restores the older values with the older image.
+  Releases before live definitions refuse a catalog that uses them: one with
+  the `modelDefinitions` key, or a registry model with `maxOutputTokens` or
+  `claude`. In database mode their API and worker readiness fails; in code
+  mode they refuse to boot. The upsert stores `modelDefinitions` only when it
+  defines at least one model, so a catalog that uses none of these stays
+  readable by them during a rolling deploy or after a rollback. Before rolling
+  back past live definitions, upsert the catalog without them; the upsert of
+  either release can do it, including after older pods have already become
+  unready. In code mode, remove them from `OPENGENI_MANAGED_MODELS_JSON` (a
+  Helm rollback restores the older values with the older image). Neither
+  rollback changes the database catalog.
 - **Organization and workspace custom models.** A custom model may carry its
   own `definition` (every field above except `pricing`):
   - create it with `definition` on

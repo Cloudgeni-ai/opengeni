@@ -348,6 +348,16 @@ test("a catalog is stored without an empty definitions map, so older releases st
   expect(modelCatalogStorageDocument(defining)).toEqual(defining);
 });
 
+test("a catalog using no newer feature is stored exactly as the previous release stores it", async () => {
+  // Every section filled in; the expectation is what 21a1ecd0 (the release
+  // before live definitions) stores for this input. A new default anywhere in
+  // the document changes the stored shape and fails here.
+  const fixtures = new URL("./fixtures/model-catalog-previous-release/", import.meta.url);
+  const input = await Bun.file(new URL("input.json", fixtures)).json();
+  const previous = await Bun.file(new URL("stored-by-21a1ecd0.json", fixtures)).json();
+  expect(modelCatalogStorageDocument(parseModelCatalogDocument(input))).toEqual(previous);
+});
+
 test("boot keeps running when a stored definition stops fitting a compiled profile", () => {
   // Valid on its own; only the compiled 1M window of Opus 5.5 makes the
   // output limit too large. A later release could make a stored definition
