@@ -51,10 +51,12 @@ test("Integration Definitions are the only production identity for API integrati
 
   expect(violations).toEqual([]);
 
-  const definitions = readFileSync(
-    join(repositoryRoot, "packages/capabilities/src/integration-definitions.ts"),
-    "utf8",
-  );
+  const definitions = [
+    "packages/capabilities/src/integration-definitions.ts",
+    "packages/capabilities/src/integration-definitions/types.ts",
+  ]
+    .map((path) => readFileSync(join(repositoryRoot, path), "utf8"))
+    .join("\n");
   const apiRoutes = readFileSync(
     join(repositoryRoot, "apps/api/src/routes/api-integrations.ts"),
     "utf8",

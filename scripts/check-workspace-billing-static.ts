@@ -311,7 +311,7 @@ export function checkBillingPortalSurface(file: string, text: string, out: Findi
   }
 }
 
-const GITHUB_APP_MANIFEST_FILE = "packages/github/src/index.ts";
+const GITHUB_APP_MANIFEST_FILE = "packages/github/src/app-manifest.ts";
 const GITHUB_WEBHOOK_RECEIVER_FILE = "packages/core/src/domain/event-triggers/github-events.ts";
 const GITHUB_WEBHOOK_PATH = ["/v1", "webhooks", "github"].join("/");
 /** A template literal whose only content is one base-URL variable followed by the receiver path. */
