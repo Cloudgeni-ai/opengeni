@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getSystemErrorMap } from "node:util";
 import { SessionEventType } from "@opengeni/contracts";
+import { API_SOURCE_FILES } from "./api-source-files";
 import { DATABASE_SOURCE_FILES } from "./database-source-files";
 
 const CODES = [
@@ -79,9 +80,7 @@ export const DIAGNOSTIC_SOURCE_FILES = [
   "apps/api/src/index.ts",
   "apps/api/src/app.ts",
   "apps/api/src/fatal-process-boundary.ts",
-  "apps/api/src/mcp/server.ts",
-  "apps/api/src/mcp/orchestration-failure-diagnostic.ts",
-  "apps/api/src/mcp/request-abort.ts",
+  ...API_SOURCE_FILES,
   "apps/api/src/sandbox/command-completion.ts",
   "apps/api/src/sandbox/metrics-ingestion.ts",
   "apps/api/src/sandbox/operation-inventory.ts",
