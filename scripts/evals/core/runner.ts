@@ -896,7 +896,9 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
           stopped = `because ${unsettled()} attempt(s) are not settled, so the run's cost is unknown under --budget-usd; resume later`;
           return;
         }
-        if (queue === fresh && plan.budgetMicros !== null && unpriced() > 0) {
+        // A replay may start a chat too (its create may never have gone out),
+        // so an unknown charge stops it as well.
+        if (plan.budgetMicros !== null && unpriced() > 0) {
           stopped = `because ${unpriced()} chat(s) had a turn with no recorded price, so the run's cost is unknown under --budget-usd; the deployment may not price turns: run without --budget-usd to continue`;
           return;
         }

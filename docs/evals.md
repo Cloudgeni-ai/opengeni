@@ -182,7 +182,8 @@ attempt whose result line was cut is open again and replayed with its key.
   including open attempts outside the current `--cases` or `--arms`,
   because their cost is unknown; a run left with a chat that can never be
   settled (one that was deleted) needs a new `--out`. A chat with an
-  unpriced turn also stops new chats under a budget, because its cost
+  unpriced turn also stops new chats under a budget, replays of journaled
+  creates included, because its cost
   cannot be known; on a deployment that does not price turns, run without
   `--budget-usd` and rely on `--max-usd` per chat. The budget is checked
   before each chat starts, so chats already running can take a run past it.

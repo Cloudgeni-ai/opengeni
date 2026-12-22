@@ -442,6 +442,27 @@ describe("spending", () => {
     expect(free.createKeys).toHaveLength(2);
   });
 
+  test("under a budget, an unpriced chat stops a replay too", async () => {
+    // Trial 1 ran with an unpriced turn; trial 2 was journaled but its create
+    // may never have gone out, so replaying it could start a paid chat.
+    const unpricedTrial = trialRecord({
+      grade: { status: "valid", metrics: { said: 1 }, notes: [], evidence: null },
+      usage: {
+        inputTokens: 0,
+        cachedTokens: 0,
+        outputTokens: 0,
+        costMicros: null,
+        unpricedTurns: 1,
+      },
+      error: null,
+      settled: true,
+    });
+    const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 800_000) });
+    const dir = runDir(manifest({ trials: 2 }), [unpricedTrial], [{ trial: 2, attempt: "unsent" }]);
+    await runSuite(plan(dir, api, { trials: 2, budgetMicros: 1_000_000 }));
+    expect(createKeys).toEqual([]);
+  });
+
   test("counts retried chats, and a regraded chat once", () => {
     const one = trialRecord({ sessionId: "one", usage: { ...trialRecord().usage, costMicros: 8 } });
     const two = trialRecord({ sessionId: "two", usage: { ...trialRecord().usage, costMicros: 8 } });
