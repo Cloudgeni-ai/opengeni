@@ -965,16 +965,32 @@ function regradeLocked<C extends EvalCase>(suite: Suite<C>, outDir: string, case
   const resultsFile = join(outDir, "results.jsonl");
   repairJournal(resultsFile);
   let regraded = 0;
-  for (const record of latestRecords(readRecords(resultsFile))) {
+  const records = readRecords(resultsFile);
+  const append = (record: TrialRecord) =>
+    appendFileSync(resultsFile, `${JSON.stringify(record)}\n`);
+  // Only a trial's newest attempt is scored, but what every attempt tried
+  // is read again from its own transcript: a retry does not hide a write.
+  // A superseded attempt is written only when that changed, and before the
+  // newest ones, so it never reads as its trial's latest record.
+  const newest = latestRecords(records);
+  const newestAttempts = new Set(newest.map((record) => record.attempt));
+  for (const record of latestAttempts(records)) {
+    if (newestAttempts.has(record.attempt)) continue;
+    const transcript = readTranscript(transcriptFile(outDir, record));
+    if (typeof transcript !== "object") continue;
+    const forbiddenActions = suite.forbiddenActions?.(transcript) ?? [];
+    if (JSON.stringify(forbiddenActions) === JSON.stringify(record.forbiddenActions)) continue;
+    append({ ...record, forbiddenActions });
+  }
+  for (const record of newest) {
     const testCase = cases.get(record.caseId);
     const transcript = readTranscript(transcriptFile(outDir, record));
     if (!testCase || typeof transcript !== "object") continue;
-    const updated: TrialRecord = {
+    append({
       ...record,
       grade: gradeTranscript(suite, testCase, transcript),
       forbiddenActions: suite.forbiddenActions?.(transcript) ?? [],
-    };
-    appendFileSync(resultsFile, `${JSON.stringify(updated)}\n`);
+    });
     regraded += 1;
   }
   console.log(`regraded ${regraded} trial(s)`);

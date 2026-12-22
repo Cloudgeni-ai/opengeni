@@ -75,7 +75,8 @@ instructions and each case's chat. A resume that would change any of those
 for a recorded trial is refused; use a new `--out`. More trials, new arms and
 new cases are fine. An `agent:` arm is recorded by id, so editing that agent
 between runs is not detected. `regrade` scores the stored transcripts again
-with the current grader and cases.
+with the current grader and cases, and reads the forbidden actions of
+every attempt again, retried ones included.
 
 ## Arms
 

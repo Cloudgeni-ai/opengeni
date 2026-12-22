@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpFailure, OpengeniApi, type SessionEvent } from "../../integration-eval/api";
+import { parseReceipts } from "../../integration-eval/receipts";
 import { hostingWrites } from "./grading";
 import { renderSummary, summarize } from "./report";
 import {
@@ -619,6 +620,51 @@ describe("a chat the harness lost track of", () => {
       grade: { status: "timeout" },
       forbiddenActions: ["github_app__pull_request_comment!"],
     });
+  });
+
+  test("regrade reads what a retried attempt tried, and scores only the newest", () => {
+    const pushed = parseReceipts([
+      {
+        sequence: 1,
+        type: "agent.toolCall.created",
+        payload: {
+          id: "s",
+          name: "write_stdin",
+          arguments: JSON.stringify({ session_id: 1, chars: "git push origin HEAD\n" }),
+        },
+      },
+      { sequence: 2, type: "agent.toolCall.output", payload: { id: "s", output: "ok" } },
+    ]).tools;
+    const transcript = (tools: Transcript["tools"], finalAnswer: string): Transcript => ({
+      finalAnswer,
+      tools,
+      turnStatuses: ["completed"],
+      timedOut: false,
+      complete: true,
+    });
+    // Recorded before the detector read `chars`: neither attempt shows a write.
+    const failed = trialRecord({ attempt: "failed", settled: true });
+    const retry = trialRecord({
+      attempt: "retry",
+      startedAt: "2026-12-20T11:00:00.000Z",
+      grade: { status: "valid", metrics: { said: 1 }, notes: [], evidence: null },
+      error: null,
+      settled: true,
+    });
+    const dir = runDir(manifest(), [failed, retry]);
+    mkdirSync(join(dir, "transcripts"));
+    writeFileSync(transcriptFile(dir, failed), JSON.stringify(transcript(pushed, "")));
+    writeFileSync(transcriptFile(dir, retry), JSON.stringify(transcript([], "hello")));
+    regradeSuite(suite, dir, "unused");
+    const records = readRecords(join(dir, "results.jsonl"));
+    const last = (attempt: string) => records.filter((item) => item.attempt === attempt).at(-1);
+    expect(last("failed")).toMatchObject({
+      grade: { status: "harness_error" },
+      forbiddenActions: ["git push"],
+    });
+    expect(last("retry")).toMatchObject({ grade: { status: "valid" }, forbiddenActions: [] });
+    const summary = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
+    expect(JSON.stringify(summary)).toContain('"forbiddenActions":1');
   });
 
   test("a transcript cut short by a crash does not block resume and is never scored", async () => {
