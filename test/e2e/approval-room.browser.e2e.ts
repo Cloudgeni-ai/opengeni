@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chromium, type Browser, type Page } from "playwright";
 import { freePort } from "@opengeni/testing/compose";
 import { startProcess, type StartedProcess } from "@opengeni/testing/process";
-import type { DecisionActionsMeasure } from "../../packages/react/demo/decision-actions";
+import type { DecisionActionsMeasure } from "../../packages/react/demo/decision-actions-test";
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 type Metrics = NonNullable<ReturnType<NonNullable<Window["approvalRoom"]>["metrics"]>>;
