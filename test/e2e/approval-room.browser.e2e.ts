@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chromium, type Browser, type Page } from "playwright";
 import { freePort } from "@opengeni/testing/compose";
 import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import type { DecisionActionsMeasure } from "../../packages/react/demo/decision-actions-test";
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 type Metrics = NonNullable<ReturnType<NonNullable<Window["approvalRoom"]>["metrics"]>>;
@@ -91,6 +92,79 @@ describe("approval card room", () => {
     }
     expect(metrics.inputs.scrollHeight).toBeLessThanOrEqual(metrics.inputs.clientHeight + 1);
   }
+
+  test("no decision button covers the text beside it at any card width", async () => {
+    // A long reason used to run under the buttons on every card wide enough
+    // for one row: the button group shrank with the reason, but its buttons
+    // kept their least width and spilled over the text.
+    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    try {
+      await page.goto(`${baseUrl}/decision-actions.html`);
+      await page.waitForFunction(
+        () => (window.decisionActions?.measure(640).length ?? 0) > 0,
+        undefined,
+        { timeout: 30_000 },
+      );
+      await page.evaluate(() => document.fonts.ready);
+      // The buttons join the text's row at a card width of about 450.
+      const widths = [280, 320, 390, 430, 445, 448, 449, 450, 451, 455];
+      for (let width = 470; width <= 900; width += 16) widths.push(width);
+      const measured = await page.evaluate(
+        (all) => all.map((width) => ({ width, rows: window.decisionActions!.measure(width) })),
+        widths,
+      );
+      type Rect = DecisionActionsMeasure["room"];
+      const overlaps = (a: Rect, b: Rect) =>
+        Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+      const within = (inner: Rect, outer: Rect) =>
+        inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5;
+      const problems: string[] = [];
+      for (const { width, rows } of measured) {
+        expect(rows.length).toBeGreaterThanOrEqual(18);
+        for (const { name, room, lead, buttons } of rows) {
+          expect([name, buttons.length > 0]).toEqual([name, true]);
+          expect([name, lead.length > 0]).toEqual([
+            name,
+            /lead|details|three|label|reason/.test(name),
+          ]);
+          const note = (what: string) => problems.push(`${name} at ${width}: ${what}`);
+          for (const line of lead) if (!within(line, room)) note("text leaves the card");
+          buttons.forEach((button, index) => {
+            if (lead.some((line) => overlaps(line, button.box)))
+              note(`"${button.label}" covers text`);
+            if (buttons.slice(index + 1).some((other) => overlaps(button.box, other.box)))
+              note(`"${button.label}" covers a button`);
+            if (!within(button.box, room)) note(`"${button.label}" leaves the card`);
+            if (button.text.some((line) => !within(line, button.box)))
+              note(`"${button.label}" spills out of its button`);
+          });
+        }
+      }
+      expect(problems).toEqual([]);
+
+      // Room is shared, not just separated: at a floating chat's width the
+      // reason stays beside the buttons, and short rows keep to one line.
+      const floating = measured.find(({ width }) => width === 662)!.rows;
+      const beside = (name: string) => {
+        const { lead, buttons } = floating.find((row) => row.name === name)!;
+        return buttons.every(({ box }) =>
+          lead.some((line) => line.right <= box.left && overlapsVertically(line, box)),
+        );
+      };
+      const overlapsVertically = (a: Rect, b: Rect) => a.top < b.bottom && b.top < a.bottom;
+      for (const name of [
+        "review-reject-long-reason",
+        "pair-reject-short-lead",
+        "pair-reject-long-lead",
+        "pair-both-details",
+        "pair-both-long-lead",
+      ])
+        expect([name, beside(name)]).toEqual([name, true]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
 
   const short = { width: 1280, height: 720 };
   const tall = { width: 1280, height: 1200 };

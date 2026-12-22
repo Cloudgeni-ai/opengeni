@@ -11277,6 +11277,16 @@
       max-width: none;
     }
   }
+:where(.og-root).\@md\/decision\:grow,:where(.og-root) .\@md\/decision\:grow {
+    @container decision (width >= 28rem) {
+      flex-grow: 1;
+    }
+  }
+:where(.og-root).\@md\/decision\:basis-28,:where(.og-root) .\@md\/decision\:basis-28 {
+    @container decision (width >= 28rem) {
+      flex-basis: calc(var(--spacing) * 28);
+    }
+  }
 :where(.og-root).\@md\/access\:grid-cols-\[2rem_minmax\(0\,1fr\)_12\.5rem_2rem\],:where(.og-root) .\@md\/access\:grid-cols-\[2rem_minmax\(0\,1fr\)_12\.5rem_2rem\] {
     @container access (width >= 28rem) {
       grid-template-columns: 2rem minmax(0,1fr) 12.5rem 2rem;
@@ -12835,9 +12845,21 @@
       text-align: center;
     }
   }
+:where(.og-root).\[\&\>button\]\:wrap-anywhere,:where(.og-root) .\[\&\>button\]\:wrap-anywhere {
+    &>button {
+      overflow-wrap: anywhere;
+    }
+  }
 :where(.og-root).\[\&\>button\]\:whitespace-normal,:where(.og-root) .\[\&\>button\]\:whitespace-normal {
     &>button {
       white-space: normal;
+    }
+  }
+:where(.og-root).\@max-md\/decision\:\[\&\>button\]\:px-2,:where(.og-root) .\@max-md\/decision\:\[\&\>button\]\:px-2 {
+    @container decision (width < 28rem) {
+      &>button {
+        padding-inline: calc(var(--spacing) * 2);
+      }
     }
   }
 :where(.og-root).\@md\/decision\:\[\&\>button\]\:min-w-28,:where(.og-root) .\@md\/decision\:\[\&\>button\]\:min-w-28 {
