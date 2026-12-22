@@ -2,6 +2,7 @@ import {
   type Agent,
   type FunctionTool,
   type MCPServer,
+  type ResolveMissingFunctionTool,
   RunContext,
   tool as agentTool,
 } from "@openai/agents";
@@ -253,7 +254,7 @@ function renamedToolNotice(formerName: string, currentName: string) {
 export function missingToolResolverForAgent(
   agent: Agent<any, any>,
   formerNames: "bind" | "explain" = "explain",
-) {
+): ResolveMissingFunctionTool {
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
   const resolve = agentToolViewResolver(agent, mcpToolResolverForAgent(agent, formerNames));
   return async (input: { name: string; toolCall?: unknown }) => {

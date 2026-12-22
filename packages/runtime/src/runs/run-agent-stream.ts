@@ -1,4 +1,11 @@
-import { type Agent, type CallModelInputFilter, RunState, Runner, type run } from "@openai/agents";
+import {
+  type Agent,
+  type CallModelInputFilter,
+  type ResolveMissingFunctionTool,
+  RunState,
+  Runner,
+  type run,
+} from "@openai/agents";
 import type {
   Manifest,
   SandboxClient,
@@ -21,11 +28,7 @@ import {
 import { commandCompletionModelCallFilter } from "../command-completion-delivery";
 import { contentlessModelResponseGuard } from "../contentless-model-response";
 import type { InputWaitYieldStream } from "../input-wait-yield";
-import {
-  LazyToolModelProvider,
-  type createResolveMissingFunctionTool,
-  lazyToolRuntimeForAgent,
-} from "../lazy-tool-transport";
+import { LazyToolModelProvider, lazyToolRuntimeForAgent } from "../lazy-tool-transport";
 import {
   baseModelInputFilterForSettings,
   boundModelToolOutputsFilterForSettings,
@@ -708,7 +711,7 @@ function lazyToolRunBindings(
   onToolCallTiming?: (event: AgentToolCallTimingEvent) => void,
 ): {
   toolNotFoundBehavior?: "return_error_to_model";
-  resolveMissingFunctionTool?: ReturnType<typeof createResolveMissingFunctionTool>;
+  resolveMissingFunctionTool?: ResolveMissingFunctionTool;
 } {
   const runtime = lazyToolRuntimeForAgent(agent);
   const resolve = missingToolResolverForAgent(agent);
