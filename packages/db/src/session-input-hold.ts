@@ -65,9 +65,12 @@ export type SessionInputHold = {
  * `operationId`) moves it: the interrupted attempt's settlement records a
  * `stopped` status too, and new intent sent before that settlement still
  * runs. Both reads use the (workspace, session, type, sequence) index, and
- * the marker scan is bounded by the newest start. Sequences are allocated
- * under the session row lock every writer takes, so the comparison is exact
- * commit order.
+ * the marker scan is bounded by the newest start. Keep that bound a bare
+ * subquery: under row-level security only a leakproof condition may reach an
+ * index, and `coalesce(<subquery>, 0)` is not one, which made this read every
+ * status event the chat ever recorded. Sequences are allocated under the
+ * session row lock every writer takes, so the comparison is exact commit
+ * order.
  */
 export async function stopHoldSequenceTx(
   db: Database,
@@ -83,13 +86,13 @@ export async function stopHoldSequenceTx(
     where marker.workspace_id = ${workspaceId}
       and marker.session_id = ${sessionId}
       and marker.type = 'session.status.changed'
-      and marker.sequence > coalesce((
-        select max(started.sequence)
+      and marker.sequence > (
+        select coalesce(max(started.sequence), 0)
         from ${schema.sessionEvents} started
         where started.workspace_id = ${workspaceId}
           and started.session_id = ${sessionId}
           and started.type = 'turn.started'
-      ), 0)
+      )
       and marker.payload ->> 'reason' = ${SESSION_STOPPED_REASON}
   `);
   return row?.sequence === null || row?.sequence === undefined ? null : Number(row.sequence);
