@@ -89,8 +89,10 @@ type StoredAgent = {
  * `workspaces` are the organization's team workspaces (PATCH refuses others
  * with 422 `workspace_not_found`, like the API). Before each of the next
  * `concurrentEdits` PATCHes, someone else adds a workspace in Console first,
- * so that PATCH fails with `agent_version_conflict`. `refuseCodeAgentUpdates`
- * acts as an API that refuses every change to a code agent.
+ * so that PATCH fails with `agent_version_conflict`. `outOfScope` are
+ * workspaces outside a workspace-limited key (PATCH naming one is refused with
+ * a plain 403, as the API does). `archived`
+ * agents aren't found by `GET by-key`, but a deploy finds them, as in the API.
  */
 export function fakeApi(
   options: {
@@ -98,7 +100,8 @@ export function fakeApi(
     permissions?: readonly string[];
     workspaces?: readonly string[];
     concurrentEdits?: number;
-    refuseCodeAgentUpdates?: boolean;
+    outOfScope?: readonly string[];
+    archived?: readonly string[];
   } = {},
 ) {
   const requests: Recorded[] = [];
@@ -147,7 +150,8 @@ export function fakeApi(
   > = {
     "/by-key/:key": (params) => {
       const record = agents.get(params.key!);
-      if (!record) return apiError(404, "agent_not_found", "Agent not found.");
+      if (!record || options.archived?.includes(params.key!))
+        return apiError(404, "agent_not_found", "Agent not found.");
       return Response.json(agentResponse(params.key!, record));
     },
     "/by-key/:key/apply": (params, body) => {
@@ -194,7 +198,8 @@ export function fakeApi(
         published: dryRun
           ? publish || existing?.published === version
           : agents.get(key)?.published === version,
-        agent: null,
+        // Like the API: the agent after the deploy (as it is, for a dry run); none for a new one in a dry run.
+        agent: agents.has(key) ? agentResponse(key, agents.get(key)!).agent : null,
         operation: null,
       };
       return Response.json(response, { status: outcome === "created" && !dryRun ? 201 : 200 });
@@ -215,8 +220,8 @@ export function fakeApi(
     const [key, record] = found;
     const parsed = UpdateOrgAgentRequest.safeParse(body);
     if (!parsed.success) return apiError(422, null, "Request validation failed.");
-    if (options.refuseCodeAgentUpdates) {
-      return apiError(409, "agent_managed_by_code", "This agent is managed by code.");
+    if (parsed.data.workspaceIds?.some((id) => options.outOfScope?.includes(id.toLowerCase()))) {
+      return apiError(403, null, "workspace is outside organization key scope");
     }
     if (concurrentEdits > 0) {
       // Someone adds a workspace in Console between the CLI's read and write.

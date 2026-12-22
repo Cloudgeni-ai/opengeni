@@ -49,5 +49,5 @@ The step fails when any file is invalid (nothing is deployed then) or any
 agent fails to deploy, for example one managed in Console. Each agent prints
 one line: key, `created`/`updated`/`unchanged`, version, whether it is
 published, and its config hash. With `workspaces`, a second line per agent
-says `added to` or `already in` and the workspaces; a workspace that can't be
-added fails the step.
+says `added to`, `already in` or `workspaces failed` and the workspaces; a
+workspace that can't be added fails the step.

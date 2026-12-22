@@ -101,7 +101,7 @@ export async function deployAgents(
     const workspaceIds = options.workspaceIds ?? [];
     if (result.ok && workspaceIds.length > 0) {
       const availability: AvailabilityResult =
-        options.dryRun && result.response.outcome === "created"
+        options.dryRun && result.response.outcome === "created" && !result.response.agent
           ? // A dry run of a new agent: there is nothing to read yet.
             {
               key: agent.key,
@@ -116,6 +116,10 @@ export async function deployAgents(
               change: "enable",
               workspaceIds,
               dryRun: options.dryRun,
+              // The agent as the apply left it; it is read only when this is missing (older
+              // servers) or the write conflicts. It also covers an archived agent, which
+              // a deploy brings back but a plain read doesn't find.
+              agent: result.response.agent,
               ...(options.sleep ? { sleep: options.sleep } : {}),
             });
       result = { ...result, availability };
@@ -125,7 +129,9 @@ export async function deployAgents(
       out.stdout(`${resultLine(result, options.dryRun)}\n`);
       if (result.ok && result.diff) out.stdout(result.diff);
       if (result.ok && result.availability) {
-        out.stdout(`${availabilityLine(result.availability, "enable", options.dryRun)}\n`);
+        out.stdout(
+          `${availabilityLine(result.availability, "enable", options.dryRun, "workspaces failed")}\n`,
+        );
       }
     }
     if (result.ok && result.response.configHash !== result.localHash) {
@@ -134,7 +140,11 @@ export async function deployAgents(
       );
     }
   }
-  const failed = results.filter((result) => !result.ok || result.availability?.ok === false).length;
+  const failed = results.filter((result) => !result.ok).length;
+  // Deployed, but adding the workspaces failed: reported apart so a log doesn't read as a failed deploy.
+  const workspacesFailed = results.filter(
+    (result) => result.ok && result.availability?.ok === false,
+  ).length;
   if (options.json) {
     out.stdout(
       `${JSON.stringify(
@@ -171,7 +181,11 @@ export async function deployAgents(
   }
   if (failed > 0)
     out.stderr(`${failed} of ${results.length} agent${results.length === 1 ? "" : "s"} failed.\n`);
-  return { exitCode: failed > 0 ? 1 : 0, results };
+  if (workspacesFailed > 0)
+    out.stderr(
+      `${workspacesFailed} of ${results.length} agent${results.length === 1 ? "" : "s"} ${options.dryRun ? "checked" : "deployed"}, but couldn't be added to the workspaces.\n`,
+    );
+  return { exitCode: failed > 0 || workspacesFailed > 0 ? 1 : 0, results };
 }
 
 /**

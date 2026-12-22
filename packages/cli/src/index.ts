@@ -65,11 +65,12 @@ Commands:
     --publish                Publish the deployed versions
     --move-running-chats     With --publish, also move running chats to the new versions
     --workspace <id>         Also make every deployed agent available in this team workspace
-                             (repeatable); adds only, never removes
+                             (repeatable, or comma-separated); adds only, never removes
     --json                   Print the results as JSON
   agents export <key>        Print an agent as YAML
     --out <dir>              Write <key>.yaml (and <key>.md for long instructions) to <dir>
-  agents enable <key>...     Make agents available in team workspaces (Available in in Console)
+  agents enable <key>...     Make agents available in team workspaces (the agent's Available in
+                             list in Console)
     --workspace <id>         A workspace id (repeatable, or comma-separated); required
     --dry-run                Show what would change without saving
     --json                   Print the results as JSON
@@ -84,9 +85,9 @@ Options:
   -v, --version              Show the installed version
 
 Environment:
-  OPENGENI_API_KEY           Organization API key (agents commands only): agents:manage to deploy,
-                             enable and disable; agents:read for export, the dry-run diff,
-                             enable, disable and --workspace
+  OPENGENI_API_KEY           Organization API key (agents commands only): agents:manage to deploy
+                             (also with --dry-run), enable and disable; agents:read for export,
+                             the dry-run diff, enable, disable and --workspace
 `;
 
 const processIo: CliIo = {
@@ -249,7 +250,7 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo): Pr
     DEFAULT_OPENGENI_BASE_URL;
   if (!apiKey)
     args.errors.push(
-      "set OPENGENI_API_KEY to an organization API key (agents:manage to deploy, enable and disable; agents:read for export, the dry-run diff, enable, disable and --workspace).",
+      "set OPENGENI_API_KEY to an organization API key (agents:manage to deploy, also with --dry-run, enable and disable; agents:read for export, the dry-run diff, enable, disable and --workspace).",
     );
   if (!organizationId)
     args.errors.push("set OPENGENI_ORGANIZATION_ID or pass --organization <id>.");

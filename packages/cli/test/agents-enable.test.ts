@@ -170,7 +170,17 @@ describe("opengeni agents enable", () => {
     );
     expect(unknownWorkspace.exitCode).toBe(CLI_EXIT.failed);
     expect(unknownWorkspace.stdout).toBe(
-      `support\tfailed\tworkspace ${UNKNOWN} is not a team workspace of this organization. Check the id; workspaces your product manages already have every agent (workspace_not_found).\n`,
+      `support\tfailed\tworkspace ${UNKNOWN} is not a shared workspace of this organization. Check the id: Personal workspaces and other organizations' workspaces can't be added (workspace_not_found).\n`,
+    );
+    expect(api.agents.get("support")!.workspaceIds).toEqual([CONSOLE]);
+  });
+
+  test("a workspace outside a workspace-limited key is named, with what to do", async () => {
+    const api = await deployed({ outOfScope: [OTHER] });
+    const result = await cli(["agents", "enable", "support", "--workspace", OTHER], api);
+    expect(result.exitCode).toBe(CLI_EXIT.failed);
+    expect(result.stdout).toBe(
+      `support\tfailed\tthis key is limited to some workspaces and workspace ${OTHER} is outside them; use a key that covers it.\n`,
     );
     expect(api.agents.get("support")!.workspaceIds).toEqual([CONSOLE]);
   });
@@ -218,12 +228,16 @@ describe("opengeni agents enable", () => {
     });
   });
 
-  test("an API that refuses changes to code agents says how to proceed", async () => {
-    const api = await deployed({ refuseCodeAgentUpdates: true });
-    const result = await cli(["agents", "enable", "support", "--workspace", TEAM], api);
+  test("a server without the organization agents API says so, not 'deploy it first'", async () => {
+    const api = await deployed();
+    const fetch = async () => new Response("404 Not Found", { status: 404 });
+    const result = await cli(["agents", "enable", "support", "--workspace", TEAM], {
+      ...api,
+      fetch,
+    });
     expect(result.exitCode).toBe(CLI_EXIT.failed);
-    expect(result.stdout).toContain(
-      "update the server, or add the workspace under Available in in Console",
+    expect(result.stdout).toBe(
+      "support\tfailed\tthis server has no organization agents API (HTTP 404). Check --base-url, or update the Opengeni server.\n",
     );
   });
 
@@ -261,7 +275,13 @@ describe("opengeni agents disable", () => {
     expect(api.agents.get("support")!.workspaceIds).toEqual([TEAM]);
     api.requests.length = 0;
     const again = await cli(["agents", "disable", "support", "--workspace", CONSOLE], api);
-    expect(again).toMatchObject({ exitCode: CLI_EXIT.ok, stdout: `support\tnot in\t${CONSOLE}\n` });
+    expect(again).toMatchObject({
+      exitCode: CLI_EXIT.ok,
+      stdout: `support\tnot in\t${CONSOLE}\n`,
+      // A workspace-limited key doesn't see workspaces outside it, so "not in" may not be the whole story.
+      stderr:
+        "note: a key limited to some workspaces can't see or remove workspaces outside them.\n",
+    });
     expect(patches(api)).toHaveLength(0);
   });
 });
@@ -284,6 +304,46 @@ describe("opengeni agents deploy --workspace", () => {
     expect(second.stdout).toContain(`support\tunchanged\tv1\tpublished`);
     expect(second.stdout).toContain(`support\talready in\t${TEAM}\n`);
     expect(patches(api)).toHaveLength(0);
+    // The apply's response says where the agent is available: no separate read.
+    expect(api.requests.filter((request) => request.method === "GET")).toHaveLength(0);
+  });
+
+  test("a dry run of an archived agent, which a deploy brings back, checks its workspaces", async () => {
+    const api = fakeApi({ workspaces: [TEAM, OTHER] });
+    expect((await cli(["agents", "deploy", "agents", "--workspace", TEAM], api)).exitCode).toBe(
+      CLI_EXIT.ok,
+    );
+    const archived = fakeApi({ workspaces: [TEAM, OTHER], archived: ["support", "triage"] });
+    for (const [key, record] of api.agents) archived.agents.set(key, record);
+    const result = await cli(
+      ["agents", "deploy", "agents", "--dry-run", "--workspace", TEAM, "--workspace", OTHER],
+      archived,
+    );
+    expect(result.exitCode).toBe(CLI_EXIT.ok);
+    expect(result.stdout).toContain(`support\twould add to\t${OTHER}\n`);
+    expect(patches(archived)).toHaveLength(0);
+  });
+
+  test("reads the agent when the apply response doesn't include it (older servers)", async () => {
+    const api = fakeApi({ workspaces: [TEAM] });
+    const fetch = async (input: string, init?: RequestInit) => {
+      const response = await api.fetch(input, init);
+      if (init?.method !== "PUT") return response;
+      const body = (await response.json()) as Record<string, unknown>;
+      return Response.json({ ...body, agent: null }, { status: response.status });
+    };
+    const result = await cli(["agents", "deploy", "agents", "--workspace", TEAM], {
+      ...api,
+      fetch,
+    });
+    expect(result.exitCode).toBe(CLI_EXIT.ok);
+    expect(result.stdout).toContain(`support\tadded to\t${TEAM}\n`);
+    expect(
+      api.requests
+        .filter((request) => request.url.includes("/by-key/support"))
+        .map((request) => request.method),
+    ).toEqual(["PUT", "GET"]);
+    expect(api.agents.get("support")!.workspaceIds).toEqual([TEAM]);
   });
 
   test("a dry run of a new agent reports the workspaces without reading it", async () => {
@@ -300,11 +360,8 @@ describe("opengeni agents deploy --workspace", () => {
       { key: "support", outcome: "added", workspaces: [TEAM], workspaceIds: [TEAM] },
       { key: "triage", outcome: "added", workspaces: [TEAM], workspaceIds: [TEAM] },
     ]);
-    expect(
-      api.requests.filter(
-        (request) => request.method !== "PUT" && !request.url.includes("/by-key/"),
-      ),
-    ).toEqual([]);
+    // Only the diff's read of each agent (404, new); availability reads nothing more.
+    expect(api.requests.filter((request) => request.method === "GET")).toHaveLength(2);
     expect(patches(api)).toHaveLength(0);
     expect(api.agents.size).toBe(0);
   });
@@ -314,9 +371,13 @@ describe("opengeni agents deploy --workspace", () => {
     const result = await cli(["agents", "deploy", "agents", "--workspace", UNKNOWN], api);
     expect(result.exitCode).toBe(CLI_EXIT.failed);
     expect(result.stdout).toContain(
-      `support\tfailed\tworkspace ${UNKNOWN} is not a team workspace`,
+      `support\tworkspaces failed\tworkspace ${UNKNOWN} is not a shared workspace`,
     );
-    expect(result.stderr).toBe("2 of 2 agents failed.\n");
+    // The agents deployed; only adding the workspace failed, and the summary says so.
+    expect(result.stdout).toContain("support\tcreated\tv1");
+    expect(result.stderr).toBe(
+      "2 of 2 agents deployed, but couldn't be added to the workspaces.\n",
+    );
     // The deploy itself still happened.
     expect(api.agents.size).toBe(2);
   });

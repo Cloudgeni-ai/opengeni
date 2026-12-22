@@ -44,6 +44,12 @@ export type AvailabilityOptions = {
   /** Lowercase workspace ids, without duplicates ({@link parseWorkspaceIds}). */
   workspaceIds: readonly string[];
   dryRun: boolean;
+  /**
+   * The agent as a response just returned it (`agents deploy` passes the
+   * apply response's agent), used instead of the first read. Ignored unless
+   * it has the id, row version and Available in a write needs.
+   */
+  agent?: OrgAgentResponse["agent"] | null;
   sleep?: (ms: number) => Promise<void>;
 };
 
@@ -101,20 +107,23 @@ function writeFailure(
       const missing = error.missing ?? requested;
       return failure(
         key,
-        `${missing.length === 1 ? "workspace" : "workspaces"} ${missing.join(", ")} ${missing.length === 1 ? "is not a team workspace" : "are not team workspaces"} of this organization. Check the id; workspaces your product manages already have every agent (workspace_not_found).`,
+        `${missing.length === 1 ? "workspace" : "workspaces"} ${missing.join(", ")} ${missing.length === 1 ? "is not a shared workspace" : "are not shared workspaces"} of this organization. Check the id: Personal workspaces and other organizations' workspaces can't be added (workspace_not_found).`,
+        error,
+      );
+    }
+    if (
+      error.code === "organization_key_workspace_out_of_scope" ||
+      // Today's servers send this refusal as a plain 403 `forbidden` with only this message.
+      (error.status === 403 && error.message.includes("outside organization key scope"))
+    ) {
+      return failure(
+        key,
+        `this key is limited to some workspaces and ${requested.length === 1 ? "workspace" : "one of the workspaces"} ${requested.join(", ")} ${requested.length === 1 ? "is" : "are"} outside them; use a key that covers ${requested.length === 1 ? "it" : "them"}.`,
         error,
       );
     }
     if (error.code === "agent_not_found" || (error.status === 404 && !error.code)) {
       return failure(key, `agent '${key}' was archived or removed while changing it.`, error);
-    }
-    if (error.code === "agent_managed_by_code") {
-      // Older APIs refused every change to a code-managed agent.
-      return failure(
-        key,
-        `this Opengeni server doesn't let code agents change Available in; update the server, or add the workspace under Available in in Console (agent_managed_by_code).`,
-        error,
-      );
     }
   }
   const purpose =
@@ -122,6 +131,16 @@ function writeFailure(
       ? "to add workspaces to the agent's Available in"
       : "to remove workspaces from the agent's Available in";
   return failure(key, apiErrorMessage(error, key, purpose).message, error as CliApiError);
+}
+
+/** Whether a response's agent has what a write needs: never write a list we didn't get. */
+function writable(agent: OrgAgentResponse["agent"] | null | undefined): boolean {
+  return (
+    Array.isArray(agent?.workspaceIds) &&
+    agent.workspaceIds.every((id) => typeof id === "string") &&
+    typeof agent.id === "string" &&
+    Number.isInteger(agent.rowVersion)
+  );
 }
 
 /**
@@ -138,32 +157,38 @@ export async function changeAvailability(
   const sleep = options.sleep ?? defaultSleep;
   for (let attempt = 1; ; attempt += 1) {
     let agent: OrgAgentResponse["agent"];
-    try {
-      ({ agent } = await requestJson<OrgAgentResponse>(
-        api,
-        "GET",
-        agentPath(organizationId, `by-key/${encodeURIComponent(key)}`),
-      ));
-    } catch (error) {
-      if (error instanceof CliApiError && error.status === 404) {
+    if (attempt === 1 && options.agent && writable(options.agent)) {
+      agent = options.agent;
+    } else {
+      try {
+        ({ agent } = await requestJson<OrgAgentResponse>(
+          api,
+          "GET",
+          agentPath(organizationId, `by-key/${encodeURIComponent(key)}`),
+        ));
+      } catch (error) {
+        if (error instanceof CliApiError && error.code === "agent_not_found") {
+          return failure(
+            key,
+            `agent '${key}' was not found in this organization. Deploy it first with opengeni agents deploy.`,
+            error,
+          );
+        }
+        if (error instanceof CliApiError && error.status === 404) {
+          return failure(
+            key,
+            `this server has no organization agents API (HTTP 404). Check --base-url, or update the Opengeni server.`,
+            error,
+          );
+        }
         return failure(
           key,
-          `agent '${key}' was not found in this organization. Deploy it first with opengeni agents deploy.`,
-          error,
+          apiErrorMessage(error, key, "to read where the agent is available").message,
+          error as CliApiError,
         );
       }
-      return failure(
-        key,
-        apiErrorMessage(error, key, "to read where the agent is available").message,
-        error as CliApiError,
-      );
     }
-    if (
-      !Array.isArray(agent?.workspaceIds) ||
-      !agent.workspaceIds.every((id) => typeof id === "string") ||
-      typeof agent.id !== "string" ||
-      !Number.isInteger(agent.rowVersion)
-    ) {
+    if (!writable(agent)) {
       // The write replaces the whole list: never send one built from a list we didn't get.
       return failure(
         key,
@@ -206,8 +231,11 @@ export async function changeAvailability(
         agentPath(organizationId, encodeURIComponent(agent.id)),
         body,
       );
-      const after = Array.isArray(response.agent?.workspaceIds)
-        ? response.agent.workspaceIds.map((id) => id.toLowerCase())
+      const returned: unknown = response?.agent?.workspaceIds;
+      const after = Array.isArray(returned)
+        ? returned
+            .filter((id): id is string => typeof id === "string")
+            .map((id) => id.toLowerCase())
         : next;
       return { key, ok: true, outcome, workspaces: changed, workspaceIds: after };
     } catch (error) {
@@ -228,13 +256,18 @@ export async function changeAvailability(
   }
 }
 
-/** One output line: key, what happened, and the workspaces. */
+/**
+ * One output line: key, what happened, and the workspaces. `failedLabel`
+ * names a failure (`agents deploy` says `workspaces failed`, since the agent
+ * itself deployed).
+ */
 export function availabilityLine(
   result: AvailabilityResult,
   change: AvailabilityChange,
   dryRun: boolean,
+  failedLabel = "failed",
 ): string {
-  if (!result.ok) return `${result.key}\tfailed\t${result.error}`;
+  if (!result.ok) return `${result.key}\t${failedLabel}\t${result.error}`;
   const verb =
     result.outcome === "unchanged"
       ? change === "enable"
@@ -281,6 +314,15 @@ export async function runAvailability(
     );
   }
   const failed = results.filter((result) => !result.ok).length;
+  if (
+    options.change === "disable" &&
+    results.some((result) => result.ok && result.outcome === "unchanged")
+  ) {
+    // The API hides workspaces outside a workspace-limited key, and keeps them on writes.
+    out.stderr(
+      "note: a key limited to some workspaces can't see or remove workspaces outside them.\n",
+    );
+  }
   if (failed > 0)
     out.stderr(`${failed} of ${results.length} agent${results.length === 1 ? "" : "s"} failed.\n`);
   return failed > 0 ? 1 : 0;

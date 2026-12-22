@@ -56,7 +56,7 @@ npx opengeni agents enable support --workspace <workspace-id>
 npx opengeni agents deploy agents --publish --workspace <workspace-id>
 ```
 
-`agents enable <key>...` adds the workspaces to each agent's Available in. `--workspace` can be repeated or take a comma-separated list. It only adds: workspaces set in Console stay, and running it again changes nothing. If someone changes the agent at the same moment, it reads the agent again and retries. `agents deploy --workspace` does the same for every agent it deploys. `agents disable <key>... --workspace <id>` removes just the named workspaces. Both take `--dry-run` and `--json`. Workspace ids aren't part of the agent file, since they differ between environments. A workspace that isn't one of your organization's team workspaces fails with `workspace_not_found`.
+`agents enable <key>...` adds the workspaces to each agent's Available in. `--workspace` can be repeated or take a comma-separated list. It only adds: workspaces set in Console stay, and running it again changes nothing. If someone changes the agent at the same moment, it reads the agent again and retries. `agents deploy --workspace` does the same for every agent it deploys. `agents disable <key>... --workspace <id>` removes just the named workspaces. Both take `--dry-run` and `--json`; a dry run doesn't check the workspace ids. Workspace ids aren't part of the agent file, since they differ between environments. A Personal workspace, or one from another organization, fails with `workspace_not_found`. A key limited to some workspaces sees and changes only those, so `disable` reports a workspace outside them as `not in`.
 
 From code:
 
