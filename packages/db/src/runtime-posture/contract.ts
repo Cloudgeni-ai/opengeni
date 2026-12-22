@@ -244,10 +244,8 @@ export function ownerTriggerExecuteViolations(
   return violations;
 }
 
-export function evaluateRuntimeDatabaseContract(
-  catalogPosture: RuntimeDatabasePosture,
-  options: RuntimeDatabasePostureOptions,
-): string[] {
+/** The posture as it is judged, with the violations found so far. */
+function contractBasis(catalogPosture: RuntimeDatabasePosture) {
   // Local deny-only projection; never mutate the catalog snapshot or substitute
   // column grants for a table-level requirement. Unknown objects are untouched.
   const posture = {
@@ -269,14 +267,6 @@ export function evaluateRuntimeDatabaseContract(
   };
   const violations: string[] = [];
   const identity = posture.identity;
-
-  // Exact posture of the M4 retirement: this release names none of the
-  // retired subscription objects, and the drained retirement migration
-  // (SUBSCRIPTION_RETIREMENT_MIGRATION) drops them.
-  for (const object of posture.retiredSubscriptionObjects) {
-    violations.push(retiredSubscriptionObjectViolation(object));
-  }
-
   // Receipts remain mandatory while any legacy table survives. In particular,
   // absence of a receipt must not admit the old full-DML provider posture.
   const retiringSubscriptionPresent =
@@ -289,6 +279,32 @@ export function evaluateRuntimeDatabaseContract(
     posture.tables.some((table) =>
       (RETIRING_FEATURE_TABLES.variableSets as readonly string[]).includes(table.name),
     );
+  return {
+    posture,
+    identity,
+    violations,
+    retiringSubscriptionPresent,
+    retiringVariableSetsPresent,
+  };
+}
+
+type ContractBasis = ReturnType<typeof contractBasis>;
+
+/** Objects an earlier retirement or cutover leaves behind, and who is connected. */
+function checkPrerequisites({
+  posture,
+  identity,
+  violations,
+  retiringSubscriptionPresent,
+  retiringVariableSetsPresent,
+}: ContractBasis): void {
+  // Exact posture of the M4 retirement: this release names none of the
+  // retired subscription objects, and the drained retirement migration
+  // (SUBSCRIPTION_RETIREMENT_MIGRATION) drops them.
+  for (const object of posture.retiredSubscriptionObjects) {
+    violations.push(retiredSubscriptionObjectViolation(object));
+  }
+
   if (retiringSubscriptionPresent && !posture.subscriptionCodexCutoverActivationPresent)
     violations.push(
       "database is missing the 0689 Codex subscription-core cutover receipt; run the drained migration first",
@@ -319,11 +335,19 @@ export function evaluateRuntimeDatabaseContract(
   if (!identity.canConnectDatabase) {
     violations.push("runtime role lacks CONNECT on the current database");
   }
+}
 
-  if (options.rlsStrategy === "scoped") {
-    return violations;
-  }
-
+/** What every check reads: the posture, the options and what follows from both. */
+function contractContext(
+  {
+    posture,
+    identity,
+    violations,
+    retiringSubscriptionPresent,
+    retiringVariableSetsPresent,
+  }: ContractBasis,
+  options: RuntimeDatabasePostureOptions,
+) {
   const expectedRole = options.expectedRole?.trim() || "opengeni_app";
   const targetSchema = options.targetSchema?.trim() || "public";
   const protectedTables = new Set(options.protectedTables ?? FORCE_RLS_TABLES);
@@ -361,6 +385,84 @@ export function evaluateRuntimeDatabaseContract(
       .map((table) => table.name),
   );
 
+  const tableByName = new Map(posture.tables.map((table) => [table.name, table]));
+  // RUNTIME_DEFINER_ROUTINE_TABLES names private tables with their schema.
+  const definerTableByName = new Map<string, { owner: string }>([
+    ...tableByName,
+    ...posture.privateTables.map((table) => [`opengeni_private.${table.name}`, table] as const),
+  ]);
+  const privateSchemaOwner = posture.schemas.find(
+    (schema) => schema.name === "opengeni_private",
+  )?.owner;
+  const quotedTargetSchema = `"${targetSchema.replaceAll('"', '""')}"`;
+  const precursorSearchPaths = new Set([
+    `search_path=pg_catalog, ${quotedTargetSchema}, opengeni_private, pg_temp`,
+    `search_path=pg_catalog, ${/^[a-z_][a-z0-9_]*$/.test(targetSchema) ? targetSchema : quotedTargetSchema}, opengeni_private, pg_temp`,
+  ]);
+  const safeSearchPath = (routine: RuntimeRoutinePosture) =>
+    routine.name === "subscription_codex_refresh_write_allowed(uuid, uuid, uuid)" ||
+    routine.name === "subscription_core_refresh_write_allowed(text, uuid, uuid, uuid)"
+      ? routine.configuration?.includes("search_path=pg_catalog, opengeni_private, pg_temp")
+      : routine.configuration?.some((configuration) => precursorSearchPaths.has(configuration));
+  const hardenedPrivateRoutine = (matches: RuntimeRoutinePosture[]) =>
+    matches.length === 1 &&
+    matches[0]!.execute &&
+    !matches[0]!.publicExecute &&
+    matches[0]!.securityDefiner &&
+    !(privateSchemaOwner && matches[0]!.owner !== privateSchemaOwner) &&
+    safeSearchPath(matches[0]!) === true;
+  const privateRoutinePresent = (prefix: string) =>
+    posture.privateRoutines.some((routine) => routine.name.startsWith(prefix));
+  const catalogTables = new Set(tableByName.keys());
+  const notYetCreatedTables = new Set(options.tablesCreatedByLaterMigrations ?? []);
+  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
+  const targetSchemaOwner = posture.schemas.find((schema) => schema.name === targetSchema)?.owner;
+  const notYetCreatedTargetRoutines = new Set(options.targetRoutinesCreatedByLaterMigrations ?? []);
+  return {
+    posture,
+    options,
+    violations,
+    identity,
+    retiringSubscriptionPresent,
+    retiringVariableSetsPresent,
+    expectedRole,
+    targetSchema,
+    protectedTables,
+    tablePrivileges,
+    legacyTablesBeforeReceipt,
+    directRuntimeTables,
+    protectedNoDirectDmlTables,
+    targetSchemaCapabilityRoutines,
+    targetSchemaForbiddenRoutines,
+    knownTables,
+    knownTargetRoutines,
+    toleratedUnknownTables,
+    tableByName,
+    definerTableByName,
+    privateSchemaOwner,
+    quotedTargetSchema,
+    precursorSearchPaths,
+    safeSearchPath,
+    hardenedPrivateRoutine,
+    privateRoutinePresent,
+    catalogTables,
+    notYetCreatedTables,
+    notYetCreatedRoutines,
+    targetSchemaOwner,
+    notYetCreatedTargetRoutines,
+  };
+}
+
+type ContractContext = ReturnType<typeof contractContext>;
+
+/** The runtime role holds no privilege beyond connecting and using its schemas. */
+function checkRuntimeIdentity({
+  posture,
+  violations,
+  identity,
+  expectedRole,
+  targetSchema,
+}: ContractContext): void {
   if (identity.currentUser !== expectedRole || identity.sessionUser !== expectedRole) {
     violations.push(
       `runtime identity must be ${expectedRole} (current_user=${identity.currentUser}, session_user=${identity.sessionUser})`,
@@ -402,13 +504,15 @@ export function evaluateRuntimeDatabaseContract(
     if (!schema.usage) violations.push(`runtime role lacks USAGE on schema ${schemaName}`);
     if (schema.create) violations.push(`runtime role has CREATE on schema ${schemaName}`);
   }
+}
 
-  const tableByName = new Map(posture.tables.map((table) => [table.name, table]));
-  // RUNTIME_DEFINER_ROUTINE_TABLES names private tables with their schema.
-  const definerTableByName = new Map<string, { owner: string }>([
-    ...tableByName,
-    ...posture.privateTables.map((table) => [`opengeni_private.${table.name}`, table] as const),
-  ]);
+/** Every private table is declared, with exactly its declared privileges. */
+function checkPrivateTableDeclarations({
+  posture,
+  options,
+  violations,
+  expectedRole,
+}: ContractContext): void {
   for (const table of posture.privateTables) {
     if (DECLARED_PRIVATE_TABLES.has(table.name)) {
       // Keep table-level flags exact for required-grant checks below. Column
@@ -468,26 +572,15 @@ export function evaluateRuntimeDatabaseContract(
   ) {
     violations.push("subscription plan Free anniversary helper is missing");
   }
-  const privateSchemaOwner = posture.schemas.find(
-    (schema) => schema.name === "opengeni_private",
-  )?.owner;
-  const quotedTargetSchema = `"${targetSchema.replaceAll('"', '""')}"`;
-  const precursorSearchPaths = new Set([
-    `search_path=pg_catalog, ${quotedTargetSchema}, opengeni_private, pg_temp`,
-    `search_path=pg_catalog, ${/^[a-z_][a-z0-9_]*$/.test(targetSchema) ? targetSchema : quotedTargetSchema}, opengeni_private, pg_temp`,
-  ]);
-  const safeSearchPath = (routine: RuntimeRoutinePosture) =>
-    routine.name === "subscription_codex_refresh_write_allowed(uuid, uuid, uuid)" ||
-    routine.name === "subscription_core_refresh_write_allowed(text, uuid, uuid, uuid)"
-      ? routine.configuration?.includes("search_path=pg_catalog, opengeni_private, pg_temp")
-      : routine.configuration?.some((configuration) => precursorSearchPaths.has(configuration));
-  const hardenedPrivateRoutine = (matches: RuntimeRoutinePosture[]) =>
-    matches.length === 1 &&
-    matches[0]!.execute &&
-    !matches[0]!.publicExecute &&
-    matches[0]!.securityDefiner &&
-    !(privateSchemaOwner && matches[0]!.owner !== privateSchemaOwner) &&
-    safeSearchPath(matches[0]!) === true;
+}
+
+/** The subscription precursor routines are hardened and owner-only ones stay closed. */
+function checkPrecursorRoutines({
+  posture,
+  violations,
+  retiringSubscriptionPresent,
+  hardenedPrivateRoutine,
+}: ContractContext): void {
   for (const expectedRoutine of SUBSCRIPTION_M3_PRECURSOR_PRIVATE_ROUTINES) {
     const matches = posture.privateRoutines.filter((routine) => routine.name === expectedRoutine);
     if (
@@ -514,8 +607,19 @@ export function evaluateRuntimeDatabaseContract(
       violations.push(`subscription M3 owner-only private routine ${ownerOnly} is executable`);
     }
   }
-  const privateRoutinePresent = (prefix: string) =>
-    posture.privateRoutines.some((routine) => routine.name.startsWith(prefix));
+}
+
+/** Private routines that arrive with a table share its owner. */
+function checkPrivateRoutineOwners({
+  posture,
+  violations,
+  targetSchema,
+  tableByName,
+  privateSchemaOwner,
+  quotedTargetSchema,
+  precursorSearchPaths,
+  privateRoutinePresent,
+}: ContractContext): void {
   // Keyed on the neutral personal writer (the Codex twins are retired), so
   // the owner checks below run on every database this release accepts.
   if (
@@ -602,6 +706,19 @@ export function evaluateRuntimeDatabaseContract(
       }
     }
   }
+}
+
+/** Every table is protected by row security, readable by the runtime, or tolerated. */
+function checkTableClassification({
+  posture,
+  violations,
+  protectedTables,
+  directRuntimeTables,
+  protectedNoDirectDmlTables,
+  toleratedUnknownTables,
+  catalogTables,
+  notYetCreatedTables,
+}: ContractContext): void {
   const actualRlsTables = new Set(
     posture.tables.filter((table) => table.rlsEnabled).map((table) => table.name),
   );
@@ -630,9 +747,6 @@ export function evaluateRuntimeDatabaseContract(
       `no-direct-DML tables are absent from the protected contract: ${nonProtectedNoDirectDmlTables.join(", ")}`,
     );
   }
-  const catalogTables = new Set(tableByName.keys());
-  const notYetCreatedTables = new Set(options.tablesCreatedByLaterMigrations ?? []);
-  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   const missingRuntimeTables = difference(directRuntimeTables, catalogTables).filter(
     (name) => !RETIRING_FEATURE_TABLE_NAMES.has(name) && !notYetCreatedTables.has(name),
   );
@@ -654,7 +768,20 @@ export function evaluateRuntimeDatabaseContract(
       `RLS tables are absent from the declared contract: ${undeclaredRlsTables.join(", ")}`,
     );
   }
+}
 
+/** Each table's privileges and row security. */
+function checkTablePrivileges({
+  posture,
+  violations,
+  expectedRole,
+  protectedTables,
+  tablePrivileges,
+  legacyTablesBeforeReceipt,
+  knownTables,
+  toleratedUnknownTables,
+  tableByName,
+}: ContractContext): void {
   for (const table of posture.tables) {
     // Even an ungranted child can be read/written through a known parent.
     // Relation-local ACL flags do not describe that indirect access path.
@@ -731,9 +858,24 @@ export function evaluateRuntimeDatabaseContract(
     if (!table.rlsActive) violations.push(`table ${tableName} has inactive RLS for runtime role`);
     if (table.policyCount < 1) violations.push(`table ${tableName} has no RLS policy`);
   }
+}
 
-  const targetSchemaOwner = posture.schemas.find((schema) => schema.name === targetSchema)?.owner;
-  const notYetCreatedTargetRoutines = new Set(options.targetRoutinesCreatedByLaterMigrations ?? []);
+/** The application schema's routines. */
+function checkTargetRoutines({
+  posture,
+  options,
+  violations,
+  retiringSubscriptionPresent,
+  retiringVariableSetsPresent,
+  expectedRole,
+  targetSchema,
+  targetSchemaCapabilityRoutines,
+  targetSchemaForbiddenRoutines,
+  knownTargetRoutines,
+  tableByName,
+  targetSchemaOwner,
+  notYetCreatedTargetRoutines,
+}: ContractContext): void {
   for (const routine of posture.targetRoutines) {
     if (!knownTargetRoutines.has(routine.name)) {
       violations.push(...unknownRoutineViolations(routine, targetSchema, expectedRole));
@@ -1397,7 +1539,10 @@ export function evaluateRuntimeDatabaseContract(
       violations.push(`PUBLIC has forbidden target-schema capability ${routine.name}`);
     }
   }
+}
 
+/** The editable artifact live outbox. */
+function checkArtifactOutbox({ posture, violations, tableByName }: ContractContext): void {
   const artifactOutbox = tableByName.get("editable_artifact_live_outbox");
   if (artifactOutbox) {
     if (!artifactOutbox.artifactOutboxDispatcherPolicy) {
@@ -1425,7 +1570,10 @@ export function evaluateRuntimeDatabaseContract(
       }
     }
   }
+}
 
+/** The automatic title fan-out outbox and its routines. */
+function checkAutomaticTitleFanout({ posture, violations, expectedRole }: ContractContext): void {
   const automaticTitleFanoutOutboxes = posture.privateTables.filter(
     (table) => table.name === AUTOMATIC_SESSION_TITLE_FANOUT_OUTBOX_TABLE,
   );
@@ -1573,7 +1721,15 @@ export function evaluateRuntimeDatabaseContract(
       }
     }
   }
+}
 
+/** Editable artifact materialization jobs and artifact authority. */
+function checkArtifactMaterialization({
+  posture,
+  options,
+  violations,
+  tableByName,
+}: ContractContext): void {
   const artifactMaterializationJobs = tableByName.get("editable_artifact_materialization_jobs");
   if (artifactMaterializationJobs) {
     for (const tableName of [
@@ -1670,7 +1826,10 @@ export function evaluateRuntimeDatabaseContract(
       }
     }
   }
+}
 
+/** Editable artifact live tickets. */
+function checkArtifactLiveTickets({ posture, violations, tableByName }: ContractContext): void {
   const artifactLiveTickets = tableByName.get("editable_artifact_live_tickets");
   if (artifactLiveTickets) {
     for (const expectedRoutine of ARTIFACT_LIVE_TICKET_CAPABILITY_ROUTINES) {
@@ -1718,7 +1877,10 @@ export function evaluateRuntimeDatabaseContract(
       }
     }
   }
+}
 
+/** The personal resource capability. */
+function checkPersonalResourceCapability({ posture, violations }: ContractContext): void {
   const personalResourceCapabilityTables = posture.privateTables.filter(
     (table) => table.name === PERSONAL_RESOURCE_CAPABILITY_TABLE,
   );
@@ -1771,7 +1933,10 @@ export function evaluateRuntimeDatabaseContract(
       );
     }
   }
+}
 
+/** The personal document capability. */
+function checkPersonalDocumentCapability({ posture, violations }: ContractContext): void {
   const personalDocumentCapabilityTables = posture.privateTables.filter(
     (table) => table.name === PERSONAL_DOCUMENT_CAPABILITY_TABLE,
   );
@@ -1824,7 +1989,10 @@ export function evaluateRuntimeDatabaseContract(
       );
     }
   }
+}
 
+/** The document migration capability. */
+function checkDocumentMigrationCapability({ posture, violations }: ContractContext): void {
   const documentMigrationCapabilityTables = posture.privateTables.filter(
     (table) => table.name === DOCUMENT_MIGRATION_CAPABILITY_TABLE,
   );
@@ -1877,7 +2045,10 @@ export function evaluateRuntimeDatabaseContract(
       );
     }
   }
+}
 
+/** The scheduled run capability. */
+function checkScheduledCapability({ posture, violations }: ContractContext): void {
   const scheduledCapabilityTables = posture.privateTables.filter(
     (table) => table.name === SCHEDULED_PERSONAL_RESOURCE_CAPABILITY_TABLE,
   );
@@ -1929,7 +2100,15 @@ export function evaluateRuntimeDatabaseContract(
       );
     }
   }
+}
 
+/** Rules that hold only when the whole protected set is judged. */
+function checkFullProtectedSet({
+  posture,
+  options,
+  violations,
+  retiringVariableSetsPresent,
+}: ContractContext): void {
   if (options.protectedTables === undefined) {
     const variableSetCapabilityTables = posture.privateTables.filter(
       (table) => table.name === VARIABLE_SET_CAPABILITY_TABLE,
@@ -2080,7 +2259,10 @@ export function evaluateRuntimeDatabaseContract(
   if (posture.privateRoutines.length === 0) {
     violations.push("opengeni_private has no helper routines");
   }
+}
 
+/** The credit policy, plan catalog and signup switches. */
+function checkBillingSwitches({ posture, violations, expectedRole }: ContractContext): void {
   // The trial-credit kill switch is operator state. Runtime roles may read it
   // for the gauge (SELECT is optional) but must never append or rewrite it.
   const creditPolicyTable = posture.privateTables.find(
@@ -2145,7 +2327,10 @@ export function evaluateRuntimeDatabaseContract(
       "runtime role has forbidden write authority on the managed auth new signups switch",
     );
   }
+}
 
+/** The connection backfill capability. */
+function checkConnectionBackfillCapability({ posture, violations }: ContractContext): void {
   const connectionBackfillCapabilityTables = posture.privateTables.filter(
     (table) => table.name === CONNECTION_TENANCY_BACKFILL_CAPABILITY_TABLE,
   );
@@ -2200,7 +2385,17 @@ export function evaluateRuntimeDatabaseContract(
       );
     }
   }
+}
 
+/** Private tables that exist exactly once with fixed privileges. */
+function checkSingletonPrivateTables({
+  posture,
+  options,
+  violations,
+  expectedRole,
+  targetSchema,
+  tableByName,
+}: ContractContext): void {
   const publicationTables = posture.privateTables.filter(
     (table) => table.name === SANDBOX_FILE_PUBLICATIONS_TABLE,
   );
@@ -2512,7 +2707,16 @@ export function evaluateRuntimeDatabaseContract(
         violations.push(`archived import capability ${signature} is missing or unsafe`);
     }
   }
+}
 
+/** Usage allowance, session limits, model origins and inventory. */
+function checkUsageCapabilities({
+  posture,
+  options,
+  violations,
+  expectedRole,
+  tableByName,
+}: ContractContext): void {
   const organizationUsageCapability = posture.privateTables.find(
     (table) => table.name === "organization_usage_read_capabilities",
   );
@@ -2730,6 +2934,17 @@ export function evaluateRuntimeDatabaseContract(
       violations.push("organization usage aggregate capability is missing or unsafe");
     }
   }
+}
+
+/** Site cancellation and model call facts. */
+function checkSiteCancellationAndModelFacts({
+  posture,
+  options,
+  violations,
+  expectedRole,
+  tableByName,
+  safeSearchPath,
+}: ContractContext): void {
   const siteCancellation = posture.privateTables.find(
     (table) => table.name === SITE_CANCELLATION_CAPABILITY_TABLE,
   );
@@ -2808,7 +3023,20 @@ export function evaluateRuntimeDatabaseContract(
       }
     }
   }
+}
 
+/** Every private routine is declared, hardened and exactly as executable as declared. */
+function checkPrivateRoutines({
+  posture,
+  options,
+  violations,
+  expectedRole,
+  targetSchema,
+  tableByName,
+  definerTableByName,
+  notYetCreatedTables,
+  notYetCreatedRoutines,
+}: ContractContext): void {
   const integrationRoutine = [
     [
       "resolve_organization_credential_provider_v1(uuid, uuid)",
@@ -3102,6 +3330,40 @@ export function evaluateRuntimeDatabaseContract(
       violations.push(`runtime definer ${name} is missing or ambiguous`);
     }
   }
+}
 
-  return violations;
+export function evaluateRuntimeDatabaseContract(
+  catalogPosture: RuntimeDatabasePosture,
+  options: RuntimeDatabasePostureOptions,
+): string[] {
+  const basis = contractBasis(catalogPosture);
+  checkPrerequisites(basis);
+  if (options.rlsStrategy === "scoped") {
+    return basis.violations;
+  }
+
+  const context = contractContext(basis, options);
+  checkRuntimeIdentity(context);
+  checkPrivateTableDeclarations(context);
+  checkPrecursorRoutines(context);
+  checkPrivateRoutineOwners(context);
+  checkTableClassification(context);
+  checkTablePrivileges(context);
+  checkTargetRoutines(context);
+  checkArtifactOutbox(context);
+  checkAutomaticTitleFanout(context);
+  checkArtifactMaterialization(context);
+  checkArtifactLiveTickets(context);
+  checkPersonalResourceCapability(context);
+  checkPersonalDocumentCapability(context);
+  checkDocumentMigrationCapability(context);
+  checkScheduledCapability(context);
+  checkFullProtectedSet(context);
+  checkBillingSwitches(context);
+  checkConnectionBackfillCapability(context);
+  checkSingletonPrivateTables(context);
+  checkUsageCapabilities(context);
+  checkSiteCancellationAndModelFacts(context);
+  checkPrivateRoutines(context);
+  return context.violations;
 }
