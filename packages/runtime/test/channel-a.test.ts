@@ -1731,53 +1731,87 @@ describe("Workspace file import (real local box)", () => {
     }
   });
 
-  test("creates missing destination folders inside the workspace only", async () => {
-    const { session, root } = await makeBox();
-    const placement = withPlacementPrivateStaging(session);
-    const outside = mkdtempSync(join(tmpdir(), "opengeni-import-outside-"));
-    temporaryRoots.push(outside);
-    symlinkSync(outside, join(root, "linked"));
-    const bytes = Buffer.from("report bytes");
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const server = Bun.serve({ port: 0, fetch: () => new Response(bytes) });
-    const service = new SandboxChannelAService({
-      session: placement.session,
-      workspaceRoot: root,
-    });
-    const source = {
-      url: server.url.toString(),
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    };
-    try {
-      const saved = await service.importWorkspaceFile({
-        operationId: "00000000-0000-4000-8000-000000000086",
-        destinationPath: "reports/2026/report.pdf",
-        overwrite: false,
-        mayReplaceExisting: false,
-        createParents: true,
-        sizeBytes: bytes.byteLength,
-        sha256,
-        source,
+  // A Connected Machine's paths are relative to the workspace, so nothing in
+  // the transfer may depend on the folder an earlier step moved to.
+  test.each(["canonical", "workspace-relative"] as const)(
+    "creates missing destination folders inside the workspace only (%s paths)",
+    async (providerPathMode) => {
+      const { session, root } = await makeBox();
+      const placement = withPlacementPrivateStaging(session);
+      const outside = mkdtempSync(join(tmpdir(), "opengeni-import-outside-"));
+      temporaryRoots.push(outside);
+      symlinkSync(outside, join(root, "linked"));
+      const bytes = Buffer.from("report bytes");
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const server = Bun.serve({ port: 0, fetch: () => new Response(bytes) });
+      const service = new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        providerPathMode,
       });
-      expect(saved.destinationPath).toBe("reports/2026/report.pdf");
-      expect(readFileSync(join(root, "reports/2026/report.pdf"))).toEqual(bytes);
-      await expect(
-        service.importWorkspaceFile({
-          operationId: "00000000-0000-4000-8000-000000000087",
-          destinationPath: "linked/new/escape.pdf",
+      const source = {
+        url: server.url.toString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+      try {
+        const saved = await service.importWorkspaceFile({
+          operationId: "00000000-0000-4000-8000-000000000086",
+          destinationPath: "reports/2026/report.pdf",
           overwrite: false,
           mayReplaceExisting: false,
           createParents: true,
           sizeBytes: bytes.byteLength,
           sha256,
           source,
-        }),
-      ).rejects.toThrow(/outside workspace/);
-      expect(existsSync(join(outside, "new"))).toBeFalse();
-    } finally {
-      server.stop(true);
-    }
-  });
+        });
+        expect(saved.destinationPath).toBe("reports/2026/report.pdf");
+        expect(readFileSync(join(root, "reports/2026/report.pdf"))).toEqual(bytes);
+        // Only the file: no partial download and no folders created twice.
+        expect(readdirSync(join(root, "reports/2026"))).toEqual(["report.pdf"]);
+        const existing = {
+          destinationPath: "reports/2026/report.pdf",
+          createParents: true,
+          sizeBytes: bytes.byteLength,
+          sha256,
+          source,
+        };
+        expect(
+          await service.importWorkspaceFile({
+            ...existing,
+            operationId: "00000000-0000-4000-8000-000000000088",
+            overwrite: false,
+            mayReplaceExisting: false,
+          }),
+        ).toMatchObject({ replayed: true });
+        writeFileSync(join(root, "reports/2026/report.pdf"), "older");
+        expect(
+          await service.importWorkspaceFile({
+            ...existing,
+            operationId: "00000000-0000-4000-8000-000000000089",
+            overwrite: true,
+            mayReplaceExisting: true,
+          }),
+        ).toMatchObject({ replayed: false });
+        expect(readFileSync(join(root, "reports/2026/report.pdf"))).toEqual(bytes);
+        expect(readdirSync(join(root, "reports/2026"))).toEqual(["report.pdf"]);
+        await expect(
+          service.importWorkspaceFile({
+            operationId: "00000000-0000-4000-8000-000000000087",
+            destinationPath: "linked/new/escape.pdf",
+            overwrite: false,
+            mayReplaceExisting: false,
+            createParents: true,
+            sizeBytes: bytes.byteLength,
+            sha256,
+            source,
+          }),
+        ).rejects.toThrow(/outside workspace/);
+        expect(existsSync(join(outside, "new"))).toBeFalse();
+      } finally {
+        server.stop(true);
+      }
+    },
+  );
 
   test("rejects corrupt source bytes without publishing a target", async () => {
     const { session, root } = await makeBox();
