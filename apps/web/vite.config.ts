@@ -545,25 +545,10 @@ const config = defineConfig({
             {
               // A few tiny primitives are shared by the initial composer and
               // the active-session route. Pin that boundary so entry-aware
-              // merging cannot use an icon or label helper to pull the full
-              // session workbench into startup. The personal-workspace badge and
-              // session title contract must not carry settings-only dependencies.
-              // CalendarClock is also a session header/rail glyph. Keep it
-              // here so management revision UI cannot share its route chunk
-              // and make management controls static session dependencies.
-              // The mobile menu also belongs to sessions. Keep its glyph here
-              // so it cannot pull lazy settings glyphs into the shared graph.
-              // Plus is already rendered by the composer. Coalesce its tiny
-              // shared chunk here to avoid another direct-session request.
-              // The usage-limit gauge and allowance wording are drawn by the
-              // conversation's refusal row and by the lazy usage pages.
-              // The composer's voice-input switch shares the SDK transcription
-              // helper with the lazy settings page; keep it here so the
-              // settings merge cannot fold it in beside payment and identity
-              // glyphs and make that chunk a direct-session dependency.
-              // List sort arrows are shared by the direct session graph and
-              // the lazy conversation cards' repository list; keep them here
-              // instead of in their own tiny direct-session chunk.
+              // merging cannot use a small helper to pull the full session
+              // workbench into startup. Glyphs and label helpers that the
+              // Console and the settings pages use too belong in
+              // barrel-shared-helpers below.
               // The dollar-input parser is shared by the chat's usage-limit
               // editor and the lazy budget pages; keep it here so the session
               // graph never loads the usage-allowances chunk.
@@ -571,8 +556,8 @@ const config = defineConfig({
               // new-chat composer; both leaves are shared with the lazy command
               // menu, so keep them here instead of beside the action registry.
               // The keyboard action provider also requests composer focus and
-              // reads the rail context, so those leaves (and the icons both
-              // sides draw) stay here rather than in the lazy action chunk.
+              // reads the rail context, so those leaves stay here rather than
+              // in the lazy action chunk.
               name: "session-shared-primitives",
               test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:use-workspace-rigs|dollars|machine-selectability|create-composer-focus|session-focus|pane-targets|conversation-find-event|session-ui-features|actions[\\/]events)\.tsx?|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]rail[\\/]rail-context\.tsx|packages[\\/]react[\\/]src[\\/]model-policy\.ts|packages[\\/]contracts[\\/]src[\\/]model-picker-order\.ts|packages[\\/]react[\\/]src[\\/](?:hooks[\\/]use-(?:machines|rigs)|workstream-control-event|session-admission-model|machine-swap-copy)\.tsx?)$/,
               includeDependenciesRecursively: false,
@@ -683,9 +668,19 @@ const config = defineConfig({
               // chat's chunks, and a Console page then downloads the whole chat
               // (3.6 MB of code it never imports).
               // The glyphs and label helpers that chats, the Console and the
-              // settings pages all draw belong here too: beside the chat's model
+              // settings pages all use belong here too: beside the chat's model
               // policy, rail context and machine hooks they made every Console
-              // page download those for an icon.
+              // page download those for an icon, and chunks of their own would
+              // each cost a direct chat another request.
+              // CalendarClock and the mobile menu are chat glyphs that
+              // management UI also draws; here, neither side's chunk can carry
+              // them to the other. The usage-limit gauge is drawn by the
+              // conversation's refusal row and by the lazy usage pages, the list
+              // sort arrows by chats and the lazy conversation cards.
+              // The composer's voice-input switch shares the SDK transcription
+              // helper with the lazy settings page; here the settings merge
+              // cannot fold it in beside payment and identity glyphs and make
+              // that chunk a direct-session dependency.
               name: "barrel-shared-helpers",
               test: /(?:packages[\\/]sdk[\\/]src[\\/](?:terminal|desktop|message-links|connected-machine-output|prepared-mcp-setup|tool-display-metadata|mcp-output|transcription)|packages[\\/]contracts[\\/]src[\\/](?:tool-review-presentation|mcp-elicitation-model|session-titles|session-final-reply)|packages[\\/]react[\\/]src[\\/](?:session-agents-model|app[\\/]lib[\\/]format))\.tsx?$|(?:node_modules|\.bun)[\\/]entities(?:@|[\\/])|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:archive|archive-restore|arrow-down|arrow-up|building-2|calendar-clock|chevron-up|circle-user-round|command|gauge|git-branch|git-fork|inbox|keyboard|link|mail-open|menu|message-circle-question-mark|message-square-text|mic|panel-left|panel-right|pin|pin-off|plus|rotate-ccw|rotate-ccw-clock|rotate-cw|save|server|square|text-search|zap|zap-off)\.mjs$/,
               includeDependenciesRecursively: false,
