@@ -136,7 +136,7 @@ import {
   type NangoBackends,
 } from "./nango-integrations";
 
-const officialMcpRegistryUrl = "https://registry.modelcontextprotocol.io";
+export const officialMcpRegistryUrl = "https://registry.modelcontextprotocol.io";
 const firstPartyMcpServerIds = new Set(["opengeni", "files", "docs"]);
 const mcpRegistryFetchTimeoutMs = 15000;
 const mcpRegistryMaxPages = 3;
@@ -2497,8 +2497,6 @@ export async function discoverMcpRegistryCapabilities(input: {
 
   return items;
 }
-
-export { officialMcpRegistryUrl };
 
 type McpRegistryFetch = (input: URL, init?: RequestInit) => Promise<Response>;
 
