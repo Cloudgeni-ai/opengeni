@@ -595,11 +595,14 @@ export async function deliverPendingUpdates(
   };
 }
 
+export type DeliveredInput = Awaited<ReturnType<typeof deliverPendingUpdates>>;
+export type DeliveredUpdate = DeliveredInput["updates"][number];
+
 /** Writes a delivered batch to the session's history, next to the turn that receives it. */
 export async function persistDeliveredUpdateBatch(
   scope: ClaimScope,
 
-  delivered: Awaited<ReturnType<typeof deliverPendingUpdates>>,
+  delivered: DeliveredInput,
   accountId: string,
   turnId: string,
   goalSnapshot?: SessionGoalSnapshot,
