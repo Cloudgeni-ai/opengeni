@@ -258,6 +258,41 @@ export async function listVisibleSessionInvalidationHints(
   );
 }
 
+/**
+ * The options of the rail's own reads: pins, and root chats of the whole
+ * workspace or one project. Their statements are the same for every reader and
+ * their plans do not depend on the bound values, so they share a plan family
+ * (see plan-affinity.ts). Any other option keeps planning with its values: a
+ * plan for all values made the totals of "mine" twenty times slower, and the
+ * "needs you" page of a large workspace among many small ones took minutes.
+ * Measure a filter both ways in such a database before adding it.
+ */
+const PLAN_FAMILY_OPTIONS: ReadonlySet<string> = new Set<keyof ListSessionsForSubjectOptions>([
+  "subjectId",
+  "personalWorkspaceOwnerException",
+  "limit",
+  "cursor",
+  "materializeSnapshot",
+  "pinsOnly",
+  "includePinned",
+  "includeTotals",
+  "parentSessionId",
+  "channelId",
+  "siteConversations",
+  "scheduledRuns",
+  "archivedOnly",
+  "archiveStatus",
+  "sortBy",
+]);
+
+function readsInPlanFamily(options: ListSessionsForSubjectOptions): boolean {
+  // The branch of one chat is as selective as that chat's size.
+  if (options.pinsOnly !== true && options.parentSessionId !== null) return false;
+  return Object.entries(options).every(
+    ([option, value]) => value === undefined || PLAN_FAMILY_OPTIONS.has(option),
+  );
+}
+
 async function readSessionListForSubject(
   db: Database,
   workspaceId: string,
@@ -453,19 +488,17 @@ async function readSessionListForSubject(
           throw new SessionListCursorExpiredError();
         }
         // Every run passes the page's own predicate before it can hide or count.
-        // The fold reads sessions alone, so a pin is a per-row probe rather
-        // than a join that would keep an automation's runs from an ordered
-        // index walk.
+        // The caller's few pinned chats are read once and compared by id: a
+        // probe per row would make the planner price every run it might read.
         const foldMatching = and(
           ...filters,
           archiveMode === "archived"
             ? sql`true`
-            : sql`not exists (
-                select 1 from ${schema.sessionPins} fold_pin
-                where fold_pin.workspace_id = ${schema.sessions.workspaceId}
+            : sql`not ${schema.sessions.id} = any(array(
+                select fold_pin.session_id from ${schema.sessionPins} fold_pin
+                where fold_pin.workspace_id = ${workspaceId}::uuid
                   and fold_pin.subject_id = ${options.subjectId}
-                  and fold_pin.session_id = ${schema.sessions.id}
-                  and fold_pin.pinned)`,
+                  and fold_pin.pinned))`,
         )!;
         // Filters few runs pass (a person, search, ids) find heads from the
         // matching runs; a walk down each automation's newest runs would step
@@ -548,6 +581,22 @@ async function readSessionListForSubject(
               else ${PROMPT_PREVIEW_SCAN_MAX_CODE_UNITS}::integer end)`,
             }
           : fullColumns;
+        // One person's state for a chat, read by its full key. A plain join lets a
+        // plan for the average person, who has a row or two, match by person
+        // alone and reread all of a busy person's rows for every chat. The key is
+        // unique; LIMIT 1 keeps the planner from flattening the lookup.
+        const personalState = tx
+          .select()
+          .from(schema.sessionPins)
+          .where(
+            and(
+              eq(schema.sessionPins.workspaceId, workspaceId),
+              eq(schema.sessionPins.subjectId, options.subjectId),
+              eq(schema.sessionPins.sessionId, schema.sessions.id),
+            ),
+          )
+          .limit(1)
+          .as("session_pins");
         const readOrdinaryRows = (pageSize: number, boundary?: SQL) => {
           const columns = {
             id: schema.sessions.id,
@@ -586,14 +635,7 @@ async function readSessionListForSubject(
                 .from(schema.sessions)
                 .innerJoin(schema.sessionEventCursors, eventCursorJoin);
           return rows
-            .leftJoin(
-              schema.sessionPins,
-              and(
-                eq(schema.sessionPins.workspaceId, workspaceId),
-                eq(schema.sessionPins.subjectId, options.subjectId),
-                eq(schema.sessionPins.sessionId, schema.sessions.id),
-              ),
-            )
+            .leftJoinLateral(personalState, sql`true`)
             .where(
               and(
                 ...(cursorFirst ? [eq(schema.sessionEventCursors.workspaceId, workspaceId)] : []),
@@ -815,14 +857,7 @@ async function readSessionListForSubject(
             : await tx
                 .select({ session: listColumns, pin: schema.sessionPins })
                 .from(schema.sessions)
-                .leftJoin(
-                  schema.sessionPins,
-                  and(
-                    eq(schema.sessionPins.workspaceId, workspaceId),
-                    eq(schema.sessionPins.subjectId, options.subjectId),
-                    eq(schema.sessionPins.sessionId, schema.sessions.id),
-                  ),
-                )
+                .leftJoinLateral(personalState, sql`true`)
                 .where(
                   and(
                     eq(schema.sessions.workspaceId, workspaceId),
@@ -1001,7 +1036,10 @@ async function readSessionListForSubject(
           archiveStatus: archiveMode,
         };
       },
-      { isolationLevel: "read committed" },
+      {
+        isolationLevel: "read committed",
+        ...(readsInPlanFamily(options) ? { planFamily: "session-list" as const } : {}),
+      },
     );
   };
 

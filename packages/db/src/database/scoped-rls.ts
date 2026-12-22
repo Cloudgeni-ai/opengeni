@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import type { PgTransactionConfig } from "drizzle-orm/pg-core";
+import type { RlsTransactionConfig } from "../plan-affinity";
 import type { Database } from "./client";
 import { rawRows } from "./raw-rows";
 import { sessionTenancyLock, withRlsContext, withRlsScope } from "./rls-context";
@@ -14,7 +14,7 @@ export async function withWorkspaceSubjectRls<T>(
   workspaceId: string,
   subjectId: string,
   fn: (db: Database) => Promise<T>,
-  transactionConfig?: PgTransactionConfig,
+  transactionConfig?: RlsTransactionConfig,
   sessionTenancyFence: "shared" | "none" = "shared",
 ): Promise<T> {
   if (!subjectId.trim()) {
