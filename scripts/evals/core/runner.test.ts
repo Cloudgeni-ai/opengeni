@@ -786,16 +786,44 @@ describe("a chat the harness lost track of", () => {
     expect(readRecords(join(dir, "results.jsonl"))).toMatchObject([{ settled: false }]);
   });
 
-  test("a replay the server answers with a conflict stops the run and stays open", async () => {
-    const conflict = fakeApi({
-      createError: () => new HttpFailure("POST", "/sessions", 409, "idempotency conflict"),
+  test("a refused replay stops the run and stays open", async () => {
+    for (const [status, body] of [
+      [409, JSON.stringify({ code: "idempotency_conflict", message: "key used with other input" })],
+      [
+        403,
+        JSON.stringify({ error: { message: "You don't have permission to create sessions." } }),
+      ],
+    ] as const) {
+      const refused = fakeApi({
+        createError: () => new HttpFailure("POST", "/sessions", status, body),
+      });
+      const dir = runDir(manifest(), [], ["kept"]);
+      await expect(runSuite(plan(dir, refused.api, { trials: 2 }))).rejects.toThrow(
+        new RegExp(`replay of attempt kept was refused \\(${status}: `),
+      );
+      expect(refused.createKeys).toEqual(["eval-word-kept"]);
+      expect(readRecords(join(dir, "results.jsonl"))).toEqual([]);
+    }
+  });
+
+  test("a first send refused with a typed 409 is a refusal, with the server's reason", async () => {
+    const refused = fakeApi({
+      createError: () =>
+        new HttpFailure(
+          "POST",
+          "/sessions",
+          409,
+          JSON.stringify({
+            code: "SESSION_CREATE_CONNECTION_SELECTION_UNAVAILABLE",
+            message: "A connection changed; choose again.",
+          }),
+        ),
     });
-    const dir = runDir(manifest(), [], ["kept"]);
-    await expect(runSuite(plan(dir, conflict.api, { trials: 2 }))).rejects.toThrow(
-      /attempt kept's create key \(409\): resume with the credential/,
-    );
-    expect(conflict.createKeys).toEqual(["eval-word-kept"]);
-    expect(readRecords(join(dir, "results.jsonl"))).toEqual([]);
+    const dir = runDir(null, []);
+    await runSuite(plan(dir, refused.api));
+    expect(readRecords(join(dir, "results.jsonl"))).toMatchObject([
+      { settled: true, error: expect.stringContaining("choose again") },
+    ]);
   });
 
   test("the limit gate lets the next create decide after an unknown outcome", async () => {

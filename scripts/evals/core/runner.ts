@@ -302,18 +302,29 @@ function limitRefused(error: unknown): boolean {
 
 /**
  * A create the server refused outright; any other failure may have created
- * the chat. A 409 is not a refusal: a replayed key whose chat exists with
- * other settings answers it.
+ * the chat. Proof that no chat exists only for a first send: a replayed key
+ * can be refused before the server looks it up.
  */
-function createRefused(error: unknown): boolean {
+function createRefused(error: unknown): error is HttpFailure {
   return (
     error instanceof HttpFailure &&
     error.status >= 400 &&
     error.status < 500 &&
     error.status !== 408 &&
-    error.status !== 409 &&
     error.status !== 429
   );
+}
+
+/** The server's own message for a failed request, or the start of its body. */
+function serverMessage(error: HttpFailure): string {
+  try {
+    const body = JSON.parse(error.body) as { message?: unknown; error?: { message?: unknown } };
+    const message = body.message ?? body.error?.message;
+    if (typeof message === "string" && message.trim()) return message.trim();
+  } catch {
+    // not JSON
+  }
+  return error.body.slice(0, 300);
 }
 
 export function readRecords(file: string): TrialRecord[] {
@@ -372,9 +383,10 @@ export type RunContext = {
 
 /**
  * One trial: start the chat, watch it, grade what it left. Throws only when
- * the server refuses this credential a usage limit, or answers a create with
- * a conflict: nothing is recorded then, and the attempt stays open, so a
- * resume replays the same create key before starting anything new. `ticket`
+ * the server refuses this credential a usage limit, or refuses a replayed
+ * create (an earlier send of it may have started a chat): nothing is
+ * recorded then, and the attempt stays open, so a resume replays the same
+ * create key before starting anything new. `ticket`
  * is the run's limit gate when this create decides it; it is left accepted
  * or refused here, and an unknown outcome is left by the caller once the
  * record is written.
@@ -482,12 +494,13 @@ export async function runTrial<C extends EvalCase>(
       ticket?.leave(refused);
       throw refused;
     }
-    if (sessionId === null && error instanceof HttpFailure && error.status === 409) {
-      // The key already has a chat created with other settings, such as a
-      // resume that signs in where the run used an API key. That chat may
-      // have spent, so the attempt stays open and the run stops.
+    if (sessionId === null && job.attempt && createRefused(error)) {
+      // The server can refuse a replay before it looks the key up (a
+      // credential without access, a request that changed, a connection
+      // that changed), so the chat an earlier send started may exist and
+      // have spent. Keep the attempt open and start nothing new.
       throw new Error(
-        `the server has another chat under attempt ${marker}'s create key (409): resume with the credential (API key or sign-in) and settings this run started with`,
+        `the replay of attempt ${marker} was refused (${error.status}: ${serverMessage(error)}). An earlier send may have started a chat, so the attempt stays open and no new trial starts: fix the cause (the credential, its access and the settings must be the ones the run started with) and resume, or use a new --out to leave it`,
         { cause: error },
       );
     }

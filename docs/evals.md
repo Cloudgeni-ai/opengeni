@@ -140,12 +140,13 @@ attempt whose result line was cut is open again and replayed with its key.
 - Each attempt's create key goes to `attempts.jsonl` before its chat is
   created. If the runner stops before recording the result, or the create's
   answer is lost, the resume sends the same create first, which returns that
-  chat instead of starting another. Only a create the server refused
-  outright (a 4xx other than 408, 409 and 429) gets a new key. A 409 means
-  the key already has a chat created with other settings, such as a resume
-  that signs in where the run used an API key: the run stops with that
-  attempt still open, to be resumed with the credential and settings the
-  run started with.
+  chat instead of starting another. Only a first send the server refused
+  outright (a 4xx other than 408 and 429) gets a new key. A refused replay
+  proves nothing, because the server can refuse it before looking the key
+  up (a key without access, a resume that signs in where the run used a
+  key): the run stops with that attempt still open and the server's
+  reason, to be resumed with the credential and settings the run started
+  with, or left behind with a new `--out`.
 - An attempt is `settled` once its chat has stopped and its whole history
   was read afterwards: a turn's charge is published on its terminal event,
   which can come after a cancel is accepted. A chat that does not stop
