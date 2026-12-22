@@ -280,7 +280,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..88d1e8c6f3e32c89549d5475d0e99f51
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..17e924fa8f6a5e126576bce33a13bdc8877fcc29 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..02c6f24be2816049b5ded80a2f5bbbff21396585 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -338,7 +338,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..17e924fa8f6a5e126576bce33a13bdc8
    }
  
 -  async function begin(options, fn) {
-+  async function begin(options, fn, affinity) {
++  async function begin(options, fn, { affinity, opening } = {}) {
      !fn && (fn = options, options = '')
      const queries = Queue()
      let savepoints = 0
@@ -378,15 +378,20 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..17e924fa8f6a5e126576bce33a13bdc8
          q.catch(e => uncaughtError || (uncaughtError = e))
          c.queue === full
            ? queries.push(q)
-@@ -298,6 +323,7 @@ function Postgres(a, b) {
+@@ -298,7 +323,12 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
 +      affinity && c.affinities.add(affinity)
        move(c, reserved)
++      // Sent right behind BEGIN, without waiting for its answer. Everything
++      // else in the transaction waits for that answer, so a BEGIN that failed
++      // leaves only this one query to run outside a transaction.
++      opening && opening(Sql(q => c.execute(q)))
        c.reserved = () => queries.length
          ? c.execute(queries.shift())
-@@ -330,8 +356,14 @@ function Postgres(a, b) {
+         : move(c, reserved)
+@@ -330,8 +360,14 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -402,7 +407,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..17e924fa8f6a5e126576bce33a13bdc8
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -341,6 +373,15 @@ function Postgres(a, b) {
+@@ -341,6 +377,15 @@ function Postgres(a, b) {
        : queries.push(query)
    }
  
@@ -418,7 +423,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..17e924fa8f6a5e126576bce33a13bdc8
    function go(c, query) {
      return c.execute(query)
        ? move(c, busy)
-@@ -492,6 +533,7 @@ function parseOptions(a, b) {
+@@ -492,6 +537,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -771,7 +776,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..3608302a9af7a46517c6f53403389f08
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..39f0a6216cf5ef1d1cd760f4a7f7c29e4b17b1d1 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..8bc5ddbe9771a538f308dfbe1fbc79c57d0c1d34 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -829,7 +834,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..39f0a6216cf5ef1d1cd760f4a7f7c29e
    }
  
 -  async function begin(options, fn) {
-+  async function begin(options, fn, affinity) {
++  async function begin(options, fn, { affinity, opening } = {}) {
      !fn && (fn = options, options = '')
      const queries = Queue()
      let savepoints = 0
@@ -869,15 +874,20 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..39f0a6216cf5ef1d1cd760f4a7f7c29e
          q.catch(e => uncaughtError || (uncaughtError = e))
          c.queue === full
            ? queries.push(q)
-@@ -298,6 +323,7 @@ function Postgres(a, b) {
+@@ -298,7 +323,12 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
 +      affinity && c.affinities.add(affinity)
        move(c, reserved)
++      // Sent right behind BEGIN, without waiting for its answer. Everything
++      // else in the transaction waits for that answer, so a BEGIN that failed
++      // leaves only this one query to run outside a transaction.
++      opening && opening(Sql(q => c.execute(q)))
        c.reserved = () => queries.length
          ? c.execute(queries.shift())
-@@ -330,8 +356,14 @@ function Postgres(a, b) {
+         : move(c, reserved)
+@@ -330,8 +360,14 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -893,7 +903,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..39f0a6216cf5ef1d1cd760f4a7f7c29e
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -341,6 +373,15 @@ function Postgres(a, b) {
+@@ -341,6 +377,15 @@ function Postgres(a, b) {
        : queries.push(query)
    }
  
@@ -909,7 +919,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..39f0a6216cf5ef1d1cd760f4a7f7c29e
    function go(c, query) {
      return c.execute(query)
        ? move(c, busy)
-@@ -492,6 +533,7 @@ function parseOptions(a, b) {
+@@ -492,6 +537,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -981,7 +991,7 @@ index c4ef97164f057db99dce1b9af3401dbb1af37e31..fb73dec94611df7079d2623a0a63079d
        const out = xs[index++]
  
 diff --git a/types/index.d.ts b/types/index.d.ts
-index 13c3432f761e2c2ee5b7dc1bdafe93e49f993dc7..8dc8e76d13b56bad9257d923959131de40fedb28 100644
+index 13c3432f761e2c2ee5b7dc1bdafe93e49f993dc7..c74602662b00877a0818f3606d6240597f2ab815 100644
 --- a/types/index.d.ts
 +++ b/types/index.d.ts
 @@ -74,6 +74,8 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
@@ -1016,7 +1026,7 @@ index 13c3432f761e2c2ee5b7dc1bdafe93e49f993dc7..8dc8e76d13b56bad9257d923959131de
  
      /**
       * @deprecated `.stream` has been renamed to `.forEach`
-@@ -714,8 +719,12 @@ declare namespace postgres {
+@@ -714,8 +719,20 @@ declare namespace postgres {
  
      largeObject(oid?: number | undefined, /** @default 0x00020000 | 0x00040000 */ mode?: number | undefined): Promise<LargeObject>;
  
@@ -1025,8 +1035,16 @@ index 13c3432f761e2c2ee5b7dc1bdafe93e49f993dc7..8dc8e76d13b56bad9257d923959131de
 +
      begin<T>(cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
 -    begin<T>(options: string, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
-+    /** `affinity` prefers an idle connection that already served that affinity. */
-+    begin<T>(options: string, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>, affinity?: string): Promise<UnwrapPromiseArray<T>>;
++    /**
++     * `affinity` prefers an idle connection that already served that affinity.
++     * `opening` sends one query together with BEGIN. `cb` still starts only after
++     * BEGIN succeeded; if BEGIN fails, the query runs outside a transaction.
++     */
++    begin<T>(
++      options: string,
++      cb: (sql: TransactionSql<TTypes>) => T | Promise<T>,
++      opened?: { affinity?: string | undefined; opening?: ((sql: Sql<TTypes>) => void) | undefined },
++    ): Promise<UnwrapPromiseArray<T>>;
  
      reserve(): Promise<ReservedSql<TTypes>>
    }

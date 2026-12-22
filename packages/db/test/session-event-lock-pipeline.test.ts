@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import postgres from "postgres";
+import { startPgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   bootstrapWorkspace,
@@ -220,3 +221,54 @@ test("pipelined statements retain READ COMMITTED snapshots after a blocked prede
     }
   }
 });
+
+test("the whole lock prefix is one wait, in canonical order", async () => {
+  const input = await fixture();
+  const proxy = await startPgWireProxy(shared.appUrl, { trace: true });
+  const traced = createDb(proxy.url, { max: 1 });
+  try {
+    for (const sessionLock of ["no_key_update", "key_share", "share"] as const) {
+      const lock = () =>
+        withWorkspaceRls(traced.db, input.workspaceId, async (tx) => {
+          proxy.reset();
+          const locks = await lockSessionEventWriteRows(tx, {
+            ...input,
+            controlLock: "share",
+            rowProjection: "event",
+            sessionLock,
+            pendingInterruptionProbe: {
+              sessionId: input.sessionIds[0]!,
+              attemptId: input.attemptIds[0]!,
+            },
+          });
+          return {
+            waits: proxy.flights(),
+            tables: proxy
+              .statements()
+              .map((text) => /pg_advisory\w*|(?<=from "?)[a-z_]+/.exec(text)?.[0]),
+            found: [locks.sessions.length, locks.turns.length, locks.attempts.length],
+          };
+        });
+      // The first use of a connection also prepares each statement.
+      await lock();
+      expect(await lock()).toEqual({
+        waits: 1,
+        tables: [
+          "pg_advisory_xact_lock_shared",
+          "workspace_inference_controls",
+          "workspaces",
+          "sessions",
+          ...(sessionLock === "share" ? [] : ["session_event_cursors"]),
+          ...(sessionLock === "key_share" ? ["sessions"] : []),
+          "session_turns",
+          "session_turn_attempts",
+          "session_attempt_interruptions",
+        ],
+        found: [1, 1, 1],
+      });
+    }
+  } finally {
+    await traced.close();
+    await proxy.close();
+  }
+}, 60_000);
