@@ -9,6 +9,7 @@ import {
   managedEmailSenderDomain,
   reservedRecipientDomain,
   resendErrorField,
+  sesEndpointIsAws,
   SesManagedEmailTransport,
   type ManagedEmailObservability,
 } from "../src/auth/managed-email";
@@ -269,6 +270,54 @@ describe("managed email failure diagnostics", () => {
       builtInSender: false,
     });
     expectNoSecrets(JSON.stringify(records[0]));
+  });
+
+  test("the structured log record keeps the refused field and the reserved-domain flag", async () => {
+    answerResendWith(422, {
+      statusCode: 422,
+      name: "validation_error",
+      message: "Invalid `to` field: person@recipient.opengeni.ai",
+    });
+    const printed: string[] = [];
+    const originalConsoleWarn = console.warn;
+    console.error = (...args: unknown[]) => printed.push(args.map(String).join(" "));
+    console.warn = (...args: unknown[]) => printed.push(args.map(String).join(" "));
+    try {
+      const settings = resendSettings({
+        emailFrom: "Example <auth@mail.example.test>",
+        observabilityStructuredLogs: true,
+      });
+      const transport = createManagedEmailTransport(
+        settings,
+        createObservability(settings, { component: "api" }),
+      );
+      await transport.send(resetMessage("Example <auth@mail.example.test>"));
+      await transport.send({
+        ...resetMessage("Example <auth@mail.example.test>"),
+        to: "person@example.com",
+      });
+    } finally {
+      console.warn = originalConsoleWarn;
+    }
+
+    const records = printed
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((record) => record.errorClass === "ManagedEmailDeliveryError");
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      deliveryErrorClass: MANAGED_EMAIL_RECIPIENT_REFUSED,
+      emailProvider: "resend",
+      providerErrorField: "to",
+    });
+    expect(records[1]).toMatchObject({
+      level: "warn",
+      deliveryErrorClass: MANAGED_EMAIL_RECIPIENT_REFUSED,
+      emailProvider: "resend",
+      reservedRecipientDomain: true,
+    });
+    expectNoSecrets(JSON.stringify(records));
+    expect(JSON.stringify(records)).not.toContain("person@example.com");
   });
 });
 
@@ -862,6 +911,20 @@ describe("managed email provider refusals", () => {
     expect(
       await createManagedEmailTransport(settings, recordingObservability()).send(reserved),
     ).toEqual({ status: "failed", errorClass: MANAGED_EMAIL_RECIPIENT_REFUSED });
+    // So does a VPC interface endpoint: it is still AWS's SES.
+    expect(
+      await createManagedEmailTransport(
+        {
+          ...settings,
+          sesEndpointUrl: "https://vpce-0abc-1234.email.eu-west-1.vpce.amazonaws.com",
+        },
+        recordingObservability(),
+      ).send(reserved),
+    ).toEqual({ status: "failed", errorClass: MANAGED_EMAIL_RECIPIENT_REFUSED });
+    expect(sesEndpointIsAws("https://email.eu-west-1.amazonaws.com")).toBe(true);
+    expect(sesEndpointIsAws("http://localhost:4566")).toBe(false);
+    expect(sesEndpointIsAws("http://ses.amazonaws.com.attacker.test")).toBe(false);
+    expect(sesEndpointIsAws("not a url")).toBe(false);
   });
 
   test("the in-memory capture used in local and test still takes reserved addresses", async () => {

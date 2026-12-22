@@ -353,7 +353,10 @@ export function createManagedEmailTransport(
       settings.sesRegion,
       settings.sesConfigurationSet,
       observability,
-      { skipReservedRecipients: !settings.sesEndpointUrl },
+      {
+        skipReservedRecipients:
+          !settings.sesEndpointUrl || sesEndpointIsAws(settings.sesEndpointUrl),
+      },
     );
   }
   if (settings.managedEmailDelivery === "smtp") {
@@ -427,8 +430,9 @@ export class SesManagedEmailTransport implements ManagedEmailTransport {
       now?: () => number;
       /**
        * Refuse reserved recipient domains without calling SES. Set for the
-       * real SES endpoint, which can never deliver to them; left off for a
-       * custom endpoint (a local SES emulator may accept them).
+       * real SES endpoint, including a VPC interface endpoint, which can never
+       * deliver to them; left off for any other custom endpoint (a local SES
+       * emulator may accept them).
        */
       skipReservedRecipients?: boolean;
     } = {},
@@ -597,6 +601,20 @@ export function reservedRecipientDomain(address: string): boolean {
 }
 
 /**
+ * Whether a configured SES endpoint is AWS's own (for example a VPC interface
+ * endpoint), which can never deliver to reserved domains, rather than an
+ * emulator. An unparseable URL counts as not AWS, keeping today's behaviour.
+ */
+export function sesEndpointIsAws(endpointUrl: string): boolean {
+  try {
+    const host = new URL(endpointUrl).hostname.toLowerCase().replace(/\.$/, "");
+    return /\.amazonaws\.com(?:\.cn)?$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The request field a Resend refusal names, when it is on the allowlist.
  * Resend quotes the field in backticks; nothing else from its message (which
  * can contain the recipient address) is ever returned.
@@ -633,6 +651,7 @@ function refuseReservedRecipient(
   observability.warn(
     `Managed ${kind} email not sent: the recipient is on a domain reserved for documentation and testing (RFC 2606, RFC 6761)`,
     {
+      errorClass: "ManagedEmailDeliveryError",
       deliveryOutcome: "failed",
       deliveryErrorClass: MANAGED_EMAIL_RECIPIENT_REFUSED,
       emailKind: kind,

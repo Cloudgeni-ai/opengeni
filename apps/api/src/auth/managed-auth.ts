@@ -1711,19 +1711,18 @@ export async function sendManagedAuthEmail(
 
 /**
  * Whether `request` carries a valid Better Auth session for `userId`, as the
- * send-verification-email endpoint decided before calling the sender. A
- * request without a cookie or bearer cannot have one; session-set mode strips
- * both from provider requests, so only legacy mode looks the session up, and
- * only after a failed send.
+ * send-verification-email endpoint decided before calling the sender. Managed
+ * auth carries sessions only in the session cookie (no bearer plugin), so a
+ * request without one cannot have a session; session-set mode strips it from
+ * provider requests, so only legacy mode looks the session up, and only after
+ * a failed send.
  */
 async function managedAuthRequestSignedInAs(
   request: Request | undefined,
   userId: string,
   getSession: (headers: Headers) => Promise<{ user: { id: string } } | null>,
 ): Promise<boolean> {
-  if (!request || (!request.headers.has("cookie") && !request.headers.has("authorization"))) {
-    return false;
-  }
+  if (!request?.headers.has("cookie")) return false;
   try {
     return (await getSession(request.headers))?.user.id === userId;
   } catch {

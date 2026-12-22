@@ -41,9 +41,10 @@ whether the sender is the built-in default (`builtInSender`). Recipients,
 bodies, links, tokens, provider message text and the API key never cross the
 boundary. A Resend 400 or 422 refusal of `to` has `deliveryErrorClass`
 `recipient_refused`, and a provider 429 has `provider_throttled`. Resend and
-SES (without a custom endpoint) refuse reserved documentation and test domains
-(RFC 2606, RFC 6761) without contacting the provider and log one warning
-without the address.
+SES (on AWS's own endpoints, including VPC interface endpoints, but not an
+emulator) refuse reserved documentation and test domains (RFC 2606, RFC 6761)
+without contacting the provider and log one warning, with
+`reservedRecipientDomain: true` and without the address.
 Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
 not logged.
 
