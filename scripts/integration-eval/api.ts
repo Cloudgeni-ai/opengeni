@@ -191,7 +191,12 @@ export class OpengeniApi {
         }
         throw failure;
       } catch (error) {
-        if (error instanceof HttpFailure) throw error;
+        if (error instanceof HttpFailure) {
+          // A failed sign-in refresh is not an answer to the request: keep
+          // whether an earlier send of it had an unknown outcome.
+          if (!unknownSend || error.afterUnknownSend) throw error;
+          throw new HttpFailure(error.method, error.path, error.status, error.body, true);
+        }
         signal?.throwIfAborted();
         unknownSend = true;
         lastError = error;

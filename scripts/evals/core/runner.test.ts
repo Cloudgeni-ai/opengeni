@@ -953,6 +953,41 @@ describe("the API client", () => {
     expect(new Set(retried.createKeys).size).toBe(1);
   }, 15_000);
 
+  test("a sign-in refresh refused after an unknown send keeps the create key open", async () => {
+    let posts = 0;
+    let signIns = 0;
+    const keys: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        if (request.url.endsWith("/v1/auth/sign-in/email")) {
+          signIns += 1;
+          return new Response("forbidden", { status: 403 });
+        }
+        posts += 1;
+        keys.push(((await request.json()) as { idempotencyKey: string }).idempotencyKey);
+        return posts === 1
+          ? new Response("bad gateway", { status: 502 })
+          : new Response("expired", { status: 401 });
+      },
+    });
+    const dir = runDir(null, []);
+    try {
+      const client = new OpengeniApi(server.url.origin, { email: "e", password: "p" });
+      await runSuite(plan(dir, client));
+    } finally {
+      server.stop(true);
+    }
+    expect(signIns).toBe(1);
+    expect(new Set(keys).size).toBe(1);
+    expect(readRecords(join(dir, "results.jsonl"))).toMatchObject([
+      { sessionId: null, settled: false },
+    ]);
+    const resumed = fakeApi({ events: () => finishedChat("hello", 1_000) });
+    await runSuite(plan(dir, resumed.api));
+    expect(resumed.createKeys).toEqual([keys[0] ?? "missing"]);
+  }, 15_000);
+
   test("a sign-in refreshed after an expired session stops when the signal aborts", async () => {
     let signIns = 0;
     const server = Bun.serve({
