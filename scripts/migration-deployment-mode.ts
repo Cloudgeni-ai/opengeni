@@ -19,7 +19,12 @@ import {
   parseBatchedBackfillMigration,
   parseConcurrentIndexMigration,
 } from "../packages/db/src/migrate";
-import { RELEASE_DIRECTIVE, migrationReleaseDirectives } from "../packages/db/src/migration-phases";
+import {
+  RELEASE_DIRECTIVE,
+  isExtensionRequirementLine,
+  migrationExtensionRequirement,
+  migrationReleaseDirectives,
+} from "../packages/db/src/migration-phases";
 
 export { MIGRATIONS_DIR } from "./migration-rls-backfills";
 
@@ -52,7 +57,8 @@ export type DeploymentModeFindingKind =
   | "weak-contract-step"
   | "ineligible-post-release"
   | "ineligible-pre-release"
-  | "conflicting-release-directives";
+  | "conflicting-release-directives"
+  | "invalid-extension-requirement";
 
 export type DeploymentModeFinding = {
   file: string;
@@ -121,13 +127,16 @@ export function headerValue(sql: string, key: string): { first: string; full: st
 }
 
 /**
- * Execution directives stay on line 2. Release scheduling markers may follow
- * them in the leading comment block; they never change execution semantics.
+ * Execution directives stay on line 2. Release scheduling markers and an
+ * extension requirement may follow them in the leading comment block; they
+ * never change how the body executes.
  */
 export function misplacedDirectiveLines(sql: string): number[] {
   return leadingCommentBlock(sql)
     .map((line, index) =>
-      index !== 1 && DIRECTIVE.test(line) && !(index > 1 && RELEASE_DIRECTIVE.test(line))
+      index !== 1 &&
+      DIRECTIVE.test(line) &&
+      !(index > 1 && (RELEASE_DIRECTIVE.test(line) || isExtensionRequirementLine(line)))
         ? index + 1
         : 0,
     )
@@ -353,6 +362,15 @@ export function analyzeMigrationDeploymentMode(
         detail:
           "`-- opengeni:pre-release` requires a concurrent-index or batched-backfill execution directive on line 2; ordinary migrations do not support this marker",
       });
+  }
+  try {
+    migrationExtensionRequirement(file, text);
+  } catch (error) {
+    findings.push({
+      file,
+      kind: "invalid-extension-requirement",
+      detail: (error as Error).message,
+    });
   }
   const misplaced = misplacedDirectiveLines(text);
   if (misplaced.length > 0) {

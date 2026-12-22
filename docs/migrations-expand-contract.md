@@ -105,6 +105,30 @@ CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS widgets_external_id ON widgets (e
 The same marker placement works with `-- opengeni:batched-backfill ...`.
 Do not edit shipped migrations to add markers; their hashes remain immutable.
 
+**Extension requirements.** A rolling migration that needs a newer extension
+than a self-hosted database may have declares it in the leading comment block:
+on line 2 of an ordinary file, or below the execution directive of a
+concurrent-index or batched-backfill file.
+
+```sql
+-- deployment-mode: rolling
+-- opengeni:requires-extension vector>=0.8.0
+```
+
+When the runner reaches such a file and the extension is missing or older
+(`pg_extension.extversion`, compared as dotted numbers), it leaves the file out
+of `schema_migrations`, prints a notice on stderr and goes on. The first run
+after the extension is upgraded applies it, in its phase. The phase receipt and
+`--plan` list such files in `waitingForExtension`, present only when there are
+any. `--plan` leaves out of `pending` a file whose extension is installed at an
+older version, and keeps one whose extension is not installed yet, since an
+earlier pending file (the baseline) may install it. Only rolling migrations may
+carry a requirement, because the file can run in any later release, after files
+with higher ordinals: it may depend only on objects that earlier files create,
+and a later file that depends on it carries the same requirement.
+`check:migration-deployment-mode` rejects a malformed, repeated or non-rolling
+requirement.
+
 From `packages/db`, the ops contract is:
 
 | Command | Work applied |
@@ -576,8 +600,10 @@ it fails when:
 
 - line 1 is not exactly `-- deployment-mode: rolling` or
   `-- deployment-mode: maintenance`;
-- an execution `-- opengeni:` directive sits anywhere but line 2, or a concurrent-index
+- an execution `-- opengeni:` directive sits anywhere but line 2 (release
+  markers and `requires-extension` may follow it), or a concurrent-index
   migration is declared maintenance;
+- a `requires-extension` is malformed, repeated or in a non-rolling migration;
 - `post-release` marks anything other than a valid rolling concurrent-index or
   batched-backfill migration, or both release markers appear together;
 - `pre-release` appears without a valid concurrent-index or batched-backfill

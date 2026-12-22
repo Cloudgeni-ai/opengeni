@@ -22,6 +22,9 @@ import {
 import { stripComments } from "./migration-sql";
 import {
   RELEASE_DIRECTIVE,
+  compareExtensionVersions,
+  isExtensionRequirementLine,
+  migrationExtensionRequirement,
   migrationDeploymentMode,
   migrationPhaseFromArgs,
   migrationReleaseDirectives,
@@ -29,6 +32,7 @@ import {
   parseMigrationPhase,
   partitionMigrationPhases,
   type MigrationDeploymentMode,
+  type MigrationExtensionRequirement,
   type MigrationPhase,
   type MigrationPhases,
 } from "./migration-phases";
@@ -235,7 +239,7 @@ export function parseConcurrentIndexMigration(
   const directiveLine = lines[directiveIndex]?.trim() ?? "";
   const directive = concurrentIndexDirective.exec(directiveLine);
   if (!directive) {
-    if (directiveLine.startsWith("-- opengeni:")) {
+    if (directiveLine.startsWith("-- opengeni:") && !isExtensionRequirementLine(directiveLine)) {
       throw new Error(`Unsupported Opengeni migration directive in ${file}`);
     }
     return null;
@@ -248,7 +252,10 @@ export function parseConcurrentIndexMigration(
     .filter((line) => {
       const trimmed = line.trim();
       if (trimmed && !trimmed.startsWith("--")) inLeadingComments = false;
-      return !(inLeadingComments && RELEASE_DIRECTIVE.test(trimmed));
+      return !(
+        inLeadingComments &&
+        (RELEASE_DIRECTIVE.test(trimmed) || isExtensionRequirementLine(trimmed))
+      );
     })
     .join("\n")
     .trim();
@@ -784,6 +791,7 @@ export async function migrate(
       ...(phase === "post" ? phases.post : []),
     ]);
     const appliedThisRun: string[] = [];
+    const waitingForExtension: string[] = [];
     // Initialize this session GUC for every pending migration that consumes it,
     // instead of maintaining a second filename list that can silently lag the
     // shipped migration chain. The conservative source marker is intentional:
@@ -809,6 +817,22 @@ export async function migrate(
       if (sqlText === undefined) {
         throw new Error(`Pending migration source was not loaded: ${file}`);
       }
+      // Checked when the file is reached, so an extension an earlier file
+      // installs (the baseline's pgvector) counts.
+      const requirement = migrationExtensionRequirement(file, sqlText);
+      if (requirement) {
+        const installed = await installedExtensionVersion(sql, requirement.extension);
+        if (!extensionRequirementMet(requirement, installed)) {
+          // stderr only: release tooling reads stdout receipts.
+          console.warn(
+            `[migrate] ${file}: left unapplied until extension ${requirement.extension} ` +
+              `${requirement.minimumVersion} or later is installed (installed: ${installed ?? "none"}); ` +
+              "the first migration run after that upgrade applies it",
+          );
+          waitingForExtension.push(file);
+          continue;
+        }
+      }
       // Batched backfills and concurrent index builds are resumable, so their
       // row follows them; ordinary bodies record themselves atomically.
       await executeMigrationFile(sql, file, sqlText, {
@@ -826,6 +850,7 @@ export async function migrate(
       phase,
       applied: appliedThisRun,
       remaining: [...pendingMigrationSources.keys()].filter((file) => !selected.has(file)),
+      ...(waitingForExtension.length > 0 ? { waitingForExtension } : {}),
     });
   } finally {
     await sql.end();
@@ -855,6 +880,25 @@ export interface MigrationPhaseResult {
   /** Names applied by this invocation, not the cumulative database ledger. */
   applied: string[];
   remaining: string[];
+  /**
+   * Selected files left unapplied because their `requires-extension` is not
+   * met; present only when non-empty. They stay pending in the ledger.
+   */
+  waitingForExtension?: string[];
+}
+
+async function installedExtensionVersion(sql: postgres.Sql, name: string): Promise<string | null> {
+  const [row] = await sql<{ version: string }[]>`
+    select extversion as version from pg_catalog.pg_extension where extname = ${name}
+  `;
+  return row?.version ?? null;
+}
+
+function extensionRequirementMet(
+  requirement: MigrationExtensionRequirement,
+  installed: string | null,
+): boolean {
+  return installed !== null && compareExtensionVersions(installed, requirement.minimumVersion) >= 0;
 }
 
 /** Malformed or unsupported files are never deferred; execution still reports
@@ -906,6 +950,11 @@ export interface MigrationPlan {
    * API/control/turn process drained before the migration job runs.
    */
   requiresDrain: boolean;
+  /**
+   * Unapplied files whose `requires-extension` names an extension installed
+   * at an older version; not in `pending`. Present only when non-empty.
+   */
+  waitingForExtension?: string[];
 }
 
 /**
@@ -929,6 +978,7 @@ export async function planMigrations(
     },
   });
   let applied: Set<string>;
+  let extensions: Map<string, string>;
   try {
     if (schema) assertIdentifier("OPENGENI_DB_SCHEMA", schema);
     const qualified = `"${schema ?? "public"}"."schema_migrations"`;
@@ -938,6 +988,12 @@ export async function planMigrations(
           (await sql.unsafe(`SELECT "name" FROM ${qualified}`)).map((row) => row.name as string),
         )
       : new Set();
+    extensions = new Map(
+      (
+        await sql<{ name: string; version: string }[]>`
+          select extname as name, extversion as version from pg_catalog.pg_extension`
+      ).map((row) => [row.name, row.version]),
+    );
   } finally {
     await sql.end();
   }
@@ -945,11 +1001,24 @@ export async function planMigrations(
     for (const name of BASELINE_MIGRATIONS) applied.add(name);
   }
   const pending: MigrationPlan["pending"] = [];
+  const waitingForExtension: string[] = [];
   const sources = new Map<string, string>();
   const shipped = new Set(files);
   for (const file of files) {
     if (applied.has(file)) continue;
     const sqlText = await pendingMigrationSource(migrationsDir, file, shipped);
+    // An extension that is not installed yet may come from an earlier pending
+    // file (a fresh database's baseline), so only an older one waits here.
+    const requirement = migrationExtensionRequirement(file, sqlText);
+    const installed = requirement ? extensions.get(requirement.extension) : undefined;
+    if (
+      requirement &&
+      installed !== undefined &&
+      !extensionRequirementMet(requirement, installed)
+    ) {
+      waitingForExtension.push(file);
+      continue;
+    }
     sources.set(file, sqlText);
     pending.push({
       name: file,
@@ -961,6 +1030,7 @@ export async function planMigrations(
     phases: phasesForMigrationSources(sources),
     pending,
     requiresDrain: pending.some((migration) => migration.deploymentMode !== "rolling"),
+    ...(waitingForExtension.length > 0 ? { waitingForExtension } : {}),
   };
 }
 
