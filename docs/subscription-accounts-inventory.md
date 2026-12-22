@@ -363,7 +363,7 @@ Scope: every place outside the chat-turn path (`apps/worker/src/activities/agent
 - Asymmetry: Codex is funded-without-credits only if a workspace Codex account is live-active (workspace-level, no subject); SuperGrok/Claude are funded-without-credits from the static model overlay (`resolvedModel.cost !== "credits"`) with no live account check (comment `limits.ts:74-77`). Neither consults the session's accepted pool.
 
 ##### EP-N20 — Usage attribution
-- Refs: `packages/db/src/schema.ts:12307` `modelCallFacts` has `provider`, `model`, `billingPath`, initiator fields but **no credential/connection id**; `packages/db/src/insights.ts:1233-1238` labels subscription calls `billingPath = "external"`.
+- Refs: `packages/db/src/schema/usage.ts` `modelCallFacts` has `provider`, `model`, `billingPath`, initiator fields but **no credential/connection id**; `packages/db/src/insights.ts:1233-1238` labels subscription calls `billingPath = "external"`.
 - Gap: Insights cannot attribute usage to a specific subscription account or pool. Account attribution exists only in lease rows and session "last account" fields (chat path).
 
 #### Quota observers and refreshers outside turns
@@ -1209,7 +1209,7 @@ Could it serve as a shadow-comparison harness for cutover to a shared core?
 
 ## Part 4. Data-model inventory
 
-Migrations live in `packages/db/drizzle/NNNN_*.sql` (cited as `0NNN`). Drizzle schema: `packages/db/src/schema.ts` (cited `schema.ts:LINE`).
+Migrations live in `packages/db/drizzle/NNNN_*.sql` (cited as `0NNN`). Drizzle schema: `packages/db/src/schema/` (cited `schema.ts:LINE` as it was then).
 "DEFINER" = `SECURITY DEFINER`. `wrv(a,w)` = `opengeni_private.workspace_rls_visible(account_id, workspace_id)`.
 `scope_visible(a)` / `admin_visible(a)` = `opengeni_private.codex_organization_scope_visible` / `codex_organization_admin_visible` (Codex-named, reused by xAI and Claude).
 Items marked **uncertain** were not confirmed by reading every caller or by running the code.

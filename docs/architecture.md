@@ -3571,7 +3571,8 @@ and provider identities out of prompt history when a provider-neutral receipt su
 Search resolves authorized organization/workspace/user scope before ranking;
 ACL tags and relevance never replace access control.
 
-Canonical: `packages/db/src/schema.ts`, `packages/db/src/runtime-posture.ts`,
+Canonical: `packages/db/src/schema/` (one module per table area),
+`packages/db/src/runtime-posture.ts`,
 `packages/storage/src/index.ts`, `packages/documents/src/index.ts`,
 [`knowledge.md`](knowledge.md), and
 [`force-rls-migration-backfills.md`](force-rls-migration-backfills.md).
