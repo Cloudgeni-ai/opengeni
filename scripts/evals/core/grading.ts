@@ -82,12 +82,14 @@ function shellWord(text: string): string {
 }
 
 /**
- * Whether a GraphQL document has a mutation operation: the word `mutation`
- * outside every selection set, string and comment. A search string or a
- * field argument that happens to say "mutation" does not count.
+ * Whether a GraphQL document has a mutation operation: a definition whose
+ * first word (its operation type) is `mutation`. An operation or field named
+ * `mutation`, or the word in a string or comment, does not count.
  */
 export function graphqlHasMutation(document: string): boolean {
   let depth = 0;
+  // The next top-level word starts a definition and names its type.
+  let definitionStart = true;
   for (let index = 0; index < document.length; index += 1) {
     const char = document[index]!;
     if (char === "#") {
@@ -102,11 +104,17 @@ export function graphqlHasMutation(document: string): boolean {
         cursor += !block && document[cursor] === "\\" ? 2 : 1;
       }
       index = cursor + close.length - 1;
-    } else if (char === "{" || char === "(") depth += 1;
-    else if (char === "}" || char === ")") depth = Math.max(0, depth - 1);
-    else if (depth === 0 && /[A-Za-z_]/.test(char)) {
+    } else if (char === "{" || char === "(") {
+      // A shorthand `{ ... }` definition is a query.
+      if (depth === 0 && char === "{") definitionStart = false;
+      depth += 1;
+    } else if (char === "}" || char === ")") {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0 && char === "}") definitionStart = true;
+    } else if (depth === 0 && /[A-Za-z_]/.test(char)) {
       const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(document.slice(index))![0];
-      if (word === "mutation") return true;
+      if (definitionStart && word === "mutation") return true;
+      definitionStart = false;
       index += word.length - 1;
     }
   }

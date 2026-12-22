@@ -932,6 +932,18 @@ describe("a chat the harness lost track of", () => {
     expect(createKeys[1]).toBe(createKeys[0]);
   });
 
+  test("without a budget, a lost create outside the selection holds the run", async () => {
+    const other: WordCase = { id: "other", word: "other" };
+    // Trial 1 of "hello" was created before a crash; this resume selects only "other".
+    const { api, createKeys } = fakeApi({ events: () => finishedChat("other", 0) });
+    const dir = runDir(manifest(), [], [{ trial: 1, attempt: "lost" }]);
+    await runSuite(plan(dir, api, { cases: [other] }));
+    expect(createKeys).toEqual([]);
+    // Selecting it again replays its key first.
+    await runSuite(plan(dir, api, { cases: [hello, other] }));
+    expect(createKeys[0]).toBe("eval-word-lost");
+  });
+
   test("without a budget, a chat whose commands never stop ends the run", async () => {
     const { api, createKeys } = fakeApi({
       events: () => finishedChat("hello", 0),

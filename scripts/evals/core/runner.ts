@@ -825,9 +825,8 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   // Open attempts this run does not repeat (another case or arm selection,
   // or an older attempt of a trial): their chats may exist, cost unknown.
   const replayed = new Set(recovering.map((job) => job.attempt));
-  const stranded = openLines
-    .filter((line) => !replayed.has(line.attempt))
-    .map((line) => line.attempt);
+  const strandedLines = openLines.filter((line) => !replayed.has(line.attempt));
+  const stranded = strandedLines.map((line) => line.attempt);
   const context: RunContext = {
     api,
     workspaceId,
@@ -856,10 +855,14 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   const unpriced = () =>
     latestAttempts(records).filter((record) => record.settled && record.usage.unpricedTurns > 0)
       .length;
+  // An open attempt this run does not replay may have started a chat that
+  // is still working: nothing starts beside it, budget or not.
   let stopped: string | null =
     active.length > 0
       ? `because chat(s) ${active.join(", ")} are not settled (they may still be working or stopping commands, or this credential cannot see them); resume later with a credential that can see them, or use a new --out to leave them`
-      : null;
+      : strandedLines.length > 0
+        ? `because ${strandedLines.length} earlier create(s) may have started a chat this run does not replay (${strandedLines.map((line) => `${line.caseId} ${line.arm} #${line.trial}`).join(", ")}); resume with those cases and arms selected to replay them, or use a new --out to leave them`
+        : null;
   let finished = 0;
   const total = recovering.length + fresh.length;
   // A worker that fails stops the others from taking more trials; every

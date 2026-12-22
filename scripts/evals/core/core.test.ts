@@ -339,6 +339,13 @@ describe("transcripts", () => {
     expect(graphqlHasMutation('query { a(text: """say mutation""") { n } }')).toBe(false);
     expect(graphqlHasMutation("# mutation later\nquery { a }")).toBe(false);
     expect(graphqlHasMutation("{ mutation }")).toBe(false);
+    // A read-only query named `mutation` is a query.
+    expect(
+      graphqlHasMutation('query mutation { repository(owner: "o", name: "r") { name } }'),
+    ).toBe(false);
+    expect(graphqlHasMutation("query mutation($n: Int) { a(n: $n) } mutation { b }")).toBe(true);
+    expect(graphqlHasMutation("fragment mutation on Repo { name } query { a }")).toBe(false);
+    expect(graphqlHasMutation("{ a } mutation M { b }")).toBe(true);
   });
 
   test("finds writes through Opengeni's own GitHub tools, direct or through tool_invoke", () => {

@@ -165,7 +165,9 @@ attempt whose result line was cut is open again and replayed with its key.
   or not; if the chat still does not settle, the run stops there. A create
   whose answer was lost stops the run too, since it may have started a
   chat. Resume settles every such chat before starting anything, and starts
-  nothing while one cannot be settled. A chat the server no longer shows
+  nothing while one cannot be settled, nor while an earlier create whose
+  answer was lost lies outside the current `--cases` or `--arms`: the stop
+  names those trials, to be selected so their keys are replayed. A chat the server no longer shows
   holds the run as well, since the server answers the same for a deleted
   chat and one the credential may not see: resume with a credential that
   can see it, or use a new `--out`. A harness error whose chat still cannot
