@@ -231,8 +231,5 @@ export async function assertModelConnectionAllowsTurn(
     rawRows<{ models: string[] | null }>(tx, query),
   );
   if (!rows.some((row) => connectionModelAllowed(row.models, model)))
-    throw new TurnExecutionPolicyModelUnavailableError(
-      "This model is disabled for the selected connection or workspace",
-      model,
-    );
+    throw new Error("This model is disabled for the selected connection or workspace");
 }
