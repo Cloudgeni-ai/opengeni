@@ -672,12 +672,10 @@ export class BrowserActions extends BrowserTransfers {
     error: unknown,
     settleAfter: ActionSettleBaseline | null,
   ): Promise<unknown> {
-    if (
-      !(
-        error instanceof InteractionDefiniteDriverError ||
-        error instanceof InteractionOutcomeUnknownDriverError
-      )
-    )
+    if (!(
+      error instanceof InteractionDefiniteDriverError ||
+      error instanceof InteractionOutcomeUnknownDriverError
+    ))
       return error;
     // An open dialog is shown whatever view was asked for: the caller has to
     // answer it next. Its observation reads nothing from the blocked page.

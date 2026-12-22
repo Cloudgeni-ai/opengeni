@@ -213,16 +213,14 @@ export class BrowserAttachments extends BrowserFrameStream {
    * tab ended while it ran. The session's end is applied once its detach
    * event has arrived, which attached Chrome reports by polling. */
   protected async attachmentEndedUnder(state: TargetState, error: unknown): Promise<boolean> {
-    if (
-      !(
-        error instanceof CdpSessionDetachedError ||
-        error instanceof CdpProtocolError ||
-        error instanceof AttachmentChangedError ||
-        (error instanceof InteractionControllerError &&
-          error.code === "resource_unavailable" &&
-          error.retryable)
-      )
-    )
+    if (!(
+      error instanceof CdpSessionDetachedError ||
+      error instanceof CdpProtocolError ||
+      error instanceof AttachmentChangedError ||
+      (error instanceof InteractionControllerError &&
+        error.code === "resource_unavailable" &&
+        error.retryable)
+    ))
       return false;
     try {
       await (await this.ensureConnection()).flushEvents?.();
