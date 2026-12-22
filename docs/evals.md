@@ -182,7 +182,9 @@ attempt whose result line was cut is open again and replayed with its key.
   personal API key), the run stops at that one create and records nothing
   for it: the server refused it before looking the key up, so the attempt
   stays open and a resume with an allowed credential replays the same key.
-  Creates that never went out leave no attempt behind.
+  Creates that never went out leave no attempt behind. The server checks
+  the limit after each model call, so a chat can end a little past it; a
+  chat it stopped before a gradable answer ends `usage_limit`.
 
 `regrade` scores each record's own stored transcript again with the current
 grader, without new chats, so a grader fix never needs a rerun. The first arm
@@ -219,9 +221,10 @@ Every trial ends with one status:
 | `ungradable` | The agent answered, but not in a form the grader can score. | As a trial, without a score |
 | `turn_failed` | The chat's last turn failed or was cancelled. | As a trial, without a score |
 | `timeout` | Still working at the deadline; the chat was cancelled. | As a trial, without a score |
+| `usage_limit` | Stopped at its `--max-usd` usage limit before a gradable answer. | As a trial, without a score |
 | `harness_error` | The API failed or the event history was incomplete. | No; retried on resume |
 
-Only the last is the harness's fault. The other three are the agent's result
+Only the last is the harness's fault. The others are the agent's result
 and the report lists them per arm, so an arm that scores well because it fails
 on hard cases does not hide it.
 

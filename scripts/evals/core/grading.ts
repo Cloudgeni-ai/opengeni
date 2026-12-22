@@ -12,8 +12,8 @@ function unscored(status: TrialStatus, notes: string[]): Grade {
 
 /**
  * A trial whose events are incomplete, or that ran out of time, gets no
- * score from the suite. When the suite cannot grade the answer, a failed
- * last turn or an empty answer says why.
+ * score from the suite. When the suite cannot grade the answer, a chat
+ * stopped by its usage limit, a failed last turn or an empty answer says why.
  */
 export function gradeTranscript<C extends EvalCase>(
   suite: Suite<C>,
@@ -29,6 +29,13 @@ export function gradeTranscript<C extends EvalCase>(
   if (transcript.timedOut) return unscored("timeout", ["agent still active at the trial deadline"]);
   const grade = suite.grade(testCase, transcript);
   if (grade.status === "valid") return grade;
+  if (transcript.usageLimitReached) {
+    return {
+      ...grade,
+      status: "usage_limit",
+      notes: ["the chat stopped at its --max-usd usage limit", ...grade.notes],
+    };
+  }
   const last = transcript.turnStatuses.at(-1);
   if (last === "failed" || last === "cancelled" || last === "interrupted") {
     return {

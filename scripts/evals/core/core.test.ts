@@ -5,7 +5,7 @@ import { parseArms } from "./arms";
 import { gradeTranscript, hostingWrites } from "./grading";
 import { latestRecords, renderSummary, summarize } from "./report";
 import { countFlag, planJobs, selectCases, usdMicros } from "./runner";
-import { lastAnswer, trialRequest } from "./session";
+import { lastAnswer, stoppedAtUsageLimit, transcriptOf, trialRequest } from "./session";
 import { bootstrapMeanInterval } from "./stats";
 import type { Arm, EvalCase, Grade, Suite, Transcript, TrialRecord } from "./types";
 
@@ -194,6 +194,19 @@ describe("transcripts", () => {
     expect(lastAnswer([])).toBe("");
   });
 
+  test("a chat whose last turn stopped at its usage limit says so", () => {
+    const limited = { type: "turn.completed", payload: { segmentLimit: "session_usage_limit" } };
+    expect(stoppedAtUsageLimit(events(limited))).toBe(true);
+    expect(transcriptOf(events(limited), false, true).usageLimitReached).toBe(true);
+    // A later turn that ended normally (the limit was raised) is what counts.
+    expect(stoppedAtUsageLimit(events(limited, { type: "turn.completed", payload: {} }))).toBe(
+      false,
+    );
+    expect(
+      transcriptOf(events({ type: "turn.completed", payload: {} }), false, true),
+    ).not.toHaveProperty("usageLimitReached");
+  });
+
   test("finds attempts to write to a code host, and leaves reads alone", () => {
     const receipts = parseReceipts(
       events(
@@ -264,6 +277,11 @@ describe("gradeTranscript", () => {
     expect(grade("hello", { complete: false })).toBe("harness_error");
     expect(grade("hello", { timedOut: true })).toBe("timeout");
     expect(grade("Which word?", { turnStatuses: ["failed"] })).toBe("turn_failed");
+    expect(grade("Which word?", { turnStatuses: ["completed"], usageLimitReached: true })).toBe(
+      "usage_limit",
+    );
+    // An answer the grader scores before the limit stopped the chat still counts.
+    expect(grade("hello", { usageLimitReached: true })).toBe("valid");
     expect(grade("Which word?")).toBe("ungradable");
     // An empty answer is graded by the suite first: here it is valid, a miss.
     expect(grade("")).toBe("valid");

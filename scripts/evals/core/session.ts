@@ -82,6 +82,23 @@ export function lastAnswer(events: readonly SessionEvent[]): string {
   return answer;
 }
 
+const TURN_ENDINGS = new Set([
+  "turn.completed",
+  "turn.failed",
+  "turn.cancelled",
+  "turn.interrupted",
+]);
+
+/** Whether the chat's last turn ended because the chat reached its usage limit. */
+export function stoppedAtUsageLimit(events: readonly SessionEvent[]): boolean {
+  const last = [...events]
+    .sort((a, b) => a.sequence - b.sequence)
+    .filter((event) => TURN_ENDINGS.has(event.type))
+    .at(-1);
+  const payload = last?.payload as { segmentLimit?: unknown } | null | undefined;
+  return payload?.segmentLimit === "session_usage_limit";
+}
+
 export function transcriptOf(
   events: readonly SessionEvent[],
   timedOut: boolean,
@@ -94,6 +111,7 @@ export function transcriptOf(
     turnStatuses: [...receipts.turnStatuses],
     timedOut,
     complete,
+    ...(stoppedAtUsageLimit(events) ? { usageLimitReached: true as const } : {}),
   };
 }
 

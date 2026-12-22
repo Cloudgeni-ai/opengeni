@@ -42,6 +42,8 @@ export type Transcript = {
   timedOut: boolean;
   /** False when the event history was cut short or trimmed. */
   complete: boolean;
+  /** The chat's last turn stopped at its usage limit (`--max-usd`). */
+  usageLimitReached?: true;
   /**
    * Read after the trial failed while being watched: kept as evidence (what
    * the agent did, such as a forbidden write) but never scored, not even by
@@ -61,6 +63,8 @@ export type TrialStatus =
   | "ungradable"
   | "turn_failed"
   | "timeout"
+  /** Stopped at its `--max-usd` usage limit before a gradable answer. */
+  | "usage_limit"
   | "harness_error";
 
 export type Grade<Evidence = unknown> = {
