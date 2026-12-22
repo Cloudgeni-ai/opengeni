@@ -382,13 +382,24 @@ has.
     LOCKED`, taking turns between installations (the oldest of each first,
     at most 4 of one per claim), records 4 at a time as the request would
     have and deletes each. A failure is retried with backoff (5 s, doubling, at most
-    10 minutes); after 12 attempts it is kept with `dead_at` for 7 days, and
+    10 minutes) for as long as GitHub keeps deliveries (3 days from receipt;
+    GitHub got a 202, so the redelivery reconciler won't ask for it), then it
+    is kept with `dead_at` for 7 days, and
     GitHub sending it again (a redelivery from the App's settings) queues it
-    afresh. A delivery over budget goes on recording in its request and its
+    afresh; so does `update github_webhook_intake set dead_at = null,
+    attempts = 0, available_at = now() where delivery_id = '<id>'`. Its
+    `last_error` says why it failed, and logs name it by `correlationId`.
+    A delivery over budget goes on recording in its request and its
     row waits a minute first, so the processor takes it only if that
     request fails or its replica dies. Recording twice is harmless: a source
-    skips a delivery id it has. Without the table (before migration 2112)
-    every delivery is recorded while GitHub waits. The body is kept only
+    skips a delivery id it has. Without the table (before migration 2112,
+    which a host with the default forced row security applies before the
+    image starts; scoped hosts and embedders can run without it) every
+    delivery is recorded while GitHub waits. Rolling back to a release
+    before this one leaves rows that were answered 202 waiting until a
+    release with the processor runs again; nothing is lost, but their
+    automations start late (`select count(*) from github_webhook_intake
+    where dead_at is null` shows how many). The body is kept only
     until the delivery is recorded; Postgres compresses bodies over about
     2 kB. Metrics: `opengeni_github_webhook_intake_total{outcome}` (inline,
     queued, late, processed, retried, dead) and

@@ -8,8 +8,8 @@
 -- answers 202, and records it in the background: a replica's processor
 -- claims rows (FOR UPDATE SKIP LOCKED, a few per installation at a time),
 -- records each the way the request would have, deletes the row, and retries
--- a failure later, keeping it after its last attempt (dead_at) for an
--- operator to requeue.
+-- a failure later, for as long as GitHub keeps deliveries (3 days), then
+-- keeps it (dead_at) for an operator to requeue.
 --
 -- One row per X-GitHub-Delivery: a delivery GitHub sends again while its
 -- row waits is not added twice, and one recorded already is skipped where it
@@ -26,7 +26,9 @@
 -- not know.
 --
 -- Rolling: a new table the previous release never reads. A release without
--- it records every delivery while GitHub waits, as before.
+-- it records every delivery while GitHub waits, as before. Rolling back to
+-- such a release leaves rows already answered 202 waiting until a release
+-- with the processor runs again: late, not lost.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 

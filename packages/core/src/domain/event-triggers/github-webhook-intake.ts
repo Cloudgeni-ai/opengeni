@@ -21,6 +21,7 @@ import {
   type GitHubWebhookIntakeResult,
   type VerifiedGitHubDelivery,
 } from "./github-source";
+import { GITHUB_DELIVERY_RETENTION_MS } from "./github-redelivery";
 
 /**
  * Fast acknowledgement for the deployment's GitHub App webhooks.
@@ -70,8 +71,13 @@ export const GITHUB_WEBHOOK_INLINE_BUDGET_MS = 3_000;
 export const GITHUB_WEBHOOK_PROCESS_CONCURRENCY = 4;
 /** How long a claimed or still-recording delivery is left to its holder. */
 const LEASE_MS = 60_000;
-/** Claims per delivery before it is given up (kept with dead_at). */
-export const GITHUB_WEBHOOK_MAX_ATTEMPTS = 12;
+/**
+ * A kept delivery is retried until it is as old as GitHub keeps deliveries
+ * (3 days), then given up (kept with dead_at). GitHub got a 202, so neither
+ * it nor the redelivery reconciler sends it again: the queue has to last as
+ * long as a 5xx answer's redeliveries would have.
+ */
+const GIVE_UP_AFTER_MS = GITHUB_DELIVERY_RETENTION_MS;
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 10 * 60_000;
 /** At most this many of one installation's deliveries per claim. */
@@ -225,24 +231,32 @@ export function createGitHubWebhookIntake(
         await finishGitHubWebhook(queueDb, row.deliveryId);
         count("processed");
       } catch (error) {
-        const dead = restored.outcome !== "accepted" || row.attempts >= GITHUB_WEBHOOK_MAX_ATTEMPTS;
+        const dead =
+          restored.outcome !== "accepted" ||
+          Date.now() - row.receivedAt.getTime() >= GIVE_UP_AFTER_MS;
         const message = errorMessage(error);
-        await retryGitHubWebhook(queueDb, {
-          deliveryId: row.deliveryId,
-          attempts: row.attempts,
-          error: message,
-          retryInMs: githubWebhookRetryInMs(row.attempts),
-          dead,
-        });
+        try {
+          await retryGitHubWebhook(queueDb, {
+            deliveryId: row.deliveryId,
+            attempts: row.attempts,
+            error: message,
+            retryInMs: githubWebhookRetryInMs(row.attempts),
+            dead,
+          });
+        } catch {
+          // Its lease runs out and a later claim retries it.
+        }
         count(dead ? "dead" : "retried");
         const report = dead ? observability?.error : observability?.warn;
         report?.call(
           observability,
           dead
-            ? "Gave up recording a GitHub webhook delivery; it is kept for an operator to requeue"
-            : "Recording a GitHub webhook delivery failed; it is retried later",
+            ? "Gave up recording a GitHub webhook delivery; it is kept for an operator to requeue (why: github_webhook_intake.last_error)"
+            : "Recording a GitHub webhook delivery failed; it is retried later (why: github_webhook_intake.last_error)",
           {
             op: "github_webhook_intake",
+            // The X-GitHub-Delivery, the row's key: the one id public logs keep.
+            correlationId: row.deliveryId,
             deliveryId: row.deliveryId,
             installationId: row.installationId,
             attempts: row.attempts,
@@ -276,8 +290,7 @@ export function createGitHubWebhookIntake(
         return false;
       }
       // A short claim reached the last installation waiting: start over next.
-      after =
-        claimed.length === limit ? Math.max(...claimed.map((row) => row.installationId)) : -1;
+      after = claimed.length === limit ? Math.max(...claimed.map((row) => row.installationId)) : -1;
       let next = 0;
       const lanes = Array.from(
         { length: Math.min(processConcurrency, claimed.length) },
@@ -285,7 +298,9 @@ export function createGitHubWebhookIntake(
           while (next < claimed.length) await recordQueued(claimed[next++]!);
         },
       );
-      await Promise.all(lanes);
+      // A lane never throws (recordQueued keeps its failures), so a pass ends
+      // only when all its lanes have: no lane outlives its pass.
+      await Promise.allSettled(lanes);
       return claimed.length > 0;
     };
 

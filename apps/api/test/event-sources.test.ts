@@ -3545,6 +3545,46 @@ describe("GitHub event sources", () => {
     expect(kept[0]!.last_error.length).toBeGreaterThan(0);
   });
 
+  test("a kept delivery that fails is retried for as long as GitHub keeps deliveries, then given up", async () => {
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
+      intake: { idlePollMs: 60_000 },
+    });
+    const installationId = installation();
+    await f.bind(installationId, [645]);
+    await f.addSource();
+    const fresh = crypto.randomUUID();
+    const stale = crypto.randomUUID();
+    const body = pullRequestOpened(installationId, 645);
+    // GitHub keeps deliveries 3 days: one received 4 days ago is past it.
+    await shared.admin`
+      insert into github_webhook_intake (delivery_id, installation_id, event, body, received_at, available_at)
+      values
+        (${fresh}, ${installationId}, 'pull_request', convert_to(${body}, 'UTF8'), now(), now()),
+        (${stale}, ${installationId}, 'pull_request', convert_to(${body}, 'UTF8'),
+          now() - interval '4 days', now())`;
+    const stop = f.intake!.start({
+      onVerified: async () => {
+        throw new Error("handler down");
+      },
+    });
+    const rows = async () =>
+      await shared.admin<
+        { delivery_id: string; attempts: number; dead: boolean; last_error: string | null }[]
+      >`
+        select delivery_id, attempts, dead_at is not null as dead, last_error
+        from github_webhook_intake where delivery_id in (${fresh}, ${stale})
+        order by delivery_id = ${fresh}`;
+    try {
+      await waitFor(async () => (await rows()).every((row) => row.last_error !== null));
+    } finally {
+      await stop();
+    }
+    const [given, retried] = await rows();
+    expect(given).toMatchObject({ delivery_id: stale, attempts: 1, dead: true });
+    expect(retried).toMatchObject({ delivery_id: fresh, attempts: 1, dead: false });
+    expect(retried!.last_error).toContain("handler down");
+  });
+
   test("within its budget a delivery is recorded while GitHub waits, as before", async () => {
     const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
       intake: { inlineConcurrency: 1, inlineBudgetMs: 5_000 },
