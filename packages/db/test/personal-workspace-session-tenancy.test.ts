@@ -1,4 +1,8 @@
-import { skillCatalogContextItem, readSkillCatalogContext } from "@opengeni/contracts";
+import {
+  knowledgeHintsContextItem,
+  skillCatalogContextItem,
+  readSkillCatalogContext,
+} from "@opengeni/contracts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
@@ -1246,7 +1250,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     await expect(fork()).rejects.toThrow("Session tenancy request is invalid");
   }, 180_000);
 
-  test("message forks preserve catalog snapshots and reject malformed fractional catalog rows", async () => {
+  test("message forks preserve catalogs, omit Knowledge hints and reject malformed fractional rows", async () => {
     if (!shared || !client) throw new Error("test postgres unavailable");
     const human = await provisionManagedHuman();
     const workspaceId = human.personalWorkspaceId;
@@ -1270,6 +1274,10 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       const control = skillCatalogContextItem(effort) as Record<string, postgres.JSONValue>;
       controls.push(control);
       for (const [position, item] of [
+        [
+          index + 0.5,
+          knowledgeHintsContextItem("Configured Skills: 1.") as Record<string, postgres.JSONValue>,
+        ],
         [index + 0.75, control],
         [index + 1, { type: "message", role: "user", content: "Question" }],
       ] as const) {
@@ -1279,7 +1287,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
           ${position}, ${shared.admin.json(item)})`;
       }
     }
-    const fork = (sourceEventId = events[1]!) =>
+    const fork = (sourceEventId: string | null = events[1]!) =>
       forkSessionContent(client!.db, {
         sourceWorkspaceId: workspaceId,
         sourceSessionId,
@@ -1288,9 +1296,10 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
         destinationVisibility: "user_private",
         workspaceSharedAcknowledged: false,
         operationKey: crypto.randomUUID(),
-        sourceEventId,
+        ...(sourceEventId ? { sourceEventId } : {}),
       });
     expect((await fork(events[0]!)).copiedHistoryItemCount).toBe(2);
+    expect((await fork(null)).copiedHistoryItemCount).toBe(4);
     const switched = await fork();
     expect(switched.copiedHistoryItemCount).toBe(4);
     const rows = await shared.admin`select item from session_history_items
@@ -1299,6 +1308,8 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       rows.filter((row) => readSkillCatalogContext(row.item) !== null).map((row) => row.item),
     ).toEqual(controls);
     for (const invalid of [
+      { ...knowledgeHintsContextItem("quoted"), role: "user" },
+      { ...controls[0], content: "<opengeni_knowledge_hints>\nmissing close" },
       { ...controls[0], role: "user" },
       { ...controls[0], content: "unmarked developer instructions" },
       { ...controls[0], content: "<opengeni_skill_catalog>\nmissing close" },

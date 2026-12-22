@@ -31,6 +31,7 @@ afterAll(async () => {
 }, 60_000);
 
 type Input = {
+  knowledgeHints?: string | null;
   catalog: string;
   omitEmptyCatalog?: boolean;
   governance: string | null;
@@ -227,3 +228,22 @@ test("one transaction freezes the same history and receipts as four", async () =
   }
   expect((await batched.history()).length).toBeGreaterThan(4);
 }, 180_000);
+
+test("Knowledge hints freeze, deduplicate and clear without rewriting earlier turns", async () => {
+  const chat = await fixture();
+  const input = { catalog: "", omitEmptyCatalog: true, governance: null, layout: null };
+  const hints = async () =>
+    (await chat.history())
+      .map(({ item }) => item.content)
+      .filter((text) => typeof text === "string" && text.startsWith("<opengeni_knowledge_hints>"));
+  for (const knowledgeHints of ["Attached repositories: 1.", "Attached repositories: 1.", null]) {
+    const turn = await chat.claim();
+    await chat.together(turn, { ...input, knowledgeHints });
+    await chat.together(turn, { ...input, knowledgeHints: "different on retry" });
+    await chat.settle(turn);
+  }
+  expect(await hints()).toEqual([
+    "<opengeni_knowledge_hints>\nAttached repositories: 1.\n</opengeni_knowledge_hints>",
+    "<opengeni_knowledge_hints>\nNo current workspace hints.\n</opengeni_knowledge_hints>",
+  ]);
+}, 60_000);

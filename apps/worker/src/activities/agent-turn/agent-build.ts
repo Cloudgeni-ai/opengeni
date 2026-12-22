@@ -13,6 +13,7 @@ import {
   turnWorkspaceSettingsAccess,
 } from "@opengeni/db";
 import { subscriptionCoreVideoGenerationCredentialLease } from "../video-generation-subscription-core";
+import { lookupKnowledge, workspaceHints } from "./knowledge-context";
 import { recoveryAwareSessionInstructions } from "./recovery-warning";
 import type { RepositorySkillReaderMode } from "@opengeni/runtime";
 import { openSuffixApprovedCallIds } from "../open-suffix-resume";
@@ -133,6 +134,7 @@ import {
 import { attemptSecretOutputRedaction } from "./secret-output-redaction";
 
 export type BuildTurnAgentDeps = {
+  knowledgeSources?: readonly string[];
   /** Connected-vault providers and the shared read budget for this attempt. */
   vaultAccess: AttemptVaultAccess;
   skillCatalog: NonNullable<BuildAgentOptions["skillCatalog"]>;
@@ -744,14 +746,71 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       ? { sandboxWorkspaceRoot: sandboxState.machinePrimarySession.workspaceRoot }
       : {}),
   };
+  // The eager MCP tool lists ran alongside the reads and writes above. Join
+  // them here, before the Agent exists, so the first request carries exactly
+  // the same tools and a required server's failure still fails the turn
+  // before any model call.
+  if (preparedTools.eagerToolsListed) {
+    const toolListJoinStartedAt = performance.now();
+    let toolListJoinOutcome: "completed" | "failed" = "completed";
+    try {
+      await waitForTurnOperation(preparedTools.eagerToolsListed, cancellationSignal, undefined);
+    } catch (error) {
+      toolListJoinOutcome = "failed";
+      throw error;
+    } finally {
+      recordTurnStartupPhase(observability, {
+        phase: "tool_list_join",
+        provider: turnExecutionPolicy.providerId,
+        backend: activeSandboxBackend ?? groupBoxBackend,
+        outcome: toolListJoinOutcome,
+        durationSeconds: (performance.now() - toolListJoinStartedAt) / 1_000,
+      });
+      if (toolsStepStartedAt != null) {
+        await publishStartupProgress(eventing, [
+          {
+            type:
+              toolListJoinOutcome === "completed"
+                ? "turn.startup.phase.completed"
+                : "turn.startup.phase.failed",
+            payload: {
+              phase: "tools",
+              durationMs: Math.max(0, Math.round(performance.now() - toolsStepStartedAt)),
+            },
+          },
+        ]);
+      }
+    }
+  }
+  // A standalone checkpoint should preserve the latest hints without
+  // inventing a new selection for a turn with no user message.
+  const knowledgeHints =
+    turn.source === "compaction"
+      ? undefined
+      : workspaceHints({
+          repositories: runtimeResources.filter((resource) => resource.kind === "repository")
+            .length,
+          skills: deps.skillCatalog.length,
+          sources: deps.knowledgeSources ?? [],
+          pointers:
+            session.agent?.capabilities.knowledge && turn.source === "user"
+              ? await lookupKnowledge({
+                  turn,
+                  trigger,
+                  servers: preparedTools.mcpServers,
+                  configs: mcpServers,
+                  signal: cancellationSignal,
+                })
+              : [],
+        });
   // The Skill index, governance and the active workspace's layout reach the
   // model as durable history items before the first turn that sees a new
   // value, never in the system prompt, so a change (governance changes with
   // who starts a turn; the layout names the machine's root, so moving the
   // session adds an item) does not rewrite text that earlier requests sent,
   // which invalidated the whole cached history. A move within a turn is
-  // reported by its own tool result; the turn keeps its snapshot. All three
-  // are frozen under one attempt fence, in one transaction.
+  // reported by its own tool result; the turn keeps its snapshot. These and the turn’s
+  // discovery hints are frozen under one attempt fence, in one transaction.
   const { skillCatalog: modelVisibleSkillCatalogText } = await ensureSessionTurnContextSnapshots(
     db,
     {
@@ -766,6 +825,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       // say there are none); an earlier non-empty index is still replaced.
       omitEmptyCatalog: session.agent != null && deps.skillCatalog.length === 0,
       governance: workspaceGovernance ?? null,
+      ...(knowledgeHints !== undefined ? { knowledgeHints } : {}),
       // The person's own instructions, in their own item after governance
       // (which wins on conflict); another person starting a turn adds a short item.
       personalInstructions,
@@ -931,42 +991,6 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     )
       ? await personalGitHubLoginForTurn(db, turn.personalConnectionDelegations)
       : undefined;
-  // The eager MCP tool lists ran alongside the reads and writes above. Join
-  // them here, before the Agent exists, so the first request carries exactly
-  // the same tools and a required server's failure still fails the turn
-  // before any model call.
-  if (preparedTools.eagerToolsListed) {
-    const toolListJoinStartedAt = performance.now();
-    let toolListJoinOutcome: "completed" | "failed" = "completed";
-    try {
-      await waitForTurnOperation(preparedTools.eagerToolsListed, cancellationSignal, undefined);
-    } catch (error) {
-      toolListJoinOutcome = "failed";
-      throw error;
-    } finally {
-      recordTurnStartupPhase(observability, {
-        phase: "tool_list_join",
-        provider: turnExecutionPolicy.providerId,
-        backend: activeSandboxBackend ?? groupBoxBackend,
-        outcome: toolListJoinOutcome,
-        durationSeconds: (performance.now() - toolListJoinStartedAt) / 1_000,
-      });
-      if (toolsStepStartedAt != null) {
-        await publishStartupProgress(eventing, [
-          {
-            type:
-              toolListJoinOutcome === "completed"
-                ? "turn.startup.phase.completed"
-                : "turn.startup.phase.failed",
-            payload: {
-              phase: "tools",
-              durationMs: Math.max(0, Math.round(performance.now() - toolsStepStartedAt)),
-            },
-          },
-        ]);
-      }
-    }
-  }
   const agent = (() => {
     const agentConstructionStartedAt = performance.now();
     let agentConstructionOutcome: "completed" | "failed" = "completed";

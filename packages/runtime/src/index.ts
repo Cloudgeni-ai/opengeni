@@ -7565,6 +7565,18 @@ function fitMcpServerSelection(
   return tools.filter((tool) => kept.has(tool));
 }
 
+/** The turn can narrow the server allowlist. Undefined is unrestricted, [] allows nothing. */
+export function effectiveMcpAllowedTools(
+  server: Settings["mcpServers"][number],
+  tool: ToolRef,
+): string[] | undefined {
+  if (tool.allowedTools === undefined) return server.allowedTools;
+  const allowed = server.allowedTools;
+  return allowed === undefined
+    ? tool.allowedTools
+    : tool.allowedTools.filter((name) => allowed.includes(name));
+}
+
 export async function prepareAgentTools(
   settings: Settings,
   tools: ToolRef[],
@@ -7684,17 +7696,9 @@ export async function prepareAgentTools(
         const eagerToolNames =
           Array.isArray(tool.eager) && tool.eager.length > 0 ? tool.eager : undefined;
         const firstRequestTools = tool.eager === true || eagerToolNames !== undefined;
+        const allowedTools = effectiveMcpAllowedTools(registeredConfig, tool);
         const config =
-          tool.allowedTools === undefined
-            ? registeredConfig
-            : {
-                ...registeredConfig,
-                allowedTools: tool.allowedTools.filter(
-                  (name) =>
-                    registeredConfig.allowedTools === undefined ||
-                    registeredConfig.allowedTools.includes(name),
-                ),
-              };
+          allowedTools === undefined ? registeredConfig : { ...registeredConfig, allowedTools };
         if (config.id === CODEX_APPS_MCP_SERVER_ID && !isCodexAppsMcpServer(config)) {
           throw new Error("Codex Apps server id is reserved for the canonical endpoint");
         }
