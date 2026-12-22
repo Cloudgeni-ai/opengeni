@@ -2917,6 +2917,12 @@ export type ConnectorActionToolCall = {
    */
   minimumDecisionBy?: ConnectorActionAgentRule;
   /**
+   * Opengeni's own in-process connector lists this tool as only reading
+   * (a remote server's own hints never set it). An agent setup's first
+   * look runs these without asking (see the worker's agent Can use).
+   */
+  onlyReads?: true;
+  /**
    * This execution only tells the provider that the person declined the
    * question it asked mid-call (MCP elicitation); the ledger admits it once
    * after that rejection.
@@ -5794,6 +5800,7 @@ function installMcpApprovalPolicy(
         accountLabel?: string | undefined;
         connector?: string;
         recommendsApproval: boolean;
+        onlyReads: boolean;
         readReview: ToolReviewReader;
         accountChoice: (
           toolName: string,
@@ -5819,11 +5826,13 @@ function installMcpApprovalPolicy(
             ? `${display.connector} · ${display.accountLabel}`
             : display.connector
           : display?.accountLabel;
+        const toolName = await server.unprefixedToolName(descriptor.name);
         identities.set(descriptor.name, {
           serverId: server.registryId,
-          toolName: await server.unprefixedToolName(descriptor.name),
+          toolName,
           inputSchema: descriptor.inputSchema,
           recommendsApproval: mcpToolRecommendsApproval(descriptor),
+          onlyReads: server.bridgeListsOnlyReads(toolName),
           readReview: (name, args, options) => server.reviewContext(name, args, options),
           accountChoice: (name, args) => server.accountParameterChoice(name, args),
           ...(descriptor.title ? { title: descriptor.title } : {}),
@@ -5883,6 +5892,7 @@ function installMcpApprovalPolicy(
           actionName: toolPolicyActionName(unprefixed, identity?.inputSchema, args),
           ...(legacyApproval ? { approvalMode: "session_mcp" as const } : {}),
           defaultDecision: recommendsApproval ? "ask" : "allow",
+          ...(identity?.onlyReads ? { onlyReads: true as const } : {}),
         };
       };
       serverCalls.set(unprefixed, connectorCall);
@@ -7478,6 +7488,11 @@ class DeferredPreparedMcpServer implements MCPServer {
     return target.unprefixedToolName(name);
   }
 
+  /** Only meaningful after listTools (see PrefixedMcpServer.bridgeListsOnlyReads). */
+  bridgeListsOnlyReads(toolName: string): boolean {
+    return this.preparedTarget?.bridgeListsOnlyReads(toolName) ?? false;
+  }
+
   /** Only meaningful after listTools; an unprepared server owns no first-party tool. */
   isFirstPartyCatalog(): boolean {
     return this.preparedTarget?.isFirstPartyCatalog() ?? false;
@@ -8676,6 +8691,8 @@ async function prepareAttemptToolEnvironment(
           server.reviewContext(name, args, readOptions),
       ]),
     ),
+    (serverId, toolName) =>
+      serversByRegistryId.get(serverId)?.bridgeListsOnlyReads(toolName) ?? false,
   );
   const subjectId = options.subjectId ?? "worker:mcp-model";
   const secretArguments = createSecretArgumentResolver({ resolver: options.secretResolver });
@@ -8766,6 +8783,7 @@ function installAttemptConnectorActionGatewayLifecycle(
   connectorActionPolicy?: ConnectorActionPolicyHooks,
   accountLabels?: ReadonlyMap<string, McpAccountRouteLabel>,
   reviewReaders?: ReadonlyMap<string, ToolReviewReader>,
+  bridgeListsOnlyReads?: (serverId: string, toolName: string) => boolean,
 ): AttemptToolDefinition[] {
   const byIdentity = connectorActionBindingsByIdentity(bindings);
   // How a direct call of each tool is checked, so an update's paired read is
@@ -8792,6 +8810,12 @@ function installAttemptConnectorActionGatewayLifecycle(
     if (definition.lifecycle) {
       throw new Error(`Connector action tool already owns a lifecycle: ${definition.modelName}`);
     }
+    const onlyReads = bridgeListsOnlyReads?.(
+      definition.identity.serverId,
+      definition.identity.toolName,
+    )
+      ? { onlyReads: true as const }
+      : {};
     const call = binding
       ? binding.call
       : config!.connectionRef
@@ -8815,6 +8839,7 @@ function installAttemptConnectorActionGatewayLifecycle(
                 arguments_,
               ),
               defaultDecision: definition.approval === "human" ? "ask" : "allow",
+              ...onlyReads,
             };
           }
         : (approvalId: string, arguments_: unknown): ConnectorActionToolCall => ({
@@ -8830,6 +8855,7 @@ function installAttemptConnectorActionGatewayLifecycle(
             ),
             ...(legacyMcpApproval ? { approvalMode: "session_mcp" as const } : {}),
             defaultDecision: legacyMcpApproval ? "ask" : "allow",
+            ...onlyReads,
           });
     direct(definition.identity, call);
     return {
@@ -12577,6 +12603,19 @@ export class PrefixedMcpServer implements MCPServer {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * True when Opengeni's own in-process bridge (trusted code, for example
+   * Gmail, Calendar or a Nango integration) lists `toolName` (unprefixed) as
+   * only reading. A remote server's own hints never count, including a remote
+   * tool a bridge passes through.
+   */
+  bridgeListsOnlyReads(toolName: string): boolean {
+    if (this.inner instanceof PrefixedMcpServer) return false;
+    const inner = this.inner;
+    if (!isLocalMcpBridgeServer(inner) || !this.readOnlyTools.has(toolName)) return false;
+    return inner.bridge.toolSurface === "static_reviewed" || inner.definesTool?.(toolName) === true;
   }
 
   /** True when the wrapped local bridge supplies its own model-visible result copy. */

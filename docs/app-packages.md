@@ -487,7 +487,7 @@ added yet. Header actions: **New app**, and a ⋯ menu with **Install from file*
 (for people who can publish). Nothing installs on a click: choosing a ready-made app or a
 file opens one page or dialog first. A ready-made app opens its Enable page
 (`/workspaces/<id>/enable?app=<key>`, docs/agents.md#enable), the one place it
-is added, also from Get started and the first-run sidebar: the app's
+is added, also from the first-run sidebar: the app's
 description and a [preview](#preview), what it adds (the app, each Skill with
 its one line, automations added off), demo data when the package has some,
 and **Turn on**, which installs it with `installAppPackage` under the

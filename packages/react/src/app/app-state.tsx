@@ -2258,6 +2258,8 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           instructions: options?.instructions,
           installedSkillIds: options?.installedSkillIds,
           agent: options?.agent,
+          profile: options?.profile,
+          metadata: options?.metadata,
           omitWorkspaceResources: options?.omitWorkspaceResources,
           selectedTools,
           newSessionDraftToolPolicy: options?.newSessionDraftToolPolicy,
@@ -2846,16 +2848,16 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   // its workspace's new chat); go there while access revalidates, so the app
   // opens on it. Resolves once the destination is the current location.
   const completeOrganizationOnboarding = useCallback(
-    async (destination?: { workspaceId: string; sessionId?: string; page?: "get-started" }) => {
+    async (destination?: { workspaceId: string; sessionId?: string; agentSetup?: string }) => {
       const arrived = destination?.sessionId
         ? navigate({
             to: "/workspaces/$workspaceId/sessions/$sessionId",
             params: { workspaceId: destination.workspaceId, sessionId: destination.sessionId },
           })
-        : destination?.page === "get-started"
+        : destination?.agentSetup
           ? navigate({
-              to: "/workspaces/$workspaceId/get-started",
-              params: { workspaceId: destination.workspaceId },
+              // The ready-made agent's guided setup, as the Agents page opens it.
+              href: `/workspaces/${encodeURIComponent(destination.workspaceId)}/agents/setup?template=${encodeURIComponent(destination.agentSetup)}`,
             })
           : destination
             ? navigate({

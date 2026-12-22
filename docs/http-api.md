@@ -256,6 +256,11 @@ Session goals support `GET`, `PATCH`, and idempotent `DELETE` on
 session unless the client opts in with `?absent=null` (200 `null`). See
 [`goals.md`](goals.md).
 
+The `agentSetup` session metadata key is reserved for the Agents page's
+guided setup ([Agent setup kept on its chat](agents.md#agent-setup-kept-on-its-chat)):
+a chat created with it, and every chat it starts, works under that setup's
+Can use floor. Don't use the key for anything else.
+
 Scheduled tasks add `GET /v1/workspaces/:workspaceId/scheduled-tasks/attention`
 (failed runs and schedules blocked by an unusable account) and the owner-only
 `POST .../scheduled-tasks/:taskId/refresh-access`; see

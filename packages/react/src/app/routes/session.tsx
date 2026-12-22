@@ -475,6 +475,8 @@ const SessionPersonalInstructions = lazy(() =>
     default: module.SessionPersonalInstructions,
   })),
 );
+// A ready-made agent's setup chat ends in a review that turns it on (docs/agents.md).
+const AgentSetupReview = lazy(() => import("../components/agents/agent-setup-review"));
 const SessionCommands = lazy(() =>
   import("../../session-ui").then((module) => ({ default: module.SessionCommands })),
 );
@@ -5046,6 +5048,24 @@ function SessionChatPane(props: {
         },
       }
     : undefined;
+  // A guided setup's review sends its changed choices as an ordinary message.
+  const sendAgentSetupChange = async (text: string): Promise<string | null> => {
+    const chat = readChatSendContext();
+    if (chat.blocked) return chat.blocked;
+    if (chat.awaitingHuman) return "Answer the question above first.";
+    try {
+      await context.client.sendMessage(props.session.workspaceId, props.session.id, {
+        text,
+        ...chat.extras,
+        clientEventId: crypto.randomUUID(),
+      });
+      return null;
+    } catch (failure) {
+      return userErrorText(failure, "Try again.");
+    } finally {
+      await Promise.allSettled([props.onReloadSession(), props.queue.refresh()]);
+    }
+  };
   // An archived chat is read-only: there is nothing to retry or recover.
   const failureRecovery =
     !props.hasNewer &&
@@ -5367,6 +5387,16 @@ function SessionChatPane(props: {
                                       }
                                     />
                                   </LazyPart>
+                                  {props.session.metadata?.agentSetup && !readOnlyArchive ? (
+                                    <LazyPart fallback={null}>
+                                      <AgentSetupReview
+                                        key={`${context.accessContext?.subjectId ?? ""}:${props.session.id}`}
+                                        session={props.session}
+                                        events={props.events}
+                                        onSend={sendAgentSetupChange}
+                                      />
+                                    </LazyPart>
+                                  ) : null}
                                   {props.humanInput.requests.length > 0 &&
                                   props.session.status === "requires_action" ? (
                                     <div className="pb-1" data-human-input-timeline-surface="">
