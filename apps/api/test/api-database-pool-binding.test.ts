@@ -49,10 +49,12 @@ test("API binds the configured application pool, a dedicated readiness pool and 
   // probes judge (incident inc-prod-api-readiness-20261222).
   const dedicated = calls(nodes, "dedicatedDatabasePoolFor");
   expect(dedicated).toHaveLength(1);
-  expect(dedicated[0].arguments.map((arg: any) => text.slice(arg.start, arg.end))).toEqual([
-    "dbClient.db",
-    "1",
-  ]);
+  expect(
+    dedicated[0].arguments.slice(0, 2).map((arg: any) => text.slice(arg.start, arg.end)),
+  ).toEqual(["dbClient.db", "1"]);
+  expect(text.slice(dedicated[0].arguments[2].start, dedicated[0].arguments[2].end)).toContain(
+    'observeDatabaseCredentialEvents("api-readiness", observability)',
+  );
   const poolObserver = options.properties.find(
     (property: any) => property.key?.name === "poolObserver",
   );

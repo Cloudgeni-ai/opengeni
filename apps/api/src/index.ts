@@ -502,7 +502,9 @@ export async function startApi(options: StartApiOptions = {}) {
   // Readiness probes get one connection of their own, so they answer whether
   // this replica can reach a usable database even while every shared
   // connection is busy (AppDependencies.readinessDb). Opened on first probe.
-  const readinessDbClient = dedicatedDatabasePoolFor(dbClient.db, 1);
+  const readinessDbClient = dedicatedDatabasePoolFor(dbClient.db, 1, {
+    onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
+  });
   const readinessDb = readinessDbClient?.db ?? dbClient.db;
   const { app, routeDeps, renewBrowserHolds, stopBillingAutoTopUps } = createAppComposition(
     {

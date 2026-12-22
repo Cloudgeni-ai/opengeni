@@ -1284,13 +1284,19 @@ function eventDispatchDueAfterNewEvents(settleMs: number): SQL {
  * automation already due, and rewriting the row anyway made every delivery
  * that matched it wait for the one before it to commit.
  *
- * The rows are locked FOR KEY SHARE first, which concurrent deliveries share
- * but a dispatcher's claim (FOR UPDATE) does not: no claim can run between
- * this check and this delivery's commit, so a claim either finished before
- * (and the check sees the due time it left, cleared or not) or starts after
- * and sees this delivery's inbox rows. A claim is the only writer that clears
- * or postpones a due time a delivery could skip on; other deliveries only
- * bring it earlier.
+ * The rows are locked FOR KEY SHARE, which concurrent deliveries share but a
+ * dispatcher's claim (FOR UPDATE) does not: no claim can run between this
+ * check and this delivery's commit, so a claim either finished before (and
+ * the check sees the due time it left, cleared or not) or starts after and
+ * sees this delivery's inbox rows. Other deliveries only bring a due time
+ * earlier. Besides the claim, only a failed start's backoff
+ * (recordEventOccurrenceStartFailure) postpones it, and its lock doesn't wait
+ * for this one; the outcome is the same as when every delivery wrote the row,
+ * because that write kept a later due time it found (`coalesce`) as well.
+ * One statement, as the unconditional update was: `moves` is
+ * judged on the row version the lock returns (the newest committed one), and
+ * the update rereads the row it locks, so neither works from the statement's
+ * older snapshot.
  */
 async function moveEventDispatchDue(
   tx: Database,
@@ -1300,29 +1306,29 @@ async function moveEventDispatchDue(
 ): Promise<void> {
   if (taskIds.length === 0) return;
   const dueAt = eventDispatchDueAfterNewEvents(settleMs);
-  const uuidArray = (ids: string[]) => sql`${`{${[...ids].sort().join(",")}}`}::uuid[]`;
-  // A row lock returns, and evaluates `moves` on, the newest committed version.
-  const locked = await rawRows<{ task_id: string; moves: boolean }>(
-    tx,
-    sql`select settings.task_id, (${dueAt}) is distinct from settings.dispatch_due_at as moves
-      from scheduled_task_event_settings settings
-      where settings.workspace_id = ${workspaceId}::uuid and settings.task_id = any(${uuidArray(taskIds)})
-      order by settings.task_id
-      for key share`,
-  );
-  const moving = locked.filter((row) => row.moves).map((row) => row.task_id);
-  if (moving.length === 0) return;
-  // Locked in task order, so concurrent deliveries can't deadlock here.
+  const ids = sql`${`{${[...taskIds].sort().join(",")}}`}::uuid[]`;
+  // `locked` is read in full by the final select, so every row is locked
+  // even when none moves; the moving rows are then locked for the update in
+  // task order, so concurrent deliveries can't deadlock here.
   await tx.execute(
-    sql`update scheduled_task_event_settings settings
-      set dispatch_due_at = ${dueAt}, updated_at = now()
-      where settings.workspace_id = ${workspaceId}::uuid and settings.task_id in (
-        select settings.task_id from scheduled_task_event_settings settings
-        where settings.workspace_id = ${workspaceId}::uuid
-          and settings.task_id = any(${uuidArray(moving)})
-          and (${dueAt}) is distinct from settings.dispatch_due_at
+    sql`with locked as materialized (
+        select settings.task_id, (${dueAt}) is distinct from settings.dispatch_due_at as moves
+        from scheduled_task_event_settings settings
+        where settings.workspace_id = ${workspaceId}::uuid and settings.task_id = any(${ids})
         order by settings.task_id
-        for no key update)`,
+        for key share
+      ), moved as (
+        update scheduled_task_event_settings settings
+        set dispatch_due_at = ${dueAt}, updated_at = now()
+        where settings.workspace_id = ${workspaceId}::uuid and settings.task_id in (
+          select target.task_id from scheduled_task_event_settings target
+          where target.workspace_id = ${workspaceId}::uuid
+            and target.task_id in (select locked.task_id from locked where locked.moves)
+          order by target.task_id
+          for no key update)
+        returning settings.task_id
+      )
+      select (select count(*) from locked)::int as locked, (select count(*) from moved)::int as moved`,
   );
 }
 

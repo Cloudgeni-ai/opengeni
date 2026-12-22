@@ -3,6 +3,13 @@ import type { DatabasePoolObserver } from "./database";
 /** The metrics sink a pool observer reports to (an `Observability`). */
 export type DatabasePoolMetrics = {
   incrementCounter(input: { name: string; help?: string; labels?: Record<string, string> }): void;
+  /** Absent → no waiting gauge. */
+  incrementGauge?(input: {
+    name: string;
+    help?: string;
+    labels?: Record<string, string>;
+    amount?: number;
+  }): void;
   observeHistogram(input: {
     name: string;
     help?: string;
@@ -20,13 +27,26 @@ const POOL_SECONDS_BUCKETS = [
 /**
  * Pool wait and connection churn, so a slow first query can be attributed
  * and a pool that is running out of connections shows before requests fail.
- * `pool` names the process's pool (`api`, `worker`).
+ * `pool` names the process's pool (`api`, `worker`). The waiting gauge counts
+ * transactions that asked for a connection and have none yet: unlike the
+ * admission histogram, it keeps reporting a pool that admits nothing at all.
  */
 export function observeDatabasePool(
   metrics: DatabasePoolMetrics,
   pool: string,
 ): DatabasePoolObserver {
+  const waiting = (amount: number) =>
+    metrics.incrementGauge?.({
+      name: "opengeni_database_pool_transactions_waiting",
+      help: "Top-level transactions waiting for a pool connection (including BEGIN).",
+      labels: { pool },
+      amount,
+    });
   return (observation) => {
+    if (observation.kind === "transaction_waiting") {
+      waiting(1);
+      return;
+    }
     if (observation.kind === "connection_opened") {
       metrics.incrementCounter({
         name: "opengeni_database_pool_connections_opened_total",
@@ -42,6 +62,7 @@ export function observeDatabasePool(
       });
       return;
     }
+    waiting(-1);
     metrics.observeHistogram({
       name: "opengeni_database_pool_transaction_admission_seconds",
       help: "Time from starting a top-level transaction to its callback: pool wait, any connection open, and BEGIN.",

@@ -1901,6 +1901,7 @@ export {
   sessionListChangesFor,
   databaseListenConnectionFor,
   dedicatedDatabasePoolFor,
+  type DedicatedDatabasePoolOverrides,
   type DatabaseListenConnection,
   databasePoolOptions,
   databaseReconnectBackoffSeconds,
