@@ -65,7 +65,7 @@ import type { AppendEventInput } from "./event-append";
 import { mapEvent } from "./event-rows";
 import { GOAL_CONTINUATION_FAILURE_LOOKBACK } from "./goals";
 import { approvalRunStateSaveViolation } from "./run-state";
-import { pendingSteerExists } from "./turn-additions";
+import { pendingSteerExists } from "./pending-steer";
 import { metadataWithoutTurnDispatchAttempt, sessionEventPayloadRecord } from "./turn-metadata";
 import {
   type CanonicalTurnStartupMilestoneReceipt,

@@ -356,6 +356,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/list.ts",
   "packages/db/src/sessions/mcp-servers.ts",
   "packages/db/src/sessions/model-usage-settlements.ts",
+  "packages/db/src/sessions/pending-steer.ts",
   "packages/db/src/sessions/pending-tool-calls.ts",
   "packages/db/src/sessions/personal-state.ts",
   "packages/db/src/sessions/preclaim-failures.ts",

@@ -19,7 +19,7 @@ import {
   renderRealtimeHumanInputResponseContext,
 } from "../session-realtime-mirror";
 import { closePendingSessionToolCallsInTransaction } from "../session-tool-call-settlement";
-import { pendingSteerPromptId } from "../sessions/turn-additions";
+import { pendingSteerPromptId } from "../sessions/pending-steer";
 import { deleteSubscriptionCoreWaitersForTurns } from "../subscription-core/waiters";
 import { loadQueuedTurns } from "./queue-order";
 import type { QueuedTurnRow, SessionEventInsertWithPayload } from "./types";
