@@ -8,7 +8,7 @@ import {
   beginConnectorActionExecution,
   completeConnectorActionExecution,
   type ConnectorActionAttemptIdentity,
-  getSessionAgentChain,
+  getSessionCanUseChain,
   githubGatewayApprovalForRequest,
   resolveAttemptConnectorToolDecision,
   type Database,
@@ -16,6 +16,7 @@ import {
 } from "@opengeni/db";
 import {
   GITHUB_SENSITIVE_REQUEST_POLICY_NAME,
+  agentSetupCanUseRuleSets,
   agentToolPermissionSetsForEnforcement,
   githubSensitiveRequestDecision,
 } from "@opengeni/core";
@@ -79,6 +80,11 @@ export type GatewayReadDecider = (
   identity: GatewayDecisionIdentity,
   title: string,
 ) => Promise<Extract<GatewayDecision, { kind: "allow" } | { kind: "refuse" }>>;
+
+/** The agent setup floor for an ordinary Git push, or null where no setup applies. */
+export type GatewayPushFloor = (
+  identity: GatewayDecisionIdentity,
+) => Promise<"allow" | "ask" | "block" | null>;
 
 const DECISION_RANK = { allow: 0, ask: 1, block: 2 } as const;
 
@@ -153,12 +159,38 @@ async function sessionAgentRuleSets(
   db: Database,
   claims: PersonalGitHubGitBrokerClaims,
 ): Promise<AgentToolPermissionRuleInput[][]> {
-  return (
-    await getSessionAgentChain(db, {
-      workspaceId: claims.workspaceId,
-      sessionId: claims.sessionId,
-    })
-  ).flatMap((agent) => agentToolPermissionSetsForEnforcement(agent));
+  const { agents, setups } = await sessionCanUseRuleSets(db, claims);
+  return [...agents, ...setups];
+}
+
+async function sessionCanUseRuleSets(
+  db: Database,
+  claims: PersonalGitHubGitBrokerClaims,
+  setupsOnly = false,
+): Promise<{ agents: AgentToolPermissionRuleInput[][]; setups: AgentToolPermissionRuleInput[][] }> {
+  const chain = await getSessionCanUseChain(db, {
+    workspaceId: claims.workspaceId,
+    sessionId: claims.sessionId,
+    setupsOnly,
+  });
+  return {
+    agents: chain.agents.flatMap((agent) => agentToolPermissionSetsForEnforcement(agent)),
+    // An agent setup's chat takes a first look and changes nothing.
+    setups: agentSetupCanUseRuleSets(chain.setups).map((set) => set.rules),
+  };
+}
+
+/**
+ * The setup floor for an ordinary push (a new ref or a fast-forward), which
+ * otherwise goes on without a decision: null when no agent setup's chat is
+ * in the chain, so other chats push as before.
+ */
+export function databaseGatewayPushFloor(db: Database): GatewayPushFloor {
+  return async (identity) => {
+    // Only the setups: an ordinary push never loads the chat's agents.
+    const { setups } = await sessionCanUseRuleSets(db, identity.claims, true);
+    return setups.length > 0 ? agentGatewayFloor(setups, "ref_create") : null;
+  };
 }
 
 /** `gh` reads follow the chat's agents' Can use (see `agentsBlockEveryGitHubRead`). */
@@ -443,6 +475,8 @@ export async function inspectPersonalGitHubPush(input: {
   isAncestor: GitHubAncestryCheck;
   identity: GatewayDecisionIdentity;
   decide: GatewayDecider;
+  /** The agent setup floor for an ordinary push; absent or null: it goes on as before. */
+  pushFloor?: GatewayPushFloor | undefined;
 }): Promise<PushInspection> {
   const prefix = await readBodyPrefix(input.body, PUSH_INSPECTION_MAX_BYTES);
   const forwardBody = prefix.stream ?? prefix.bytes;
@@ -529,12 +563,20 @@ export async function inspectPersonalGitHubPush(input: {
       if (!fastForward) forced.push(update);
     }
   }
+  // An ordinary push (new refs, fast-forwards) is decided only where an
+  // agent setup's chat asks first or blocks it; the decider applies that floor.
+  let ordinary: ReceivePackCommand[] = [];
   if (deletions.length === 0 && forced.length === 0) {
-    return { kind: "forward", body: forwardBody, requestId: null };
+    const floor = input.pushFloor ? await input.pushFloor(input.identity) : null;
+    if (floor !== "ask" && floor !== "block") {
+      return { kind: "forward", body: forwardBody, requestId: null };
+    }
+    ordinary = request.commands.filter((command) => command.newOid !== ZERO_OID);
   }
   const parts = [
     ...deletions.map((command) => `delete ${refLabel(command.ref)}`),
     ...forced.map((command) => `force-push ${refLabel(command.ref)}`),
+    ...ordinary.map((command) => `push ${refLabel(command.ref)}`),
   ];
   const title = `${capitalize(parts.join(", "))} on ${input.repositoryFullName}`.slice(0, 240);
   const sensitive = [...deletions, ...forced].some(
@@ -561,6 +603,12 @@ export async function inspectPersonalGitHubPush(input: {
           from: command.oldOid,
           to: command.newOid,
         })),
+        ...ordinary.map((command) => ({
+          ref: command.ref,
+          change: "push",
+          from: command.oldOid,
+          to: command.newOid,
+        })),
       ],
     },
     title,
@@ -569,7 +617,7 @@ export async function inspectPersonalGitHubPush(input: {
   if (decision.kind === "run") {
     return { kind: "forward", body: forwardBody, requestId: decision.requestId };
   }
-  const asked = new Set([...deletions, ...forced].map((command) => command.ref));
+  const asked = new Set([...deletions, ...forced, ...ordinary].map((command) => command.ref));
   const reasons = new Map(
     request.commands.map((command) => [
       command.ref,

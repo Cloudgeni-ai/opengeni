@@ -6,6 +6,7 @@ import {
   ReadyMadeSetup,
 } from "@opengeni/contracts";
 import { agentTemplateByKey, agentTemplates } from "../src/index";
+import sharedCatalog from "../../../data/catalog/integrations-snapshot.json";
 
 describe("ready-made agents", () => {
   test("every content file is valid and in gallery order", () => {
@@ -17,6 +18,7 @@ describe("ready-made agents", () => {
       "incident-responder",
       "dependency-updater",
       "product-analyst",
+      "optimizer",
     ]);
   });
 
@@ -53,11 +55,16 @@ describe("ready-made agents", () => {
       pullRequests: true,
     },
     "incident-responder": {
-      names: ["When an alert arrives", "When someone posts in a Slack channel"],
+      names: [
+        "When an alert arrives",
+        "When someone posts in a Slack channel",
+        "Check the logs every morning",
+      ],
       pullRequests: false,
     },
     "dependency-updater": { names: ["Every Monday morning"], pullRequests: false },
     "product-analyst": { names: ["Every Monday morning"], pullRequests: false },
+    optimizer: { names: ["Every Monday morning"], pullRequests: false },
   };
   const PULL_REQUEST_EVENTS = /^pull_request|^issue_comment\.created$/u;
   for (const [key, expected] of Object.entries(SUGGESTED)) {
@@ -142,6 +149,26 @@ describe("ready-made agents", () => {
     expect(instructions).not.toContain("Review level");
   });
 
+  test("PR reviewer's verdict, table and counts cover only what it posts, first review and re-review alike", () => {
+    const template = agentTemplateByKey("pr-reviewer");
+    const instructions = template?.instructions ?? "";
+    expect(template?.setup?.posts).toBe("bugs");
+    // Filtered by What to post, nothing open reads as neutral, never an all-clear.
+    expect(instructions).toContain(
+      'When What to post limits what you post, write "✅ No findings at this level" instead of "✅ Looks good".',
+    );
+    expect(instructions).toContain(
+      "a table with one row per posted Critical and Bug finding still open",
+    );
+    expect(instructions).toContain(
+      "Base the verdict and counts on every posted finding still open.",
+    );
+    expect(instructions).not.toContain("Base the verdict and counts on every finding still open.");
+    // It still reviews everything and never merges.
+    expect(instructions).toContain("keep going after the first finding");
+    expect(instructions).toContain("Never merge");
+  });
+
   test("PR reviewer posts one scannable review: verdict heading, spaced summary, inline findings with fixes, folded evidence and nits", () => {
     const instructions = agentTemplateByKey("pr-reviewer")?.instructions ?? "";
     const step = (n: number) => {
@@ -176,7 +203,7 @@ describe("ready-made agents", () => {
     expect(post).toContain("No praise");
     // What only a person can do is a checklist, and the evidence is folded away.
     expect(post).toContain("**Before merge**: a task list (- [ ])");
-    expect(post).toContain("a table with one row per Critical and Bug finding still open");
+    expect(post).toContain("a table with one row per posted Critical and Bug finding still open");
     expect(post).toContain("<details><summary>What I checked</summary>");
     expect(post).toContain("what you did not run");
     expect(instructions).toContain("say what you need from them in the Before merge list.");
@@ -194,8 +221,8 @@ describe("ready-made agents", () => {
     const rereview = step(7);
     expect(rereview).toContain("On a re-review");
     expect(rereview).toContain("post only new findings");
-    // Earlier open findings still count, so a re-review never reads cleaner than the PR is.
-    expect(rereview).toContain("Base the verdict and counts on every finding still open.");
+    // Earlier open findings it posted still count, so a re-review never reads cleaner than the PR is.
+    expect(rereview).toContain("Base the verdict and counts on every posted finding still open.");
     // A question gets an answer in its thread, not another review.
     expect(instructions).toContain(
       "in the same thread for an inline comment, instead of posting a new review",
@@ -307,7 +334,7 @@ describe("ready-made agents", () => {
     expect(scanner?.instructions).toContain('"PR reviewer" agent');
   });
 
-  test("Incident responder listens for alerts and Slack reports and hands fixes to Bug fixer", () => {
+  test("Incident responder listens for alerts and Slack reports and opens the fix itself, never merging", () => {
     const responder = agentTemplateByKey("incident-responder");
     const triggers = responder?.suggestedTriggers.flatMap((suggestion) => suggestion.triggers);
     expect(triggers?.map((trigger) => trigger.source)).toEqual([
@@ -318,7 +345,22 @@ describe("ready-made agents", () => {
     expect(triggers?.[1]?.conditions).toEqual([
       { field: "data.in_thread", op: "equals", value: false },
     ]);
-    expect(responder?.instructions).toContain('"Bug fixer" agent');
+    expect(responder?.instructions).not.toContain('"Bug fixer" agent');
+    expect(responder?.instructions).toContain("open a pull request");
+    expect(responder?.instructions).toContain(
+      "on a new branch of your own, never the default branch",
+    );
+    expect(responder?.instructions).toContain("Never merge or deploy it.");
+    expect(responder?.instructions).toContain("don't call it fixed before a person merges it");
+    // Can use blocks merging only. Its own branch and PR come from its
+    // Instructions; other writes are limited by the repository's branch protection.
+    expect(responder?.toolPermissions).toEqual([
+      { connector: "github.com", tool: "merge_pull_request", permission: "block" },
+      { connector: "github.com", tool: "pull_request_merge", permission: "block" },
+    ]);
+    expect(
+      responder?.setup?.connections.find((connection) => connection.provider === "github.com")?.why,
+    ).toBe("Finds the cause and opens a PR with the fix.");
   });
 
   test("Dependency updater opens one pull request a week for PR reviewer", () => {
@@ -397,7 +439,40 @@ describe("ready-made agents", () => {
       "incident-responder": [],
       "dependency-updater": ["github.com"],
       "product-analyst": ["posthog.com"],
+      optimizer: [],
     });
+  });
+
+  test("job sources name real catalog connections people sign in to, and the clouds they read", () => {
+    const signIn = new Set(
+      (sharedCatalog.importRows as { domain: string; authKind: string }[])
+        .filter((row) => row.authKind !== "none")
+        .map((row) => row.domain),
+    );
+    for (const template of agentTemplates()) {
+      for (const source of template.setup?.sources ?? []) {
+        for (const provider of source.providers) {
+          expect({ template: template.key, source: source.label, provider, real: true }).toEqual({
+            template: template.key,
+            source: source.label,
+            provider,
+            real: signIn.has(provider),
+          });
+        }
+        expect(source.providers.length + source.clouds.length).toBeGreaterThan(0);
+      }
+    }
+    // The jobs that read cost, logs, traces, queries and alerts offer them up front.
+    const labels = (key: string) =>
+      agentTemplateByKey(key)?.setup?.sources.map((source) => source.label);
+    expect(labels("optimizer")).toEqual(["Cloud costs", "Logs and traces", "Query analytics"]);
+    expect(labels("incident-responder")).toEqual(["Alerts", "Logs and traces"]);
+    // Unknown fields stay out: a source is display data, not a rule.
+    expect(
+      ReadyMadeSetup.safeParse({
+        sources: [{ label: "Logs", why: "Reads logs.", providers: [], required: true }],
+      }).success,
+    ).toBe(false);
   });
 
   test("every line of what it won't do without asking is one of its own Can use rules", () => {

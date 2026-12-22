@@ -24,6 +24,7 @@ import { registerSidebarLayoutTools } from "./sidebar-layout-tools";
 import { enableMachineScreenControl, enrollmentAccess } from "../sandbox/screen-control";
 import { registerAgentCallTools } from "./agent-call-tools";
 import { registerNotificationTools } from "./notification-tools";
+import { registerAgentSetupTools } from "./agent-setup-tools";
 import { listEventSources as listSessionLinkEventSources } from "@opengeni/db";
 import { getAppServerManifest } from "@opengeni/db";
 import { appServerObjectKey, setupCardReader } from "@opengeni/contracts";
@@ -209,6 +210,7 @@ import {
   canonicalPublicOrigin,
   codemodeWorkspaceUrl,
   personalGitHubOffersWorkflowScope,
+  resolveFirstPartyMcpToolPolicy,
   servedSandboxBackends,
   sandboxSizeOffered,
   type Settings,
@@ -776,6 +778,12 @@ export type McpServerOptions = {
    */
   slackBotAvailable?: boolean | undefined;
   /**
+   * The bound session is a ready-made agent's guided setup chat, resolved by
+   * the route (`readyMadeAgentSetup`). Only such a chat lists
+   * `agent_setup_plan_save`; omitted, it isn't.
+   */
+  setupChat?: boolean | undefined;
+  /**
    * Native social providers a Nango-backed integration currently serves
    * (docs/nango.md). Their provider tools are not listed; calls are refused
    * either way.
@@ -1342,6 +1350,8 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
     private readonly selectedTools: ReadonlySet<FirstPartyMcpToolName> | null,
     private readonly appActions: { startedByPerson: boolean; fullAccess: boolean } | null = null,
     failureLog?: Pick<Observability, "error">,
+    /** A ready-made agent's guided setup chat: it lists `setupChatRequired` tools. */
+    private readonly setupChat = false,
   ) {
     super({ name: "opengeni", version: "1.0.0" }, failureLog);
     // Hidden aliases (FIRST_PARTY_MCP_TOOL_ALIASES): a call by a tool's former
@@ -1369,7 +1379,7 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
    */
   holdsSelectableTool(toolName: FirstPartyMcpToolName): boolean {
     const policy: FirstPartyToolAuthorization = FIRST_PARTY_TOOL_AUTHORIZATION[toolName];
-    if (policy.personSessionRequired) return false;
+    if (policy.personSessionRequired || policy.setupChatRequired) return false;
     const authorized =
       (policy.allOf?.every((permission) => hasPermission(this.grant.permissions, permission)) ??
         true) &&
@@ -1407,6 +1417,9 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
           this.appActions !== null &&
           (this.appActions.fullAccess ||
             (this.appActions.startedByPerson && this.selectedTools?.has(toolName) === true));
+      } else if (policy.setupChatRequired) {
+        // Part of the setup chat whatever its selection; no other chat lists it.
+        admitted = this.sessionId !== null && this.setupChat;
       } else {
         admitted =
           (!policy.sessionRequired || this.sessionId !== null) &&
@@ -1667,6 +1680,11 @@ export function buildOpenGeniMcpServer(
       fullAccess: appActions.fullAccess,
     },
     deps.observability,
+    // Within the deployment's tool ceiling, like every other tool, and only
+    // for a grant minted for the ordinary surface (it signs a selection).
+    options.setupChat === true &&
+      signedSelection !== undefined &&
+      resolveFirstPartyMcpToolPolicy(deps.settings).allowed.includes("agent_setup_plan_save"),
   );
   // One authority for everything this session does as a person: the app
   // action tools, and the session tools' chats in other workspaces, which
@@ -1750,6 +1768,20 @@ export function buildOpenGeniMcpServer(
           const { subjectId } = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
           return subjectId ? { accountId: grant.accountId, subjectId } : null;
         }),
+      json,
+    });
+  }
+  // A ready-made agent's setup chat saves its plan (agent-setup-tools.ts);
+  // no other chat lists the tool.
+  if (sessionId !== null) {
+    registerAgentSetupTools({
+      server,
+      deps,
+      grant,
+      sessionId,
+      authorize: async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
       json,
     });
   }

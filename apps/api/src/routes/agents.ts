@@ -14,6 +14,19 @@
  */
 
 import {
+  ActivateAgentSetupRequest,
+  ActivateAgentSetupResponse,
+  agentSetupRecordOf,
+  agentSetupRemovesAccess,
+  AgentSetupResponse,
+  UpdateAgentSetupRequest,
+  type AgentSetup,
+  type AgentSetupChoice,
+  type AgentSetupErrorCode,
+  type AgentSetupRecord,
+  type AgentTemplate,
+  type AgentToolPermissionRule,
+  type ScheduledTask,
   agentCloudIdentitiesFrom,
   AgentChatsFilter,
   AgentListFilter,
@@ -46,12 +59,15 @@ import {
 } from "@opengeni/contracts";
 import {
   AgentEditRefusedError,
+  AgentClaimLostError,
   AgentLimitError,
   AgentPrivateOwnerError,
   createAgent,
   deleteAgent,
   getAgent,
   getAgentLearningSettings,
+  getScheduledTaskIncludingDeleted,
+  scheduledTaskScheduleRegistration,
   getSessionForSubject,
   getSlackAgent,
   getWorkspace,
@@ -62,11 +78,22 @@ import {
   listSlackInstallationBindings,
   putAgentSlackInstall,
   requestSetupConnection,
+  setSessionAgentSetupFields,
   updateAgent,
+  updateSessionAgentSetupWithEvent,
   type AgentRecord,
   type AgentSlackInstallRecord,
+  type Database,
 } from "@opengeni/db";
 import {
+  AgentSetupTooManyRulesError,
+  ScheduledTaskSyncError,
+  agentSetupAgentId,
+  agentSetupAgentRules,
+  agentSetupInstructions,
+  agentSetupPosts,
+  agentSetupRunPrompt,
+  agentSetupTriggerTaskId,
   agentModelSettingForSave,
   agentReasoningEffortOf,
   agentTemplateByKey,
@@ -96,8 +123,10 @@ import {
   setupReadinessForMany,
   templateTriggerUsesGitHubEvents,
   hasPermission,
+  scheduledTaskTimeZoneProblem,
 } from "@opengeni/core";
 import type { Context, Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
@@ -105,7 +134,7 @@ import { agentCloudIdentitiesForSave, agentCloudIdentityChoices } from "../agent
 import { agentRepositoriesForSave, workspaceRepositoryCatalog } from "../agent-repositories";
 import { ApiHttpError } from "../http/api-error";
 import { personLabel } from "../mcp/notification-tools";
-import { parseRequestJson } from "../http/request-body";
+import { parseRequestJson, readRequestJson } from "../http/request-body";
 import { ensureAgentMemoryCollection } from "../integrations/agent-memory-collection";
 import {
   agentHomeIsPersonalWorkspace,
@@ -116,11 +145,58 @@ import {
   type AgentSlackNameRefusal,
 } from "../integrations/agent-slack-availability";
 import { slackAgentInstallationFor } from "../integrations/slack-agent-create";
+import { publishDurableSessionEvents } from "@opengeni/events";
 import { PublicSetupRateLimiter } from "./managed-onboarding";
+import { createScheduledTaskForRequest } from "./scheduled-tasks";
 import { requireUsableSessionAvatar } from "./session-avatar";
 import { postSlackAgentIntro, slackAgentChannelList } from "./slack-agents";
 
 type Home = { accountId: string; workspaceId: string };
+
+/** A setup cadence's rules the review writes as a calendar schedule, in its time zone. */
+const CALENDAR_CADENCE_FREQUENCIES: ReadonlySet<string> = new Set(["daily", "weekdays", "weekly"]);
+
+/**
+ * A scheduled task's calendar schedule has no day of month yet, so a monthly
+ * cadence would be saved without its day and run every day: refused instead.
+ */
+const MONTHLY_SCHEDULE_UNSUPPORTED =
+  "A monthly schedule can't be set up yet. Choose a weekly or daily one.";
+
+/**
+ * Refuse (422) a setup schedule the scheduler can't run as chosen: monthly,
+ * or a calendar rule in a time zone it doesn't know (its own check). Only the
+ * rules the review writes as a calendar schedule (toScheduleSpec) name a time
+ * zone the scheduler reads.
+ */
+function requireSetupScheduleRunnable(choice: AgentSetupChoice): void {
+  const cadence = choice.when.kind === "schedule" ? choice.when.cadence : null;
+  if (!cadence) return;
+  const frequency = (cadence.rule as { frequency?: unknown } | null | undefined)?.frequency;
+  const problem =
+    frequency === "monthly"
+      ? MONTHLY_SCHEDULE_UNSUPPORTED
+      : CALENDAR_CADENCE_FREQUENCIES.has(frequency as string) &&
+          typeof cadence.timeZone === "string"
+        ? scheduledTaskTimeZoneProblem(cadence.timeZone)
+        : null;
+  if (problem) {
+    throw new ApiHttpError(422, { code: "validation_failed", message: problem, retryable: false });
+  }
+}
+
+/** A monthly setup: its saved choice, or the trigger sent with a day of month. */
+function monthlySetupTrigger(choice: AgentSetupChoice, trigger: Record<string, unknown>): boolean {
+  const cadence = choice.when.kind === "schedule" ? choice.when.cadence : null;
+  if ((cadence?.rule as { frequency?: unknown } | undefined)?.frequency === "monthly") return true;
+  const schedule = trigger.schedule;
+  return (
+    typeof schedule === "object" &&
+    schedule !== null &&
+    (schedule as Record<string, unknown>).type === "calendar" &&
+    (schedule as Record<string, unknown>).daysOfMonth !== undefined
+  );
+}
 
 type RequestContext = {
   access: AccessGrantAuthorization;
@@ -211,6 +287,79 @@ async function ensureAgentMemory(
       ),
   );
   return updated;
+}
+
+/**
+ * A guided setup's trigger request as the server saves it: an automation
+ * that starts a new chat with the setup's agent, visible like the agent,
+ * whose prompt ends with the Slack update when the setup posts one, and
+ * whose fixed Opengeni bot destination is the setup's chosen channel.
+ */
+export function agentSetupTriggerRequest(
+  trigger: Record<string, unknown>,
+  input: {
+    agent: Pick<AgentRecord, "id" | "visibility">;
+    sessionId: string;
+    choice: AgentSetupChoice;
+  },
+): Record<string, unknown> {
+  const agentConfig =
+    typeof trigger.agentConfig === "object" && trigger.agentConfig !== null
+      ? (trigger.agentConfig as Record<string, unknown>)
+      : {};
+  const metadata =
+    typeof trigger.metadata === "object" && trigger.metadata !== null
+      ? (trigger.metadata as Record<string, unknown>)
+      : {};
+  const updates = input.choice.updates;
+  const { targetSessionId: _targetSessionId, ...rest } = trigger;
+  return {
+    ...rest,
+    runMode: "new_session_per_run",
+    visibility: input.agent.visibility === "private" ? "private" : "workspace",
+    metadata: { ...metadata, agentSetupSessionId: input.sessionId },
+    agentConfig: {
+      ...agentConfig,
+      agentId: input.agent.id,
+      prompt: agentSetupRunPrompt(
+        typeof agentConfig.prompt === "string" ? agentConfig.prompt : "",
+        updates,
+      ),
+      ...(updates?.slackBotConnectionId && updates.slackBotChannelId
+        ? {
+            slackBotConnectionId: updates.slackBotConnectionId,
+            slackBotChannelId: updates.slackBotChannelId,
+          }
+        : {}),
+    },
+  };
+}
+
+/** A setup's trigger as read, including one removed since (`deletedAt`). */
+type SetupTrigger = ScheduledTask & { deletedAt: string | null };
+
+/** Why a setup's trigger couldn't be added, in words a person can act on, with its code. */
+function agentSetupTriggerError(error: unknown): { message: string; code?: string } {
+  if (error instanceof ScheduledTaskSyncError) {
+    return {
+      message: "Its trigger's schedule couldn't be saved. Turn it on again to retry.",
+      code: "schedule_sync_failed",
+    };
+  }
+  if (error instanceof ApiHttpError) {
+    const code = typeof error.details?.code === "string" ? error.details.code : error.code;
+    return { message: error.message, code };
+  }
+  if (error instanceof HTTPException) {
+    return { message: error.message || "Its trigger couldn't be added." };
+  }
+  if (error instanceof MissingPermissionRefusal) {
+    return {
+      message: "You can't add automations in this workspace, so its trigger isn't on.",
+      code: "missing_permission",
+    };
+  }
+  return { message: "Its trigger couldn't be added. Add it on the agent's page." };
 }
 
 export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
@@ -402,7 +551,10 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post(base, async (c) => {
     const context = await requestContext(c, "sessions:create");
     const request = await parseRequestJson(c, CreateAgentRequest);
-    return c.json(await agentBody(context, await createAgentFor(context, request, null)), 201);
+    return c.json(
+      await agentBody(context, (await createAgentFor(context, request, null)).agent),
+      201,
+    );
   });
 
   // --- Ready-made agents ("Add an agent") --------------------------------
@@ -443,7 +595,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       ...(overrides.repositories ? { repositories: overrides.repositories } : {}),
     });
     return c.json(
-      await agentBody(context, await createAgentFor(context, request, template.key)),
+      await agentBody(context, (await createAgentFor(context, request, template.key)).agent),
       201,
     );
   });
@@ -587,7 +739,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     context: RequestContext,
     request: z.output<typeof CreateAgentRequest>,
     templateKey: string | null,
-  ): Promise<AgentRecord> {
+    options: { id?: string; claim?: (tx: Database) => Promise<boolean> } = {},
+  ): Promise<{ agent: AgentRecord; created: boolean }> {
     const { grant, viewer, home } = context;
     const access = agentVisibilityRecord(request.visibility);
     if (access.organizationAccess) requireOrganizationAccessAdmin(context);
@@ -614,7 +767,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
     if (access.visibility === "workspace") {
       const refusal = await agentSlackNameRefusal(deps, home, {
-        agentId: null,
+        // An agent added under a fixed id (a guided setup) doesn't clash with itself.
+        agentId: options.id ?? null,
         name: request.name,
       });
       if (refusal) throw slackNameError(refusal);
@@ -645,10 +799,13 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         problem: cloudIdentities.problem,
       });
     }
-    let created: AgentRecord;
+    let created: { agent: AgentRecord; created: boolean };
     try {
-      created = (
-        await createAgent(db, home, {
+      created = await createAgent(
+        db,
+        home,
+        {
+          ...(options.id ? { id: options.id } : {}),
           visibility: access.visibility,
           ownerSubjectId: access.visibility === "private" ? viewer.subjectId : null,
           organizationAccess: access.organizationAccess,
@@ -669,8 +826,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           sourceSessionId: request.sourceSessionId,
           createdBySubjectId: viewer.subjectId,
           maxPerWorkspace: AGENTS_PER_WORKSPACE_MAX,
-        })
-      ).agent;
+        },
+        options.claim ? { claim: options.claim } : {},
+      );
     } catch (error) {
       if (error instanceof AgentLimitError) {
         throw agentError(409, "agent_limit_reached", error.message);
@@ -678,13 +836,485 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       throw privateOwnerError(error);
     }
     // Read it back with where it is available in Slack.
-    await ensureAgentInLinkedSlack(deps, home, created);
-    return await ensureAgentMemory(
-      deps,
-      context,
-      (await getAgent(db, home, created.id)) ?? created,
-    );
+    await ensureAgentInLinkedSlack(deps, home, created.agent);
+    return {
+      agent: await ensureAgentMemory(
+        deps,
+        context,
+        (await getAgent(db, home, created.agent.id)) ?? created.agent,
+      ),
+      created: created.created,
+    };
   }
+
+  // --- Guided setup (docs/agents.md, "Guided setup from the Agents page") --
+
+  /**
+   * A guided setup is kept on its chat (`metadata.agentSetup`). Reading it
+   * needs what reading the chat needs; changing it or turning its agent on is
+   * for the person who started the chat, never an agent's own credentials.
+   */
+  const setupBase = "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup";
+
+  function setupError(status: number, code: AgentSetupErrorCode, message: string): ApiHttpError {
+    return new ApiHttpError(status, {
+      code: status === 409 ? "conflict" : status === 404 ? "not_found" : "validation_failed",
+      message,
+      // Repeating the same request fails the same way: read the setup again first.
+      retryable: false,
+      details: { code },
+    });
+  }
+
+  async function requireSetupChat(
+    c: Context,
+    context: RequestContext,
+    change: boolean,
+  ): Promise<{ sessionId: string; record: AgentSetupRecord }> {
+    const sessionId = z.string().uuid().safeParse(c.req.param("sessionId"));
+    const subjectId = context.grant.subjectId;
+    const session =
+      sessionId.success && subjectId
+        ? await getSessionForSubject(db, context.home.workspaceId, sessionId.data, subjectId)
+        : null;
+    const record = session ? agentSetupRecordOf(session.metadata) : null;
+    if (!session || !record) {
+      throw setupError(404, "agent_setup_not_found", "This chat isn't an agent setup.");
+    }
+    if (
+      change &&
+      (context.grant.principalKind === "agent_attempt" || session.createdBy.subjectId !== subjectId)
+    ) {
+      throw forbidden("Only the person who started this setup can change it or turn it on.");
+    }
+    return { sessionId: session.id, record };
+  }
+
+  /** Sets keys of the setup's record while `expect` holds, and tells its open views. */
+  async function saveSetup(
+    context: RequestContext,
+    sessionId: string,
+    set: Record<string, unknown>,
+    expect?: Record<string, number | boolean | null>,
+    stamp?: string,
+  ): Promise<boolean> {
+    const events = await updateSessionAgentSetupWithEvent(db, {
+      workspaceId: context.home.workspaceId,
+      sessionId,
+      set,
+      expect,
+      stamp,
+    });
+    if (!events) return false;
+    await publishDurableSessionEvents(deps.bus, context.home.workspaceId, sessionId, events);
+    return true;
+  }
+
+  /**
+   * The setup's one trigger, under its fixed id: the task that stands, or
+   * the one the person removed since (never added again), or else saved now.
+   * Nothing undoes a saved trigger (its schedule, if it can't be registered
+   * now, is registered by the scheduler later), so whatever a Turn on reads
+   * or saves stays, and Turn ons from any number of views, at any time,
+   * agree on the one task. `trigger` null with `triggerError` when nothing
+   * was saved (permission, consent, a limit, an invalid trigger), so the
+   * next Turn on tries again.
+   */
+  async function addSetupTrigger(
+    c: Context,
+    context: RequestContext,
+    input: { taskId: string; request: Record<string, unknown> },
+  ): Promise<{
+    trigger: SetupTrigger | null;
+    triggerCreated: boolean;
+    triggerError: { message: string; code?: string } | null;
+  }> {
+    const workspaceId = context.home.workspaceId;
+    const existing = await getScheduledTaskIncludingDeleted(db, workspaceId, input.taskId);
+    if (existing) return { trigger: existing, triggerCreated: false, triggerError: null };
+    try {
+      const authorization = await requireAccessGrantAuthorization(
+        c,
+        deps,
+        workspaceId,
+        "scheduled_tasks:manage",
+      );
+      const trigger = await createScheduledTaskForRequest(c, deps, authorization, input.request, {
+        id: input.taskId,
+        keepOnSyncFailure: true,
+      });
+      return { trigger: { ...trigger, deletedAt: null }, triggerCreated: true, triggerError: null };
+    } catch (error) {
+      // A failed read is thrown: saying nothing was saved could be false.
+      const now = await getScheduledTaskIncludingDeleted(db, workspaceId, input.taskId);
+      if (now) {
+        // Saved: by another view first (this one's save then conflicted), or
+        // by this one, whose sync then failed outside its transaction (the
+        // registration entry saved with it has the scheduler register it).
+        return {
+          trigger: now,
+          triggerCreated: error instanceof ScheduledTaskSyncError,
+          triggerError: null,
+        };
+      }
+      const triggerError = agentSetupTriggerError(error);
+      deps.observability?.warn("Agent setup trigger could not be added", {
+        workspaceId,
+        taskId: input.taskId,
+        errorName: error instanceof Error ? error.name : typeof error,
+        ...(triggerError.code ? { code: triggerError.code } : {}),
+      });
+      return { trigger: null, triggerCreated: false, triggerError };
+    }
+  }
+
+  /** The ready-made agent's Can use for a choice, or a 422 past an agent's rule limit. */
+  function setupAgentRules(
+    template: AgentTemplate,
+    choice: AgentSetupChoice,
+  ): AgentToolPermissionRule[] {
+    try {
+      return agentSetupAgentRules(template.toolPermissions, choice);
+    } catch (error) {
+      if (error instanceof AgentSetupTooManyRulesError) {
+        throw setupError(422, "agent_setup_too_many_rules", error.message);
+      }
+      throw error;
+    }
+  }
+
+  async function setupView(
+    context: RequestContext,
+    sessionId: string,
+    record: AgentSetupRecord,
+    known: { agent?: AgentRecord | null; trigger?: SetupTrigger | null } = {},
+  ): Promise<AgentSetup> {
+    const readyMade = record.templateKey !== null && !!agentTemplateByKey(record.templateKey);
+    const agentId = readyMade ? agentSetupAgentId(sessionId) : null;
+    const triggerTaskId = agentSetupTriggerTaskId(sessionId, record.triggerAttempt);
+    // Read from the trigger itself, never from a note beside it: added once
+    // its task is saved, and still added (not added again) once removed.
+    const [agent, trigger] = await Promise.all([
+      !agentId
+        ? null
+        : known.agent !== undefined
+          ? known.agent
+          : getAgent(db, context.home, agentId),
+      !agentId
+        ? null
+        : known.trigger !== undefined
+          ? known.trigger
+          : getScheduledTaskIncludingDeleted(db, context.home.workspaceId, triggerTaskId),
+    ]);
+    // Where its schedule stands with the scheduler, from its registration entry.
+    const registration =
+      trigger && !trigger.deletedAt
+        ? await scheduledTaskScheduleRegistration(db, context.home.workspaceId, triggerTaskId)
+        : "registered";
+    return {
+      sessionId,
+      templateKey: record.templateKey,
+      describe: record.describe,
+      choice: record.choice,
+      plan: record.plan,
+      revision: record.revision,
+      active: record.activatedRevision !== null || record.agentAdded,
+      agentId,
+      agentAdded: agent !== null,
+      triggerAdded: trigger !== null,
+      triggerTaskId: trigger && !trigger.deletedAt ? triggerTaskId : null,
+      triggerPending: registration === "pending",
+      triggerFailed: registration === "failed",
+    };
+  }
+
+  app.get(setupBase, async (c) => {
+    const context = await requestContext(c, "sessions:read");
+    c.header("cache-control", "private, no-store");
+    const { sessionId, record } = await requireSetupChat(c, context, false);
+    return c.json(AgentSetupResponse.parse({ setup: await setupView(context, sessionId, record) }));
+  });
+
+  /**
+   * Saves a changed choice or plan, at the revision the reader saw, for every
+   * view of the chat; what a save leaves out stays. Once on, the agent's own
+   * page changes it.
+   */
+  app.put(setupBase, async (c) => {
+    const context = await requestContext(c, "sessions:create");
+    const { sessionId, record } = await requireSetupChat(c, context, true);
+    const request = await parseRequestJson(c, UpdateAgentSetupRequest);
+    // A client that predates `posts` or `plan` leaves it out: keep the stored one.
+    const sent = (await readRequestJson(c)) as { choice?: object; plan?: unknown };
+    const alreadyOn = () =>
+      setupError(
+        409,
+        "agent_setup_already_on",
+        "This agent is on, so its setup can't change here. Change it on the agent's page.",
+      );
+    if (record.activatedRevision !== null || record.agentAdded) throw alreadyOn();
+    // A Turn on still adding the agent (or one that failed after adding it)
+    // hasn't noted it yet: the agent's own page changes it from here.
+    if (record.templateKey && (await getAgent(db, context.home, agentSetupAgentId(sessionId)))) {
+      throw alreadyOn();
+    }
+    const choice: AgentSetupChoice = !request.choice
+      ? record.choice
+      : sent.choice && Object.hasOwn(sent.choice, "posts")
+        ? request.choice
+        : { ...request.choice, posts: record.choice.posts };
+    const plan = Object.hasOwn(sent, "plan") ? request.plan || null : record.plan;
+    const template = record.templateKey ? agentTemplateByKey(record.templateKey) : undefined;
+    if (!request.choice && !Object.hasOwn(sent, "plan")) {
+      throw new ApiHttpError(400, {
+        code: "validation_failed",
+        message: "Send a choice, a plan or both.",
+        retryable: false,
+      });
+    }
+    // Only a ready-made agent's Turn on adds a plan; a described one's chat adds its agent itself.
+    if (!template && Object.hasOwn(sent, "plan") && plan !== null) {
+      throw setupError(
+        422,
+        "agent_setup_not_ready_made",
+        "Only a ready-made agent's setup keeps a plan; this chat adds its agent itself.",
+      );
+    }
+    if (template) setupAgentRules(template, choice);
+    // A schedule the scheduler can't run as chosen is refused here, rather
+    // than at Turn on.
+    if (request.choice) requireSetupScheduleRunnable(choice);
+    const next: AgentSetupRecord = {
+      ...record,
+      choice,
+      plan,
+      revision: request.expectedRevision + 1,
+    };
+    const saved =
+      request.expectedRevision === record.revision &&
+      (await saveSetup(
+        context,
+        sessionId,
+        { choice: next.choice, plan: next.plan, revision: next.revision },
+        { revision: request.expectedRevision, activatedRevision: null },
+        // A plan the chat wrote before this may count on what it takes away.
+        agentSetupRemovesAccess(record.choice, choice) ? "accessRemovedAt" : undefined,
+      ));
+    if (!saved) {
+      if ((await requireSetupChat(c, context, true)).record.activatedRevision !== null) {
+        throw alreadyOn();
+      }
+      throw setupError(
+        409,
+        "agent_setup_revision_conflict",
+        "This setup was changed in another window. Reload to see the change.",
+      );
+    }
+    return c.json(AgentSetupResponse.parse({ setup: await setupView(context, sessionId, next) }));
+  });
+
+  /**
+   * Turn on a ready-made agent's setup. The first call fixes the choice at
+   * its revision (later changes are refused), then adds its agent, once,
+   * under the id the chat fixes, with the chosen tools, scope and approvals;
+   * then, when the request carries one, its one trigger. Again, from any
+   * view, it finds the same agent and adds nothing twice; a trigger removed
+   * since isn't added back. A trigger that fails leaves the agent on, says
+   * why, and is retried by the next call.
+   */
+  app.post(`${setupBase}/activate`, async (c) => {
+    const context = await requestContext(c, "sessions:create");
+    const setup = await requireSetupChat(c, context, true);
+    const { sessionId } = setup;
+    let record = setup.record;
+    const request = await parseRequestJson(c, ActivateAgentSetupRequest);
+    const conflict = () =>
+      setupError(
+        409,
+        "agent_setup_revision_conflict",
+        "This setup was changed in another window. Check it again before turning it on.",
+      );
+    if (request.expectedRevision !== record.revision) throw conflict();
+    // The plan the person saw, so a view that doesn't show it can't turn it
+    // on. Once fixed (with its revision), the plan can't change: a later call
+    // (a trigger retried, another view) needn't name it.
+    if (record.activatedRevision === null && (request.plan || null) !== record.plan) {
+      throw setupError(
+        409,
+        "agent_setup_revision_conflict",
+        "This setup's plan isn't the one shown. Check it again before turning it on.",
+      );
+    }
+    const template = record.templateKey ? agentTemplateByKey(record.templateKey) : undefined;
+    if (!template) {
+      throw setupError(
+        422,
+        "agent_setup_not_ready_made",
+        "Only a ready-made agent's setup turns on here; this chat adds its agent itself.",
+      );
+    }
+    if (record.activatedRevision === null) {
+      // Checked again before anything is added: a choice saved with the
+      // chat (not through the PUT) may name a schedule the scheduler can't
+      // run, and refused now, it can still be changed.
+      requireSetupScheduleRunnable(record.choice);
+      setupAgentRules(template, record.choice);
+      // Fix the choice: from here the agent and trigger come from it alone.
+      const fixed = await saveSetup(
+        context,
+        sessionId,
+        { activatedRevision: record.revision },
+        { revision: record.revision, activatedRevision: null },
+      );
+      if (fixed) record = { ...record, activatedRevision: record.revision };
+      else {
+        // Another view turned it on at the same revision, or changed it first.
+        record = (await requireSetupChat(c, context, true)).record;
+        if (record.activatedRevision === null || record.revision !== request.expectedRevision) {
+          throw conflict();
+        }
+      }
+    }
+    const { choice } = record;
+    // Everything below is for this revision's choice and plan, and lands
+    // only while the setup is still at it: an edit accepted meanwhile (after
+    // a failed view reopened the choice) wins, and this Turn on adds nothing.
+    const { revision } = record;
+    const agentId = agentSetupAgentId(sessionId);
+    let agent = await getAgent(db, context.home, agentId);
+    let agentCreated = false;
+    if (!agent) {
+      if (record.agentAdded) {
+        throw setupError(
+          409,
+          "agent_setup_agent_removed",
+          "This setup's agent was removed. Start a new setup to add it again.",
+        );
+      }
+      let added: Awaited<ReturnType<typeof createAgentFor>>;
+      try {
+        added = await createAgentFor(
+          context,
+          CreateAgentRequest.parse({
+            name: request.name ?? template.name,
+            description: template.description,
+            avatar: template.avatar,
+            visibility: "workspace",
+            // Shared agents added in the app stay editable by everyone (docs/agents.md).
+            editAccess: "everyone",
+            instructions: agentSetupInstructions(
+              template.instructions,
+              choice.scope,
+              agentSetupPosts(template.setup?.posts, choice.posts),
+              record.plan,
+            ),
+            memoryEnabled: template.memoryEnabled,
+            toolPermissions: setupAgentRules(template, choice),
+            skills: template.skills,
+            repositories: choice.repositories,
+            sourceSessionId: sessionId,
+          }),
+          template.key,
+          {
+            id: agentId,
+            // Added with its agent, in one transaction, or neither is.
+            claim: (tx) =>
+              setSessionAgentSetupFields(tx, {
+                workspaceId: context.home.workspaceId,
+                sessionId,
+                set: { agentAdded: true, activatedRevision: revision },
+                expect: { revision, agentAdded: false },
+              }),
+          },
+        );
+      } catch (error) {
+        if (error instanceof AgentClaimLostError) {
+          // Changed since it was read, or (at the same revision) its agent
+          // was added and removed since.
+          const now = (await requireSetupChat(c, context, true)).record;
+          if (now.revision === revision && now.agentAdded) {
+            throw setupError(
+              409,
+              "agent_setup_agent_removed",
+              "This setup's agent was removed. Start a new setup to add it again.",
+            );
+          }
+          throw conflict();
+        }
+        // The agent couldn't be added (for example a chosen repository the
+        // person can't use): unfix the choice so it can be changed and turned
+        // on again, unless another view has added the agent meanwhile. If it
+        // was saved before a later step failed, its claim noted it already.
+        if (record.activatedRevision !== null) {
+          const exists = await getAgent(db, context.home, agentId).catch(() => undefined);
+          if (exists === null) {
+            await saveSetup(
+              context,
+              sessionId,
+              { activatedRevision: null },
+              { activatedRevision: record.activatedRevision, agentAdded: false },
+            ).catch(() => false);
+          } else if (exists) {
+            // Open views read it again (best effort: they also read it on focus).
+            await saveSetup(context, sessionId, {}).catch(() => false);
+          }
+        }
+        throw error;
+      }
+      agent = added.agent;
+      agentCreated = added.created;
+    }
+    if (agentCreated) {
+      record = { ...record, agentAdded: true, activatedRevision: revision };
+      // Open views read the setup again (best effort: they also read it on focus).
+      await saveSetup(context, sessionId, {}).catch(() => false);
+    } else if (!record.agentAdded) {
+      // Added by another view: this one goes on only for the same revision
+      // (noting it, for an agent added without its note). Once noted, the
+      // setup can't change, so its trigger below comes from this choice.
+      const noted = await saveSetup(
+        context,
+        sessionId,
+        { agentAdded: true, activatedRevision: revision },
+        { revision },
+      );
+      if (!noted) throw conflict();
+      record = { ...record, agentAdded: true, activatedRevision: revision };
+    }
+    let triggerCreated = false;
+    let triggerError: { message: string; code?: string } | null = null;
+    let trigger: SetupTrigger | null | undefined;
+    const triggerRequest = choice.when.kind !== "manual" ? request.trigger : null;
+    if (triggerRequest && monthlySetupTrigger(choice, triggerRequest)) {
+      // Nothing is saved: it would run every day.
+      triggerError = { message: MONTHLY_SCHEDULE_UNSUPPORTED, code: "validation_failed" };
+    } else if (triggerRequest) {
+      ({ trigger, triggerCreated, triggerError } = await addSetupTrigger(c, context, {
+        taskId: agentSetupTriggerTaskId(sessionId, record.triggerAttempt),
+        request: agentSetupTriggerRequest(triggerRequest, { agent, sessionId, choice }),
+      }));
+      // Open views read the setup again and see its trigger (best effort:
+      // they also read it on focus).
+      if (triggerCreated) await saveSetup(context, sessionId, {}).catch(() => false);
+    }
+    // A trigger saved whose schedule is still registering isn't an error:
+    // the setup's triggerPending says so, and the scheduler finishes it.
+    const view = await setupView(context, sessionId, record, {
+      agent,
+      ...(trigger !== undefined ? { trigger } : {}),
+    });
+    return c.json(
+      ActivateAgentSetupResponse.parse({
+        setup: view,
+        agent: agentVisibleTo(context.viewer, agent)
+          ? agentView(agent, await viewContext(context, [agent]))
+          : null,
+        agentCreated,
+        triggerCreated,
+        triggerError,
+      }),
+    );
+  });
 
   app.patch(`${base}/:agentId`, async (c) => {
     const context = await requestContext(c, "sessions:create");

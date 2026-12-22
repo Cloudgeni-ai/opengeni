@@ -38,6 +38,7 @@ import {
   latestPersonalInstructionsContext,
   latestRepositorySkillsContext,
   latestSkillCatalogContext,
+  latestKnowledgeHintsContext,
   latestWorkspaceFilesystemContext,
   latestWorkspaceGovernanceContext,
   readAgentInstructionsContext,
@@ -47,6 +48,7 @@ import {
   readSkillCatalogUpdateContext,
   readSessionInstructionsContext,
   readSkillUpdatesContext,
+  readKnowledgeHintsContext,
   readWorkspaceFilesystemContext,
   readWorkspaceGovernanceContext,
   resourceMountPath,
@@ -2052,6 +2054,7 @@ function isPortableRetentionCandidate(item: CompactionItem): boolean {
     isPortableInputMessage(item) &&
     !isCompactionSummary(item) &&
     !isAttachmentCatalog(item) &&
+    readKnowledgeHintsContext(item) === null &&
     readAgentInstructionsContext(item) === null
   );
 }
@@ -2387,6 +2390,7 @@ function rebuildAroundCheckpoint(
   const prefix = [
     currentRepositorySkills,
     carriedAgentInstructions,
+    latestKnowledgeHintsContext(items),
     currentFilesystem,
     currentPersonalInstructions,
     currentGovernance,
@@ -2495,7 +2499,7 @@ function isTurnOperationalNotice(item: CompactionItem): boolean {
 
 /**
  * Skill catalog, repository Skill index, workspace governance, personal
- * instructions and workspace filesystem snapshots
+ * instructions, Knowledge hints and workspace filesystem snapshots
  * are re-added as the latest copy only (Skill index updates folded into one
  * full index); agent and session instruction edits are folded into the
  * system prompt of the next prompt epoch, and Skill update notices are
@@ -2507,6 +2511,7 @@ export function isSessionContextSnapshot(item: CompactionItem): boolean {
     readSkillCatalogUpdateContext(item) !== null ||
     readRepositorySkillsContext(item) !== null ||
     readWorkspaceGovernanceContext(item) !== null ||
+    readKnowledgeHintsContext(item) !== null ||
     readWorkspaceFilesystemContext(item) !== null ||
     readPersonalInstructionsContext(item) !== null ||
     readAgentInstructionsContext(item) !== null ||

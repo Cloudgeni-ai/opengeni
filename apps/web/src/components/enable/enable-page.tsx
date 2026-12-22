@@ -1,6 +1,6 @@
 /**
- * Enable: turns on a ready-made agent, a ready-made app or a Get started
- * setup (docs/agents.md#enable). Reads the workspace and runs the actions;
+ * Enable: turns on a ready-made agent or a ready-made app
+ * (docs/agents.md#enable). Reads the workspace and runs the actions;
  * ./enable-view.tsx draws the page. Nothing here is new machinery: Connect
  * opens the existing Connect flows, the agent is added from its template, its
  * trigger is the template's suggested trigger (through the agent page's Add
@@ -58,7 +58,8 @@ import type { DetailBackLink } from "@opengeni/react/ui/detail-page";
 import { logoTileHue } from "@opengeni/react/ui/logo-tile";
 import { CheckboxField } from "@opengeni/react/ui/field";
 
-import { agentForSetup, catalogConnectHref, setupTriggerTask } from "../get-started/guided-setups";
+import { agentForSetup, setupTriggerTask } from "./enable-setup";
+import { useSetupConnect as useConnect } from "./use-setup-connect";
 import {
   NOTHING_TO_CONNECT,
   enableHref,
@@ -90,7 +91,7 @@ export interface EnablePageProps {
   workspaceId: string;
   subject: EnableSubject;
   step?: EnableStep | undefined;
-  /** Overrides for a Get started setup: its own title, line and icon. */
+  /** Overrides for the page's own title, line and icon. */
   title?: string | undefined;
   description?: string | undefined;
   icon?: ReactNode | undefined;
@@ -173,48 +174,6 @@ function useCanAskAdmin(workspaceId: string): boolean {
   const { workspaces, managedSelfContext } = useAppContext();
   const workspace = (workspaces ?? []).find((row) => row.id === workspaceId) ?? null;
   return !isPersonalWorkspace(workspace, managedSelfContext);
-}
-
-function useConnect(workspaceId: string, returnPath: string, label: string, reload: () => void) {
-  const { client, connectPersonalGitHub } = useAppContext();
-  const navigate = useNavigate();
-  return useCallback(
-    async (connection: SetupConnectionState) => {
-      if (connection.provider === "github.com") {
-        // The server says how this viewer connects GitHub: their own GitHub
-        // (back to this page and step), or the workspace's GitHub App.
-        if (connection.connectVia === "github_personal") {
-          await connectPersonalGitHub(workspaceId);
-          return;
-        }
-        try {
-          const github = await client.getGitHubApp(workspaceId, { returnPath });
-          if (github.status === "bound") {
-            reload();
-            return;
-          }
-          if (!github.linkUrl) {
-            throw new Error(
-              github.configured
-                ? "Your account can't connect GitHub here."
-                : "GitHub isn't set up on this server.",
-            );
-          }
-          window.location.assign(github.linkUrl);
-        } catch (error) {
-          toast.error("Couldn't start connecting GitHub", { description: userErrorText(error) });
-        }
-        return;
-      }
-      void navigate({
-        href: catalogConnectHref(workspaceId, connection.catalogItemId, {
-          path: returnPath,
-          label,
-        }),
-      });
-    },
-    [client, connectPersonalGitHub, label, navigate, reload, returnPath, workspaceId],
-  );
 }
 
 type AgentData = {
@@ -705,7 +664,7 @@ function AppEnable({
       return null;
     }
   }, [template]);
-  // Already added here (opened again from Get started or the sidebar): it
+  // Already added here (opened again from Apps or the sidebar): it
   // opens that app instead of adding another.
   const packages = useAppPackageStatus(client, workspaceId);
   // A retired ready-made app still opens a copy added here before.

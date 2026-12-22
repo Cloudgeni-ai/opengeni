@@ -60,6 +60,7 @@ import {
   installComputeAgentPlane,
   resolveCatalogSettings,
   scheduledTaskSpringForwardFires,
+  ScheduledTaskScheduleRejectedError,
   settleSlackEventRecordings,
 } from "@opengeni/core";
 import {
@@ -990,14 +991,25 @@ function temporalMonth(monthIndex: number) {
   return TEMPORAL_MONTHS[monthIndex]!;
 }
 
-function temporalScheduleOptions(
+/**
+ * The Temporal schedule a task is written as. A schedule that can't be
+ * built as saved (for example a time zone this runtime doesn't know) throws
+ * ScheduledTaskScheduleRejectedError: writing it again fails the same way.
+ */
+export function temporalScheduleOptions(
   task: ScheduledTask,
   taskQueue: string,
   clockRevision: number,
 ): ScheduleOptions {
+  let spec: ScheduleSpec;
+  try {
+    spec = temporalScheduleSpec(task.schedule);
+  } catch (error) {
+    throw new ScheduledTaskScheduleRejectedError(error, { scheduleUnbuildable: true });
+  }
   return {
     scheduleId: task.temporalScheduleId,
-    spec: temporalScheduleSpec(task.schedule),
+    spec,
     action: {
       type: "startWorkflow",
       workflowType: "scheduledTaskFireWorkflow",

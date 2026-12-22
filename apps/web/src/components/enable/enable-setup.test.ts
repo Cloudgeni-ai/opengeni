@@ -1,59 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import type { AgentSummary, AgentTemplate, ScheduledTask } from "@opengeni/sdk";
+import type { AgentSummary, ScheduledTask } from "@opengeni/sdk";
 
 import {
-  GUIDED_SETUPS,
   agentForSetup,
   catalogConnectHref,
-  guidedSetupByKey,
-  needsLine,
-  setupNeeds,
+  getStartedRedirectHref,
   setupTriggerTask,
-} from "./guided-setups";
+} from "./enable-setup";
 
 function agent(id: string, templateKey: string | null, canEdit: boolean): AgentSummary {
   return { id, name: id, templateKey, viewer: { canEdit } } as unknown as AgentSummary;
 }
 
-describe("guided setups", () => {
-  test("at most four, each with a unique key", () => {
-    expect(GUIDED_SETUPS.length).toBeLessThanOrEqual(4);
-    expect(new Set(GUIDED_SETUPS.map((setup) => setup.key)).size).toBe(GUIDED_SETUPS.length);
-    expect(guidedSetupByKey("pr-reviews")?.agentTemplateKey).toBe("pr-reviewer");
-    expect(guidedSetupByKey("nope")).toBeNull();
-    expect(guidedSetupByKey(undefined)).toBeNull();
-  });
-
-  test("each setup has an example of what it produces, with three lines", () => {
-    for (const setup of GUIDED_SETUPS) {
-      expect(setup.example.subject.length).toBeGreaterThan(0);
-      expect(setup.example.lines).toHaveLength(3);
-    }
-  });
-
-  test("what a setup needs comes from its agent's connections, plus its own", () => {
-    const template = {
-      setup: {
-        connections: [
-          { provider: "github.com", name: "GitHub", required: false, why: "x" },
-          { provider: "linear.app", name: "Linear", required: false, why: "x" },
-        ],
-      },
-    } as unknown as AgentTemplate;
-    expect(setupNeeds({ requireProviders: [] }, template)).toEqual([]);
-    expect(setupNeeds({ requireProviders: ["linear.app"] }, template)).toEqual(["Linear"]);
-    expect(setupNeeds({ requireProviders: [] }, null)).toEqual([]);
-    expect(needsLine([])).toBeNull();
-    expect(needsLine(["GitHub"])).toBe("Needs GitHub");
-    expect(needsLine(["GitHub", "Linear", "Slack"])).toBe("Needs GitHub, Linear and Slack");
-  });
-
-  test("a setup never requires another agent, only its own agent's connections", () => {
-    for (const setup of GUIDED_SETUPS) {
-      expect(setup.requireProviders.every((provider) => provider.includes("."))).toBe(true);
-    }
-  });
-
+describe("Enable's setup helpers", () => {
   test("picks the agent from the template, one the reader can edit first", () => {
     const setup = { agentTemplateKey: "triage" };
     expect(agentForSetup([agent("a", "pr-reviewer", true)], setup)).toBeNull();
@@ -91,5 +50,41 @@ describe("guided setups", () => {
     ).toBe(
       "/workspaces/w/plugins?open=item%3Aitem-1&from=%2Fworkspaces%2Fw%2Fenable%3Fagent%3Dx&fromLabel=X",
     );
+  });
+});
+
+describe("links to the retired Get started page", () => {
+  test("a setup opens its agent's guided setup", () => {
+    expect(getStartedRedirectHref("w 1", { setup: "pr-reviews" })).toBe(
+      "/workspaces/w%201/agents/setup?template=pr-reviewer",
+    );
+    expect(getStartedRedirectHref("w", { setup: "issue-triage" })).toBe(
+      "/workspaces/w/agents/setup?template=triage",
+    );
+    expect(getStartedRedirectHref("w", { setup: "product-analytics" })).toBe(
+      "/workspaces/w/agents/setup?template=product-analyst",
+    );
+  });
+
+  test("a Connect step it was returning to continues on Enable for the same agent", () => {
+    expect(getStartedRedirectHref("w", { setup: "pr-reviews", step: "connect" })).toBe(
+      "/workspaces/w/enable?agent=pr-reviewer&step=connect",
+    );
+    expect(getStartedRedirectHref("w", { setup: "issue-triage", step: "turn-on" })).toBe(
+      "/workspaces/w/enable?agent=triage&step=turn-on",
+    );
+    // An unknown step is dropped.
+    expect(getStartedRedirectHref("w", { setup: "pr-reviews", step: "elsewhere" })).toBe(
+      "/workspaces/w/agents/setup?template=pr-reviewer",
+    );
+  });
+
+  test("anything else opens Agents", () => {
+    expect(getStartedRedirectHref("w", {})).toBe("/workspaces/w/agents");
+    expect(getStartedRedirectHref("w", { setup: "toString" })).toBe("/workspaces/w/agents");
+    expect(getStartedRedirectHref("w", { setup: "nope", step: "connect" })).toBe(
+      "/workspaces/w/agents",
+    );
+    expect(getStartedRedirectHref("w", { setup: ["pr-reviews"] })).toBe("/workspaces/w/agents");
   });
 });

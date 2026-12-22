@@ -458,6 +458,8 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   // Bot templates start new chats, like session_create.
   bot_template_save: "subagents",
   session_set_model: "subagents",
+  // Part of a ready-made agent's setup chat, which alone lists it.
+  agent_setup_plan_save: "runtime",
 
   interaction_discover: "browser",
   browser_open: "browser",

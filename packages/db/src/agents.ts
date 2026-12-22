@@ -579,6 +579,16 @@ export async function createAgent(
   db: Database,
   home: AgentHome,
   input: CreateAgentInput,
+  options: {
+    /**
+     * Runs only when the agent is about to be inserted, under the
+     * workspace's agent lock and in the insert's transaction: false adds
+     * nothing (AgentClaimLostError), so whatever it writes commits with the
+     * agent or not at all. Database writes only: the transaction may run it
+     * again.
+     */
+    claim?: (tx: Database) => Promise<boolean>;
+  } = {},
 ): Promise<{ agent: AgentRecord; created: boolean }> {
   return await withRlsContext(db, home, async (tx) => {
     await lockAgentsOfWorkspace(tx, home);
@@ -589,8 +599,17 @@ export async function createAgent(
     if ((await countAgents(tx, home)) >= input.maxPerWorkspace) {
       throw new AgentLimitError(input.maxPerWorkspace);
     }
+    if (options.claim && !(await options.claim(tx))) throw new AgentClaimLostError();
     return { agent: await insertAgentRows(tx, home, input), created: true };
   }).catch((error: unknown) => privateOwnerRefusal(error, input.visibility));
+}
+
+/** createAgent's `claim` no longer held: nothing was added. */
+export class AgentClaimLostError extends Error {
+  readonly name = "AgentClaimLostError";
+  constructor() {
+    super("What this agent was added for changed before it was added.");
+  }
 }
 
 export type AgentPatch = {
@@ -1544,27 +1563,62 @@ export async function getSessionAgentChain(
   db: Database,
   input: { workspaceId: string; sessionId: string },
 ): Promise<AgentRecord[]> {
+  return (await getSessionCanUseChain(db, input)).agents;
+}
+
+/**
+ * What a chat's Can use comes from: the agents of {@link getSessionAgentChain}
+ * and the guided setup chats among the chat and each chat above it, nearest
+ * first, read in the same statement. A setup is its chat's id and metadata
+ * holding only the `agentSetup` key (read it with `agentSetupRecordOf`).
+ */
+export async function getSessionCanUseChain(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    /** Read only the setups (no agents are loaded). */
+    setupsOnly?: boolean | undefined;
+  },
+): Promise<{
+  agents: AgentRecord[];
+  setups: { sessionId: string; metadata: Record<string, unknown> }[];
+}> {
   const rows = await withWorkspaceRls(db, input.workspaceId, async (tx) =>
-    rawRows<{ account_id: string; agent_id: string }>(
+    rawRows<{
+      session_id: string;
+      account_id: string;
+      agent_id: string | null;
+      agent_setup: unknown;
+    }>(
       tx,
-      sql`with recursive chain(id, parent_id, account_id, agent_id, depth) as (
-          select s.id, s.parent_session_id, s.account_id, ${sessionAgentIdSql(sql.raw("s"))}, 0
+      sql`with recursive chain(id, parent_id, account_id, agent_id, agent_setup, depth) as (
+          select s.id, s.parent_session_id, s.account_id, ${sessionAgentIdSql(sql.raw("s"))},
+            s.metadata -> 'agentSetup', 0
           from sessions s
           where s.workspace_id = ${input.workspaceId}::uuid and s.id = ${input.sessionId}::uuid
           union all
-          select p.id, p.parent_session_id, p.account_id, ${sessionAgentIdSql(sql.raw("p"))}, c.depth + 1
+          select p.id, p.parent_session_id, p.account_id, ${sessionAgentIdSql(sql.raw("p"))},
+            p.metadata -> 'agentSetup', c.depth + 1
           from chain c
           join sessions p on p.workspace_id = ${input.workspaceId}::uuid and p.id = c.parent_id
           where c.depth < 16
         )
-        select account_id::text as account_id, agent_id::text as agent_id
-        from chain where agent_id is not null order by depth`,
+        select c.id::text as session_id, c.account_id::text as account_id,
+          c.agent_id::text as agent_id, c.agent_setup
+        from chain c
+        where ${input.setupsOnly ? sql`false` : sql`c.agent_id is not null`}
+          or jsonb_typeof(c.agent_setup) = 'object'
+        order by c.depth`,
     ),
   );
   const agents: AgentRecord[] = [];
+  const setups: { sessionId: string; metadata: Record<string, unknown> }[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    if (seen.has(row.agent_id) || !AGENT_ID_PATTERN.test(row.agent_id)) continue;
+    if (row.agent_setup && typeof row.agent_setup === "object" && !Array.isArray(row.agent_setup))
+      setups.push({ sessionId: row.session_id, metadata: { agentSetup: row.agent_setup } });
+    if (!row.agent_id || seen.has(row.agent_id) || !AGENT_ID_PATTERN.test(row.agent_id)) continue;
     seen.add(row.agent_id);
     const agent = await getAgent(
       db,
@@ -1573,7 +1627,56 @@ export async function getSessionAgentChain(
     );
     if (agent) agents.push(agent);
   }
-  return agents;
+  return { agents, setups };
+}
+
+/**
+ * Sets keys of a guided setup chat's record (`metadata.agentSetup`), only
+ * while each key of `expect` still holds its value, read as
+ * `agentSetupRecordOf` reads it: a number (anything but a whole number is
+ * 0), null (not a number at all), or true/false (only JSON true is true).
+ * False, and nothing written, otherwise. Only that
+ * record changes. Runs in the caller's workspace-scoped transaction (see
+ * `updateSessionAgentSetupWithEvent`); the caller decides who may change it.
+ * `stamp` names a key set to the database's clock now, in epoch
+ * milliseconds, so it compares with times the database wrote (a turn's).
+ */
+export async function setSessionAgentSetupFields(
+  tx: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    set: Record<string, unknown>;
+    expect?: Record<string, number | boolean | null> | undefined;
+    stamp?: string | undefined;
+  },
+): Promise<boolean> {
+  const conditions = Object.entries(input.expect ?? {}).map(([key, value]) =>
+    value === null
+      ? sql` and coalesce(jsonb_typeof(metadata -> 'agentSetup' -> ${key}::text), 'null') <> 'number'`
+      : typeof value === "boolean"
+        ? sql` and coalesce((metadata -> 'agentSetup' -> ${key}::text) = 'true'::jsonb, false) = ${value}::boolean`
+        : sql` and (case when jsonb_typeof(metadata -> 'agentSetup' -> ${key}::text) = 'number'
+          then (case when (metadata -> 'agentSetup' -> ${key}::text)::numeric
+              = trunc((metadata -> 'agentSetup' -> ${key}::text)::numeric)
+              and abs((metadata -> 'agentSetup' -> ${key}::text)::numeric) <= 9007199254740991
+            then greatest((metadata -> 'agentSetup' -> ${key}::text)::numeric, 0) else 0 end)
+          else 0 end) = ${value}::numeric`,
+  );
+  const stamp = input.stamp
+    ? sql` || jsonb_build_object(${input.stamp}::text,
+        floor(extract(epoch from clock_timestamp()) * 1000)::bigint)`
+    : sql``;
+  const rows = await rawRows<{ id: string }>(
+    tx,
+    sql`update sessions
+      set metadata = jsonb_set(metadata, '{agentSetup}',
+        (metadata -> 'agentSetup') || ${JSON.stringify(input.set)}::jsonb${stamp})
+      where workspace_id = ${input.workspaceId}::uuid and id = ${input.sessionId}::uuid
+        and jsonb_typeof(metadata -> 'agentSetup') = 'object'${sql.join(conditions, sql``)}
+      returning id::text as id`,
+  );
+  return rows.length > 0;
 }
 
 /**

@@ -37,7 +37,7 @@ import {
   prepareConnectorActionApproval,
   recordUsageEvent,
   previewConnectorActionApproval,
-  getSessionAgentChain,
+  getSessionCanUseChain,
   readPreparedBotMessage,
   resolveAttemptConnectorToolDecision,
   getSessionChainRoot,
@@ -135,6 +135,7 @@ import {
   connectedCommandOutputLook,
   addSessionLink,
   agentToolPermissionSetsForEnforcement,
+  agentSetupCanUseRuleSets,
   serviceConnectionCredentialReferences,
 } from "@opengeni/core";
 import { withFirstPartyTools } from "../goals";
@@ -148,12 +149,14 @@ import {
 } from "../../observability-metrics";
 import { ToolResultStore } from "./tool-result-store";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import { selectedSources } from "./knowledge-context";
 import { promptToolAvailabilityForTurn } from "./prompt-tool-availability";
 import { turnToolRouterExpected } from "./tool-router-expectation";
 import { repositorySkillReaderMode } from "./repository-skill-reader";
 import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { decisionModelProcessingResidency, videoGenerationRoute } from "./side-feature-gates";
 import {
+  AGENT_SETUP_METADATA_KEY,
   connectionCardNotice,
   bundledSkillSelectionForAgentConfig,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
@@ -854,15 +857,16 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // cancellation wait further down, and started early it could take the last
   // free pool connection ahead of a read this join waits for, which would
   // hold Stop behind a join that cannot be cancelled.
-  const canUseAgentsRead =
+  const canUseChainRead =
     session.agentId ||
     session.rootSessionId !== session.id ||
-    sessionSlackAgent(session.metadata) !== null
-      ? getSessionAgentChain(db, {
+    sessionSlackAgent(session.metadata) !== null ||
+    session.metadata?.[AGENT_SETUP_METADATA_KEY] !== undefined
+      ? getSessionCanUseChain(db, {
           workspaceId: input.workspaceId,
           sessionId: input.sessionId,
         })
-      : Promise.resolve([]);
+      : Promise.resolve({ agents: [], setups: [] });
   const toolRouterHistoryRead = session.agent
     ? sessionHasToolRouterHistory(db, {
         accountId: input.accountId,
@@ -888,7 +892,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           },
           { personalSkillMarkdownMaxBytes: PERSONAL_SKILL_MARKDOWN_MAX_BYTES },
         ),
-    canUseAgentsRead,
+    canUseChainRead,
     toolRouterHistoryRead,
   ]);
   if (workspaceResult.status === "rejected") throw workspaceResult.reason;
@@ -961,17 +965,22 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   });
   const attemptConnectorActionBindings = [...githubRestMcp.connectorBindings];
   // The agents this chat runs under (its own, and each chat above it with
-  // one): the strictest of their Can use rules raises every connector call's
+  // one), and the floor of an agent's guided setup chat among them:
+  // the strictest of their Can use rules raises every connector call's
   // decision, whatever the connection type. Read once per attempt; a
-  // top-level chat without an agent (its own, or a Slack agent's) has none.
-  const canUseAgents = await canUseAgentsRead;
+  // top-level chat without an agent (its own, or a Slack agent's) or a
+  // setup has none.
+  const canUseChain = await canUseChainRead;
   const agentCanUse = agentCanUseFor({
-    ruleSets: canUseAgents.flatMap((agent) =>
-      agentToolPermissionSetsForEnforcement(agent).map((rules) => ({
-        agent: { id: agent.id, name: agent.name },
-        rules,
-      })),
-    ),
+    ruleSets: [
+      ...canUseChain.agents.flatMap((agent) =>
+        agentToolPermissionSetsForEnforcement(agent).map((rules) => ({
+          agent: { id: agent.id, name: agent.name },
+          rules,
+        })),
+      ),
+      ...agentSetupCanUseRuleSets(canUseChain.setups),
+    ],
     bindings: turn.mcpAccountBindings,
     servers: canonicalRunSettings.mcpServers,
   });
@@ -2009,6 +2018,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     attemptConnectorActionBindings,
     connectorActionPolicy,
     mcpServers: runSettings.mcpServers,
+    knowledgeSources: selectedSources(githubRestMcp.settings.mcpServers, githubRestMcp.tools),
     mcpAvailabilityNote,
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
