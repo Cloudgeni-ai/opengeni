@@ -6,7 +6,6 @@ import {
   type ScheduledTask,
   type ScheduledTaskAgentConfig,
 } from "@opengeni/contracts";
-import { moduleSource } from "@opengeni/testing/module-source";
 import { defaultSessionMcpServerIds, resolveSessionToolPolicy } from "@opengeni/core";
 import {
   evaluateIncidentTelemetryPreflight,
@@ -15,6 +14,7 @@ import {
   type IncidentTelemetryResponderMetadata,
 } from "../src/activities/incident-telemetry-preflight";
 import { resolveIncidentTelemetryResponderToolPolicy } from "../src/activities/incident-telemetry-authority";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 const repository = {
   kind: "repository" as const,
