@@ -5,7 +5,7 @@ import type { AccessGrant } from "@opengeni/contracts";
 import { frozenInitiatorForCommandActor } from "@opengeni/db";
 import { serviceInitiatorFromHeaders } from "../src/access/service-initiator";
 import { requireAccessContext } from "../src/access";
-import { creationInitiatorForGrant } from "../src/domain/sessions";
+import { creationInitiatorForGrant } from "../src/domain/sessions/initiator";
 import { personalConnectionDelegationSourceForGrant } from "../src/domain/personal-connection-delegations";
 
 describe("API-key service header provenance", () => {

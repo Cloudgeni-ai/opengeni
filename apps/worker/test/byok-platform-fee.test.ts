@@ -27,10 +27,12 @@ import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/sessio
 import { recordModelUsageAndDebitCredits } from "../src/activities/agent-turn";
 import {
   createCompactionModelUsageEventState,
-  createModelResponseEventState,
   processCompactionModelUsageEvent,
+} from "../src/activities/agent-turn/model-usage/auxiliary-calls";
+import {
+  createModelResponseEventState,
   processModelResponseTerminalEvent,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/response-terminal";
 import { ensureRunAllowedBetweenModelCalls } from "../src/activities/agent-turn/admission";
 
 // Fake databases have no per-task usage limit state.

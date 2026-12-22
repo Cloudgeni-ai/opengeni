@@ -4,20 +4,24 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   recordSandboxCheckpointArtifactGauges,
   recordSandboxCheckpointArtifactOutcome,
+  recordSandboxProviderMissingBeforeCapture,
+  recordSandboxCheckpointStalenessGauges,
+} from "../src/observability-metrics/sandbox-checkpoints";
+import {
   recordSandboxDeadlineRotationsRequested,
+  recordSandboxOrphanSweepFailure,
+} from "../src/observability-metrics/sandbox-drains";
+import {
   recordSandboxInventoryProjectionFailure,
   recordSandboxInventoryProjectionSuccess,
   recordSandboxAutomaticRecoverySelected,
   recordSandboxRecoveryObservationGauges,
   sandboxAutomaticRecoveryOutcome,
-  recordSandboxProviderMissingBeforeCapture,
   recordSandboxRotationBacklogGauges,
-  recordSandboxCheckpointStalenessGauges,
-  recordSandboxOrphanSweepFailure,
-  runtimeMetricsHooksForObservability,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/sandbox-fleet";
+import { runtimeMetricsHooksForObservability } from "../src/observability-metrics/runtime-hooks";
 import { recordWorkspaceCaptureCompleted } from "../src/activities/workspace-capture";
-import { checkpointDeleteFailureOutcome } from "../src/activities/sandbox-lease";
+import { checkpointDeleteFailureOutcome } from "../src/activities/sandbox-lease/checkpoint-gc";
 import { ModalCheckpointBindingFencedError } from "@opengeni/runtime/sandbox";
 
 function workerObservability() {

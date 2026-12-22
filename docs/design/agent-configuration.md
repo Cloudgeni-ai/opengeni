@@ -384,7 +384,7 @@ privacy semantics are unchanged.
   correct for a per-tenant workspace and is documented as part of the boundary.
 - **Knowledge scope already follows privacy.** Private tasks author personal
   Knowledge and shared tasks author workspace Knowledge (CORE text and the
-  learning-scope derivation in `packages/core/src/domain/sessions.ts`), so
+  learning-scope derivation in `packages/core/src/domain/sessions/`), so
   `memoryScope` adds nothing and is retired as a derived value.
 - **Existing white-label templates.** Workspaces whose `agentInstructions`
   replaced the whole default template (including its `{{core}}` marker) are read

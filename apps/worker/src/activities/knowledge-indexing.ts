@@ -45,7 +45,10 @@ import type {
   knowledgeIndexChunks as KnowledgeIndexChunks,
 } from "@opengeni/documents";
 import type { Observability } from "@opengeni/observability";
-import { knowledgeIndexMetricsFor, type KnowledgeIndexPassEnd } from "../observability-metrics";
+import {
+  knowledgeIndexMetricsFor,
+  type KnowledgeIndexPassEnd,
+} from "../observability-metrics/knowledge-index";
 import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
 import { currentActivityContext } from "./streaming";
 import type { ControlActivityServices } from "./types";

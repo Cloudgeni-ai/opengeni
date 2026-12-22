@@ -21,17 +21,19 @@ import {
   rigProviderImageSourceImage,
   settingsWithRigProviderImage,
 } from "@opengeni/core";
+import { RIG_VERIFICATION_OWNER_TTL_MS } from "../src/activities/rig-verification/lifecycle";
 import {
-  RIG_VERIFICATION_OWNER_TTL_MS,
   buildVerifiedRigProviderImage,
-  recordComputeEnvironmentVerificationFailure,
-  rigPlatformChecksForSettings,
   rigProviderImageContentMarkerCommand,
-  settingsForRigVerification,
   verifyRigProviderImageColdBoot,
   type BuildVerifiedRigProviderImageDependencies,
   type RigProviderImageColdBootDependencies,
-} from "../src/activities/rig-verification";
+} from "../src/activities/rig-verification/provider-image";
+import {
+  recordComputeEnvironmentVerificationFailure,
+  settingsForRigVerification,
+} from "../src/activities/rig-verification/activities";
+import { rigPlatformChecksForSettings } from "../src/activities/rig-verification/checks";
 
 const VERSION_ID = "11111111-1111-4111-8111-111111111111";
 const PROVIDER_BINDING_KEY = JSON.stringify({

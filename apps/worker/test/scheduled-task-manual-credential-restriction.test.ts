@@ -11,11 +11,11 @@ import * as db from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 import * as admission from "@opengeni/core";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import {
-  createScheduledTaskActivities,
   scheduledSessionExecutionPolicyMetadata,
   scheduledTaskRunExecutionPolicy,
-} from "../src/activities/scheduled-tasks";
+} from "../src/activities/scheduled-tasks/occurrence";
 import type {
   ControlActivityServices,
   DispatchScheduledTaskRunInput,

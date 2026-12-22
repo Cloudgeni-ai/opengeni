@@ -56,9 +56,9 @@ import { handleHelloPayload } from "../../apps/api/src/sandbox/metrics-ingestion
 import type { ApiWebSocketConnection } from "../../apps/api/src/api-websocket";
 import {
   reconcileConnectedCommandOutputReleases,
-  reconcileConnectedMachineBackgroundCommands,
   releaseClaimedConnectedCommandOutput,
-} from "../../apps/worker/src/activities/sandbox-lease";
+} from "../../apps/worker/src/activities/sandbox-lease/connected-outputs";
+import { reconcileConnectedMachineBackgroundCommands } from "../../apps/worker/src/activities/sandbox-lease/connected-commands";
 import type { GatewayFrame } from "../../apps/api/src/sandbox/compute-link-frames";
 import { handleAgentEventPayload } from "../../apps/api/src/sandbox/metrics-ingestion";
 import { dispatchApiWebSocketUpgrade } from "../../apps/api/src/http/websocket-upgrade-dispatch";

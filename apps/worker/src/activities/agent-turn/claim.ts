@@ -66,11 +66,13 @@ import {
   recordSessionEventAppendLatency,
   recordSessionEventAppendPhase,
   recordSessionEventPublishLatency,
+} from "../../observability-metrics/session-events";
+import {
   recordTurnStartupPhase,
   measureTurnStartupPhase,
   recordTurnStartupMilestone,
-  turnLifecycleMetricsFor,
-} from "../../observability-metrics";
+} from "../../observability-metrics/turn-startup";
+import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { readTurnExecutionPolicyV1 } from "@opengeni/contracts";
@@ -96,7 +98,8 @@ import {
   SESSION_USAGE_CUSTODY_RECHECK_MS,
   sessionUsageCustodyPending,
 } from "./session-usage-custody";
-import { providerRecoveryCountFromMetadata, isWorkerShutdownCancellation } from "./errors";
+import { providerRecoveryCountFromMetadata } from "./errors/provider-recovery";
+import { isWorkerShutdownCancellation } from "./errors/diagnostics";
 import {
   throwIfTurnOperationCancelled,
   TurnOperationCancelledError,
@@ -114,7 +117,7 @@ import type {
   TurnSettleFn,
   TurnSettleInput,
 } from "./turn-context";
-import type { TurnEventPublisher } from "./model-usage";
+import type { TurnEventPublisher } from "./model-usage/events";
 import { createTurnEventPublisher } from "./turn-event-lane";
 
 export type ClaimTurnDeps = {

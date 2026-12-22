@@ -33,17 +33,11 @@ import type { RunCredentialRenewalController } from "../run-credential-renewal";
 import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { createRuntimeBatcher, startActivityHeartbeat } from "../streaming";
 import type { RunAgentTurnResult } from "../types";
-import type {
-  ModelRequestPreDispatchStage,
-  TurnOutcome,
-  TurnRecoveryCause,
-} from "../../observability-metrics";
-import type {
-  ResumedTurnSandbox,
-  TurnSandboxLeaseHolderId,
-  WarmWorkspaceSnapshotPromise,
-} from "../../sandbox-resume";
-import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
+import type { ModelRequestPreDispatchStage } from "../../observability-metrics/streaming";
+import type { TurnOutcome, TurnRecoveryCause } from "../../observability-metrics/turn-lifecycle";
+import type { ResumedTurnSandbox, TurnSandboxLeaseHolderId } from "../../sandbox-resume/services";
+import type { WarmWorkspaceSnapshotPromise } from "../../sandbox-resume/workspace-snapshot";
+import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage/events";
 import type { TurnSandboxProvisioner } from "./sandbox-provision";
 import { InitialModelWireDispatchClock } from "./model-wire-dispatch";
 

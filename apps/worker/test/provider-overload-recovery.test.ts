@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { AnthropicRequestError } from "@opengeni/runtime";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
-  agentRunFailurePayload,
   assertProviderOverloadRecoveryActive,
-  postClaimDatabaseRecoveryFailure,
-  providerRecoveryCode,
   providerRecoveryCountAfterModelRequestPhase,
   providerRecoveryResult,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { postClaimDatabaseRecoveryFailure } from "../src/activities/agent-turn/errors/database";
+import { providerRecoveryCode } from "../src/activities/agent-turn/errors/provider-errors";
 import { readProviderRecoveryStartedAt } from "../src/activities/agent-turn/provider-recovery-policy";
 
 const startedAt = Date.parse("2026-01-01T00:00:00Z");

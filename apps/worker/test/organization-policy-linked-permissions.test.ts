@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { organizationAccessPresetPermissions } from "@opengeni/contracts";
-import { linkedTurnFirstPartyPermissions } from "../src/activities/agent-turn/tool-environment";
+import { linkedTurnFirstPartyPermissions } from "../src/activities/agent-turn/tool-environment/policy";
 
 test("linked explicit admin cannot restore unselected worker permissions in an existing broad session", () => {
   const limited = {

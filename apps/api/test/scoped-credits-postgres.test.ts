@@ -20,11 +20,13 @@ import { applyConnectedModelToNewSessionDraft } from "../../../packages/react/sr
 import { ensureRunAllowedBetweenModelCalls } from "../../worker/src/activities/agent-turn/admission";
 import {
   processModelResponseTerminalEvent,
+  createModelResponseEventState,
+} from "../../worker/src/activities/agent-turn/model-usage/response-terminal";
+import {
   processCompactionModelUsageEvent,
   processSessionTitleModelUsageEvent,
-  createModelResponseEventState,
   createCompactionModelUsageEventState,
-} from "../../worker/src/activities/agent-turn/model-usage";
+} from "../../worker/src/activities/agent-turn/model-usage/auxiliary-calls";
 import { test, spyOn } from "bun:test";
 
 // Real authorization, FORCE RLS, ledger and worker settlement; only Stripe transport is synthetic.

@@ -18,7 +18,8 @@ import {
 } from "@opengeni/db";
 import { retryWhileMissing, type ObjectHead, type ObjectStorage } from "@opengeni/storage";
 import { createHash } from "node:crypto";
-import { ScreenshotValidationError, validateRetainableSessionImage } from "./retained-screenshots";
+import { ScreenshotValidationError } from "./retained-screenshots/image-formats";
+import { validateRetainableSessionImage } from "./retained-screenshots/validation";
 import { errorMessage, isRecord } from "@opengeni/contracts/values";
 
 const GENERATED_IMAGE_MARKER = "generated_image";

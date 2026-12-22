@@ -15,7 +15,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { refreshIdleSandboxReaperProjections } from "../src/activities/sandbox-lease";
+import { refreshIdleSandboxReaperProjections } from "../src/activities/sandbox-lease/warm-metering";
 
 setDefaultTimeout(120_000);
 let fixture: RestrictedRuntimeTestDatabase;

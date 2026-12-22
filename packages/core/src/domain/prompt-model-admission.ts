@@ -24,7 +24,7 @@ import {
   modelUnavailableHttpException,
   requiresAcceptedSubscriptionFunding,
   resolveWorkspaceModelBoundarySettings,
-} from "./sessions";
+} from "./sessions/model-policy";
 
 /**
  * Admit the model, effort and speed of a person's next work in a chat: the

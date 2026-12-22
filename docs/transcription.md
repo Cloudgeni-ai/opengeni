@@ -214,7 +214,7 @@ claim, or `unknown` when it cannot be determined.
 | Service and segmenter ports | `packages/core/src/transcription.ts` |
 | The ffmpeg segmenter | `packages/core/src/transcription-service/segmenter.ts` |
 | SDK one-shot and resumable methods | `packages/sdk/src/client/realtime.ts`, `packages/sdk/src/types/client-config.ts` |
-| Dictation recordings (API, worker) | `apps/api/src/routes/recordings.ts`, `apps/worker/src/activities/recordings.ts` |
+| Dictation recordings (API, worker) | `apps/api/src/routes/recordings.ts`, `apps/worker/src/activities/recordings/` |
 | Web and phone dictation | `packages/react/src/hooks/use-voice-input.ts`, `packages/react-native/src/recordings/dictation.ts` |
 | Global provider-object reaper | `apps/worker/src/activities/file-upload-reaper.ts` |
 | Product controls | `packages/react/src/components/composer-transcription-control.tsx`, `packages/react/src/app/components/transcription-settings.tsx` |

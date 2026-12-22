@@ -17,7 +17,7 @@ import {
   type Database,
   type ClaimSessionWorkForAttemptInput,
 } from "@opengeni/db";
-import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "./capabilities/runtime-servers";
 import { ConnectionAccountReads } from "./connection-account-reads";
 import {
   ConnectionAccountSelectionError,
@@ -25,10 +25,8 @@ import {
   personalConnectionDelegationSourceForGrant,
 } from "./personal-connection-delegations";
 import { personalGitHubRepositoryResources } from "./resources";
-import {
-  sessionToolsForConnectionAccounts,
-  settingsWithSessionMcpServerMetadata,
-} from "./sessions";
+import { sessionToolsForConnectionAccounts } from "./sessions/connector-picks";
+import { settingsWithSessionMcpServerMetadata } from "./sessions/mcp-servers";
 import { workspaceSessionToolPolicyDefaultServerIdsFor } from "./session-tool-policy";
 
 /** Freeze the authenticated request's eligible accounts before starting voice.

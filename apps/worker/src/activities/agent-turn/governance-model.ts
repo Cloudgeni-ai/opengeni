@@ -72,7 +72,7 @@ import {
   recordingAudioReplayForTurn,
 } from "./recording-media-policy";
 import { retryWhileMissing } from "@opengeni/storage";
-import { measureTurnStartupPhase } from "../../observability-metrics";
+import { measureTurnStartupPhase } from "../../observability-metrics/turn-startup";
 import { WorkspaceModelPolicyBlockedError } from "@opengeni/runtime";
 import { assertTurnModelInferenceResidency } from "./inference-residency-gate";
 import {
