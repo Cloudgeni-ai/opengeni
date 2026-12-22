@@ -142,7 +142,8 @@ export const AgentConfigRequest = /* @__PURE__ */ defineSchema(() =>
       /**
        * Lets the agent find and read, as conversation text only, every chat the
        * person its turn acts for can open (`sessions_list`, `session_events`).
-       * It widens no other tool, route or scope. Off unless set.
+       * It widens no other tool, route or scope. For an agent without the
+       * session tools: refused while `subagents` is on. Off unless set.
        */
       readChats: primitives.optionalBoolean,
       /**
@@ -837,7 +838,7 @@ export const HARNESS_CONTROL_FIRST_PARTY_TOOLS = [
 ] as const satisfies readonly FirstPartyMcpToolName[];
 
 /**
- * The `subagents` tools `agent.readChats` offers without that capability. The
+ * The `subagents` tools `agent.readChats` offers instead of that capability. The
  * API serves them such a session for conversation text only.
  */
 export const AGENT_READ_CHATS_TOOL_NAMES = [
@@ -1325,6 +1326,13 @@ function agentConfigFromCapabilities(input: {
   inheritedUnavailable?: readonly AgentCapabilityId[] | undefined;
   inheritedUnavailableReasons?: Partial<Record<AgentCapabilityId, string>> | undefined;
 }): ResolvedAgentConfig {
+  if (input.readChats && input.wanted.subagents) {
+    throw new AgentConfigError(
+      "agent_config_conflict",
+      "agent.readChats is for an agent without the session tools: set capabilities.subagents to false, or leave readChats out and choose the reach of those tools with agentAccess",
+      "subagents",
+    );
+  }
   const capabilities = { ...input.wanted };
   const unavailable = new Set<AgentCapabilityId>(input.inheritedUnavailable ?? []);
   const unavailableReasons: Partial<Record<AgentCapabilityId, string>> = {};
@@ -1418,9 +1426,11 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
   // --- Omitted agent ---------------------------------------------------------
   if (!requestConfigFields) {
     if (parent?.kind === "configured") {
+      // `readChats` reads for the person writing in that one chat.
+      const { readChats: _readChats, ...inherited } = parent.config;
       return {
         config: withGoalImplication(
-          { ...parent.config, source: "inherited" },
+          { ...inherited, source: "inherited" },
           input.goal,
           false,
           parent.config.capabilities,
@@ -1475,11 +1485,8 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
       widened,
     );
   }
-  if (request.readChats && !parentConfig?.readChats) {
-    throw new AgentConfigError(
-      "agent_config_widening",
-      "a child session may only narrow its parent's agent: readChats",
-    );
+  if (request.readChats) {
+    throw new AgentConfigError("agent_config_widening", "a child session can't use readChats");
   }
   const config = agentConfigFromCapabilities({
     from: requested.from,
@@ -1493,7 +1500,6 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
       request.titleInstructions !== undefined
         ? request.titleInstructions
         : parentConfig?.titleInstructions,
-    readChats: request.readChats ?? parentConfig?.readChats,
     inheritedUnavailable: parentConfig?.unavailable,
     inheritedUnavailableReasons: parentConfig?.unavailableReasons,
   });
@@ -1613,8 +1619,6 @@ export function resolveAgentConfigUpdate(input: {
   onlyNarrow: boolean;
   /** A parent's configuration or legacy ceiling; children never widen past it. */
   parentCeiling?: ResolvedAgentCapabilities | undefined;
-  /** For a child: whether its parent has `readChats`. */
-  parentReadChats?: boolean | undefined;
   goal: boolean;
 }): ResolvedAgentConfig {
   const current: ResolvedAgentConfig = input.current ?? {
@@ -1661,10 +1665,12 @@ export function resolveAgentConfigUpdate(input: {
     }
   }
   if (input.request.readChats && !current.readChats) {
-    if (input.onlyNarrow || (input.parentCeiling && !input.parentReadChats)) {
+    if (input.onlyNarrow || input.parentCeiling) {
       throw new AgentConfigError(
         "agent_config_widening",
-        `${input.onlyNarrow ? "an agent may only narrow its session" : "a child session may only narrow its parent's agent"}: readChats`,
+        input.onlyNarrow
+          ? "an agent may only narrow its session: readChats"
+          : "a child session can't use readChats",
       );
     }
   }
@@ -1741,22 +1747,22 @@ export function agentConfigFirstPartyMcpTools(
 
 /**
  * First-party tools a capability change adds on top of the current selection:
- * the default-selection tools of every capability (and of `readChats`) that
- * `next` enables and `previous` did not. Unchanged capabilities keep their
+ * the default-selection tools of every capability that `next` enables and
+ * `previous` did not, and `readChats`' two. Unchanged capabilities keep their
  * exact current tools.
  */
 export function agentConfigAddedFirstPartyMcpTools(
   previous: ResolvedAgentCapabilities,
   next: ResolvedAgentConfig,
   defaults: readonly FirstPartyMcpToolName[],
-  previousReadChats = false,
 ): FirstPartyMcpToolName[] {
   return defaults.filter((tool) => {
     const owner: AgentFirstPartyToolOwner = FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool];
-    if (isDerivedAgentToolOwner(owner) || agentCapabilityEnabled(previous, owner)) return false;
     return (
-      agentCapabilityEnabled(next.capabilities, owner) ||
-      (!previousReadChats && readChatsAllows(next, tool))
+      readChatsAllows(next, tool) ||
+      (!isDerivedAgentToolOwner(owner) &&
+        !agentCapabilityEnabled(previous, owner) &&
+        agentCapabilityEnabled(next.capabilities, owner))
     );
   });
 }

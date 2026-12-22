@@ -394,18 +394,14 @@ describe("agent-access scope stays enforced at every session entry point", () =>
     }
     expect(callers).toEqual({
       "apps/api/src/mcp/server.ts#sessions_list": ["requireSessionChatListScope("],
-      // The list scope here only refuses a workspaceId reach elsewhere.
-      "apps/api/src/mcp/server.ts#session_events": [
-        "requireSessionChatAuthorization(",
-        "requireSessionChatListScope(",
-      ],
+      "apps/api/src/mcp/server.ts#session_events": ["requireSessionChatAuthorization("],
     });
     const seam = await read("packages/core/src/session-authorization.ts");
     const ordinary = seam.slice(
       seam.indexOf("export async function requireSessionAuthorization("),
-      seam.indexOf("export async function requireSessionChatAuthorization("),
+      seam.indexOf("type ChatReader = {"),
     );
-    expect(ordinary).not.toContain("chatReaderPerson(");
+    expect(ordinary).not.toContain("resolveChatReader(");
     expect(ordinary).not.toContain("personSubjectId");
   });
 

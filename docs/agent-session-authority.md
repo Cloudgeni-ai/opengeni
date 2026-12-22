@@ -101,17 +101,36 @@ or `requireSessionAuthorizationListScope`, which never consider the opt-in. So:
 | Chats the person the turn acts for can open, including their own private and Slack-private ones, archived too | Find and read | That person's visibility, read on every call |
 | A colleague's private chat, another workspace, a chat the person lost | Not found | The same rule |
 | Conversation text, search in it, titles, previews | Yes | `session_events` `view: "conversation"` or `query` |
-| Tool calls and results, files, `debug`, work claims | No, not even for the session's own tree | Refused by the two tools |
+| Tool calls and results, files, `debug`, goals, work claims | No, not even for the session's own tree, and `query` never matches them | Refused or left out by the two tools |
 | Starting, messaging, steering, pausing, renaming, waiting on or configuring another chat | No | `agentAccess` and `capabilities`, unchanged |
 
-The reach is the person's, so a turn with no person (an API key, a service)
-keeps the session's own tree, and a person without `sessions:read` gives the
-agent nothing. A `SessionAuthorizationPort` still narrows it and sees
-`session.events.read`. With `subagents` also on, the session keeps its full
-session tools inside its `agentAccess` reach and reads conversation text beyond
-it. Children inherit the opt-in and may drop it; an agent can never turn it on
-for itself, a child or a schedule. A person or the managing app can switch it on
-a running session with `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/agent`.
+The person must hold `sessions:read` twice, checked on every call, or the agent
+keeps to the session's own tree:
+
+1. In the permissions frozen with their own message in this chat, so a narrow
+   host token stays narrow. For a turn the platform starts (a goal, a wake-up, a
+   schedule in this chat) their latest message here counts. If they never wrote
+   here, there is no reach; it never falls back to their membership.
+2. In what they may do now: an active membership with `sessions:read`, or their
+   own Personal workspace. A downgrade, suspension or removal applies to the
+   next call.
+
+A turn with no person (an API key, a service) has no reach either. A scheduled
+run that starts its own chat reads nothing else until the person writes there.
+
+**People without a record here.** For someone a host vouches for only in its
+signed tokens, Opengeni has nothing live to check: their own requests are
+accepted on the token alone, and so is their last message. A
+`SessionAuthorizationPort` is how such a host ends or narrows the reach; it is
+asked for `session.events.read` and the list scope on every call. People created
+with `asUser` have a membership and are checked live.
+
+`readChats` is for an agent without the session tools. It is refused while
+`subagents` is on, at creation and on later updates in either direction; an
+agent that has those tools uses `agentAccess`. Children never have it. An agent
+can't turn it on for its own session, not even with full access, nor for a child
+or a schedule. A person or the managing app can switch it on a running session
+with `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/agent`.
 
 Memory selection is `workspace`, `user`, or `off`. User Memory uses the verified
 active-turn user. Children may only narrow the selection. New `session` Memory

@@ -93,7 +93,7 @@ type AgentConfigRequest = {
   instructions?: string;    // alias of the session `instructions` field
   renderer?: "opengeni" | "markdown";
   titleInstructions?: string | null; // added after the automatic title request's fixed rules; null clears
-  readChats?: boolean; // find and read the person's other chats, conversation text only; off by default
+  readChats?: boolean; // find and read the person's other chats, conversation text only; refused with subagents; off by default
 };
 ```
 

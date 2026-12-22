@@ -702,31 +702,44 @@ describe("readChats", () => {
     expect(
       agentConfigAddedFirstPartyMcpTools(off.capabilities, on, FIRST_PARTY_MCP_TOOL_NAMES).sort(),
     ).toEqual(readers);
-    expect(
-      agentConfigAddedFirstPartyMcpTools(on.capabilities, on, FIRST_PARTY_MCP_TOOL_NAMES, true),
-    ).toEqual([]);
   });
 
-  test("children inherit it, may drop it, and never gain it", () => {
+  test("is refused with the session tools, at creation and on updates either way", () => {
+    expect(errorCode(() => resolve({ request: { capabilities: "all", readChats: true } }))).toBe(
+      "agent_config_conflict",
+    );
+    const reader = resolve({ request: { ...chatApp, readChats: true } }).config!;
+    const helper = resolve({ request: { capabilities: "all" } }).config!;
+    const update = (current: typeof reader, request: AgentConfigRequest) =>
+      resolveAgentConfigUpdate({
+        current,
+        legacyCeiling: current.capabilities,
+        request,
+        deployment,
+        onlyNarrow: false,
+        goal: false,
+      });
+    expect(errorCode(() => update(helper, { readChats: true }))).toBe("agent_config_conflict");
+    expect(errorCode(() => update(reader, { capabilities: "all" }))).toBe("agent_config_conflict");
+    expect(update(helper, { ...chatApp, readChats: true })).toEqual(reader);
+    expect(update(reader, { capabilities: "all", readChats: false })).toEqual(helper);
+  });
+
+  test("children never have it", () => {
     const parent = (request: AgentConfigRequest) => ({
       kind: "configured" as const,
       config: resolve({ request }).config!,
     });
-    const reader = parent({ capabilities: "all", readChats: true });
-    const plain = parent({ capabilities: "all" });
-    expect(resolve({ parent: reader }).config!.readChats).toBe(true);
-    expect(resolve({ parent: reader, request: { capabilities: "none" } }).config!.readChats).toBe(
-      true,
-    );
-    expect(resolve({ parent: reader, request: { readChats: false } }).config).not.toHaveProperty(
-      "readChats",
-    );
-    expect(errorCode(() => resolve({ parent: plain, request: { readChats: true } }))).toBe(
-      "agent_config_widening",
-    );
+    const reader = parent({ ...chatApp, readChats: true });
+    for (const request of [undefined, {}, { capabilities: "none" as const }])
+      expect(resolve({ parent: reader, request }).config).not.toHaveProperty("readChats");
+    for (const from of [reader, parent({ capabilities: "all" })])
+      expect(
+        errorCode(() => resolve({ parent: from, request: { ...chatApp, readChats: true } })),
+      ).toBe("agent_config_widening");
   });
 
-  test("a person may turn it on later; an agent, or a child past its parent, may not", () => {
+  test("a person may turn it on later; an agent may not, nor for a child", () => {
     const current = resolve({ request: chatApp }).config!;
     const update = (overrides: Partial<Parameters<typeof resolveAgentConfigUpdate>[0]>) =>
       resolveAgentConfigUpdate({
@@ -747,7 +760,6 @@ describe("readChats", () => {
     expect(errorCode(() => update({ onlyNarrow: true }))).toBe("agent_config_widening");
     const parentCeiling = allAgentCapabilities();
     expect(errorCode(() => update({ parentCeiling }))).toBe("agent_config_widening");
-    expect(update({ parentCeiling, parentReadChats: true }).readChats).toBe(true);
   });
 });
 

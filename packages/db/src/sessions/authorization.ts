@@ -202,8 +202,6 @@ export type SessionAuthorizationCallerFacts = {
     scopeSubjectId: SessionScopeSubjectId | null;
     /** The stored `agent.readChats` opt-in; false when absent. */
     readChats: boolean;
-    /** Whether the `subagents` capability is on; true without a configuration. */
-    subagents: boolean;
   } | null;
   /**
    * The turn this exact attempt is live on: a claimed or running attempt that
@@ -299,7 +297,6 @@ export async function getSessionAuthorizationFactsBatch(
       caller_agent_access: string | null;
       caller_scope_subject_id: string | null;
       caller_read_chats: boolean | null;
-      caller_subagents: boolean | null;
       turn_id: string | null;
       turn_account_id: string | null;
       turn_execution_generation: number | null;
@@ -334,10 +331,6 @@ export async function getSessionAuthorizationFactsBatch(
           caller.agent_access as caller_agent_access,
           caller.scope_subject_id as caller_scope_subject_id,
           coalesce(caller.agent_config->'readChats' = 'true'::jsonb, false) as caller_read_chats,
-          coalesce(
-            caller.agent_config->'capabilities'->'subagents' = 'true'::jsonb,
-            caller.agent_config is null
-          ) as caller_subagents,
           turn.id as turn_id,
           turn.account_id as turn_account_id,
           turn.execution_generation as turn_execution_generation,
@@ -438,7 +431,6 @@ export async function getSessionAuthorizationFactsBatch(
                 scopeSubjectId: row.caller_scope_subject_id,
               }),
               readChats: row.caller_read_chats === true,
-              subagents: row.caller_subagents === true,
             }
           : null;
       let turn: SessionAuthorizationCallerFacts["turn"] = null;

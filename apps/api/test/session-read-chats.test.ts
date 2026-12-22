@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
   FIRST_PARTY_MCP_TOOL_NAMES,
@@ -13,11 +14,21 @@ import {
   type SessionAuthorizationListScope,
 } from "@opengeni/contracts";
 import {
+  addSessionSystemUpdate,
   appendSessionEvents,
+  applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
+  createOrganizationApiKey,
+  createSessionGoal,
+  ensureExternalIdentity,
+  getSession,
+  getSessionGoal,
+  grantSessionAdminAccess,
   persistAttemptToolCatalog,
+  setOrganizationAgentAdminAccess,
+  upsertWorkClaim,
   type DbClient,
 } from "@opengeni/db";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
@@ -29,6 +40,8 @@ import { testSettings } from "@opengeni/testing/settings";
 import type { Hono } from "hono";
 import { assertConfiguredCodemodeSessionProxyPath, createApp } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import { createScheduledTaskActivities } from "../../worker/src/activities/scheduled-tasks";
+import type { ActivityServices } from "../../worker/src/activities/types";
 
 // ---------------------------------------------------------------------------
 // `agent.readChats`: an agent whose session reaches only its own tree may also
@@ -69,6 +82,7 @@ type Fixture = {
 type Attempt = {
   sessionId: string;
   turnId: string;
+  triggerEventId: string;
   attemptId: string;
   executionGeneration: number;
 };
@@ -117,6 +131,8 @@ async function fixture(): Promise<Fixture> {
       const personal = crypto.randomUUID();
       await tx`insert into workspaces (id, account_id, name, settings)
         values (${personal}, ${grant.accountId}, 'Personal', '{}')`;
+      await tx`insert into workspace_inference_controls (workspace_id, account_id)
+        values (${personal}, ${grant.accountId})`;
       await tx`delete from organization_memberships
         where account_id = ${grant.accountId} and subject_id = ${subjectId}`;
       await tx`insert into organization_memberships
@@ -204,9 +220,89 @@ async function liveAttempt(f: Fixture, sessionId: string): Promise<Attempt> {
   return {
     sessionId,
     turnId: claimed.turn.id,
+    triggerEventId: claimed.turn.triggerEventId,
     attemptId,
     executionGeneration: claimed.turn.executionGeneration,
   };
+}
+
+/** The claims the worker signs for an attempt. */
+const claimsOf = ({ triggerEventId: _event, ...claims }: Attempt) => claims;
+
+async function completeTurn(f: Fixture, attempt: Attempt): Promise<void> {
+  await applySessionTurnSettlement(client.db, f.workspaceId, {
+    sessionId: attempt.sessionId,
+    turnId: attempt.turnId,
+    triggerEventId: attempt.triggerEventId,
+    attemptId: attempt.attemptId,
+    turnStatus: "completed",
+    sessionStatus: "idle",
+    activeTurnId: null,
+    events: [],
+  });
+}
+
+/** The turn the platform starts by itself to continue a goal, caused by `after`. */
+async function goalContinuation(f: Fixture, after: Attempt): Promise<Attempt> {
+  const scope = { accountId: f.accountId, workspaceId: f.workspaceId, sessionId: after.sessionId };
+  const goal =
+    (await getSessionGoal(client.db, f.workspaceId, after.sessionId)) ??
+    (await createSessionGoal(client.db, { ...scope, text: "Find out", createdBy: "api" }));
+  const update = await addSessionSystemUpdate(client.db, {
+    ...scope,
+    kind: "goal_continuation",
+    classification: "info",
+    sourceId: goal.id,
+    dedupeKey: crypto.randomUUID(),
+    summary: "Continue",
+    payload: {
+      type: "goal_continuation",
+      goalId: goal.id,
+      goalVersion: goal.version,
+      autoContinuation: 1,
+      prompt: "Continue",
+    },
+    lineage: { causalTurnId: after.turnId, goalId: goal.id },
+  });
+  if (!update.added) throw new Error(`goal continuation refused: ${update.reason}`);
+  return await liveAttempt(f, after.sessionId);
+}
+
+/** Saves a schedule over HTTP and lets the worker start one run of it. */
+async function scheduledRun(
+  f: Fixture,
+  headers: Record<string, string>,
+  body: Record<string, unknown>,
+): Promise<Session> {
+  const saved = await f.app.request(`/v1/workspaces/${f.workspaceId}/scheduled-tasks`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({
+      name: `Schedule ${crypto.randomUUID()}`,
+      schedule: { type: "interval", everySeconds: 3_600 },
+      runMode: "new_session_per_run",
+      ...body,
+    }),
+  });
+  const task = (await saved.json()) as { id: string };
+  expect(saved.status, JSON.stringify(task)).toBe(201);
+  const noop = async () => undefined;
+  const run = await createScheduledTaskActivities(
+    async () =>
+      ({
+        settings: f.deps.settings,
+        db: client.db,
+        bus: f.deps.bus,
+        wakeSessionWorkflow: noop,
+      }) as unknown as ActivityServices,
+  ).dispatchScheduledTaskRun({
+    workspaceId: f.workspaceId,
+    taskId: task.id,
+    triggerType: "scheduled",
+    producerKey: crypto.randomUUID(),
+  });
+  if (run.action !== "start" && run.action !== "signal") throw new Error(JSON.stringify(run));
+  return (await getSession(client.db, f.workspaceId, run.sessionId))!;
 }
 
 /** A chat with a claimed prompt, an answer and a tool call that must never leak. */
@@ -292,7 +388,7 @@ function agentGrant(
     subjectId: `worker:${attempt.sessionId}`,
     permissions: AGENT_PERMISSIONS,
     principalKind: "agent_attempt",
-    metadata: { ...attempt, firstPartyMcpTools: [...tools] },
+    metadata: { ...claimsOf(attempt), firstPartyMcpTools: [...tools] },
   };
 }
 
@@ -307,7 +403,7 @@ async function agentBearer(
     subjectId: `worker:${attempt.sessionId}`,
     permissions: AGENT_PERMISSIONS,
     principalKind: "agent_attempt",
-    ...attempt,
+    ...claimsOf(attempt),
     firstPartyMcpTools: [...tools],
     exp: Math.floor(Date.now() / 1000) + 3_600,
   })}`;
@@ -373,6 +469,66 @@ async function reader(
       agentGrant(f, attempt, [...FIRST_PARTY_MCP_TOOL_NAMES]),
     ),
     bearer: await agentBearer(f, attempt, tools),
+  };
+}
+
+/** An app that embeds Opengeni with an organization key and acts as its own users. */
+async function embeddingApp(f: Fixture) {
+  const token = crypto.randomUUID();
+  const manage: Permission[] = [
+    ...PERSON_PERMISSIONS,
+    "scheduled_tasks:manage",
+    "scheduled_tasks:run",
+  ];
+  await createOrganizationApiKey(client.db, {
+    accountId: f.accountId,
+    name: "Host",
+    prefix: "test",
+    keyHash: createHash("sha256").update(token).digest("hex"),
+    permissions: [...manage, "workspace:admin", "members:manage", "account:admin"],
+  });
+  const service = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const post = async (headers: Record<string, string>, path: string, body: unknown) => {
+    const response = await f.app.request(`/v1/workspaces/${f.workspaceId}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    expect(response.status, text).toBeLessThan(300);
+    return JSON.parse(text);
+  };
+  return {
+    person: async () => {
+      const identity = { source: "example:instance", externalId: crypto.randomUUID() };
+      const { subjectId } = await ensureExternalIdentity(client.db, {
+        accountId: f.accountId,
+        ...identity,
+      });
+      await post(service, "/external-members", {
+        identity,
+        permissions: manage,
+        operationId: crypto.randomUUID(),
+      });
+      const headers = {
+        ...service,
+        "x-opengeni-external-actor": encodeURIComponent(
+          JSON.stringify({ mode: "external", identity }),
+        ),
+      };
+      return {
+        subjectId,
+        headers,
+        post: async (path: string, body: unknown) => await post(headers, path, body),
+        create: async (agent: AgentConfigRequest): Promise<Session> =>
+          await post(headers, "/sessions", {
+            initialMessage: "What did we decide?",
+            model: "scripted-model",
+            agentAccess: "session",
+            agent,
+          }),
+      };
+    },
   };
 }
 
@@ -547,12 +703,13 @@ describe("agent.readChats (real PostgreSQL, HTTP + first-party MCP)", () => {
         ).rejects.toThrow(CONVERSATION_ONLY);
       }
     }
+    // Another workspace needs full access, which this session never has.
     await expect(
       call(agent.server, "session_events", {
         sessionId: chat.id,
         workspaceId: crypto.randomUUID(),
       }),
-    ).rejects.toThrow(CONVERSATION_ONLY);
+    ).rejects.toThrow("full access");
     for (const args of [
       { includeRelatedWork: true },
       { subject: { namespace: "github", type: "pull_request", canonicalKey: "acme/app#1" } },
@@ -799,23 +956,6 @@ describe("agent.readChats (real PostgreSQL, HTTP + first-party MCP)", () => {
     await expect(call(server, "session_events", { sessionId: chat.id })).rejects.toThrow(DENIED);
   });
 
-  test("with its own session tools on, a reader keeps them for its tree and only reads elsewhere", async () => {
-    if (!available) return;
-    const f = await fixture();
-    const chat = await chatWithHistory(f, f.person, "budget");
-    const agent = await reader(f, { agent: { capabilities: "all", readChats: true } });
-    expect(agent.tools).toContain("session_create");
-    await call(agent.server, "session_events", { sessionId: agent.session.id, view: "tools" });
-    await call(agent.server, "session_events", { sessionId: chat.id });
-    await expect(
-      call(agent.server, "session_events", { sessionId: chat.id, view: "tools" }),
-    ).rejects.toThrow(CONVERSATION_ONLY);
-    await expect(call(agent.server, "session_get", { sessionId: chat.id })).rejects.toThrow(DENIED);
-    await expect(
-      call(agent.server, "session_queue_message", { sessionId: chat.id, message: "hi" }),
-    ).rejects.toThrow(DENIED);
-  });
-
   test("Codemode reaches the turn's own tools only, so no hidden session tool", async () => {
     if (!available) return;
     const f = await fixture();
@@ -823,7 +963,7 @@ describe("agent.readChats (real PostgreSQL, HTTP + first-party MCP)", () => {
     const agent = await reader(f);
     // The worker persists exactly the tools this turn was given.
     const { catalog } = createAttemptToolEnvironment({
-      scope: { ...agent.attempt, accountId: f.accountId, workspaceId: f.workspaceId },
+      scope: { ...claimsOf(agent.attempt), accountId: f.accountId, workspaceId: f.workspaceId },
       generation: 1,
       definitions: agent.tools.map((toolName) => ({
         identity: { serverId: "opengeni", toolName },
@@ -861,45 +1001,373 @@ describe("agent.readChats (real PostgreSQL, HTTP + first-party MCP)", () => {
     }
   });
 
-  test("an agent cannot hand chat reading to a child or a schedule it lacks it for", async () => {
+  test("is refused together with the session tools, whichever comes first", async () => {
     if (!available) return;
     const f = await fixture();
-    const parentOf = (agent: AgentConfigRequest) => reader(f, { agent });
-    const child = (bearer: string, agent?: AgentConfigRequest) =>
-      request(f, bearer, "POST", "/sessions", {
-        initialMessage: "child work",
-        ...(agent ? { agent } : {}),
-      });
-    const schedule = (bearer: string, name: string) =>
-      request(f, bearer, "POST", "/scheduled-tasks", {
-        name,
+    const person = await personBearer(f, f.person, [
+      ...PERSON_PERMISSIONS,
+      "scheduled_tasks:manage",
+    ]);
+    const both = { capabilities: "all", readChats: true } as const;
+    const refused = (answer: { status: number; json: unknown }) => {
+      expect(answer.status, JSON.stringify(answer.json)).toBe(422);
+      expect(JSON.stringify(answer.json)).toContain("readChats is for an agent without");
+    };
+    refused(
+      await request(f, person, "POST", "/sessions", {
+        initialMessage: "hi",
+        model: "scripted-model",
+        agent: both,
+      }),
+    );
+    refused(
+      await request(f, person, "POST", "/scheduled-tasks", {
+        name: "Both",
         schedule: { type: "interval", everySeconds: 3_600 },
         runMode: "new_session_per_run",
-        agentConfig: { prompt: "Summarize.", agent: { readChats: true } },
+        agentConfig: { prompt: "Summarize.", agent: both },
+      }),
+    );
+    const update = async (session: Session, agent: AgentConfigRequest) => {
+      const now = await request(f, person, "GET", `/sessions/${session.id}`);
+      return await request(f, person, "PUT", `/sessions/${session.id}/agent`, {
+        agent,
+        expectedVersion: now.json.toolPolicyVersion ?? 1,
       });
-    const plain = await parentOf({ capabilities: "all" });
-    const widened = await child(plain.bearer, { readChats: true });
-    expect(widened.status).toBe(422);
-    expect(JSON.stringify(widened.json)).toContain("readChats");
-    expect((await child(plain.bearer)).json.agent).not.toHaveProperty("readChats");
-    const refused = await schedule(plain.bearer, "Plain");
-    expect(refused.status, JSON.stringify(refused.json)).toBe(422);
-    expect(JSON.stringify(refused.json)).toContain("agent.readChats");
+    };
+    const helper = await createChat(f, f.person, "hi", { agent: { capabilities: "all" } });
+    refused(await update(helper, { readChats: true }));
+    const swapped = await update(helper, {
+      ...READER,
+    });
+    expect(swapped.status, JSON.stringify(swapped.json)).toBe(200);
+    expect(signedTools(f, swapped.json)).toContain("sessions_list");
+    expect(signedTools(f, swapped.json)).not.toContain("session_create");
+    refused(await update(helper, { capabilities: "all" }));
+    const back = await update(helper, { capabilities: "all", readChats: false });
+    expect(back.status, JSON.stringify(back.json)).toBe(200);
+    expect(back.json.agent).not.toHaveProperty("readChats");
+  });
 
-    const holder = await parentOf({ capabilities: "all", readChats: true });
-    const inherited = await child(holder.bearer);
-    expect(inherited.status, JSON.stringify(inherited.json)).toBe(202);
-    expect(inherited.json.agent.readChats).toBe(true);
-    expect((await child(holder.bearer, { readChats: false })).json.agent).not.toHaveProperty(
+  test("an agent never gives it to a child, a schedule or itself", async () => {
+    if (!available) return;
+    const f = await fixture();
+    const plain = await reader(f, { agent: { capabilities: "all" } });
+    const child = await request(f, plain.bearer, "POST", "/sessions", {
+      initialMessage: "child work",
+      agent: READER,
+    });
+    expect(child.status, JSON.stringify(child.json)).toBe(422);
+    expect(JSON.stringify(child.json)).toContain("a child session can't use readChats");
+    const schedule = await request(f, plain.bearer, "POST", "/scheduled-tasks", {
+      name: "Reader",
+      schedule: { type: "interval", everySeconds: 3_600 },
+      runMode: "new_session_per_run",
+      agentConfig: { prompt: "Summarize.", agent: READER },
+    });
+    expect(schedule.status, JSON.stringify(schedule.json)).toBe(422);
+    expect(JSON.stringify(schedule.json)).toContain("agent.readChats");
+
+    // Full access runs app actions as the person, and still not this one here.
+    await shared!.admin`update organization_memberships set role = 'admin'
+      where account_id = ${f.accountId} and subject_id = ${f.person}`;
+    await shared!.admin`insert into auth_users (id, name, email, email_verified)
+      values (${f.person.slice("user:".length)}, 'Person', ${`${crypto.randomUUID()}@example.test`}, true)`;
+    const lookup = await reader(f, { agent: PLAIN });
+    const other = await createChat(f, f.person, "another chat", { agent: PLAIN });
+    await setOrganizationAgentAdminAccess(client.db, {
+      organizationId: f.accountId,
+      actorSubjectId: f.person,
+      sessionAdminAccessAllowed: true,
+    });
+    await grantSessionAdminAccess(client.db, {
+      organizationId: f.accountId,
+      workspaceId: f.workspaceId,
+      sessionId: lookup.session.id,
+      actorSubjectId: f.person,
+      durationHours: 1,
+    });
+    const switchOn = async (sessionId: string) => {
+      const response = await f.app.request(`/v1/workspaces/${f.workspaceId}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: lookup.bearer,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "admin_action_call",
+            arguments: {
+              id: "updateSessionAgent",
+              pathParameters: { workspaceId: f.workspaceId, sessionId },
+              query: {},
+              body: { agent: { readChats: true }, expectedVersion: 1 },
+            },
+          },
+        }),
+      });
+      return await response.text();
+    };
+    expect(await switchOn(lookup.session.id)).toContain(
+      "an agent can't turn on readChats for its own session",
+    );
+    expect(
+      (await getSession(client.db, f.workspaceId, lookup.session.id))!.agent,
+    ).not.toHaveProperty("readChats");
+    // Proof that the refusal is about its own session, not the action.
+    await switchOn(other.id);
+    expect((await getSession(client.db, f.workspaceId, other.id))!.agent).toHaveProperty(
       "readChats",
+      true,
     );
-    const saved = await schedule(holder.bearer, "Reader");
-    expect(saved.status, JSON.stringify(saved.json)).toBeLessThan(300);
-    // A person or the managing app may set it on a schedule.
-    const byPerson = await schedule(
-      await personBearer(f, f.person, [...PERSON_PERMISSIONS, "scheduled_tasks:manage"]),
-      "Person",
+  });
+
+  test("never surfaces another chat's work claims or goal", async () => {
+    if (!available) return;
+    const f = await fixture();
+    const chat = await createChat(f, f.colleague, "question about launch");
+    const attempt = await liveAttempt(f, chat.id);
+    await upsertWorkClaim(client.db, {
+      ...claimsOf(attempt),
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      operationId: crypto.randomUUID(),
+      expectedRevision: 0,
+      subjectNamespace: "github",
+      subjectType: "pull_request",
+      canonicalKey: "acme/app#4711",
+      role: "working",
+    });
+    await createSessionGoal(client.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      sessionId: chat.id,
+      text: "Zanzibar rollout",
+      createdBy: "api",
+    });
+    const agent = await reader(f);
+    // The words match for a session that holds the full tools.
+    const full = await reader(f, { agent: { capabilities: "all" }, agentAccess: "workspace" });
+    for (const query of ["acme/app#4711", "Zanzibar rollout"]) {
+      expect(await listed(full.server, { query })).toEqual([chat.id]);
+      expect(await listed(agent.server, { query }), query).toEqual([]);
+    }
+    for (const detail of ["compact", "full"]) {
+      const page = await call(agent.server, "sessions_list", { detail, includeLastMessage: true });
+      expect(page.sessions.map((row: { id: string }) => row.id)).toContain(chat.id);
+      expect(JSON.stringify(page)).not.toMatch(/Zanzibar|4711/u);
+    }
+  });
+
+  test.each(["downgrade", "suspension", "removal"] as const)(
+    "a %s ends it on the next call and for the next turn the platform starts",
+    async (kind) => {
+      if (!available) return;
+      const f = await fixture();
+      const chat = await chatWithHistory(f, f.colleague, "launch");
+      const agent = await reader(f);
+      const serve = (attempt: Attempt) =>
+        buildOpenGeniMcpServer(f.deps, agentGrant(f, attempt, agent.tools));
+      const reaches = async (attempt: Attempt, expected: boolean) => {
+        const server = serve(attempt);
+        const read = call(server, "session_events", { sessionId: chat.id });
+        if (expected) expect(JSON.stringify(await read)).toContain("answer about launch");
+        else await expect(read).rejects.toThrow(DENIED);
+        expect(await listed(server)).toEqual(
+          expected ? ids(agent.session, chat) : ids(agent.session),
+        );
+      };
+      const change = async (lost: boolean) => {
+        if (kind === "downgrade") {
+          await shared!.admin`update workspace_memberships
+            set permissions = ${shared!.admin.json(["workspace:admin"])}
+            where workspace_id = ${f.workspaceId} and subject_id = ${f.colleague}`;
+          const manager = await personBearer(f, f.colleague, [
+            ...PERSON_PERMISSIONS,
+            "workspace:admin",
+            "members:manage",
+          ]);
+          const changed = await request(
+            f,
+            manager,
+            "PATCH",
+            `/members/${encodeURIComponent(f.person)}`,
+            {
+              permissions: lost ? ["workspace:read", "sessions:create"] : PERSON_PERMISSIONS,
+            },
+          );
+          expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+          return;
+        }
+        await shared!.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          if (kind === "suspension")
+            await tx`update organization_memberships set status = ${lost ? "suspended" : "active"}
+              where account_id = ${f.accountId} and subject_id = ${f.person}`;
+          else if (lost)
+            await tx`delete from workspace_memberships
+              where workspace_id = ${f.workspaceId} and subject_id = ${f.person}`;
+          else
+            await tx`insert into workspace_memberships
+              (account_id, workspace_id, subject_id, role, permissions)
+              values (${f.accountId}, ${f.workspaceId}, ${f.person}, 'member',
+                ${tx.json(PERSON_PERMISSIONS)})`;
+        });
+      };
+      // Mid-turn, both ways.
+      await reaches(agent.attempt, true);
+      await change(true);
+      await reaches(agent.attempt, false);
+      await change(false);
+      await reaches(agent.attempt, true);
+      await completeTurn(f, agent.attempt);
+      // The platform's own turn acts for the same person...
+      const continued = await goalContinuation(f, agent.attempt);
+      await reaches(continued, true);
+      await completeTurn(f, continued);
+      // ...and starts with what they have by then.
+      await change(true);
+      let next: Attempt | null = null;
+      try {
+        next = await goalContinuation(f, continued);
+      } catch (error) {
+        // Nothing starts for someone who can no longer work here at all.
+        expect(kind).not.toBe("downgrade");
+        expect(String(error)).toMatch(/turn was not claimed|session\.turn\.attempt_claimed/u);
+      }
+      if (next) await reaches(next, false);
+    },
+  );
+
+  test("a person's narrower token holds, also in a turn the platform starts", async () => {
+    if (!available) return;
+    const f = await fixture();
+    const chat = await chatWithHistory(f, f.colleague, "launch");
+    // Their membership has sessions:read; the app's token for this chat did not.
+    const agent = await reader(f, { permissions: ["workspace:read", "sessions:create"] });
+    await completeTurn(f, agent.attempt);
+    const continued = await goalContinuation(f, agent.attempt);
+    const server = buildOpenGeniMcpServer(f.deps, agentGrant(f, continued, agent.tools));
+    expect(await listed(server)).toEqual(ids(agent.session));
+    await expect(call(server, "session_events", { sessionId: chat.id })).rejects.toThrow(DENIED);
+  });
+
+  test("a person who never wrote in the chat gives it no reach, scheduled or not", async () => {
+    if (!available) return;
+    const f = await fixture();
+    const app = await embeddingApp(f);
+    const [person, colleague] = [await app.person(), await app.person()];
+    const chat = await chatWithHistory(f, f.colleague, "launch");
+    const talk = await person.create(READER);
+    await completeTurn(f, await liveAttempt(f, talk.id));
+    /** Serves the chat's next turn, after checking who it acts for. */
+    const next = async (session: Session, actsFor: string) => {
+      const attempt = await liveAttempt(f, session.id);
+      const [turn] = await shared!.admin`select source, initiating_human_subject_id as person
+        from session_turns where id = ${attempt.turnId}`;
+      expect(turn!.person).toBe(actsFor);
+      return {
+        source: turn!.source as string,
+        attempt,
+        server: buildOpenGeniMcpServer(f.deps, agentGrant(f, attempt, signedTools(f, session))),
+      };
+    };
+    // A colleague's schedule in the person's shared chat acts for the colleague.
+    const into = {
+      runMode: "existing_session",
+      targetSessionId: talk.id,
+      agentConfig: { prompt: "What is new?" },
+    };
+    await scheduledRun(f, colleague.headers, into);
+    const theirs = await next(talk, colleague.subjectId);
+    expect(theirs.source).not.toBe("user");
+    expect(await listed(theirs.server)).toEqual(ids(talk));
+    await expect(call(theirs.server, "session_events", { sessionId: chat.id })).rejects.toThrow(
+      DENIED,
     );
-    expect(byPerson.status, JSON.stringify(byPerson.json)).toBeLessThan(300);
+    await completeTurn(f, theirs.attempt);
+    // The person's own schedule there reads as far as their message did.
+    await scheduledRun(f, person.headers, into);
+    const own = await next(talk, person.subjectId);
+    expect(await listed(own.server)).toEqual(ids(talk, chat));
+    await completeTurn(f, own.attempt);
+
+    // A run in its own new chat: nobody has written there yet.
+    const run = await scheduledRun(f, person.headers, {
+      agentConfig: { prompt: "Summarize.", agent: READER },
+    });
+    expect(run.agent?.readChats).toBe(true);
+    const first = await next(run, person.subjectId);
+    expect(await listed(first.server)).toEqual(ids(run));
+    await expect(call(first.server, "session_events", { sessionId: chat.id })).rejects.toThrow(
+      DENIED,
+    );
+    await completeTurn(f, first.attempt);
+    await person.post(`/sessions/${run.id}/events`, {
+      type: "user.message",
+      payload: { text: "And the launch?" },
+    });
+    const answered = await next(run, person.subjectId);
+    expect(await listed(answered.server)).toEqual(ids(run, talk, chat));
+  });
+
+  test("works in a Personal workspace, and for people only the host's token vouches for", async () => {
+    if (!available) return;
+    const f = await fixture();
+    const [personal] = await shared!.admin<{ id: string }[]>`
+      select personal_workspace_id as id from organization_memberships
+      where account_id = ${f.accountId} and subject_id = ${f.person}`;
+    const home: Fixture = { ...f, workspaceId: personal!.id };
+    const note = await chatWithHistory(home, f.person, "diary");
+    const own = await reader(home);
+    expect(await listed(own.server)).toEqual(ids(own.session, note));
+    await shared!.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update organization_memberships set status = 'suspended'
+        where account_id = ${f.accountId} and subject_id = ${f.person}`;
+    });
+    expect(await listed(own.server)).toEqual(ids(own.session));
+
+    // No row anywhere: their own list accepts the token alone, so this does too.
+    const guest: Fixture = { ...f, person: `host:guest-${crypto.randomUUID()}` };
+    const chat = await chatWithHistory(guest, guest.person, "order");
+    const hidden = await chatWithHistory(f, f.colleague, "salary");
+    await setPrivate(hidden.id, f.colleague);
+    const agent = await reader(guest);
+    const native = await request(
+      guest,
+      await personBearer(guest, guest.person),
+      "GET",
+      "/sessions?limit=100",
+    );
+    expect((native.json as Session[]).map((row) => row.id).sort()).toEqual(
+      ids(agent.session, chat),
+    );
+    expect(await listed(agent.server)).toEqual(ids(agent.session, chat));
+    await expect(call(agent.server, "session_events", { sessionId: hidden.id })).rejects.toThrow(
+      DENIED,
+    );
+  });
+
+  test("an app's own users (asUser) read with their live membership", async () => {
+    if (!available) return;
+    const f = await fixture();
+    const chat = await chatWithHistory(f, f.colleague, "launch");
+    const user = await (await embeddingApp(f)).person();
+    const session = await user.create(READER);
+    const server = buildOpenGeniMcpServer(
+      f.deps,
+      agentGrant(f, await liveAttempt(f, session.id), signedTools(f, session)),
+    );
+    expect(await listed(server)).toEqual(ids(session, chat));
+    await shared!.admin`update workspace_memberships
+      set permissions = ${shared!.admin.json(["workspace:read", "sessions:create"])}
+      where workspace_id = ${f.workspaceId} and subject_id = ${user.subjectId}`;
+    expect(await listed(server)).toEqual(ids(session));
+    await expect(call(server, "session_events", { sessionId: chat.id })).rejects.toThrow(DENIED);
   });
 });

@@ -18,9 +18,12 @@ import {
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
   getWorkspaceGrant,
+  isSubjectOwnPersonalWorkspace,
   isTransactionHandle,
   readTurnSenderAccess,
+  subjectHasLiveWorkspaceAuthorityInScope,
   withSessionRlsActorContext,
+  withWorkspaceSubjectRls,
   type Database,
   type SessionAuthorizationFacts,
   type SessionRlsActorContext,
@@ -134,8 +137,8 @@ export type ResolvedSessionAuthorization = {
   relatedSessionAccess: "target" | "root";
   reauthorizeAfterMs: number | null;
   /**
-   * Only `requireSessionChatAuthorization` sets this: `agent.readChats` alone
-   * admitted the read, so nothing but conversation text may be returned.
+   * Only `requireSessionChatAuthorization` sets this, for a session with
+   * `agent.readChats`: nothing but conversation text may be returned.
    */
   conversationOnly?: true;
 };
@@ -154,8 +157,6 @@ type ResolvedSessionAuthorizationActor = {
     | (SessionAgentAccessFacts & {
         /** The stored `agent.readChats` opt-in. */
         readChats: boolean;
-        /** Whether the caller has the `subagents` capability's own session tools. */
-        subagents: boolean;
       })
     | null;
 };
@@ -350,10 +351,16 @@ export async function requireSessionAuthorizations(
 }
 
 /**
+ * Whose chats a session with the `agent.readChats` opt-in reads: the person its
+ * turn acts for, or null for no reach beyond its own tree.
+ */
+type ChatReader = { personSubjectId: string | null };
+
+/**
  * Authorize reading one chat's conversation text. Ordinary authorization,
- * except that a session with the `agent.readChats` opt-in also reaches every
- * chat the person its turn acts for can open. `conversationOnly` tells the
- * caller that the opt-in, not the session's own access, admitted the read.
+ * except that a session with the `agent.readChats` opt-in reaches exactly the
+ * chats the person its turn acts for can open, as conversation text only
+ * (`conversationOnly`), whatever its `agentAccess`.
  *
  * Only `sessions_list` and `session_events` use the opt-in. Every other tool
  * and route asks `requireSessionAuthorization`, which never considers it.
@@ -366,60 +373,73 @@ export async function requireSessionChatAuthorization(
   const reads = claimSessionAuthorizationReads();
   const claims = agentAttemptClaims(grant);
   const facts = await readSessionAuthorizationFacts(deps.db, grant, input.sessionId, claims, reads);
-  const personSubjectId = await chatReaderPerson(deps.db, grant, claims, facts);
   return await authorizeSessionFromFacts(
     deps,
     grant,
     { ...input, operation: "session.events.read" },
     claims,
     facts,
-    { personSubjectId },
+    await resolveChatReader(deps.db, grant, claims, facts),
   );
 }
 
 /**
- * The person whose chats this attempt may read under `agent.readChats`, or
- * null. Decided per call from durable state: the caller session's stored
- * opt-in, its live turn's person, and that person's own `sessions:read`.
+ * The reader behind this attempt, or null without the opt-in. Decided on every
+ * call from durable state. Reach needs `sessions:read` twice: in what the
+ * person's own message in this chat could do (an embed's token narrows it),
+ * and in what they may do here now.
  */
-async function chatReaderPerson(
+async function resolveChatReader(
   db: Database,
   grant: AccessGrant,
   claims: AgentAttemptClaims | null,
   facts: SessionAuthorizationFacts | null,
-): Promise<string | null> {
+): Promise<ChatReader | null> {
   if (!claims || !facts?.caller?.session?.readChats) return null;
   const { actor } = resolveSessionAuthorizationActor(grant, claims, facts);
-  if (actor.kind !== "agent_attempt" || !actor.initiatingHumanSubjectId) return null;
-  const person = await initiatingPersonGrant(db, grant, {
+  const subjectId = actor.kind === "agent_attempt" ? actor.initiatingHumanSubjectId : null;
+  if (!subjectId) return { personSubjectId: null };
+  const { accountId, workspaceId } = grant;
+  // Never their membership alone: without a message of theirs in this chat,
+  // nothing says how far the app let them in here.
+  const sent = await readTurnSenderAccess(db, {
+    accountId,
+    workspaceId,
     sessionId: claims.callerSessionId,
     turnId: claims.turnId,
-    subjectId: actor.initiatingHumanSubjectId,
+    subjectId,
   });
-  return person && hasPermission(person.permissions, "sessions:read", person.permissionMode)
-    ? actor.initiatingHumanSubjectId
-    : null;
+  const reads =
+    sent !== null &&
+    hasPermission(sent.permissions, "sessions:read", "explicit") &&
+    (await personMayReadSessionsNow(db, { accountId, workspaceId, subjectId }));
+  return { personSubjectId: reads ? subjectId : null };
 }
 
 /**
- * What the person an agent's turn acts for may do here: what their sign-in
- * could do when they sent this turn's message, or their latest message in this
- * chat for a turn the platform started for them (frozen with each message: an
- * embed's token narrows it, and their own workspace counts without a
- * membership). Without such a message it falls back to their membership.
+ * Whether a person may list and read sessions in this workspace right now, by
+ * the rule their own session list applies: an active membership holding
+ * `sessions:read`, or their own Personal workspace. Someone a host vouches for
+ * only in its signed tokens has no record here to check; their own requests
+ * are accepted on the token alone, so what they sent decides, and the host's
+ * `SessionAuthorizationPort` is what ends it.
  */
-export async function initiatingPersonGrant(
+async function personMayReadSessionsNow(
   db: Database,
-  grant: Pick<AccessGrant, "accountId" | "workspaceId">,
-  input: { sessionId: string; turnId: string; subjectId: string },
-): Promise<Pick<AccessGrant, "permissions" | "permissionMode"> | null> {
-  const sent = await readTurnSenderAccess(db, {
-    accountId: grant.accountId,
-    workspaceId: grant.workspaceId,
-    ...input,
+  person: { accountId: string; workspaceId: string; subjectId: string },
+): Promise<boolean> {
+  const { workspaceId, subjectId } = person;
+  return await withWorkspaceSubjectRls(db, workspaceId, subjectId, async (tx) => {
+    const membership = await getWorkspaceGrant(tx, subjectId, workspaceId);
+    if (membership)
+      return (
+        membership.accountId === person.accountId &&
+        hasPermission(membership.permissions, "sessions:read", membership.permissionMode) &&
+        (await subjectHasLiveWorkspaceAuthorityInScope(tx, person))
+      );
+    if (!subjectId.startsWith("user:") && !subjectId.startsWith("external_user:")) return true;
+    return await isSubjectOwnPersonalWorkspace(tx, person);
   });
-  if (sent) return { permissions: sent.permissions, permissionMode: "explicit" };
-  return await getWorkspaceGrant(db, input.subjectId, grant.workspaceId);
 }
 
 async function authorizeSessionFromFacts(
@@ -432,8 +452,8 @@ async function authorizeSessionFromFacts(
   },
   claims: AgentAttemptClaims | null,
   facts: SessionAuthorizationFacts,
-  /** Set only by `requireSessionChatAuthorization`; the person `agent.readChats` reads for. */
-  chatRead: { personSubjectId: string | null } | null = null,
+  /** Set only by `requireSessionChatAuthorization`, for a session with `agent.readChats`. */
+  chatReader: ChatReader | null = null,
 ): Promise<ResolvedSessionAuthorization | null> {
   const port = deps.sessionAuthorization;
   const isAgentAttempt = grantHasAgentAttemptAuthority(grant);
@@ -526,29 +546,21 @@ async function authorizeSessionFromFacts(
         : actor.initiatingHumanSubjectId === authority.ownerSubjectId);
     if (!allowed) throw new SessionAuthorizationDeniedError("forbidden");
   }
-  // Without the session tools of its own (`subagents` off), an opted-in session
-  // holds `session_events` for conversation text alone, its own tree included.
-  let conversationOnly =
-    chatRead !== null &&
-    resolvedActor.callerAccess?.readChats === true &&
-    !resolvedActor.callerAccess.subagents;
   if (slackAccess?.visibility === "private") {
     const allowed =
       actor.kind === "subject"
         ? actor.subjectId === slackAccess.owningSubjectId
-        : actor.callerRootSessionId === target.rootSessionId;
-    if (!allowed) {
-      if (chatRead?.personSubjectId !== slackAccess.owningSubjectId)
-        throw new SessionAuthorizationDeniedError("forbidden");
-      conversationOnly = true;
-    }
+        : actor.callerRootSessionId === target.rootSessionId ||
+          (!!chatReader?.personSubjectId &&
+            chatReader.personSubjectId === slackAccess.owningSubjectId);
+    if (!allowed) throw new SessionAuthorizationDeniedError("forbidden");
   }
   // Agent-access scope (migration 0427): an attempt always keeps its own root
   // tree; across trees only its own outgoing task scope restricts reach.
   // User matching reads canonical target identity, not target task scope.
   // Private ownership above and the host authorization below still apply.
   if (actor.kind === "agent_attempt" && target.rootSessionId !== actor.callerRootSessionId) {
-    const callerAccess = resolvedActor.callerAccess;
+    const callerAccess = chatReaderAccess(resolvedActor.callerAccess, chatReader);
     if (
       !callerAccess ||
       !agentAccessPermitsCrossTreeAccess(callerAccess, {
@@ -556,8 +568,7 @@ async function authorizeSessionFromFacts(
         scopeSubjectId: authority.scopeSubjectId,
       })
     ) {
-      if (!chatRead?.personSubjectId) throw new SessionAuthorizationDeniedError("forbidden");
-      conversationOnly = true;
+      throw new SessionAuthorizationDeniedError("forbidden");
     }
   }
   if (!port) {
@@ -566,7 +577,7 @@ async function authorizeSessionFromFacts(
       target,
       relatedSessionAccess: agentRelatedSessionAccess ?? "root",
       reauthorizeAfterMs: null,
-      ...(conversationOnly ? { conversationOnly } : {}),
+      ...(chatReader ? { conversationOnly: true as const } : {}),
     };
   }
 
@@ -604,7 +615,7 @@ async function authorizeSessionFromFacts(
         ? "target"
         : (parsed.data.relatedSessionAccess ?? "target"),
     reauthorizeAfterMs: parsed.data.reauthorizeAfterMs ?? null,
-    ...(conversationOnly ? { conversationOnly } : {}),
+    ...(chatReader ? { conversationOnly: true as const } : {}),
   };
 }
 
@@ -626,42 +637,39 @@ export async function requireSessionAuthorizationListScope(
 
 /**
  * The list scope of `sessions_list`: `requireSessionAuthorizationListScope`,
- * widened for a session with the `agent.readChats` opt-in to the chats of the
- * person its turn acts for (`personSubjectId`). See
- * `requireSessionChatAuthorization`.
+ * but for a session with the `agent.readChats` opt-in, the chats of the person
+ * its turn acts for (`reader`). See `requireSessionChatAuthorization`.
  */
 export async function requireSessionChatListScope(
   deps: SessionAuthorizationDependencies,
   grant: AccessGrant,
   surface: SessionAuthorizationSurface,
-): Promise<{
-  scope: SessionAuthorizationListScope | null;
-  personSubjectId: string | null;
-  conversationOnly: boolean;
-}> {
+): Promise<{ scope: SessionAuthorizationListScope | null; reader: ChatReader | null }> {
   const reads = claimSessionAuthorizationReads();
   if (!deps.sessionAuthorization && !grantHasAgentAttemptAuthority(grant))
-    return { scope: null, personSubjectId: null, conversationOnly: false };
+    return { scope: null, reader: null };
   const claims = agentAttemptClaims(grant);
   const facts = claims
     ? await readSessionAuthorizationFacts(deps.db, grant, claims.callerSessionId, claims, reads)
     : null;
   const resolved = resolveSessionAuthorizationActor(grant, claims, facts);
-  const personSubjectId = await chatReaderPerson(deps.db, grant, claims, facts);
-  const callerAccess = resolved.callerAccess;
+  const reader = await resolveChatReader(deps.db, grant, claims, facts);
   return {
-    scope: await resolveSessionListScope(
-      deps,
-      grant,
-      surface,
-      callerAccess && personSubjectId !== null
-        ? { ...resolved, callerAccess: { ...callerAccess, agentAccess: "workspace" } }
-        : resolved,
-    ),
-    personSubjectId,
-    conversationOnly:
-      callerAccess?.readChats === true && (!callerAccess.subagents || personSubjectId !== null),
+    scope: await resolveSessionListScope(deps, grant, surface, {
+      ...resolved,
+      callerAccess: chatReaderAccess(resolved.callerAccess, reader),
+    }),
+    reader,
   };
+}
+
+/** A chat reader reaches what its person can open, or its own tree. */
+function chatReaderAccess<T extends SessionAgentAccessFacts>(
+  callerAccess: T | null,
+  reader: ChatReader | null,
+): T | null {
+  if (!callerAccess || !reader) return callerAccess;
+  return { ...callerAccess, agentAccess: reader.personSubjectId ? "workspace" : "session" };
 }
 
 async function resolveSessionListScope(
@@ -820,7 +828,6 @@ function resolveSessionAuthorizationActor(
       agentAccess: callerSession.agentAccess,
       scopeSubjectId: callerSession.scopeSubjectId,
       readChats: callerSession.readChats,
-      subagents: callerSession.subagents,
     },
   };
 }

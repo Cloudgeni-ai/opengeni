@@ -509,6 +509,7 @@ import {
   SESSION_SEQUENCE_HEADER,
 } from "../http/common";
 import { isAgentActingAsPerson } from "../http/acting-person";
+import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import {
   humanSecretWriteContext,
   canSavePrivateSecretAnswer,
@@ -4138,6 +4139,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       UpdateSessionAgentRequest,
       await c.req.json().catch(() => null),
     );
+    // Acting as the person, an agent still never opens their chats to itself.
+    if (
+      payload.agent.readChats &&
+      disconnectAuditActor(c, { subjectId: grant.subjectId, grant }).sessionId === sessionId
+    ) {
+      throw new HTTPException(422, {
+        message:
+          "an agent can't turn on readChats for its own session; the person or the app that manages the agent can",
+      });
+    }
     try {
       const session = await updateSessionAgent(deps, grant, sessionId, payload);
       return c.json(

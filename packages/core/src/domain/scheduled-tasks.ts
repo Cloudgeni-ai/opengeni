@@ -142,6 +142,7 @@ import {
 } from "./scheduled-task-audience";
 import { lockActiveCustomModelForAdmission, workspaceCustomModelReference } from "../model-catalog";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { resolveSessionAgentConfigForCreate } from "./agent-config-resolution";
 import {
   agentRepositoriesChatOpens,
   agentRepositoriesStillShared,
@@ -2566,6 +2567,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       },
       ...(input.toolsProvided !== undefined ? { toolsProvided: input.toolsProvided } : {}),
       ...(materializedReusable ? { retainedCreationConfig: input.existing.agentConfig } : {}),
+      existingReadChats: input.existing.agentConfig.agent?.readChats === true,
       ...(input.existing.agentConfig.toolPolicy
         ? { existingToolPolicy: input.existing.agentConfig.toolPolicy }
         : {}),
@@ -3516,6 +3518,8 @@ async function validateScheduledTaskAgentConfig(input: {
   toolsProvided?: boolean;
   /** Only an already materialized reusable chat may retain unused creation defaults. */
   retainedCreationConfig?: ScheduledTaskAgentConfig;
+  /** Whether the schedule being edited already has `agent.readChats`. */
+  existingReadChats?: boolean;
   /**
    * The connector policy the schedule already follows. An edit that does not
    * name a policy keeps it, so replacing the configuration (for example with
@@ -3548,10 +3552,23 @@ async function validateScheduledTaskAgentConfig(input: {
       message: "Scheduled Skill selection requires the creating agent's session",
     });
   }
-  // An agent's schedule never gives its runs chat reading the agent lacks.
-  if (actor && input.payload.agentConfig.agent?.readChats && parent?.agent?.readChats !== true) {
-    throw new HTTPException(422, {
-      message: "agent.readChats is set by a person or the app that manages the agent",
+  const scheduledAgent = existingChat ? undefined : input.payload.agentConfig.agent;
+  if (scheduledAgent?.readChats) {
+    // An agent may keep a person's choice when it edits their schedule, never make it.
+    if (actor && !input.existingReadChats) {
+      throw new HTTPException(422, {
+        message: "agent.readChats is set by a person or the app that manages the agent",
+      });
+    }
+    // Refuse now what every run would refuse.
+    resolveSessionAgentConfigForCreate({
+      settings: input.settings,
+      creator: "scheduled",
+      request: scheduledAgent,
+      instructions: undefined,
+      workspaceSettings: (await requireWorkspace(input.db, input.workspaceId)).settings,
+      parent: null,
+      goal: input.payload.agentConfig.goal !== undefined,
     });
   }
   let bundledSkillIds: ScheduledTaskAgentConfig["bundledSkillIds"];

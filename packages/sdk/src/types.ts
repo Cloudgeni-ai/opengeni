@@ -13424,7 +13424,8 @@ export type AgentConfigRequest = {
   /**
    * Lets the agent find and read, as conversation text only, every chat the
    * person its turn acts for can open (`sessions_list`, `session_events`). It
-   * widens no other tool, route or scope. Off unless set.
+   * widens no other tool, route or scope. For an agent without the session
+   * tools: refused while `subagents` is on. Off unless set.
    */
   readChats?: boolean | undefined;
   /** Vaults this session may use (input only); intersected with the parent's policy. */
