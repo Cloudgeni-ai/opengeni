@@ -610,18 +610,8 @@ import {
   Runner,
   Usage,
   tool as agentTool,
-  // Hosted web_search tool factory. Re-exported from @openai/agents-openai via
-  // `export * from '@openai/agents-openai'` in @openai/agents' index;
-  // it returns a { type: 'hosted_tool', providerData: { type: 'web_search' } }
-  // descriptor the OpenAI Responses model serializes into request.tools[].
   webSearchTool,
   imageGenerationTool,
-  // The SDK's V4A-diff applier — the apply_patch host the filesystem capability's
-  // editor uses. The agent-loop-free sandbox leaf cannot import it (it lives behind
-  // the `@openai/agents` root the leaf forbids), so the barrel imports it here and
-  // injects it into the selfhosted session's `createEditor` via setSelfhostedApplyDiff
-  // (below, right after the leaf re-export). This lets a selfhosted active backend
-  // apply file edits over its NATS fs ops using the SDK's exact diff semantics.
   applyDiff,
   RunContext,
   ToolGuardrailFunctionOutputFactory,
@@ -1236,8 +1226,8 @@ export type {
 } from "./run-events";
 
 // Inject the SDK's V4A `applyDiff` into the selfhosted session's apply_patch editor
-// at module load. The leaf can't import `applyDiff` (agent-loop root), so the
-// barrel — which already imports `@openai/agents` — wires it once. A selfhosted
+// at module load. The leaf can't import `applyDiff` (agent-loop root), so this
+// module — which already imports `@openai/agents` — wires it once. A selfhosted
 // active backend can now apply file edits over its NATS fs ops with the SDK's exact
 // diff semantics; without this, `createEditor()` throws a clear "not injected" error
 // rather than mis-editing. Runs at import time, before any turn binds a capability.
@@ -4568,6 +4558,8 @@ export function buildOpenGeniAgent(
   // with the sandbox capability tools (prepareSandboxAgent: tools =
   // [...agent.tools, ...capability.tools()]), so hosted web_search coexists with
   // both rather than overriding them.
+  // webSearchTool returns a { type: 'hosted_tool', providerData: { type: 'web_search' } }
+  // descriptor the OpenAI Responses model serializes into request.tools[].
   const hostedTools: Tool[] = hostedWebSearch
     ? [
         webSearchTool(
