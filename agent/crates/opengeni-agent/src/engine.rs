@@ -441,7 +441,7 @@ impl Engine {
     }
 
     /// How many ops are running, quiet or not: what a compute sandbox's
-    /// guest tells its host the agent holds as the sandbox pauses.
+    /// guest tells its host the agent runs as the sandbox pauses.
     #[must_use]
     pub fn running(&self) -> usize {
         use opengeni_agent_engine::registry::OpEntry;

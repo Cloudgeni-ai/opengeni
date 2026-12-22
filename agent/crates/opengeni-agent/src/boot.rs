@@ -8,9 +8,22 @@
 //! in [`BOOT_FILE`] in its config dir: a fresh start that finds another boot
 //! there follows a machine restart. An image that took running commands over
 //! from its predecessor in the same process (an in-place update) keeps what
-//! that predecessor found. A start whose predecessor ran in the same boot (a
+//! that predecessor found, and records this boot when the predecessor (an
+//! earlier release) did not. A start whose predecessor ran in the same boot (a
 //! crash or a service restart) is an agent restart, as is any start where the
 //! boot identity is unknown: the answer then stays what it was before.
+//!
+//! The answer is one per agent process, not per op: the agent does not know
+//! which boot an unknown op was accepted in. So an agent that started after a
+//! machine restart answers every op it does not know of as lost to that
+//! restart for as long as it runs (including one it was never sent), and an
+//! agent restart soon after a machine restart hides it from the ops accepted
+//! before it. A sandbox made from a disk that already holds a record (a
+//! template captured from a running sandbox) starts as after a restart; it has
+//! no earlier ops to answer for. Agents of earlier releases never update the
+//! record, so after a downgrade, a machine restart and an upgrade again, the
+//! upgraded agent answers the downgraded one's lost ops as lost to the machine
+//! restart, though only that agent restarted.
 
 use std::path::Path;
 
@@ -67,7 +80,19 @@ pub fn machine_restarted(dir: &Path, boot_id: Option<&str>, successor: bool) -> 
         .ok()
         .and_then(|bytes| serde_json::from_slice::<BootRecord>(&bytes).ok());
     if successor {
-        return found.is_some_and(|record| record.boot_id == boot_id && record.machine_restarted);
+        if let Some(record) = found.filter(|record| record.boot_id == boot_id) {
+            return record.machine_restarted;
+        }
+        // The predecessor predates the record, or failed to write it: record
+        // this boot, so that the machine's next restart is told apart.
+        let record = BootRecord {
+            boot_id: boot_id.to_string(),
+            machine_restarted: false,
+        };
+        if let Err(error) = write(dir, &record) {
+            tracing::warn!(%error, path = %path.display(), "could not record this boot; the next agent start counts as an agent restart");
+        }
+        return false;
     }
     let machine_restarted = found.is_some_and(|record| record.boot_id != boot_id);
     let record = BootRecord {
@@ -81,13 +106,29 @@ pub fn machine_restarted(dir: &Path, boot_id: Option<&str>, successor: bool) -> 
 }
 
 fn write(dir: &Path, record: &BootRecord) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     std::fs::create_dir_all(dir)?;
+    let bytes = serde_json::to_vec(record).map_err(std::io::Error::other)?;
+    // Made anew, never through what a scratch file left there points at.
     let scratch = dir.join(format!("{BOOT_FILE}.next"));
-    std::fs::write(
-        &scratch,
-        serde_json::to_vec(record).map_err(std::io::Error::other)?,
-    )?;
-    std::fs::rename(&scratch, dir.join(BOOT_FILE))
+    let _ = std::fs::remove_file(&scratch);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&scratch)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&scratch, dir.join(BOOT_FILE))?;
+    // The rename itself survives a power cut too.
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -125,6 +166,20 @@ mod tests {
     }
 
     #[test]
+    fn a_successor_of_an_agent_that_kept_no_record_records_its_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        // An earlier release ran in boot a and wrote nothing; the image it
+        // updated into in place takes over.
+        assert!(!machine_restarted(dir.path(), Some("boot-a"), true));
+        // So the machine's next restart is told apart.
+        assert!(machine_restarted(dir.path(), Some("boot-b"), false));
+        // A successor that finds a record of another boot replaces it too.
+        assert!(!machine_restarted(dir.path(), Some("boot-c"), true));
+        assert!(!machine_restarted(dir.path(), Some("boot-c"), false));
+        assert!(machine_restarted(dir.path(), Some("boot-d"), false));
+    }
+
+    #[test]
     fn boot_ids_are_short_printable_text() {
         assert_eq!(
             valid_boot_id("6f1c0b5e-58a4-4a5e-9d0b-3c7f2a9e1d44\n").as_deref(),
@@ -140,5 +195,17 @@ mod tests {
     fn linux_tells_this_boot() {
         let id = current_boot_id().expect("boot id");
         assert_eq!(current_boot_id().as_deref(), Some(id.as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scratch_file_left_as_a_link_is_never_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join(format!("{BOOT_FILE}.next"))).unwrap();
+        assert!(!machine_restarted(dir.path(), Some("boot-a"), false));
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert!(machine_restarted(dir.path(), Some("boot-b"), false));
     }
 }

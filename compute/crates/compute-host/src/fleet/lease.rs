@@ -712,6 +712,7 @@ fn capacity(status: &HostStatus, info: &HostInfo, image: &str, guest: Option<&st
             .map_or(0, |_| mib(status.reclaimable_memory)),
         paused_holding_commands: status.paused_holding_commands,
         paused_holding_memory_mib: mib(status.paused_holding_memory),
+        paused_holding_save_mib: mib(status.paused_holding_save),
         cpu_millis: status.cpu.as_ref().map_or(0, |cpu| cpu.total),
         cpu_free_millis: status.cpu.as_ref().map_or(0, |cpu| cpu.free),
         vcpus_awake: status.cpu.as_ref().map_or(0, |cpu| cpu.vcpus),
@@ -807,6 +808,7 @@ mod tests {
             unseen_activity: 0,
             paused_holding_commands: 0,
             paused_holding_memory: 0,
+            paused_holding_save: 0,
             about: About::default(),
         };
         assert_eq!(

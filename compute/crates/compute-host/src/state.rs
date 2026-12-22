@@ -200,13 +200,13 @@ pub(crate) struct Record {
     /// (see [`compute_core::Input::Unsynced`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsynced: bool,
-    /// How many commands its guest said its agent held, quiet or not, as its
+    /// How many commands its guest said its agent was running, quiet or not, as its
     /// VM was last paused: written by each pause, and read only while that VM
     /// is still paused, to count sandboxes asleep with commands still running
     /// (whose processes end if the VM ends without its memory saved). `None`
     /// when the guest did not say, as one of an earlier release does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held_commands: Option<u32>,
+    pub running_commands: Option<u32>,
 }
 
 /// Whether a sandbox's guest knows which sandbox it is.
@@ -251,7 +251,7 @@ impl Record {
             set_aside: false,
             first_wake_by_ms: None,
             unsynced: false,
-            held_commands: None,
+            running_commands: None,
         }
     }
 
@@ -341,10 +341,10 @@ pub(crate) struct Change {
     set_aside: bool,
     woke: bool,
     unsynced: Option<bool>,
-    /// What the guest said it held as the pause began, `None` inside when it
+    /// What the guest said was running as the pause began, `None` inside when it
     /// did not say; outer `None` when this write leaves it.
     #[allow(clippy::option_option)]
-    held_commands: Option<Option<u32>>,
+    running_commands: Option<Option<u32>>,
     owner: Option<OwnerEpoch>,
     /// The agent link the control service sent last, `None` inside for none;
     /// boxed, as most writes leave it.
@@ -432,10 +432,10 @@ impl Change {
         self
     }
 
-    /// How many commands its guest said its agent held as the pause that
-    /// begins started (see [`Record::held_commands`]).
-    pub fn held_commands(mut self, held: Option<u32>) -> Self {
-        self.held_commands = Some(held);
+    /// How many commands its guest said its agent was running as the pause that
+    /// begins started (see [`Record::running_commands`]).
+    pub fn running_commands(mut self, running: Option<u32>) -> Self {
+        self.running_commands = Some(running);
         self
     }
 
@@ -512,8 +512,8 @@ impl Change {
         if let Some(unsynced) = self.unsynced {
             record.unsynced = unsynced;
         }
-        if let Some(held) = self.held_commands {
-            record.held_commands = held;
+        if let Some(running) = self.running_commands {
+            record.running_commands = running;
         }
         if let Some(owner) = self.owner {
             record.owner_epoch = owner.0;

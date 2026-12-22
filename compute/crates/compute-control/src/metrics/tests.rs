@@ -34,6 +34,7 @@ fn host(id: u64, name: &str, state: HostState) -> Known {
             memory_reclaimable_mib: 3_000,
             paused_holding_commands: 2,
             paused_holding_memory_mib: 6_144,
+            paused_holding_save_mib: 8_192,
             cpu_millis: 6_500,
             cpu_free_millis: 6_372,
             vcpus_awake: 14,
@@ -115,6 +116,13 @@ fn the_leader_reports_paused_sandboxes_holding_commands() {
             "compute_fleet_host_memory_paused_holding_commands_bytes{host_name=\"hosts-a\"}"
         ),
         Some(6_144.0 * 1_048_576.0)
+    );
+    assert_eq!(
+        value(
+            &text,
+            "compute_fleet_host_disk_paused_holding_commands_save_bytes{host_name=\"hosts-a\"}"
+        ),
+        Some(8_192.0 * 1_048_576.0)
     );
 }
 

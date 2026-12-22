@@ -10,7 +10,7 @@ use compute_engine::{Engine, EngineError};
 use super::Job;
 use crate::image::Verified;
 use crate::observe::notes;
-use crate::restore_notice::{ask_held, ask_sync, tell_restored};
+use crate::restore_notice::{ask_running, ask_sync, tell_restored};
 use crate::state::{Change, Identity};
 use crate::store::Store;
 
@@ -31,8 +31,9 @@ const IDENTITY_DEADLINE: Duration = Duration::from_secs(30);
 const SYNC_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long a pause waits for its guest to say how many commands its agent
-/// holds. A guest of an earlier release closes the connection at once.
-const HELD_LIMIT: Duration = Duration::from_secs(1);
+/// runs. A guest of an earlier release, or one whose agent does not tell,
+/// closes the connection at once.
+const RUNNING_LIMIT: Duration = Duration::from_secs(1);
 
 /// What came of asking a guest to write out what it holds for its disks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,16 +108,22 @@ impl<E: Engine, S: Store> Job<E, S> {
         }
     }
 
-    /// How many commands the running guest's agent holds, quiet or not, as
-    /// its sandbox pauses (see [`crate::restore_notice::ask_held`]): `None`
-    /// when it does not say in [`HELD_LIMIT`], as a guest of an earlier
-    /// release does not, or the host has no port to ask its guests on.
-    pub(super) async fn held_by_guest(&self) -> Option<u32> {
+    /// How many commands the running guest's agent runs, quiet or not, as
+    /// its sandbox pauses (see [`crate::restore_notice::ask_running`]): `None`
+    /// when it does not say in [`RUNNING_LIMIT`], as a guest of an earlier
+    /// release or one whose agent does not tell does not, the host has no port to ask its guests on, or the
+    /// pause is cancelled first.
+    pub(super) async fn running_by_guest(&self) -> Option<u32> {
         let port = self.restore_notice_port?;
-        match ask_held(&self.spec.vsock_path(), port, HELD_LIMIT).await {
-            Ok(held) => Some(held),
+        let vsock = self.spec.vsock_path();
+        let asked = tokio::select! {
+            () = self.cancel.cancelled() => return None,
+            asked = ask_running(&vsock, port, RUNNING_LIMIT) => asked,
+        };
+        match asked {
+            Ok(running) => Some(running),
             Err(error) => {
-                tracing::debug!(id = %self.id, %error, "guest did not say what its agent holds");
+                tracing::debug!(id = %self.id, %error, "guest did not say how many commands its agent runs");
                 None
             }
         }

@@ -1479,10 +1479,10 @@ impl<P: Platform + 'static> Supervisor<P> {
     }
 
     /// How many commands are running, quiet or not: what the agent reports a
-    /// compute sandbox holds, so its host can tell a sandbox paused with
+    /// compute sandbox runs, so its host can tell a sandbox paused with
     /// commands still running (whose processes end if its VM ends without its
     /// memory saved) from one paused with nothing running.
-    pub fn held_commands(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+    pub fn running_commands(&self) -> impl Fn() -> usize + Send + Sync + 'static {
         let engine = self.engine.clone();
         move || engine.running()
     }
@@ -4211,10 +4211,10 @@ mod tests {
         let supervisor = Supervisor::new_links(&[definition], "0.0.0");
         let silence = Duration::from_millis(300);
         let work = supervisor.work_in_progress(silence);
-        let held = supervisor.held_commands();
+        let running = supervisor.running_commands();
         let engine = supervisor.engine.clone();
         let operation = opengeni_agent_engine::OpId::from("quiet-server");
-        assert_eq!(held(), 0, "nothing runs yet");
+        assert_eq!(running(), 0, "nothing runs yet");
         let ticket = engine
             .admit(&operation, JobClass::Heavy, "quiet-command")
             .await
@@ -4238,11 +4238,11 @@ mod tests {
             panic!("fresh command must start");
         };
         assert_eq!(work(), 1, "a command that just started is in use");
-        assert_eq!(held(), 1, "a command that just started is held");
+        assert_eq!(running(), 1, "a command that just started is running");
 
         tokio::time::sleep(silence * 2).await;
         assert_eq!(work(), 0, "a command quiet for the silence is not in use");
-        assert_eq!(held(), 1, "a quiet command is still held");
+        assert_eq!(running(), 1, "a quiet command is still running");
         assert_eq!(
             engine.admission_snapshot().heavy_running,
             1,
@@ -4250,12 +4250,12 @@ mod tests {
         );
         let _ = started.mailbox.send(crate::job::JobCommand::Cancel).await;
         tokio::time::timeout(Duration::from_secs(10), async {
-            while held() != 0 {
+            while running() != 0 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("a cancelled command is no longer held");
+        .expect("a cancelled command is no longer running");
     }
 
     /// A real async-nats client over TCP with its actual writer backpressured.

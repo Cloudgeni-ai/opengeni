@@ -351,7 +351,7 @@ impl Guest {
 
     /// Handles one connection to the notice port. Notices are handled one
     /// at a time, on the listener's thread, and so is the host's
-    /// `activity` question and its `held` one. Its `sync` request gets a
+    /// `activity` question and its `running` one. Its `sync` request gets a
     /// thread of its own:
     /// a flush and trim can take a while, and must not hold up the notices
     /// after them, such as a restore's clock; so does its `shrink`.
@@ -364,8 +364,12 @@ impl Guest {
             let _ = stream.write_all(crate::agent::activity_answer(agent::activity()).as_bytes());
             return;
         }
-        if line == "held" {
-            let _ = stream.write_all(crate::agent::held_answer(agent::held()).as_bytes());
+        if line == "running" {
+            // An agent that does not tell is left unanswered: the host then
+            // counts its commands as unknown.
+            if let Some(running) = agent::running() {
+                let _ = stream.write_all(crate::agent::running_answer(running).as_bytes());
+            }
             return;
         }
         if line == "sync" {

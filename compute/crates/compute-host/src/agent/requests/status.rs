@@ -1,6 +1,6 @@
 //! What the agent reports of itself and each sandbox.
 
-use compute_core::{Level, SandboxId, Step};
+use compute_core::{Level, SandboxId, SandboxView, Step};
 use compute_engine::Engine;
 
 use crate::protocol::{
@@ -13,20 +13,24 @@ use crate::agent::{HostAgent, Slot};
 
 impl<E: Engine, S: Store> HostAgent<E, S> {
     pub(in crate::agent) fn status(&self) -> HostStatus {
+        let mut holding = Holding::default();
         let mut sandboxes: Vec<SandboxStatus> = self
             .slots
             .iter()
-            .filter_map(|(id, slot)| self.sandbox_status(*id, slot))
+            .filter_map(|(id, slot)| {
+                let (status, view) = self.sandbox_status(*id, slot)?;
+                // `running_commands` is told only while its VM is asleep in
+                // RAM; the core is asked for the rare one running some.
+                if status.running_commands.is_some_and(|running| running > 0)
+                    && !view.state.memory_saved
+                    && self.core.ends_unsaved(*id)
+                {
+                    holding.count(&status, &view);
+                }
+                Some(status)
+            })
             .collect();
         sandboxes.sort_by_key(|sandbox| sandbox.id);
-        let holding = sandboxes
-            .iter()
-            .filter(|sandbox| sandbox.held_commands.is_some_and(|held| held > 0));
-        let paused_holding_commands = u32::try_from(holding.clone().count()).unwrap_or(u32::MAX);
-        let paused_holding_memory = holding
-            .filter_map(|sandbox| self.core.sandbox(sandbox.id.0))
-            .map(|view| view.request)
-            .fold(0, u64::saturating_add);
         let steps = Step::ALL
             .iter()
             .map(|step| {
@@ -94,16 +98,23 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             },
             store_stalled_ms,
             unseen_activity: self.unseen_activity,
-            paused_holding_commands,
-            paused_holding_memory,
+            paused_holding_commands: holding.sandboxes,
+            paused_holding_memory: holding.memory,
+            paused_holding_save: holding.save,
             about: self.about.clone(),
         }
     }
-    /// One sandbox's state, as status reports it.
-    fn sandbox_status(&self, id: SandboxId, slot: &Slot<E::Vm>) -> Option<SandboxStatus> {
+
+    /// One sandbox's state, as status reports it, with the core's view of
+    /// it.
+    fn sandbox_status(
+        &self,
+        id: SandboxId,
+        slot: &Slot<E::Vm>,
+    ) -> Option<(SandboxStatus, SandboxView)> {
         let view = self.core.sandbox(id)?;
         let record = self.records.get(Id(id));
-        Some(SandboxStatus {
+        let status = SandboxStatus {
             id: Id(id),
             generation: record.as_ref().map_or(0, |record| record.generation),
             owner_epoch: record
@@ -136,10 +147,32 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 error: error.clone(),
             }),
             // Told only while the VM the pause left stays asleep in RAM.
-            held_commands: matches!(view.state.level, Level::Paused | Level::Compressed)
-                .then(|| record.as_ref().and_then(|record| record.held_commands))
+            running_commands: matches!(view.state.level, Level::Paused | Level::Compressed)
+                .then(|| record.as_ref().and_then(|record| record.running_commands))
                 .flatten(),
-        })
+        };
+        Some((status, view))
+    }
+}
+
+/// Sandboxes asleep in RAM with commands still running whose VM would end
+/// without its memory saved, taking those commands with it.
+#[derive(Default)]
+struct Holding {
+    sandboxes: u32,
+    /// Bytes of host memory their VMs hold, as far as it is known.
+    memory: u64,
+    /// Bytes saves of their VMs may write at most.
+    save: u64,
+}
+
+impl Holding {
+    fn count(&mut self, status: &SandboxStatus, view: &SandboxView) {
+        self.sandboxes = self.sandboxes.saturating_add(1);
+        self.memory = self
+            .memory
+            .saturating_add(status.resident_bytes.unwrap_or(0));
+        self.save = self.save.saturating_add(view.save);
     }
 }
 

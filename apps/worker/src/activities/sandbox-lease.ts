@@ -1957,12 +1957,18 @@ function recordConnectedCommandReconciliation(
 
 /** Settlement reasons a lost connected command is counted under; anything
  *  else counts as `other`, so the label stays bounded. */
-const CONNECTED_COMMAND_LOSS_REASONS = new Set([
+const CONNECTED_COMMAND_LOSS_REASONS = [
   "op_lost_evicted",
   "op_lost_agent_restarted",
   "op_lost_machine_restarted",
   "op_lost_unspecified",
-]);
+] as const;
+
+export type ConnectedCommandLossReason = (typeof CONNECTED_COMMAND_LOSS_REASONS)[number];
+
+const CONNECTED_COMMAND_LOSS_REASON_SET: ReadonlySet<string> = new Set(
+  CONNECTED_COMMAND_LOSS_REASONS,
+);
 
 function recordConnectedCommandLoss(
   observability: ActivityServices["observability"],
@@ -1971,7 +1977,7 @@ function recordConnectedCommandLoss(
   observability.incrementCounter({
     name: "opengeni_connected_background_command_lost_total",
     help: "Connected Machine background commands settled lost, by why the runner lost them.",
-    labels: { reason: CONNECTED_COMMAND_LOSS_REASONS.has(reason) ? reason : "other" },
+    labels: { reason: CONNECTED_COMMAND_LOSS_REASON_SET.has(reason) ? reason : "other" },
   });
 }
 
@@ -2927,7 +2933,7 @@ export function connectedCommandProofFromStatus(
 
 /** The settlement reason of a connected command its runner reports lost. A
  *  value this release does not know (a newer runner's) is unspecified. */
-export function connectedCommandLostReason(lostReason: OpLostReason): string {
+export function connectedCommandLostReason(lostReason: OpLostReason): ConnectedCommandLossReason {
   switch (lostReason) {
     case OpLostReason.OP_LOST_REASON_EVICTED:
       return "op_lost_evicted";

@@ -506,26 +506,34 @@ impl<E: Engine, S: Store> Job<E, S> {
         // A guest that did not say it wrote its files out is paused all the
         // same, and recorded so: until it runs again, its VM is not ended
         // without its memory saved (see `Record::unsynced`).
-        // What its agent holds is asked beside it, for the host to count
-        // sandboxes asleep with commands still running (see
-        // `Record::held_commands`).
-        let (synced, held) = tokio::join!(self.sync_guest(), self.held_by_guest());
+        // How many commands its agent runs is asked beside it, for the host
+        // to count sandboxes asleep with commands still running (see
+        // `Record::running_commands`).
+        let (synced, running) = tokio::join!(self.sync_guest(), self.running_by_guest());
         let unsynced = match synced {
             Synced::Cancelled => return (Outcome::Cancelled, After::Kept(live)),
             Synced::Written => false,
             Synced::Unanswered => true,
         };
-        if (self.record.unsynced != unsynced
-            || self.record.held_commands != held
+        let needed = self.record.unsynced != unsynced
             || self
                 .record
                 .last_used_ms
-                .is_none_or(|was| was < self.last_used_ms))
-            && let Err(error) = self
-                .commit(Change::new().unsynced(unsynced).held_commands(held))
+                .is_none_or(|was| was < self.last_used_ms);
+        if needed || self.record.running_commands != running {
+            match self
+                .commit(Change::new().unsynced(unsynced).running_commands(running))
                 .await
-        {
-            return (state_failure(&error), After::Kept(live));
+            {
+                Ok(()) => {}
+                // Only the count of running commands was new, which is told
+                // for watching alone: a store that fails to write it, leaving
+                // the record as it was, keeps no VM awake.
+                Err(StateError::Io(error)) if !needed => {
+                    tracing::warn!(id = %self.id, %error, "could not record the commands running as the sandbox paused; it pauses all the same");
+                }
+                Err(error) => return (state_failure(&error), After::Kept(live)),
+            }
         }
         self.simple(self.engine.pause(&live.vm).await, live)
     }
@@ -721,11 +729,11 @@ impl<E: Engine, S: Store> Job<E, S> {
             .end_with_memory(live.vm, live.memory, Outcome::Done)
             .await;
         if outcome == Outcome::Done {
-            // Commands its agent held as it paused ended with it: named, so a
-            // command later settled lost to a machine restart can be told
-            // apart from one lost elsewhere.
-            if let Some(held) = self.record.held_commands.filter(|held| *held > 0) {
-                tracing::warn!(id = %self.id, held, "ended a paused VM without its memory saved while its agent held running commands; they ended with it");
+            // Commands its agent was running as it paused ended with it:
+            // named, so a command later settled lost to a machine restart can
+            // be told apart from one lost elsewhere.
+            if let Some(running) = self.record.running_commands.filter(|running| *running > 0) {
+                tracing::warn!(id = %self.id, running, "ended a paused VM without its memory saved while its agent was running commands; they ended with it");
             }
             let paths = self.paths.clone();
             let cleared = blocking(move || {

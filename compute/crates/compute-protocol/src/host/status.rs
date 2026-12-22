@@ -71,14 +71,14 @@ pub struct SandboxStatus {
     /// save that could not be written for want of disk; it is retried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_step: Option<FailedStep>,
-    /// How many commands its guest said its agent held, quiet or not, as its
-    /// VM was last paused; told only while that VM stays paused or
+    /// How many commands its guest said its agent was running, quiet or not,
+    /// as its VM was last paused; told only while that VM stays paused or
     /// compressed, whose processes, those commands among them, end if the VM
     /// ends without its memory saved. `None` when its guest did not say, as
     /// one of an earlier release does not, and from a host of an earlier
     /// release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held_commands: Option<u32>,
+    pub running_commands: Option<u32>,
 }
 
 /// A step that failed, with what went wrong.
@@ -189,13 +189,21 @@ pub struct HostStatus {
     pub unseen_activity: usize,
     /// Sandboxes asleep with their VM's memory in host RAM (paused or
     /// compressed) whose guest said, as they paused, that commands were
-    /// still running ([`SandboxStatus::held_commands`]). Missing from what a
-    /// host of an earlier release wrote: none.
+    /// still running ([`SandboxStatus::running_commands`]), and whose VM
+    /// would end without its memory saved, those commands with it: none
+    /// whose memory is saved, or whose rules or unwritten files keep it.
+    /// Told for watching only. Missing from what a host of an earlier
+    /// release wrote: none.
     #[serde(default)]
     pub paused_holding_commands: u32,
-    /// The bytes of host memory those sandboxes requested.
+    /// The bytes of host memory those sandboxes' VMs hold, as far as it is
+    /// known: what ending them frees.
     #[serde(default)]
     pub paused_holding_memory: u64,
+    /// The bytes saves of those sandboxes' VMs may write at most: what
+    /// keeping their memory on local disk instead would book.
+    #[serde(default)]
+    pub paused_holding_save: u64,
     /// What the host runs.
     pub about: About,
 }

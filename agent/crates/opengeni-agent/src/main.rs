@@ -966,11 +966,11 @@ async fn run_compute(args: &RunArgs, link_file: &Path) -> anyhow_lite::Result {
 }
 
 /// What a compute sandbox's agent tells its guest through files: what keeps
-/// the sandbox awake, and the commands it holds, which the host reads as the
+/// the sandbox awake, and the commands it runs, which the host reads as the
 /// sandbox pauses and which never keep it awake.
 struct ComputeReporters {
     activity: tokio::task::JoinHandle<()>,
-    held: Option<tokio::task::JoinHandle<()>>,
+    running: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ComputeReporters {
@@ -985,19 +985,19 @@ impl ComputeReporters {
             compute::ActivityFile::new(&link_config.activity_dir, std::process::id()),
             move || work() + streams.moving(silence),
         ));
-        let held = link_config.held_dir.as_deref().map(|dir| {
+        let running = link_config.running_dir.as_deref().map(|dir| {
             tokio::spawn(compute::report_activity(
                 compute::ActivityFile::new(dir, std::process::id()),
-                supervisor.held_commands(),
+                supervisor.running_commands(),
             ))
         });
-        Self { activity, held }
+        Self { activity, running }
     }
 
     /// Stops both. Each file goes with its reporter; wait for them so the
     /// guest stops counting this process before it exits.
     async fn stop(self) {
-        for reporter in std::iter::once(self.activity).chain(self.held) {
+        for reporter in std::iter::once(self.activity).chain(self.running) {
             reporter.abort();
             let _ = reporter.await;
         }

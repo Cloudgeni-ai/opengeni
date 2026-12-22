@@ -28,7 +28,7 @@ use super::sys::Exit;
 use super::vsock::Stream;
 use super::{log, log_change, spawn, sys, system};
 use crate::AGENT_LINK_PORT;
-use crate::agent::{self, ACTIVITY_DIR, HELD_DIR, LINK_DIR, LINK_FILE, NATS_PORT};
+use crate::agent::{self, ACTIVITY_DIR, LINK_DIR, LINK_FILE, NATS_PORT, RUNNING_DIR};
 use crate::envd::AgentInit;
 use crate::resume::StreamId;
 use crate::resume::relay::{self as resume, Ended};
@@ -402,20 +402,21 @@ pub(super) fn stream_id() -> io::Result<StreamId> {
 /// What keeps the sandbox awake, as the agent registers it: the sum of the
 /// counts in the activity files of processes still alive.
 pub fn activity() -> u32 {
-    count_in(ACTIVITY_DIR)
+    count_in(ACTIVITY_DIR).unwrap_or(0)
 }
 
-/// The commands the agent holds, as it registers them: the sum of the counts
-/// in the held files of processes still alive.
-pub fn held() -> u32 {
-    count_in(HELD_DIR)
+/// The commands the agent runs, as it registers them: the sum of the counts
+/// in the files of processes still alive in the running directory. `None`
+/// when no live process has a file there, as an agent of an earlier release,
+/// which never writes one, does not: its count is unknown, not zero.
+pub fn running() -> Option<u32> {
+    count_in(RUNNING_DIR)
 }
 
-/// The sum of the counts in `dir`'s files of processes still alive.
-fn count_in(dir: &str) -> u32 {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
-    };
+/// The sum of the counts in `dir`'s files of processes still alive; `None`
+/// when there are none.
+fn count_in(dir: &str) -> Option<u32> {
+    let entries = fs::read_dir(dir).ok()?;
     entries
         .flatten()
         .filter_map(|entry| {
@@ -425,13 +426,13 @@ fn count_in(dir: &str) -> u32 {
             }
             agent::activity_count(&fs::read_to_string(entry.path()).ok()?)
         })
-        .fold(0, u32::saturating_add)
+        .reduce(u32::saturating_add)
 }
 
 /// Empties the activity directory at boot: whatever it counted belonged to
 /// processes of an earlier boot.
 pub fn clear_activity() {
-    for dir in [ACTIVITY_DIR, HELD_DIR] {
+    for dir in [ACTIVITY_DIR, RUNNING_DIR] {
         match fs::remove_dir_all(dir) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -444,5 +445,32 @@ pub fn clear_activity() {
         {
             log(&format!("{dir}: {error}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_in;
+
+    #[test]
+    fn only_live_processes_files_count_and_none_is_unknown() {
+        let dir = std::env::temp_dir().join(format!("compute-guest-count-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.to_str().expect("utf-8").to_owned();
+        assert_eq!(count_in(&path), None, "no directory");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            count_in(&path),
+            None,
+            "no file: an agent that does not tell"
+        );
+        // A pid no process has (above the kernel's limit).
+        std::fs::write(dir.join("agent.2147483647"), "5\n").unwrap();
+        assert_eq!(count_in(&path), None, "the file of a process that ended");
+        std::fs::write(dir.join(format!("agent.{}", std::process::id())), "0\n").unwrap();
+        assert_eq!(count_in(&path), Some(0), "a live agent running nothing");
+        std::fs::write(dir.join(format!("agent.{}", std::process::id())), "2\n").unwrap();
+        assert_eq!(count_in(&path), Some(2));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

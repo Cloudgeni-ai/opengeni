@@ -416,11 +416,12 @@ async fn a_quiet_command_keeps_its_sandbox_awake_until_it_ends() {
     }
 }
 
-/// A stream keeps its sandbox awake while it carries traffic; one left
-/// A sandbox that pauses while its agent holds a silent command, which does
+/// A sandbox that pauses while its agent runs a silent command, which does
 /// not keep it awake, is recorded and reported as asleep holding it, with
-/// the memory it asked for counted, while its VM stays paused; awake, it is
-/// not reported so.
+/// the memory its VM holds and the disk its save would book counted, while
+/// its VM stays paused; awake, it is not reported so. One whose memory its
+/// rules keep is reported running it, but not counted: its VM never ends
+/// without its memory saved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sandbox_paused_holding_a_silent_command_is_counted() {
     let lab = Lab::start_configured(
@@ -433,41 +434,90 @@ async fn a_sandbox_paused_holding_a_silent_command_is_counted() {
     .await;
     let holding = id(41);
     let idle = id(42);
-    lab.create(holding, PAUSE_SOON).await;
-    lab.create(idle, PAUSE_SOON).await;
-    assert_eq!(lab.run(holding, &["hold-command"]).await, ["ok"]);
+    let kept = id(44);
+    // Rules that would end the VM unsaved, but not before the test ends.
+    let ends_later = SleepConfig {
+        save_after_ms: Some(600_000),
+        ..PAUSE_SOON
+    };
+    lab.create(holding, ends_later).await;
+    lab.create(idle, ends_later).await;
+    lab.create(
+        kept,
+        SleepConfig {
+            keep_memory: true,
+            ..ends_later
+        },
+    )
+    .await;
+    assert_eq!(lab.run(holding, &["run-silent-command"]).await, ["ok"]);
     assert_eq!(lab.run(idle, &["set idle"]).await, ["ok"]);
+    assert_eq!(lab.run(kept, &["run-silent-command"]).await, ["ok"]);
 
     lab.wait_level(holding, LevelName::Paused).await;
     lab.wait_level(idle, LevelName::Paused).await;
-    assert_eq!(lab.record(holding)["held_commands"], 1);
-    assert_eq!(lab.record(idle)["held_commands"], 0);
+    lab.wait_level(kept, LevelName::Paused).await;
+    assert_eq!(lab.record(holding)["running_commands"], 1);
+    assert_eq!(lab.record(idle)["running_commands"], 0);
     let status = lab.status().await;
-    assert_eq!(Lab::sandbox(&status, holding).held_commands, Some(1));
-    assert_eq!(Lab::sandbox(&status, idle).held_commands, Some(0));
+    assert_eq!(Lab::sandbox(&status, holding).running_commands, Some(1));
+    assert_eq!(Lab::sandbox(&status, idle).running_commands, Some(0));
+    assert_eq!(Lab::sandbox(&status, kept).running_commands, Some(1));
     assert_eq!(status.paused_holding_commands, 1);
-    assert!(status.paused_holding_memory > 0);
+    assert_eq!(status.paused_holding_memory, 100 << 20);
+    assert!(status.paused_holding_save > 0);
 
-    // Awake, it holds the command but is not asleep holding it.
-    assert_eq!(lab.run(holding, &["release-command"]).await, ["ok"]);
+    // Awake, it runs the command but is not counted asleep with it.
+    assert_eq!(lab.run(holding, &["end-silent-command"]).await, ["ok"]);
     assert_eq!(
-        Lab::sandbox(&lab.status().await, holding).held_commands,
+        Lab::sandbox(&lab.status().await, holding).running_commands,
         None
     );
-    // Its next pause says what it holds then.
+    // Its next pause says how many it runs then.
     lab.wait_level(holding, LevelName::Paused).await;
-    assert_eq!(lab.record(holding)["held_commands"], 0);
+    assert_eq!(lab.record(holding)["running_commands"], 0);
     let status = lab.status().await;
     assert_eq!(status.paused_holding_commands, 0);
     assert_eq!(status.paused_holding_memory, 0);
+    assert_eq!(status.paused_holding_save, 0);
     lab.assert_clean();
 }
 
-/// Sleep is unchanged by what a sandbox holds: one whose memory is not kept
-/// still has its VM ended unsaved with a silent command held (the command
-/// ends with it), and once ended it no longer counts as asleep holding it.
+/// A guest that never says how many commands its agent runs holds its
+/// pause up for at most the second the host waits, and the count is
+/// recorded unknown, not counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_held_command_does_not_change_how_a_sandbox_sleeps() {
+async fn a_guest_that_never_says_what_runs_still_pauses() {
+    let lab = Lab::start_configured(
+        Lab::root(),
+        Arc::default(),
+        Delays::default(),
+        HostPolicy::default(),
+        |config| config.restore_notice_port = Some(53),
+    )
+    .await;
+    lab.world.running_unanswered.store(true, Ordering::SeqCst);
+    let sandbox = id(45);
+    lab.create(sandbox, PAUSE_SOON).await;
+    assert_eq!(lab.run(sandbox, &["run-silent-command"]).await, ["ok"]);
+    let started = Instant::now();
+    lab.wait_level(sandbox, LevelName::Paused).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(lab.record(sandbox).get("running_commands").is_none());
+    assert_eq!(lab.record(sandbox)["unsynced"], serde_json::Value::Null);
+    let status = lab.status().await;
+    assert_eq!(Lab::sandbox(&status, sandbox).running_commands, None);
+    assert_eq!(status.paused_holding_commands, 0);
+    lab.world.running_unanswered.store(false, Ordering::SeqCst);
+    lab.assert_clean();
+}
+
+/// Sleep is unchanged by the commands a sandbox runs: one whose memory is
+/// not kept still has its VM ended unsaved with a silent command running
+/// (the command ends with it), and once ended it no longer counts as asleep
+/// holding it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_command_does_not_change_how_a_sandbox_sleeps() {
     let lab = Lab::start_configured(
         Lab::root(),
         Arc::default(),
@@ -478,16 +528,16 @@ async fn a_held_command_does_not_change_how_a_sandbox_sleeps() {
     .await;
     let sandbox = id(43);
     lab.create(sandbox, END_QUICKLY).await;
-    assert_eq!(lab.run(sandbox, &["hold-command"]).await, ["ok"]);
+    assert_eq!(lab.run(sandbox, &["run-silent-command"]).await, ["ok"]);
     lab.wait_until("its VM process to end", |status| {
         let view = Lab::sandbox(status, sandbox);
         view.level == LevelName::Saved && view.step.is_none()
     })
     .await;
-    assert_eq!(lab.record(sandbox)["held_commands"], 1);
+    assert_eq!(lab.record(sandbox)["running_commands"], 1);
     assert!(lab.world.live.lock().unwrap().is_empty());
     let status = lab.status().await;
-    assert_eq!(Lab::sandbox(&status, sandbox).held_commands, None);
+    assert_eq!(Lab::sandbox(&status, sandbox).running_commands, None);
     assert_eq!(status.paused_holding_commands, 0);
     assert_eq!(status.paused_holding_memory, 0);
     lab.assert_clean();

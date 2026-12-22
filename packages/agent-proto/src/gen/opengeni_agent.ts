@@ -644,10 +644,11 @@ export enum OpLostReason {
    */
   OP_LOST_REASON_RELEASED = 3,
   /**
-   * OP_LOST_REASON_MACHINE_RESTARTED - The machine the runner runs on restarted since the op was accepted (for a
-   * compute sandbox: its VM started again from its disk, without its memory),
-   * so the op's process ended with it. Readers that predate it see an unknown
-   * value and treat it as UNSPECIFIED.
+   * OP_LOST_REASON_MACHINE_RESTARTED - The runner does not know the op, and it started after the machine it runs
+   * on restarted (for a compute sandbox: its VM started again from its disk,
+   * without its memory), so the op's process most likely ended with the
+   * machine. Readers that predate it see an unknown value and treat it as
+   * UNSPECIFIED.
    */
   OP_LOST_REASON_MACHINE_RESTARTED = 4,
 }

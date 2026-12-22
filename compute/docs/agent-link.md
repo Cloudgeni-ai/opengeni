@@ -181,15 +181,19 @@ Opengeni creates a sandbox with the native API (`POST /v1/sandboxes`,
   frames do not count, since the agent captures them at a fixed rate whether
   or not anything changed; a browser controller that is merely running does
   not either, since each use of it is a message, which counts on the host.
-- The agent registers what it holds the same way, as `agent.<pid>` in the
-  `held` directory beside the activity directory (`/run/compute/held`): a
+- The agent registers the commands it runs the same way, as `agent.<pid>` in the
+  `running` directory beside the activity directory (`/run/compute/running`): a
   decimal count of its running commands, quiet or not. The guest empties it
-  when it boots and adds the live counts to its answer to the host's `held`
-  question, `held <count>\n`. The host asks it only as it pauses the sandbox,
+  when it boots and adds the live counts to its answer to the host's `running`
+  question, `running <count>\n`. The host asks it only as it pauses the sandbox,
   to count sandboxes asleep with commands still running, whose processes end
   if the VM ends without its memory saved; it never keeps the sandbox awake.
-  A guest of an earlier release closes the connection without an answer, and
-  the host then counts the sandbox as holding nothing.
+  A guest of an earlier release, or one whose agent writes no such file (an
+  agent of an earlier release), closes the connection without an answer, and
+  the host then counts the sandbox's commands as unknown, holding nothing in
+  its totals. The totals count only sandboxes whose VM would end without its
+  memory saved: not one whose memory is saved, or whose rules or unwritten
+  files keep it.
 - The link file may also hold `activity_dir` and `stream_silence_secs`; the
   agent refuses any other field.
 

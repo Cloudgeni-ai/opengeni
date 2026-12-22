@@ -496,7 +496,7 @@ fn bytes(mib: u64) -> Num {
 }
 
 /// The gauges each host the service counts on has.
-fn host_gauges() -> [HostGauge; 16] {
+fn host_gauges() -> [HostGauge; 17] {
     [
         (
             "compute_fleet_host_epoch",
@@ -525,13 +525,18 @@ fn host_gauges() -> [HostGauge; 16] {
         ),
         (
             "compute_fleet_host_sandboxes_paused_holding_commands",
-            "Sandboxes asleep with their memory in a host's RAM whose agent still held running commands as they paused, which end if the host ends the VM without its memory saved, as it last reported. Hosts and guests of an earlier release tell none.",
+            "Sandboxes asleep with their memory in a host's RAM whose agent was still running commands as they paused, and whose VM the host would end without its memory saved, ending those commands, as it last reported. Hosts and guests of an earlier release tell none.",
             |host| Num::Whole(u64::from(host.capacity.paused_holding_commands)),
         ),
         (
             "compute_fleet_host_memory_paused_holding_commands_bytes",
-            "Memory those sandboxes asleep with running commands requested on a host, as it last reported.",
+            "Host memory the VMs of those sandboxes asleep with running commands hold, which ending them frees, as it last reported.",
             |host| bytes(host.capacity.paused_holding_memory_mib),
+        ),
+        (
+            "compute_fleet_host_disk_paused_holding_commands_save_bytes",
+            "Local disk that saving the memory of those sandboxes asleep with running commands, instead of ending them, would book at most, as it last reported.",
+            |host| bytes(host.capacity.paused_holding_save_mib),
         ),
         (
             "compute_fleet_host_cpu_cores",
