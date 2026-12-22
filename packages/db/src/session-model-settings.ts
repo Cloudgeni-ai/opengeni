@@ -12,9 +12,16 @@ import { releaseCapacityWaitingTurnInTransaction } from "./capacity-wait-release
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import { withEffectiveSessionPolicy } from "./session-execution-policy";
 import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
-import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "./session-control/command-receipts";
+import {
+  canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "./session-control/command-receipts";
 import { lockSessionEventWriteRows } from "./session-control/write-lock";
-import { SessionCommandIdempotencyError, SessionMissingFromWorkspaceError } from "./session-control/errors";
+import {
+  SessionCommandIdempotencyError,
+  SessionMissingFromWorkspaceError,
+} from "./session-control/errors";
 import { type SessionCommandActor } from "./session-control/types";
 
 export class SessionModelSettingsMismatchError extends Error {

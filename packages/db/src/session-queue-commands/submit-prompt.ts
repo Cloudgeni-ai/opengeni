@@ -49,9 +49,17 @@ import {
 import { assertActiveManagedHumanOrganizationMembership } from "../organization-membership-lifecycle";
 import { SessionArchivedError } from "../session-archive-errors";
 import { type SessionCommandActor } from "../session-control/types";
-import { SessionControlConflictError, SessionControlInvariantError } from "../session-control/errors";
+import {
+  SessionControlConflictError,
+  SessionControlInvariantError,
+} from "../session-control/errors";
 import { autoResumeSessionBranchInTransaction } from "../session-control/session-mutation";
-import { canonicalSessionCommandHash, reserveSessionCommandReceipt, reserveSessionPromptCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import {
+  canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  reserveSessionPromptCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "../session-control/command-receipts";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";

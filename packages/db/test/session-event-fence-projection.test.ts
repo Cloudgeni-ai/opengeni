@@ -23,7 +23,14 @@ import {
   withWorkspaceRls,
   withWorkspaceSessionActivityRls,
 } from "../src/index";
-import { claimConnectedCommandOutputCollection, claimConnectedCommandOutputReleases, recordConnectedCommandOutputConsumption, recordConnectedCommandOutputRelease, returnConnectedCommandOutputCollection, settleConnectedCommandOutputReleaseClaim } from "../src/session-background-commands/connected-output";
+import {
+  claimConnectedCommandOutputCollection,
+  claimConnectedCommandOutputReleases,
+  recordConnectedCommandOutputConsumption,
+  recordConnectedCommandOutputRelease,
+  returnConnectedCommandOutputCollection,
+  settleConnectedCommandOutputReleaseClaim,
+} from "../src/session-background-commands/connected-output";
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
 import type { SessionEventMutation } from "../src/index";
 

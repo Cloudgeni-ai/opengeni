@@ -4,10 +4,17 @@ import type { SessionActivityDatabase } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { sessionMachineOwnerSubject, waitsForMachineOwnerSql } from "../machine-owner-wait";
 import { type SessionCommandActor } from "../session-control/types";
-import { SessionControlConflictError, SessionControlInvariantError } from "../session-control/errors";
+import {
+  SessionControlConflictError,
+  SessionControlInvariantError,
+} from "../session-control/errors";
 import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
 import { autoResumeSessionBranchInTransaction } from "../session-control/session-mutation";
-import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import {
+  canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "../session-control/command-receipts";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";

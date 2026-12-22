@@ -28,7 +28,11 @@ import { z } from "zod";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls, withWorkspaceSubjectRls } from "../database";
 import { decodeActivityXid, encodeActivityXid, isActivityXidToken } from "../session-activity-xid";
-import { SESSION_DISCOVERY_CONTROL_TITLE_MAX_CHARS, type SessionDiscoveryControl, evaluateSessionDiscoveryControls } from "../session-control/discovery-control";
+import {
+  SESSION_DISCOVERY_CONTROL_TITLE_MAX_CHARS,
+  type SessionDiscoveryControl,
+  evaluateSessionDiscoveryControls,
+} from "../session-control/discovery-control";
 import { excludeUnclaimedHumanPromptEventFilter } from "../session-prompt-visibility";
 import { normalizeSessionActivityRevision } from "./list-cursors";
 import {

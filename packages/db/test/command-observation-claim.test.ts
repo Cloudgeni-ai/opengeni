@@ -12,7 +12,12 @@ import {
   settleConnectedMachineSessionBackgroundCommand,
   withWorkspaceSessionActivityRls,
 } from "../src/index";
-import { getSessionBackgroundCommand, listSessionBackgroundCommands, backgroundCommandActivityForSessions, observeSessionBackgroundCommandCompletion } from "../src/session-background-commands/commands";
+import {
+  getSessionBackgroundCommand,
+  listSessionBackgroundCommands,
+  backgroundCommandActivityForSessions,
+  observeSessionBackgroundCommandCompletion,
+} from "../src/session-background-commands/commands";
 import { insertConnectedMachineSessionBackgroundCommandInTransaction } from "../src/session-background-commands/admission";
 import { readSessionBackgroundCommandOutput } from "../src/session-background-commands/output-pages";
 

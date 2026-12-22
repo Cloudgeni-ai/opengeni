@@ -11,7 +11,10 @@ import {
   type Database,
   type DbClient,
 } from "../src/index";
-import { claimConnectedMachineSessionBackgroundCommands, deferConnectedMachineBackgroundCommandReconciliation } from "../src/session-background-commands/connected-claims";
+import {
+  claimConnectedMachineSessionBackgroundCommands,
+  deferConnectedMachineBackgroundCommandReconciliation,
+} from "../src/session-background-commands/connected-claims";
 import { rearmUnansweredConnectedCommands } from "../src/session-background-commands/connected-reconciliation";
 import { requestSessionBackgroundCommandCancellation } from "../src/session-background-commands/cancellation";
 

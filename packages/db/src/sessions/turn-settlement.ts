@@ -17,7 +17,11 @@ import {
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type InteractionRequestCurrentTarget, InteractionRequestRefusedError, persistAttemptInteractionInterventionInTransaction } from "../browser-auth/attempt-intervention";
+import {
+  type InteractionRequestCurrentTarget,
+  InteractionRequestRefusedError,
+  persistAttemptInteractionInterventionInTransaction,
+} from "../browser-auth/attempt-intervention";
 import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth/interventions";
 import { settleSessionMaintenanceInTransaction } from "../browser-auth/maintenance-settlement";
 import { capacityWaitNoticeWithdrawal } from "../capacity-wait-attention";

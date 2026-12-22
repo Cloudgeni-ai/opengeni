@@ -4,7 +4,10 @@ import { rawRows, withSessionActivityRlsContext, type Database } from "./databas
 import { pauseResponseTrigger } from "./pause-response-trigger";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import { evaluateSessionControl } from "./session-control/effective-control";
-import { GOAL_IDLE_BACKOFF_WAKE_REASON, registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
+import {
+  GOAL_IDLE_BACKOFF_WAKE_REASON,
+  registerSessionWorkflowWakeInTransaction,
+} from "./session-control/wakes";
 import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import * as schema from "./schema";
 

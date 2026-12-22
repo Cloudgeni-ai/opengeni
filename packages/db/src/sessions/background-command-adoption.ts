@@ -10,7 +10,10 @@ import {
   type TurnAttemptFenceRejectReason,
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
-import { insertConnectedMachineSessionBackgroundCommandInTransaction, insertManagedSessionBackgroundCommandInTransaction } from "../session-background-commands/admission";
+import {
+  insertConnectedMachineSessionBackgroundCommandInTransaction,
+  insertManagedSessionBackgroundCommandInTransaction,
+} from "../session-background-commands/admission";
 import { evaluateSessionWriteAdmissionControl } from "../session-control/write-admission";
 import { lockBackgroundCommandWorkspaceLifecycle } from "../workspaces/deletion";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";

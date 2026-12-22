@@ -12,13 +12,25 @@ import * as schema from "./schema";
 import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands/cancellation";
 import { visibleBackgroundCommand } from "./session-background-commands/commands";
 import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
-import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "./session-control/command-receipts";
-import { enqueueCancelledChildRequiresActionResolvedOutboxInTransaction, loadCancellationTurnIds, loadSessionSubtreeIds } from "./session-control/cancellation";
+import {
+  canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "./session-control/command-receipts";
+import {
+  enqueueCancelledChildRequiresActionResolvedOutboxInTransaction,
+  loadCancellationTurnIds,
+  loadSessionSubtreeIds,
+} from "./session-control/cancellation";
 import { evaluateSessionControl } from "./session-control/effective-control";
 import { interruptDescendantAttempts } from "./session-control/interruptions";
 import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { lockWorkspaceInferenceControl } from "./session-control/workspace-lock";
-import { pendingSessionControlWorkflowWake, registerInterruptionWakes, registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
+import {
+  pendingSessionControlWorkflowWake,
+  registerInterruptionWakes,
+  registerSessionWorkflowWakeInTransaction,
+} from "./session-control/wakes";
 import { SessionControlInvariantError } from "./session-control/errors";
 import { type SessionCommandActor } from "./session-control/types";
 import { type SessionControlMutationResult } from "./session-control/session-mutation";

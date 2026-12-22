@@ -10,7 +10,11 @@ import { withLosslessContentWriteVersion } from "../lossless-json";
 import { type SessionCommandActor } from "../session-control/types";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
-import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import {
+  canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "../session-control/command-receipts";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { transactionNow } from "../transaction-clock";
 import { mapEvent } from "./event-rows";

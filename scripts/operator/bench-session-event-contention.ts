@@ -17,7 +17,10 @@ import {
   updateWorkspaceSettings,
   withWorkspaceSessionActivityRls,
 } from "../../packages/db/src/index";
-import { claimConnectedCommandOutputCollection, returnConnectedCommandOutputCollection } from "../../packages/db/src/session-background-commands/connected-output";
+import {
+  claimConnectedCommandOutputCollection,
+  returnConnectedCommandOutputCollection,
+} from "../../packages/db/src/session-background-commands/connected-output";
 import { submitTestHumanPrompt } from "../../test/integration/helpers/session-control";
 
 // Disposable local contention diagnostic for the session-event write path.

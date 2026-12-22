@@ -1,8 +1,15 @@
 import type { Database } from "./database";
 import * as schema from "./schema";
-import { lockSessionEventWriteRows, type SequencedSessionRow, type SessionEventWriteFenceLocks } from "./session-control/write-lock";
+import {
+  lockSessionEventWriteRows,
+  type SequencedSessionRow,
+  type SessionEventWriteFenceLocks,
+} from "./session-control/write-lock";
 import { evaluateSessionWriteAdmissionControl } from "./session-control/write-admission";
-import { assertSessionAuthoritySnapshot, sessionAuthoritySnapshotMatchesSession } from "./session-control/attempts";
+import {
+  assertSessionAuthoritySnapshot,
+  sessionAuthoritySnapshotMatchesSession,
+} from "./session-control/attempts";
 
 export type TurnAttemptFenceRejectReason =
   | "workspace_paused"

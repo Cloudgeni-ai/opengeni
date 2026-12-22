@@ -20,7 +20,11 @@ import type { Database, SessionActivityDatabase } from "./database";
 import { LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { flushSessionRealtimeTranscriptTailInTransaction } from "./session-realtime-context";
 import { evaluateSessionControl } from "./session-control/effective-control";
-import { lockSessionEventWriteRows, type SequencedSessionRow, selectSequencedSessionRows } from "./session-control/write-lock";
+import {
+  lockSessionEventWriteRows,
+  type SequencedSessionRow,
+  selectSequencedSessionRows,
+} from "./session-control/write-lock";
 import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 import {
   loadPendingRealtimeToolApprovalsInTransaction,

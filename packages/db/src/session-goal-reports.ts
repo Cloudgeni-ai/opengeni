@@ -15,7 +15,10 @@ import {
   type PersistedEditableArtifactActor,
 } from "./editable-artifacts";
 import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
-import { canonicalSessionCommandHash, reserveSessionCommandReceipt } from "./session-control/command-receipts";
+import {
+  canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+} from "./session-control/command-receipts";
 import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import * as schema from "./schema";
 

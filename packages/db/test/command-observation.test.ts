@@ -9,7 +9,11 @@ import {
   settleRetainedProcess,
   type DbClient,
 } from "../src";
-import { observeSessionBackgroundCommandCompletion as observe, getSessionBackgroundCommand, backgroundCommandActivityForSessions } from "../src/session-background-commands/commands";
+import {
+  observeSessionBackgroundCommandCompletion as observe,
+  getSessionBackgroundCommand,
+  backgroundCommandActivityForSessions,
+} from "../src/session-background-commands/commands";
 import { readSessionBackgroundCommandOutput as read } from "../src/session-background-commands/output-pages";
 import { appendSessionCommandOutput } from "../src/session-command-output";
 

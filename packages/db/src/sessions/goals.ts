@@ -30,9 +30,16 @@ import {
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { GOAL_IDLE_BACKOFF_WAKE_REASON } from "../session-control/wakes";
 import { type SessionCommandActor } from "../session-control/types";
-import { SessionControlConflictError, SessionControlInvariantError } from "../session-control/errors";
+import {
+  SessionControlConflictError,
+  SessionControlInvariantError,
+} from "../session-control/errors";
 import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
-import { canonicalSessionCommandHash, reserveSessionCommandReceipt, updateSessionCommandReceiptResult } from "../session-control/command-receipts";
+import {
+  canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "../session-control/command-receipts";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "../session-goal-pacing";

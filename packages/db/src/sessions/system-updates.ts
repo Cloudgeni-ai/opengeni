@@ -26,7 +26,10 @@ import {
 } from "../lossless-json";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import { evaluateSessionControl } from "../session-control/effective-control";
-import { lockSessionEventWriteRows, selectSequencedSessionRows } from "../session-control/write-lock";
+import {
+  lockSessionEventWriteRows,
+  selectSequencedSessionRows,
+} from "../session-control/write-lock";
 import { registerInternalUpdateWakeInTransaction } from "../session-control/wakes";
 import {
   type SessionGoalAutoResumedByExternalInput,
@@ -110,11 +113,10 @@ export type AddSessionSystemUpdateInput = {
 export type AddSessionSystemUpdateResult<RequireIdleSession extends boolean = boolean> =
   | { added: false; reason: "session_cancelled" }
   | (RequireIdleSession extends true
-      ?
-          | { added: false; reason: "session_not_idle" }
-          | { added: false; reason: "session_waiting_capacity" }
-          | { added: false; reason: "session_paused" }
-          | { added: false; reason: "workspace_paused" }
+      ? | { added: false; reason: "session_not_idle" }
+        | { added: false; reason: "session_waiting_capacity" }
+        | { added: false; reason: "session_paused" }
+        | { added: false; reason: "workspace_paused" }
       : never)
   | {
       added: boolean;

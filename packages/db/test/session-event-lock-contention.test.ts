@@ -14,7 +14,14 @@ import {
   updateWorkspaceSettings,
   withWorkspaceSessionActivityRls,
 } from "../src/index";
-import { claimConnectedCommandOutputCollection, claimConnectedCommandOutputReleases, recordConnectedCommandOutputConsumption, recordConnectedCommandOutputRelease, returnConnectedCommandOutputCollection, settleConnectedCommandOutputReleaseClaim } from "../src/session-background-commands/connected-output";
+import {
+  claimConnectedCommandOutputCollection,
+  claimConnectedCommandOutputReleases,
+  recordConnectedCommandOutputConsumption,
+  recordConnectedCommandOutputRelease,
+  returnConnectedCommandOutputCollection,
+  settleConnectedCommandOutputReleaseClaim,
+} from "../src/session-background-commands/connected-output";
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
 
 // Real PostgreSQL concurrency is the subject: many sessions in one workspace,

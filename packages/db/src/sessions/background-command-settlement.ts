@@ -16,8 +16,16 @@ import {
   DEADLINE_COMMAND_CONTAINMENT_REASON,
   IDLE_COMMAND_CONTAINMENT_REASON,
 } from "../sandbox/command-containment";
-import { type ConnectedCommandOutputReceipt, recordConnectedCommandOutputConsumption } from "../session-background-commands/connected-output";
-import { type ConnectedMachineBackgroundCommandClaim, type ConnectedMachineBackgroundCommandProof, recordConnectedMachineBackgroundCommandProof, settleClaimedConnectedMachineBackgroundCommandWithMutation } from "../session-background-commands/connected-claims";
+import {
+  type ConnectedCommandOutputReceipt,
+  recordConnectedCommandOutputConsumption,
+} from "../session-background-commands/connected-output";
+import {
+  type ConnectedMachineBackgroundCommandClaim,
+  type ConnectedMachineBackgroundCommandProof,
+  recordConnectedMachineBackgroundCommandProof,
+  settleClaimedConnectedMachineBackgroundCommandWithMutation,
+} from "../session-background-commands/connected-claims";
 import { UNREACHABLE_MACHINE_STOP_REQUESTER } from "../session-background-commands/admission";
 import { backgroundCommandResultOutputInTransaction } from "../session-background-commands/results";
 import { boundedSessionBackgroundCommandReason } from "../session-background-commands/identity";
@@ -25,7 +33,10 @@ import { getSessionBackgroundCommand } from "../session-background-commands/comm
 import { settleConnectedMachineSessionBackgroundCommandWithMutation } from "../session-background-commands/settlement";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { evaluateSessionWriteAdmissionControl } from "../session-control/write-admission";
-import { lockSessionEventWriteRows, selectSequencedSessionRows } from "../session-control/write-lock";
+import {
+  lockSessionEventWriteRows,
+  selectSequencedSessionRows,
+} from "../session-control/write-lock";
 import { registerInternalUpdateWakeInTransaction } from "../session-control/wakes";
 import { autoResumeGoalPausedByCapInTransaction } from "../session-goal-pacing";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime";

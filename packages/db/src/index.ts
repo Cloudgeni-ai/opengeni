@@ -897,7 +897,10 @@ export * from "./workspace-model-key-list-price";
 export * from "./organization-model-defaults";
 export * from "./session-admin-access";
 export * from "./subscription-core-claude-oauth";
-export { setWorkspacePauseTimerInTransaction, fireWorkspacePauseTimerInTransaction } from "./session-control/pause-timer";
+export {
+  setWorkspacePauseTimerInTransaction,
+  fireWorkspacePauseTimerInTransaction,
+} from "./session-control/pause-timer";
 export * from "./feedback";
 export * from "./console";
 export * from "./console-roles";

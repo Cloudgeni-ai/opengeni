@@ -29,7 +29,10 @@ import {
   ObsoleteScheduledTaskFire,
   requireCurrentScheduledTaskClock,
 } from "../scheduled-task-fire-state";
-import { SessionControlInvariantError, SessionMissingFromWorkspaceError } from "../session-control/errors";
+import {
+  SessionControlInvariantError,
+  SessionMissingFromWorkspaceError,
+} from "../session-control/errors";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { mapEvent } from "../sessions/event-rows";

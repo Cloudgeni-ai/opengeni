@@ -5,7 +5,11 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb, dbSql, type DbClient } from "../src";
-import { createRuntimeDatabaseCatalogPostureCache, inspectRuntimeDatabasePosture, type RuntimeDatabaseCatalogPostureCache } from "../src/runtime-posture/inspection";
+import {
+  createRuntimeDatabaseCatalogPostureCache,
+  inspectRuntimeDatabasePosture,
+  type RuntimeDatabaseCatalogPostureCache,
+} from "../src/runtime-posture/inspection";
 import { type RuntimeDatabasePosture } from "../src/runtime-posture/types";
 
 // Readiness probes run the posture inspection every few seconds. With a

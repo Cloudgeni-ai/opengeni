@@ -1,7 +1,11 @@
 import type { RecordingLiveSegment } from "@opengeni/contracts";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { withWorkspaceSubjectRls, type Database } from "./database";
-import { RecordingConflictError, RecordingForbiddenError, RecordingNotFoundError } from "./recordings/errors";
+import {
+  RecordingConflictError,
+  RecordingForbiddenError,
+  RecordingNotFoundError,
+} from "./recordings/errors";
 import { type RecordingActor } from "./recordings/rows";
 import * as schema from "./schema";
 
