@@ -737,6 +737,22 @@ test("a ledger write that fails after the usage commit is finished once by failu
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     );
   expect(outcome).not.toBe("idle");
+  // The sweep at the end of the session's work remembers how far everything is
+  // settled, and only once it is: a failed one changes nothing.
+  const sweep = () =>
+    settleRecordedModelUsage(settings, app.db, {
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      since: new Date(Date.now() - 60 * 60 * 1000),
+    });
+  const mark = async () =>
+    (
+      await sql<{ settled: number; last: number }[]>`
+        select usage_settled_sequence as settled, last_sequence as last
+        from session_event_cursors where session_id = ${session.id}`
+    )[0]!;
+  await expect(sweep()).rejects.toThrow();
+  expect((await mark()).settled).toBe(0);
   await sql.unsafe(`drop trigger ${guard} on credit_ledger_entries; drop function ${guard}()`);
   const failed = await durableTurnState(ctx, session.id);
   // The response's usage is durable; its debit is owed, not lost.
@@ -764,6 +780,9 @@ test("a ledger write that fails after the usage commit is finished once by failu
       sessionId: session.id,
     }),
   ).toBe(0);
+  expect(await sweep()).toBe(0);
+  const { settled: settledThrough, last } = await mark();
+  expect(settledThrough).toBe(last);
   expect((await durableTurnState(ctx, session.id)).ledger.length).toBe(before);
   // No tool of the failed response ran twice.
   expect(new Set(executions).size).toBe(executions.length);
