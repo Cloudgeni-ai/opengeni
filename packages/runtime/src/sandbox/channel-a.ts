@@ -1001,30 +1001,31 @@ function isNonReplayableCommandFault(error: unknown): boolean {
   );
 }
 
-export class SandboxChannelAService {
-  private readonly session: ChannelASession;
-  private readonly commandRunner: SynchronousCommandRunner | undefined;
-  private readonly signal: AbortSignal | undefined;
-  private readonly abandonSignal: AbortSignal | undefined;
-  private readonly extendDeadline: ((minimumRemainingMs: number) => void) | undefined;
-  private readonly transferStallSeconds: number;
-  private readonly transferConnectSeconds: number;
-  private get transferTiming(): WorkspaceTransferTiming {
+/** Runs commands for one workspace and keeps every path inside it. @internal */
+class ChannelACommands {
+  protected readonly session: ChannelASession;
+  protected readonly commandRunner: SynchronousCommandRunner | undefined;
+  protected readonly signal: AbortSignal | undefined;
+  protected readonly abandonSignal: AbortSignal | undefined;
+  protected readonly extendDeadline: ((minimumRemainingMs: number) => void) | undefined;
+  protected readonly transferStallSeconds: number;
+  protected readonly transferConnectSeconds: number;
+  protected get transferTiming(): WorkspaceTransferTiming {
     return { stallSeconds: this.transferStallSeconds, connectSeconds: this.transferConnectSeconds };
   }
-  private readonly transferLaunchYieldMs: number;
-  private readonly workspaceRoot: string;
+  protected readonly transferLaunchYieldMs: number;
+  protected readonly workspaceRoot: string;
   private readonly providerPathMode: "canonical" | "workspace-relative";
-  private readonly fileReadScope: "workspace" | "machine";
-  private readonly leaseEpoch: number;
-  private revision: number;
+  protected readonly fileReadScope: "workspace" | "machine";
+  protected readonly leaseEpoch: number;
+  protected revision: number;
   private readonly emit?: ChannelAEmitter | undefined;
-  private readonly runAs?: string | undefined;
-  private readonly untrackedSnapshotReader: "auto" | "shell";
+  protected readonly runAs?: string | undefined;
+  protected readonly untrackedSnapshotReader: "auto" | "shell";
   // Only indexes this service opened may steer its Git commands or be removed.
   /** Issued private indexes and the repository each was opened in, where its
    * close runs too (the temporary directory may be relative). */
-  private readonly privateIndexes = new WeakMap<PrivateGitIndex, string>();
+  protected readonly privateIndexes = new WeakMap<PrivateGitIndex, string>();
 
   constructor(opts: SandboxChannelAServiceOptions) {
     this.session = opts.session;
@@ -1065,7 +1066,7 @@ export class SandboxChannelAService {
     this.untrackedSnapshotReader = opts.untrackedSnapshotReader ?? "auto";
   }
 
-  private assertFileSystemRoute(route: FileSystemRouteIdentity | undefined): void {
+  protected assertFileSystemRoute(route: FileSystemRouteIdentity | undefined): void {
     if (!route) return;
     const actual = { epoch: this.leaseEpoch, root: this.workspaceRoot };
     if (
@@ -1076,33 +1077,13 @@ export class SandboxChannelAService {
     }
   }
 
-  /** Capability probe — the compact Channel-A projection. */
-  capabilities(repos: string[] = []): SessionStructuredCapabilities {
-    const s = this.session;
-    const hasExec = Boolean(s.exec || s.execCommand);
-    const hasFs = Boolean(s.readFile && (s.exec || s.execCommand || s.createEditor));
-    return {
-      FileSystem: {
-        available: hasFs,
-        readOnly: !(s.exec || s.createEditor),
-        root: this.workspaceRoot,
-      },
-      Terminal: {
-        events: hasExec,
-        exec: hasExec,
-        pty: { available: Boolean(s.supportsPty?.() && s.writeStdin) },
-      },
-      Git: { available: hasExec, repos },
-    };
-  }
-
   // ════════════════════════════ exec primitive ══════════════════════════════
   // RAW exec — returns {stdout, stderr, exitCode}. Uses session.exec when present
   // (the local/docker sessions return raw output); falls back to execCommand +
   // a banner strip. Callers that parse output must independently bound/frame it
   // because provider retained-output truncation drops command prefixes. Throws
   // ChannelAUnsupportedError when neither exists.
-  private async run(args: ChannelAExecArgs): Promise<{
+  protected async run(args: ChannelAExecArgs): Promise<{
     stdout: string;
     stderr: string;
     exitCode: number | null;
@@ -1145,7 +1126,7 @@ export class SandboxChannelAService {
   /** Run a command that is proven read-only. Routing sessions expose an
    * explicit internal path that skips durable mutation admission; direct
    * provider sessions safely use the ordinary exec path. */
-  private async runReadOnly(args: ChannelAExecArgs): ReturnType<SandboxChannelAService["run"]> {
+  protected async runReadOnly(args: ChannelAExecArgs): ReturnType<SandboxChannelAService["run"]> {
     if (!this.session.execReadOnly) {
       return await this.runSynchronous(args);
     }
@@ -1165,48 +1146,7 @@ export class SandboxChannelAService {
     };
   }
 
-  /** Start a workspace transfer job's launch script. The script prints its
-   * launch marker and then becomes the job, which keeps running after the
-   * launch yields; a small transfer may finish before that. */
-  private async launchWorkspaceTransferJob(
-    script: string,
-    options?: WorkspaceTransferJobOptions,
-  ): Promise<{
-    stdout: string;
-    exitCode: number | null;
-    running: boolean;
-  }> {
-    const args = {
-      cmd: internalBashCommand(script),
-      yieldTimeMs: this.transferLaunchYieldMs,
-      maxOutputTokens: 2_048,
-    };
-    if (this.session.execRetainedJob) {
-      const result = await this.session.execRetainedJob(
-        this.runAs ? { ...args, runAs: this.runAs } : args,
-        options,
-      );
-      return {
-        stdout: result.stdout ?? result.output ?? "",
-        exitCode: result.exitCode ?? null,
-        running:
-          typeof result.sessionId === "number" || typeof result.backgroundCommandId === "string",
-      };
-    }
-    // Only a raw managed provider session (a direct local, Docker or Modal
-    // session, as the worker uses for connector imports when routing is off)
-    // gets here: every Connected Machine and compute session has
-    // execRetainedJob, which refuses rather than block. A managed native
-    // exec yields after yieldTimeMs with its provider session id.
-    const result = await this.run(args);
-    return {
-      stdout: result.stdout,
-      exitCode: result.exitCode,
-      running: typeof result.sessionId === "number",
-    };
-  }
-
-  private async runSynchronous(args: ChannelAExecArgs): Promise<SynchronousCommandResult> {
+  protected async runSynchronous(args: ChannelAExecArgs): Promise<SynchronousCommandResult> {
     const withRunAs = this.runAs ? { ...args, runAs: this.runAs } : args;
     if (!this.session.exec && !this.session.execCommand && !this.session.execSynchronous)
       throw new ChannelAUnsupportedError("the box does not support command execution");
@@ -1215,6 +1155,466 @@ export class SandboxChannelAService {
     return await (this.commandRunner ?? executeSynchronousCommand)(this.session, withRunAs);
   }
 
+  /** The path the session's shell would open for `value`: absolute as given,
+   * relative from the workspace root (the shell's working directory). */
+  protected shellFilePath(value: string): string {
+    try {
+      if (!isConnectedMachineAbsolutePath(this.workspaceRoot)) throw new Error("no root");
+      return resolveConnectedMachinePath(this.workspaceRoot, value.trim());
+    } catch {
+      throw new ChannelAValidationError(`file path is invalid: ${value}`);
+    }
+  }
+
+  protected async assertConfinedExistingDirectory(path: string): Promise<void> {
+    const root = this.providerWorkspaceRoot();
+    const abs = this.joinRoot(path);
+    const rejectLink = path
+      ? `test ! -L ${shellQuote(abs)} || { printf '__OPENGENI_FS_SYMLINK__'; exit 68; }`
+      : ":";
+    const script = [
+      PORTABLE_REALPATH_EXISTING_FUNCTION,
+      `root=$(opengeni_realpath_existing ${shellQuote(root)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
+      rejectLink,
+      `target=$(opengeni_realpath_existing ${shellQuote(abs)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
+      `case "$target" in "$root"|"\${root%/}/"*) ;; *) printf '__OPENGENI_FS_ESCAPE__'; exit 67 ;; esac`,
+      `test -d "$target" || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
+      `printf '__OPENGENI_FS_CONFINED_OK__'`,
+    ].join("; ");
+    const result = await this.runReadOnly({ cmd: internalBashCommand(script) });
+    this.assertConfinementResult(result, path || ".", "directory");
+  }
+
+  protected async assertConfinedMutationParent(
+    path: string,
+    options: { allowMissingParents: boolean; rejectFinalSymlink: boolean },
+  ): Promise<void> {
+    const root = this.providerWorkspaceRoot();
+    const abs = this.joinRoot(path);
+    const rejectLink = options.rejectFinalSymlink
+      ? `test ! -L ${shellQuote(abs)} || { printf '__OPENGENI_FS_SYMLINK__'; exit 68; }`
+      : ":";
+    const locateParent = options.allowMissingParents
+      ? 'probe="$parent"; while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do next=$(dirname -- "$probe"); [ "$next" != "$probe" ] || break; probe="$next"; done'
+      : 'probe="$parent"';
+    const requireParent = options.allowMissingParents
+      ? ":"
+      : 'test -d "$parent" || { printf "__OPENGENI_FS_NOT_FOUND__"; exit 66; }';
+    const script = [
+      PORTABLE_REALPATH_EXISTING_FUNCTION,
+      `root=$(opengeni_realpath_existing ${shellQuote(root)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
+      rejectLink,
+      `parent=$(dirname -- ${shellQuote(abs)})`,
+      locateParent,
+      `target=$(opengeni_realpath_existing "$probe") || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
+      `case "$target" in "$root"|"\${root%/}/"*) ;; *) printf '__OPENGENI_FS_ESCAPE__'; exit 67 ;; esac`,
+      requireParent,
+      `printf '__OPENGENI_FS_CONFINED_OK__'`,
+    ].join("; ");
+    const result = await this.runReadOnly({ cmd: internalBashCommand(script) });
+    this.assertConfinementResult(result, path, "mutation");
+  }
+
+  private assertConfinementResult(
+    result: { stdout: string; exitCode: number | null; sessionId?: number },
+    path: string,
+    kind: "directory" | "mutation",
+  ): void {
+    if (result.sessionId !== undefined) {
+      throw new ChannelAUnavailableError(
+        "Workspace files are temporarily unavailable. Retry the operation.",
+      );
+    }
+    if (result.exitCode === 0 && result.stdout.includes("__OPENGENI_FS_CONFINED_OK__")) return;
+    if (result.stdout.includes("__OPENGENI_FS_ESCAPE__") || result.exitCode === 67) {
+      throw new ChannelAValidationError(`path resolves outside workspace: ${path}`);
+    }
+    if (result.stdout.includes("__OPENGENI_FS_SYMLINK__") || result.exitCode === 68) {
+      throw new ChannelASymlinkPathError(`${kind} path must not be a symbolic link: ${path}`);
+    }
+    if (result.stdout.includes("__OPENGENI_FS_NOT_FOUND__") || result.exitCode === 66) {
+      throw new ChannelANotFoundError(`${kind} path not found: ${path}`);
+    }
+    throw new ChannelAUnavailableError(
+      "Workspace files are temporarily unavailable. Retry the operation.",
+    );
+  }
+
+  // ════════════════════════════ Git (A2, read-only) ═════════════════════════
+
+  /** Measure one Git command without returning its potentially large or
+   * NUL-bearing output through the provider's text transport. */
+  private async measureConfinedCommandBytes(
+    repo: string,
+    command: string,
+  ): Promise<{ sizeBytes: number; sha256: string }> {
+    const measured = await this.runInConfinedDirectory(repo, {
+      cmd: [
+        PORTABLE_SHA256_FILE_FUNCTION,
+        "tmp=$(mktemp) || exit 70",
+        "trap 'rm -f \"$tmp\"' EXIT",
+        `/bin/bash --noprofile --norc -c ${shellQuote(command)} >"$tmp" 2>/dev/null`,
+        "producer_status=$?",
+        `bytes=$(wc -c <"$tmp" | tr -d ' \\n')`,
+        `sha256=$(opengeni_sha256_file "$tmp") || exit 71`,
+        `printf '${GIT_MEASURE_FRAME}\\t%s\\t%s\\t%s' "$producer_status" "$bytes" "$sha256"`,
+      ].join("; "),
+      maxOutputTokens: 1_024,
+    });
+    const match = measured.stdout.match(
+      new RegExp(`^${GIT_MEASURE_FRAME}\\t(\\d+)\\t(\\d+)\\t([0-9a-f]{64})$`),
+    );
+    if (!match || measured.exitCode !== 0 || Number(match[1]) !== 0) {
+      throw new ChannelAUnavailableError(
+        "Workspace Git data is temporarily unavailable. Retry the operation.",
+      );
+    }
+    const size = Number(match[2]);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      throw new ChannelAUnavailableError(
+        "Workspace Git data is temporarily unavailable. Retry the operation.",
+      );
+    }
+    return { sizeBytes: size, sha256: match[3]! };
+  }
+
+  /** Read the sealed producer output in bounded transport chunks. Replaying
+   * Git for each chunk makes a large branch diff quadratic in output size. */
+  private async readConfinedCommandPrefix(
+    repo: string,
+    spool: { name: string; identity: string },
+    measurement: { sizeBytes: number; sha256: string },
+    prefixByteLength = measurement.sizeBytes,
+    initialBytes: Buffer = Buffer.alloc(0),
+  ): Promise<Buffer> {
+    if (
+      !Number.isSafeInteger(prefixByteLength) ||
+      prefixByteLength < 0 ||
+      prefixByteLength > measurement.sizeBytes
+    ) {
+      throw new ChannelAUnavailableError(
+        "Workspace Git data is temporarily unavailable. Retry the operation.",
+      );
+    }
+    if (
+      initialBytes.byteLength > prefixByteLength ||
+      (initialBytes.byteLength > 0 &&
+        initialBytes.byteLength !== Math.min(GIT_COMMAND_CHUNK_BYTES, prefixByteLength))
+    ) {
+      throw new ChannelAUnavailableError(
+        "Workspace Git data is temporarily unavailable. Retry the operation.",
+      );
+    }
+
+    const chunks: Buffer[] = initialBytes.byteLength > 0 ? [initialBytes] : [];
+    for (
+      let offset = initialBytes.byteLength;
+      offset < prefixByteLength;
+      offset += GIT_COMMAND_CHUNK_BYTES
+    ) {
+      const expected = Math.min(GIT_COMMAND_CHUNK_BYTES, prefixByteLength - offset);
+      const chunk = await this.runInConfinedDirectory(repo, {
+        cmd: gitCommandCapture({
+          ...spool,
+          action: "read",
+          chunkBytes: GIT_COMMAND_CHUNK_BYTES,
+          sizeBytes: measurement.sizeBytes,
+          sha256: measurement.sha256,
+          offset,
+          expected,
+        }),
+        maxOutputTokens: Math.ceil((GIT_COMMAND_CHUNK_BYTES * 4) / 3) + 1_024,
+      });
+      if (chunk.exitCode !== 0) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      const parsed = parseGitChunkCapture(chunk.stdout);
+      if (
+        !parsed ||
+        parsed.producerStatus !== "0" ||
+        parsed.sizeBytes !== String(measurement.sizeBytes) ||
+        parsed.sha256 !== measurement.sha256 ||
+        parsed.offset !== String(offset) ||
+        parsed.capturedBytes !== String(expected)
+      ) {
+        throw new ChannelAUnavailableError(
+          parsed
+            ? "Workspace Git data changed during capture. Retry the operation."
+            : "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      const encoded = parsed.encoded;
+      const bytes = Buffer.from(encoded, "base64");
+      if (bytes.byteLength !== expected || bytes.toString("base64") !== encoded) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      chunks.push(bytes);
+    }
+    const bytes = Buffer.concat(chunks, prefixByteLength);
+    if (createHash("sha256").update(bytes).digest("hex") !== measurement.sha256) {
+      throw new ChannelAUnavailableError(
+        "Workspace Git data changed during capture. Retry the operation.",
+      );
+    }
+    return bytes;
+  }
+
+  protected async readConfinedCommandBytes(
+    repo: string,
+    command: string,
+    maxBytes: number,
+  ): Promise<{ bytes: Buffer; sizeBytes: number; truncated: boolean }> {
+    // A cancelled review must not start the next queued file. Finish collection
+    // and exact spool cleanup for reads already dispatched; cancellation alone
+    // is neither provider exit proof nor permission to abandon their output.
+    if (this.signal?.aborted) throw new TurnSandboxCommandCancelledError(this.signal.reason);
+    // A private, unpredictable spool belongs to this read only. Small results
+    // are removed by the producer; multi-chunk results live until the finally.
+    const name = `opengeni-git-capture-${crypto.randomUUID()}`;
+    let identity: string | undefined;
+    let needsCleanup = false;
+    try {
+      // Measure and return the first safe chunk in one provider operation. The
+      // previous measure-then-read protocol reran every Git command even when its
+      // complete output fit in one chunk, doubling latency on remote sandboxes.
+      const captured = await this.runInConfinedDirectory(repo, {
+        cmd: gitCommandCapture({
+          name,
+          action: "capture",
+          command,
+          maxBytes,
+          chunkBytes: GIT_COMMAND_CHUNK_BYTES,
+        }),
+        maxOutputTokens: Math.ceil((GIT_COMMAND_CHUNK_BYTES * 4) / 3) + 1_024,
+      });
+      identity = /__OPENGENI_GIT_SPOOL__(\d+:\d+)/.exec(captured.stdout)?.[1];
+      needsCleanup = identity !== undefined;
+      if (captured.exitCode !== 0) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      const parsed = parseGitChunkCapture(captured.stdout);
+      const sizeBytes = parsed ? Number(parsed.sizeBytes) : Number.NaN;
+      const capturedBytes = parsed ? Number(parsed.capturedBytes) : Number.NaN;
+      if (
+        !parsed ||
+        parsed.producerStatus !== "0" ||
+        !Number.isSafeInteger(sizeBytes) ||
+        sizeBytes < 0 ||
+        parsed.offset !== "0" ||
+        !Number.isSafeInteger(capturedBytes) ||
+        capturedBytes < 0 ||
+        capturedBytes !== (sizeBytes > maxBytes ? 0 : Math.min(sizeBytes, GIT_COMMAND_CHUNK_BYTES))
+      ) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      needsCleanup = sizeBytes > GIT_COMMAND_CHUNK_BYTES && sizeBytes <= maxBytes;
+      const encoded = parsed.encoded;
+      const initialBytes = Buffer.from(encoded, "base64");
+      if (
+        initialBytes.byteLength !== capturedBytes ||
+        initialBytes.toString("base64") !== encoded
+      ) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      if (sizeBytes > maxBytes) {
+        return { bytes: Buffer.alloc(0), sizeBytes, truncated: true };
+      }
+      if (needsCleanup && !identity)
+        throw new ChannelAUnavailableError("Workspace Git capture identity is unavailable.");
+      const measurement = { sizeBytes, sha256: parsed.sha256 };
+      return {
+        bytes: await this.readConfinedCommandPrefix(
+          repo,
+          { name, identity: identity ?? "" },
+          measurement,
+          sizeBytes,
+          initialBytes,
+        ),
+        sizeBytes,
+        truncated: false,
+      };
+    } finally {
+      // Only these two exact owned entries are removable, never a recursive
+      // directory or an arbitrary provider-returned path. The helper bounds
+      // cleanup in-process. A lost initial receipt or killed worker can leave
+      // a private temporary spool; never guess its identity or delete broadly.
+      if (needsCleanup && identity)
+        await this.runInConfinedDirectory(repo, {
+          cmd: gitCommandCapture({
+            name,
+            identity: identity!,
+            action: "cleanup",
+            chunkBytes: GIT_COMMAND_CHUNK_BYTES,
+          }),
+          maxOutputTokens: 1_024,
+        }).catch(() => undefined);
+    }
+  }
+
+  // ──────────────────────────── helpers ──────────────────────────────────────
+
+  /** The current FS revision (for the caller to persist/seed). */
+  currentRevision(): number {
+    return this.revision;
+  }
+
+  protected fileReadPath(path: string): string {
+    if (this.fileReadScope === "machine" && isConnectedMachineAbsolutePath(path)) return path;
+    return this.joinRoot(path);
+  }
+
+  protected joinRoot(rel: string): string {
+    if (this.providerPathMode === "workspace-relative") {
+      if (isConnectedMachineAbsolutePath(rel)) {
+        const relative = relativeConnectedMachinePath(this.workspaceRoot, rel);
+        if (relative === null) {
+          throw new ChannelAValidationError(`absolute path is outside the workspace root: ${rel}`);
+        }
+        return relative || ".";
+      }
+      return rel === "" ? "." : rel;
+    }
+    if (isConnectedMachineAbsolutePath(rel)) return rel;
+    if (!this.workspaceRoot) return rel === "" ? "." : rel;
+    if (rel === "") return this.workspaceRoot;
+    return this.workspaceRoot === "/" ? `/${rel}` : `${this.workspaceRoot}/${rel}`;
+  }
+
+  protected providerWorkspaceRoot(): string {
+    return this.providerPathMode === "workspace-relative" ? "." : this.workspaceRoot || ".";
+  }
+
+  /** Validate and enter an FS/Git directory in the same remote command that
+   * performs the operation. This preserves confinement without adding a full
+   * provider round-trip to every tree expansion or Git query. */
+  protected async runInConfinedDirectory(
+    rel: string,
+    args: ChannelAExecArgs,
+  ): Promise<{
+    stdout: string;
+    stderr: string;
+    exitCode: number | null;
+    sessionId?: number;
+    wallTimeSeconds: number;
+  }> {
+    const safe = assertSafeRelPathOrRoot(rel, this.workspaceRoot);
+    const root = this.providerWorkspaceRoot();
+    const abs = this.joinRoot(safe);
+    const rejectLink = safe
+      ? `test ! -L ${shellQuote(abs)} || { printf '__OPENGENI_FS_SYMLINK__'; exit 68; }`
+      : ":";
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      // A fresh nonce on each transport attempt prevents a delayed/replayed
+      // response from an earlier attempt from satisfying this attempt's frame.
+      const frameId = crypto.randomUUID().replaceAll("-", "");
+      const successPrefix = `__OPENGENI_FS_CONFINED_${frameId}_OK__\n`;
+      const successSuffixPrefix = `__OPENGENI_FS_CONFINED_${frameId}_END__:`;
+      const successSuffixTerminator = "__";
+      const script = [
+        PORTABLE_REALPATH_EXISTING_FUNCTION,
+        `root=$(opengeni_realpath_existing ${shellQuote(root)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
+        rejectLink,
+        `target=$(opengeni_realpath_existing ${shellQuote(abs)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
+        `case "$target" in "$root"|"\${root%/}/"*) ;; *) printf '__OPENGENI_FS_ESCAPE__'; exit 67 ;; esac`,
+        `test -d "$target" || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
+        `cd -P -- "$target"`,
+        `printf ${shellQuote(successPrefix)}`,
+        // Keep an operation-level `exit` inside the subshell so the trusted end
+        // frame is emitted for every completed command.
+        `( ${args.cmd} )`,
+        `operation_status=$?`,
+        `printf ${shellQuote(`${successSuffixPrefix}%s${successSuffixTerminator}`)} "$operation_status"`,
+        `exit "$operation_status"`,
+      ].join("; ");
+      let result: Awaited<ReturnType<SandboxChannelAService["run"]>>;
+      try {
+        result = await this.runReadOnly({
+          ...args,
+          cmd: internalBashCommand(script),
+          workdir: undefined,
+        });
+      } catch (error) {
+        if (error instanceof ChannelAUnsupportedError || isNonReplayableCommandFault(error))
+          throw error;
+        if (attempt === 0) continue;
+        throw new ChannelAUnavailableError(
+          "Workspace files are temporarily unavailable. Retry the operation.",
+        );
+      }
+      if (result.sessionId !== undefined) {
+        throw new ChannelAUnavailableError(
+          "Workspace files are temporarily unavailable. Retry after the current file operation finishes.",
+        );
+      }
+      const framed = parseConfinedCommandStdout(result.stdout, frameId);
+      if (framed) {
+        if (framed.exitCode > 255) continue;
+        if (result.exitCode !== framed.exitCode)
+          throw new ChannelAUnavailableError(
+            "Confined command status disagrees with its provider terminal receipt.",
+          );
+        return {
+          ...result,
+          stdout: framed.payload,
+          exitCode: framed.exitCode,
+        };
+      }
+      if (result.stdout.includes("__OPENGENI_FS_ESCAPE__") || result.exitCode === 67) {
+        throw new ChannelAValidationError(`path resolves outside workspace: ${safe || "."}`);
+      }
+      if (result.stdout.includes("__OPENGENI_FS_SYMLINK__") || result.exitCode === 68) {
+        throw new ChannelASymlinkPathError(`directory path must not be a symbolic link: ${safe}`);
+      }
+      if (result.stdout.includes("__OPENGENI_FS_NOT_FOUND__") || result.exitCode === 66) {
+        throw new ChannelANotFoundError(`directory path not found: ${safe || "."}`);
+      }
+      // Every operation using this helper is read-only. A completed result with
+      // no trusted marker can be retried once, but is never downgraded into a
+      // user-input error.
+      if (attempt === 0) continue;
+    }
+    throw new ChannelAUnavailableError(
+      "Workspace files are temporarily unavailable. Retry the operation.",
+    );
+  }
+
+  protected async emitEvents(
+    events: { type: SessionEventType; payload: unknown }[],
+  ): Promise<void> {
+    if (!this.emit || events.length === 0) return;
+    try {
+      await this.emit(events);
+    } catch {
+      /* durable spine retries; not fatal */
+    }
+  }
+
+  protected async emitFsChanged(
+    changes: FsChangedPayload["changes"],
+    source: FsChangedPayload["source"],
+  ): Promise<void> {
+    const payload: FsChangedPayload = {
+      changes,
+      source,
+      revision: this.revision,
+      leaseEpoch: this.leaseEpoch,
+    };
+    await this.emitEvents([{ type: "fs.changed", payload }]);
+  }
+}
+
+/** Lists, reads, writes, moves and deletes files of the workspace. @internal */
+class ChannelAFiles extends ChannelACommands {
   // ════════════════════════════ FileSystem (A2) ═════════════════════════════
 
   async fsList(req: FsListRequest): Promise<FsListResponse> {
@@ -1430,17 +1830,6 @@ export class SandboxChannelAService {
     return await this.readFileAt(path, req);
   }
 
-  /** The path the session's shell would open for `value`: absolute as given,
-   * relative from the workspace root (the shell's working directory). */
-  private shellFilePath(value: string): string {
-    try {
-      if (!isConnectedMachineAbsolutePath(this.workspaceRoot)) throw new Error("no root");
-      return resolveConnectedMachinePath(this.workspaceRoot, value.trim());
-    } catch {
-      throw new ChannelAValidationError(`file path is invalid: ${value}`);
-    }
-  }
-
   private async readFileAt(path: string, req: FsReadRequest): Promise<FsReadResponse> {
     if (!this.session.readFile) {
       // No native readFile: read an exact descriptor through exec, retaining
@@ -1478,80 +1867,6 @@ export class SandboxChannelAService {
     }
     const bytes = typeof raw === "string" ? Buffer.from(raw, "utf8") : Buffer.from(raw);
     return this.shapeRead(path, bytes, req);
-  }
-
-  private async assertConfinedExistingDirectory(path: string): Promise<void> {
-    const root = this.providerWorkspaceRoot();
-    const abs = this.joinRoot(path);
-    const rejectLink = path
-      ? `test ! -L ${shellQuote(abs)} || { printf '__OPENGENI_FS_SYMLINK__'; exit 68; }`
-      : ":";
-    const script = [
-      PORTABLE_REALPATH_EXISTING_FUNCTION,
-      `root=$(opengeni_realpath_existing ${shellQuote(root)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-      rejectLink,
-      `target=$(opengeni_realpath_existing ${shellQuote(abs)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-      `case "$target" in "$root"|"\${root%/}/"*) ;; *) printf '__OPENGENI_FS_ESCAPE__'; exit 67 ;; esac`,
-      `test -d "$target" || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-      `printf '__OPENGENI_FS_CONFINED_OK__'`,
-    ].join("; ");
-    const result = await this.runReadOnly({ cmd: internalBashCommand(script) });
-    this.assertConfinementResult(result, path || ".", "directory");
-  }
-
-  private async assertConfinedMutationParent(
-    path: string,
-    options: { allowMissingParents: boolean; rejectFinalSymlink: boolean },
-  ): Promise<void> {
-    const root = this.providerWorkspaceRoot();
-    const abs = this.joinRoot(path);
-    const rejectLink = options.rejectFinalSymlink
-      ? `test ! -L ${shellQuote(abs)} || { printf '__OPENGENI_FS_SYMLINK__'; exit 68; }`
-      : ":";
-    const locateParent = options.allowMissingParents
-      ? 'probe="$parent"; while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do next=$(dirname -- "$probe"); [ "$next" != "$probe" ] || break; probe="$next"; done'
-      : 'probe="$parent"';
-    const requireParent = options.allowMissingParents
-      ? ":"
-      : 'test -d "$parent" || { printf "__OPENGENI_FS_NOT_FOUND__"; exit 66; }';
-    const script = [
-      PORTABLE_REALPATH_EXISTING_FUNCTION,
-      `root=$(opengeni_realpath_existing ${shellQuote(root)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-      rejectLink,
-      `parent=$(dirname -- ${shellQuote(abs)})`,
-      locateParent,
-      `target=$(opengeni_realpath_existing "$probe") || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-      `case "$target" in "$root"|"\${root%/}/"*) ;; *) printf '__OPENGENI_FS_ESCAPE__'; exit 67 ;; esac`,
-      requireParent,
-      `printf '__OPENGENI_FS_CONFINED_OK__'`,
-    ].join("; ");
-    const result = await this.runReadOnly({ cmd: internalBashCommand(script) });
-    this.assertConfinementResult(result, path, "mutation");
-  }
-
-  private assertConfinementResult(
-    result: { stdout: string; exitCode: number | null; sessionId?: number },
-    path: string,
-    kind: "directory" | "mutation",
-  ): void {
-    if (result.sessionId !== undefined) {
-      throw new ChannelAUnavailableError(
-        "Workspace files are temporarily unavailable. Retry the operation.",
-      );
-    }
-    if (result.exitCode === 0 && result.stdout.includes("__OPENGENI_FS_CONFINED_OK__")) return;
-    if (result.stdout.includes("__OPENGENI_FS_ESCAPE__") || result.exitCode === 67) {
-      throw new ChannelAValidationError(`path resolves outside workspace: ${path}`);
-    }
-    if (result.stdout.includes("__OPENGENI_FS_SYMLINK__") || result.exitCode === 68) {
-      throw new ChannelASymlinkPathError(`${kind} path must not be a symbolic link: ${path}`);
-    }
-    if (result.stdout.includes("__OPENGENI_FS_NOT_FOUND__") || result.exitCode === 66) {
-      throw new ChannelANotFoundError(`${kind} path not found: ${path}`);
-    }
-    throw new ChannelAUnavailableError(
-      "Workspace files are temporarily unavailable. Retry the operation.",
-    );
   }
 
   /** Binary-safe fallback for sessions without native reads. Match the resolved
@@ -2033,6 +2348,231 @@ export class SandboxChannelAService {
     if (changes.length === 0) return;
     this.revision++;
     await this.emitFsChanged(changes, "write");
+  }
+
+  protected async writePlacementPrivate(path: string, content: string): Promise<void> {
+    const write =
+      this.session.writePlacementPrivate?.bind(this.session) ??
+      this.session.writeFile?.bind(this.session);
+    if (!write) {
+      throw new ChannelAUnsupportedError("the box cannot stage private workspace-import authority");
+    }
+    try {
+      await write({
+        path,
+        content,
+        createParents: true,
+        ...(this.runAs ? { runAs: this.runAs } : {}),
+      });
+    } catch (error) {
+      if (isNonReplayableCommandFault(error)) throw error;
+      throw new ChannelAUnavailableError("Workspace file import could not be staged.");
+    }
+  }
+
+  async fsDelete(req: FsDeleteRequest): Promise<FsDeleteResponse> {
+    this.assertFileSystemRoute(req.route);
+    const path = assertSafeRelPath(req.path, this.workspaceRoot);
+    const abs = this.joinRoot(path);
+    await this.assertConfinedMutationParent(path, {
+      allowMissingParents: false,
+      rejectFinalSymlink: false,
+    });
+    const flag = req.recursive ? "-rf" : "-f";
+    const { exitCode, stderr } = await this.runSynchronous({
+      cmd: `rm ${flag} ${shellQuote(abs)}`,
+    });
+    if (exitCode !== 0) {
+      throw new ChannelAValidationError(
+        `failed to delete ${path}: ${stderr || `exit ${exitCode}`}`,
+      );
+    }
+    this.revision++;
+    await this.emitFsChanged([{ path, kind: "deleted", isDir: false, sizeBytes: null }], "write");
+    return { revision: this.revision };
+  }
+
+  async fsMove(req: FsMoveRequest): Promise<FsMoveResponse> {
+    this.assertFileSystemRoute(req.route);
+    const path = assertSafeRelPath(req.path, this.workspaceRoot);
+    const newPath = assertSafeRelPath(req.newPath, this.workspaceRoot);
+    const abs = this.joinRoot(path);
+    const newAbs = this.joinRoot(newPath);
+
+    await this.assertConfinedMutationParent(path, {
+      allowMissingParents: false,
+      rejectFinalSymlink: false,
+    });
+    await this.assertConfinedMutationParent(newPath, {
+      allowMissingParents: req.createParents,
+      rejectFinalSymlink: true,
+    });
+
+    if (!req.overwrite) {
+      const { exitCode } = await this.runReadOnly({
+        cmd: `test -e ${shellQuote(newAbs)} || test -L ${shellQuote(newAbs)}`,
+      });
+      if (exitCode === 0) {
+        throw new ChannelAConflictError(`destination exists and overwrite is false: ${newPath}`);
+      }
+      if (exitCode !== 1)
+        throw new ChannelAUnavailableError(
+          "Workspace destination existence could not be established.",
+        );
+    }
+    if (req.createParents) {
+      const dir = dirnameAbs(newAbs);
+      if (dir) {
+        const result = await this.runSynchronous({ cmd: `mkdir -p ${shellQuote(dir)}` });
+        if (result.exitCode !== 0)
+          throw new ChannelAValidationError(
+            `failed to create parent directory: ${result.stderr || result.exitCode}`,
+          );
+      }
+      await this.assertConfinedMutationParent(newPath, {
+        allowMissingParents: false,
+        rejectFinalSymlink: true,
+      });
+    }
+    // -f only when overwrite — otherwise a clobber would silently succeed past
+    // the guard above on a race. A missing source surfaces a non-zero exit -> 400.
+    const flag = req.overwrite ? "-f " : "";
+    const { exitCode, stderr } = await this.runSynchronous({
+      cmd: `mv ${flag}${shellQuote(abs)} ${shellQuote(newAbs)}`,
+    });
+    if (exitCode !== 0) {
+      throw new ChannelAValidationError(
+        `failed to move ${path} -> ${newPath}: ${stderr || `exit ${exitCode}`}`,
+      );
+    }
+    this.revision++;
+    await this.emitFsChanged(
+      [
+        { path, kind: "deleted", isDir: false, sizeBytes: null },
+        { path: newPath, kind: "created", isDir: false, sizeBytes: null },
+      ],
+      "write",
+    );
+    return { path, newPath, revision: this.revision };
+  }
+
+  async fsMkdir(req: FsMkdirRequest): Promise<FsMkdirResponse> {
+    this.assertFileSystemRoute(req.route);
+    const path = assertSafeRelPath(req.path, this.workspaceRoot);
+    const abs = this.joinRoot(path);
+    await this.assertConfinedMutationParent(path, {
+      allowMissingParents: req.recursive,
+      rejectFinalSymlink: true,
+    });
+    // A plain mkdir on an existing path returns non-zero -> 400, matching the
+    // write-on-existing semantics; -p makes the create idempotent + builds parents.
+    const flag = req.recursive ? "-p " : "";
+    const { exitCode, stderr } = await this.runSynchronous({
+      cmd: `mkdir ${flag}${shellQuote(abs)}`,
+    });
+    if (exitCode !== 0) {
+      throw new ChannelAValidationError(`failed to mkdir ${path}: ${stderr || `exit ${exitCode}`}`);
+    }
+    await this.assertConfinedExistingDirectory(path);
+    this.revision++;
+    await this.emitFsChanged([{ path, kind: "created", isDir: true, sizeBytes: null }], "write");
+    return { path, revision: this.revision };
+  }
+
+  private async fsListFromNativeListDir(req: FsListRequest): Promise<FsListResponse> {
+    const listDir = this.session.listDir;
+    if (!listDir) {
+      throw new ChannelAUnavailableError(
+        "Workspace files are temporarily unavailable. Retry the file list.",
+      );
+    }
+    const root = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
+    const listed = await listDir(
+      {
+        path: this.joinRoot(root),
+        ...(this.runAs ? { runAs: this.runAs } : {}),
+      },
+      this.commandRunner,
+    );
+    const children: FsTreeNode[] = [];
+    let truncated = false;
+    for (const entry of listed) {
+      const relPath = stripDotSlash(entry.path, root, this.workspaceRoot);
+      const name = entry.name || basename(relPath);
+      if (!req.includeHidden && name.startsWith(".")) continue;
+      if (children.length >= req.maxEntries) {
+        truncated = true;
+        break;
+      }
+      const type: FsTreeNode["type"] =
+        entry.type === "dir" ? "dir" : entry.type === "file" ? "file" : "other";
+      children.push({
+        name,
+        path: relPath || name,
+        type,
+        sizeBytes: null,
+        mtimeMs: null,
+        mode: null,
+        ...(type === "dir" ? { children: [] as FsTreeNode[] } : {}),
+        truncated: false,
+      });
+    }
+    const rootNode: FsTreeNode = {
+      name: basename(root) || (root === "" ? "" : root),
+      path: root,
+      type: "dir",
+      sizeBytes: null,
+      mtimeMs: null,
+      mode: null,
+      children,
+      truncated,
+    };
+    sortTree(rootNode);
+    return { root: rootNode, revision: this.revision, truncated };
+  }
+}
+
+/** Moves whole files between the workspace and file storage, in steps that survive a lost connection. @internal */
+class ChannelATransfers extends ChannelAFiles {
+  /** Start a workspace transfer job's launch script. The script prints its
+   * launch marker and then becomes the job, which keeps running after the
+   * launch yields; a small transfer may finish before that. */
+  private async launchWorkspaceTransferJob(
+    script: string,
+    options?: WorkspaceTransferJobOptions,
+  ): Promise<{
+    stdout: string;
+    exitCode: number | null;
+    running: boolean;
+  }> {
+    const args = {
+      cmd: internalBashCommand(script),
+      yieldTimeMs: this.transferLaunchYieldMs,
+      maxOutputTokens: 2_048,
+    };
+    if (this.session.execRetainedJob) {
+      const result = await this.session.execRetainedJob(
+        this.runAs ? { ...args, runAs: this.runAs } : args,
+        options,
+      );
+      return {
+        stdout: result.stdout ?? result.output ?? "",
+        exitCode: result.exitCode ?? null,
+        running:
+          typeof result.sessionId === "number" || typeof result.backgroundCommandId === "string",
+      };
+    }
+    // Only a raw managed provider session (a direct local, Docker or Modal
+    // session, as the worker uses for connector imports when routing is off)
+    // gets here: every Connected Machine and compute session has
+    // execRetainedJob, which refuses rather than block. A managed native
+    // exec yields after yieldTimeMs with its provider session id.
+    const result = await this.run(args);
+    return {
+      stdout: result.stdout,
+      exitCode: result.exitCode,
+      running: typeof result.sessionId === "number",
+    };
   }
 
   /** Import one logical batch of exact signed objects. A routing session keeps
@@ -3255,357 +3795,10 @@ export class SandboxChannelAService {
       // A job left behind is replaced by the next launch for its operation.
     }
   }
+}
 
-  private async writePlacementPrivate(path: string, content: string): Promise<void> {
-    const write =
-      this.session.writePlacementPrivate?.bind(this.session) ??
-      this.session.writeFile?.bind(this.session);
-    if (!write) {
-      throw new ChannelAUnsupportedError("the box cannot stage private workspace-import authority");
-    }
-    try {
-      await write({
-        path,
-        content,
-        createParents: true,
-        ...(this.runAs ? { runAs: this.runAs } : {}),
-      });
-    } catch (error) {
-      if (isNonReplayableCommandFault(error)) throw error;
-      throw new ChannelAUnavailableError("Workspace file import could not be staged.");
-    }
-  }
-
-  async fsDelete(req: FsDeleteRequest): Promise<FsDeleteResponse> {
-    this.assertFileSystemRoute(req.route);
-    const path = assertSafeRelPath(req.path, this.workspaceRoot);
-    const abs = this.joinRoot(path);
-    await this.assertConfinedMutationParent(path, {
-      allowMissingParents: false,
-      rejectFinalSymlink: false,
-    });
-    const flag = req.recursive ? "-rf" : "-f";
-    const { exitCode, stderr } = await this.runSynchronous({
-      cmd: `rm ${flag} ${shellQuote(abs)}`,
-    });
-    if (exitCode !== 0) {
-      throw new ChannelAValidationError(
-        `failed to delete ${path}: ${stderr || `exit ${exitCode}`}`,
-      );
-    }
-    this.revision++;
-    await this.emitFsChanged([{ path, kind: "deleted", isDir: false, sizeBytes: null }], "write");
-    return { revision: this.revision };
-  }
-
-  async fsMove(req: FsMoveRequest): Promise<FsMoveResponse> {
-    this.assertFileSystemRoute(req.route);
-    const path = assertSafeRelPath(req.path, this.workspaceRoot);
-    const newPath = assertSafeRelPath(req.newPath, this.workspaceRoot);
-    const abs = this.joinRoot(path);
-    const newAbs = this.joinRoot(newPath);
-
-    await this.assertConfinedMutationParent(path, {
-      allowMissingParents: false,
-      rejectFinalSymlink: false,
-    });
-    await this.assertConfinedMutationParent(newPath, {
-      allowMissingParents: req.createParents,
-      rejectFinalSymlink: true,
-    });
-
-    if (!req.overwrite) {
-      const { exitCode } = await this.runReadOnly({
-        cmd: `test -e ${shellQuote(newAbs)} || test -L ${shellQuote(newAbs)}`,
-      });
-      if (exitCode === 0) {
-        throw new ChannelAConflictError(`destination exists and overwrite is false: ${newPath}`);
-      }
-      if (exitCode !== 1)
-        throw new ChannelAUnavailableError(
-          "Workspace destination existence could not be established.",
-        );
-    }
-    if (req.createParents) {
-      const dir = dirnameAbs(newAbs);
-      if (dir) {
-        const result = await this.runSynchronous({ cmd: `mkdir -p ${shellQuote(dir)}` });
-        if (result.exitCode !== 0)
-          throw new ChannelAValidationError(
-            `failed to create parent directory: ${result.stderr || result.exitCode}`,
-          );
-      }
-      await this.assertConfinedMutationParent(newPath, {
-        allowMissingParents: false,
-        rejectFinalSymlink: true,
-      });
-    }
-    // -f only when overwrite — otherwise a clobber would silently succeed past
-    // the guard above on a race. A missing source surfaces a non-zero exit -> 400.
-    const flag = req.overwrite ? "-f " : "";
-    const { exitCode, stderr } = await this.runSynchronous({
-      cmd: `mv ${flag}${shellQuote(abs)} ${shellQuote(newAbs)}`,
-    });
-    if (exitCode !== 0) {
-      throw new ChannelAValidationError(
-        `failed to move ${path} -> ${newPath}: ${stderr || `exit ${exitCode}`}`,
-      );
-    }
-    this.revision++;
-    await this.emitFsChanged(
-      [
-        { path, kind: "deleted", isDir: false, sizeBytes: null },
-        { path: newPath, kind: "created", isDir: false, sizeBytes: null },
-      ],
-      "write",
-    );
-    return { path, newPath, revision: this.revision };
-  }
-
-  async fsMkdir(req: FsMkdirRequest): Promise<FsMkdirResponse> {
-    this.assertFileSystemRoute(req.route);
-    const path = assertSafeRelPath(req.path, this.workspaceRoot);
-    const abs = this.joinRoot(path);
-    await this.assertConfinedMutationParent(path, {
-      allowMissingParents: req.recursive,
-      rejectFinalSymlink: true,
-    });
-    // A plain mkdir on an existing path returns non-zero -> 400, matching the
-    // write-on-existing semantics; -p makes the create idempotent + builds parents.
-    const flag = req.recursive ? "-p " : "";
-    const { exitCode, stderr } = await this.runSynchronous({
-      cmd: `mkdir ${flag}${shellQuote(abs)}`,
-    });
-    if (exitCode !== 0) {
-      throw new ChannelAValidationError(`failed to mkdir ${path}: ${stderr || `exit ${exitCode}`}`);
-    }
-    await this.assertConfinedExistingDirectory(path);
-    this.revision++;
-    await this.emitFsChanged([{ path, kind: "created", isDir: true, sizeBytes: null }], "write");
-    return { path, revision: this.revision };
-  }
-
-  // ════════════════════════════ Git (A2, read-only) ═════════════════════════
-
-  /** Measure one Git command without returning its potentially large or
-   * NUL-bearing output through the provider's text transport. */
-  private async measureConfinedCommandBytes(
-    repo: string,
-    command: string,
-  ): Promise<{ sizeBytes: number; sha256: string }> {
-    const measured = await this.runInConfinedDirectory(repo, {
-      cmd: [
-        PORTABLE_SHA256_FILE_FUNCTION,
-        "tmp=$(mktemp) || exit 70",
-        "trap 'rm -f \"$tmp\"' EXIT",
-        `/bin/bash --noprofile --norc -c ${shellQuote(command)} >"$tmp" 2>/dev/null`,
-        "producer_status=$?",
-        `bytes=$(wc -c <"$tmp" | tr -d ' \\n')`,
-        `sha256=$(opengeni_sha256_file "$tmp") || exit 71`,
-        `printf '${GIT_MEASURE_FRAME}\\t%s\\t%s\\t%s' "$producer_status" "$bytes" "$sha256"`,
-      ].join("; "),
-      maxOutputTokens: 1_024,
-    });
-    const match = measured.stdout.match(
-      new RegExp(`^${GIT_MEASURE_FRAME}\\t(\\d+)\\t(\\d+)\\t([0-9a-f]{64})$`),
-    );
-    if (!match || measured.exitCode !== 0 || Number(match[1]) !== 0) {
-      throw new ChannelAUnavailableError(
-        "Workspace Git data is temporarily unavailable. Retry the operation.",
-      );
-    }
-    const size = Number(match[2]);
-    if (!Number.isSafeInteger(size) || size < 0) {
-      throw new ChannelAUnavailableError(
-        "Workspace Git data is temporarily unavailable. Retry the operation.",
-      );
-    }
-    return { sizeBytes: size, sha256: match[3]! };
-  }
-
-  /** Read the sealed producer output in bounded transport chunks. Replaying
-   * Git for each chunk makes a large branch diff quadratic in output size. */
-  private async readConfinedCommandPrefix(
-    repo: string,
-    spool: { name: string; identity: string },
-    measurement: { sizeBytes: number; sha256: string },
-    prefixByteLength = measurement.sizeBytes,
-    initialBytes: Buffer = Buffer.alloc(0),
-  ): Promise<Buffer> {
-    if (
-      !Number.isSafeInteger(prefixByteLength) ||
-      prefixByteLength < 0 ||
-      prefixByteLength > measurement.sizeBytes
-    ) {
-      throw new ChannelAUnavailableError(
-        "Workspace Git data is temporarily unavailable. Retry the operation.",
-      );
-    }
-    if (
-      initialBytes.byteLength > prefixByteLength ||
-      (initialBytes.byteLength > 0 &&
-        initialBytes.byteLength !== Math.min(GIT_COMMAND_CHUNK_BYTES, prefixByteLength))
-    ) {
-      throw new ChannelAUnavailableError(
-        "Workspace Git data is temporarily unavailable. Retry the operation.",
-      );
-    }
-
-    const chunks: Buffer[] = initialBytes.byteLength > 0 ? [initialBytes] : [];
-    for (
-      let offset = initialBytes.byteLength;
-      offset < prefixByteLength;
-      offset += GIT_COMMAND_CHUNK_BYTES
-    ) {
-      const expected = Math.min(GIT_COMMAND_CHUNK_BYTES, prefixByteLength - offset);
-      const chunk = await this.runInConfinedDirectory(repo, {
-        cmd: gitCommandCapture({
-          ...spool,
-          action: "read",
-          chunkBytes: GIT_COMMAND_CHUNK_BYTES,
-          sizeBytes: measurement.sizeBytes,
-          sha256: measurement.sha256,
-          offset,
-          expected,
-        }),
-        maxOutputTokens: Math.ceil((GIT_COMMAND_CHUNK_BYTES * 4) / 3) + 1_024,
-      });
-      if (chunk.exitCode !== 0) {
-        throw new ChannelAUnavailableError(
-          "Workspace Git data is temporarily unavailable. Retry the operation.",
-        );
-      }
-      const parsed = parseGitChunkCapture(chunk.stdout);
-      if (
-        !parsed ||
-        parsed.producerStatus !== "0" ||
-        parsed.sizeBytes !== String(measurement.sizeBytes) ||
-        parsed.sha256 !== measurement.sha256 ||
-        parsed.offset !== String(offset) ||
-        parsed.capturedBytes !== String(expected)
-      ) {
-        throw new ChannelAUnavailableError(
-          parsed
-            ? "Workspace Git data changed during capture. Retry the operation."
-            : "Workspace Git data is temporarily unavailable. Retry the operation.",
-        );
-      }
-      const encoded = parsed.encoded;
-      const bytes = Buffer.from(encoded, "base64");
-      if (bytes.byteLength !== expected || bytes.toString("base64") !== encoded) {
-        throw new ChannelAUnavailableError(
-          "Workspace Git data is temporarily unavailable. Retry the operation.",
-        );
-      }
-      chunks.push(bytes);
-    }
-    const bytes = Buffer.concat(chunks, prefixByteLength);
-    if (createHash("sha256").update(bytes).digest("hex") !== measurement.sha256) {
-      throw new ChannelAUnavailableError(
-        "Workspace Git data changed during capture. Retry the operation.",
-      );
-    }
-    return bytes;
-  }
-
-  private async readConfinedCommandBytes(
-    repo: string,
-    command: string,
-    maxBytes: number,
-  ): Promise<{ bytes: Buffer; sizeBytes: number; truncated: boolean }> {
-    // A cancelled review must not start the next queued file. Finish collection
-    // and exact spool cleanup for reads already dispatched; cancellation alone
-    // is neither provider exit proof nor permission to abandon their output.
-    if (this.signal?.aborted) throw new TurnSandboxCommandCancelledError(this.signal.reason);
-    // A private, unpredictable spool belongs to this read only. Small results
-    // are removed by the producer; multi-chunk results live until the finally.
-    const name = `opengeni-git-capture-${crypto.randomUUID()}`;
-    let identity: string | undefined;
-    let needsCleanup = false;
-    try {
-      // Measure and return the first safe chunk in one provider operation. The
-      // previous measure-then-read protocol reran every Git command even when its
-      // complete output fit in one chunk, doubling latency on remote sandboxes.
-      const captured = await this.runInConfinedDirectory(repo, {
-        cmd: gitCommandCapture({
-          name,
-          action: "capture",
-          command,
-          maxBytes,
-          chunkBytes: GIT_COMMAND_CHUNK_BYTES,
-        }),
-        maxOutputTokens: Math.ceil((GIT_COMMAND_CHUNK_BYTES * 4) / 3) + 1_024,
-      });
-      identity = /__OPENGENI_GIT_SPOOL__(\d+:\d+)/.exec(captured.stdout)?.[1];
-      needsCleanup = identity !== undefined;
-      if (captured.exitCode !== 0) {
-        throw new ChannelAUnavailableError(
-          "Workspace Git data is temporarily unavailable. Retry the operation.",
-        );
-      }
-      const parsed = parseGitChunkCapture(captured.stdout);
-      const sizeBytes = parsed ? Number(parsed.sizeBytes) : Number.NaN;
-      const capturedBytes = parsed ? Number(parsed.capturedBytes) : Number.NaN;
-      if (
-        !parsed ||
-        parsed.producerStatus !== "0" ||
-        !Number.isSafeInteger(sizeBytes) ||
-        sizeBytes < 0 ||
-        parsed.offset !== "0" ||
-        !Number.isSafeInteger(capturedBytes) ||
-        capturedBytes < 0 ||
-        capturedBytes !== (sizeBytes > maxBytes ? 0 : Math.min(sizeBytes, GIT_COMMAND_CHUNK_BYTES))
-      ) {
-        throw new ChannelAUnavailableError(
-          "Workspace Git data is temporarily unavailable. Retry the operation.",
-        );
-      }
-      needsCleanup = sizeBytes > GIT_COMMAND_CHUNK_BYTES && sizeBytes <= maxBytes;
-      const encoded = parsed.encoded;
-      const initialBytes = Buffer.from(encoded, "base64");
-      if (
-        initialBytes.byteLength !== capturedBytes ||
-        initialBytes.toString("base64") !== encoded
-      ) {
-        throw new ChannelAUnavailableError(
-          "Workspace Git data is temporarily unavailable. Retry the operation.",
-        );
-      }
-      if (sizeBytes > maxBytes) {
-        return { bytes: Buffer.alloc(0), sizeBytes, truncated: true };
-      }
-      if (needsCleanup && !identity)
-        throw new ChannelAUnavailableError("Workspace Git capture identity is unavailable.");
-      const measurement = { sizeBytes, sha256: parsed.sha256 };
-      return {
-        bytes: await this.readConfinedCommandPrefix(
-          repo,
-          { name, identity: identity ?? "" },
-          measurement,
-          sizeBytes,
-          initialBytes,
-        ),
-        sizeBytes,
-        truncated: false,
-      };
-    } finally {
-      // Only these two exact owned entries are removable, never a recursive
-      // directory or an arbitrary provider-returned path. The helper bounds
-      // cleanup in-process. A lost initial receipt or killed worker can leave
-      // a private temporary spool; never guess its identity or delete broadly.
-      if (needsCleanup && identity)
-        await this.runInConfinedDirectory(repo, {
-          cmd: gitCommandCapture({
-            name,
-            identity: identity!,
-            action: "cleanup",
-            chunkBytes: GIT_COMMAND_CHUNK_BYTES,
-          }),
-          maxOutputTokens: 1_024,
-        }).catch(() => undefined);
-    }
-  }
-
+/** Reads the state of the workspace's repositories. @internal */
+class ChannelAGit extends ChannelATransfers {
   /** Bind untracked regular-file descriptors to their repository root and lstat
    * identity before producing bytes. The final producer reads an already-open
    * descriptor rather than reopening the path, so a check→read symlink swap
@@ -4298,6 +4491,36 @@ export class SandboxChannelAService {
     return (await this.detectReposDetailed()).repos;
   }
 
+  protected repoWorkdir(rel: string): string | undefined {
+    const safe = assertSafeRelPathOrRoot(rel, this.workspaceRoot);
+    const joined = this.joinRoot(safe);
+    return joined === "." ? this.workspaceRoot || undefined : joined;
+  }
+
+  /** Re-probe git after a mutation and emit git.changed (best-effort, used by the
+   *  worker agent-turn side after FS-mutating tools). */
+  async emitGitChanged(repoPath: string, reason: GitChangedPayload["reason"]): Promise<void> {
+    try {
+      const status = await this.gitStatus({ path: repoPath });
+      const payload: GitChangedPayload = {
+        head: status.head,
+        dirty: status.files.length > 0,
+        ahead: status.ahead,
+        behind: status.behind,
+        changedFileCount: status.files.length,
+        reason,
+        revision: this.revision,
+        leaseEpoch: this.leaseEpoch,
+      };
+      await this.emitEvents([{ type: "git.changed", payload }]);
+    } catch {
+      // non-repo / git absent — no notification.
+    }
+  }
+}
+
+/** Searches the workspace's text with ripgrep. @internal */
+class ChannelACodeSearch extends ChannelAGit {
   // ═════════════════════════ Code search (worker-only) ═══════════════════════
 
   /**
@@ -4569,6 +4792,28 @@ export class SandboxChannelAService {
     });
     return kinds;
   }
+}
+
+export class SandboxChannelAService extends ChannelACodeSearch {
+  /** Capability probe — the compact Channel-A projection. */
+  capabilities(repos: string[] = []): SessionStructuredCapabilities {
+    const s = this.session;
+    const hasExec = Boolean(s.exec || s.execCommand);
+    const hasFs = Boolean(s.readFile && (s.exec || s.execCommand || s.createEditor));
+    return {
+      FileSystem: {
+        available: hasFs,
+        readOnly: !(s.exec || s.createEditor),
+        root: this.workspaceRoot,
+      },
+      Terminal: {
+        events: hasExec,
+        exec: hasExec,
+        pty: { available: Boolean(s.supportsPty?.() && s.writeStdin) },
+      },
+      Git: { available: hasExec, repos },
+    };
+  }
 
   // ════════════════════════ Terminal exec + PTY (A2) ════════════════════════
 
@@ -4773,236 +5018,8 @@ export class SandboxChannelAService {
     }
   }
 
-  // ──────────────────────────── helpers ──────────────────────────────────────
-
-  /** The current FS revision (for the caller to persist/seed). */
-  currentRevision(): number {
-    return this.revision;
-  }
-
-  private fileReadPath(path: string): string {
-    if (this.fileReadScope === "machine" && isConnectedMachineAbsolutePath(path)) return path;
-    return this.joinRoot(path);
-  }
-
-  private joinRoot(rel: string): string {
-    if (this.providerPathMode === "workspace-relative") {
-      if (isConnectedMachineAbsolutePath(rel)) {
-        const relative = relativeConnectedMachinePath(this.workspaceRoot, rel);
-        if (relative === null) {
-          throw new ChannelAValidationError(`absolute path is outside the workspace root: ${rel}`);
-        }
-        return relative || ".";
-      }
-      return rel === "" ? "." : rel;
-    }
-    if (isConnectedMachineAbsolutePath(rel)) return rel;
-    if (!this.workspaceRoot) return rel === "" ? "." : rel;
-    if (rel === "") return this.workspaceRoot;
-    return this.workspaceRoot === "/" ? `/${rel}` : `${this.workspaceRoot}/${rel}`;
-  }
-
-  private providerWorkspaceRoot(): string {
-    return this.providerPathMode === "workspace-relative" ? "." : this.workspaceRoot || ".";
-  }
-
-  private async fsListFromNativeListDir(req: FsListRequest): Promise<FsListResponse> {
-    const listDir = this.session.listDir;
-    if (!listDir) {
-      throw new ChannelAUnavailableError(
-        "Workspace files are temporarily unavailable. Retry the file list.",
-      );
-    }
-    const root = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
-    const listed = await listDir(
-      {
-        path: this.joinRoot(root),
-        ...(this.runAs ? { runAs: this.runAs } : {}),
-      },
-      this.commandRunner,
-    );
-    const children: FsTreeNode[] = [];
-    let truncated = false;
-    for (const entry of listed) {
-      const relPath = stripDotSlash(entry.path, root, this.workspaceRoot);
-      const name = entry.name || basename(relPath);
-      if (!req.includeHidden && name.startsWith(".")) continue;
-      if (children.length >= req.maxEntries) {
-        truncated = true;
-        break;
-      }
-      const type: FsTreeNode["type"] =
-        entry.type === "dir" ? "dir" : entry.type === "file" ? "file" : "other";
-      children.push({
-        name,
-        path: relPath || name,
-        type,
-        sizeBytes: null,
-        mtimeMs: null,
-        mode: null,
-        ...(type === "dir" ? { children: [] as FsTreeNode[] } : {}),
-        truncated: false,
-      });
-    }
-    const rootNode: FsTreeNode = {
-      name: basename(root) || (root === "" ? "" : root),
-      path: root,
-      type: "dir",
-      sizeBytes: null,
-      mtimeMs: null,
-      mode: null,
-      children,
-      truncated,
-    };
-    sortTree(rootNode);
-    return { root: rootNode, revision: this.revision, truncated };
-  }
-
-  /** Validate and enter an FS/Git directory in the same remote command that
-   * performs the operation. This preserves confinement without adding a full
-   * provider round-trip to every tree expansion or Git query. */
-  private async runInConfinedDirectory(
-    rel: string,
-    args: ChannelAExecArgs,
-  ): Promise<{
-    stdout: string;
-    stderr: string;
-    exitCode: number | null;
-    sessionId?: number;
-    wallTimeSeconds: number;
-  }> {
-    const safe = assertSafeRelPathOrRoot(rel, this.workspaceRoot);
-    const root = this.providerWorkspaceRoot();
-    const abs = this.joinRoot(safe);
-    const rejectLink = safe
-      ? `test ! -L ${shellQuote(abs)} || { printf '__OPENGENI_FS_SYMLINK__'; exit 68; }`
-      : ":";
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      // A fresh nonce on each transport attempt prevents a delayed/replayed
-      // response from an earlier attempt from satisfying this attempt's frame.
-      const frameId = crypto.randomUUID().replaceAll("-", "");
-      const successPrefix = `__OPENGENI_FS_CONFINED_${frameId}_OK__\n`;
-      const successSuffixPrefix = `__OPENGENI_FS_CONFINED_${frameId}_END__:`;
-      const successSuffixTerminator = "__";
-      const script = [
-        PORTABLE_REALPATH_EXISTING_FUNCTION,
-        `root=$(opengeni_realpath_existing ${shellQuote(root)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-        rejectLink,
-        `target=$(opengeni_realpath_existing ${shellQuote(abs)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-        `case "$target" in "$root"|"\${root%/}/"*) ;; *) printf '__OPENGENI_FS_ESCAPE__'; exit 67 ;; esac`,
-        `test -d "$target" || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-        `cd -P -- "$target"`,
-        `printf ${shellQuote(successPrefix)}`,
-        // Keep an operation-level `exit` inside the subshell so the trusted end
-        // frame is emitted for every completed command.
-        `( ${args.cmd} )`,
-        `operation_status=$?`,
-        `printf ${shellQuote(`${successSuffixPrefix}%s${successSuffixTerminator}`)} "$operation_status"`,
-        `exit "$operation_status"`,
-      ].join("; ");
-      let result: Awaited<ReturnType<SandboxChannelAService["run"]>>;
-      try {
-        result = await this.runReadOnly({
-          ...args,
-          cmd: internalBashCommand(script),
-          workdir: undefined,
-        });
-      } catch (error) {
-        if (error instanceof ChannelAUnsupportedError || isNonReplayableCommandFault(error))
-          throw error;
-        if (attempt === 0) continue;
-        throw new ChannelAUnavailableError(
-          "Workspace files are temporarily unavailable. Retry the operation.",
-        );
-      }
-      if (result.sessionId !== undefined) {
-        throw new ChannelAUnavailableError(
-          "Workspace files are temporarily unavailable. Retry after the current file operation finishes.",
-        );
-      }
-      const framed = parseConfinedCommandStdout(result.stdout, frameId);
-      if (framed) {
-        if (framed.exitCode > 255) continue;
-        if (result.exitCode !== framed.exitCode)
-          throw new ChannelAUnavailableError(
-            "Confined command status disagrees with its provider terminal receipt.",
-          );
-        return {
-          ...result,
-          stdout: framed.payload,
-          exitCode: framed.exitCode,
-        };
-      }
-      if (result.stdout.includes("__OPENGENI_FS_ESCAPE__") || result.exitCode === 67) {
-        throw new ChannelAValidationError(`path resolves outside workspace: ${safe || "."}`);
-      }
-      if (result.stdout.includes("__OPENGENI_FS_SYMLINK__") || result.exitCode === 68) {
-        throw new ChannelASymlinkPathError(`directory path must not be a symbolic link: ${safe}`);
-      }
-      if (result.stdout.includes("__OPENGENI_FS_NOT_FOUND__") || result.exitCode === 66) {
-        throw new ChannelANotFoundError(`directory path not found: ${safe || "."}`);
-      }
-      // Every operation using this helper is read-only. A completed result with
-      // no trusted marker can be retried once, but is never downgraded into a
-      // user-input error.
-      if (attempt === 0) continue;
-    }
-    throw new ChannelAUnavailableError(
-      "Workspace files are temporarily unavailable. Retry the operation.",
-    );
-  }
-
-  private repoWorkdir(rel: string): string | undefined {
-    const safe = assertSafeRelPathOrRoot(rel, this.workspaceRoot);
-    const joined = this.joinRoot(safe);
-    return joined === "." ? this.workspaceRoot || undefined : joined;
-  }
-
   private terminalWorkdir(cwd: string): string | undefined {
     return this.repoWorkdir(cwd);
-  }
-
-  private async emitEvents(events: { type: SessionEventType; payload: unknown }[]): Promise<void> {
-    if (!this.emit || events.length === 0) return;
-    try {
-      await this.emit(events);
-    } catch {
-      /* durable spine retries; not fatal */
-    }
-  }
-
-  private async emitFsChanged(
-    changes: FsChangedPayload["changes"],
-    source: FsChangedPayload["source"],
-  ): Promise<void> {
-    const payload: FsChangedPayload = {
-      changes,
-      source,
-      revision: this.revision,
-      leaseEpoch: this.leaseEpoch,
-    };
-    await this.emitEvents([{ type: "fs.changed", payload }]);
-  }
-
-  /** Re-probe git after a mutation and emit git.changed (best-effort, used by the
-   *  worker agent-turn side after FS-mutating tools). */
-  async emitGitChanged(repoPath: string, reason: GitChangedPayload["reason"]): Promise<void> {
-    try {
-      const status = await this.gitStatus({ path: repoPath });
-      const payload: GitChangedPayload = {
-        head: status.head,
-        dirty: status.files.length > 0,
-        ahead: status.ahead,
-        behind: status.behind,
-        changedFileCount: status.files.length,
-        reason,
-        revision: this.revision,
-        leaseEpoch: this.leaseEpoch,
-      };
-      await this.emitEvents([{ type: "git.changed", payload }]);
-    } catch {
-      // non-repo / git absent — no notification.
-    }
   }
 }
 
