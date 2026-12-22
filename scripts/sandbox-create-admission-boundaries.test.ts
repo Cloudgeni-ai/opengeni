@@ -25,7 +25,7 @@ const SKIPPED_DIRECTORIES = new Set([
 
 // Only lease admission issues a create admission.
 const ADMISSION_ISSUERS = new Set([
-  "packages/config/src/index.ts",
+  "packages/config/src/sandbox/compute-policy.ts",
   "packages/db/src/sandbox/lease-acquisition.ts",
 ]);
 

@@ -1,13 +1,10 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-export { HostMcpCreateSelections, type HostMcpCreateSelection } from "./index";
-import {
-  McpServerConnectionRef,
-  SessionTenancyVisibility,
-  ManagedUserResourceGrantMode,
-  stableJson,
-} from "./index";
+export { HostMcpCreateSelections, type HostMcpCreateSelection } from "./sessions/creation";
+import { McpServerConnectionRef } from "./connections/mcp-accounts";
+import { SessionTenancyVisibility, ManagedUserResourceGrantMode } from "./access/user-resources";
+import { stableJson } from "./sessions/resource-merging";
 import { ConnectionUseAuthoritySnapshot } from "./connection-authority";
 import { ExternalIdentity } from "./external-identities";
 export const HostMcpOwnerSubject = /* @__PURE__ */ defineSchema(() =>

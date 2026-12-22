@@ -7,10 +7,9 @@ import {
   NotificationLink,
   NotificationUndeliveredReason,
   NotificationUrgency,
-  TurnUsage,
-  type TurnInitiator,
-  type TurnInitiatorContext,
-} from "./index";
+} from "./notifications/notifications";
+import { TurnUsage } from "./sessions/turns";
+import { type TurnInitiator, type TurnInitiatorContext } from "./access/principals";
 
 import {
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,

@@ -24,7 +24,8 @@ import { z } from "zod";
 import { CUA_DESKTOP_TOOLS, isCuaDesktopModelTool } from "./cua-desktop-tools";
 import { FeatureUnavailableReason } from "./inference-residency";
 import { VaultPolicy } from "./vaults";
-import type { FirstPartyMcpToolName, SessionToolPolicy, ToolRef } from "./index";
+import type { FirstPartyMcpToolName } from "./tools/first-party-tools";
+import type { SessionToolPolicy, ToolRef } from "./tools/tool-refs";
 
 export const AGENT_CAPABILITY_IDS = [
   "webSearch",

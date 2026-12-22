@@ -126,6 +126,23 @@ const config = defineConfig({
               priority: 22,
             },
             {
+              // Console pages read which pane has focus, but not the chat
+              // actions entry-aware grouping can fold the same helper into.
+              name: "pane-targets",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]pane-(?:targets|scoped-store)\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
+              // The meeting recorder mounts at startup and entry-aware
+              // grouping can fold the icon button in with it, so sign-in loads
+              // a button it never draws. Keep the button and its tooltip apart.
+              name: "icon-button",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/](?:icon-button|tooltip)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
               // The chat route lists the workspace's machines. Settings,
               // schedules and the chat beside a Site read the same hooks, so
               // entry-aware grouping can fold them in with the meeting
@@ -976,6 +993,26 @@ const config = defineConfig({
               // re-bucketing that schema into every direct session load.
               name: "preference-registry-contracts",
               test: /packages[\\/]contracts[\\/]src[\\/]preference-registry\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
+              // The contracts index re-exports its domain modules, whose
+              // schemas read each other while loading. Keep them in one chunk:
+              // split by route, they land in chunks that import each other and
+              // some schemas run before the ones they read. The small
+              // vocabularies beside them would otherwise be a request each.
+              name: "contracts-index",
+              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|session-activity|session-topology-primitives|workspace-busy-send|[a-z-]+[\\/][a-z-]+)\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
+              // Site manifests, tool catalogs and key presets are small leaves
+              // that several lazy routes read at module load. Merged into one
+              // route's chunk, they make the other routes import that route.
+              name: "site-manifest-contracts",
+              test: /packages[\\/]contracts[\\/]src[\\/](?:site-data|site-sql|artifacts|tool-catalog|api-key-presets)\.ts$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
