@@ -56,7 +56,7 @@ Then open the smallest source files that answer the question:
   them as a parallel framework. Historical tables are not executable authority.
   The request-time gateway uses native connections with live caller checks, not
   fabricated sessions. See `docs/remote-mcp-credentials.md` for cutover status.
-- Config/env: `packages/config/src/index.ts`, `.env.example`, `README.md`, `AGENTS.md`.
+- Config/env: `packages/config/src/settings/`, `.env.example`, `README.md`, `AGENTS.md`.
 - Run lifecycle / goals / memory: `docs/run-lifecycle.md`, `docs/goals.md`, plus `apps/worker/src/workflows/session.ts` and `apps/worker/src/activities/agent-turn/`.
 - Feature subsystems: `docs/secrets.md` (vaults, `{{secret:…}}` references and delivery), `docs/capabilities.md` (Plugins, Skills, and the MCP catalog), and `docs/design/automations-and-events.md` (event sources and event-triggered scheduled tasks).
 - Feedback: `docs/feedback.md`, `apps/api/src/routes/feedback.ts`, and `packages/db/src/feedback.ts` own authenticated general comments and session/turn ratings, separate from agent context.
@@ -544,7 +544,7 @@ Use careful wording:
 - "Agents SDK runs in worker activities" if runtime calls remain in worker activity code.
 - "Sandbox backend is pluggable" if backend selection and SDK client wiring remain configurable.
 - "MCP tools are pluggable" if MCP server config and tool refs remain.
-- "The first-party docs MCP exposes Knowledge retrieval tools" only after verifying the `docs` allowed tool list in `packages/config/src/index.ts`.
+- "The first-party docs MCP exposes Knowledge retrieval tools" only after verifying the `docs` allowed tool list in `packages/config/src/mcp/first-party-server.ts`.
 
 Avoid absolute claims until verified in current code:
 

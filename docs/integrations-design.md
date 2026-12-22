@@ -211,7 +211,7 @@ and [Google Drive](google-drive.md).
 
 ## 3. Credential encryption
 
-Reuse the existing AES-256-GCM envelope: `encryptEnvironmentValue`/`decryptEnvironmentValue` in `packages/db/src/environment-crypto.ts` (current lossless format `v2:<base64 iv>:<base64 ciphertext||tag>`, with historical `v1` reads retained), keyed by `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` via `environmentsEncryptionKeyBytes` in `packages/config/src/index.ts`. No new key. Unlike capability headers (per-header ciphertext map), `connections.credential_encrypted` stores **one JSON bundle**:
+Reuse the existing AES-256-GCM envelope: `encryptEnvironmentValue`/`decryptEnvironmentValue` in `packages/db/src/environment-crypto.ts` (current lossless format `v2:<base64 iv>:<base64 ciphertext||tag>`, with historical `v1` reads retained), keyed by `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` via `environmentsEncryptionKeyBytes` in `packages/config/src/settings/environment-access.ts`. No new key. Unlike capability headers (per-header ciphertext map), `connections.credential_encrypted` stores **one JSON bundle**:
 
 ```json
 {
@@ -264,7 +264,7 @@ Broker rules:
 - Failure is data, not throw: `auth_needed` flows into §6; a dead credential is user-recoverable, never a turn crash.
 - Every resolve updates `last_used_at` and emits an audit record (connection id, run id, outcome — never token material).
 - 403 step-up must NOT poison good credentials: `insufficient_scope` does not flip status to `needs_reauth`; only an unusable refresh grant does.
-- Settings carry only `connectionRef` (non-secret pointer); the `mcpServers` entry schema in `packages/config/src/index.ts` gains an optional `connectionRef { connectionId?, providerDomain, kind?, scopes?, resource?, subjectScope? }`.
+- Settings carry only `connectionRef` (non-secret pointer); the `mcpServers` entry schema in `packages/config/src/settings/schema.ts` gains an optional `connectionRef { connectionId?, providerDomain, kind?, scopes?, resource?, subjectScope? }`.
 
 The broker passes resolved connection credentials directly to the outbound request rather than deliberately copying them into session configuration, events, run state, or Temporal inputs. Opengeni does not heuristically scan or rewrite arbitrary provider, user, agent, or tool content if that content contains credential-shaped text; internal persisted and model-visible data remains exact.
 
@@ -499,7 +499,7 @@ Route module `registerConnectionRoutes` in a new `apps/api/src/routes/` file, re
 - `POST /v1/workspaces/:workspaceId/connections/oauth/start` — `connections:write`; runs DISCOVER+REGISTER, mints signed state, returns the browser authorize URL.
 - `GET /v1/integrations/oauth/callback` and `GET /v1/integrations/oauth/client-metadata.json` — added to the exact-path public exemptions in `apps/api/src/http/auth.ts` (alongside the GitHub callbacks). Only these two paths; no broad `/v1/integrations/*` exemption.
 
-Config additions in `packages/config/src/index.ts`: `integrationsEnabled` (`EnvBoolean.default(false)`, env `OPENGENI_INTEGRATIONS_ENABLED`), `integrationsStateSecret` (required when enabled outside local dev), `integrationsAllowPrivateNetworkTargets` (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, default false), and `integrationsOauthClientsJson` (`OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON`, operator pre-registered clients keyed by AS issuer/URL; each entry may set `sendResourceParameter: false`). Boot validation: enabled + managed mode ⇒ `publicBaseUrl` present and HTTPS.
+Config additions in `packages/config/src/settings/integration-fields.ts`: `integrationsEnabled` (`EnvBoolean.default(false)`, env `OPENGENI_INTEGRATIONS_ENABLED`), `integrationsStateSecret` (required when enabled outside local dev), `integrationsAllowPrivateNetworkTargets` (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, default false), and `integrationsOauthClientsJson` (`OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON`, operator pre-registered clients keyed by AS issuer/URL; each entry may set `sendResourceParameter: false`). Boot validation: enabled + managed mode ⇒ `publicBaseUrl` present and HTTPS.
 
 ## 9. UX surfaces (built in I3; contract fixed here)
 
@@ -566,4 +566,4 @@ Landmines (from the I0 fit audit — respect these):
 - Better Auth/`pg` must stay in `apps/api/src/auth` (workspace-billing static guard).
 - Static-header capability path keeps working unchanged; `connectionRef` is additive.
 - Migration follows the RLS + `current_schema()` policy-guard pattern; prefer targeted grants over `IN SCHEMA public`.
-- `packages/db/src/schema.ts` and `packages/config/src/index.ts` are large shared contracts: narrow edits, no reordering.
+- `packages/db/src/schema.ts` and `packages/config/src/settings/schema.ts` are large shared contracts: narrow edits, no reordering.

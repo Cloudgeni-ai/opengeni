@@ -210,7 +210,7 @@ claim, or `unknown` when it cannot be determined.
 | Concern | Canonical source |
 | --- | --- |
 | Public contracts and limits | `packages/contracts/src/recordings.ts`, `packages/contracts/src/voice/transcription.ts` |
-| Runtime configuration | `packages/config/src/index.ts`, `.env.example` |
+| Runtime configuration | `packages/config/src/settings/voice-fields.ts`, `.env.example` |
 | Service and segmenter ports | `packages/core/src/transcription.ts` |
 | The ffmpeg segmenter | `packages/core/src/transcription-service/segmenter.ts` |
 | SDK one-shot and resumable methods | `packages/sdk/src/client.ts`, `packages/sdk/src/types.ts` |
