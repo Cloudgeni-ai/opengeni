@@ -7581,7 +7581,7 @@ function fitMcpServerSelection(
 }
 
 /** The turn can narrow the server allowlist. Undefined is unrestricted, [] allows nothing. */
-export function effectiveMcpAllowedTools(
+function effectiveMcpAllowedTools(
   server: Settings["mcpServers"][number],
   tool: ToolRef,
 ): string[] | undefined {
