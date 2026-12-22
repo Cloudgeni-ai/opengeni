@@ -249,6 +249,7 @@ describe("browser e2e", () => {
       // queue-row handoff. The button must not lose the pointer gesture while
       // React replaces the optimistic row with durable queue truth.
       await submitSessionPrompt(page, composer, "E2E HOLD EARLIEST STEER", {
+        queue: true,
         waitForResponse: false,
       });
       await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
@@ -267,10 +268,10 @@ describe("browser e2e", () => {
         { timeoutMs: 15_000 },
       );
 
-      await submitSessionPrompt(page, composer, "E2E QUEUED FIRST");
+      await submitSessionPrompt(page, composer, "E2E QUEUED FIRST", { queue: true });
       await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       expect(await timeline.getByText("E2E QUEUED FIRST", { exact: true }).count()).toBe(0);
-      await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND");
+      await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND", { queue: true });
       await queueChip.getByText(/^2\squeued(?: prompts)?$/).waitFor();
       if ((await queueChip.getAttribute("aria-expanded")) !== "true") await queueChip.click();
       const queue = page.getByRole("list", { name: "Queued prompts" });
@@ -287,7 +288,7 @@ describe("browser e2e", () => {
       await page.getByRole("button", { name: "Edit queued prompt 2" }).click();
       await waitFor(async () => (await composer.inputValue()) === "E2E HOLD QUEUED SECOND");
       await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
-      await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND EDITED");
+      await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND EDITED", { queue: true });
       await queueChip.getByText(/^2\squeued(?: prompts)?$/).waitFor();
       await waitForQueuePrompts(page, apiPort, coordinates, [
         "E2E QUEUED FIRST",
@@ -366,7 +367,8 @@ describe("browser e2e", () => {
           describe: () => "the composer did not become ready for direct Steer after reload",
         },
       );
-      await reloadedComposer.press("ControlOrMeta+Enter");
+      // Enter follows Send, which steers while the agent works.
+      await reloadedComposer.press("Enter");
       await page
         .getByTestId("session-timeline")
         .getByText("E2E FAST DIRECT STEER", { exact: true })
@@ -903,7 +905,16 @@ async function registerWorkflowWakeRepairProbe(
 ): Promise<number> {
   const sql = postgres(databaseUrl, { max: 1, prepare: false });
   try {
-    const rows = await sql`
+    const rows = await sql.begin(async (tx) => {
+      // Lock the session before its wake, as every product writer does: the
+      // wake's archive guard locks the session, so the other order can deadlock.
+      await tx`
+        select id from sessions
+        where workspace_id = ${coordinates.workspaceId}::uuid
+          and id = ${coordinates.sessionId}::uuid
+        for no key update
+      `;
+      return await tx`
       update session_workflow_wake_outbox
       set wake_revision = wake_revision + 1,
         reason = 'e2e_schedule_repair_probe',
@@ -915,6 +926,7 @@ async function registerWorkflowWakeRepairProbe(
         and session_id = ${coordinates.sessionId}::uuid
       returning wake_revision
     `;
+    });
     const revision = Number(rows[0]?.wake_revision);
     if (!Number.isSafeInteger(revision) || revision <= 0) {
       throw new Error("workflow wake repair probe had no valid outbox revision");
@@ -1058,11 +1070,12 @@ async function submitSessionPrompt(
   page: import("playwright").Page,
   composer: import("playwright").Locator,
   text: string,
-  options: { waitForResponse?: boolean } = {},
+  options: { queue?: boolean; waitForResponse?: boolean } = {},
 ): Promise<void> {
   await composer.fill(text);
+  // While the agent works, Send steers by default; Queue is its own button.
   const submit = page.getByRole("button", {
-    name: /Send message|Add message to queue/,
+    name: options.queue ? /^Queue$/ : /Send message|Add message to queue/,
   });
   await waitFor(async () => !(await submit.isDisabled()), {
     timeoutMs: 10_000,
