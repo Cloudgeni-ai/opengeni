@@ -36,6 +36,7 @@
 #![doc(html_root_url = "https://docs.rs/opengeni-agent")]
 
 mod backoff;
+mod boot;
 mod browser_bridge;
 mod browser_control_http;
 mod browser_sidecar;
@@ -641,6 +642,7 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     let inherited_instance = handover::inherited_connection_instance();
     #[cfg(not(unix))]
     let inherited_instance: Option<String> = None;
+    let successor = inherited_instance.is_some();
     let connection_instance_id =
         inherited_instance.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let links = supervisor_links(&connections, &platform, &connection_instance_id);
@@ -663,6 +665,7 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     // the config dir.
     let mut supervisor =
         Supervisor::in_config_dir(&links, env!("CARGO_PKG_VERSION"), config_dir.as_deref());
+    note_machine_restart(&supervisor, config_dir.as_deref(), successor);
     supervisor = supervisor.with_update_drain(update_drain);
     if screen_control_turned_off() {
         supervisor = supervisor.with_screen_control_turned_off();
@@ -911,6 +914,7 @@ async fn run_compute(args: &RunArgs, link_file: &Path) -> anyhow_lite::Result {
     let inherited_instance = handover::inherited_connection_instance();
     #[cfg(not(unix))]
     let inherited_instance: Option<String> = None;
+    let successor = inherited_instance.is_some();
     let connection_instance_id =
         inherited_instance.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let link = SupervisorLink::new(
@@ -925,6 +929,7 @@ async fn run_compute(args: &RunArgs, link_file: &Path) -> anyhow_lite::Result {
 
     let mut supervisor =
         Supervisor::in_config_dir(&links, env!("CARGO_PKG_VERSION"), config_dir.as_deref());
+    note_machine_restart(&supervisor, config_dir.as_deref(), successor);
     supervisor = supervisor.with_update_drain(update_drain);
     #[cfg(unix)]
     {
@@ -939,22 +944,14 @@ async fn run_compute(args: &RunArgs, link_file: &Path) -> anyhow_lite::Result {
     spawn_signal_handler(shutdown_status.clone());
     spawn_reconnect_handler(supervisor.reconnect_handle());
 
-    let silence = link_config.stream_silence;
-    let work = supervisor.work_in_progress(silence);
-    let activity = tokio::spawn(compute::report_activity(
-        compute::ActivityFile::new(&link_config.activity_dir, std::process::id()),
-        move || work() + streams.moving(silence),
-    ));
+    let reporters = ComputeReporters::spawn(&supervisor, &link_config, streams);
 
     info!(
         workspace_root = %link_config.workspace_root.display(),
         "agent online in a compute sandbox"
     );
     let supervisor_result = supervisor.run_with_updates(updates_rx).await;
-    activity.abort();
-    // The file goes with the reporter; wait for it so the guest stops counting
-    // this process before it exits.
-    let _ = activity.await;
+    reporters.stop().await;
     if let Some(sidecars) = browser_sidecars {
         sidecars.shutdown().await;
     }
@@ -966,6 +963,45 @@ async fn run_compute(args: &RunArgs, link_file: &Path) -> anyhow_lite::Result {
     }
     info!("agent stopped");
     Ok(())
+}
+
+/// What a compute sandbox's agent tells its guest through files: what keeps
+/// the sandbox awake, and the commands it runs, which the host reads as the
+/// sandbox pauses and which never keep it awake.
+struct ComputeReporters {
+    activity: tokio::task::JoinHandle<()>,
+    running: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ComputeReporters {
+    fn spawn<P: Platform + 'static>(
+        supervisor: &Supervisor<P>,
+        link_config: &compute::ComputeConfig,
+        streams: opengeni_agent_stream::activity::StreamActivity,
+    ) -> Self {
+        let silence = link_config.stream_silence;
+        let work = supervisor.work_in_progress(silence);
+        let activity = tokio::spawn(compute::report_activity(
+            compute::ActivityFile::new(&link_config.activity_dir, std::process::id()),
+            move || work() + streams.moving(silence),
+        ));
+        let running = link_config.running_dir.as_deref().map(|dir| {
+            tokio::spawn(compute::report_activity(
+                compute::ActivityFile::new(dir, std::process::id()),
+                supervisor.running_commands(),
+            ))
+        });
+        Self { activity, running }
+    }
+
+    /// Stops both. Each file goes with its reporter; wait for them so the
+    /// guest stops counting this process before it exits.
+    async fn stop(self) {
+        for reporter in std::iter::once(self.activity).chain(self.running) {
+            reporter.abort();
+            let _ = reporter.await;
+        }
+    }
 }
 
 /// Releases the single-process lock, then starts the verified successor with
@@ -1066,6 +1102,23 @@ mod reconnect_signal {
         };
         signal_hook::low_level::unregister(id);
         came.load(Ordering::SeqCst)
+    }
+}
+
+/// Tells the supervisor, before it serves anything, whether this start
+/// followed a restart of the machine (see [`boot`]); `successor` when this
+/// image continues its predecessor's commands after an in-place update.
+fn note_machine_restart<P: Platform + 'static>(
+    supervisor: &Supervisor<P>,
+    config_dir: Option<&Path>,
+    successor: bool,
+) {
+    if let Some(dir) = config_dir {
+        let restarted = boot::machine_restarted(dir, boot::current_boot_id().as_deref(), successor);
+        if restarted {
+            info!("the machine restarted since the agent before this one ran; commands this agent does not know of ended with it");
+        }
+        supervisor.set_machine_restarted(restarted);
     }
 }
 

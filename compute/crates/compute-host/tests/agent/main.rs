@@ -225,6 +225,9 @@ struct World {
     /// While set, a guest asked to write its disks out does not say it
     /// did, as one that cannot.
     syncs_refused: AtomicBool,
+    /// While set, a guest asked how many commands its agent runs never
+    /// answers, as one wedged.
+    running_unanswered: AtomicBool,
     /// While set, a paused VM's guest takes no connection, as with a real
     /// VMM, whose guest's processors do not run while it is paused.
     paused_take_nothing: AtomicBool,
@@ -346,6 +349,10 @@ struct Work {
     /// Commands started through the guest's helper still running, which
     /// keep it awake whatever they do.
     commands: u32,
+    /// Commands its agent runs that write nothing and use next to no
+    /// processor, which do not keep it awake: what it says when asked
+    /// `running` as its sandbox pauses.
+    running: u32,
     /// Until when the guest takes no connection, as one far behind on a
     /// busy host.
     stalled_until: Option<Instant>,
@@ -576,6 +583,9 @@ async fn guest(listener: UnixListener, state: GuestState) {
                         continue;
                     }
                 }
+                if line == "running" && state.world.running_unanswered.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
                 let Some(reply) = state.answer(&line, &mut flood) else {
                     break;
                 };
@@ -742,6 +752,18 @@ impl GuestState {
                 "ok".into()
             }
             ("activity", _) => format!("commands {}", work.lock().unwrap().commands),
+            // A silent command its agent runs, such as a long test run that
+            // prints nothing, which counts for nothing toward staying awake.
+            ("run-silent-command", _) => {
+                work.lock().unwrap().running += 1;
+                "ok".into()
+            }
+            ("end-silent-command", _) => {
+                let mut work = work.lock().unwrap();
+                work.running = work.running.saturating_sub(1);
+                "ok".into()
+            }
+            ("running", _) => format!("running {}", work.lock().unwrap().running),
             // As a guest asked to free memory for the host answers, or one
             // older than that, which does not know the line.
             ("shrink", _) => {

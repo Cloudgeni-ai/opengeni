@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use opengeni_agent_engine::admission::{
@@ -282,6 +282,10 @@ pub struct Engine {
     /// What each link reports it holds on a new connection, and the
     /// connection generations the answers taught it.
     inventory: Mutex<Inventory>,
+    /// Whether this agent's start followed a restart of its machine (see
+    /// [`crate::boot`]): an op it does not know of then ended with the
+    /// machine, not only with an earlier agent process.
+    machine_restarted: AtomicBool,
 }
 
 impl std::fmt::Debug for Engine {
@@ -351,7 +355,25 @@ impl Engine {
             frames_dropped: AtomicU64::new(0),
             started: std::time::Instant::now(),
             inventory: Mutex::new(Inventory::default()),
+            machine_restarted: AtomicBool::new(false),
         })
+    }
+
+    /// Records whether this agent's start followed a restart of its machine.
+    pub fn set_machine_restarted(&self, restarted: bool) {
+        self.machine_restarted.store(restarted, Ordering::Relaxed);
+    }
+
+    /// Why an op this agent does not know of is lost: an earlier agent
+    /// process held it, and when the machine restarted since, its process
+    /// ended with the machine.
+    #[must_use]
+    pub fn unknown_op_lost_reason(&self) -> opengeni_agent_proto::v1::OpLostReason {
+        if self.machine_restarted.load(Ordering::Relaxed) {
+            opengeni_agent_proto::v1::OpLostReason::MachineRestarted
+        } else {
+            opengeni_agent_proto::v1::OpLostReason::AgentRestarted
+        }
     }
 
     /// Milliseconds since engine start — the injected clock for the pure
@@ -415,6 +437,19 @@ impl Engine {
                 OpEntry::Running { state, .. } => state.heard.silent_for(now) > silence,
                 OpEntry::Complete { .. } => false,
             })
+            .count()
+    }
+
+    /// How many ops are running, quiet or not: what a compute sandbox's
+    /// guest tells its host the agent runs as the sandbox pauses.
+    #[must_use]
+    pub fn running(&self) -> usize {
+        use opengeni_agent_engine::registry::OpEntry;
+        self.registry
+            .lock()
+            .expect("registry lock")
+            .live()
+            .filter(|(_, entry)| matches!(entry, OpEntry::Running { .. }))
             .count()
     }
 

@@ -368,6 +368,13 @@
           "legendFormat": "{{host_name}} reclaimable",
           "editorMode": "code",
           "range": true
+        },
+        {
+          "refId": "D",
+          "expr": "max by (host_name) (compute_fleet_host_memory_paused_holding_commands_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"})",
+          "legendFormat": "{{host_name}} asleep with commands running",
+          "editorMode": "code",
+          "range": true
         }
       ],
       "gridPos": {
@@ -435,7 +442,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Sandboxes per host",
-      "description": "Sandboxes each host holds, and those awake on it.",
+      "description": "Sandboxes each host holds, those awake on it, and those asleep with commands running that end if their VM ends unsaved.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -474,6 +481,13 @@
           "refId": "B",
           "expr": "max by (host_name) (compute_fleet_host_sandboxes_awake{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"})",
           "legendFormat": "{{host_name}} awake",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "expr": "max by (host_name) (compute_fleet_host_sandboxes_paused_holding_commands{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"})",
+          "legendFormat": "{{host_name}} asleep with commands running",
           "editorMode": "code",
           "range": true
         }

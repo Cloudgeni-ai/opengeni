@@ -22,6 +22,7 @@ fn view() -> SandboxView {
         stall: 0,
         memory_high: None,
         request: 0,
+        save: 0,
         borrowed: 0,
         failures: 0,
     }

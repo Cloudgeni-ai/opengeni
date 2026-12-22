@@ -10,7 +10,7 @@ use compute_engine::{Engine, EngineError};
 use super::Job;
 use crate::image::Verified;
 use crate::observe::notes;
-use crate::restore_notice::{ask_sync, tell_restored};
+use crate::restore_notice::{ask_running, ask_sync, tell_restored};
 use crate::state::{Change, Identity};
 use crate::store::Store;
 
@@ -29,6 +29,11 @@ const IDENTITY_DEADLINE: Duration = Duration::from_secs(30);
 /// guest to write out what it holds for its disks. One that takes longer
 /// is saved anyway, its disk then as after a power cut.
 const SYNC_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long a pause waits for its guest to say how many commands its agent
+/// runs. A guest of an earlier release, or one whose agent does not tell,
+/// closes the connection at once.
+const RUNNING_LIMIT: Duration = Duration::from_secs(1);
 
 /// What came of asking a guest to write out what it holds for its disks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +104,27 @@ impl<E: Engine, S: Store> Job<E, S> {
                         Synced::Unanswered
                     }
                 }
+            }
+        }
+    }
+
+    /// How many commands the running guest's agent runs, quiet or not, as
+    /// its sandbox pauses (see [`crate::restore_notice::ask_running`]): `None`
+    /// when it does not say in [`RUNNING_LIMIT`], as a guest of an earlier
+    /// release or one whose agent does not tell does not, the host has no port to ask its guests on, or the
+    /// pause is cancelled first.
+    pub(super) async fn running_by_guest(&self) -> Option<u32> {
+        let port = self.restore_notice_port?;
+        let vsock = self.spec.vsock_path();
+        let asked = tokio::select! {
+            () = self.cancel.cancelled() => return None,
+            asked = ask_running(&vsock, port, RUNNING_LIMIT) => asked,
+        };
+        match asked {
+            Ok(running) => Some(running),
+            Err(error) => {
+                tracing::debug!(id = %self.id, %error, "guest did not say how many commands its agent runs");
+                None
             }
         }
     }

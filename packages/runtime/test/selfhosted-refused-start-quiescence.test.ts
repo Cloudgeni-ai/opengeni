@@ -195,6 +195,11 @@ test.each([
     false,
   ],
   [
+    "machine restarted",
+    { state: OpState.OP_STATE_LOST, lostReason: OpLostReason.OP_LOST_REASON_MACHINE_RESTARTED },
+    false,
+  ],
+  [
     "evicted",
     { state: OpState.OP_STATE_LOST, lostReason: OpLostReason.OP_LOST_REASON_EVICTED },
     false,
