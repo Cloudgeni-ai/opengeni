@@ -213,4 +213,4 @@ Canonical implementation: `packages/runtime/src/operational-instructions.ts`
 (sessions with an agent configuration and the subagents capability),
 `packages/core/src/session-authorization.ts`,
 `packages/db/src/session-control.ts`, `packages/db/src/sessions/list-filters.ts`,
-`apps/api/src/routes/sessions.ts`, and `apps/api/src/mcp/server.ts`.
+`apps/api/src/routes/sessions/`, and `apps/api/src/mcp/`.

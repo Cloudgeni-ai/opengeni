@@ -3,12 +3,9 @@ import type { AccessGrant } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { SiteDataError } from "@opengeni/db";
 import * as z4 from "zod/v4";
-import {
-  AppServerError,
-  appServerRunAnswer,
-  appServerRuns,
-  appServerStatus,
-} from "../app-server/service";
+import { AppServerError } from "../app-server/context";
+import { appServerRunAnswer } from "../app-server/run";
+import { appServerRuns, appServerStatus } from "../app-server/run-history";
 import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   type SiteAgentDataResolution,

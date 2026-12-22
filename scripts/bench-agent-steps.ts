@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
@@ -116,7 +117,9 @@ export async function measureAgentSteps(steps = 30, runs = 3) {
       const model = new ScriptedModel([
         ...Array.from({ length: steps }, (_, step) => ({
           id: `response-${step}`,
-          output: [functionCall("docs__search_documents", { query: "example" }, `call-${step}`)],
+          output: [
+            functionCall("docs__search_documents", { query: `example ${step}` }, `call-${step}`),
+          ],
         })),
         { id: "response-final", outputText: "Done", chunks: ["Done"] },
       ]);
@@ -131,7 +134,8 @@ export async function measureAgentSteps(steps = 30, runs = 3) {
               /[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gi,
               "<uuid>",
             )
-            .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "<timestamp>"),
+            .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "<timestamp>")
+            .replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/g, "<minute>"),
         );
         for await (const event of streamed(request)) {
           if (event.type === "response_done") mark("model_done");
@@ -246,6 +250,10 @@ export async function measureAgentSteps(steps = 30, runs = 3) {
       databaseOneWayDelayMs: oneWayDelayMs,
       steps,
       runs,
+      // Equal digests before and after a change prove equal model requests.
+      requestDigests: samples.map((s) =>
+        createHash("sha256").update(s.requests.join("\n")).digest("hex"),
+      ),
       modelToToolMs: distribution(gaps("model_done", "tool_start", "at")),
       toolToModelMs: distribution(gaps("tool_done", "dispatch", "at")),
       modelToToolStatements: distribution(gaps("model_done", "tool_start", "queries")),

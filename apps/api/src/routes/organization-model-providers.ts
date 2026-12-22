@@ -57,7 +57,7 @@ import { z } from "zod";
 import { offerClaudeDefaultModels } from "../claude-default-models";
 import { acceptedCustomModelDefinition } from "../custom-model-definitions";
 import { assertAnthropicApiKey } from "../claude-workspace-connection";
-import { requireOrganizationCodexHuman } from "./codex";
+import { requireOrganizationCodexHuman } from "./codex/authority";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parseRequestBody } from "../http/request-body";
 

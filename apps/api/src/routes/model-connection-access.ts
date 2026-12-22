@@ -50,7 +50,7 @@ import {
   requireOrganizationCodexHuman,
   requireOrganizationSubscriptionAdministrator,
   requireOrganizationSubscriptionMutationOrigin,
-} from "./codex";
+} from "./codex/authority";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parsePathParam } from "../http/path-identifier";
 import { parseRequestBody } from "../http/request-body";

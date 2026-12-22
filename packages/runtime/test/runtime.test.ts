@@ -12570,7 +12570,10 @@ describe("runtime event normalization", () => {
   });
 
   test("a rejected optional connection group fails open without weakening required MCP", () => {
-    const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+    const source = readFileSync(
+      new URL("../src/tools/prepare-agent-tools.ts", import.meta.url),
+      "utf8",
+    );
     const settlement = source.slice(
       source.indexOf("const connectEntryGroups = async"),
       source.indexOf("const connectedEager = await connectEntryGroups"),

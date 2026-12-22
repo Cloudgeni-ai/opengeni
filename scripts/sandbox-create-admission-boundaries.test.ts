@@ -48,7 +48,7 @@ const RAW_CLIENT_BUILDERS: Record<string, string> = {
     "resumes the exact box of a lease to renew a running command's cloud credentials",
   "apps/api/src/sandbox/access.ts": "resumes a box by its lease envelope for one operation",
   "apps/api/src/sandbox/viewer.ts": "resumes the enrolled Connected Machine of a session",
-  "packages/runtime/src/index.ts":
+  "packages/runtime/src/runs/run-agent-stream.ts":
     "the unowned per-run path, refused while compute bounds are configured (unownedSandboxCreateIssue)",
 };
 

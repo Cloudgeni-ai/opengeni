@@ -321,6 +321,34 @@ function conversationCandidateRows(input: {
     order by sequence ${order} limit ${limit}`;
 }
 
+/**
+ * The ids and sequences of the first `limit` rows of a read that names its
+ * event types, in page order. One scan of (workspace_id, session_id, sequence)
+ * reads every event between two rows of a rare type, so a page of a long chat
+ * cost the chat's length. Each wanted type is instead an ordered, limited scan
+ * of (workspace_id, session_id, type, sequence), and the outer query merges
+ * them: at most `limit` rows per type are read. The type list is one array
+ * parameter, so the statement text does not grow with it.
+ */
+function typedCandidateRows(input: {
+  scope: readonly SQL[];
+  includeTypes: readonly SessionEventType[];
+  descending: boolean;
+  limit: number;
+}): SQL {
+  const event = schema.sessionEvents;
+  const order = input.descending ? sql`desc` : sql`asc`;
+  const limit = sql`${input.limit}::int`;
+  return sql`select typed.id, typed.sequence
+    from unnest(${`{${input.includeTypes.join(",")}}`}::text[]) as wanted(type)
+    cross join lateral (
+      select ${event.id} as id, ${event.sequence} as sequence from ${event}
+      where ${and(...input.scope)} and ${event.type} = wanted.type
+      order by ${event.sequence} ${order} limit ${limit}
+    ) as typed
+    order by typed.sequence ${order} limit ${limit}`;
+}
+
 export type ListSessionEventPageOptions = ListSessionEventsOptions & {
   /** UTF-8 JSON-array page target; one oversized full event is returned alone. */
   maxBytes?: number;
@@ -421,6 +449,9 @@ export async function listSessionEventPage(
   );
 
   const conversationRead = isConversationCandidateRead(typeFilters, options);
+  // An explicit exclusion already left the included types, so naming the types
+  // is the whole type filter.
+  const typedRead = typeFilters.includeTypes.length > 0;
 
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const events: SessionEvent[] = [];
@@ -462,9 +493,6 @@ export async function listSessionEventPage(
           )!,
         );
       }
-      if (typeFilters.includeTypes.length > 0) {
-        filters.push(inArray(schema.sessionEvents.type, typeFilters.includeTypes));
-      }
       if (direction === "before") {
         if (cursor !== undefined && cursor <= POSTGRES_INT_MAX) {
           filters.push(lt(schema.sessionEvents.sequence, cursor));
@@ -475,9 +503,12 @@ export async function listSessionEventPage(
       if (direction === "after" && before !== undefined && before <= POSTGRES_INT_MAX) {
         filters.push(lt(schema.sessionEvents.sequence, before));
       }
-      // Everything but the type exclusion: a conversation read applies that
-      // per candidate branch instead of to one scan.
+      // Everything but the type filters: an indexed candidate read applies
+      // those per candidate branch instead of to one scan.
       const scope = [...filters];
+      if (typeFilters.includeTypes.length > 0) {
+        filters.push(inArray(schema.sessionEvents.type, typeFilters.includeTypes));
+      }
       if (typeFilters.excludeTypes.length > 0) {
         filters.push(sessionEventExcludeTypesFilter(typeFilters.excludeTypes, options));
       }
@@ -496,7 +527,14 @@ export async function listSessionEventPage(
             descending: direction === "before",
             limit: queryLimit,
           })
-        : sql`select ${schema.sessionEvents.id}, ${schema.sessionEvents.sequence}
+        : typedRead
+          ? typedCandidateRows({
+              scope,
+              includeTypes: typeFilters.includeTypes,
+              descending: options.authoritativeLatest === true || direction === "before",
+              limit: queryLimit,
+            })
+          : sql`select ${schema.sessionEvents.id}, ${schema.sessionEvents.sequence}
             from ${schema.sessionEvents}
             where ${and(...filters)} order by ${ordering} limit ${queryLimit}`;
       let rows: SessionEventProjectionRow[];
@@ -674,7 +712,7 @@ export async function listSessionEventPage(
           .select(sessionEventProjectionSelect(payloadMode))
           .from(schema.sessionEvents)
           .where(
-            conversationRead
+            conversationRead || typedRead
               ? and(
                   ...filters,
                   sql`${schema.sessionEvents.id} in (select id from (${candidateRows}) as page_candidates)`,

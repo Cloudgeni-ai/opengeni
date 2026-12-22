@@ -29,14 +29,13 @@ import {
 } from "@opengeni/db";
 import * as z4 from "zod/v4";
 
+import { actionInOneWorkspace, type OrganizationActionContext } from "../organization-mcp/caller";
+import { callOrganizationAction } from "../organization-mcp/run";
 import {
-  actionInOneWorkspace,
-  callOrganizationAction,
   describeAction,
   describeActionResult,
   searchActions,
-  type OrganizationActionContext,
-} from "../organization-mcp";
+} from "../organization-mcp/catalog-search";
 import {
   contentFlowCheckFailure,
   withOtherWorkspaceContentFlow,

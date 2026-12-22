@@ -39,7 +39,7 @@ const AGENT_FACING_SOURCE_ROOTS = [
   "packages/runtime/src/interaction-tools.ts",
   "packages/core/src/domain/capabilities.ts",
   "packages/core/src/domain/capabilities",
-  "apps/api/src/mcp/server.ts",
+  "apps/api/src/mcp",
   "data/catalog/curated.json",
 ];
 

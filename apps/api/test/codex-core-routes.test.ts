@@ -9,7 +9,7 @@ import {
 import * as opengeniDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
-import { codexAccountJson } from "../src/routes/codex";
+import { codexAccountJson } from "../src/routes/codex/overview";
 
 // Codex routes on the shared core. db accessors are spied.
 

@@ -22,16 +22,14 @@ import type { SiteDataSurface } from "../site-data/service";
 import {
   defineSiteSqlQuery,
   describeSiteSql,
-  exportSiteSql,
-  importSiteSql,
   inspectSiteSql,
   migrateSiteSql,
   resetSiteSql,
-  runSiteSqlQuery,
-  runSiteSqlStatement,
   setSiteSqlSettings,
-  SiteSqlError,
-} from "../site-sql/service";
+} from "../site-sql/manage";
+import { exportSiteSql, importSiteSql } from "../site-sql/transfer";
+import { runSiteSqlQuery, runSiteSqlStatement } from "../site-sql/run";
+import { SiteSqlError } from "../site-sql/access";
 
 const SiteId = z.string().uuid();
 

@@ -45,6 +45,11 @@ export async function listOwedModelUsageSettlements(
     const filters: SQL[] = [
       eq(events.workspaceId, workspaceId),
       eq(events.sessionId, input.sessionId),
+      // Implied by the branches below, whose JSON operator keeps them from
+      // running before the row policy. This plain type test may, so the
+      // policy's session lookup runs for these events only, not for every
+      // event in the window.
+      inArray(events.type, ["agent.model.usage", "turn.event.rejected_late"]),
       or(
         and(eq(events.type, "agent.model.usage"), eq(events.turnAssociation, "current")),
         and(

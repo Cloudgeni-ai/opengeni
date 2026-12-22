@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionAuthorizationActor } from "@opengeni/contracts";
-import { memorySlackPublicationActor } from "../src/mcp/server";
+import { memorySlackPublicationActor } from "../src/mcp/memory-slack-publication-actor";
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
 const rootSessionId = "22222222-2222-4222-8222-222222222222";

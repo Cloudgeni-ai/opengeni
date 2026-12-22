@@ -81,7 +81,7 @@ const RESERVED_MACHINE_SUBJECT_NAMESPACES = [
   // packages/core/src/access/index.ts
   "api_key",
   "configured",
-  // packages/runtime/src/index.ts (signFirstPartyDelegatedBearer default)
+  // packages/runtime/src/mcp/request-auth.ts (signFirstPartyDelegatedBearer default)
   "worker",
   // packages/runtime/src/sandbox/codemode-authority.ts
   "sandbox",

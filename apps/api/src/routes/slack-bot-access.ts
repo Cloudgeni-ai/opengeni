@@ -14,7 +14,7 @@ import {
   requireAccessGrant,
   type ApiRouteDeps,
 } from "@opengeni/core";
-import { requireWorkspaceIntegrationAdministration } from "./connections";
+import { requireWorkspaceIntegrationAdministration } from "./connections/rules";
 import {
   availableSlackBotConnectionMetadata,
   nestedPostgresSqlState,
