@@ -182,7 +182,7 @@ function explicitShellArgv(shell: string, command: string, login: boolean): stri
 
 /** The V4A-diff applier the SDK's apply_patch editor uses. The leaf cannot import
  *  `@openai/agents`'s `applyDiff` (the agent-loop root the leaf forbids), so the
- *  runtime barrel (`packages/runtime/src/index.ts`, which DOES import that root)
+ *  agent side (`packages/runtime/src/agent/capabilities.ts`, which DOES import that root)
  *  injects it via `setSelfhostedApplyDiff` at module load. Until injected,
  *  `createEditor()` surfaces a clear error rather than a silent wrong-edit. */
 export type SelfhostedApplyDiff = (
