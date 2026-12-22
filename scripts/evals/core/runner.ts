@@ -303,11 +303,13 @@ function limitRefused(error: unknown): boolean {
 /**
  * A create the server refused outright; any other failure may have created
  * the chat. Proof that no chat exists only for a first send: a replayed key
- * can be refused before the server looks it up.
+ * can be refused before the server looks it up, and so can the client's own
+ * retry of a send whose outcome was unknown.
  */
 function createRefused(error: unknown): error is HttpFailure {
   return (
     error instanceof HttpFailure &&
+    !error.afterUnknownSend &&
     error.status >= 400 &&
     error.status < 500 &&
     error.status !== 408 &&

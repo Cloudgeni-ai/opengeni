@@ -11,6 +11,12 @@ export class HttpFailure extends Error {
     readonly path: string,
     readonly status: number,
     readonly body: string,
+    /**
+     * An earlier send of this request in the same call failed with an
+     * unknown outcome (a network error or 5xx) before this answer, so the
+     * request may have taken effect even though this answer refuses it.
+     */
+    readonly afterUnknownSend = false,
   ) {
     super(`${method} ${path} -> ${status}: ${body.slice(0, 500)}`);
   }
@@ -148,6 +154,8 @@ export class OpengeniApi {
   ): Promise<{ body: unknown; headers: Headers }> {
     let lastError: unknown = null;
     let signedInAgain = false;
+    // A 429 or 401 answer refused the send; a 5xx or a network error may not have.
+    let unknownSend = false;
     const signal = this.signal;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       signal?.throwIfAborted();
@@ -167,7 +175,7 @@ export class OpengeniApi {
         if (response.ok) {
           return { body: raw ? JSON.parse(raw) : null, headers: response.headers };
         }
-        const failure = new HttpFailure(method, path, response.status, raw);
+        const failure = new HttpFailure(method, path, response.status, raw, unknownSend);
         // A long grid can outlive a web session: sign in again once.
         if (response.status === 401 && "email" in this.auth && !signedInAgain) {
           signedInAgain = true;
@@ -176,6 +184,7 @@ export class OpengeniApi {
         }
         // POSTs here are idempotent (create keys, approval ids), so they retry too.
         if (response.status === 429 || response.status >= 500) {
+          if (response.status >= 500) unknownSend = true;
           lastError = failure;
           await sleep(Math.min(30_000, 2_000 * 2 ** attempt), signal);
           continue;
@@ -184,6 +193,7 @@ export class OpengeniApi {
       } catch (error) {
         if (error instanceof HttpFailure) throw error;
         signal?.throwIfAborted();
+        unknownSend = true;
         lastError = error;
         await sleep(Math.min(30_000, 2_000 * 2 ** attempt), signal);
       }

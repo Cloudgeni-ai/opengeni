@@ -141,7 +141,10 @@ attempt whose result line was cut is open again and replayed with its key.
   created. If the runner stops before recording the result, or the create's
   answer is lost, the resume sends the same create first, which returns that
   chat instead of starting another. Only a first send the server refused
-  outright (a 4xx other than 408 and 429) gets a new key. A refused replay
+  outright (a 4xx other than 408 and 429) gets a new key, and only when the
+  client's own retry did not follow a send with an unknown outcome (a
+  network error or 5xx): that refusal can come before the server looks the
+  key up, so the attempt stays unsettled and is replayed. A refused replay
   proves nothing, because the server can refuse it before looking the key
   up (a key without access, a resume that signs in where the run used a
   key): the run stops with that attempt still open and the server's

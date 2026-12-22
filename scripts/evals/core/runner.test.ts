@@ -916,6 +916,43 @@ describe("the API client", () => {
     }
   });
 
+  test("a create refused after an unknown send stays unsettled and is replayed", async () => {
+    let posts = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        if (request.method !== "POST") return new Response("{}");
+        posts += 1;
+        return posts === 1
+          ? new Response("bad gateway", { status: 502 })
+          : new Response(JSON.stringify({ message: "no access" }), { status: 403 });
+      },
+    });
+    try {
+      const client = new OpengeniApi(server.url.origin, { apiKey: "k" });
+      const failure = await client.post("/v1/x", {}).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(HttpFailure);
+      expect((failure as HttpFailure).afterUnknownSend).toBe(true);
+      // A refusal on the first send proves nothing was created.
+      posts = 1;
+      const direct = await client.post("/v1/x", {}).catch((error: unknown) => error);
+      expect((direct as HttpFailure).afterUnknownSend).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+
+    const retried = fakeApi({
+      createError: () => new HttpFailure("POST", "/sessions", 403, "no access", true),
+    });
+    const dir = runDir(null, []);
+    await runSuite(plan(dir, retried.api));
+    expect(readRecords(join(dir, "results.jsonl"))).toMatchObject([
+      { sessionId: null, settled: false },
+    ]);
+    await runSuite(plan(dir, retried.api));
+    expect(new Set(retried.createKeys).size).toBe(1);
+  }, 15_000);
+
   test("a sign-in refreshed after an expired session stops when the signal aborts", async () => {
     let signIns = 0;
     const server = Bun.serve({
