@@ -572,8 +572,8 @@ measured prompt of the same model in the session. The previous prompt and
 the first prompt used as the shared-prefix baseline must have a positive input
 token count. Interrupted calls with zero or unknown input keep their own
 observations but do not reset either comparison. Classes: `idle_gap`, `context_replaced`,
-`tools_changed`, `system_changed`, `release_changed`, `history_rewritten` (with
-the first diverging checkpoint), `thinking_dropped`, `account_changed`,
+`account_changed`, `tools_changed`, `system_changed`, `release_changed`,
+`history_rewritten` (with the first diverging checkpoint), `thinking_dropped`,
 `unobserved`, `shared_prefix_only` or `unexplained`. The worker checks them in that order. Time comes
 first: more than 5 minutes after the previous call (the cache lifetime Opengeni
 requests by default) the prefix may have expired anyway, so no request change
@@ -589,7 +589,10 @@ that keeps the context items the session restores ahead of its summary, and
 most of the length, shows only through the summary digest. On Claude a
 compacted history's leading system items join the system prompt, so the system
 digest changes with it; that costs nothing beyond the replaced history and is
-not `system_changed`. Each fingerprint records the deployment revision that built the
+not `system_changed`. `account_changed` means another connection served the
+previous call. It is checked before the request's own changes because another
+account never holds that call's cache, and moving to it can itself change the
+request: it cannot read what the previous account signed. Each fingerprint records the deployment revision that built the
 request, so a tools or system change between two deployments is
 `release_changed` (a release that edits model-facing text costs each live
 session one cold prefix) and the same change within one deployment is
@@ -599,7 +602,7 @@ deployment.
 `thinking_dropped` needs Claude to drop more signed thinking than it dropped
 for the previous call: a long conversation can drop the same old blocks on
 every request, which leaves the prompt unchanged, so a steady drop count falls
-through to the account, idle-gap or unexplained class. `unobserved` means
+through to the unexplained class. `unobserved` means
 either call has no request fingerprint. `shared_prefix_only` means a nonzero
 cache read did not exceed the first measured prompt's cache read.
 `unexplained` means none of these checks identified the cause. Matching
@@ -616,7 +619,13 @@ of any other class points to a prompt-cache bug. The chart alerts on them:
 deployment, five or more in a day for a model), `OpenGeniPromptCacheHistoryRewriteLossHigh`
 (history rewrites and newly dropped thinking above 2% of cached tokens over
 6h) and `OpenGeniPromptCacheDiagnosticsBlind` (most of a provider's misses
-`unobserved`). A cache hit ratio cannot see a defect that rewrites each
+`unobserved`). `opengeni_subscription_account_changes_total{provider,reason,cache}`
+counts every call another subscription account served than the previous call of
+the same model in the chat, whether or not it missed the cache: `reason` is why
+the chat's binding moved, and `cache` is `warm` when the previous call was at
+most 5 minutes earlier, so the change gave up a cache that was still valid. The
+worker logs each one as "subscription account changed since previous model
+call". A cache hit ratio cannot see a defect that rewrites each
 session's prefix once, because the median call stays warm.
 
 `packages/runtime/test/prompt-cache-prefix-stability.test.ts` asserts the

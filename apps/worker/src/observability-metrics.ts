@@ -13,7 +13,6 @@ export {
   recordModelInputTokens,
   recordCompanyBrainContributions,
   recordModelCacheTokens,
-  modelCallAccountContext,
 } from "./observability-metrics/model-usage";
 export * from "./observability-metrics/retained-processes";
 export * from "./observability-metrics/runtime-hooks";
@@ -99,7 +98,6 @@ export {
   recordTurnWorkerPreparationTotal,
   recordTurnStartupMilestone,
 } from "./observability-metrics/turn-startup";
-export { stableAccountHash } from "./observability-metrics/values";
 export {
   initializeWorkerOutcomeMetrics,
   recordWorkerDeathRecoveryMetrics,

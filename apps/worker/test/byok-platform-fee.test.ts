@@ -431,8 +431,6 @@ describe("own-key fee on the turn's real response paths", () => {
     chargesOpenGeniCredits: false,
     countsTowardTokenCap: false,
     ...(byok !== undefined ? { byok } : {}),
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => undefined,
     leaseLost: () => false,
     leaseLostMessage: "lease lost",

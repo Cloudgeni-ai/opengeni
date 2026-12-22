@@ -28,10 +28,7 @@ import {
   type ResponseUsageStepPhase,
   recordModelStepPhase,
 } from "../../../observability-metrics/streaming";
-import {
-  modelCallAccountContext,
-  recordModelInputTokens,
-} from "../../../observability-metrics/model-usage";
+import { recordModelInputTokens } from "../../../observability-metrics/model-usage";
 import { TurnAttemptFencedError } from "../../turn-attempt-fenced";
 import type { TurnActivityServices as ActivityServices } from "../../types";
 import { type TurnEventPublisher, promptCacheObservation } from "./events";
@@ -149,8 +146,6 @@ export async function processModelResponseTerminalEvent(input: {
   /** Served by the person's own API key (the turn's funding): pays the platform fee. */
   byok?: boolean;
   creditPolicyRevision?: number | undefined;
-  servingCredentialId: string | null;
-  priorSessionCredentialId: string | null;
   /** The shared-core subscription connection that served the call (billing attribution). */
   subscriptionConnectionId?: string | null;
   emittedSourceKeys: Set<string>;
@@ -254,11 +249,6 @@ export async function processModelResponseTerminalEvent(input: {
   const responseUsage = terminal.usage;
 
   const normalizedUsage = normalizeModelCallUsage(responseUsage?.usage);
-  const accountContext = modelCallAccountContext({
-    servingCredentialId: input.servingCredentialId,
-    priorSessionCredentialId: input.priorSessionCredentialId,
-    isFirstCallOfTurn: responseOrdinal === 1,
-  });
   // A terminal response without usage still authoritatively replaces the
   // attempt-owned context signal. There is simply no billing event to claim.
   let authoritative = responseUsage === null;
@@ -424,8 +414,6 @@ export async function processModelResponseTerminalEvent(input: {
             ...(billing ? { billingPath: billing.billingPath } : {}),
             ...(billing ? { billingSnapshot: billing } : {}),
             ...(billing?.upstreamProvider ? { upstreamProvider: billing.upstreamProvider } : {}),
-            servingAccountHash: accountContext.servingAccountHash,
-            accountChangedFromPrevCall: accountContext.accountChangedFromPrevCall,
             emittedSourceKeys: input.emittedSourceKeys,
             timing,
             processingResidency: input.processingResidency,

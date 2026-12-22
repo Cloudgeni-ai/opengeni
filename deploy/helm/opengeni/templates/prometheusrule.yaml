@@ -2185,7 +2185,7 @@ spec:
             value: 'median cache hit {{ "{{ $value | humanizePercentage }}" }}'
             user_impact: 'Replies on Codex models are slower and use more of the subscription quota.'
             next_step: 'Check for frequent account rotation in the Codex usage logs; usually settles once rotation stops.'
-            description: The codex-subscription prompt cache is serving under 40% of prompt tokens from cache (median call) for 30m. Suspect prompt-cache thrash — an account rotation cold-starts the provider's per-account cache. Cross-check the per-call usage logs' accountChangedFromPrevCall against cachedTokens.
+            description: The codex-subscription prompt cache is serving under 40% of prompt tokens from cache (median call) for 30m. Suspect prompt-cache thrash — an account rotation cold-starts the provider's per-account cache. Check whether opengeni_subscription_account_changes_total with cache="warm" rose over the same time.
         - alert: OpenGeniCodexPromptCacheTelemetryMissing
           # A missing cached-token field is unknown, not a truthful 0% hit. Keep
           # that semantics and detect active calls with no usage observations.

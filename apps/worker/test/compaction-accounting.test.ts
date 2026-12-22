@@ -56,8 +56,6 @@ test.each(["delayed", "fresh-large"] as const)(
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: null,
-          priorSessionCredentialId: null,
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
