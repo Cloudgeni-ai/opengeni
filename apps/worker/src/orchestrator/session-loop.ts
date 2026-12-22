@@ -31,7 +31,7 @@ import {
   workerDeathFailure,
   type SessionWakeCounters,
 } from "../workflows/session";
-import { workflowFailureMessage } from "../workflows/activities";
+import { workflowTurnFailure } from "../workflows/activities";
 
 /**
  * The Postgres session coordinator: a port of `sessionWorkflow`
@@ -776,7 +776,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
             : {}),
           ...(postClaimDatabaseRecovery ? { postClaimDatabaseRecovery } : {}),
           trigger,
-          error: workflowFailureMessage(outcome.error),
+          ...workflowTurnFailure(outcome.error),
         },
       );
       await settled();

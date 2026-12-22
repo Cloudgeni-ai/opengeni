@@ -130,6 +130,7 @@ export {
 export {
   AnthropicProviderRejection,
   AnthropicProtocolError,
+  AnthropicSchemaEnforcementError,
   AnthropicStreamInterruptedError,
   ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
   anthropicApiKeyOrder,
@@ -168,7 +169,12 @@ export {
 } from "./single-model-call";
 import { instrumentedModelFetch } from "./model-provider-client";
 import { inferenceResidencyRequirement, sideFeatureRouteRunnable } from "./inference-residency";
-import type { ModelProviderApi, ResolvedModelProvider, Settings } from "@opengeni/config";
+import type {
+  ClaudeNativeModelProfile,
+  ModelProviderApi,
+  ResolvedModelProvider,
+  Settings,
+} from "@opengeni/config";
 import { isRunMcpCredentialError, RunMcpCredentials } from "./mcp-run-credentials";
 import {
   mcpToolRecommendsApproval,
@@ -1774,6 +1780,9 @@ export async function generateSessionTitle(
         provider: binding.provider,
         modelId: binding.modelId,
         residency: inferenceResidencyRequirement(settings),
+        ...("claudeProfile" in binding && binding.claudeProfile
+          ? { claudeProfile: binding.claudeProfile }
+          : {}),
       }
     : { model: options.model! };
   const result = await runSingleModelCall(target, {
@@ -1845,6 +1854,8 @@ type SummarizeForCompactionBaseOptions = {
   provider?: ResolvedModelProvider;
   maxOutputTokens?: number;
   model?: string;
+  /** The model's resolved Claude profile (a live definition's); omitted: the compiled one. */
+  claudeProfile?: ClaudeNativeModelProfile;
   promptCacheKey?: string;
   systemInstructions?: string;
   signal?: AbortSignal;
@@ -2042,6 +2053,7 @@ export async function summarizeForCompaction(
         false,
         inferenceResidencyRequirement(settings),
       ),
+      options.claudeProfile,
     );
     const claudeRequest = (forbidToolCalls: boolean) =>
       anthropicCompactionRequest(input, {

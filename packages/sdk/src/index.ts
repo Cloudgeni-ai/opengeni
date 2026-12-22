@@ -1375,6 +1375,8 @@ export type {
   ConnectedModelAzureDeployment,
   ConnectedModelListPrice,
   SetOrganizationCustomModelListPriceRequest,
+  SetCustomModelDefinitionRequest,
+  CustomModelDefinition,
   SetWorkspaceModelKeyListPriceRequest,
   ModelPriceBasisModelsResponse,
   OrganizationDeploymentModel,

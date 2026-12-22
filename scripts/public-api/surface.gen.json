@@ -1786,6 +1786,20 @@
     },
     {
       "method": "PUT",
+      "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models/:customModelId/definition",
+      "sdk": [
+        "setOrganizationProviderCustomModelDefinition"
+      ],
+      "request": [
+        "OrganizationModelProviderKind",
+        "SetCustomModelDefinitionRequest"
+      ],
+      "response": [
+        "OrganizationProviderCustomModel"
+      ]
+    },
+    {
+      "method": "PUT",
       "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models/:customModelId/list-price",
       "sdk": [
         "OpenGeniClient.setOrganizationProviderCustomModelListPrice"
@@ -7829,6 +7843,19 @@
         "DeleteWorkspaceGatewayCustomModelRequest"
       ],
       "response": []
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/workspaces/:workspaceId/model-providers/:providerKind/custom-models/:customModelId/definition",
+      "sdk": [
+        "setWorkspaceCustomModelDefinition"
+      ],
+      "request": [
+        "SetCustomModelDefinitionRequest"
+      ],
+      "response": [
+        "WorkspaceGatewayCustomModel"
+      ]
     },
     {
       "method": "GET",
@@ -19891,6 +19918,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.definition": "ref(CustomModelDefinition)?",
         "$.kind": "ref(OrganizationCustomModelKind)?",
         "$.label": "string?",
         "$.operationId": "string!",
@@ -20588,6 +20616,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.definition": "ref(CustomModelDefinition)?",
         "$.label": "string?",
         "$.operationId": "string!",
         "$.upstreamModelId": "string!"
@@ -20633,6 +20662,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.definition": "ref(CustomModelDefinition)?",
         "$.label": "string?",
         "$.operationId": "string!",
         "$.upstreamModelId": "string!"
@@ -20644,6 +20674,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.definition": "ref(CustomModelDefinition)?",
         "$.label": "string?",
         "$.operationId": "string!",
         "$.upstreamModelId": "string!"
@@ -20727,6 +20758,32 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"client_secret_basic\\\"\",\"\\\"client_secret_post\\\"\",\"\\\"none\\\"\"]"
+      }
+    },
+    "CustomModelDefinition": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.autoCompactTokenLimit": "integer?",
+        "$.capabilities": "object?",
+        "$.capabilities{}": "unknown",
+        "$.claude": "object?",
+        "$.claude.conversationSystemMessages": "boolean?",
+        "$.claude.prefixBoundThinking": "boolean?",
+        "$.claude.progressUpdates": "boolean?",
+        "$.contextWindowTokens": "integer?",
+        "$.defaultReasoningEffort": "ref(ReasoningEffort)? null",
+        "$.effectiveContextWindowTokens": "integer?",
+        "$.label": "string?",
+        "$.logoUrl": "string?",
+        "$.maxOutputTokens": "integer?",
+        "$.reasoningEfforts": "array?",
+        "$.reasoningEfforts[]": "ref(ReasoningEffort)",
+        "$.shortLabel": "string?",
+        "$.toolOutputTruncationTokens": "integer?"
       }
     },
     "DeactivatePreferenceRegistryRequest": {
@@ -27864,6 +27921,7 @@
       "shape": {
         "$": "object",
         "$.createdAt": "string!",
+        "$.definition": "ref(CustomModelDefinition)? null",
         "$.id": "string!",
         "$.kind": "ref(OrganizationCustomModelKind)?",
         "$.label": "string! null",
@@ -28441,6 +28499,7 @@
       "shape": {
         "$": "object",
         "$.createdAt": "string!",
+        "$.definition": "ref(CustomModelDefinition)? null",
         "$.id": "string!",
         "$.kind": "ref(OrganizationCustomModelKind)?",
         "$.label": "string! null",
@@ -34548,6 +34607,16 @@
         "$.subjectId": "string! null"
       }
     },
+    "SetCustomModelDefinitionRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.definition": "ref(CustomModelDefinition)! null",
+        "$.expectedVersion": "integer!"
+      }
+    },
     "SetMemberAllowanceRequest": {
       "io": [
         "input"
@@ -40299,6 +40368,7 @@
       "shape": {
         "$": "object",
         "$.createdAt": "string!",
+        "$.definition": "ref(CustomModelDefinition)? null",
         "$.id": "string!",
         "$.label": "string! null",
         "$.updatedAt": "string!",
@@ -40963,6 +41033,7 @@
       "shape": {
         "$": "object",
         "$.createdAt": "string!",
+        "$.definition": "ref(CustomModelDefinition)? null",
         "$.id": "string!",
         "$.label": "string! null",
         "$.updatedAt": "string!",
@@ -42085,6 +42156,7 @@
       "CustomApiOAuthApp": "type",
       "CustomApiOAuthStartRequest": "type",
       "CustomApiOAuthTokenEndpointAuthMethod": "type",
+      "CustomModelDefinition": "type",
       "DeactivatePreferenceRegistryRequest": "type",
       "DecisionAnswer": "type",
       "DecisionAnswerFor": "type",
@@ -43293,6 +43365,7 @@
       "SessionVisibilityWork": "type",
       "SessionWaitingOn": "type",
       "SessionWorkspaceWebhookEvent": "type",
+      "SetCustomModelDefinitionRequest": "type",
       "SetMemberAllowanceRequest": "type",
       "SetOrgAgentManagementRequest": "type",
       "setOrganizationAgentManagement": "value",
@@ -44175,6 +44248,11 @@
       "listCustomApiOAuthApps": "value",
       "saveCustomApiOAuthApp": "value",
       "startCustomApiOAuth": "value"
+    },
+    "@opengeni/sdk/custom-model-definitions": {
+      "setOrganizationProviderCustomModelDefinition": "value",
+      "setWorkspaceCustomModelDefinition": "value",
+      "WorkspaceDefinableModelProviderKind": "type"
     },
     "@opengeni/sdk/document-authority": {
       "DocumentAuthorityReclassification": "type",

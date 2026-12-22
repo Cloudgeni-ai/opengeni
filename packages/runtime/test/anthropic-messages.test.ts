@@ -6,6 +6,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   AnthropicMessagesModel,
   AnthropicProviderRejection,
+  AnthropicSchemaEnforcementError,
   anthropicMessages,
   anthropicResponse,
   anthropicSse,
@@ -79,6 +80,73 @@ test.each(["low", "medium", "high", "xhigh", "max"] as const)(
       expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
       expect(body.output_config.effort).toBe(effort);
       expect(body.max_tokens).toBe(128_000);
+    }
+  },
+);
+
+test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+  "%s sends adaptive thinking, its efforts, 128K output and the 1M and thinking-binding betas",
+  async (id) => {
+    const send = async (model: string, kind: "api-key" | "oauth", req: ModelRequest) => {
+      let body: any;
+      let betas: string[] = [];
+      const bound = new AnthropicMessagesModel(
+        {
+          ...provider,
+          anthropic: {
+            auth: kind,
+            cacheTtl: "5m",
+            maxOutputTokens: 128_000,
+            streamIdleTimeoutMs: 600_000,
+            ...(kind === "oauth"
+              ? {
+                  identity: {
+                    accountUuid: "10000000-0000-4000-8000-000000000001",
+                    deviceId: "a".repeat(64),
+                  },
+                }
+              : {}),
+          },
+        },
+        model,
+        (async (_url, init) => {
+          body = JSON.parse(String(init?.body));
+          betas = (new Headers(init?.headers).get("anthropic-beta") ?? "").split(",");
+          return Response.json(response([{ type: "text", text: "Done" }]));
+        }) as typeof fetch,
+      );
+      await bound.getResponse(req);
+      return { body, betas };
+    };
+    for (const kind of ["api-key", "oauth"] as const) {
+      for (const effort of ["low", "medium", "high", "xhigh", "max"] as const) {
+        const req = request([
+          { role: "user", content: "Plan" },
+          { role: "assistant", content: "Starting" },
+          { role: "user", content: "Continue" },
+          { role: "system", content: "A background check finished." },
+        ] as ModelRequest["input"]);
+        req.modelSettings = { reasoning: { effort } };
+        const { body, betas } = await send(id, kind, req);
+        expect(body.model).toBe(id);
+        expect(body.thinking).toEqual({
+          type: "adaptive",
+          display: "summarized",
+          block_binding: { prefix_mismatch_behavior: "drop_block" },
+        });
+        expect(body.output_config).toEqual({ effort });
+        expect(body.max_tokens).toBe(128_000);
+        expect(body.messages.some((message: any) => message.role === "system")).toBe(true);
+        expect(betas).toContain("context-1m-2025-08-07");
+        expect(betas).toContain("thinking-binding-controls-2026-08-01");
+        expect(betas).toContain("mid-conversation-system-2026-04-07");
+        expect(betas.includes("oauth-2025-04-20")).toBe(kind === "oauth");
+        // The 5.5 sibling's request differs only in the model id (a
+        // subscription body also carries random request identifiers).
+        const sibling = await send(id.replace("5-6", "5-5"), kind, req);
+        expect(sibling.betas).toEqual(betas);
+        if (kind === "api-key") expect({ ...sibling.body, model: id }).toEqual(body);
+      }
     }
   },
 );
@@ -1355,6 +1423,65 @@ test("an empty refusal is a terminal policy rejection in the JSON response", asy
     request_id: "req_synthetic_refusal",
   });
   expect(error.message).not.toContain("synthetic-private-value");
+});
+
+test("a structured output that never matched its schema fails with its own error", async () => {
+  const { agentRunFailurePayload } =
+    await import("../../../apps/worker/src/activities/agent-turn/errors");
+  const partial = { type: "text", text: '{"name": "private-partial' };
+  const stop = "schema_enforcement_failed";
+  const bodies: Record<string, () => Response> = {
+    json: () => Response.json(response([partial], stop), { headers: { "request-id": "req_test" } }),
+    empty: () => Response.json(response([], stop), { headers: { "request-id": "req_test" } }),
+    stream: () => stream(events([partial], stop)),
+    // The block that failed its schema can stay open on a stream.
+    openBlock: () =>
+      stream(events([partial], stop).filter((event: any) => event.type !== "content_block_stop")),
+  };
+  for (const [name, answer] of Object.entries(bodies)) {
+    let requests = 0;
+    const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () => {
+      requests++;
+      return answer();
+    }) as typeof fetch);
+    const req = request();
+    req.outputType = {
+      type: "json_schema",
+      name: "person",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: { name: { type: "string" } },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    };
+    const streamed = name === "stream" || name === "openBlock";
+    const error = await (streamed ? collect(model, req) : model.getResponse(req)).catch(
+      (caught) => caught,
+    );
+    expect(error).toBeInstanceOf(AnthropicSchemaEnforcementError);
+    expect(error).toMatchObject({
+      code: "anthropic_schema_enforcement_failed",
+      requestId: "req_test",
+      detail: `stop_reason ${stop}; blocks ${name === "empty" ? "none" : "text"}`,
+    });
+    expect(requests).toBe(1);
+    const payload = agentRunFailurePayload(error);
+    expect(payload).toMatchObject({
+      error: "Claude could not produce output that matches the requested schema",
+      code: "anthropic_schema_enforcement_failed",
+      retryable: false,
+      requestId: "req_test",
+    });
+    expect(JSON.stringify(payload)).not.toContain("private-partial");
+  }
+  // Any other unknown stop reason keeps the generic error.
+  const other = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () =>
+    Response.json(response([partial], "future_reason"))) as typeof fetch);
+  const error = await other.getResponse(request()).catch((caught) => caught);
+  expect(error).not.toBeInstanceOf(AnthropicSchemaEnforcementError);
+  expect(error.message).toBe("Claude response did not finish: future_reason");
 });
 
 test.each([false, true])(

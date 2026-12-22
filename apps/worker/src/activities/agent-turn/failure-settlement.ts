@@ -78,6 +78,7 @@ import { createTurnHistorySink } from "./history-sink";
 import { SandboxBoxNotSavedError } from "./sandbox-setup-agent-failure";
 
 import { BudgetExhaustedError, sessionUsageLimitStopEvents } from "./admission";
+import { codedUnstartedTurnFailure, unstartedTurnFailureDetail } from "./unstarted-turn-failure";
 import {
   SESSION_USAGE_CUSTODY_PENDING,
   SESSION_USAGE_CUSTODY_RECHECK_MS,
@@ -1785,6 +1786,13 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     throw admissionFailure;
   }
   if (!eventing.publish || !eventing.turnStartedPublished) {
+    // Nothing recorded this turn yet: the workflow writes its `turn.failed`.
+    // A typed refusal keeps its code and origin on the way there.
+    const unstarted = error instanceof Error ? unstartedTurnFailureDetail(error) : null;
+    if (unstarted) {
+      control.turnFailureOrigin = unstarted.failureOrigin;
+      throw codedUnstartedTurnFailure(error as Error, unstarted);
+    }
     throw error;
   }
   // Automatic recovery was not authorized for this attempt. A terminal record

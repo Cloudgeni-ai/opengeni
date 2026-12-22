@@ -236,6 +236,7 @@ import {
 } from "@opengeni/config";
 import { AddExternalWorkspaceMemberRequest } from "@opengeni/contracts/external-identities";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
+import { acceptedCustomModelDefinition } from "../custom-model-definitions";
 import { parseRequestBody, parseRequestJson, readRequestJson } from "../http/request-body";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
 import { liveStreamSignal } from "../http/server-drain";
@@ -255,6 +256,7 @@ function projectWorkspaceGatewayCustomModel(model: {
   id: string;
   upstreamModelId: string;
   label: string | null;
+  definition?: Record<string, unknown> | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -263,6 +265,8 @@ function projectWorkspaceGatewayCustomModel(model: {
     id: model.id,
     upstreamModelId: model.upstreamModelId,
     label: model.label,
+    // Only a model with its own definition shows one.
+    ...(model.definition ? { definition: model.definition } : {}),
     version: model.version,
     createdAt: model.createdAt.toISOString(),
     updatedAt: model.updatedAt.toISOString(),
@@ -273,6 +277,7 @@ function projectWorkspaceOpenRouterCustomModel(model: {
   id: string;
   upstreamModelId: string;
   label: string | null;
+  definition?: Record<string, unknown> | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -281,6 +286,8 @@ function projectWorkspaceOpenRouterCustomModel(model: {
     id: model.id,
     upstreamModelId: model.upstreamModelId,
     label: model.label,
+    // Only a model with its own definition shows one.
+    ...(model.definition ? { definition: model.definition } : {}),
     version: model.version,
     createdAt: model.createdAt.toISOString(),
     updatedAt: model.updatedAt.toISOString(),
@@ -1160,6 +1167,8 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       action: "create",
       upstreamModelId: parsed.upstreamModelId,
       label: parsed.label ?? null,
+      // Present only with a definition, so every other request keeps its hash.
+      ...(parsed.definition === undefined ? {} : { definition: parsed.definition }),
     });
     const replay = await replayWorkspaceGatewayCustomModelCreate(deps.db, {
       accountId: grant.accountId,
@@ -1176,6 +1185,18 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       return c.json(projectWorkspaceGatewayCustomModel(replay.model), 201);
     }
     const catalog = await deps.resolveCatalogSettings();
+    const definition =
+      parsed.definition === undefined
+        ? undefined
+        : acceptedCustomModelDefinition(
+            catalog.settings,
+            {
+              scope: "workspace",
+              providerKind: "vercel_gateway",
+              upstreamModelId: parsed.upstreamModelId,
+            },
+            parsed.definition,
+          );
     if (configuredGatewayUpstreamModelIds(catalog.settings).includes(parsed.upstreamModelId)) {
       throw new HTTPException(422, {
         message: "Gateway model is already included in the deployment catalog",
@@ -1197,6 +1218,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         workspaceId,
         upstreamModelId: parsed.upstreamModelId,
         label: parsed.label ?? null,
+        ...(definition ? { definition } : {}),
         operationId: parsed.operationId,
         requestHash,
         createdBySubjectId: grant.subjectId,
@@ -1293,6 +1315,8 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       action: "create",
       upstreamModelId: parsed.upstreamModelId,
       label: parsed.label ?? null,
+      // Present only with a definition, so every other request keeps its hash.
+      ...(parsed.definition === undefined ? {} : { definition: parsed.definition }),
     });
     const replay = await replayWorkspaceOpenRouterCustomModelCreate(deps.db, {
       accountId: grant.accountId,
@@ -1309,6 +1333,18 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       return c.json(projectWorkspaceOpenRouterCustomModel(replay.model), 201);
     }
     const catalog = await deps.resolveCatalogSettings();
+    const definition =
+      parsed.definition === undefined
+        ? undefined
+        : acceptedCustomModelDefinition(
+            catalog.settings,
+            {
+              scope: "workspace",
+              providerKind: "openrouter",
+              upstreamModelId: parsed.upstreamModelId,
+            },
+            parsed.definition,
+          );
     if (configuredOpenRouterUpstreamModelIds(catalog.settings).includes(parsed.upstreamModelId)) {
       throw new HTTPException(422, {
         message: "OpenRouter model is already included in the deployment catalog",
@@ -1330,6 +1366,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         workspaceId,
         upstreamModelId: parsed.upstreamModelId,
         label: parsed.label ?? null,
+        ...(definition ? { definition } : {}),
         operationId: parsed.operationId,
         requestHash,
         createdBySubjectId: grant.subjectId,
@@ -1427,6 +1464,8 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       action: "create",
       upstreamModelId: parsed.upstreamModelId,
       label: parsed.label ?? null,
+      // Present only with a definition, so every other request keeps its hash.
+      ...(parsed.definition === undefined ? {} : { definition: parsed.definition }),
     });
     const replay = await replayWorkspaceProviderCustomModelCreate(deps.db, {
       accountId: grant.accountId,
@@ -1444,6 +1483,18 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       return c.json(projectWorkspaceOpenRouterCustomModel(replay.model), 201);
     }
     const catalog = await deps.resolveCatalogSettings();
+    const definition =
+      parsed.definition === undefined
+        ? undefined
+        : acceptedCustomModelDefinition(
+            catalog.settings,
+            {
+              scope: "workspace",
+              providerKind: "opper",
+              upstreamModelId: parsed.upstreamModelId,
+            },
+            parsed.definition,
+          );
     if (configuredOpperUpstreamModelIds(catalog.settings).includes(parsed.upstreamModelId)) {
       throw new HTTPException(422, {
         message: "Opper model is already included in the deployment catalog",
@@ -1466,6 +1517,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         providerKind: "opper",
         upstreamModelId: parsed.upstreamModelId,
         label: parsed.label ?? null,
+        ...(definition ? { definition } : {}),
         operationId: parsed.operationId,
         requestHash,
         createdBySubjectId: grant.subjectId,
