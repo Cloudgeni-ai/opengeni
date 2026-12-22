@@ -216,10 +216,22 @@ async function watchChat(
   }
 }
 
-function isResting(snapshot: { status: string; activeTurnId?: string | null }): boolean {
+/**
+ * Nothing will continue the chat on its own: no turn is running or queued,
+ * the agent is not holding a `wait_for_input`, and no background command it
+ * started is still running (its result wakes the chat).
+ */
+export function isResting(snapshot: {
+  status: string;
+  activeTurnId?: string | null;
+  [key: string]: unknown;
+}): boolean {
+  const commands = snapshot.backgroundCommandActivity as { state?: unknown } | null | undefined;
   return (
     !snapshot.activeTurnId &&
-    !["running", "queued", "requires_action", "recovering"].includes(snapshot.status)
+    !["running", "queued", "requires_action", "recovering"].includes(snapshot.status) &&
+    !snapshot.inputWait &&
+    commands?.state !== "running"
   );
 }
 

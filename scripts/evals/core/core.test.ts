@@ -5,7 +5,7 @@ import { parseArms } from "./arms";
 import { gradeTranscript, hostingWrites } from "./grading";
 import { latestRecords, renderSummary, summarize } from "./report";
 import { countFlag, planJobs, selectCases, usdMicros } from "./runner";
-import { lastAnswer, stoppedAtUsageLimit, transcriptOf, trialRequest } from "./session";
+import { isResting, lastAnswer, stoppedAtUsageLimit, transcriptOf, trialRequest } from "./session";
 import { bootstrapMeanInterval } from "./stats";
 import type { Arm, EvalCase, Grade, Suite, Transcript, TrialRecord } from "./types";
 
@@ -192,6 +192,27 @@ describe("transcripts", () => {
       ),
     ).toBe("Done.");
     expect(lastAnswer([])).toBe("");
+  });
+
+  test("a chat that will wake on its own is not finished", () => {
+    expect(isResting({ status: "idle", activeTurnId: null })).toBe(true);
+    expect(isResting({ status: "idle", activeTurnId: null, inputWait: null })).toBe(true);
+    expect(isResting({ status: "running", activeTurnId: "t" })).toBe(false);
+    // The agent called wait_for_input: its turn ended, but it will continue.
+    const wait = { deadlineAt: "2026-12-22T17:51:30.929Z", reason: "Waiting for the build." };
+    expect(isResting({ status: "idle", activeTurnId: null, inputWait: wait })).toBe(false);
+    // A background command's result wakes the chat.
+    const running = { state: "running", count: 1 };
+    expect(
+      isResting({ status: "idle", activeTurnId: null, backgroundCommandActivity: running }),
+    ).toBe(false);
+    expect(
+      isResting({
+        status: "idle",
+        activeTurnId: null,
+        backgroundCommandActivity: { state: "stopping", count: 1 },
+      }),
+    ).toBe(true);
   });
 
   test("a chat whose last turn stopped at its usage limit says so", () => {
