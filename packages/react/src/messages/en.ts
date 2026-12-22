@@ -2355,6 +2355,8 @@ export const englishMessages = {
   "lib.format.hours": "{count}h",
   "lib.format.messageReferenceCorrelationid": "{message} Reference: {correlationId}.",
   "lib.format.minutes": "{count}m",
+  "lib.format.monthlyAgentRunLimitReached": "Monthly agent run limit reached.",
+  "lib.format.monthlyTokenLimitReached": "Monthly token limit reached.",
   "lib.format.accountUnavailable":
     "A selected connector account is unavailable. Review accounts in + → Connectors, then edit and send your message.",
   "lib.format.sandboxUnavailableInApp": "The sandbox is unavailable for this organization.",

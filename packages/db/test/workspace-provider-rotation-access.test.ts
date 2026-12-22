@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { TurnExecutionPolicyModelUnavailableError } from "@opengeni/config";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   createDb,
@@ -86,6 +87,10 @@ for (const kind of ["anthropic", "openrouter", "vercel_gateway"] as const) {
           workspaceProviderConnectionId: rotated!.id,
         });
       await expect(gate(deniedModel)).rejects.toThrow("disabled");
+      // Typed, so a turn refused here records `model_unavailable`.
+      await expect(gate(deniedModel)).rejects.toBeInstanceOf(
+        TurnExecutionPolicyModelUnavailableError,
+      );
       if (denyAll) await expect(gate(allowedModel)).rejects.toThrow("disabled");
       else await gate(allowedModel);
       expect((await rotateWorkspaceProviderApiKeyConnection(client.db, kind, input))?.id).toBe(

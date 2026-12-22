@@ -156,3 +156,26 @@ test("a legacy exhausted overload without a recorded route keeps the classified 
     "This model is temporarily unavailable. Select a different model, or try again in a few minutes.",
   );
 });
+
+test("a coded monthly limit reads as a sentence; the recorded limit stays behind Details", () => {
+  for (const [code, error, headline] of [
+    [
+      "monthly_agent_run_limit",
+      "monthly agent run limit reached (5)",
+      "Monthly agent run limit reached.",
+    ],
+    ["monthly_token_limit", "monthly token limit reached (100)", "Monthly token limit reached."],
+  ] as const) {
+    const summary = summarizeSessionFailure(
+      [failureEvent({ error, code, failureOrigin: "customer_plan" })],
+      "failed",
+    );
+    expect(summary.reason).toBe(headline);
+    expect(summary.failureOrigin).toBe("customer_plan");
+    expect(failedSessionCopy(summary)).toEqual({
+      reason: headline,
+      unavailableModel: false,
+      detail: error,
+    });
+  }
+});

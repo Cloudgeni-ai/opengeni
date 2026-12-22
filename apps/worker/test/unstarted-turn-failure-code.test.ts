@@ -111,7 +111,7 @@ describe("a typed refusal before turn.started keeps its code and origin", () => 
         "account_denied",
       ],
       [
-        new TurnAdmissionRefusedError("monthly agent run limit reached (5)", {
+        new TurnAdmissionRefusedError("Monthly agent run limit reached (5)", {
           code: "monthly_agent_run_limit",
         }),
         "monthly_agent_run_limit",
@@ -172,26 +172,26 @@ describe("a typed refusal before turn.started keeps its code and origin", () => 
         workflowTurnFailure(
           asRunAgentTurnFailure(
             ApplicationFailure.create({
-              message: "monthly token limit reached (1)",
+              message: "Monthly token limit reached (1)",
               type: "TurnAdmissionRefusedError",
               details,
             }),
           ),
         ),
-      ).toEqual({ error: "monthly token limit reached (1)" });
+      ).toEqual({ error: "Monthly token limit reached (1)" });
     }
     // An unknown origin drops only the origin.
     expect(
       workflowTurnFailure(
         asRunAgentTurnFailure(
           ApplicationFailure.create({
-            message: "monthly token limit reached (1)",
+            message: "Monthly token limit reached (1)",
             type: "TurnAdmissionRefusedError",
             details: [{ code: "monthly_token_limit", failureOrigin: "someone_else" }],
           }),
         ),
       ),
-    ).toEqual({ error: "monthly token limit reached (1)", failureCode: "monthly_token_limit" });
+    ).toEqual({ error: "Monthly token limit reached (1)", failureCode: "monthly_token_limit" });
   });
 
   test("details on any other failure type are never read", () => {

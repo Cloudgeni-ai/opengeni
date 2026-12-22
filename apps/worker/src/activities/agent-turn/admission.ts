@@ -747,7 +747,7 @@ async function ensureStaticUsageLimits(
       // the race/backstop case where another admission already exceeded the cap.
       if (used > limits.maxMonthlyAgentRunsPerWorkspace) {
         throw new TurnAdmissionRefusedError(
-          `monthly agent run limit reached (${limits.maxMonthlyAgentRunsPerWorkspace})`,
+          `Monthly agent run limit reached (${limits.maxMonthlyAgentRunsPerWorkspace})`,
           { code: "monthly_agent_run_limit" },
         );
       }
@@ -760,7 +760,7 @@ async function ensureStaticUsageLimits(
       });
       if (used >= limits.maxMonthlyTokensPerWorkspace) {
         throw new TurnAdmissionRefusedError(
-          `monthly token limit reached (${limits.maxMonthlyTokensPerWorkspace})`,
+          `Monthly token limit reached (${limits.maxMonthlyTokensPerWorkspace})`,
           { code: "monthly_token_limit" },
         );
       }

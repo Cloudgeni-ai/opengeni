@@ -110440,7 +110440,12 @@ export async function loadDirectModelProviderConnection(
     typeof connection.credential.apiKey !== "string" ||
     !connection.credential.apiKey.trim()
   ) {
-    throw new Error("This model connection changed; reconnect and select its model");
+    // Same typed refusal: the connection's key or model is no longer the one
+    // the chat selected, so the failed turn records `model_unavailable`.
+    throw new TurnExecutionPolicyModelUnavailableError(
+      "This model connection changed; reconnect and select its model",
+      modelId,
+    );
   }
   await assertModelConnectionAllowsTurn(db, {
     workspaceId,
