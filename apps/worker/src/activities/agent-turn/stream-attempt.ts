@@ -4150,45 +4150,20 @@ async function runStreamAttempt(
   return await completeTurn(modelStream);
 }
 
-export async function runTurnStreamAttempt(
-  deps: TurnStreamAttemptDeps,
-): Promise<RunAgentTurnResult> {
+/** Settles what an earlier attempt left open (approved calls, answered questions, pending approvals) and prepares the model input. A result ends this attempt. */
+async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnResult | undefined> {
   const {
     input,
-    settings,
     db,
-    bus,
-    runtime,
-    observability,
-    startSessionTitleWorkflow,
-    cancellationSignal,
-    runtimeCancellationSignal,
     control,
     attempt,
-    billingState,
     eventing,
-    providerTurn,
-    historySink,
     claimedResult,
-    flushRuntimeBatcher,
-    withSessionTitleProviderRequestContext,
-    publishCompactionLiveEvents,
-    turnExecutionPolicy,
-    turn,
     trigger,
     humanInputResume,
     attachPendingUpdatesAfterOpenSuffix,
     agent,
-    resolvedModel,
-    runSettings,
-    generateSessionTitleInParallel,
-    sessionTitlePrompt,
-    sessionTitleInstructions,
-    settleDeferredSteerAfterCompaction,
-  } = deps;
-
-  const run = new TurnStream(deps);
-
+  } = run.deps;
   // Recover committed waits/results before any model dispatch, including crash replacement.
   // A new attempt uses its own signed caller; origin provenance never changes.
   // Join-on-use: lazy MCP preparation is awaited only when stored work must resume.
@@ -4293,6 +4268,453 @@ export async function runTurnStreamAttempt(
   ) {
     return claimedResult({ status: "cancelled" });
   }
+  return undefined;
+}
+
+/** Starts the chat's title alongside the first model request, in this process or as its own workflow. */
+function startSessionTitle(run: TurnStream): void {
+  const {
+    input,
+    settings,
+    db,
+    runtime,
+    observability,
+    startSessionTitleWorkflow,
+    runtimeCancellationSignal,
+    attempt,
+    billingState,
+    providerTurn,
+    withSessionTitleProviderRequestContext,
+    turnExecutionPolicy,
+    resolvedModel,
+    runSettings,
+    sessionTitlePrompt,
+    sessionTitleInstructions,
+  } = run.deps;
+  run.titleCreditPolicyRevision = run.creditPolicyRevision;
+  const turnTitleRoute = sessionTitleRoute({
+    resolvedModel,
+    modelName: turnExecutionPolicy.upstreamModelId,
+    resolveTurnModel: (modelId) => runtime.resolveTurnModel(runSettings, modelId),
+  });
+  // A title on the turn's own route follows the turn's route fallback: an
+  // in-process title moves to the next route when the provider refuses
+  // it, and a title admitted to its own workflow runs on the first route
+  // not known to be exhausted, under that route's policy. That route is
+  // frozen at admission, so wait for the first response on a switchable
+  // route: even a route with no previous exhaustion may refuse the request.
+  const titleRouteFallback =
+    run.modelRouteFallback && turnTitleRoute.usageModelId === null ? run.modelRouteFallback : null;
+  const titleRunsIndependently = Boolean(
+    startSessionTitleWorkflow &&
+    turnTitleRoute.resolvedModel &&
+    environmentsEncryptionKeyBytes(runSettings),
+  );
+  const independentTitleRoute = async (): Promise<{
+    route: typeof turnTitleRoute;
+    policy: TurnExecutionPolicyV1;
+  }> => {
+    if (!titleRouteFallback) return { route: turnTitleRoute, policy: turnExecutionPolicy };
+    const preferred = await titleRouteFallback.fallback.preferredRoute({
+      signal: runtimeCancellationSignal,
+    });
+    const routedPolicy = titlePolicyForRoute(runSettings, turnExecutionPolicy, preferred);
+    if (!routedPolicy || routedPolicy === turnExecutionPolicy) {
+      return { route: turnTitleRoute, policy: turnExecutionPolicy };
+    }
+    return {
+      route: {
+        resolvedModel: resolvedModelForRoute(titleRouteFallback, preferred),
+        modelName: preferred.upstreamModelId,
+        usageModelId: null,
+      },
+      policy: routedPolicy,
+    };
+  };
+  // The title inherits the turn's speed only where its model offers it (a
+  // smaller title model may lack the turn's Ultrafast tier).
+  const titleServiceTier = (route: typeof turnTitleRoute) =>
+    route.resolvedModel?.configured.capabilities.latencyModes.some(
+      (mode) => mode.id === turnExecutionPolicy.latencyMode && mode.runnable,
+    )
+      ? serviceTierForLatencyMode(turnExecutionPolicy.providerId, turnExecutionPolicy.latencyMode)
+      : undefined;
+  // The in-process title is sent on the turn's own title route (moving
+  // with the turn's fallback when refused); only an independent title is
+  // routed ahead of time.
+  const titleRoute = turnTitleRoute;
+  const serviceTier = titleServiceTier(titleRoute);
+  run.titleUsageModelId = titleRoute.usageModelId;
+  run.titleProcessingResidency = servedRouteProcessingResidency(
+    settings,
+    titleRoute.resolvedModel,
+    titleRoute.usageModelId ?? turnExecutionPolicy.productModelId,
+  );
+  if (startSessionTitleWorkflow && titleRunsIndependently) {
+    const admit = () =>
+      (async () => {
+        const { route: admittedRoute, policy: admittedPolicy } = await independentTitleRoute();
+        const admittedServiceTier = titleServiceTier(admittedRoute);
+        const subscription = placedSubscriptionCore(providerTurn);
+        await admitIndependentSessionTitle({
+          db,
+          settings: runSettings,
+          start: startSessionTitleWorkflow,
+          observability,
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: run.activeTurnId,
+          attemptId: input.attemptId,
+          executionGeneration: attempt.executionGeneration!,
+          route: admittedRoute,
+          policy: admittedPolicy,
+          prompt: sessionTitlePrompt,
+          titleInstructions: sessionTitleInstructions,
+          subscriptionConnectionId: subscription?.core.connectionId ?? null,
+          subscriptionProvider: subscription?.provider.id ?? null,
+          expectedTitle: run.deps.sessionTitleExpectedCurrent ?? { title: null, source: null },
+          creditPolicyRevision: run.titleCreditPolicyRevision,
+          externallyBilled: billingState.isExternallyBilledTurn,
+          chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
+          countsTowardTokenCap: billingState.countsTowardTokenCap,
+          ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
+          ...(admittedServiceTier ? { serviceTier: admittedServiceTier } : {}),
+        });
+      })().catch((error) => {
+        observability.warn("Independent session title admission failed", {
+          errorClass: error instanceof Error ? error.name : "UnknownError",
+        });
+      });
+    run.onTitleDispatch = () => {
+      run.onTitleDispatch = null;
+      if (titleRouteFallback) run.routedTitle = admit;
+      else run.independentTitleAdmission = admit();
+    };
+  } else {
+    run.parallelSessionTitle = startParallelSessionTitleGeneration({
+      signal: runtimeCancellationSignal,
+      onFinish: (generated) => persistParallelSessionTitle(run, generated),
+      generate: async (signal) => {
+        const generateOn = (titleModel: typeof resolvedModel, modelName: string) =>
+          runtime.generateSessionTitle!(
+            runSettings,
+            sessionTitlePrompt,
+            sessionTitleGenerationOptions({
+              resolvedModel: titleModel,
+              modelName,
+              serviceTier,
+              titleInstructions: sessionTitleInstructions,
+              signal,
+            }),
+          );
+        return await withSessionTitleProviderRequestContext(() =>
+          titleRouteFallback
+            ? titleRouteFallback.fallback.call(
+                (route) =>
+                  generateOn(
+                    resolvedModelForRoute(titleRouteFallback, route),
+                    route.upstreamModelId,
+                  ),
+                (route) => {
+                  run.titleServingRoute =
+                    route.providerId === resolvedModel?.provider.id
+                      ? null
+                      : resolvedModelForRoute(titleRouteFallback, route);
+                },
+              )
+            : generateOn(titleRoute.resolvedModel, titleRoute.modelName),
+        );
+      },
+      onError: (error) => {
+        observability.warn("parallel session title generation failed", {
+          ...safeErrorDiagnostic(error),
+          errorClass: "ParallelSessionTitleGenerationError",
+          errorCode: "parallel_session_title_generation_failed",
+          origin: "worker",
+        });
+      },
+    });
+  }
+}
+
+/** Compacts the history when a request no longer fits, so the same turn can go on. A result ends this attempt; any other failure is thrown on. */
+async function recoverByCompacting(
+  run: TurnStream,
+  attemptError: unknown,
+): Promise<RunAgentTurnResult | undefined> {
+  const {
+    input,
+    db,
+    observability,
+    cancellationSignal,
+    control,
+    attempt,
+    eventing,
+    historySink,
+    claimedResult,
+    flushRuntimeBatcher,
+    publishCompactionLiveEvents,
+    turn,
+    settleDeferredSteerAfterCompaction,
+  } = run.deps;
+  // Only a refusal on a real backend other than the first one this
+  // attempt reached is a move. Any other refusal is the agent's own
+  // conflict with the box and fails the turn as before, so each recovery
+  // needs a new move and a fresh attempt never repeats it.
+  if (
+    isProvidedSessionManifestRefusal(attemptError) &&
+    run.providedSessionMoves.movedUnderAttempt()
+  ) {
+    throw new ProvidedSandboxSessionChangedError(attemptError);
+  }
+  const requestSizeError = findAnthropicRequestSizeError(attemptError);
+  const overflow = classifyContextWindowOverflowError(attemptError);
+  const compactionNeeded = findCompactionNeededError(attemptError);
+  const recoveryKind = compactionNeeded
+    ? compactionNeeded.trigger === "operator"
+      ? "operator"
+      : "proactive"
+    : overflow || requestSizeError
+      ? "overflow"
+      : null;
+  if (!recoveryKind || !eventing.publish || !eventing.turnStartedPublished) {
+    throw attemptError;
+  }
+  await flushRuntimeBatcher();
+  await historySink.reconcileConversationTruth({ skipInputOnlyRows: true });
+  logContextCompactionRequest(observability, {
+    sessionId: input.sessionId,
+    turnId: run.activeTurnId,
+    reason: recoveryKind,
+    compactionNeeded,
+    requestSizeError,
+  });
+  // When compaction is needed before the turn's first model request,
+  // preparation is still open. Settle it as an expected transition and
+  // reopen it for the retried request, whose real dispatch then records
+  // the preparation landmark and its startup sample.
+  if (
+    !eventing.firstModelRequestPreparationRecorded &&
+    eventing.firstModelRequestPreparationStartedAt !== null
+  ) {
+    const durationMs = performance.now() - eventing.firstModelRequestPreparationStartedAt;
+    eventing.firstModelRequestPreparationStartedAt = null;
+    eventing.firstModelRequestCheckpointAt = null;
+    await eventing.publish([
+      {
+        type: "turn.startup.phase.failed",
+        payload: compactionFirstPreparationEventPayload(durationMs),
+      },
+    ]);
+  }
+  let compacted = false;
+  let compactionHandled = false;
+  let compactionFailureMessage: string | null = null;
+  let compactionFailureError: unknown = null;
+  let compactionRequestCleared = false;
+  // Raised only because the provider-reported request reached the
+  // automatic token threshold (not stored size, images or /compact).
+  const tokenThreshold =
+    recoveryKind === "proactive" &&
+    compactionNeeded?.signalSource === "provider" &&
+    compactionNeeded.trigger === "threshold";
+  try {
+    const outcome = await forceContextCompaction(
+      run,
+      recoveryKind,
+      compactionNeeded?.signalTokens ?? null,
+      requestSizeError,
+    );
+    compacted = outcome.compacted;
+    if (outcome.compacted) {
+      compactionHandled = true;
+      run.automaticCompaction.declinedAt = null;
+    } else if (
+      tokenThreshold &&
+      compactionNeeded &&
+      compactionNeeded.signalTokens < contextInputBudgetTokens(eventing.modelRunSettings)
+    ) {
+      // An automatic checkpoint that could not shrink the request (a
+      // replacement no smaller than, or the same as, the last one)
+      // leaves history as it is. The request still fits the model's
+      // real window, so the turn continues; the guard waits for more
+      // new history before asking again, and a real provider overflow
+      // still compacts through its own recovery.
+      compactionHandled = true;
+      if (compactionNeeded.newHistoryTokens !== null) {
+        run.automaticCompaction.declinedAt = compactionNeeded.newHistoryTokens;
+      }
+    } else {
+      compactionHandled = recoveryKind === "operator" && outcome.requestConsumed;
+      if (!compactionHandled) {
+        compactionFailureMessage = compactionFailureReason(outcome.reason);
+      }
+    }
+  } catch (compactError) {
+    // Transient checkpoint-provider failures recover this same accepted
+    // turn through the normal provider/capacity path. They are not an
+    // empty summary and must not create a new goal continuation.
+    if (
+      shouldRecoverCompactionProviderFailure(compactError) ||
+      isCoreSourceLifecycleError(compactError)
+    )
+      throw compactError;
+    if (compactError instanceof TurnAttemptFencedError) throw compactError;
+    if (isContextCompactionInterruption(compactError, cancellationSignal)) {
+      // Graceful worker shutdown (or a control's activity cancellation)
+      // aborted the in-flight checkpoint request. That is not a
+      // summarization failure: record it truthfully, keep any operator
+      // request pending, and let the same-turn recovery path run.
+      await settleContextCompactionInterruption(
+        db,
+        {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: run.activeTurnId!,
+          executionGeneration: attempt.executionGeneration,
+          attemptId: input.attemptId,
+        },
+        { publishLiveEvents: publishCompactionLiveEvents, observability },
+      );
+      throw compactError;
+    }
+    const landmark = await settleFailedContextCompactionLandmark(
+      db,
+      {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: run.activeTurnId!,
+        executionGeneration: attempt.executionGeneration,
+        attemptId: input.attemptId,
+      },
+      {
+        clearRequestedCompaction: recoveryKind === "operator",
+        publishLiveEvents: publishCompactionLiveEvents,
+        providerRejection: compactionProviderRejection(compactError),
+        providerMessage: compactionFailureProviderMessage(compactError),
+      },
+    );
+    compactionRequestCleared = landmark.requestConsumed;
+    if (!isCompactionSummaryFailure(compactError)) throw compactError;
+    await finishParallelSessionTitle(run);
+    const deferredSteer = await settleDeferredSteerAfterCompaction();
+    if (deferredSteer) return deferredSteer;
+    compactionFailureError = compactError;
+    compactionFailureMessage = String(compactionFailureReasonFromError(compactError));
+    logContextCompactionFailure(observability, {
+      sessionId: input.sessionId,
+      turnId: run.activeTurnId,
+      error: compactError,
+    });
+  }
+  if (!compactionHandled) {
+    const errorMessage =
+      compactionFailureMessage ??
+      "compaction summarization failed: compaction produced no replacement history";
+    await finishParallelSessionTitle(run);
+    if (
+      !(await eventing.settle!({
+        events: [
+          {
+            type: "turn.failed",
+            payload: compactionFailureTurnEventPayload(compactionFailureError, {
+              error: errorMessage,
+            }),
+          },
+          {
+            type: "session.status.changed",
+            payload: { status: "idle" },
+          },
+        ],
+        turnStatus: "failed",
+        sessionStatus: "idle",
+        activeTurnId: null,
+        ...(recoveryKind === "operator" && !compactionRequestCleared
+          ? { consumeRequestedCompactionFailure: true }
+          : {}),
+      }))
+    ) {
+      return claimedResult({ status: "cancelled" });
+    }
+    control.turnMetricOutcome = "failed";
+    control.activityStatus = "idle";
+    control.activityError = attemptError;
+    // The failed turn settlement already defers ordinary internal
+    // updates and makes the delivered goal-continuation receipt
+    // terminal. End this workflow run as well: returning plain idle
+    // would immediately synthesize another goal continuation against
+    // the unchanged active history and repeat the same failed
+    // compaction. A new human/API prompt, Steer, or explicitly requested
+    // Compact remains a durable explicit wake and may retry; ordinary
+    // machine updates stay pending for that actionable wake.
+    return claimedResult({ status: "idle", deferredUntilWake: true });
+  }
+  await finishParallelSessionTitle(run);
+  const deferredSteer = await settleDeferredSteerAfterCompaction();
+  if (deferredSteer) return deferredSteer;
+  if (turn.source === "compaction") {
+    await flushHeldSessionUsageReceipts(db, input.sessionId);
+    const settled = await eventing.settle!({
+      events: [
+        {
+          type: "turn.completed",
+          payload: {
+            maintenance: "context_compaction",
+            result: compacted ? "compacted" : "already_applied",
+          },
+        },
+        { type: "session.status.changed", payload: { status: "idle" } },
+      ],
+      turnStatus: "completed",
+      sessionStatus: "idle",
+      activeTurnId: null,
+    });
+    if (!settled) return claimedResult({ status: "cancelled" });
+    control.turnMetricOutcome = "completed";
+    control.activityStatus = "idle";
+    return claimedResult({ status: "idle" });
+  }
+  // Codex parity: compaction remains inside the same logical turn and
+  // the same activity. Rebuild the model-visible history from the
+  // durable replacement and continue the sampling loop; do not create
+  // a recovery event, a queue row, a fake user message, or a sandbox.
+  observability.info("context compaction recovery retrying turn after compaction", {
+    sessionId: input.sessionId,
+    turnId: run.activeTurnId,
+    reason: recoveryKind,
+    compacted,
+  });
+  await prepareRunAttemptInput(run);
+  return undefined;
+}
+
+export async function runTurnStreamAttempt(
+  deps: TurnStreamAttemptDeps,
+): Promise<RunAgentTurnResult> {
+  const {
+    input,
+
+    db,
+    bus,
+    runtime,
+    observability,
+
+    runtimeCancellationSignal,
+
+    eventing,
+
+    turn,
+
+    generateSessionTitleInParallel,
+  } = deps;
+
+  const run = new TurnStream(deps);
+
+  const resumeStoredWorkResult = await resumeStoredWork(run);
+  if (resumeStoredWorkResult) return resumeStoredWorkResult;
   // Preparation may have spent the last allowance on a completed summary.
   // Neither the title sidecar nor ordinary inference may dispatch afterward.
   await revalidateModelCallAdmission(run);
@@ -4302,153 +4724,7 @@ export async function runTurnStreamAttempt(
     runtime.generateSessionTitle &&
     !runtimeCancellationSignal.aborted
   ) {
-    run.titleCreditPolicyRevision = run.creditPolicyRevision;
-    const turnTitleRoute = sessionTitleRoute({
-      resolvedModel,
-      modelName: turnExecutionPolicy.upstreamModelId,
-      resolveTurnModel: (modelId) => runtime.resolveTurnModel(runSettings, modelId),
-    });
-    // A title on the turn's own route follows the turn's route fallback: an
-    // in-process title moves to the next route when the provider refuses
-    // it, and a title admitted to its own workflow runs on the first route
-    // not known to be exhausted, under that route's policy. That route is
-    // frozen at admission, so wait for the first response on a switchable
-    // route: even a route with no previous exhaustion may refuse the request.
-    const titleRouteFallback =
-      run.modelRouteFallback && turnTitleRoute.usageModelId === null
-        ? run.modelRouteFallback
-        : null;
-    const titleRunsIndependently = Boolean(
-      startSessionTitleWorkflow &&
-      turnTitleRoute.resolvedModel &&
-      environmentsEncryptionKeyBytes(runSettings),
-    );
-    const independentTitleRoute = async (): Promise<{
-      route: typeof turnTitleRoute;
-      policy: TurnExecutionPolicyV1;
-    }> => {
-      if (!titleRouteFallback) return { route: turnTitleRoute, policy: turnExecutionPolicy };
-      const preferred = await titleRouteFallback.fallback.preferredRoute({
-        signal: runtimeCancellationSignal,
-      });
-      const routedPolicy = titlePolicyForRoute(runSettings, turnExecutionPolicy, preferred);
-      if (!routedPolicy || routedPolicy === turnExecutionPolicy) {
-        return { route: turnTitleRoute, policy: turnExecutionPolicy };
-      }
-      return {
-        route: {
-          resolvedModel: resolvedModelForRoute(titleRouteFallback, preferred),
-          modelName: preferred.upstreamModelId,
-          usageModelId: null,
-        },
-        policy: routedPolicy,
-      };
-    };
-    // The title inherits the turn's speed only where its model offers it (a
-    // smaller title model may lack the turn's Ultrafast tier).
-    const titleServiceTier = (route: typeof turnTitleRoute) =>
-      route.resolvedModel?.configured.capabilities.latencyModes.some(
-        (mode) => mode.id === turnExecutionPolicy.latencyMode && mode.runnable,
-      )
-        ? serviceTierForLatencyMode(turnExecutionPolicy.providerId, turnExecutionPolicy.latencyMode)
-        : undefined;
-    // The in-process title is sent on the turn's own title route (moving
-    // with the turn's fallback when refused); only an independent title is
-    // routed ahead of time.
-    const titleRoute = turnTitleRoute;
-    const serviceTier = titleServiceTier(titleRoute);
-    run.titleUsageModelId = titleRoute.usageModelId;
-    run.titleProcessingResidency = servedRouteProcessingResidency(
-      settings,
-      titleRoute.resolvedModel,
-      titleRoute.usageModelId ?? turnExecutionPolicy.productModelId,
-    );
-    if (startSessionTitleWorkflow && titleRunsIndependently) {
-      const admit = () =>
-        (async () => {
-          const { route: admittedRoute, policy: admittedPolicy } = await independentTitleRoute();
-          const admittedServiceTier = titleServiceTier(admittedRoute);
-          const subscription = placedSubscriptionCore(providerTurn);
-          await admitIndependentSessionTitle({
-            db,
-            settings: runSettings,
-            start: startSessionTitleWorkflow,
-            observability,
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turnId: run.activeTurnId,
-            attemptId: input.attemptId,
-            executionGeneration: attempt.executionGeneration!,
-            route: admittedRoute,
-            policy: admittedPolicy,
-            prompt: sessionTitlePrompt,
-            titleInstructions: sessionTitleInstructions,
-            subscriptionConnectionId: subscription?.core.connectionId ?? null,
-            subscriptionProvider: subscription?.provider.id ?? null,
-            expectedTitle: run.deps.sessionTitleExpectedCurrent ?? { title: null, source: null },
-            creditPolicyRevision: run.titleCreditPolicyRevision,
-            externallyBilled: billingState.isExternallyBilledTurn,
-            chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
-            countsTowardTokenCap: billingState.countsTowardTokenCap,
-            ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
-            ...(admittedServiceTier ? { serviceTier: admittedServiceTier } : {}),
-          });
-        })().catch((error) => {
-          observability.warn("Independent session title admission failed", {
-            errorClass: error instanceof Error ? error.name : "UnknownError",
-          });
-        });
-      run.onTitleDispatch = () => {
-        run.onTitleDispatch = null;
-        if (titleRouteFallback) run.routedTitle = admit;
-        else run.independentTitleAdmission = admit();
-      };
-    } else {
-      run.parallelSessionTitle = startParallelSessionTitleGeneration({
-        signal: runtimeCancellationSignal,
-        onFinish: (generated) => persistParallelSessionTitle(run, generated),
-        generate: async (signal) => {
-          const generateOn = (titleModel: typeof resolvedModel, modelName: string) =>
-            runtime.generateSessionTitle!(
-              runSettings,
-              sessionTitlePrompt,
-              sessionTitleGenerationOptions({
-                resolvedModel: titleModel,
-                modelName,
-                serviceTier,
-                titleInstructions: sessionTitleInstructions,
-                signal,
-              }),
-            );
-          return await withSessionTitleProviderRequestContext(() =>
-            titleRouteFallback
-              ? titleRouteFallback.fallback.call(
-                  (route) =>
-                    generateOn(
-                      resolvedModelForRoute(titleRouteFallback, route),
-                      route.upstreamModelId,
-                    ),
-                  (route) => {
-                    run.titleServingRoute =
-                      route.providerId === resolvedModel?.provider.id
-                        ? null
-                        : resolvedModelForRoute(titleRouteFallback, route);
-                  },
-                )
-              : generateOn(titleRoute.resolvedModel, titleRoute.modelName),
-          );
-        },
-        onError: (error) => {
-          observability.warn("parallel session title generation failed", {
-            ...safeErrorDiagnostic(error),
-            errorClass: "ParallelSessionTitleGenerationError",
-            errorCode: "parallel_session_title_generation_failed",
-            origin: "worker",
-          });
-        },
-      });
-    }
+    startSessionTitle(run);
   }
   try {
     if (run.yieldsToSteer) {
@@ -4497,237 +4773,9 @@ export async function runTurnStreamAttempt(
         }
         return result;
       } catch (attemptError) {
-        // Only a refusal on a real backend other than the first one this
-        // attempt reached is a move. Any other refusal is the agent's own
-        // conflict with the box and fails the turn as before, so each recovery
-        // needs a new move and a fresh attempt never repeats it.
-        if (
-          isProvidedSessionManifestRefusal(attemptError) &&
-          run.providedSessionMoves.movedUnderAttempt()
-        ) {
-          throw new ProvidedSandboxSessionChangedError(attemptError);
-        }
-        const requestSizeError = findAnthropicRequestSizeError(attemptError);
-        const overflow = classifyContextWindowOverflowError(attemptError);
-        const compactionNeeded = findCompactionNeededError(attemptError);
-        const recoveryKind = compactionNeeded
-          ? compactionNeeded.trigger === "operator"
-            ? "operator"
-            : "proactive"
-          : overflow || requestSizeError
-            ? "overflow"
-            : null;
-        if (!recoveryKind || !eventing.publish || !eventing.turnStartedPublished) {
-          throw attemptError;
-        }
-        await flushRuntimeBatcher();
-        await historySink.reconcileConversationTruth({ skipInputOnlyRows: true });
-        logContextCompactionRequest(observability, {
-          sessionId: input.sessionId,
-          turnId: run.activeTurnId,
-          reason: recoveryKind,
-          compactionNeeded,
-          requestSizeError,
-        });
-        // When compaction is needed before the turn's first model request,
-        // preparation is still open. Settle it as an expected transition and
-        // reopen it for the retried request, whose real dispatch then records
-        // the preparation landmark and its startup sample.
-        if (
-          !eventing.firstModelRequestPreparationRecorded &&
-          eventing.firstModelRequestPreparationStartedAt !== null
-        ) {
-          const durationMs = performance.now() - eventing.firstModelRequestPreparationStartedAt;
-          eventing.firstModelRequestPreparationStartedAt = null;
-          eventing.firstModelRequestCheckpointAt = null;
-          await eventing.publish([
-            {
-              type: "turn.startup.phase.failed",
-              payload: compactionFirstPreparationEventPayload(durationMs),
-            },
-          ]);
-        }
-        let compacted = false;
-        let compactionHandled = false;
-        let compactionFailureMessage: string | null = null;
-        let compactionFailureError: unknown = null;
-        let compactionRequestCleared = false;
-        // Raised only because the provider-reported request reached the
-        // automatic token threshold (not stored size, images or /compact).
-        const tokenThreshold =
-          recoveryKind === "proactive" &&
-          compactionNeeded?.signalSource === "provider" &&
-          compactionNeeded.trigger === "threshold";
-        try {
-          const outcome = await forceContextCompaction(
-            run,
-            recoveryKind,
-            compactionNeeded?.signalTokens ?? null,
-            requestSizeError,
-          );
-          compacted = outcome.compacted;
-          if (outcome.compacted) {
-            compactionHandled = true;
-            run.automaticCompaction.declinedAt = null;
-          } else if (
-            tokenThreshold &&
-            compactionNeeded &&
-            compactionNeeded.signalTokens < contextInputBudgetTokens(eventing.modelRunSettings)
-          ) {
-            // An automatic checkpoint that could not shrink the request (a
-            // replacement no smaller than, or the same as, the last one)
-            // leaves history as it is. The request still fits the model's
-            // real window, so the turn continues; the guard waits for more
-            // new history before asking again, and a real provider overflow
-            // still compacts through its own recovery.
-            compactionHandled = true;
-            if (compactionNeeded.newHistoryTokens !== null) {
-              run.automaticCompaction.declinedAt = compactionNeeded.newHistoryTokens;
-            }
-          } else {
-            compactionHandled = recoveryKind === "operator" && outcome.requestConsumed;
-            if (!compactionHandled) {
-              compactionFailureMessage = compactionFailureReason(outcome.reason);
-            }
-          }
-        } catch (compactError) {
-          // Transient checkpoint-provider failures recover this same accepted
-          // turn through the normal provider/capacity path. They are not an
-          // empty summary and must not create a new goal continuation.
-          if (
-            shouldRecoverCompactionProviderFailure(compactError) ||
-            isCoreSourceLifecycleError(compactError)
-          )
-            throw compactError;
-          if (compactError instanceof TurnAttemptFencedError) throw compactError;
-          if (isContextCompactionInterruption(compactError, cancellationSignal)) {
-            // Graceful worker shutdown (or a control's activity cancellation)
-            // aborted the in-flight checkpoint request. That is not a
-            // summarization failure: record it truthfully, keep any operator
-            // request pending, and let the same-turn recovery path run.
-            await settleContextCompactionInterruption(
-              db,
-              {
-                accountId: input.accountId,
-                workspaceId: input.workspaceId,
-                sessionId: input.sessionId,
-                turnId: run.activeTurnId!,
-                executionGeneration: attempt.executionGeneration,
-                attemptId: input.attemptId,
-              },
-              { publishLiveEvents: publishCompactionLiveEvents, observability },
-            );
-            throw compactError;
-          }
-          const landmark = await settleFailedContextCompactionLandmark(
-            db,
-            {
-              accountId: input.accountId,
-              workspaceId: input.workspaceId,
-              sessionId: input.sessionId,
-              turnId: run.activeTurnId!,
-              executionGeneration: attempt.executionGeneration,
-              attemptId: input.attemptId,
-            },
-            {
-              clearRequestedCompaction: recoveryKind === "operator",
-              publishLiveEvents: publishCompactionLiveEvents,
-              providerRejection: compactionProviderRejection(compactError),
-              providerMessage: compactionFailureProviderMessage(compactError),
-            },
-          );
-          compactionRequestCleared = landmark.requestConsumed;
-          if (!isCompactionSummaryFailure(compactError)) throw compactError;
-          await finishParallelSessionTitle(run);
-          const deferredSteer = await settleDeferredSteerAfterCompaction();
-          if (deferredSteer) return deferredSteer;
-          compactionFailureError = compactError;
-          compactionFailureMessage = String(compactionFailureReasonFromError(compactError));
-          logContextCompactionFailure(observability, {
-            sessionId: input.sessionId,
-            turnId: run.activeTurnId,
-            error: compactError,
-          });
-        }
-        if (!compactionHandled) {
-          const errorMessage =
-            compactionFailureMessage ??
-            "compaction summarization failed: compaction produced no replacement history";
-          await finishParallelSessionTitle(run);
-          if (
-            !(await eventing.settle!({
-              events: [
-                {
-                  type: "turn.failed",
-                  payload: compactionFailureTurnEventPayload(compactionFailureError, {
-                    error: errorMessage,
-                  }),
-                },
-                {
-                  type: "session.status.changed",
-                  payload: { status: "idle" },
-                },
-              ],
-              turnStatus: "failed",
-              sessionStatus: "idle",
-              activeTurnId: null,
-              ...(recoveryKind === "operator" && !compactionRequestCleared
-                ? { consumeRequestedCompactionFailure: true }
-                : {}),
-            }))
-          ) {
-            return claimedResult({ status: "cancelled" });
-          }
-          control.turnMetricOutcome = "failed";
-          control.activityStatus = "idle";
-          control.activityError = attemptError;
-          // The failed turn settlement already defers ordinary internal
-          // updates and makes the delivered goal-continuation receipt
-          // terminal. End this workflow run as well: returning plain idle
-          // would immediately synthesize another goal continuation against
-          // the unchanged active history and repeat the same failed
-          // compaction. A new human/API prompt, Steer, or explicitly requested
-          // Compact remains a durable explicit wake and may retry; ordinary
-          // machine updates stay pending for that actionable wake.
-          return claimedResult({ status: "idle", deferredUntilWake: true });
-        }
-        await finishParallelSessionTitle(run);
-        const deferredSteer = await settleDeferredSteerAfterCompaction();
-        if (deferredSteer) return deferredSteer;
-        if (turn.source === "compaction") {
-          await flushHeldSessionUsageReceipts(db, input.sessionId);
-          const settled = await eventing.settle!({
-            events: [
-              {
-                type: "turn.completed",
-                payload: {
-                  maintenance: "context_compaction",
-                  result: compacted ? "compacted" : "already_applied",
-                },
-              },
-              { type: "session.status.changed", payload: { status: "idle" } },
-            ],
-            turnStatus: "completed",
-            sessionStatus: "idle",
-            activeTurnId: null,
-          });
-          if (!settled) return claimedResult({ status: "cancelled" });
-          control.turnMetricOutcome = "completed";
-          control.activityStatus = "idle";
-          return claimedResult({ status: "idle" });
-        }
-        // Codex parity: compaction remains inside the same logical turn and
-        // the same activity. Rebuild the model-visible history from the
-        // durable replacement and continue the sampling loop; do not create
-        // a recovery event, a queue row, a fake user message, or a sandbox.
+        const recoverByCompactingResult = await recoverByCompacting(run, attemptError);
+        if (recoverByCompactingResult) return recoverByCompactingResult;
         retriedAfterCompaction = true;
-        observability.info("context compaction recovery retrying turn after compaction", {
-          sessionId: input.sessionId,
-          turnId: run.activeTurnId,
-          reason: recoveryKind,
-          compacted,
-        });
-        await prepareRunAttemptInput(run);
       }
     }
   } catch (error) {
