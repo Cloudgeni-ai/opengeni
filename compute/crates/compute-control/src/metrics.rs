@@ -496,7 +496,7 @@ fn bytes(mib: u64) -> Num {
 }
 
 /// The gauges each host the service counts on has.
-fn host_gauges() -> [HostGauge; 14] {
+fn host_gauges() -> [HostGauge; 16] {
     [
         (
             "compute_fleet_host_epoch",
@@ -522,6 +522,16 @@ fn host_gauges() -> [HostGauge; 14] {
             "compute_fleet_host_memory_reclaimable_bytes",
             "Memory a host frees at once for a wake by ending idle VM processes whose state is saved, which placement counts as free, as it last reported.",
             |host| bytes(host.capacity.memory_reclaimable_mib),
+        ),
+        (
+            "compute_fleet_host_sandboxes_paused_holding_commands",
+            "Sandboxes asleep with their memory in a host's RAM whose agent still held running commands as they paused, which end if the host ends the VM without its memory saved, as it last reported. Hosts and guests of an earlier release tell none.",
+            |host| Num::Whole(u64::from(host.capacity.paused_holding_commands)),
+        ),
+        (
+            "compute_fleet_host_memory_paused_holding_commands_bytes",
+            "Memory those sandboxes asleep with running commands requested on a host, as it last reported.",
+            |host| bytes(host.capacity.paused_holding_memory_mib),
         ),
         (
             "compute_fleet_host_cpu_cores",

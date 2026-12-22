@@ -197,6 +197,17 @@ pub struct Capacity {
     /// an earlier release wrote, which then counts none.
     #[serde(default)]
     pub memory_reclaimable_mib: u64,
+    /// Sandboxes asleep with their VM's memory in host RAM whose guest said,
+    /// as they paused, that commands were still running: their processes end
+    /// if the host ends the VM without its memory saved. Told for watching
+    /// only; placement and scaling do not read it. Missing from what a host
+    /// or the service of an earlier release wrote, which then counts none.
+    #[serde(default)]
+    pub paused_holding_commands: u32,
+    /// The memory in MiB those sandboxes requested. Missing from what a host
+    /// or the service of an earlier release wrote, which then counts none.
+    #[serde(default)]
+    pub paused_holding_memory_mib: u64,
     /// Processor time it guarantees sandboxes at once now, in
     /// millicores: less than [`HostInfo::cpu_millis`] while what else runs
     /// on the host takes more of its processors than it keeps back.

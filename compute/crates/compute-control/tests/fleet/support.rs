@@ -600,6 +600,8 @@ pub fn roomy() -> Capacity {
         guest: None,
         memory_free_mib: 64 * 1024,
         memory_reclaimable_mib: 0,
+        paused_holding_commands: 0,
+        paused_holding_memory_mib: 0,
         cpu_millis: 64_000,
         cpu_free_millis: 64_000,
         vcpus_awake: 0,

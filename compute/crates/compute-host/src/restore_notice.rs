@@ -451,6 +451,45 @@ pub async fn ask_sync(vsock_socket: &Path, port: u32, limit: Duration) -> io::Re
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the guest did not answer sync"))?
 }
 
+/// Asks a running guest how many commands its agent holds, quiet or not,
+/// giving up after `limit`: asked as the sandbox pauses, to tell one asleep
+/// with commands still running, whose processes end if its VM ends without
+/// its memory saved.
+///
+/// # Errors
+///
+/// The guest did not answer in time, or answered something else; a guest of
+/// an earlier release, which does not know the question, closes the
+/// connection unanswered.
+pub async fn ask_held(vsock_socket: &Path, port: u32, limit: Duration) -> io::Result<u32> {
+    let asked = async {
+        let mut stream = vsock::connect(vsock_socket, port).await?;
+        stream.write_all(b"held\n").await?;
+        let mut answer = Vec::with_capacity(MAX_ACTIVITY);
+        let mut byte = [0_u8; 1];
+        while answer.len() <= MAX_ACTIVITY {
+            stream.read_exact(&mut byte).await?;
+            if byte[0] == b'\n' {
+                return std::str::from_utf8(&answer)
+                    .ok()
+                    .and_then(|line| line.strip_prefix("held "))
+                    .and_then(|count| count.parse().ok())
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "unexpected answer to held")
+                    });
+            }
+            answer.push(byte[0]);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "answer to held too long",
+        ))
+    };
+    tokio::time::timeout(limit, asked)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the guest did not answer held"))?
+}
+
 /// How a guest answered `shrink`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shrunk {
@@ -849,6 +888,34 @@ mod tests {
         let error = ask_sync(&socket, 53, limit).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         let error = ask_sync(&socket, 53, limit).await.unwrap_err();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::TimedOut,
+            "a guest that never answers"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guest_says_how_many_commands_it_holds() {
+        let socket = asked_guest(
+            "held",
+            "held",
+            &[
+                b"held 2\n",
+                b"held 0\n",
+                b"commands 1\n",
+                b"held two\n",
+                b"",
+            ],
+        );
+        let limit = Duration::from_millis(200);
+        assert_eq!(ask_held(&socket, 53, limit).await.unwrap(), 2);
+        assert_eq!(ask_held(&socket, 53, limit).await.unwrap(), 0);
+        for _ in 0..2 {
+            let error = ask_held(&socket, 53, limit).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        let error = ask_held(&socket, 53, limit).await.unwrap_err();
         assert_eq!(
             error.kind(),
             io::ErrorKind::TimedOut,

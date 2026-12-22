@@ -1478,6 +1478,22 @@ impl<P: Platform + 'static> Supervisor<P> {
         }
     }
 
+    /// How many commands are running, quiet or not: what the agent reports a
+    /// compute sandbox holds, so its host can tell a sandbox paused with
+    /// commands still running (whose processes end if its VM ends without its
+    /// memory saved) from one paused with nothing running.
+    pub fn held_commands(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+        let engine = self.engine.clone();
+        move || engine.running()
+    }
+
+    /// Records whether this agent's start followed a restart of its machine
+    /// (see [`crate::boot`]), so a command it does not know of is answered as
+    /// lost to that restart.
+    pub fn set_machine_restarted(&self, restarted: bool) {
+        self.engine.set_machine_restarted(restarted);
+    }
+
     fn retain_reply_scope(&self, mut link: WorkspaceLink<P>) -> Arc<WorkspaceLink<P>> {
         let key = (
             link.api_url.clone(),
@@ -4195,8 +4211,10 @@ mod tests {
         let supervisor = Supervisor::new_links(&[definition], "0.0.0");
         let silence = Duration::from_millis(300);
         let work = supervisor.work_in_progress(silence);
+        let held = supervisor.held_commands();
         let engine = supervisor.engine.clone();
         let operation = opengeni_agent_engine::OpId::from("quiet-server");
+        assert_eq!(held(), 0, "nothing runs yet");
         let ticket = engine
             .admit(&operation, JobClass::Heavy, "quiet-command")
             .await
@@ -4220,15 +4238,24 @@ mod tests {
             panic!("fresh command must start");
         };
         assert_eq!(work(), 1, "a command that just started is in use");
+        assert_eq!(held(), 1, "a command that just started is held");
 
         tokio::time::sleep(silence * 2).await;
         assert_eq!(work(), 0, "a command quiet for the silence is not in use");
+        assert_eq!(held(), 1, "a quiet command is still held");
         assert_eq!(
             engine.admission_snapshot().heavy_running,
             1,
             "it still runs"
         );
         let _ = started.mailbox.send(crate::job::JobCommand::Cancel).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while held() != 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a cancelled command is no longer held");
     }
 
     /// A real async-nats client over TCP with its actual writer backpressured.

@@ -351,7 +351,8 @@ impl Guest {
 
     /// Handles one connection to the notice port. Notices are handled one
     /// at a time, on the listener's thread, and so is the host's
-    /// `activity` question. Its `sync` request gets a thread of its own:
+    /// `activity` question and its `held` one. Its `sync` request gets a
+    /// thread of its own:
     /// a flush and trim can take a while, and must not hold up the notices
     /// after them, such as a restore's clock; so does its `shrink`.
     pub fn notice(&self, mut stream: Stream) {
@@ -361,6 +362,10 @@ impl Guest {
         };
         if line == "activity" {
             let _ = stream.write_all(crate::agent::activity_answer(agent::activity()).as_bytes());
+            return;
+        }
+        if line == "held" {
+            let _ = stream.write_all(crate::agent::held_answer(agent::held()).as_bytes());
             return;
         }
         if line == "sync" {

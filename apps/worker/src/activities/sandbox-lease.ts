@@ -1955,6 +1955,26 @@ function recordConnectedCommandReconciliation(
   });
 }
 
+/** Settlement reasons a lost connected command is counted under; anything
+ *  else counts as `other`, so the label stays bounded. */
+const CONNECTED_COMMAND_LOSS_REASONS = new Set([
+  "op_lost_evicted",
+  "op_lost_agent_restarted",
+  "op_lost_machine_restarted",
+  "op_lost_unspecified",
+]);
+
+function recordConnectedCommandLoss(
+  observability: ActivityServices["observability"],
+  reason: string,
+): void {
+  observability.incrementCounter({
+    name: "opengeni_connected_background_command_lost_total",
+    help: "Connected Machine background commands settled lost, by why the runner lost them.",
+    labels: { reason: CONNECTED_COMMAND_LOSS_REASONS.has(reason) ? reason : "other" },
+  });
+}
+
 /** Why a connected command's runner can never answer for it again. */
 type ConnectedRunnerRetirement =
   | "enrollment_revoked"
@@ -2552,8 +2572,10 @@ export async function reconcileConnectedMachineBackgroundCommands(
             }
           },
         });
-        if (settled)
+        if (settled) {
           recordConnectedCommandReconciliation(observability, `settled_${proof.outcome}`);
+          if (proof.outcome === "lost") recordConnectedCommandLoss(observability, proof.reason);
+        }
         // An internal transfer job's end finishes what its receipt reports
         // (a browser download saved into the workspace), even when no
         // request reads the job's result.
@@ -2895,16 +2917,26 @@ export function connectedCommandProofFromStatus(
       return {
         outcome: "lost",
         exitCode: null,
-        reason:
-          status.lostReason === OpLostReason.OP_LOST_REASON_EVICTED
-            ? "op_lost_evicted"
-            : status.lostReason === OpLostReason.OP_LOST_REASON_AGENT_RESTARTED
-              ? "op_lost_agent_restarted"
-              : "op_lost_unspecified",
+        reason: connectedCommandLostReason(status.lostReason),
         observedAt,
       };
     default:
       throw new Error(`Connected command returned invalid op state ${status.state}`);
+  }
+}
+
+/** The settlement reason of a connected command its runner reports lost. A
+ *  value this release does not know (a newer runner's) is unspecified. */
+export function connectedCommandLostReason(lostReason: OpLostReason): string {
+  switch (lostReason) {
+    case OpLostReason.OP_LOST_REASON_EVICTED:
+      return "op_lost_evicted";
+    case OpLostReason.OP_LOST_REASON_AGENT_RESTARTED:
+      return "op_lost_agent_restarted";
+    case OpLostReason.OP_LOST_REASON_MACHINE_RESTARTED:
+      return "op_lost_machine_restarted";
+    default:
+      return "op_lost_unspecified";
   }
 }
 

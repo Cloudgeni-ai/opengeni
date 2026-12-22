@@ -28,7 +28,7 @@ use super::sys::Exit;
 use super::vsock::Stream;
 use super::{log, log_change, spawn, sys, system};
 use crate::AGENT_LINK_PORT;
-use crate::agent::{self, ACTIVITY_DIR, LINK_DIR, LINK_FILE, NATS_PORT};
+use crate::agent::{self, ACTIVITY_DIR, HELD_DIR, LINK_DIR, LINK_FILE, NATS_PORT};
 use crate::envd::AgentInit;
 use crate::resume::StreamId;
 use crate::resume::relay::{self as resume, Ended};
@@ -402,7 +402,18 @@ pub(super) fn stream_id() -> io::Result<StreamId> {
 /// What keeps the sandbox awake, as the agent registers it: the sum of the
 /// counts in the activity files of processes still alive.
 pub fn activity() -> u32 {
-    let Ok(entries) = fs::read_dir(ACTIVITY_DIR) else {
+    count_in(ACTIVITY_DIR)
+}
+
+/// The commands the agent holds, as it registers them: the sum of the counts
+/// in the held files of processes still alive.
+pub fn held() -> u32 {
+    count_in(HELD_DIR)
+}
+
+/// The sum of the counts in `dir`'s files of processes still alive.
+fn count_in(dir: &str) -> u32 {
+    let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
     entries
@@ -420,16 +431,18 @@ pub fn activity() -> u32 {
 /// Empties the activity directory at boot: whatever it counted belonged to
 /// processes of an earlier boot.
 pub fn clear_activity() {
-    match fs::remove_dir_all(ACTIVITY_DIR) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => log(&format!("{ACTIVITY_DIR}: {error}")),
-    }
-    if let Err(error) = fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o755)
-        .create(ACTIVITY_DIR)
-    {
-        log(&format!("{ACTIVITY_DIR}: {error}"));
+    for dir in [ACTIVITY_DIR, HELD_DIR] {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => log(&format!("{dir}: {error}")),
+        }
+        if let Err(error) = fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(dir)
+        {
+            log(&format!("{dir}: {error}"));
+        }
     }
 }

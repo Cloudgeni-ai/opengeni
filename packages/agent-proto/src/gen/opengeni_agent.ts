@@ -643,6 +643,13 @@ export enum OpLostReason {
    * result, and the runner dropped it. Not a loss of anything the server needs.
    */
   OP_LOST_REASON_RELEASED = 3,
+  /**
+   * OP_LOST_REASON_MACHINE_RESTARTED - The machine the runner runs on restarted since the op was accepted (for a
+   * compute sandbox: its VM started again from its disk, without its memory),
+   * so the op's process ended with it. Readers that predate it see an unknown
+   * value and treat it as UNSPECIFIED.
+   */
+  OP_LOST_REASON_MACHINE_RESTARTED = 4,
 }
 
 export function opLostReasonFromJSON(object: any): OpLostReason {
@@ -659,6 +666,9 @@ export function opLostReasonFromJSON(object: any): OpLostReason {
     case 3:
     case "OP_LOST_REASON_RELEASED":
       return OpLostReason.OP_LOST_REASON_RELEASED;
+    case 4:
+    case "OP_LOST_REASON_MACHINE_RESTARTED":
+      return OpLostReason.OP_LOST_REASON_MACHINE_RESTARTED;
     default:
       throw new globalThis.Error("Unrecognized enum value " + object + " for enum OpLostReason");
   }
@@ -674,6 +684,8 @@ export function opLostReasonToJSON(object: OpLostReason): string {
       return "OP_LOST_REASON_AGENT_RESTARTED";
     case OpLostReason.OP_LOST_REASON_RELEASED:
       return "OP_LOST_REASON_RELEASED";
+    case OpLostReason.OP_LOST_REASON_MACHINE_RESTARTED:
+      return "OP_LOST_REASON_MACHINE_RESTARTED";
     default:
       throw new globalThis.Error("Unrecognized enum value " + object + " for enum OpLostReason");
   }

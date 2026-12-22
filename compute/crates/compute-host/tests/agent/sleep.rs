@@ -417,6 +417,83 @@ async fn a_quiet_command_keeps_its_sandbox_awake_until_it_ends() {
 }
 
 /// A stream keeps its sandbox awake while it carries traffic; one left
+/// A sandbox that pauses while its agent holds a silent command, which does
+/// not keep it awake, is recorded and reported as asleep holding it, with
+/// the memory it asked for counted, while its VM stays paused; awake, it is
+/// not reported so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_paused_holding_a_silent_command_is_counted() {
+    let lab = Lab::start_configured(
+        Lab::root(),
+        Arc::default(),
+        Delays::default(),
+        HostPolicy::default(),
+        |config| config.restore_notice_port = Some(53),
+    )
+    .await;
+    let holding = id(41);
+    let idle = id(42);
+    lab.create(holding, PAUSE_SOON).await;
+    lab.create(idle, PAUSE_SOON).await;
+    assert_eq!(lab.run(holding, &["hold-command"]).await, ["ok"]);
+    assert_eq!(lab.run(idle, &["set idle"]).await, ["ok"]);
+
+    lab.wait_level(holding, LevelName::Paused).await;
+    lab.wait_level(idle, LevelName::Paused).await;
+    assert_eq!(lab.record(holding)["held_commands"], 1);
+    assert_eq!(lab.record(idle)["held_commands"], 0);
+    let status = lab.status().await;
+    assert_eq!(Lab::sandbox(&status, holding).held_commands, Some(1));
+    assert_eq!(Lab::sandbox(&status, idle).held_commands, Some(0));
+    assert_eq!(status.paused_holding_commands, 1);
+    assert!(status.paused_holding_memory > 0);
+
+    // Awake, it holds the command but is not asleep holding it.
+    assert_eq!(lab.run(holding, &["release-command"]).await, ["ok"]);
+    assert_eq!(
+        Lab::sandbox(&lab.status().await, holding).held_commands,
+        None
+    );
+    // Its next pause says what it holds then.
+    lab.wait_level(holding, LevelName::Paused).await;
+    assert_eq!(lab.record(holding)["held_commands"], 0);
+    let status = lab.status().await;
+    assert_eq!(status.paused_holding_commands, 0);
+    assert_eq!(status.paused_holding_memory, 0);
+    lab.assert_clean();
+}
+
+/// Sleep is unchanged by what a sandbox holds: one whose memory is not kept
+/// still has its VM ended unsaved with a silent command held (the command
+/// ends with it), and once ended it no longer counts as asleep holding it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_command_does_not_change_how_a_sandbox_sleeps() {
+    let lab = Lab::start_configured(
+        Lab::root(),
+        Arc::default(),
+        Delays::default(),
+        HostPolicy::default(),
+        |config| config.restore_notice_port = Some(53),
+    )
+    .await;
+    let sandbox = id(43);
+    lab.create(sandbox, END_QUICKLY).await;
+    assert_eq!(lab.run(sandbox, &["hold-command"]).await, ["ok"]);
+    lab.wait_until("its VM process to end", |status| {
+        let view = Lab::sandbox(status, sandbox);
+        view.level == LevelName::Saved && view.step.is_none()
+    })
+    .await;
+    assert_eq!(lab.record(sandbox)["held_commands"], 1);
+    assert!(lab.world.live.lock().unwrap().is_empty());
+    let status = lab.status().await;
+    assert_eq!(Lab::sandbox(&status, sandbox).held_commands, None);
+    assert_eq!(status.paused_holding_commands, 0);
+    assert_eq!(status.paused_holding_memory, 0);
+    lab.assert_clean();
+}
+
+/// A stream keeps its sandbox awake while it carries traffic; one left
 /// silent (a forgotten browser tab) stops counting after the stream idle
 /// time, and its next byte wakes the sandbox again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

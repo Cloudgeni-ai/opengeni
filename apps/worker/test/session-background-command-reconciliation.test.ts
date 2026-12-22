@@ -305,6 +305,30 @@ describe("Connected Machine background-command reconciliation", () => {
     });
   });
 
+  test("a command lost to a machine restart says so, and unknown reasons stay unspecified", () => {
+    const observedAt = new Date("2026-12-22T00:00:00.000Z");
+    expect(
+      connectedCommandProofFromStatus(
+        status(OpState.OP_STATE_LOST, {
+          lostReason: OpLostReason.OP_LOST_REASON_MACHINE_RESTARTED,
+        }),
+        observedAt,
+      ),
+    ).toEqual({
+      outcome: "lost",
+      exitCode: null,
+      reason: "op_lost_machine_restarted",
+      observedAt,
+    });
+    // A newer runner's reason this release does not know.
+    expect(
+      connectedCommandProofFromStatus(
+        status(OpState.OP_STATE_LOST, { lostReason: 99 as OpLostReason }),
+        observedAt,
+      ),
+    ).toMatchObject({ outcome: "lost", reason: "op_lost_unspecified" });
+  });
+
   test("a malformed complete status is never accepted as physical proof", () => {
     expect(() =>
       connectedCommandProofFromStatus(status(OpState.OP_STATE_COMPLETE), new Date()),

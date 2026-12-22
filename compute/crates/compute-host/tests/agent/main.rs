@@ -346,6 +346,10 @@ struct Work {
     /// Commands started through the guest's helper still running, which
     /// keep it awake whatever they do.
     commands: u32,
+    /// Commands its agent holds that write nothing and use next to no
+    /// processor, which do not keep it awake: what it says when asked
+    /// `held` as its sandbox pauses.
+    held: u32,
     /// Until when the guest takes no connection, as one far behind on a
     /// busy host.
     stalled_until: Option<Instant>,
@@ -742,6 +746,18 @@ impl GuestState {
                 "ok".into()
             }
             ("activity", _) => format!("commands {}", work.lock().unwrap().commands),
+            // A silent command its agent holds, such as a long test run that
+            // prints nothing, which counts for nothing toward staying awake.
+            ("hold-command", _) => {
+                work.lock().unwrap().held += 1;
+                "ok".into()
+            }
+            ("release-command", _) => {
+                let mut work = work.lock().unwrap();
+                work.held = work.held.saturating_sub(1);
+                "ok".into()
+            }
+            ("held", _) => format!("held {}", work.lock().unwrap().held),
             // As a guest asked to free memory for the host answers, or one
             // older than that, which does not know the line.
             ("shrink", _) => {

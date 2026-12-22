@@ -506,17 +506,24 @@ impl<E: Engine, S: Store> Job<E, S> {
         // A guest that did not say it wrote its files out is paused all the
         // same, and recorded so: until it runs again, its VM is not ended
         // without its memory saved (see `Record::unsynced`).
-        let unsynced = match self.sync_guest().await {
+        // What its agent holds is asked beside it, for the host to count
+        // sandboxes asleep with commands still running (see
+        // `Record::held_commands`).
+        let (synced, held) = tokio::join!(self.sync_guest(), self.held_by_guest());
+        let unsynced = match synced {
             Synced::Cancelled => return (Outcome::Cancelled, After::Kept(live)),
             Synced::Written => false,
             Synced::Unanswered => true,
         };
         if (self.record.unsynced != unsynced
+            || self.record.held_commands != held
             || self
                 .record
                 .last_used_ms
                 .is_none_or(|was| was < self.last_used_ms))
-            && let Err(error) = self.commit(Change::new().unsynced(unsynced)).await
+            && let Err(error) = self
+                .commit(Change::new().unsynced(unsynced).held_commands(held))
+                .await
         {
             return (state_failure(&error), After::Kept(live));
         }
@@ -714,6 +721,12 @@ impl<E: Engine, S: Store> Job<E, S> {
             .end_with_memory(live.vm, live.memory, Outcome::Done)
             .await;
         if outcome == Outcome::Done {
+            // Commands its agent held as it paused ended with it: named, so a
+            // command later settled lost to a machine restart can be told
+            // apart from one lost elsewhere.
+            if let Some(held) = self.record.held_commands.filter(|held| *held > 0) {
+                tracing::warn!(id = %self.id, held, "ended a paused VM without its memory saved while its agent held running commands; they ended with it");
+            }
             let paths = self.paths.clone();
             let cleared = blocking(move || {
                 withdraw_base(&paths)?;
