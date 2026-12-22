@@ -439,6 +439,7 @@ export async function startApi(options: StartApiOptions = {}) {
             : undefined,
           {
             ...observabilityEventBusOptions(observability),
+            ...(settings.natsClusterSize ? { clusterSize: settings.natsClusterSize } : {}),
             ...(controlRequestSigner ? { controlRequestSigner } : {}),
           },
         ),

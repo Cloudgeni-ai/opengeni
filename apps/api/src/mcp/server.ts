@@ -7471,6 +7471,10 @@ function registerWorkspaceOrchestrationTools(
                 ownSessionId === null ? null : async () => await listOwnPendingKinds(ownSessionId),
               subscribe: (targetSessionId, onEvents) =>
                 deps.bus.subscribe(workspaceId, targetSessionId, onEvents),
+              subscribeRecovery: deps.bus.sessionEventDurableFanout
+                ? (onRecovery) =>
+                    deps.bus.sessionEventDurableFanout!.subscribeRecovery(() => onRecovery())
+                : undefined,
             },
           });
           if (!result.aborted && !result.truncated) {

@@ -873,6 +873,10 @@ const SettingsSchema = z.object({
   // and are deliberately not constrained to this name.
   runtimeDatabaseRole: z.string().min(1).default("opengeni_app"),
   natsUrl: z.string().default("nats://127.0.0.1:4222"),
+  // Servers in the NATS cluster (deploy/stacks/official-nats.ha.values.yaml
+  // runs 3). Lets every process notice missing routes between servers, even
+  // one that started while they were missing. Unset for a single server.
+  natsClusterSize: z.coerce.number().int().positive().optional(),
   temporalHost: z.string().default("127.0.0.1:7233"),
   temporalNamespace: z.string().default("default"),
   temporalTaskQueue: z.string().default("opengeni-runs-ts"),
@@ -8040,6 +8044,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     rlsStrategy: optional("OPENGENI_RLS_STRATEGY"),
     runtimeDatabaseRole: optional("OPENGENI_RUNTIME_DATABASE_ROLE"),
     natsUrl: optional("OPENGENI_NATS_URL"),
+    natsClusterSize: optional("OPENGENI_NATS_CLUSTER_SIZE"),
     temporalHost: optional("OPENGENI_TEMPORAL_HOST"),
     temporalNamespace: optional("OPENGENI_TEMPORAL_NAMESPACE"),
     temporalTaskQueue: optional("OPENGENI_TEMPORAL_TASK_QUEUE"),

@@ -172,4 +172,107 @@ describe("platform stack NetworkPolicies", () => {
       ).toEqual(new Set(["all"]));
     }
   });
+
+  test("the clustered NATS servers reach each other's routes, and only they do", async () => {
+    const nats = parseDocuments(await readFile(file, "utf8")).find(
+      (policy) => policy.metadata.name === "opengeni-nats-ingress",
+    )!;
+    // Labels of the upstream chart's StatefulSet pods for release opengeni-nats.
+    const server = {
+      "app.kubernetes.io/name": "nats",
+      "app.kubernetes.io/instance": "opengeni-nats",
+      "app.kubernetes.io/component": "nats",
+    };
+    expect(
+      admittedPorts(nats, { namespace: "opengeni-platform", labels: server }, "opengeni-platform"),
+    ).toEqual(new Set([6222]));
+    // The same labels in another namespace are not the cluster's servers.
+    expect(
+      admittedPorts(nats, { namespace: "opengeni", labels: server }, "opengeni-platform").size,
+    ).toBe(0);
+    // The chart's optional nats-box shares the name and instance labels.
+    const natsBox = { ...server, "app.kubernetes.io/component": "nats-box" };
+    expect(
+      admittedPorts(nats, { namespace: "opengeni-platform", labels: natsBox }, "opengeni-platform")
+        .size,
+    ).toBe(0);
+  });
+
+  test("the optional NATS HA overlay clusters three servers that clients can watch", async () => {
+    const overlay = Bun.YAML.parse(
+      await readFile(
+        resolve(import.meta.dir, "../../../stacks/official-nats.ha.values.yaml"),
+        "utf8",
+      ),
+    ) as any;
+    const cluster = overlay.config.cluster;
+    expect(cluster).toMatchObject({ enabled: true, replicas: 3, noAdvertise: false });
+    // One route per peer, so any lost route is announced to clients.
+    expect(cluster.merge.pool_size).toBe(-1);
+    // Routes require mutual TLS, so reaching port 6222 is not enough to join.
+    expect(cluster.tls).toMatchObject({ enabled: true, secretName: "opengeni-nats-route-tls" });
+    expect(cluster.tls.merge).toMatchObject({
+      verify: true,
+      ca_file: "/etc/nats-certs/cluster/ca.crt",
+    });
+    // nats-server rejects unknown websocket keys, so the overlay sets none.
+    expect(overlay.config.websocket).toBeUndefined();
+    // One advertised client address per server (the pod IP, bracketed so
+    // IPv6 parses too), so clients count servers, not addresses.
+    expect(overlay.config.merge.client_advertise).toBe("<< $NATS_CLIENT_ADVERTISE >>");
+    const env = Object.keys(overlay.container.env);
+    expect(env).toEqual([...env].sort());
+    expect(overlay.container.env.NATS_ADVERTISE_IP.valueFrom.fieldRef.fieldPath).toBe(
+      "status.podIP",
+    );
+    expect(overlay.container.env.NATS_CLIENT_ADVERTISE).toBe('"[$(NATS_ADVERTISE_IP)]:4222"');
+    expect(overlay.podDisruptionBudget.enabled).toBe(true);
+    const [antiAffinity, ...rest] =
+      overlay.podTemplate.merge.spec.affinity.podAntiAffinity
+        .requiredDuringSchedulingIgnoredDuringExecution;
+    expect(rest).toEqual([]);
+    expect(antiAffinity.topologyKey).toBe("kubernetes.io/hostname");
+    expect(antiAffinity.labelSelector.matchLabels.$tplYaml).toContain("nats.selectorLabels");
+    // The single-server default stays unclustered.
+    const base = Bun.YAML.parse(
+      await readFile(resolve(import.meta.dir, "../../../stacks/official-nats.values.yaml"), "utf8"),
+    ) as any;
+    expect(base.config.cluster.enabled).toBe(false);
+  });
+
+  test("the route certificate covers every route host the chart dials", async () => {
+    const documents = parseDocuments(
+      await readFile(
+        resolve(import.meta.dir, "../../../stacks/official-nats.ha.route-tls.yaml"),
+        "utf8",
+      ),
+    ) as any[];
+    const route = documents.find(
+      (doc) => doc.kind === "Certificate" && doc.spec.secretName === "opengeni-nats-route-tls",
+    );
+    expect(route.spec.usages).toEqual(expect.arrayContaining(["server auth", "client auth"]));
+    const caIssuer = documents.find(
+      (doc) => doc.kind === "Issuer" && doc.metadata.name === route.spec.issuerRef.name,
+    );
+    const ca = documents.find(
+      (doc) => doc.kind === "Certificate" && doc.spec.secretName === caIssuer.spec.ca.secretName,
+    );
+    expect(ca.spec.isCA).toBe(true);
+    // Route URLs are <statefulset>-<n>.<headless service>:6222 (chart 2.14.4).
+    const matches = (host: string) =>
+      route.spec.dnsNames.some((name: string) =>
+        name.startsWith("*.") ? host.slice(host.indexOf(".")) === name.slice(1) : host === name,
+      );
+    for (const index of [0, 1, 2]) {
+      expect(matches(`opengeni-nats-${index}.opengeni-nats-headless`)).toBe(true);
+      expect(
+        matches(
+          `opengeni-nats-${index}.opengeni-nats-headless.opengeni-platform.svc.cluster.local`,
+        ),
+      ).toBe(true);
+    }
+    for (const doc of documents) {
+      expect(doc.metadata.namespace).toBe("opengeni-platform");
+    }
+  });
 });

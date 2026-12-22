@@ -3135,6 +3135,10 @@ impl<P: Platform + 'static> Supervisor<P> {
             ))
             // See the note above: Some(1), NOT 0 (which means unlimited).
             .max_reconnects(Some(1))
+            // A clustered NATS advertises its servers' internal addresses as bare
+            // host:port, which the client would dial as plain `nats://` and send
+            // the bearer to. Only ever dial the configured TLS URL.
+            .ignore_discovered_servers()
             .event_callback(move |event| {
                 let connection_id = connection_id.clone();
                 let transport_lost = event_transport_lost.clone();

@@ -118,6 +118,12 @@ export async function startSteerWatch(input: {
       input.onError?.(error);
     }
   }
+  // Live events dropped while the bus was disconnected, or while its cluster
+  // route was down, have no event left to wake the watch. Read once when the
+  // bus recovers instead of waiting for the safety recheck.
+  const stopRecovery = input.bus?.sessionEventDurableFanout?.subscribeRecovery(() => {
+    void check();
+  });
   schedule();
 
   return {
@@ -138,6 +144,7 @@ export async function startSteerWatch(input: {
       closed = true;
       clearTimeout(timer);
       unsubscribe?.();
+      stopRecovery?.();
       input.onPending(false);
     },
   };

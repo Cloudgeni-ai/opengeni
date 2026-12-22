@@ -1534,7 +1534,10 @@ export async function startWorker() {
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          controlSignedEventBusOptions(settings, observabilityEventBusOptions(observability)),
+          controlSignedEventBusOptions(settings, {
+            ...observabilityEventBusOptions(observability),
+            ...(settings.natsClusterSize ? { clusterSize: settings.natsClusterSize } : {}),
+          }),
         ),
       { ...retryOptions, onRetry },
     );
