@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { InteractionOperationState } from "@opengeni/contracts";
 import { InteractionControllerError } from "@opengeni/interaction";
 import { SqliteInteractionOperationJournal } from "./operation-journal";
-import type { OwnedManagedBrowserProcess } from "./runner";
+import type { OwnedManagedBrowserProcess } from "./runner/types";
 
 export type BrowserWorkingRuntimeAuthority = {
   tokenGeneration: number;
