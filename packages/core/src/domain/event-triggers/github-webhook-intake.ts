@@ -414,6 +414,8 @@ export function createGitHubWebhookIntake(
             }
             const restMs = found ? 0 : productive ? RECHECK_MS : idlePollMs;
             productive = found;
+            // Lanes that went to rest while this claim ran share what it found.
+            if (found) wake?.();
             return restMs;
           } finally {
             claiming = undefined;
