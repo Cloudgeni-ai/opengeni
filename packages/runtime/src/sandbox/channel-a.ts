@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import { gitCommandCapture } from "./git-command-capture";
 import {
   GIT_UNTRACKED_CAPTURE_FRAME,
+  CAPTURE_STATUS_EXTRA_MAX_BYTES,
   newPrivateGitIndexName,
   captureStatusCommand,
   parseCaptureStatus,
@@ -3665,14 +3666,15 @@ export class SandboxChannelAService {
       const read = await this.readConfinedCommandBytes(
         repo,
         captureStatusCommand(name, GIT_STATUS_COMMAND),
-        GIT_METADATA_MAX_BYTES,
+        GIT_METADATA_MAX_BYTES + CAPTURE_STATUS_EXTRA_MAX_BYTES,
       );
-      if (read.truncated) {
+      parsed = read.truncated ? null : parseCaptureStatus(read.bytes, name);
+      // Status itself keeps the same limit as gitStatus.
+      if (read.truncated || (parsed && parsed.status.byteLength > GIT_METADATA_MAX_BYTES)) {
         throw new ChannelAUnavailableError(
           "Workspace Git metadata exceeded the safe capture limit. Retry with a narrower path.",
         );
       }
-      parsed = parseCaptureStatus(read.bytes, name);
       if (!parsed) {
         throw new ChannelAUnavailableError(
           "Workspace Git data is temporarily unavailable. Retry the operation.",
@@ -3690,7 +3692,7 @@ export class SandboxChannelAService {
       this.privateIndexes.set(privateIndex, repo);
       return { status, privateIndex, index: "private", report: parsed.report };
     } catch (error) {
-      if (!parsed?.unnamed) await this.discardPrivateGitIndex(repo, name);
+      await this.discardPrivateGitIndex(repo, name);
       throw error;
     }
   }

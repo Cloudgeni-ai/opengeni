@@ -339,9 +339,13 @@ export type PrivateGitIndexReport = {
   statusIndexWritten: boolean | null;
 };
 
-// Only these trace2 events are sent back (at most 1 MiB, without NULs); they
+/** Most bytes {@link captureStatusCommand} adds to status's own output: the
+ * receipt, the trace events and the record framing. */
+export const CAPTURE_STATUS_EXTRA_MAX_BYTES = 256 * 1024 + 4096;
+
+// Only these trace2 events are sent back (at most 256 KiB, without NULs); they
 // are reduced to numbers by parseStatusTraceReport.
-const STATUS_TRACE_FILTER = `grep -E '"event":"(region_leave|data)"' "$opengeni_trace" 2>/dev/null | tr -d '\\000' | head -c 1048576`;
+const STATUS_TRACE_FILTER = `grep -E '"event":"(region_leave|data)"' "$opengeni_trace" 2>/dev/null | tr -d '\\000' | head -c 262144`;
 
 const PRIVATE_INDEX_SKIP_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_SKIP_V1__";
 const SKIP_LABELS = new Set<PrivateGitIndexSkipReason | "user">([
