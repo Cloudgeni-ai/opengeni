@@ -363,6 +363,9 @@ test("a model request that never reaches its endpoint is reported as a transport
   expect(
     isModelEndpointTransportFailure(Object.assign(new Error("tls"), { code: "CERT_HAS_EXPIRED" })),
   ).toBe(true);
+  for (const code of ["ECONNRESET", "HTTP2StreamReset", "HTTP2RefusedStream", "HTTP2GoAway"]) {
+    expect(isModelEndpointTransportFailure(Object.assign(new Error(code), { code }))).toBe(true);
+  }
   for (const notTransport of [
     badUrl,
     // Our own resolver failing, and undici errors that are not the endpoint.
