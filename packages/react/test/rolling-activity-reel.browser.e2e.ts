@@ -225,15 +225,33 @@ test.each([390, 900])(
         .evaluateAll((lines) =>
           lines.map((line) => {
             const [name, status] = line.children;
+            // Where the text itself is drawn, one box per line it takes.
+            const drawn = (node: Element) => {
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const boxes = [...range.getClientRects()].filter((box) => box.width > 0);
+              return {
+                top: Math.min(...boxes.map((box) => box.top)),
+                bottom: Math.max(...boxes.map((box) => box.bottom)),
+                lines: new Set(boxes.map((box) => Math.round(box.top))).size,
+              };
+            };
+            const cut = (node: Element) =>
+              node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight;
+            const nameText = drawn(name!);
+            const statusText = drawn(status!);
+            const row = line.getBoundingClientRect();
             return {
               title: name!.textContent,
               status: status!.textContent,
-              statusFits: status!.clientWidth > 0 && status!.scrollWidth <= status!.clientWidth,
-              titleClipped: name!.scrollWidth > name!.clientWidth,
+              statusFits: status!.clientWidth > 0 && !cut(status!),
+              titleClipped: cut(name!),
               titleWidth: name!.clientWidth,
-              singleLine:
-                getComputedStyle(name!).whiteSpace === "nowrap" &&
-                getComputedStyle(status!).whiteSpace === "nowrap",
+              textLines: [nameText.lines, statusText.lines],
+              // Side by side: the two texts share their height on the row.
+              besideTitle: statusText.top < nameText.bottom && nameText.top < statusText.bottom,
+              belowTitle: statusText.top >= nameText.bottom - 1,
+              insideRow: nameText.top >= row.top - 1 && statusText.bottom <= row.bottom + 1,
               overflow: line.scrollWidth > line.clientWidth,
             };
           }),
@@ -249,8 +267,18 @@ test.each([390, 900])(
         expect(row.title).toBe(title);
         expect(row.titleWidth).toBeGreaterThan(80);
         expect(row.statusFits).toBe(true);
-        expect(row.singleLine).toBe(true);
+        expect(row.textLines).toEqual([1, 1]);
+        expect(row.insideRow).toBe(true);
         expect(row.overflow).toBe(false);
+      }
+      const [waiting, byPerson, automatic, runningRow, done] = rows;
+      for (const row of [waiting!, runningRow!, done!]) expect(row.besideTitle).toBe(true);
+      // How a declined call ended goes on the line below only when the two
+      // don't fit beside each other, and neither is ever cut.
+      for (const row of [byPerson!, automatic!]) {
+        expect(row.titleClipped).toBe(false);
+        expect(row.besideTitle).toBe(width === 900);
+        expect(row.belowTitle).toBe(width === 390);
       }
       expect(rows[0]!.titleClipped).toBe(width === 390);
       expect(await page.locator("button, [role=button], [aria-expanded], a").count()).toBe(0);
