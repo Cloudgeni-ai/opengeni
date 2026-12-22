@@ -254,6 +254,7 @@ describe("a cluster route change recovers like a reconnect", () => {
     const warnings: Array<{ message: string; attributes: Record<string, unknown> }> = [];
     const debugs: string[] = [];
     const causes: string[] = [];
+    const partitionTimes: number[] = [];
     const clusterServers: number[] = [];
     const publications: Array<{ subject: string; reply?: string }> = [];
     const subscriptions = new Map<string, { callback?: (error: unknown, msg: unknown) => void }>();
@@ -263,7 +264,10 @@ describe("a cluster route change recovers like a reconnect", () => {
       partitionRecoveryMs: overrides.partitionMs ?? 60_000,
       ...(overrides.clusterSize ? { clusterSize: overrides.clusterSize } : {}),
       random: () => 0,
-      onRecovery: ({ cause }) => causes.push(cause),
+      onRecovery: ({ cause }) => {
+        causes.push(cause);
+        if (cause === "partition") partitionTimes.push(performance.now());
+      },
       onClusterServers: (servers) => clusterServers.push(servers),
       logger: {
         debug: (message: string) => debugs.push(message),
@@ -314,6 +318,7 @@ describe("a cluster route change recovers like a reconnect", () => {
       warnings,
       debugs,
       causes,
+      partitionTimes,
       clusterServers,
       observed,
       publications,
@@ -556,6 +561,27 @@ describe("a cluster route change recovers like a reconnect", () => {
     await doubled.advertise(["10.0.0.1:4222", "10.0.0.2:4222", "[fd00::1]:4222", "[fd00::2]:4222"]);
     await waitFor(() => partitions(doubled) >= 2);
     await doubled.bus.close();
+  });
+
+  test("a lasting shortfall backs off its catch-ups", async () => {
+    const base = 20;
+    const fixture = await routeBus(
+      { cluster: "opengeni", connect_urls: ["10.0.0.1:4222", "10.0.0.2:4222"] },
+      { partitionMs: base, clusterSize: 3 },
+    );
+    await waitFor(() => fixture.partitionTimes.length >= 9, 3_000);
+    await fixture.bus.close();
+    const gaps = fixture.partitionTimes
+      .slice(1)
+      .map((at, index) => at - fixture.partitionTimes[index]!);
+    // Four at the base interval, then doubling: 2, 4 and at most 8 times it.
+    expect(gaps[0]).toBeLessThan(gaps[5]! / 2);
+    expect(gaps[3]).toBeGreaterThanOrEqual(base * 2 - 2);
+    expect(gaps[4]).toBeGreaterThanOrEqual(base * 4 - 2);
+    for (const gap of gaps.slice(5, 8)) {
+      expect(gap).toBeGreaterThanOrEqual(base * 8 - 2);
+      expect(gap).toBeLessThan(base * 16);
+    }
   });
 
   test("a reconnect to a server still missing peers keeps catching up", async () => {
