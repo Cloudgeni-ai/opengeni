@@ -108,7 +108,7 @@ const allowed = new Map<string, readonly AllowedComparison[]>([
     ],
   ],
   [
-    "packages/core/src/domain/editable-artifacts/service.ts",
+    "packages/core/src/domain/editable-artifacts/service-snapshots.ts",
     [
       {
         expression: "existing.kernelVersion === candidate.kernelVersion",
