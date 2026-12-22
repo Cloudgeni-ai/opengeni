@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { DATABASE_SOURCE_FILES } from "../src/database-source-files";
 import { failureDiagnostic } from "../src/failure-diagnostic";
 import { createObservability } from "../src";
+import { WORKER_SOURCE_FILES } from "../src/worker-source-files";
 
 const sentinel = "SECRET_CANARY_481FA";
 test("only the exact reviewed permission rejection receives a machine-owner reason", () => {
@@ -224,4 +225,16 @@ test("the reviewed database sources are exactly the modules of the database doma
   const listed = DATABASE_SOURCE_FILES.filter((file) => file.split("/").length > 4);
   // Add a new module's path to packages/observability/src/database-source-files.ts.
   expect([...listed].sort()).toEqual(onDisk.sort());
+});
+
+test("the reviewed source list names every module of the worker's turn and sandbox lease folders", () => {
+  const onDisk = ["agent-turn", "sandbox-lease"].flatMap((folder) => {
+    const path = `apps/worker/src/activities/${folder}`;
+    const root = fileURLToPath(new URL(`../../../${path}/`, import.meta.url));
+    return readdirSync(root, { recursive: true })
+      .map((name) => `${path}/${String(name).replaceAll("\\", "/")}`)
+      .filter((name) => name.endsWith(".ts"));
+  });
+  // Add a new module's path to packages/observability/src/worker-source-files.ts.
+  expect([...WORKER_SOURCE_FILES].sort()).toEqual(onDisk.sort());
 });
