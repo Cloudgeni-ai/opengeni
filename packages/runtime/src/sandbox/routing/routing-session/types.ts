@@ -1,5 +1,5 @@
 import type { SandboxProviderCommand } from "@opengeni/contracts";
-import type { SynchronousCommandRunner } from "../../channel-a";
+import type { SynchronousCommandRunner } from "../../channel-a/types";
 import type { RemoteOperationObservation } from "../../op-correlation";
 import type {
   ProviderCommandPersistence,

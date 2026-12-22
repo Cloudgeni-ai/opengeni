@@ -21,7 +21,7 @@ import {
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { lazyToolRuntimeForAgent } from "../src/lazy-tool-transport";
 import { z } from "zod";
-import { estimateTextTokens } from "../src/context-compaction";
+import { estimateTextTokens } from "../src/compaction/json-size";
 import { projectKnowledgeToolResultForModel } from "../src/knowledge-model-projection";
 import { unwrapSdkMcpResultProjection } from "../src/mcp-result-custom-data";
 import {

@@ -24,30 +24,6 @@ import {
   providerWorkspacePersistence,
 } from "./types";
 
-export { ModalProcessObservationUnavailableError } from "../errors";
-export type { ModalCheckpointProviderBinding } from "@opengeni/contracts";
-export * from "./modal/attribution";
-export {
-  resolveModalCheckpointProviderBindingForSession,
-  modalSessionMatchesCheckpointProviderBinding,
-  resolveModalCheckpointProviderBinding,
-  resolveModalCheckpointProviderBindingForLiveSandbox,
-  MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
-  ModalCheckpointBindingFencedError,
-  deleteModalCheckpointSnapshot,
-} from "./modal/checkpoint-binding";
-export {
-  isModalTaskExecStartPreDispatchUnavailableError,
-  isModalCommandStartOutcomeUnknownError,
-  isModalExecAlreadyCompletedError,
-} from "./modal/exec-errors";
-export * from "./modal/lifecycle";
-export type { ModalModuleLoader } from "./modal/module";
-export * from "./modal/orphan-sweep";
-export * from "./modal/registry-images";
-export { installOpenGeniModalSnapshotPolicy } from "./modal/session-policy";
-export * from "./modal/turn-binding";
-
 /** A create with no durable admission callback (cold starts from the viewer,
  * Channel A, rematerialization and rig verification) still takes the bounded
  * path; it simply records nothing before dispatch. */

@@ -3,7 +3,8 @@ import type { ModalSandboxSession } from "@openai/agents-extensions/sandbox/moda
 import { decodeNativeSnapshotRef } from "@opengeni/contracts";
 import type { ModalClient } from "modal";
 import { posix } from "node:path";
-import { type ChannelASession, SandboxChannelAService } from "../../channel-a";
+import { type ChannelASession } from "../../channel-a/types";
+import { SandboxChannelAService } from "../../channel-a";
 import { ModalProcessObservationUnavailableError } from "../../errors";
 import { markTypedExecHandleLoss } from "../../exec-banner";
 import {

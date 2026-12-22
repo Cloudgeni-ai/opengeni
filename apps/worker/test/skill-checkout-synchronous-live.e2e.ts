@@ -37,12 +37,12 @@ import {
   RoutingSandboxSession,
   SandboxChannelAService,
 } from "@opengeni/runtime/sandbox";
+import { parseExecBannerExitCode } from "../../../packages/runtime/src/sandbox/exec-banner";
+import { stripExecBanner } from "../../../packages/runtime/src/sandbox/channel-a/framing";
 import {
-  parseExecBannerExitCode,
-  stripExecBanner,
   type ChannelAExecArgs,
   type ChannelASession,
-} from "../../../packages/runtime/src/sandbox/channel-a";
+} from "../../../packages/runtime/src/sandbox/channel-a/types";
 import type {
   ProviderCommandOutput,
   ProviderCommandPersistence,

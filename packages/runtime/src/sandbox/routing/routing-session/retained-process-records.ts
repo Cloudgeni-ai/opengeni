@@ -1,4 +1,4 @@
-import { isExecSessionLostBanner } from "../../channel-a";
+import { isExecSessionLostBanner } from "../../exec-banner";
 import { parseExecBannerExitCode, parseExecBannerSessionId } from "../../exec-banner";
 import type { ProviderCommandOutput } from "../../provider-command-session";
 import type { SynchronousCommandPage } from "../../synchronous-command";

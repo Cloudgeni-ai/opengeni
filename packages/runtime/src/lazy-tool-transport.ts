@@ -31,36 +31,6 @@ import type { McpToolReference } from "./mcp-model-tool-name";
 import type { ToolSelector } from "./tool-discovery-decision";
 import type { ToolMeaningRanker } from "./tool-discovery-meaning";
 
-export {
-  type ConnectableIntegration,
-  type ConnectableIntegrationLookup,
-  connectableIntegrationsNamedIn,
-  connectableIntegrationNotice,
-  connectableIntegrationsFromCatalogResult,
-  catalogConnectableIntegrationLookup,
-} from "./lazy-tool-transport/connectable-integrations";
-export * from "./lazy-tool-transport/connected-accounts";
-export {
-  isUnlistedDeferredToolName,
-  TOOL_SEARCH_NAME,
-  REPOSITORY_SKILL_READ_TOOL_NAME,
-  isAlwaysVisibleBaseToolName,
-  PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES,
-  isOpeningToolLoadResponse,
-  LOADED_TOOL_CALL_HINT,
-} from "./lazy-tool-transport/constants";
-export * from "./lazy-tool-transport/discovery-card";
-export {
-  restoreGenericDispatchHistory,
-  restoreGenericDispatchHistoryItem,
-  isInternalGenericDispatchRegistrationItem,
-  restoreGenericDispatchHistoryItems,
-  restoreDirectDeferredCallArgumentTypes,
-  transformGenericDispatchResponse,
-} from "./lazy-tool-transport/dispatch-history";
-export { expandInteractionFamilyDisclosures } from "./lazy-tool-transport/family-disclosures";
-export { LazyToolModelProvider } from "./lazy-tool-transport/model";
-
 /** Provider-contained progressive-disclosure strategy for one resolved turn. */
 export type LazyToolTransport = "codex_native" | "openai_native" | "generic_dispatch";
 

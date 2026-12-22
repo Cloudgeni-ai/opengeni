@@ -23,7 +23,7 @@ import {
   workspaceTopLevelExcludeGlobs,
 } from "./workspace-tar-excludes";
 import type { StoredWorkspaceArchive, VerifiedHostWorkspaceArchive } from "./archive-spool";
-import type { ChannelASession } from "./channel-a";
+import type { ChannelASession } from "./channel-a/types";
 import {
   executeSynchronousCommand,
   SynchronousCommandOutcomeUnknownError,

@@ -1,5 +1,5 @@
 import { errorMessage } from "@opengeni/contracts/values";
-import { stripExecBanner } from "../../channel-a";
+import { stripExecBanner } from "../../channel-a/framing";
 import { parseExecResponseBanner } from "../../exec-banner";
 import {
   type MaterializationFailureReason,

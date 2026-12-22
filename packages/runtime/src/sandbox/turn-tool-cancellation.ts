@@ -15,7 +15,7 @@ import {
 import {
   RoutingMutationOutcomeUnknownError,
   renderRoutingMutationOutcomeUnknownToolResult,
-} from "./routing/routing-session";
+} from "./routing/routing-session/errors";
 import { runApplyPatchWithSandboxTiming } from "./routing/tool-call-sandbox-timing";
 import {
   type SecretFilesWriter,
@@ -73,35 +73,6 @@ import {
   secretLeakGuardRunner,
   secretLedgerWriter,
   usesRemoteOperationCancellation,
-} from "./turn-tool-cancellation/types";
-
-export {
-  COMMAND_FINISH_FLOOR_MS,
-  modelWaitMs,
-  looksLikeInputPrompt,
-  execCommandForegroundWait,
-} from "./turn-tool-cancellation/model-wait";
-export {
-  TURN_SCOPED_STEER_GRACE_MS,
-  isTurnShellMarkerPath,
-  cancellableShellCommand,
-  cancellableSynchronousShellCommand,
-  PROCESS_GROUP_STOP_EXIT,
-  processGroupStopCommand,
-} from "./turn-tool-cancellation/shell-scripts";
-export {
-  renderDirectToolFault,
-  ROUTE_MOVED_CALL_NOT_STARTED,
-  isRouteMoveRefusal,
-} from "./turn-tool-cancellation/tool-faults";
-export {
-  type TurnSandboxCommandArgs,
-  type TurnSandboxCommandResult,
-  type TurnSandboxCommandSession,
-  type TurnToolCancellationFence,
-  type TurnToolCancellationController,
-  TurnSandboxCommandCancelledError,
-  type TurnToolCancellationControllerOptions,
 } from "./turn-tool-cancellation/types";
 
 class TurnToolCancellationControllerImpl

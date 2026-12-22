@@ -3,7 +3,7 @@ import {
   boundedStdinReadToFile,
   stdinStagingDirectory,
 } from "../../bounded-stdin-read";
-import type { ChannelASession } from "../../channel-a";
+import type { ChannelASession } from "../../channel-a/types";
 import { parseExecResponseBanner } from "../../exec-banner";
 import {
   shareNativeSynchronousCollection,

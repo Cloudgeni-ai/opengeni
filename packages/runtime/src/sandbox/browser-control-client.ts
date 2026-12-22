@@ -90,62 +90,6 @@ import {
 import { ensureBrowserControlServer } from "./browser-control-server";
 import { type ExposedPortEndpoint, buildStreamUrl } from "./stream-port";
 
-export * from "./browser-control-client/browser-session";
-export * from "./browser-control-client/computer-session";
-export { BROWSER_CONTROL_ADMIN_TOKEN_FILE } from "./browser-control-client/constants";
-export {
-  BrowserControlTransportError,
-  BrowserControlActionDeadlineError,
-  BrowserControlProtocolError,
-  BrowserControlDeadlineError,
-  ComputerFrameEvidenceMismatchError,
-  BrowserControlRequestError,
-  isMissingBrowserControllerSession,
-  type BrowserControlActionReceipt,
-  BrowserControlUnsupportedError,
-} from "./browser-control-client/errors";
-export {
-  validateComputerControlFrameEvidence,
-  decodeComputerControlFrameMetadataHeader,
-} from "./browser-control-client/frames";
-export { privateFileDecoderCommand } from "./browser-control-client/private-files";
-export * from "./browser-control-client/schemas";
-export {
-  type BrowserControlPlacementSession,
-  type ComputerControlFrame,
-  type BrowserControlFrame,
-  type BrowserControlScreenshotOptions,
-  type ComputerControlFrameMetadata,
-  type ComputerFrameEvidenceMismatchReason,
-  type ExpectedComputerFrameEvidence,
-  type PlacementBrowserSessionReference,
-  type PlacementBrowserSession,
-  type PlacementComputerSessionReference,
-  type PlacementComputerSession,
-  type CreatePlacementComputerSessionInput,
-  type CreatePlacementBrowserSessionInput,
-  type PlacementBrowserNetworkRoute,
-  type PlacementBrowserTransport,
-  type BrowserViewGrant,
-  type ComputerViewGrant,
-  type BrowserStateUploadGrant,
-  type BrowserStateDownloadGrant,
-  type RestorePlacementBrowserStateInput,
-  type CapturePlacementBrowserStateInput,
-  type PlacementBrowserStateCaptureReceipt,
-  type PlacementBrowserWorkingCopyAuthority,
-  BROWSER_WORKING_COPY_REFUSALS,
-  type PlacementBrowserWorkingCopyRefusal,
-  BROWSER_WORKING_COPY_ADOPTION_PHASES,
-  type PlacementBrowserWorkingCopyAdoptionPhase,
-  type PlacementBrowserWorkingCopyAdoption,
-  type PlacementBrowserWorkingCopyInspection,
-  type ControllerRequestTracker,
-  type ProvisionBrowserControlClientInput,
-  type ProvisionBrowserControlClientResult,
-} from "./browser-control-client/types";
-export type { BrowserObservationNoticeRequest } from "./browser-control-client/value-checks";
-
 /** Install one placement-stable admin credential and start the pinned
  * controller. With `trackRequest`, provisioning runs as one tracked request
  * that checks before each step it dispatches. */

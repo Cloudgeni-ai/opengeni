@@ -89,7 +89,7 @@ import type {
 } from "./gmail-rest-mcp/types";
 import { gmailToolAvailableOnDeployment, gmailToolSupportsScopes } from "./gmail-rest-tools";
 import { NANGO_PROXY_TRANSPORTS, sendWithCredential } from "./nango-transport";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import { GMAIL_UPDATE_DRAFT_READ } from "./tool-review-known-reads";
 
 export { gmailToolAvailableOnDeployment, gmailToolSupportsScopes } from "./gmail-rest-tools";

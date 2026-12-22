@@ -9,7 +9,7 @@ import {
   RoutingWorkspaceRootChangedError,
   isRoutingMutationOutputRejectedError,
   renderRoutingMutationOutcomeUnknownToolResult,
-} from "../routing/routing-session";
+} from "../routing/routing-session/errors";
 import { runToolCallWithSandboxTiming } from "../routing/tool-call-sandbox-timing";
 import { SynchronousCommandOutcomeUnknownError } from "../synchronous-command";
 import type { FunctionTool, ToolCallDetails } from "./types";

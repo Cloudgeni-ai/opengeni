@@ -2,13 +2,15 @@ import { afterEach, expect, test } from "bun:test";
 import type { ModelRequest } from "@openai/agents";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
-import { AnthropicMessagesModel, claudeReplayScope } from "../src/anthropic-messages";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { claudeReplayScope } from "../src/anthropic-messages/thinking-replay";
 import {
   ANTHROPIC_COMPACTION_TEXT_ONLY_INSTRUCTION,
   ANTHROPIC_COMPACTION_THINKING_HEADROOM_TOKENS,
 } from "../src/anthropic-compaction";
 import { anthropicSearchAccountScope } from "../src/anthropic-web-search";
-import { buildCompactionPromptInput, EmptyCompactionSummaryError } from "../src/context-compaction";
+import { buildCompactionPromptInput } from "../src/compaction/prompt-input";
+import { EmptyCompactionSummaryError } from "../src/compaction/errors";
 import { summarizeForCompaction } from "../src/index";
 import { ARTIFACT_ORIGIN_KEY } from "../src/provider-history-adapter";
 

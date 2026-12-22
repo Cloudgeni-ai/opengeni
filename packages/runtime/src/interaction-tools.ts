@@ -16,32 +16,6 @@ import { addComputerReadingTools } from "./interaction-tools/tools/computer-read
 import { addDiscoveryTool } from "./interaction-tools/tools/discover";
 import { addNativeComputerTools } from "./interaction-tools/tools/native-computer";
 
-export * from "./interaction-tools/computer-apps";
-export type { CreateInteractionAttemptToolsInput } from "./interaction-tools/context";
-export {
-  type CreateFirstPartyInteractionAttemptToolsInput,
-  createFirstPartyInteractionAttemptToolDefinitions,
-} from "./interaction-tools/first-party";
-export { launchCarrier, launchReceiptOnAppWindow } from "./interaction-tools/open-computer";
-export * from "./interaction-tools/request-target";
-export { BROWSER_OPEN_RESULT_GUIDANCE } from "./interaction-tools/schemas/browser-pages";
-export type { InteractionInterventionResume } from "./interaction-tools/schemas/browser-sessions";
-export {
-  type UserSetupCardPoster,
-  type CardRequiredPoster,
-  sandboxCardRequiredRefusal,
-} from "./interaction-tools/setup-refusals";
-export {
-  type InteractionToolErrorResult,
-  interactionToolErrorOutput,
-  secretReferenceToolResult,
-} from "./interaction-tools/tool-errors";
-export {
-  INTERACTION_ATTEMPT_TOOL_NAMES,
-  type InteractionAttemptToolName,
-} from "./interaction-tools/tool-names";
-export { nativeCuaSchema } from "./interaction-tools/tools/native-computer";
-
 export function createInteractionAttemptToolDefinitions(
   input: CreateInteractionAttemptToolsInput,
 ): AttemptToolDefinition[] {

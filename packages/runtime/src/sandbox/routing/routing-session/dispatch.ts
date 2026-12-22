@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { ChannelAPartialMutationError } from "../../channel-a";
+import { ChannelAPartialMutationError } from "../../channel-a/errors";
 import { isCallerPathRejection, isReadOnlyPathProbeMiss } from "../../operation-purpose";
 import {
   ProviderCommandStartOutcomeUnknownError,

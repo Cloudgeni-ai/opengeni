@@ -37,28 +37,6 @@ import { kindToProtocol, randomNonce } from "./session/exec-rules";
 import { channelKey } from "./session/paths";
 import { SELFHOSTED_RELAY_STREAM_PATH, type SelfhostedSessionState } from "./session/types";
 
-export { type SelfhostedApplyDiff, setSelfhostedApplyDiff } from "./session/apply-diff";
-export * from "./session/client";
-export {
-  type SelfhostedImageOutput,
-  SELFHOSTED_DEFAULT_TIMEOUT_MS,
-  SELFHOSTED_BACKGROUND_MAX_YIELD_MS,
-} from "./session/constants";
-export {
-  type SelfhostedEditor,
-  type SelfhostedRelayConfig,
-  SELFHOSTED_RELAY_STREAM_PATH,
-  type SelfhostedOpStreamDeps,
-  type SelfhostedOperationResourcePolicy,
-  type SelfhostedBackgroundCommandAdoption,
-  type SelfhostedOperationAdmission,
-  type SelfhostedSessionDeps,
-  SelfhostedWorkspaceRootChangedError,
-  type SelfhostedExecResult,
-  type SelfhostedExecArgs,
-  type SelfhostedSessionState,
-} from "./session/types";
-
 /**
  * A live selfhosted session — the structural `SandboxSessionLike` surface over a
  * `ControlRpc`. Mirrors Modal's session shape so Channel-A and viewer surfaces

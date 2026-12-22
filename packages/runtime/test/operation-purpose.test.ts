@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { SandboxWorkspaceReadNotFoundError } from "@openai/agents/sandbox";
 import { SandboxFilesystemNotFoundError } from "modal";
 import { runBeforeAgentStartHooks, type SandboxLifecycleHook } from "../src/index";
-import { ChannelANotFoundError } from "../src/sandbox/channel-a";
+import { ChannelANotFoundError } from "../src/sandbox/channel-a/errors";
 import {
   instrumentSandboxClientSessionOperations,
   instrumentSandboxSessionOperations,

@@ -22,7 +22,7 @@ import {
   privateGitIndexCloseCommand,
   privateGitIndexEnvironment,
 } from "../git-capture-reads";
-import { TurnSandboxCommandCancelledError } from "../turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "../turn-tool-cancellation/types";
 import { internalBashCommand, settleConcurrentReads } from "./commands";
 import { ChannelANotFoundError, ChannelAUnavailableError, ChannelAValidationError } from "./errors";
 import { isImagePath, safeInt, sniffBinary } from "./file-kinds";

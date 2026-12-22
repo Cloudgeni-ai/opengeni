@@ -2,17 +2,16 @@ import { expect, test } from "bun:test";
 import { Manifest } from "@openai/agents/sandbox";
 import { ModalSandboxSession } from "@openai/agents-extensions/sandbox/modal";
 import type { ModalRouterProviderCommand } from "@opengeni/contracts";
-import { SandboxChannelAService, type ChannelASession } from "../src/sandbox/channel-a";
-import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal";
+import { SandboxChannelAService } from "../src/sandbox/channel-a";
+import { type ChannelASession } from "../src/sandbox/channel-a/types";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
 import {
   installModalCommandSession,
   type installModalCommandSession as InstallModalCommandSession,
 } from "../src/sandbox/providers/modal-command-session";
-import {
-  RoutingSandboxSession,
-  type RoutingSandboxProviderCallAdmission,
-  type RoutingRetainedProcess,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { type RoutingSandboxProviderCallAdmission } from "../src/sandbox/routing/routing-session/observations";
+import { type RoutingRetainedProcess } from "../src/sandbox/routing/routing-session/types";
 import { DirectSandboxOperationBudget } from "../src/sandbox/direct-operation-budget";
 import { WorkspaceTransferJobs } from "./support/workspace-transfer-fake";
 

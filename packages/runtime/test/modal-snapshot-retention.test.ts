@@ -7,18 +7,17 @@ import { ToolCallError } from "@openai/agents-core";
 import { Manifest, type SandboxSessionLike } from "@openai/agents/sandbox";
 import { testSettings } from "@opengeni/testing/settings";
 import { ModalClient } from "modal";
+import { OpenGeniModalSandboxClient, modalProvider } from "../src/sandbox/providers/modal";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
 import {
-  OpenGeniModalSandboxClient,
-  installOpenGeniModalSnapshotPolicy,
   isModalExecAlreadyCompletedError,
   isModalTaskExecStartPreDispatchUnavailableError,
-  modalProvider,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/exec-errors";
 import { discoverWorkspaceSkills } from "../src/workspace-skills";
 import { SandboxChannelAService } from "../src/sandbox/channel-a";
 import { ModalProcessObservationUnavailableError } from "../src/sandbox/errors";
 import { ModalCommandStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal-command-router-wire";
-import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
 import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
 
 type Persistence = "tar" | "snapshot_filesystem" | "snapshot_directory";
@@ -594,8 +593,9 @@ describe("Opengeni Modal 0.9 snapshot policy", () => {
         throw new Error("decorated stdin must not observe SDK setup aliases");
       };
       await mkdir(join(root, "skills"));
-      const listDir = (withStdin as unknown as import("../src/sandbox/channel-a").ChannelASession)
-        .listDir!;
+      const listDir = (
+        withStdin as unknown as import("../src/sandbox/channel-a/types").ChannelASession
+      ).listDir!;
       await expect(
         listDir({ path: join(root, "skills") }, async (original, args) => {
           runners++;

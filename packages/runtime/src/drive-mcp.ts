@@ -19,7 +19,7 @@ import {
   connectorAttachmentFileName,
   type ConnectorFileMaterializationRequest,
 } from "./connector-attachments";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import {
   NANGO_DRIVE_MAX_DOWNLOAD_BYTES,
   NANGO_DRIVE_MAX_INLINE_BYTES,

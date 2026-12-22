@@ -9,7 +9,7 @@ import {
   anthropicSearchAccountScope,
   isHostedWebSearchTool,
 } from "../anthropic-web-search";
-import { isSessionContextSnapshot } from "../context-compaction";
+import { isSessionContextSnapshot } from "../compaction/items";
 import {
   claudeSignedThinkingBlock,
   opaqueReasoningFingerprint,

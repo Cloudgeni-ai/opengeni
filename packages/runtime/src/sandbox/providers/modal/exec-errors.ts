@@ -1,4 +1,4 @@
-import { isRoutingMutationOutcomeUnknownError } from "../../routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "../../routing/routing-session/errors";
 import {
   ModalCommandStartNotDispatchedError,
   ModalCommandStartPreDispatchUnavailableError,

@@ -27,10 +27,8 @@ import {
 import { normalizeProtocolJsonValue } from "./protocol-json";
 import { mcpResultFromCustomData } from "./mcp-result-custom-data";
 import { mcpElicitationApproval, mcpInputRequestOf } from "./mcp-input-requests";
-import {
-  isInternalGenericDispatchRegistrationItem,
-  isOpeningToolLoadResponse,
-} from "./lazy-tool-transport";
+import { isInternalGenericDispatchRegistrationItem } from "./lazy-tool-transport/dispatch-history";
+import { isOpeningToolLoadResponse } from "./lazy-tool-transport/constants";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
 import { chatOutputTokensWithReasoning } from "./usage-telemetry";
 import { isPreemptedModelResponse } from "./model-preemption";

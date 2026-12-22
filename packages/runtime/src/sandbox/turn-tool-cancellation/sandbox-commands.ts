@@ -1,4 +1,4 @@
-import type { ChannelAExecArgs, ChannelASession } from "../channel-a";
+import type { ChannelAExecArgs, ChannelASession } from "../channel-a/types";
 import {
   hasTypedExecHandleLoss,
   parseExecBannerExitCode,
@@ -10,7 +10,7 @@ import { withPendingCommandSupervision } from "../provider-command-session";
 import {
   RoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
-} from "../routing/routing-session";
+} from "../routing/routing-session/errors";
 import {
   SynchronousCommandOutcomeUnknownError,
   type SynchronousCommandResult,
@@ -290,7 +290,7 @@ export class TurnSandboxCommands extends TurnToolDrain {
       const initialPage = lossless
         ? synchronousCommandPage(
             session as ChannelASession,
-            initialNative as string | import("../channel-a").ChannelAExecResult,
+            initialNative as string | import("../channel-a/types").ChannelAExecResult,
           )
         : null;
       if (useRemoteOpCancellation) {

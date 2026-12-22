@@ -36,54 +36,8 @@ import { stripExecBanner } from "./channel-a/framing";
 import { ModalProcessObservationUnavailableError } from "./errors";
 import { hasTypedExecHandleLoss, isExecSessionLostBanner } from "./exec-banner";
 import { SelfhostedControlError } from "./selfhosted/control-rpc";
-import {
-  TurnSandboxCommandCancelledError,
-  createTurnToolCancellationController,
-} from "./turn-tool-cancellation";
-
-export {
-  isExecSessionLostBanner,
-  parseExecBannerExitCode,
-  parseExecBannerSessionId,
-} from "./exec-banner";
-export type { PrivateGitIndexReport, PrivateGitIndexSkipReason } from "./git-capture-reads";
-export {
-  CODE_SEARCH_RG_MAX_BYTES,
-  type CodeSearchRipgrepOutcome,
-  validateCodeSearchRipgrepArgs,
-} from "./channel-a/code-search";
-export * from "./channel-a/errors";
-export { stripExecBanner } from "./channel-a/framing";
-export { untrackedSnapshotCommand, parseHostPressure } from "./channel-a/git-captures";
-export {
-  parsePorcelainV2,
-  type NumstatEntry,
-  parseNumstatZ,
-  parseUnifiedPatch,
-} from "./channel-a/git-parsing";
-export {
-  REPOSITORY_DISCOVERY_LIMIT,
-  type RepositoryDiscoveryDegradedReason,
-  type RepositoryDiscoveryResult,
-  type HostPressure,
-  type PrivateGitIndex,
-  type GitCaptureStatusResult,
-  type GitCaptureReadOptions,
-} from "./channel-a/git-types";
-export { MAC_HOME_PRIVACY_GUARDED_DIRS, MAC_HOME_FILES_DIRS } from "./channel-a/mac-home";
-export {
-  workspaceTransferStalledMessage,
-  WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS,
-  workspaceTransferUnreachableMessage,
-  WORKSPACE_TRANSFER_LOST_MESSAGE,
-  WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
-} from "./channel-a/transfer-messages";
-export {
-  workspaceFileChangedMessage,
-  WORKSPACE_TRANSFER_STALL_SECONDS,
-} from "./channel-a/transfer-scripts";
-export * from "./channel-a/types";
-export { isDefinitePathNotFoundError, assertSafeRelPath } from "./channel-a/workspace-paths";
+import { TurnSandboxCommandCancelledError } from "./turn-tool-cancellation/types";
+import { createTurnToolCancellationController } from "./turn-tool-cancellation";
 
 export class SandboxChannelAService extends ChannelACodeSearch {
   /** Capability probe — the compact Channel-A projection. */

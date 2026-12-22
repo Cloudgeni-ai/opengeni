@@ -33,13 +33,13 @@ import {
   timeoutAgentError,
 } from "../control-rpc";
 import { GH_WITHOUT_PROXY_ENVIRONMENT, takeGitHubGatewayRequest } from "../github-gateway";
+import { type OpStreamExecClient } from "../op-stream";
+import { type OpStreamOutputFrame } from "../op-stream/types";
 import {
-  type OpStreamExecClient,
-  type OpStreamOutputFrame,
   OpTombstonedError,
   isReleasedOpError,
   runnerFailureToControlError,
-} from "../op-stream";
+} from "../op-stream/errors";
 import { OpStreamUnavailableError } from "../op-transport";
 import type { SelfhostedSession } from "../session";
 import { resolveConnectedMachinePath } from "../workspace-path";

@@ -41,7 +41,7 @@ import { parsedEnvelopeContinuity } from "./provider-continuity";
 import { isProviderSandboxNotFoundError } from "./provider-errors";
 import { assertConsistentSandboxProviderIdentity, readInstanceId } from "./provider-identity";
 import { isProviderApiThrottleError } from "./providers";
-import { ensureModalRegistryImage } from "./providers/modal";
+import { ensureModalRegistryImage } from "./providers/modal/registry-images";
 import type { ModalCreateIntent } from "./providers/modal-create-boundary";
 import { deserializeSandboxSessionStateEnvelope } from "./session-state-entry";
 import {

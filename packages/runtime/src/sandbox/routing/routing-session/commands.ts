@@ -4,7 +4,7 @@ import type {
   ChannelASession,
   SynchronousCommandRunner,
   WorkspaceTransferJobOptions,
-} from "../../channel-a";
+} from "../../channel-a/types";
 import { durableProcessLostResult, hasDurableShellProcesses } from "../../durable-shell-process";
 import { hasTypedExecHandleLoss } from "../../exec-banner";
 import {

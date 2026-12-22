@@ -1,7 +1,11 @@
 import type { RemoteOperationObservation } from "../../op-correlation";
 import type { ControlRpc } from "../control-rpc";
 import type { SelfhostedOpObserver } from "../op-observer";
-import type { OpStreamJournal, OpStreamOutputFrame, OpStreamOutputReceipt } from "../op-stream";
+import type {
+  OpStreamJournal,
+  OpStreamOutputFrame,
+  OpStreamOutputReceipt,
+} from "../op-stream/types";
 import type { OpStreamTransport } from "../op-transport";
 import type { SelfhostedRetryClock } from "../retry-policy";
 

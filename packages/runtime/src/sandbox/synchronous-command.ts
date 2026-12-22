@@ -1,4 +1,4 @@
-import type { ChannelAExecArgs, ChannelAExecResult, ChannelASession } from "./channel-a";
+import type { ChannelAExecArgs, ChannelAExecResult, ChannelASession } from "./channel-a/types";
 import { withNativeSynchronousCommandCollection } from "./native-synchronous-collection";
 import {
   hasTypedExecHandleLoss,

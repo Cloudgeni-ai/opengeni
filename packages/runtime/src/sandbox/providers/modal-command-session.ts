@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { truncateOutput } from "../output-truncation";
-import type { ChannelASession } from "../channel-a";
+import type { ChannelASession } from "../channel-a/types";
 import {
   aliasNativeSynchronousCommandOutput,
   retainSynchronousTerminalProviderPage,

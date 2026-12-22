@@ -3,7 +3,7 @@ import { type ClaudeNativeModelProfile, claudeNativeModelProfile } from "@openge
 import { createHash } from "node:crypto";
 import type { AnthropicRequestError } from "../anthropic-request-error";
 import { anthropicSearchAccountScope } from "../anthropic-web-search";
-import { isCompactionSummary } from "../context-compaction";
+import { isCompactionSummary } from "../compaction/items";
 import { claudeSignedThinkingBlock, claudeThinkingFingerprint } from "../opaque-reasoning-replay";
 import { artifactOrigin } from "../provider-history-adapter";
 import type { ClaudeRequestProvider } from "./request";

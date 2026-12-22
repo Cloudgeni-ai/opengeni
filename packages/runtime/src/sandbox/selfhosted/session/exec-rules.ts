@@ -8,7 +8,7 @@ import {
 } from "@opengeni/agent-proto";
 import { SelfhostedControlError, execDeadlineHint } from "../control-rpc";
 import { selfhostedFaultClass } from "../fault-rendering";
-import { isOpTombstone } from "../op-stream";
+import { isOpTombstone } from "../op-stream/errors";
 import type { OpStreamUnavailableError } from "../op-transport";
 import { decoder } from "./constants";
 import type { SelfhostedExecResult } from "./types";

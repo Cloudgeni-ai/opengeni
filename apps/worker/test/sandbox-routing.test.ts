@@ -93,7 +93,7 @@ import {
   type ModalRouterIdentity,
   type ModalRouterStart,
 } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
-import type { ChannelASession } from "../../../packages/runtime/src/sandbox/channel-a";
+import type { ChannelASession } from "../../../packages/runtime/src/sandbox/channel-a/types";
 import { ProviderCommandInputOutcomeUnknownError } from "../../../packages/runtime/src/sandbox/provider-command-session";
 
 let available = true;

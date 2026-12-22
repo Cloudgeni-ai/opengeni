@@ -10,7 +10,7 @@ import { gitCommandCapture } from "../git-command-capture";
 import {
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
-} from "../routing/routing-session";
+} from "../routing/routing-session/errors";
 import {
   connectedMachineWorkspaceRootsEqual,
   isConnectedMachineAbsolutePath,
@@ -22,7 +22,7 @@ import {
   type SynchronousCommandResult,
   executeSynchronousCommand,
 } from "../synchronous-command";
-import { TurnSandboxCommandCancelledError } from "../turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "../turn-tool-cancellation/types";
 import {
   ChannelAFileSystemRouteChangedError,
   ChannelANotFoundError,

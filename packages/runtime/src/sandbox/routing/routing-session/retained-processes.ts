@@ -1,4 +1,5 @@
-import { isExecSessionLostBanner, stripExecBanner } from "../../channel-a";
+import { isExecSessionLostBanner } from "../../exec-banner";
+import { stripExecBanner } from "../../channel-a/framing";
 import { releaseNativeSynchronousCommandOutput } from "../../native-synchronous-collection";
 import { ProviderCommandInputOutcomeUnknownError } from "../../provider-command-session";
 import { withSecretStdin } from "../../secret-delivery";

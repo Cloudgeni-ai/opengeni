@@ -1,16 +1,14 @@
 import { expect, test } from "bun:test";
 import type { ModalRouterProviderCommand } from "@opengeni/contracts";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 import {
   executeSynchronousCommand,
   observeSynchronousCommand,
   synchronousCommandPage,
   SynchronousCommandOutcomeUnknownError,
 } from "../src/sandbox/synchronous-command";
-import {
-  cancellableSynchronousShellCommand,
-  createTurnToolCancellationController,
-} from "../src/sandbox/turn-tool-cancellation";
+import { cancellableSynchronousShellCommand } from "../src/sandbox/turn-tool-cancellation/shell-scripts";
+import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 import { mcpToolErrorOutput } from "../src/index";
 import {
   synchronousNativeOutputFixture,

@@ -10,7 +10,7 @@ import {
   ModalCommandStartNotDispatchedError,
   ModalCommandStartPreDispatchUnavailableError,
 } from "../providers/modal-command-router-wire";
-import { RoutingMutationOutcomeUnknownError } from "../routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../routing/routing-session/errors";
 import { TurnToolCalls } from "./calls";
 import { retainedProcessSession, shellHelperArgs, shellHelperInput } from "./command-results";
 import { identityGuardScript, safeProcessIdentity } from "./process-identity";

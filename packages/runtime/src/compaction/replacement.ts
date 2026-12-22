@@ -1,3 +1,16 @@
+/**
+ * Portable conversation context compaction, following Codex CLI's local path.
+ *
+ * The checkpoint model sees the current active history plus one fixed
+ * checkpoint prompt, then the active history is rebuilt from the newest real
+ * user/system input messages within one cumulative 20k-token budget plus one summary.
+ * A retained person's message keeps the last reply its own turn gave (matched
+ * by the turn id of each history row, never for the turn running the
+ * compaction), so an answered request never reads as still pending. Other
+ * assistant messages, tool calls/results, and reasoning are removed from the
+ * active model-facing history; retained input images and database audit rows remain.
+ */
+
 import { latestReasoningConfiguration, reasoningConfigurationItem } from "@opengeni/codex";
 import {
   MODEL_ATTACHMENT_CONVERTED_IMAGE_FORMATS_FIELD,

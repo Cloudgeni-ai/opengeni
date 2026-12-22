@@ -32,13 +32,13 @@ import {
   type ChannelARoutedWorkspaceImportBatchRequest,
   type ChannelARoutedWorkspaceImportRequest,
   type ChannelASession,
-  ChannelAUnavailableError,
-  SandboxChannelAService,
   type SynchronousCommandRunner,
   type WorkspaceFileImportReceipt,
   type WorkspaceTransferJobOptions,
   type WorkspaceTransferRunning,
-} from "../channel-a";
+} from "../channel-a/types";
+import { ChannelAUnavailableError } from "../channel-a/errors";
+import { SandboxChannelAService } from "../channel-a";
 import { shareNativeSynchronousCollection } from "../native-synchronous-collection";
 import {
   admittedProviderCommandHandle,
@@ -61,54 +61,6 @@ import {
   writePlacementPrivateOnBackend,
 } from "./routing-session/private-files";
 import type { ResolvedActiveBackend, RoutableBackendSession } from "./routing-session/types";
-
-export {
-  type DefaultBackendLossResult,
-  type RoutingTransitionEvent,
-  RoutingUnsupportedError,
-  RoutingBackendRecoveryRequiredError,
-  RoutingWorkspaceRootChangedError,
-  RoutingActiveRouteChangedError,
-  RoutingMutationOutcomeUnknownError,
-  RoutingMutationOutputRejectedError,
-  isRoutingMutationOutputRejectedError,
-  isRoutingMutationOutcomeUnknownError,
-  RoutingRetainedProcessNotFoundError,
-  renderRoutingMutationOutcomeUnknownToolResult,
-} from "./routing-session/errors";
-export { withRoutingMutationOutputRejectionFence } from "./routing-session/mutation-outcomes";
-export type {
-  RoutingSandboxOperationObservation,
-  RoutingSandboxOperationObserver,
-  RoutingSandboxProviderCallSettle,
-  RoutingSandboxProviderCallAdmission,
-  RoutingSandboxMutationTracker,
-  RoutingSandboxCaptureWaitObserver,
-  RoutingSandboxPhaseOutcome,
-  RoutingSandboxWaitObservation,
-  RoutingSandboxFirstOperationPhase,
-  RoutingSandboxFirstOperationPhaseObservation,
-  RoutingSandboxFirstOperationObservation,
-  RoutingSandboxFirstOperationObserver,
-  RoutingSandboxRoutedOperationObservation,
-  RoutingSandboxRoutedOperationObserver,
-} from "./routing-session/observations";
-export type {
-  RetainedProcessPurpose,
-  RetainedProcessIntent,
-} from "./routing-session/retained-process-records";
-export {
-  type ActivePointer,
-  type RoutableBackendSession,
-  type ResolvedActiveBackend,
-  type RoutingRetainedProcess,
-  type RoutingMutationSettlementResult,
-  type RoutingRetainedProcessAdoption,
-  type RoutingRetainedProcessTerminalProof,
-  type RoutingCommandDispatchOptions,
-  ROUTING_COMMAND_DISPATCH_OPTIONS,
-  type RoutingSandboxSessionDeps,
-} from "./routing-session/types";
 
 /**
  * ONE stable session-shaped object the SDK binds to. Every method re-reads the

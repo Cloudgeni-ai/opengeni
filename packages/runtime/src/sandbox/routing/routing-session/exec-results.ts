@@ -1,4 +1,4 @@
-import { stripExecBanner } from "../../channel-a";
+import { stripExecBanner } from "../../channel-a/framing";
 import { parseExecBannerExitCode, parseExecBannerSessionId } from "../../exec-banner";
 import { positiveProviderSessionId } from "./retained-process-records";
 

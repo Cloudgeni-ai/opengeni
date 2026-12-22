@@ -52,24 +52,6 @@ import type {
 } from "./op-stream/types";
 import { opAckSubject } from "./op-transport";
 
-export {
-  OP_STREAM_DEFAULT_WINDOW_BYTES,
-  OP_STREAM_CAPTURE_BATCH_UNITS,
-  OP_STREAM_ACK_INTERVAL_MS,
-  OP_STREAM_SILENCE_TIMEOUT_MS,
-  OP_STREAM_RECONNECT_HOLD_MS,
-  OP_START_UNANSWERED_MS,
-  OP_START_RESEND_HORIZON_MS,
-} from "./op-stream/constants";
-export * from "./op-stream/control";
-export {
-  isReleasedOpError,
-  isOpTombstone,
-  OpTombstonedError,
-  runnerFailureToControlError,
-} from "./op-stream/errors";
-export * from "./op-stream/types";
-
 /**
  * The per-session op-stream exec client. One instance per `SelfhostedSession`;
  * `exec()` runs one op end-to-end; `finalizeSettledOps()` is the durability hook

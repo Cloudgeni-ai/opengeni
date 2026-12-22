@@ -5,7 +5,10 @@ import {
   ToolGatewaySchemaCompilationError,
 } from "@opengeni/tool-gateway";
 import type { InputWaitYield } from "../input-wait-yield";
-import { type InteractionToolErrorResult, interactionToolErrorOutput } from "../interaction-tools";
+import {
+  type InteractionToolErrorResult,
+  interactionToolErrorOutput,
+} from "../interaction-tools/tool-errors";
 import { isMcpAccountParameterChoiceError } from "../mcp-account-parameters";
 import { isIntegrationInvocationOutcomeUnknownError } from "../mcp/tool-outcomes";
 import { exactErrorMessage } from "../mcp/transport-errors";

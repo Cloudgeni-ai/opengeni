@@ -74,33 +74,6 @@ import { createModelImageSizer } from "./model-image-sizing";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
 import { rememberRefusedOpaqueReasoning } from "./opaque-reasoning-replay";
 
-export {
-  anthropicApiKeyOrder,
-  isAnthropicApiKeyCreditRefusal,
-  ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
-  withAnthropicApiKeyRefusals,
-} from "./anthropic-messages/api-key-credits";
-export {
-  AnthropicProtocolError,
-  AnthropicSchemaEnforcementError,
-  anthropicWritesProgressUpdates,
-  anthropicThinkingIsProgressUpdate,
-  AnthropicStreamInterruptedError,
-  AnthropicProviderRejection,
-} from "./anthropic-messages/errors";
-export * from "./anthropic-messages/messages";
-export { ANTHROPIC_PAUSE_TURN_MAX_REQUESTS } from "./anthropic-messages/paused-turn";
-export { buildAnthropicRequest } from "./anthropic-messages/request";
-export { anthropicToolUseId, anthropicToolName } from "./anthropic-messages/request-content";
-export * from "./anthropic-messages/response";
-export { anthropicSearchResultSources } from "./anthropic-messages/search-results";
-export * from "./anthropic-messages/sse";
-export { FOLDED_SYSTEM_TEXT } from "./anthropic-messages/system-messages";
-export {
-  CLAUDE_REASONING_REPLAY_REJECTED,
-  claudeReplayScope,
-} from "./anthropic-messages/thinking-replay";
-
 /** Native Messages transport; retries are owned by the worker, never hidden here. */
 export class AnthropicMessagesModel implements Model {
   private readonly fallbackSessionId = randomUUID();

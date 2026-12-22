@@ -89,7 +89,8 @@ export {
   type MaterializationVerificationDiagnostic,
 } from "./materialization-verification-error";
 export { sendCommandInput, type CommandInputSession } from "./command-input";
-export { OpStreamExecClient, type OpStreamOutputFrame } from "./selfhosted/op-stream";
+export { OpStreamExecClient } from "./selfhosted/op-stream";
+export { type OpStreamOutputFrame } from "./selfhosted/op-stream/types";
 export {
   replayConnectedCommandOutput,
   connectedCommandExitProof,
@@ -182,34 +183,42 @@ export {
   toolCallCommandNotStartedCallIds,
   withCommandNotStartedCallProof,
 } from "./tool-call-command-not-started";
+export { ensureModalRegistryImage } from "./providers/modal/registry-images";
 export {
-  ensureModalRegistryImage,
   deleteModalCheckpointSnapshot,
   MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
   ModalCheckpointBindingFencedError,
-  inspectModalSandboxLifecycle,
-  isModalTaskExecStartPreDispatchUnavailableError,
-  isModalCommandStartOutcomeUnknownError,
   modalSessionMatchesCheckpointProviderBinding,
-  modalSandboxAttributionEnvironment,
-  modalSandboxAttributionTags,
   resolveModalCheckpointProviderBinding,
-  resolveModalTurnProviderBinding,
-  findModalProviderCreateReceipt,
   resolveModalCheckpointProviderBindingForLiveSandbox,
   resolveModalCheckpointProviderBindingForSession,
+} from "./providers/modal/checkpoint-binding";
+export {
+  inspectModalSandboxLifecycle,
+  findModalProviderCreateReceipt,
+  terminateModalSandboxById,
+} from "./providers/modal/lifecycle";
+export {
+  isModalTaskExecStartPreDispatchUnavailableError,
+  isModalCommandStartOutcomeUnknownError,
+} from "./providers/modal/exec-errors";
+export {
+  modalSandboxAttributionEnvironment,
+  modalSandboxAttributionTags,
+  tagModalSandbox,
+  type ModalSandboxAttribution,
+} from "./providers/modal/attribution";
+export { resolveModalTurnProviderBinding } from "./providers/modal/turn-binding";
+export {
   modalAppHasRunningSandboxes,
   sweepModalOrphanSandboxes,
-  tagModalSandbox,
-  terminateModalSandboxById,
   type LiveModalSandboxLeaseAttribution,
-  type ModalModuleLoader,
-  type ModalCheckpointProviderBinding,
   type ModalOrphanSweepResult,
   type ModalOrphanSweepTermination,
-  type ModalSandboxAttribution,
   type RevalidateModalOrphanTermination,
-} from "./providers/modal";
+} from "./providers/modal/orphan-sweep";
+export { type ModalModuleLoader } from "./providers/modal/module";
+export { type ModalCheckpointProviderBinding } from "@opengeni/contracts";
 export {
   getModalCommandStartInvocation,
   withModalCommandStartSignal,
@@ -274,16 +283,14 @@ export {
   sandboxCommandStdout,
   sandboxCommandStillRunning,
 } from "./command-result";
-export {
-  createTurnToolCancellationController,
-  TurnSandboxCommandCancelledError,
-} from "./turn-tool-cancellation";
+export { createTurnToolCancellationController } from "./turn-tool-cancellation";
+export { TurnSandboxCommandCancelledError } from "./turn-tool-cancellation/types";
 export type {
   TurnSandboxCommandArgs,
   TurnSandboxCommandSession,
   TurnToolCancellationController,
   TurnToolCancellationFence,
-} from "./turn-tool-cancellation";
+} from "./turn-tool-cancellation/types";
 // The Channel-B REAL PTY terminal-server launcher (P5.t). Exec-launched,
 // flock-idempotent twin of ensureDisplayStack; brings up ttyd PTY-over-websocket
 // (bash -l per ws client) on 7681 over the SAME tunnel the desktop noVNC uses.
@@ -309,25 +316,27 @@ export {
   type EnsureBrowserControlServerOptions,
   type EnsureBrowserControlServerResult,
 } from "./browser-control-server";
+export { BROWSER_CONTROL_ADMIN_TOKEN_FILE } from "./browser-control-client/constants";
 export {
-  BROWSER_CONTROL_ADMIN_TOKEN_FILE,
   BrowserControlActionDeadlineError,
-  BrowserControlClient,
   BrowserControlDeadlineError,
   BrowserControlProtocolError,
   BrowserControlRequestError,
-  BrowserControlSessionClient,
   BrowserControlTransportError,
   BrowserControlUnsupportedError,
   ComputerFrameEvidenceMismatchError,
-  decodeComputerControlFrameMetadataHeader,
   isMissingBrowserControllerSession,
-  provisionBrowserControlClient,
+} from "./browser-control-client/errors";
+export { BrowserControlClient, provisionBrowserControlClient } from "./browser-control-client";
+export { BrowserControlSessionClient } from "./browser-control-client/browser-session";
+export {
+  decodeComputerControlFrameMetadataHeader,
   validateComputerControlFrameEvidence,
+} from "./browser-control-client/frames";
+export {
   type BrowserControlPlacementSession,
   type BrowserControlScreenshotOptions,
   type BrowserControlFrame,
-  type BrowserFrameHealthValue,
   type BrowserStateDownloadGrant,
   type BrowserStateUploadGrant,
   type BrowserViewGrant,
@@ -350,7 +359,8 @@ export {
   type ProvisionBrowserControlClientInput,
   type ProvisionBrowserControlClientResult,
   type RestorePlacementBrowserStateInput,
-} from "./browser-control-client";
+} from "./browser-control-client/types";
+export { type BrowserFrameHealthValue } from "./browser-control-client/schemas";
 // Host-owned rotating run credentials. Material lives outside the persisted
 // workspace/manifest and is activated atomically per session generation.
 export {
@@ -515,15 +525,25 @@ export {
 // API constructs one per request around the box it just resumed; no ownership.
 // Agent-loop-free, so the API-direct control plane imports it from this leaf.
 export { SynchronousCommandOutcomeUnknownError } from "./synchronous-command";
+export { SandboxChannelAService } from "./channel-a";
 export {
-  SandboxChannelAService,
+  parseExecBannerSessionId,
+  parseExecBannerExitCode,
+  isExecSessionLostBanner,
+} from "./exec-banner";
+export { type PrivateGitIndexReport, type PrivateGitIndexSkipReason } from "./git-capture-reads";
+export {
   WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
   WORKSPACE_TRANSFER_LOST_MESSAGE,
-  WORKSPACE_TRANSFER_STALL_SECONDS,
   WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS,
   workspaceTransferStalledMessage,
   workspaceTransferUnreachableMessage,
+} from "./channel-a/transfer-messages";
+export {
+  WORKSPACE_TRANSFER_STALL_SECONDS,
   workspaceFileChangedMessage,
+} from "./channel-a/transfer-scripts";
+export {
   WorkspaceTransferGoneError,
   ChannelAPartialMutationError,
   ChannelAValidationError,
@@ -533,20 +553,31 @@ export {
   ChannelAFileSystemRouteChangedError,
   ChannelANotFoundError,
   ChannelAUnsupportedError,
-  stripExecBanner,
-  parseExecBannerSessionId,
-  parseExecBannerExitCode,
-  isExecSessionLostBanner,
-  assertSafeRelPath,
+} from "./channel-a/errors";
+export { stripExecBanner } from "./channel-a/framing";
+export { assertSafeRelPath } from "./channel-a/workspace-paths";
+export {
   parsePorcelainV2,
   parseNumstatZ,
   parseUnifiedPatch,
+  type NumstatEntry,
+} from "./channel-a/git-parsing";
+export {
   REPOSITORY_DISCOVERY_LIMIT,
+  type RepositoryDiscoveryDegradedReason,
+  type RepositoryDiscoveryResult,
+  type HostPressure,
+  type GitCaptureReadOptions,
+  type PrivateGitIndex,
+  type GitCaptureStatusResult,
+} from "./channel-a/git-types";
+export {
   CODE_SEARCH_RG_MAX_BYTES,
-  MAC_HOME_FILES_DIRS,
-  MAC_HOME_PRIVACY_GUARDED_DIRS,
   validateCodeSearchRipgrepArgs,
   type CodeSearchRipgrepOutcome,
+} from "./channel-a/code-search";
+export { MAC_HOME_FILES_DIRS, MAC_HOME_PRIVACY_GUARDED_DIRS } from "./channel-a/mac-home";
+export {
   type ChannelASession,
   type ChannelAExecArgs,
   type ChannelAExecResult,
@@ -561,16 +592,7 @@ export {
   type WorkspaceFileDigestStep,
   type FsWriteFilesRequest,
   type FsWriteFilesResponse,
-  type RepositoryDiscoveryDegradedReason,
-  type RepositoryDiscoveryResult,
-  type HostPressure,
-  type GitCaptureReadOptions,
-  type PrivateGitIndex,
-  type GitCaptureStatusResult,
-  type PrivateGitIndexReport,
-  type PrivateGitIndexSkipReason,
-  type NumstatEntry,
-} from "./channel-a";
+} from "./channel-a/types";
 // Settling an internal file transfer job once its process is gone: the
 // reconciler sweeps the box and records any import's result from its receipt.
 export {
@@ -672,27 +694,30 @@ export {
   type SelfhostedRetryClock,
   type SelfhostedRetryDecision,
 } from "./selfhosted/retry-policy";
+export { SelfhostedSession } from "./selfhosted/session";
 export {
-  SelfhostedSession,
   SelfhostedWorkspaceRootChangedError,
-  SelfhostedSandboxClient,
-  buildSelfhostedBackendSession,
-  setSelfhostedApplyDiff,
-  SELFHOSTED_DEFAULT_TIMEOUT_MS,
   SELFHOSTED_RELAY_STREAM_PATH,
   type SelfhostedSessionState,
   type SelfhostedSessionDeps,
-  type SelfhostedSessionBuild,
   type SelfhostedOperationResourcePolicy,
   type SelfhostedOperationAdmission,
   type SelfhostedRelayConfig,
   type SelfhostedExecArgs,
   type SelfhostedExecResult,
-  type SelfhostedApplyDiff,
   type SelfhostedEditor,
-  type SelfhostedImageOutput,
   type SelfhostedOpStreamDeps,
-} from "./selfhosted/session";
+} from "./selfhosted/session/types";
+export {
+  SelfhostedSandboxClient,
+  buildSelfhostedBackendSession,
+  type SelfhostedSessionBuild,
+} from "./selfhosted/session/client";
+export { setSelfhostedApplyDiff, type SelfhostedApplyDiff } from "./selfhosted/session/apply-diff";
+export {
+  SELFHOSTED_DEFAULT_TIMEOUT_MS,
+  type SelfhostedImageOutput,
+} from "./selfhosted/session/constants";
 export {
   connectedMachinePathWithinRoot,
   connectedMachineWorkspaceRootsEqual,
@@ -777,19 +802,20 @@ export {
 } from "./selfhosted/op-transport";
 export {
   cancelSelfhostedOp,
-  isOpTombstone,
+  querySelfhostedOp,
+  releaseSelfhostedOpOutput,
+  type ExactSelfhostedOpControlInput,
+} from "./selfhosted/op-stream/control";
+export { isOpTombstone } from "./selfhosted/op-stream/errors";
+export {
   OP_STREAM_ACK_INTERVAL_MS,
   OP_STREAM_DEFAULT_WINDOW_BYTES,
   OP_STREAM_RECONNECT_HOLD_MS,
   OP_STREAM_SILENCE_TIMEOUT_MS,
   OP_START_RESEND_HORIZON_MS,
   OP_START_UNANSWERED_MS,
-  querySelfhostedOp,
-  releaseSelfhostedOpOutput,
-  type ExactSelfhostedOpControlInput,
-  type OpStreamExecOutcome,
-  type OpStreamJournal,
-} from "./selfhosted/op-stream";
+} from "./selfhosted/op-stream/constants";
+export { type OpStreamExecOutcome, type OpStreamJournal } from "./selfhosted/op-stream/types";
 // The durable op-id correlation seam (B1): the runtime barrel BINDS it around
 // the SDK shell tool; the sandbox leaf READS it when minting op ids.
 export { nextDurableOpId, runWithToolCallCorrelation, sanitizeOpIdToken } from "./op-correlation";
@@ -821,20 +847,29 @@ export {
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
   RoutingMutationOutputRejectedError,
-  withRoutingMutationOutputRejectionFence,
   RoutingBackendRecoveryRequiredError,
   RoutingMutationOutcomeUnknownError,
   renderRoutingMutationOutcomeUnknownToolResult,
   RoutingRetainedProcessNotFoundError,
-  RoutingSandboxSession,
   RoutingWorkspaceRootChangedError,
   RoutingActiveRouteChangedError,
   RoutingUnsupportedError,
-  type ActivePointer,
   type DefaultBackendLossResult,
+  type RoutingTransitionEvent,
+} from "./routing/routing-session/errors";
+export { withRoutingMutationOutputRejectionFence } from "./routing/routing-session/mutation-outcomes";
+export { RoutingSandboxSession } from "./routing/routing-session";
+export {
+  type ActivePointer,
   type RoutableBackendSession,
   type ResolvedActiveBackend,
   type RoutingMutationSettlementResult,
+  type RoutingRetainedProcess,
+  type RoutingRetainedProcessAdoption,
+  type RoutingRetainedProcessTerminalProof,
+  type RoutingSandboxSessionDeps,
+} from "./routing/routing-session/types";
+export {
   type RoutingSandboxFirstOperationObservation,
   type RoutingSandboxFirstOperationObserver,
   type RoutingSandboxFirstOperationPhase,
@@ -846,12 +881,7 @@ export {
   type RoutingSandboxCaptureWaitObserver,
   type RoutingSandboxPhaseOutcome,
   type RoutingSandboxWaitObservation,
-  type RoutingRetainedProcess,
-  type RoutingRetainedProcessAdoption,
-  type RoutingRetainedProcessTerminalProof,
-  type RoutingSandboxSessionDeps,
-  type RoutingTransitionEvent,
-} from "./routing/routing-session";
+} from "./routing/routing-session/observations";
 export {
   runToolCallWithSandboxTiming,
   takeToolCallSandboxTiming,

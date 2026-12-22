@@ -1,9 +1,9 @@
 import type { SecretResolver } from "@opengeni/contracts";
-import type { ChannelAExecArgs, ChannelASession } from "../channel-a";
+import type { ChannelAExecArgs, ChannelASession } from "../channel-a/types";
 import type { CredentialEnvironment } from "../credential-profile-delivery";
 import type { RemoteOperationControl, RemoteOperationObservation } from "../op-correlation";
 import type { PendingCommandSupervision } from "../provider-command-session";
-import type { RoutingCommandDispatchOptions } from "../routing/routing-session";
+import type { RoutingCommandDispatchOptions } from "../routing/routing-session/types";
 import type { SecretFilesWriter } from "../secret-delivery";
 import {
   SECRET_LEAK_SCAN_DEADLINE_SECONDS,

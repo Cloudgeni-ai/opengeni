@@ -3,7 +3,7 @@ import type { ModalRouterProviderCommand } from "@opengeni/contracts";
 import { ModalCommandControl } from "../../../packages/runtime/src/sandbox/providers/modal-command-control";
 import { MODAL_ROUTER_READ_PAGE_BYTES as PAGE } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
 import { installModalCommandSession } from "../../../packages/runtime/src/sandbox/providers/modal-command-session";
-import type { ChannelASession } from "../../../packages/runtime/src/sandbox/channel-a";
+import type { ChannelASession } from "../../../packages/runtime/src/sandbox/channel-a/types";
 import type { ProviderCommandSession } from "../../../packages/runtime/src/sandbox/provider-command-session";
 import {
   RETAINED_PROCESS_OUTPUT_DRAIN_MAX_READS,

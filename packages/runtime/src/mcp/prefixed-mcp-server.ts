@@ -26,7 +26,7 @@ import {
   ConnectorAttachmentTransferError,
   projectConnectorAttachmentTransfers,
 } from "../connector-attachments";
-import { estimateSerializedValueTokens } from "../context-compaction";
+import { estimateSerializedValueTokens } from "../compaction/token-estimates";
 import {
   GOAL_COMPLETE_REPLY_NOT_DELIVERED,
   type InputWaitRequest,
