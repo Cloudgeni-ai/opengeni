@@ -36,6 +36,9 @@ export const WorkspaceWebhookEventType = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceWebhookEventType = z.infer<typeof WorkspaceWebhookEventType>;
 
+/** How many webhooks an organization may have. */
+export const ORGANIZATION_WEBHOOK_LIMIT_PER_ORGANIZATION = 10;
+
 /** Scoping convenience, never authority. Null means all non-personal workspaces. */
 export const IntegrationWorkspaceFilter = /* @__PURE__ */ defineSchema(() =>
   z
