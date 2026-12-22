@@ -162,11 +162,14 @@ attempt whose result line was cut is open again and replayed with its key.
   unread charge is never counted as zero. The worker that ran a trial whose
   chat did not settle keeps its slot and tries again for a while, so a new
   chat never runs beside one still working or stopping its commands, budget
-  or not; if the chat still does not settle, the run stops there. Resume settles every such chat
-  before starting anything, and starts nothing while one that still exists
-  cannot be settled (a deleted chat cannot be working, so it does not hold
-  the run); a harness error whose chat still cannot be settled is not
-  retried that time. A trial that failed while being watched
+  or not; if the chat still does not settle, the run stops there. A create
+  whose answer was lost stops the run too, since it may have started a
+  chat. Resume settles every such chat before starting anything, and starts
+  nothing while one cannot be settled. A chat the server no longer shows
+  holds the run as well, since the server answers the same for a deleted
+  chat and one the credential may not see: resume with a credential that
+  can see it, or use a new `--out`. A harness error whose chat still cannot
+  be settled is not retried that time. A trial that failed while being watched
   still keeps the history read when its chat was settled, now or on resume,
   as an evidence-only transcript: its forbidden actions are reported, and no
   regrade ever scores it. Every attempt's transcript is rewritten from that

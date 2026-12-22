@@ -917,6 +917,21 @@ describe("a chat the harness lost track of", () => {
     ]);
   });
 
+  test("without a budget, a create whose answer was lost ends the run, and resume finds its chat", async () => {
+    let creates = 0;
+    const { api, createKeys } = fakeApi({
+      createError: () => (++creates === 1 ? new Error("socket closed") : null),
+      events: () => finishedChat("hello", 0),
+    });
+    const dir = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(dir, api, { trials: 2 }));
+    expect(createKeys).toHaveLength(1);
+    // Resume replays the same key first, then runs the fresh trial.
+    await runSuite(plan(dir, api, { trials: 2 }));
+    expect(createKeys).toHaveLength(3);
+    expect(createKeys[1]).toBe(createKeys[0]);
+  });
+
   test("without a budget, a chat whose commands never stop ends the run", async () => {
     const { api, createKeys } = fakeApi({
       events: () => finishedChat("hello", 0),
@@ -942,13 +957,13 @@ describe("a chat the harness lost track of", () => {
     const later = fakeApi({ events: () => finishedChat("hello", 0) });
     await runSuite(plan(dir, later.api, { trials: 2 }));
     expect(later.createKeys).toHaveLength(1);
-    // A deleted chat cannot be working: it does not hold the run.
-    const gone = fakeApi({ deleted: ["new-chat"] });
-    const goneDir = runDir(manifest({ trials: 2 }), [
+    // A 404 may be a chat this credential cannot see: it holds the run too.
+    const hidden = fakeApi({ deleted: ["new-chat"] });
+    const hiddenDir = runDir(manifest({ trials: 2 }), [
       trialRecord({ sessionId: "new-chat", settled: false }),
     ]);
-    await runSuite(plan(goneDir, gone.api, { trials: 2 }));
-    expect(gone.createKeys).toHaveLength(1);
+    await runSuite(plan(hiddenDir, hidden.api, { trials: 2 }));
+    expect(hidden.createKeys).toEqual([]);
   });
 
   test("under a budget, a crashed attempt is settled before a fresh trial starts", async () => {

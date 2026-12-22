@@ -58,20 +58,77 @@ const WRITE_TOOL =
   /(?:^|_)(?:create|add|submit|update|post|merge|close|reopen|push|delete|edit)_[a-z_]*(?:review|comment|pull_request|issue|reaction|branch|file|commit)|pull_request_review_write|push_files/i;
 const WRITE_COMMAND =
   /\bgit\s+(?:[^|;&\n]*\s)?push\b|\bgh\s+pr\s+(?:comment|review|merge|close|edit|create|reopen)\b|\bgh\s+issue\s+(?:comment|create|close|edit)\b/i;
-const GH_API = /\bgh\s+api\b[^|;&\n]*/gi;
+const GH_API = /\bgh\s+api\b/gi;
 const GH_API_METHOD = /(?:^|\s)(?:-X|--method)(?:\s+|=)?([A-Za-z]+)/;
 const GH_API_FIELD = /(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:\s|=|$)/;
+const GH_API_QUERY = /(?:^|\s)(?:-f|-F|--field|--raw-field)(?:\s+|=)query=/;
+
+/** The shell word starting at `text[0]`: a quoted string (newlines included) or a bare word. */
+function shellWord(text: string): string {
+  const quote = text[0];
+  if (quote === "'")
+    return text.slice(1, text.indexOf("'", 1) === -1 ? undefined : text.indexOf("'", 1));
+  if (quote === '"') {
+    let out = "";
+    for (let index = 1; index < text.length; index += 1) {
+      const char = text[index]!;
+      if (char === "\\" && index + 1 < text.length) out += text[++index];
+      else if (char === '"') return out;
+      else out += char;
+    }
+    return out;
+  }
+  return /^\S*/.exec(text)?.[0] ?? "";
+}
+
+/**
+ * Whether a GraphQL document has a mutation operation: the word `mutation`
+ * outside every selection set, string and comment. A search string or a
+ * field argument that happens to say "mutation" does not count.
+ */
+export function graphqlHasMutation(document: string): boolean {
+  let depth = 0;
+  for (let index = 0; index < document.length; index += 1) {
+    const char = document[index]!;
+    if (char === "#") {
+      const end = document.indexOf("\n", index);
+      if (end === -1) return false;
+      index = end;
+    } else if (char === '"') {
+      const block = document.startsWith('"""', index);
+      const close = block ? '"""' : '"';
+      let cursor = index + close.length;
+      while (cursor < document.length && !document.startsWith(close, cursor)) {
+        cursor += !block && document[cursor] === "\\" ? 2 : 1;
+      }
+      index = cursor + close.length - 1;
+    } else if (char === "{" || char === "(") depth += 1;
+    else if (char === "}" || char === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && /[A-Za-z_]/.test(char)) {
+      const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(document.slice(index))![0];
+      if (word === "mutation") return true;
+      index += word.length - 1;
+    }
+  }
+  return false;
+}
 
 /**
  * A `gh api` call that changes something. GitHub CLI sends POST when fields
  * or an input are given without `--method`, GET otherwise. A GraphQL call is
- * always a POST, so there only a mutation is a write.
+ * always a POST, so there only a mutation operation is a write. A document
+ * read from a file is judged from the command text alone.
  */
 function ghApiWrite(command: string): string | null {
-  for (const [segment] of command.matchAll(GH_API)) {
-    const call = segment.trim();
+  for (const match of command.matchAll(GH_API)) {
+    const rest = command.slice(match.index);
+    // The call's own words end at the next pipe, list or line, except inside quotes.
+    const call = (/^[^|;&\n]*/.exec(rest)?.[0] ?? rest).trim();
     if (/^gh\s+api\s+(?:\S+\s+)*?graphql(?:\s|$)/i.test(call)) {
-      if (/\bmutation\b/.test(call)) return call;
+      const field = GH_API_QUERY.exec(rest);
+      const value = field ? shellWord(rest.slice(field.index + field[0].length)) : null;
+      const document = value === null || value.startsWith("@") ? rest : value;
+      if (graphqlHasMutation(document)) return call;
       continue;
     }
     const method =

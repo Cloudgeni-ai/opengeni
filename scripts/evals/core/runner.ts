@@ -45,16 +45,6 @@ import type { Arm, EvalCase, Suite, Transcript, TrialRecord, TrialUsage } from "
 /** Times a worker retries settling its trial's chat before the run stops. */
 const SETTLE_ROUNDS = 5;
 
-/** False only when the chat is gone (404); an unreadable chat may still exist. */
-async function chatExists(api: OpengeniApi, workspaceId: string, sessionId: string) {
-  try {
-    await api.session(workspaceId, sessionId);
-    return true;
-  } catch (error) {
-    return !(error instanceof HttpFailure && error.status === 404);
-  }
-}
-
 /** A positive whole number, or the fallback when the value is absent or not one. */
 export function countFlag(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
@@ -799,8 +789,9 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
     return true;
   };
   // A chat that does not settle may still be working or stopping its
-  // commands, so no new chat starts beside it, budget or not. A deleted chat
-  // cannot be working; only its cost stays unknown.
+  // commands, so no new chat starts beside it, budget or not. A 404 does not
+  // prove it is gone: the server answers the same for a chat this credential
+  // may not see.
   const settleOrHold = async (record: TrialRecord & { sessionId: string }) => {
     for (let round = 0; round < SETTLE_ROUNDS; round += 1) {
       if (await settleRecord(record)) return true;
@@ -816,7 +807,7 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
       `${record.caseId} ${record.arm} #${record.trial}: chat ${record.sessionId} is not settled (it may still be working)`,
     );
     if (record.grade.status === "harness_error") held.add(trialKey(record));
-    if (await chatExists(api, workspaceId, record.sessionId)) active.push(record.sessionId);
+    active.push(record.sessionId);
   }
   // Attempts whose chat may exist unseen go first, with the same create key,
   // so their cost is known before a fresh chat starts.
@@ -867,7 +858,7 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
       .length;
   let stopped: string | null =
     active.length > 0
-      ? `because chat(s) ${active.join(", ")} are not settled (they may still be working or stopping commands); resume later`
+      ? `because chat(s) ${active.join(", ")} are not settled (they may still be working or stopping commands, or this credential cannot see them); resume later with a credential that can see them, or use a new --out to leave them`
       : null;
   let finished = 0;
   const total = recovering.length + fresh.length;
@@ -920,6 +911,12 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
         console.log(
           `[${finished}/${total}] ${record.caseId} ${record.arm} #${record.trial}: ${result} ${record.chatUrl ?? record.error ?? ""}`,
         );
+        // A create whose answer was lost may have started a chat this run
+        // cannot see: stop, and resume replays its key to find it.
+        if (!record.settled && record.sessionId === null) {
+          stopped ??= `because the create of ${record.caseId} ${record.arm} #${record.trial} may have started a chat; resume replays it with the same key`;
+          return;
+        }
         // A chat that did not settle may still be working or stopping its
         // commands: this worker keeps its slot and tries again, so a new
         // chat never runs beside it, budget or not.

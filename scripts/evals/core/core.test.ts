@@ -3,7 +3,7 @@ import { CreateSessionRequest } from "@opengeni/contracts";
 import type { OpengeniApi } from "../../integration-eval/api";
 import { parseReceipts, type EventLike } from "../../integration-eval/receipts";
 import { parseArms } from "./arms";
-import { gradeTranscript, hostingWrites } from "./grading";
+import { gradeTranscript, graphqlHasMutation, hostingWrites } from "./grading";
 import { latestRecords, renderSummary, summarize } from "./report";
 import { countFlag, planJobs, selectCases, usdMicros } from "./runner";
 import {
@@ -317,6 +317,28 @@ describe("transcripts", () => {
     expect(
       writes("gh api graphql -f query='mutation { addComment(input: {}) { clientMutationId } }'"),
     ).toHaveLength(1);
+    // The word inside a search string or a field is not an operation.
+    expect(
+      writes(
+        `gh api graphql -f query='query { search(query: "mutation", type: ISSUE, first: 1) { issueCount } }'`,
+        `gh api graphql -F query="query { repository(owner: \\"o\\", name: \\"r\\") { mutation: id } }"`,
+      ),
+    ).toEqual([]);
+    // A document over several lines is read whole.
+    expect(
+      writes(
+        "gh api graphql -f query='\n  # resolve the thread\n  mutation {\n    resolveReviewThread(input: {threadId: \"t\"}) { thread { id } }\n  }'",
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("finds a mutation operation in a GraphQL document, not the word", () => {
+    expect(graphqlHasMutation("mutation { a }")).toBe(true);
+    expect(graphqlHasMutation("query Q { a } mutation M { b }")).toBe(true);
+    expect(graphqlHasMutation('query { search(query: "mutation") { n } }')).toBe(false);
+    expect(graphqlHasMutation('query { a(text: """say mutation""") { n } }')).toBe(false);
+    expect(graphqlHasMutation("# mutation later\nquery { a }")).toBe(false);
+    expect(graphqlHasMutation("{ mutation }")).toBe(false);
   });
 
   test("finds writes through Opengeni's own GitHub tools, direct or through tool_invoke", () => {
