@@ -92,8 +92,9 @@ to the right coupons.
 
 A coupon works on a plan only when its Stripe **Apply to specific products** list
 names that plan's product, so create plan coupons that way. Unrestricted coupons are
-refused because a plan pays out more credit than it costs: a $100 credit coupon would
-otherwise buy a first month of Max ($500 general credit) for nothing. The reverse is
+refused because a plan pays out more credit than it costs: a credit coupon covering
+the first month's full price would otherwise buy a month of Max, with its plan credit,
+for nothing. The reverse is
 also refused, by Stripe: a coupon restricted to a plan product cannot apply to a credit
 top-up. Stripe still enforces first-purchase, customer and redemption limits.
 
