@@ -148,7 +148,11 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the shared session view's guided setup card and review (job
     // sources, cloud lines, plan, run now) and the agent setup SDK calls (#8916).
     // Measured again on 15 Dec 2026 with #8971's card checkout.
-    measured: { raw: 5_419_251, gzip: 1_597_778, files: 156 },
+    // 22 Dec 2026: the largest chat hooks and pages became named hooks, whose
+    // property names stay in the bundle: about 68 KB raw (18 KB gzip) here and
+    // on the new-chat page, while the first load every page shares is 42 KB raw
+    // (13 KB gzip) smaller.
+    measured: { raw: 5_499_780, gzip: 1_604_165, files: 153 },
   },
   {
     name: "new chat in a workspace",
@@ -158,8 +162,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "src/routes/session-route.tsx",
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
-    // 19 Dec 2026: fits main 1525a248's measurement.
-    measured: { raw: 5_705_963, gzip: 1_691_895, files: 176 },
+    // 22 Dec 2026: as chat opened directly, the named hooks.
+    measured: { raw: 5_832_826, gzip: 1_712_238, files: 173 },
   },
   {
     name: "sign-in page",
