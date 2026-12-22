@@ -1,4 +1,4 @@
-import { artifactsMessages } from "./en/artifacts";
+import { artifactsMessages } from "./en/files-and-apps";
 import { automationsMessages } from "./en/automations";
 import { browserAndComputerMessages } from "./en/browser-and-computer";
 import { commonMessages } from "./en/common";
