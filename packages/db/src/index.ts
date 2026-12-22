@@ -42545,7 +42545,10 @@ async function sessionFailureDiagnostics(
       then ${schema.sessionEvents.payload}->'providerRecoveryCount' else 'null'::jsonb end,
     'quotaScope', case when jsonb_typeof(${schema.sessionEvents.payload}->'quotaScope') = 'string'
       and ${schema.sessionEvents.payload}->>'quotaScope' in ('daily', 'monthly', 'credits', 'quota')
-      then ${schema.sessionEvents.payload}->'quotaScope' else 'null'::jsonb end)`;
+      then ${schema.sessionEvents.payload}->'quotaScope' else 'null'::jsonb end,
+    'failureOrigin', case when jsonb_typeof(${schema.sessionEvents.payload}->'failureOrigin') = 'string'
+      and ${schema.sessionEvents.payload}->>'failureOrigin' in ('platform', 'customer_provider', 'customer_plan', 'customer_tool_server')
+      then ${schema.sessionEvents.payload}->'failureOrigin' else 'null'::jsonb end)`;
   const latest = async (type: string) => {
     const [row] = await db
       .select({
@@ -42561,11 +42564,14 @@ async function sessionFailureDiagnostics(
       .orderBy(desc(schema.sessionEvents.sequence))
       .limit(1);
     if (!row) return null;
-    // The closed exhausted-provider-quota marker is projected only as one of
-    // its four literal values, so it adds no unbounded text.
+    // The closed exhausted-provider-quota marker and failure origin are
+    // projected only as their literal values, so they add no unbounded text.
     const payload: Record<string, unknown> = {
       providerRecoveryCount: row.payload.providerRecoveryCount,
       ...(typeof row.payload.quotaScope === "string" ? { quotaScope: row.payload.quotaScope } : {}),
+      ...(typeof row.payload.failureOrigin === "string"
+        ? { failureOrigin: row.payload.failureOrigin }
+        : {}),
     };
     const truncatedFields: string[] = [];
     for (const field of diagnosticFields) {

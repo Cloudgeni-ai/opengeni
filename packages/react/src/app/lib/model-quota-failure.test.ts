@@ -157,6 +157,23 @@ test("a legacy exhausted overload without a recorded route keeps the classified 
   );
 });
 
+test("a reopened chat keeps the failure origin from the detail read", () => {
+  const summary = summarizeSessionFailure([], "failed", {
+    eventId: "00000000-0000-4000-8000-000000000001",
+    sequence: 4,
+    turnId: null,
+    occurredAt: "2026-12-22T00:00:00.000Z",
+    payload: {
+      error: "This model connection changed; reconnect and select its model",
+      code: "model_unavailable",
+      failureOrigin: "customer_provider",
+    },
+  });
+  expect(summary.failureCode).toBe("model_unavailable");
+  expect(summary.failureOrigin).toBe("customer_provider");
+  expect(failedSessionCopy(summary, false, false, true).unavailableModel).toBe(true);
+});
+
 test("a coded monthly limit reads as a sentence; the recorded limit stays behind Details", () => {
   for (const [code, error, headline] of [
     [
