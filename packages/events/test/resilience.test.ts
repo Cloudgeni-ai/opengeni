@@ -247,11 +247,12 @@ describe("a cluster route change recovers like a reconnect", () => {
       cluster: "opengeni",
       connect_urls: BOTH,
     },
-    overrides: { settleMs?: number; partitionMs?: number } = {},
+    overrides: { settleMs?: number; partitionMs?: number; clusterSize?: number } = {},
   ) {
     const info: { cluster?: string; connect_urls?: string[] } = { ...initial };
     const statuses = controllableStatusFeed();
     const warnings: Array<{ message: string; attributes: Record<string, unknown> }> = [];
+    const debugs: string[] = [];
     const causes: string[] = [];
     const clusterServers: number[] = [];
     const publications: Array<{ subject: string; reply?: string }> = [];
@@ -260,10 +261,12 @@ describe("a cluster route change recovers like a reconnect", () => {
     const bus = await createNatsEventBus("nats://route-change.test:4222", undefined, {
       routeRecoverySettleMs: overrides.settleMs ?? 20,
       partitionRecoveryMs: overrides.partitionMs ?? 60_000,
+      ...(overrides.clusterSize ? { clusterSize: overrides.clusterSize } : {}),
       random: () => 0,
       onRecovery: ({ cause }) => causes.push(cause),
       onClusterServers: (servers) => clusterServers.push(servers),
       logger: {
+        debug: (message: string) => debugs.push(message),
         warn: (message: string, attributes?: Record<string, unknown>) =>
           warnings.push({ message, attributes: attributes ?? {} }),
       } as never,
@@ -309,6 +312,7 @@ describe("a cluster route change recovers like a reconnect", () => {
       statuses,
       advertise,
       warnings,
+      debugs,
       causes,
       clusterServers,
       observed,
@@ -456,11 +460,16 @@ describe("a cluster route change recovers like a reconnect", () => {
     );
     expect(fixture.clusterServers).toEqual([3]);
     await fixture.advertise(["10.0.0.1:4222", "10.0.0.2:4222"]);
-    await waitFor(() => fixture.causes.filter((cause) => cause === "partition").length >= 3);
+    await waitFor(() => fixture.causes.filter((cause) => cause === "partition").length >= 5);
     expect(fixture.causes).toContain("route_change");
     expect(fixture.clusterServers).toEqual([3, 2]);
+    // A drain misses a server for a while: logged quietly at first, and as a
+    // warning only once the shortfall outlasts a few catch-ups.
     expect(
-      fixture.warnings.filter((warning) => warning.message.includes("missing routes to peers")),
+      fixture.debugs.filter((message) => message.includes("missing routes to peers")),
+    ).toHaveLength(1);
+    expect(
+      fixture.warnings.filter((warning) => warning.message.includes("still missing routes")),
     ).toHaveLength(1);
 
     await fixture.advertise(["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222"]);
@@ -505,6 +514,76 @@ describe("a cluster route change recovers like a reconnect", () => {
     await Bun.sleep(80);
     expect(fixture.observed).toEqual([]);
     expect(fixture.causes).toEqual([]);
+  });
+
+  test("a configured cluster size catches up from the start and ignores a passing extra server", async () => {
+    const THREE = ["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222"];
+    const partitions = (fixture: { causes: string[] }) =>
+      fixture.causes.filter((cause) => cause === "partition").length;
+    // A process that starts while one route never formed.
+    const fresh = await routeBus(
+      { cluster: "opengeni", connect_urls: ["10.0.0.1:4222", "10.0.0.2:4222"] },
+      { partitionMs: 10, clusterSize: 3 },
+    );
+    await waitFor(() => partitions(fresh) >= 2);
+    await fresh.advertise(THREE);
+    await Bun.sleep(5);
+    const settled = partitions(fresh);
+    await Bun.sleep(60);
+    expect(partitions(fresh)).toBe(settled);
+    await fresh.bus.close();
+
+    // A fourth server seen briefly (old and new pod during a replacement)
+    // doesn't make a healthy three-server cluster look partitioned.
+    const sized = await routeBus(
+      { cluster: "opengeni", connect_urls: [...THREE, "10.0.0.4:4222"] },
+      { partitionMs: 10, clusterSize: 3 },
+    );
+    await sized.advertise(THREE);
+    await Bun.sleep(80);
+    expect(partitions(sized)).toBe(0);
+    await sized.bus.close();
+  });
+
+  test("a reconnect to a server still missing peers keeps catching up", async () => {
+    const fixture = await routeBus(
+      { cluster: "opengeni", connect_urls: ["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222"] },
+      { partitionMs: 10 },
+    );
+    fixture.statuses.push("disconnect");
+    // The new server never formed its route to the third one.
+    fixture.info.connect_urls = ["10.0.0.1:4222", "10.0.0.2:4222"];
+    fixture.statuses.push("reconnect");
+    await waitFor(() => fixture.causes.filter((cause) => cause === "partition").length >= 2);
+    await fixture.bus.close();
+  });
+
+  test("nothing catches up while the connection is down", async () => {
+    const fixture = await routeBus(
+      { cluster: "opengeni", connect_urls: ["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222"] },
+      { partitionMs: 10 },
+    );
+    await fixture.advertise(["10.0.0.1:4222", "10.0.0.2:4222"]);
+    fixture.statuses.push("disconnect");
+    await Bun.sleep(5);
+    const before = fixture.observed.length;
+    await Bun.sleep(80);
+    expect(fixture.observed.length).toBe(before);
+    fixture.statuses.push("reconnect");
+    await waitFor(() => fixture.observed.length > before);
+    expect(fixture.causes).toContain("reconnect");
+    await fixture.bus.close();
+  });
+
+  test("a route change during a reconnect's follow-up is counted once", async () => {
+    const fixture = await routeBus(undefined, { settleMs: 30 });
+    fixture.statuses.push("disconnect");
+    fixture.statuses.push("reconnect");
+    await Bun.sleep(5);
+    await fixture.advertise(["10.0.0.1:4222"]);
+    await Bun.sleep(250);
+    expect(fixture.causes).toEqual(["reconnect", "route_change"]);
+    await fixture.bus.close();
   });
 
   test("a recovering request resends after a route change", async () => {

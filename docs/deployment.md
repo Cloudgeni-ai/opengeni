@@ -4705,6 +4705,9 @@ The runtime secret must provide values such as:
 - `OPENGENI_TEMPORAL_TLS_ENABLED=true` for server-auth TLS without an API key
 - optional `OPENGENI_TEMPORAL_TLS_SERVER_NAME`, `OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64`, and the paired `OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64` / `OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64` for custom SNI, CA roots, or mTLS; any of these TLS materials also enables TLS
 - `OPENGENI_NATS_URL` when not using in-cluster NATS
+- optional `OPENGENI_NATS_CLUSTER_SIZE` (positive integer) on the API and
+  workers when NATS runs as a cluster, for example `3` with
+  `deploy/stacks/official-nats.ha.values.yaml` (see "Clustered NATS")
 - `OPENGENI_STARTUP_DEPENDENCY_RETRY_*` when dependencies need longer startup windows
 - optional `OPENGENI_WORKSPACE_CONTROL_LOCK_TIMEOUT_MS` (positive integer milliseconds, default `20000`): how long one HTTP-originated session/workspace mutation may wait to enter the workspace control prefix before the API answers the retryable 503 `WORKSPACE_CONTROL_BUSY`; the API validates it at boot and worker settlement never uses it. `generateRuntimeArtifacts` carries it into `runtime.env` only when set
 - `OPENGENI_OPENAI_API_KEY` or Azure OpenAI equivalents
@@ -4921,18 +4924,23 @@ catch-up runs one to two seconds after the last change (jittered per process,
 backing off while a route keeps flapping), and once more after a reconnect,
 when the servers have exchanged subscriptions. Each API process runs at most 8
 catch-up reads at once, so the wave leaves database connections for requests.
-While the connected server still misses peers it advertised before, the
-process catches up every 15 to 30 seconds until they return; after 40 such
-catch-ups (10 to 20 minutes) it takes them as removed from the cluster and
-stops. Leafnode and gateway links are not watched; only routes within one
-cluster are.
+While the connected server advertises fewer servers than
+`OPENGENI_NATS_CLUSTER_SIZE`, the process catches up every 15 to 30 seconds
+until they return; after 40 such catch-ups (10 to 20 minutes) it stops until
+the next change. Set `OPENGENI_NATS_CLUSTER_SIZE=3` on the API and workers
+with the overlay (for example `config.OPENGENI_NATS_CLUSTER_SIZE: "3"` in the
+app chart). Without it a process compares with the most servers it has seen,
+so one that starts or reconnects while a route is down doesn't notice.
+Leafnode and gateway links are not watched; only routes within one cluster
+are.
 
 Two metrics cover it. `opengeni_nats_recoveries_total` counts catch-ups by
 `cause` (`reconnect`, `route_change` or `partition`), and
 `opengeni_nats_cluster_servers` reports how many servers the connected server
 advertises (1 when not clustered). Alert when it stays below 3 for 5 minutes:
-a route between servers is down. A clustered server that advertises nobody is
-also logged as a warning, because route loss would then go unnoticed.
+a route between servers is down. A shortfall that lasts past a few catch-ups
+is also logged as a warning, as is a clustered server that advertises nobody,
+because route loss would then go unnoticed.
 
 Run an Opengeni release that includes route-change recovery before applying
 the overlay, and return NATS to one server before rolling the app back past

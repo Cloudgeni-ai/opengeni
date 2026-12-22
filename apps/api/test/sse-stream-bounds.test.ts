@@ -1180,13 +1180,17 @@ test("a recovery wave across many streams reads at most SSE_RECOVERY_READ_CONCUR
     await Bun.sleep(30);
     // The rest wait for a slot instead of queueing on the database pool.
     expect(durableControlReads).toHaveLength(streams + SSE_RECOVERY_READ_CONCURRENCY);
+    // A queued stream that closes meanwhile gives up its read.
+    const closed = readers.slice(SSE_RECOVERY_READ_CONCURRENCY);
+    for (const reader of closed) await reader.cancel();
     durableControlEvents = [controlEvent(1), controlEvent(2)];
     controlReadGate = null;
     openGate();
-    for (const next of nextEvents) {
+    for (const next of nextEvents.slice(0, SSE_RECOVERY_READ_CONCURRENCY)) {
       expect((await next).map((entry) => entry.sequence)).toEqual([2]);
     }
-    expect(durableControlReads).toHaveLength(streams * 2);
+    await Bun.sleep(30);
+    expect(durableControlReads).toHaveLength(streams + SSE_RECOVERY_READ_CONCURRENCY);
   } finally {
     controlReadGate = null;
     openGate();

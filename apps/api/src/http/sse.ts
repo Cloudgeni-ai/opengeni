@@ -422,7 +422,13 @@ export async function sseSessionStream(
           limit,
           maxBytes: SESSION_REPLAY_PAGE_MAX_BYTES,
         });
-      const replayPage = afterRecovery ? await recoveryRead(readPage) : await readPage();
+      // A stream that closed while queued for a recovery slot skips its read.
+      const replayPage = afterRecovery
+        ? await recoveryRead(() => {
+            if (channel.stopped()) throw new SseStreamStoppedError();
+            return readPage();
+          })
+        : await readPage();
       const page = replayPage.events;
       const eligible =
         targetSequence === undefined
@@ -765,8 +771,10 @@ export async function sseWorkspaceControlStream(
   const catchUpDurableTail = async () => {
     for (;;) {
       const from = lastSent;
-      const page = await recoveryRead(() =>
-        listWorkspaceControlEvents(db, workspaceId, from, WORKSPACE_CONTROL_REPLAY_PAGE_SIZE),
+      const page = await recoveryRead(async () =>
+        channel.stopped()
+          ? []
+          : listWorkspaceControlEvents(db, workspaceId, from, WORKSPACE_CONTROL_REPLAY_PAGE_SIZE),
       );
       const newest = page.reduce<WorkspaceControlEvent | null>(
         (latest, candidate) =>

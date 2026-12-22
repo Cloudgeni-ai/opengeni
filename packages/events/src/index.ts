@@ -71,6 +71,12 @@ export type EventBusOptions = {
    */
   onClusterServers?: (servers: number) => void;
   /**
+   * How many servers the NATS cluster runs (OPENGENI_NATS_CLUSTER_SIZE), so a
+   * process that starts or reconnects while routes are missing still catches
+   * up periodically. Unset, the bus expects the most servers it has seen.
+   */
+  clusterSize?: number;
+  /**
    * Test seam for how long a cluster route change settles before it signals
    * recovery; production uses {@link NATS_ROUTE_RECOVERY_SETTLE_MS}.
    */
@@ -350,10 +356,11 @@ export const NATS_CLUSTER_SERVERS_METRIC = "opengeni_nats_cluster_servers";
 export const NATS_ROUTE_RECOVERY_SETTLE_MS = 1_000;
 
 /**
- * While the connected server advertises fewer servers than it did earlier on
- * this connection, routes to peers are missing and messages to and from them
- * are dropped for as long as that lasts. The bus then catches up every 1-2
- * times this interval (jittered) until the peers return.
+ * While the connected server advertises fewer servers than the cluster size
+ * (or than this process has seen it advertise), routes to peers are missing
+ * and messages to and from them are dropped for as long as that lasts. The bus
+ * then catches up every 1-2 times this interval (jittered) until the peers
+ * return, for at most 40 catch-ups per shortfall.
  */
 export const NATS_PARTITION_RECOVERY_MS = 15_000;
 
@@ -895,6 +902,8 @@ export async function createNatsEventBus(
     info: () => nc.info as ClusterInfo,
     signal: signalRecovery,
     warn: (message, attributes) => warn(message, attributes),
+    debug: (message, attributes) =>
+      (options.logger?.debug ?? silentLogger.debug)(message, attributes),
     onClusterServers: (servers) => {
       try {
         options.onClusterServers?.(servers);
@@ -902,6 +911,7 @@ export async function createNatsEventBus(
         // A metrics sink must never affect recovery.
       }
     },
+    clusterSize: options.clusterSize,
     settleMs: options.routeRecoverySettleMs ?? NATS_ROUTE_RECOVERY_SETTLE_MS,
     partitionRecoveryMs: options.partitionRecoveryMs ?? NATS_PARTITION_RECOVERY_MS,
     random: options.random ?? Math.random,
@@ -912,6 +922,7 @@ export async function createNatsEventBus(
     // leaves the connection up; only these mean it is down.
     if (type === "disconnect" || type === "reconnecting" || type === "staleConnection") {
       disconnectedSince ??= Date.now();
+      routes.disconnected();
     } else if (type === "connect" || type === "reconnect") {
       disconnectedSince = null;
     }
