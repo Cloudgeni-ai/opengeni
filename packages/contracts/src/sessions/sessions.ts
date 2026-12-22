@@ -1,7 +1,8 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
 import { TurnInitiator, TurnInitiatorContext } from "../access/principals";
-import { AgentEffectiveTools, ResolvedAgentConfig } from "../agent-config";
+import { AgentEffectiveTools } from "../agent-config/effective-tools";
+import { ResolvedAgentConfig } from "../agent-config/config";
 import { SessionAvatar } from "../bots";
 import { BundledSkillSelection } from "../bundled-skills";
 import { defineSchema } from "../define-schema";
