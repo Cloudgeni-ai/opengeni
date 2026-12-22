@@ -24,9 +24,9 @@ import { createHash } from "node:crypto";
 import { gitCommandCapture } from "./git-command-capture";
 import {
   GIT_UNTRACKED_CAPTURE_FRAME,
+  newPrivateGitIndexName,
   parsePrivateGitIndexClose,
   parsePrivateGitIndexOpen,
-  PRIVATE_INDEX_TEMP_UNSUPPORTED_EXIT,
   privateGitIndexCloseCommand,
   privateGitIndexEnvironment,
   privateGitIndexOpenCommand,
@@ -3649,34 +3649,52 @@ export class SandboxChannelAService {
   async openPrivateGitIndex(path: string): Promise<PrivateGitIndexOpenResult> {
     const repo = assertSafeRelPathOrRoot(path, this.workspaceRoot);
     if (this.signal?.aborted) throw new TurnSandboxCommandCancelledError(this.signal.reason);
+    // The name is chosen here, so a transport retry of the open reuses the
+    // same directory and anything an open may have left can be removed by name.
+    const name = newPrivateGitIndexName();
     const result = await this.runInConfinedDirectory(repo, {
-      cmd: privateGitIndexOpenCommand(),
+      cmd: privateGitIndexOpenCommand(name),
       maxOutputTokens: 1_024,
+    }).catch(async (error: unknown) => {
+      await this.discardPrivateGitIndex(name);
+      throw error;
     });
     if (result.exitCode === 0) {
-      const location = parsePrivateGitIndexOpen(result.stdout);
+      const location = parsePrivateGitIndexOpen(result.stdout, name);
       if (location) {
         const index: PrivateGitIndex = Object.freeze({ location: Object.freeze({ ...location }) });
         this.privateIndexes.add(index);
         return { index, skipped: null };
       }
-      // A directory may exist that cannot be named safely here. It stays in
-      // the runtime temporary directory; never guess a path to remove.
+      await this.discardPrivateGitIndex(name);
       return { index: null, skipped: "open_failed" };
     }
     switch (result.exitCode) {
+      // These exit before anything is created.
       case 71:
         return { index: null, skipped: "not_repository" };
       case 73:
         return { index: null, skipped: "split_index" };
-      case PRIVATE_INDEX_TEMP_UNSUPPORTED_EXIT:
-        return { index: null, skipped: "temp_unsupported" };
       case 75:
       case 126:
       case 127:
         return { index: null, skipped: "interpreter_unavailable" };
       default:
+        await this.discardPrivateGitIndex(name);
         return { index: null, skipped: "open_failed" };
+    }
+  }
+
+  /** Best-effort removal of whatever a failed open may have left under its
+   * name. Never throws: the read goes on with the user's index. */
+  private async discardPrivateGitIndex(name: string): Promise<void> {
+    try {
+      await this.runInConfinedDirectory("", {
+        cmd: privateGitIndexCloseCommand(name, null),
+        maxOutputTokens: 2_048,
+      });
+    } catch {
+      // Nothing more can be done without a reachable sandbox.
     }
   }
 
@@ -3691,7 +3709,7 @@ export class SandboxChannelAService {
     }
     this.privateIndexes.delete(index);
     const result = await this.runInConfinedDirectory("", {
-      cmd: privateGitIndexCloseCommand(index.location),
+      cmd: privateGitIndexCloseCommand(index.location.name, index.location.identity),
       maxOutputTokens: 2_048,
     });
     if (result.exitCode !== 0) return null;

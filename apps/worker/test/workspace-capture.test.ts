@@ -829,6 +829,33 @@ describe("workspace-capture — content-free phase timing", () => {
     );
   });
 
+  test("many repositories list the first and the slowest only", () => {
+    const diagnostics = new CaptureDiagnostics();
+    diagnostics.discovery = "ok";
+    for (let position = 0; position < 256; position++) {
+      const repository = diagnostics.repository();
+      repository.index = "private";
+      repository.report = {
+        trackedFiles: 10,
+        untrackedFiles: 0,
+        changedFiles: 0,
+        statusReadMs: 1,
+        statusRefreshMs: position === 200 ? 50_000 : 1,
+        statusWorktreesMs: 1,
+        statusIndexMs: 1,
+        statusUntrackedMs: 1,
+        statusIndexWritten: false,
+      };
+    }
+    const summary = diagnostics.summary();
+    expect(summary.match(/repo\d+\[/g)).toHaveLength(16);
+    expect(summary).toContain("repo1[");
+    expect(summary).toContain("repo8[");
+    expect(summary).toContain("repo201[");
+    expect(summary).toContain("repos+240more");
+    expect(summary.length).toBeLessThan(4_096);
+  });
+
   test("reports completed and running phases with durations and counts only", async () => {
     let now = 1_000;
     const timings = new CapturePhaseTimings(() => now);

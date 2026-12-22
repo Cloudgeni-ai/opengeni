@@ -148,66 +148,101 @@ export function untrackedSnapshotReaderInvocation(maxBytesPerFile: number): stri
 const PRIVATE_INDEX_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_V1__";
 const PRIVATE_INDEX_REPORT_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_REPORT_V1__";
 const PRIVATE_INDEX_GONE_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_GONE_V1__";
-const PRIVATE_INDEX_DIRECTORY_PATTERN =
-  /^\/(?:[A-Za-z0-9._+-]+\/)*opengeni-capture-index\.[0-9a-f]{24}$/;
+const PRIVATE_INDEX_NAME_PATTERN = /^opengeni-capture-index\.[0-9a-f]{24}$/;
 const PRIVATE_INDEX_IDENTITY_PATTERN = /^\d{1,20}:\d{1,20}$/;
 /** Git's trace of the read's status, written into the private directory. */
 const PRIVATE_INDEX_STATUS_TRACE = "status.trace2";
 
-export type PrivateGitIndexLocation = { directory: string; identity: string };
-
-/** The temporary directory's path cannot be named in the receipt. */
-export const PRIVATE_INDEX_TEMP_UNSUPPORTED_EXIT = 74;
+/** `name` is chosen by the caller and is a directory directly inside the
+ * runtime temporary directory; `directory` is its resolved path, which Git is
+ * pointed at; `identity` is its device and inode. */
+export type PrivateGitIndexLocation = {
+  name: string;
+  directory: string;
+  identity: string;
+};
 
 /** Why a repository read ran without a private index (bounded labels). */
 export type PrivateGitIndexSkipReason =
   | "split_index"
   | "not_repository"
   | "interpreter_unavailable"
-  | "temp_unsupported"
   | "open_failed";
 
+/** A fresh, unguessable private directory name for one repository read. */
+export function newPrivateGitIndexName(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return `opengeni-capture-index.${Buffer.from(bytes).toString("hex")}`;
+}
+
+function assertPrivateGitIndexName(name: string): void {
+  if (!PRIVATE_INDEX_NAME_PATTERN.test(name)) throw new Error("invalid private Git index name");
+}
+
+// Python that opens the runtime temporary directory as `parent` and the named
+// private directory inside it as `directory`, accepting an existing one only
+// when it is a real directory of this user with mode 0700. Raises otherwise.
+const PRIVATE_DIRECTORY_CHECK = [
+  "def ours(info):",
+  "    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700",
+];
+
 /**
- * Copy the repository's index into a new private directory (mode 0700) under
- * the runtime temporary directory, keeping its modification time so Git's
- * racy-entry checks behave exactly as on the original. The user's index is
- * only read. A split index refers to shared files inside the repository's Git
- * directory, which a refresh may rewrite, so those repositories keep reading
- * the user's index (exit 73).
+ * Copy the repository's index into the named private directory (mode 0700)
+ * under the runtime temporary directory, keeping its modification time so
+ * Git's racy-entry checks behave exactly as on the original. The user's index
+ * is only read. Running it again for the same name (a transport retry after a
+ * lost receipt) reuses that directory, so a retry never leaves a second copy.
+ * A split index refers to shared files inside the repository's Git directory,
+ * which a refresh may rewrite, so those repositories keep reading the user's
+ * index (exit 73).
  */
-export function privateGitIndexOpenCommand(): string {
+export function privateGitIndexOpenCommand(name: string): string {
+  assertPrivateGitIndexName(name);
   const script = [
-    "import os, re, stat, sys",
+    "import os, stat, sys",
+    ...PRIVATE_DIRECTORY_CHECK,
     "try:",
     "    ok = (sys.version_info >= (3, 5) and hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_DIRECTORY')",
-    "        and os.open in os.supports_dir_fd and os.utime in os.supports_fd and os.mkdir in os.supports_dir_fd)",
+    "        and os.open in os.supports_dir_fd and os.utime in os.supports_fd and os.mkdir in os.supports_dir_fd",
+    "        and os.rename in os.supports_dir_fd)",
     "except Exception:",
     "    ok = False",
     `if not ok: os._exit(${CAPTURE_READER_UNSUPPORTED_EXIT})`,
-    "source = os.fsencode(sys.argv[1])",
+    "source, name = os.fsencode(sys.argv[1]), sys.argv[2]",
     "root = os.path.realpath(os.environ.get('TMPDIR') or '/tmp')",
-    // Only a directory the caller can name back may be created: the receipt
-    // accepts these characters, and nothing is made that it would reject.
-    `if not re.fullmatch(r'(?:/[A-Za-z0-9._+-]+)+', root): os._exit(${PRIVATE_INDEX_TEMP_UNSUPPORTED_EXIT})`,
     "parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)",
-    "name = 'opengeni-capture-index.' + os.urandom(12).hex()",
     "directory = None",
+    // Only a run that made the directory removes it, and each run copies into
+    // a file of its own that it renames into place, so two runs for one name
+    // (a transport retry while the first still runs) never remove each other's
+    // index.
     "made = False",
+    "own = 'index.' + os.urandom(8).hex() + '.tmp'",
+    "wrote = False",
     "code = 0",
     "try:",
-    "    os.mkdir(name, 0o700, dir_fd=parent)",
-    "    made = True",
+    "    try:",
+    "        os.mkdir(name, 0o700, dir_fd=parent)",
+    "        made = True",
+    "    except FileExistsError:",
+    "        pass",
     "    directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)",
     "    info = os.fstat(directory)",
+    "    if not ours(info): made = False; raise ValueError()",
     "    try:",
     "        src = os.open(source, os.O_RDONLY | os.O_NONBLOCK)",
     "    except FileNotFoundError:",
     "        src = None",
-    "    if src is not None:",
+    "    if src is None:",
+    "        try: os.unlink('index', dir_fd=directory)",
+    "        except FileNotFoundError: pass",
+    "    else:",
     "        try:",
     "            original = os.fstat(src)",
     "            if not stat.S_ISREG(original.st_mode): raise ValueError()",
-    "            out = os.open('index', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)",
+    "            out = os.open(own, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)",
+    "            wrote = True",
     "            try:",
     "                while True:",
     "                    block = os.read(src, 1048576)",
@@ -217,6 +252,8 @@ export function privateGitIndexOpenCommand(): string {
     "                os.utime(out, ns=(original.st_atime_ns, original.st_mtime_ns))",
     "            finally:",
     "                os.close(out)",
+    "            os.rename(own, 'index', src_dir_fd=directory, dst_dir_fd=directory)",
+    "            wrote = False",
     "        finally:",
     "            os.close(src)",
     `    sys.stdout.write('${PRIVATE_INDEX_FRAME}' + os.path.join(root, name) + '\\t' + str(info.st_dev) + ':' + str(info.st_ino) + '\\n')`,
@@ -225,14 +262,13 @@ export function privateGitIndexOpenCommand(): string {
     "except Exception:",
     "    code = 70",
     "finally:",
-    "    if made:",
-    "        try: os.unlink('index', dir_fd=directory)",
-    "        except Exception: pass",
-    "        if directory is not None: os.close(directory)",
-    "        directory = None",
-    "        try: os.rmdir(name, dir_fd=parent)",
+    "    if wrote and directory is not None:",
+    "        try: os.unlink(own, dir_fd=directory)",
     "        except Exception: pass",
     "    if directory is not None: os.close(directory)",
+    "    if made:",
+    "        try: os.rmdir(name, dir_fd=parent)",
+    "        except Exception: pass",
     "    os.close(parent)",
     "os._exit(code)",
   ].join("\n");
@@ -246,11 +282,14 @@ export function privateGitIndexOpenCommand(): string {
     '[ -z "$opengeni_shared_index" ] || exit 73',
     'case "$(git config --type=bool --get core.splitIndex 2>/dev/null)" in true) exit 73 ;; esac',
     `opengeni_capture_python=$(${CAPTURE_PYTHON_LOOKUP}) || exit ${CAPTURE_READER_UNSUPPORTED_EXIT}`,
-    `exec "$opengeni_capture_python" -I -S -c ${quote(script)} "$opengeni_index_source"`,
+    `exec "$opengeni_capture_python" -I -S -c ${quote(script)} "$opengeni_index_source" ${name}`,
   ].join("\n");
 }
 
-export function parsePrivateGitIndexOpen(stdout: string): PrivateGitIndexLocation | null {
+export function parsePrivateGitIndexOpen(
+  stdout: string,
+  name: string,
+): PrivateGitIndexLocation | null {
   const line = stdout.split("\n").find((candidate) => candidate.startsWith(PRIVATE_INDEX_FRAME));
   if (!line) return null;
   const [directory, identity, ...rest] = line.slice(PRIVATE_INDEX_FRAME.length).split("\t");
@@ -258,13 +297,15 @@ export function parsePrivateGitIndexOpen(stdout: string): PrivateGitIndexLocatio
     rest.length > 0 ||
     !directory ||
     !identity ||
-    !PRIVATE_INDEX_DIRECTORY_PATTERN.test(directory) ||
-    directory.split("/").includes("..") ||
+    !directory.startsWith("/") ||
+    !directory.endsWith(`/${name}`) ||
+    directory.includes("\0") ||
+    directory.split("/").some((part) => part === "." || part === "..") ||
     !PRIVATE_INDEX_IDENTITY_PATTERN.test(identity)
   ) {
     return null;
   }
-  return { directory, identity };
+  return { name, directory, identity };
 }
 
 /** Environment for every Git command of one repository read. Status also
@@ -297,17 +338,23 @@ export type PrivateGitIndexReport = {
 };
 
 /**
- * Remove the private directory and report Git's own timings from its trace
- * files. The directory must still be the one that was created (same device and
- * inode, owned by this user); only regular files and symlinks directly inside
- * it are removed, then the directory itself. Never recursive, never a guessed
- * path.
+ * Remove the named private directory and report Git's own timings from its
+ * trace. The directory must be a real directory of this user with mode 0700
+ * and, when its identity is known, the same device and inode that was opened.
+ * Only regular files and symlinks directly inside it are removed, then the
+ * directory itself; never recursive. Without an identity (an open whose
+ * receipt was lost) this discards whatever that open may have left.
  */
-export function privateGitIndexCloseCommand(location: PrivateGitIndexLocation): string {
+export function privateGitIndexCloseCommand(name: string, identity: string | null): string {
+  assertPrivateGitIndexName(name);
+  if (identity !== null && !PRIVATE_INDEX_IDENTITY_PATTERN.test(identity)) {
+    throw new Error("invalid private Git index identity");
+  }
   const script = [
     "import os, stat, sys, json",
-    "path, expected = sys.argv[1], sys.argv[2]",
-    "parent_path, name = os.path.split(path)",
+    ...PRIVATE_DIRECTORY_CHECK,
+    "name, expected = sys.argv[1], sys.argv[2]",
+    "parent_path = os.path.realpath(os.environ.get('TMPDIR') or '/tmp')",
     "REGIONS = {'index/do_read_index': 'statusReadMs', 'index/refresh': 'statusRefreshMs', 'status/worktrees': 'statusWorktreesMs', 'status/index': 'statusIndexMs', 'status/untracked': 'statusUntrackedMs'}",
     "report = {}",
     "def add(key, value):",
@@ -358,7 +405,7 @@ export function privateGitIndexCloseCommand(location: PrivateGitIndexLocation): 
     "    if directory is not None:",
     "        try:",
     "            info = os.fstat(directory)",
-    "            if str(info.st_dev) + ':' + str(info.st_ino) != expected or info.st_uid != os.geteuid(): raise ValueError()",
+    "            if not ours(info) or (expected != '-' and str(info.st_dev) + ':' + str(info.st_ino) != expected): raise ValueError()",
     "            for entry in os.listdir(directory):",
     "                current = os.stat(entry, dir_fd=directory, follow_symlinks=False)",
     "                if not (stat.S_ISREG(current.st_mode) or stat.S_ISLNK(current.st_mode)): continue",
@@ -380,7 +427,7 @@ export function privateGitIndexCloseCommand(location: PrivateGitIndexLocation): 
   const lookup = `opengeni_capture_python=$(${CAPTURE_PYTHON_LOOKUP}) || exit ${CAPTURE_READER_UNSUPPORTED_EXIT}`;
   return [
     lookup,
-    `exec "$opengeni_capture_python" -I -S -c ${quote(script)} ${quote(location.directory)} ${quote(location.identity)}`,
+    `exec "$opengeni_capture_python" -I -S -c ${quote(script)} ${name} ${identity ?? "-"}`,
   ].join("\n");
 }
 

@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -22,8 +23,10 @@ import { spawnSync } from "node:child_process";
 import { SandboxChannelAService, untrackedSnapshotCommand } from "../src/sandbox/channel-a";
 import {
   CAPTURE_READER_UNSUPPORTED_EXIT,
+  newPrivateGitIndexName,
   parsePrivateGitIndexClose,
   parsePrivateGitIndexOpen,
+  privateGitIndexOpenCommand,
   untrackedSnapshotReaderScript,
 } from "../src/sandbox/git-capture-reads";
 import { parseHostPressure } from "../src/sandbox/channel-a";
@@ -349,7 +352,32 @@ describe("untracked snapshot — programs started per untracked file", () => {
 });
 
 describe("capture diagnostics parsing", () => {
-  test("a temporary directory the receipt cannot name gets no private index", async () => {
+  function spoolSession(
+    root: string,
+    spool: string,
+    fault?: (cmd: string, result: { stdout: string; exitCode: number }) => void,
+  ) {
+    return {
+      exec: async (args: { cmd: string }) => {
+        const child = Bun.spawn(["/bin/bash", "-c", args.cmd], {
+          cwd: root,
+          env: { ...process.env, TMPDIR: spool, PATH: SYSTEM_PATH },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        const result = { stdout, stderr, exitCode };
+        fault?.(args.cmd, result);
+        return result;
+      },
+    };
+  }
+
+  test("any temporary directory gets a private index that is removed afterwards", async () => {
     const root = temporary("opengeni-private-index-tmp-");
     initRepo(root);
     const parent = temporary("opengeni-private-index-parent-");
@@ -358,34 +386,84 @@ describe("capture diagnostics parsing", () => {
       mkdirSync(spool);
       const svc = new SandboxChannelAService({
         workspaceRoot: root,
-        session: {
-          exec: async (args: { cmd: string }) => {
-            const child = Bun.spawn(["/bin/bash", "-c", args.cmd], {
-              cwd: root,
-              env: { ...process.env, TMPDIR: spool, PATH: SYSTEM_PATH },
-              stdout: "pipe",
-              stderr: "pipe",
-            });
-            const [stdout, stderr, exitCode] = await Promise.all([
-              new Response(child.stdout).text(),
-              new Response(child.stderr).text(),
-              child.exited,
-            ]);
-            return { stdout, stderr, exitCode };
-          },
-        },
+        session: spoolSession(root, spool),
       });
       const opened = await svc.openPrivateGitIndex("");
-      if (name === "plain") {
-        expect(opened.skipped).toBeNull();
-        expect(Object.isFrozen(opened.index?.location)).toBe(true);
-        expect(await svc.closePrivateGitIndex(opened.index!)).not.toBeNull();
-      } else {
-        expect(opened).toEqual({ index: null, skipped: "temp_unsupported" });
-      }
+      expect(opened.skipped).toBeNull();
+      expect(Object.isFrozen(opened.index?.location)).toBe(true);
+      expect(await svc.closePrivateGitIndex(opened.index!)).not.toBeNull();
       expect(readdirSync(spool)).toEqual([]);
     }
   }, 60_000);
+
+  test("an open whose result is lost leaves no copy behind", async () => {
+    const root = temporary("opengeni-private-index-retry-");
+    initRepo(root);
+    const parent = temporary("opengeni-private-index-retry-parent-");
+    const isOpen = (cmd: string) => cmd.includes("--shared-index-path");
+    // A transport fault after the open ran (retried once), a garbled receipt,
+    // and an open that keeps failing after it ran.
+    const faults: Array<(cmd: string, result: { stdout: string; exitCode: number }) => void> = [
+      (() => {
+        let thrown = false;
+        return (cmd: string) => {
+          if (isOpen(cmd) && !thrown) {
+            thrown = true;
+            throw new Error("connection reset");
+          }
+        };
+      })(),
+      (cmd, result) => {
+        if (isOpen(cmd)) result.stdout = "garbled";
+      },
+      (cmd) => {
+        if (isOpen(cmd)) throw new Error("connection reset");
+      },
+    ];
+    for (const [position, fault] of faults.entries()) {
+      const spool = join(parent, String(position));
+      mkdirSync(spool);
+      const svc = new SandboxChannelAService({
+        workspaceRoot: root,
+        session: spoolSession(root, spool, fault),
+      });
+      const opened = await svc.openPrivateGitIndex("").catch(() => null);
+      if (opened?.index) await svc.closePrivateGitIndex(opened.index);
+      expect(readdirSync(spool)).toEqual([]);
+    }
+  }, 60_000);
+
+  test("two opens of one name at once never remove each other's index", async () => {
+    const root = temporary("opengeni-private-index-race-");
+    initRepo(root);
+    sh(root, "mkdir many && for i in $(seq 1 3000); do : > many/$i; done && git add many");
+    const spool = temporary("opengeni-private-index-race-spool-");
+    const run = (cmd: string) =>
+      Bun.spawn(["/bin/bash", "-c", cmd], {
+        cwd: root,
+        env: { ...process.env, TMPDIR: spool, PATH: SYSTEM_PATH },
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+    for (let round = 0; round < 60; round++) {
+      const name = newPrivateGitIndexName();
+      const cmd = privateGitIndexOpenCommand(name);
+      const runs = [run(cmd), run(cmd)];
+      const results = await Promise.all(
+        runs.map(async (child) => ({
+          stdout: await new Response(child.stdout).text(),
+          exitCode: await child.exited,
+        })),
+      );
+      for (const result of results) {
+        if (result.exitCode !== 0) continue;
+        const location = parsePrivateGitIndexOpen(result.stdout, name);
+        expect(location).not.toBeNull();
+        expect(existsSync(join(location!.directory, "index"))).toBe(true);
+      }
+      rmSync(join(spool, name), { recursive: true, force: true });
+    }
+  }, 120_000);
 
   test("host pressure keeps only known numbers", () => {
     expect(
@@ -411,20 +489,22 @@ describe("capture diagnostics parsing", () => {
 
   test("private index receipts are strict", () => {
     const frame = "__OPENGENI_GIT_PRIVATE_INDEX_V1__";
-    const good = `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234567\t2049:12345\n`;
-    expect(parsePrivateGitIndexOpen(good)).toEqual({
-      directory: "/tmp/opengeni-capture-index.0123456789abcdef01234567",
+    const name = "opengeni-capture-index.0123456789abcdef01234567";
+    const good = `${frame}/home/my tmp/${name}\t2049:12345\n`;
+    expect(parsePrivateGitIndexOpen(good, name)).toEqual({
+      name,
+      directory: `/home/my tmp/${name}`,
       identity: "2049:12345",
     });
     for (const bad of [
-      `${frame}/tmp/../etc/opengeni-capture-index.0123456789abcdef01234567\t1:2`,
-      `${frame}/tmp/opengeni-capture-index.0123\t1:2`,
-      `${frame}relative/opengeni-capture-index.0123456789abcdef01234567\t1:2`,
-      `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234567\tx:2`,
-      `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234567\t1:2\textra`,
+      `${frame}/tmp/../etc/${name}\t1:2`,
+      `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234568\t1:2`,
+      `${frame}relative/${name}\t1:2`,
+      `${frame}/tmp/${name}\tx:2`,
+      `${frame}/tmp/${name}\t1:2\textra`,
       "",
     ]) {
-      expect(parsePrivateGitIndexOpen(bad)).toBeNull();
+      expect(parsePrivateGitIndexOpen(bad, name)).toBeNull();
     }
     const report = "__OPENGENI_GIT_PRIVATE_INDEX_REPORT_V1__";
     expect(

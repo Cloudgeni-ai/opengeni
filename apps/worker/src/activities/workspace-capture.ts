@@ -225,6 +225,23 @@ type CaptureRepositoryDiagnostics = {
   cleanup: "ok" | "failed" | "pending" | "none";
 };
 
+/** Repositories listed on one log line: the first ones plus the slowest of the
+ * rest, so a workspace with hundreds of repositories keeps the line small. */
+const SUMMARY_FIRST_REPOSITORIES = 8;
+const SUMMARY_SLOWEST_REPOSITORIES = 8;
+
+function statusMs(repository: CaptureRepositoryDiagnostics): number {
+  const report = repository.report;
+  if (!report) return 0;
+  return (
+    (report.statusReadMs ?? 0) +
+    (report.statusRefreshMs ?? 0) +
+    (report.statusWorktreesMs ?? 0) +
+    (report.statusIndexMs ?? 0) +
+    (report.statusUntrackedMs ?? 0)
+  );
+}
+
 /**
  * Content-free facts that separate why a capture was slow: the box's load when
  * the capture started, why discovery was incomplete, and per repository (by
@@ -253,7 +270,18 @@ export class CaptureDiagnostics {
       : [];
     parts.push(`host[${host.length > 0 ? host.join(",") : "unavailable"}]`);
     parts.push(`discovery=${this.discovery}`);
+    const listed = new Set<number>();
+    this.repositories.forEach((_, position) => {
+      if (position < SUMMARY_FIRST_REPOSITORIES) listed.add(position);
+    });
+    this.repositories
+      .map((repository, position) => ({ position, ms: statusMs(repository) }))
+      .filter((entry) => !listed.has(entry.position))
+      .sort((a, b) => b.ms - a.ms)
+      .slice(0, SUMMARY_SLOWEST_REPOSITORIES)
+      .forEach((entry) => listed.add(entry.position));
     this.repositories.forEach((repository, position) => {
+      if (!listed.has(position)) return;
       const fields = [`index=${repository.index}`];
       const report = repository.report;
       if (report) {
@@ -278,6 +306,9 @@ export class CaptureDiagnostics {
       if (repository.cleanup !== "none") fields.push(`cleanup=${repository.cleanup}`);
       parts.push(`repo${position + 1}[${fields.join(",")}]`);
     });
+    if (this.repositories.length > listed.size) {
+      parts.push(`repos+${this.repositories.length - listed.size}more`);
+    }
     return parts.join(" ");
   }
 
