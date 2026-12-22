@@ -5,7 +5,7 @@
  */
 import type { AgentSummary, ScheduledTask } from "@opengeni/sdk";
 
-import { enableHref, enableStepOf } from "./enable-subject";
+import { enableHref, enableStepOf } from "@/lib/enable-route";
 
 /** The agent added from this template: one the reader can edit first. */
 export function agentForSetup(

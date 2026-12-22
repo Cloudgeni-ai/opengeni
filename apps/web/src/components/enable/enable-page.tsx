@@ -60,14 +60,12 @@ import { CheckboxField } from "@opengeni/react/ui/field";
 
 import { agentForSetup, setupTriggerTask } from "./enable-setup";
 import { useSetupConnect as useConnect } from "./use-setup-connect";
+import { enableHref, type EnableStep, type EnableSubject } from "@/lib/enable-route";
 import {
   NOTHING_TO_CONNECT,
-  enableHref,
   enableStage,
   turnOnBlocker,
   withRequiredProviders,
-  type EnableStep,
-  type EnableSubject,
 } from "./enable-subject";
 import { EnableView, type AskedVia, type EnableFact } from "./enable-view";
 import { retiredReadyMadeApp } from "./retired-ready-made-apps";

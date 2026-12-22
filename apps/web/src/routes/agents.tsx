@@ -26,7 +26,7 @@ import {
   isFeaturedReadyMade,
   type AgentSetupStart,
 } from "@opengeni/react/app/components/agents/agent-setup-page";
-import { enableHref } from "@/components/enable/enable-subject";
+import { enableHref } from "@/lib/enable-route";
 import { useSetupConnect } from "@/components/enable/use-setup-connect";
 import {
   resolveFirstRunnableModel,

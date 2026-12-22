@@ -6,7 +6,8 @@ import { listSearchKey, returnToList } from "@opengeni/react/app/lib/list-search
 import { useNavigate } from "@opengeni/react/app/lib/navigation";
 
 import { EnablePage } from "@/components/enable/enable-page";
-import { enableSubjectOf, type EnableSearch } from "@/components/enable/enable-subject";
+import type { EnableSearch } from "@/lib/enable-route";
+import { enableSubjectOf } from "@/components/enable/enable-subject";
 
 /** Detail pages draw their own 960px frame, back link and padding. */
 const PAGE_FRAME = "max-w-none px-0 py-0 pb-0 sm:px-0 lg:px-0";

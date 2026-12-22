@@ -7,7 +7,16 @@ import {
   PlusIcon,
   UploadIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 
 import { Button } from "@opengeni/react/ui/button";
@@ -77,7 +86,7 @@ import { ReviewItemPage, ReviewList, useReviewFlow, useReviewQueue } from "./kno
 import { UploadFilesDialog } from "./knowledge-upload";
 
 /* ----------------------------------------------------------------------------
-   Knowledge: one rail page with tabs Library, Instructions and Review (n),
+   Knowledge: one rail page with tabs Library, External knowledge, Instructions and Review (n),
    built like every resource page: a header with one primary action (Add
    knowledge) and a ⋯ menu, a toolbar, and flat lists of rows. Every entry,
    each change waiting for review, the instructions, Add knowledge, Edit and
@@ -87,8 +96,13 @@ import { UploadFilesDialog } from "./knowledge-upload";
    opens it there.
    -------------------------------------------------------------------------- */
 
+const ExternalKnowledge = lazy(async () => ({
+  default: (await import("./external-knowledge")).ExternalKnowledge,
+}));
+
 const TAB_LABEL: Record<KnowledgeTab, string> = {
   library: "Library",
+  external: "External knowledge",
   instructions: "Instructions",
   review: "Review",
 };
@@ -165,14 +179,19 @@ export function KnowledgePage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [legacyFiles, legacyReview, nav, search.file]);
 
+  const canBrowseSources = hasWorkspacePermission(
+    context.accessContext,
+    workspaceId,
+    "connections:read",
+  );
   const tab: KnowledgeTab =
-    search.view === "instructions" || search.view === "review" || legacyReview
-      ? legacyReview
-        ? "review"
-        : search.view === "review"
-          ? "review"
-          : "instructions"
-      : "library";
+    legacyReview || search.view === "review"
+      ? "review"
+      : search.view === "external" && canBrowseSources
+        ? "external"
+        : search.view === "instructions"
+          ? "instructions"
+          : "library";
 
   const queue = useReviewQueue(workspaceId, refresh);
   const review = useReviewFlow({
@@ -480,7 +499,7 @@ export function KnowledgePage({
       params: { workspaceId },
       search: { section: "learning" },
     });
-  const showAdd = canEdit && !(tab === "library" && libraryEmpty);
+  const showAdd = tab !== "external" && canEdit && !(tab === "library" && libraryEmpty);
 
   return (
     <ContentPage ref={scroller} width="standard" className="pt-6">
@@ -492,7 +511,7 @@ export function KnowledgePage({
         <PageHeader
           icon={<BrainCircuitIcon />}
           title="Knowledge"
-          description="What your agents know and how they learn"
+          description="Save reference material in the Library or connect external sources for agents to search."
           actions={
             <>
               {showAdd ? (
@@ -534,6 +553,9 @@ export function KnowledgePage({
           tabs={
             <LineTabsList aria-label="Knowledge">
               <LineTabsTrigger value="library">{TAB_LABEL.library}</LineTabsTrigger>
+              {canBrowseSources ? (
+                <LineTabsTrigger value="external">{TAB_LABEL.external}</LineTabsTrigger>
+              ) : null}
               <LineTabsTrigger value="instructions">{TAB_LABEL.instructions}</LineTabsTrigger>
               {showReview ? (
                 <LineTabsTrigger
@@ -548,6 +570,13 @@ export function KnowledgePage({
             </LineTabsList>
           }
         />
+        {tab === "external" ? (
+          <LineTabsContent value="external">
+            <Suspense fallback={<p role="status">Loading sources…</p>}>
+              <ExternalKnowledge workspaceId={workspaceId} />
+            </Suspense>
+          </LineTabsContent>
+        ) : null}
         <LineTabsContent value="library">
           <LibraryTab
             workspaceId={workspaceId}
