@@ -129,7 +129,7 @@ describe("personal Connection owner principal", () => {
       // packages/core/src/access/index.ts — configuredSubject()
       "configured:key",
       "configured:some-operator-supplied-header",
-      // packages/runtime/src/index.ts — signFirstPartyDelegatedBearer default
+      // packages/runtime/src/mcp/request-auth.ts — signFirstPartyDelegatedBearer default
       "worker:first-party-mcp",
       // packages/runtime/src/sandbox/codemode-authority.ts
       `sandbox:${id("a")}`,

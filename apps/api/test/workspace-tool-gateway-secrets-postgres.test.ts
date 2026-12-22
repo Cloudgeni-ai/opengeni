@@ -10,10 +10,8 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createWorkspaceToolGateway } from "@opengeni/tool-gateway";
-import {
-  callWorkspaceToolGateway,
-  type PreparedWorkspaceToolGateway,
-} from "../src/workspace-tool-gateway";
+import { callWorkspaceToolGateway } from "../src/workspace-tool-gateway/call";
+import { type PreparedWorkspaceToolGateway } from "../src/workspace-tool-gateway/types";
 import {
   withSiteSecretContext,
   workspaceGatewaySecretArguments,

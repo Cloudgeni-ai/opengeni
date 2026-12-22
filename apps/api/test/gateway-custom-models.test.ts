@@ -48,7 +48,7 @@ import {
   type AppDependencies,
 } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
-import * as codexRoutes from "../src/routes/codex";
+import * as codexAuthority from "../src/routes/codex/authority";
 import { registerWorkspaceRoutes } from "../src/routes/workspaces";
 
 // Claude accounts and access policies are served by the shared core.
@@ -2090,7 +2090,7 @@ describe("custom model live definitions", () => {
     };
     // The organization routes take a signed-in owner; this fixture's owner
     // stands in for the browser session.
-    const human = spyOn(codexRoutes, "requireOrganizationCodexHuman").mockResolvedValue({
+    const human = spyOn(codexAuthority, "requireOrganizationCodexHuman").mockResolvedValue({
       subjectId: grant.subjectId,
       browserSessionHash: "hash",
     } as never);

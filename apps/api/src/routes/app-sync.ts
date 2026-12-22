@@ -4,16 +4,15 @@ import { hasPermission, requireAccessGrant, type ApiRouteDeps } from "@opengeni/
 import { SiteDataError } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
+import { appSyncOptInReview, setAppSyncOptIn } from "../app-sync/opt-in";
 import {
-  appSyncOptInReview,
   appSyncStatusForSite,
   createAppSync,
   deleteAppSync,
   listAppSyncs,
-  runAppSyncNow,
-  setAppSyncOptIn,
   updateAppSync,
-} from "../app-sync/service";
+} from "../app-sync/manage";
+import { runAppSyncNow } from "../app-sync/run";
 import type { SiteDataSurface } from "../site-data/service";
 import { siteDataHttpError } from "./site-data";
 

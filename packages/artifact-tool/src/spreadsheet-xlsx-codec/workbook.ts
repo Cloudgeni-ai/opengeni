@@ -1,0 +1,227 @@
+import type ExcelJS from "exceljs";
+import { sha256Hex } from "@opengeni/contracts/values";
+import { Workbook, type Worksheet } from "../spreadsheet";
+import { formatCellAddress, formatRangeAddress } from "../spreadsheet-address";
+import type { CellValue } from "../spreadsheet-types";
+import { applyCellFormat, importCellFormat } from "./cell-format";
+import { exportCellValue, formulaResultForExcel, normalizeFormula } from "./cell-values";
+import {
+  exportConditionalFormattings,
+  importConditionalFormattings,
+} from "./conditional-formatting";
+import { exportDataValidations, importDataValidation } from "./data-validation";
+import { exportImages, importImages } from "./images";
+import { assertSafeFormula } from "./package-parts";
+import { exportTables, importTables } from "./tables";
+
+export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
+  const module = await import("exceljs");
+  const runtime = (module.default ?? module) as unknown as {
+    Workbook: new () => ExcelJS.Workbook;
+  };
+  return new runtime.Workbook();
+}
+
+export type ImportedLegacyComment = {
+  sheetName: string;
+  cell: string;
+  text: string;
+};
+
+export function importWorkbook(
+  source: ExcelJS.Workbook,
+  legacyComments: readonly ImportedLegacyComment[] = [],
+): Workbook {
+  const workbook = Workbook.create();
+  workbook.transact(() => {
+    for (const sourceSheet of source.worksheets) {
+      const worksheet = workbook.worksheets.add(sourceSheet.name);
+      const view = sourceSheet.views[0];
+      worksheet.showGridLines = view?.showGridLines ?? true;
+      if (view?.state === "frozen") {
+        if (view.ySplit) worksheet.freezePanes.freezeRows(view.ySplit);
+        if (view.xSplit) worksheet.freezePanes.freezeColumns(view.xSplit);
+      }
+
+      // ExcelJS exposes sparse rows at runtime; its WorksheetModel declaration
+      // omits the field even though RowModel is public.
+      const rowModels = sourceSheet.model as ExcelJS.WorksheetModel & {
+        rows?: readonly ExcelJS.RowModel[];
+      };
+      for (const row of rowModels.rows ?? []) {
+        if (row.height && row.height > 0) {
+          worksheet.setRowHeight(row.number - 1, pointsToPixels(row.height));
+        }
+      }
+      sourceSheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+        row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
+          const value = importCellValue(cell.value);
+          const formula = formulaOf(cell.value);
+          worksheet.setCell(
+            rowNumber - 1,
+            columnNumber - 1,
+            {
+              value: formula ? null : value,
+              formula,
+              format: importCellFormat(cell),
+            },
+            "content",
+          );
+          importDataValidation(worksheet, rowNumber - 1, columnNumber - 1, cell.dataValidation);
+        });
+      });
+
+      for (const [column, definition] of (sourceSheet.columns ?? []).entries()) {
+        const width = definition?.width;
+        if (width && width > 0) worksheet.setColumnWidth(column, excelWidthToPixels(width));
+      }
+      for (const merge of sourceSheet.model.merges ?? []) worksheet.mergeCells(merge);
+      importTables(worksheet, sourceSheet);
+      importImages(source, worksheet, sourceSheet);
+      importConditionalFormattings(worksheet, sourceSheet);
+    }
+    for (const comment of legacyComments) {
+      const worksheet = workbook.worksheets.getItem(comment.sheetName);
+      workbook.comments.addThread({ cell: worksheet.getRange(comment.cell) }, comment.text);
+    }
+  });
+  return workbook;
+}
+
+export async function exportWorkbook(workbook: Workbook): Promise<ExcelJS.Workbook> {
+  const output = await createExcelWorkbook();
+  output.creator = "Opengeni";
+  output.lastModifiedBy = "Opengeni";
+  output.created = new Date(0);
+  output.modified = new Date(0);
+  output.calcProperties.fullCalcOnLoad = true;
+
+  for (const worksheet of workbook.worksheets.items) {
+    const sourceFreeze = worksheet.freezePanes.snapshot();
+    const views: Array<Partial<ExcelJS.WorksheetView>> =
+      sourceFreeze.rows || sourceFreeze.columns
+        ? [
+            {
+              state: "frozen",
+              xSplit: sourceFreeze.columns,
+              ySplit: sourceFreeze.rows,
+              showGridLines: worksheet.showGridLines,
+            },
+          ]
+        : [{ state: "normal", showGridLines: worksheet.showGridLines }];
+    const sheet = output.addWorksheet(worksheet.name, { views });
+
+    for (const { row, col, data } of worksheet.cellEntries()) {
+      const cell = sheet.getCell(row + 1, col + 1);
+      if (data.formula) {
+        assertSafeFormula(data.formula, `${worksheet.name}!${formatCellAddress({ row, col })}`);
+        const result = workbook.valueAt(worksheet, { row, col });
+        cell.value = {
+          formula: data.formula.startsWith("=") ? data.formula.slice(1) : data.formula,
+          ...(formulaResultForExcel(result) === undefined
+            ? {}
+            : { result: formulaResultForExcel(result) }),
+        } as ExcelJS.CellFormulaValue;
+      } else {
+        cell.value = exportCellValue(data.value);
+      }
+      applyCellFormat(cell, data.format);
+    }
+
+    const used = worksheet.usedRangeAddress();
+    if (used) {
+      for (let col = used.col; col < used.col + used.colCount; col += 1) {
+        sheet.getColumn(col + 1).width = pixelsToExcelWidth(worksheet.columnWidth(col));
+      }
+      for (let row = used.row; row < used.row + used.rowCount; row += 1) {
+        sheet.getRow(row + 1).height = pixelsToPoints(worksheet.rowHeight(row));
+      }
+    }
+    // Sparse geometry can exist beyond the cell rectangle or on an empty sheet.
+    for (const [col, width] of worksheet.columnWidthEntries()) {
+      sheet.getColumn(col + 1).width = pixelsToExcelWidth(width);
+    }
+    for (const [row, height] of worksheet.rowHeightEntries()) {
+      sheet.getRow(row + 1).height = pixelsToPoints(height);
+    }
+    for (const merge of worksheet.mergeRegions()) sheet.mergeCells(formatRangeAddress(merge));
+    exportDataValidations(worksheet, sheet);
+    exportConditionalFormattings(worksheet, sheet);
+    exportTables(worksheet, sheet);
+    exportImages(output, worksheet, sheet);
+    exportComments(workbook, worksheet, sheet);
+  }
+  // OOXML requires at least one <sheet>, and Excel rejects a sheetless
+  // package as corrupt, so an empty workbook exports as one blank sheet.
+  if (workbook.worksheets.items.length === 0) {
+    output.addWorksheet("Sheet1", { views: [{ state: "normal" }] });
+  }
+  return output;
+}
+
+function importCellValue(value: ExcelJS.CellValue): CellValue {
+  if (value === undefined || value === null) return null;
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    value instanceof Date
+  )
+    return value;
+  if ("formula" in value || "sharedFormula" in value) {
+    const result = value.result;
+    if (result === undefined) return null;
+    if (
+      typeof result === "string" ||
+      typeof result === "number" ||
+      typeof result === "boolean" ||
+      result instanceof Date
+    )
+      return result;
+    if ("error" in result) return result.error;
+    return null;
+  }
+  if ("error" in value) return value.error;
+  if ("richText" in value) return value.richText.map((part) => part.text).join("");
+  if ("text" in value) return value.text;
+  return null;
+}
+
+function formulaOf(value: ExcelJS.CellValue): string | null {
+  if (!value || typeof value !== "object") return null;
+  if ("formula" in value && value.formula) return normalizeFormula(value.formula);
+  if ("sharedFormula" in value && value.formula) return normalizeFormula(value.formula);
+  return null;
+}
+
+function exportComments(workbook: Workbook, worksheet: Worksheet, target: ExcelJS.Worksheet): void {
+  for (const comment of workbook.toJSON().comments) {
+    if (comment.sheetId !== worksheet.id || comment.comments.length === 0) continue;
+    target.getCell(comment.cell.row + 1, comment.cell.col + 1).note = comment.comments
+      .map((item) => item.text)
+      .join("\n\n");
+  }
+}
+
+function excelWidthToPixels(width: number): number {
+  return Math.max(1, Math.round(width * 7 + 5));
+}
+
+function pixelsToExcelWidth(pixels: number): number {
+  if (pixels < 6) {
+    throw new RangeError("XLSX column widths below 6 pixels cannot round-trip through this codec");
+  }
+  return Math.max(0.1, Number(((pixels - 5) / 7).toFixed(2)));
+}
+
+function pointsToPixels(points: number): number {
+  return points * (96 / 72);
+}
+
+function pixelsToPoints(pixels: number): number {
+  return Number((pixels * (72 / 96)).toFixed(2));
+}
+
+export async function workbookModelDigest(workbook: Workbook): Promise<string> {
+  return sha256Hex(new TextEncoder().encode(JSON.stringify(workbook.toJSON())));
+}

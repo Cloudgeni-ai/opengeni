@@ -212,15 +212,66 @@ export async function receiveGitHubWebhook(input: {
   receivedAt?: Date;
   onVerified?: (delivery: VerifiedGitHubDelivery) => Promise<void>;
 }): Promise<GitHubWebhookIntakeResult> {
+  const accepted = acceptGitHubWebhook({ ...input, onVerified: input.onVerified !== undefined });
+  if (accepted.outcome !== "accepted") return accepted;
+  const deliveries = await recordGitHubWebhook({
+    db: input.db,
+    settings: input.settings,
+    webhook: accepted.webhook,
+    ...(input.onVerified ? { onVerified: input.onVerified } : {}),
+  });
+  return { outcome: "received", deliveries };
+}
+
+/** A GitHub App delivery whose signature matched, to record now or later. */
+export type AcceptedGitHubWebhook = {
+  delivery: VerifiedGitHubDelivery;
+  /** The `X-GitHub-Delivery` header; null when GitHub sent none. */
+  deliveryId: string | null;
+  headers: Headers;
+  body: Uint8Array;
+};
+
+/**
+ * The checks of receiveGitHubWebhook before anything is recorded: the App's
+ * secret, the signature over the exact raw body, then the JSON. `onVerified`
+ * says whether the caller acts on verified deliveries even with event
+ * triggers off.
+ */
+export function acceptGitHubWebhook(input: {
+  settings: Settings;
+  headers: Headers;
+  body: Uint8Array;
+  receivedAt?: Date;
+  onVerified: boolean;
+}):
+  | Exclude<GitHubWebhookIntakeResult, { outcome: "received" }>
+  | { outcome: "accepted"; webhook: AcceptedGitHubWebhook } {
   const secret = input.settings.githubWebhookSecret?.trim();
-  const routeSecret = eventRouteSecret(input.settings);
-  const triggersEnabled = input.settings.eventTriggersEnabled === true && routeSecret !== null;
-  if (!secret || (!triggersEnabled && !input.onVerified)) {
+  if (!secret || (!githubWebhooksReachSources(input.settings) && !input.onVerified)) {
     return { outcome: "not_found" };
   }
   if (!verifyGitHubWebhook({ secret, headers: input.headers, body: input.body })) {
     return { outcome: "rejected", reason: "The signature does not match" };
   }
+  return restoreGitHubWebhook({
+    headers: input.headers,
+    body: input.body,
+    receivedAt: input.receivedAt ?? new Date(),
+  });
+}
+
+/**
+ * A delivery verified earlier, from its body and kept headers (the
+ * `X-GitHub-Event` and `X-GitHub-Delivery` a GitHub source reads).
+ */
+export function restoreGitHubWebhook(input: {
+  headers: Headers;
+  body: Uint8Array;
+  receivedAt: Date;
+}):
+  | { outcome: "unreadable"; reason: string }
+  | { outcome: "accepted"; webhook: AcceptedGitHubWebhook } {
   let payload: Record<string, unknown>;
   try {
     payload = parseGitHubPayload(input.body);
@@ -228,23 +279,53 @@ export async function receiveGitHubWebhook(input: {
     if (error instanceof WebhookBodyError) return { outcome: "unreadable", reason: error.message };
     throw error;
   }
-  const installationId = githubDeliveryInstallationId(payload);
-  const receivedAt = input.receivedAt ?? new Date();
-  try {
-    const deliveries =
-      triggersEnabled && routeSecret
-        ? await deliverToGitHubEventSources(input, routeSecret, payload, installationId, receivedAt)
-        : 0;
-    return { outcome: "received", deliveries };
-  } finally {
-    if (input.onVerified) {
-      await input.onVerified({
+  return {
+    outcome: "accepted",
+    webhook: {
+      delivery: {
         event: input.headers.get("x-github-event")?.trim() ?? "",
         payload,
-        installationId,
-        receivedAt,
-      });
-    }
+        installationId: githubDeliveryInstallationId(payload),
+        receivedAt: input.receivedAt,
+      },
+      deliveryId: input.headers.get("x-github-delivery")?.trim() || null,
+      headers: input.headers,
+      body: input.body,
+    },
+  };
+}
+
+/** Whether verified deliveries go to workspaces' GitHub sources (event triggers on). */
+export function githubWebhooksReachSources(settings: Settings): boolean {
+  return settings.eventTriggersEnabled === true && eventRouteSecret(settings) !== null;
+}
+
+/**
+ * Record an accepted delivery at every bound workspace's GitHub source, then
+ * hand it to `onVerified`; how many sources recorded it. Recording it again
+ * (a retry, GitHub's redelivery, another replica) skips the sources that
+ * have it by its delivery id.
+ */
+export async function recordGitHubWebhook(input: {
+  db: Database;
+  settings: Settings;
+  webhook: AcceptedGitHubWebhook;
+  onVerified?: (delivery: VerifiedGitHubDelivery) => Promise<void>;
+}): Promise<number> {
+  const routeSecret = eventRouteSecret(input.settings);
+  const { delivery } = input.webhook;
+  try {
+    return githubWebhooksReachSources(input.settings) && routeSecret
+      ? await deliverToGitHubEventSources(
+          { db: input.db, settings: input.settings, ...input.webhook },
+          routeSecret,
+          delivery.payload,
+          delivery.installationId,
+          delivery.receivedAt,
+        )
+      : 0;
+  } finally {
+    if (input.onVerified) await input.onVerified(delivery);
   }
 }
 

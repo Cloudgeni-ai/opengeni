@@ -14,7 +14,10 @@ import {
   completeClaudeSubscriptionOAuth,
   type ClaudeOAuthScope,
 } from "../claude-subscription-oauth";
-import { managedCookieHuman, requireOrganizationSubscriptionAdministrator } from "./codex";
+import {
+  managedCookieHuman,
+  requireOrganizationSubscriptionAdministrator,
+} from "./codex/authority";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { requireClaudeCorePersonalWorkspace } from "../claude-subscription-core";
 import { parseRequestBody } from "../http/request-body";

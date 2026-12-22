@@ -19,7 +19,7 @@ import {
   customApiProviderDomain,
   idTokenIdentity,
 } from "../src/integrations/custom-api-oauth";
-import { mcpResourceParameterSupported } from "../src/integrations/oauth-client";
+import { mcpResourceParameterSupported } from "../src/integrations/oauth-client/client-registration";
 import { DEFAULT_OAUTH_PROFILE } from "../src/integrations/oauth-profiles";
 
 const KEY = randomBytes(32).toString("base64");

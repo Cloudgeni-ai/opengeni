@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { oauthPublicErrorFields } from "../src/integrations/oauth-client";
+import { oauthPublicErrorFields } from "../src/integrations/oauth-client/start-deadline";
 
 const sentinel = "SECRET_PUBLIC_TELEMETRY_SENTINEL_8f4e2f";
 

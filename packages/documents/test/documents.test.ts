@@ -27,7 +27,9 @@ import {
 
 describe("documents", () => {
   test("authorizes source bytes with the immutable initiating subject before add and index", async () => {
-    const source = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
+    const read = (module: string) =>
+      readFile(new URL(`../src/${module}.ts`, import.meta.url), "utf8");
+    const source = await read("documents");
     const add = source.slice(
       source.indexOf("export async function addDocumentToBase"),
       source.indexOf("export async function moveDocumentToBase"),
@@ -35,14 +37,14 @@ describe("documents", () => {
     expect(add).toContain("subjectId: fileAuthoritySubjectId");
     expect(add).toContain("createdBy: fileAuthoritySubjectId");
     expect(add).toContain("document file authority must match the exact initiating subject");
-    const indexStart = source.indexOf("export async function indexDocumentNow");
-    const index = source.slice(
-      indexStart,
-      source.indexOf("export async function searchDocuments", indexStart),
+    const indexing = await read("indexing");
+    const index = indexing.slice(
+      indexing.indexOf("export async function indexDocumentNow"),
+      indexing.indexOf("async function requireReadyFile"),
     );
     expect(index).toContain("claimKnowledgeDocumentPreparation(db, identity)");
     expect(index).toContain("const file = preparation.file");
-    const readyFile = source.slice(source.indexOf("async function requireReadyFile"));
+    const readyFile = indexing.slice(indexing.indexOf("async function requireReadyFile"));
     expect(readyFile).toContain("getFilesForSubject(db");
     expect(readyFile).not.toContain("requireFile(db");
   });

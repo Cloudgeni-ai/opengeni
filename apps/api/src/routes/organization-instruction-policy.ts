@@ -24,7 +24,7 @@ import { parseRequestBody } from "../http/request-body";
 import {
   requireOrganizationCodexHuman,
   requireOrganizationSubscriptionMutationOrigin,
-} from "./codex";
+} from "./codex/authority";
 
 const OrganizationId = z.string().uuid();
 const RevisionId = z.string().uuid();

@@ -76,10 +76,8 @@ import {
 import type { AccessGrantAuthorization } from "@opengeni/core";
 import { boundedLimit } from "../http/common";
 import { permissionsRequiredByFirstPartyTools } from "@opengeni/contracts";
-import {
-  createOpenGeniSlackBotInteractionClient,
-  verifyScheduledTaskSlackChannel,
-} from "../integrations/slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "../integrations/slack-bot/create-client";
+import { verifyScheduledTaskSlackChannel } from "../integrations/slack-bot/posting";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { parseRequestBody, readRequestJson } from "../http/request-body";
 import { requireAiProcessingConsent } from "./ai-processing-consent";

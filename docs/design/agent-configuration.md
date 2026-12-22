@@ -68,7 +68,7 @@ showed the consequences:
 - Nobody can see the effective tool set or prompt; agents asked the model.
 - About 9k tokens of fixed system text (the operational contract in
   `packages/runtime/src/operational-instructions.ts` plus CORE in
-  `packages/runtime/src/index.ts`) describe goals, Knowledge, subagents, Sites,
+  `packages/runtime/src/agent/session-instructions.ts`) describe goals, Knowledge, subagents, Sites,
   artifacts, and Connected Machines whether or not the session has them.
 - Workspace `agentInstructions` (the white-label identity) is silently ignored once any
   instruction policy is active (`governance-model.ts` →
@@ -244,7 +244,7 @@ Rules:
 
 The current system text is the operational contract
 (`packages/runtime/src/operational-instructions.ts`, ~28.8k chars), CORE
-(`coreInstructions()` in `packages/runtime/src/index.ts`, ~5.9k), and the default
+(`coreInstructions()` in `packages/runtime/src/agent/session-instructions.ts`, ~5.9k), and the default
 template (`DEFAULT_AGENT_INSTRUCTIONS` in `packages/config/src/index.ts`, ~1.4k).
 Read in full, it falls into four buckets:
 

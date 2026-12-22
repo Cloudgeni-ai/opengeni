@@ -84,7 +84,7 @@ import {
   assertPersonalConnectionOwnerPrincipal,
   requireLegacyOAuthActor,
 } from "../connection-ownership";
-import { workspaceIntegrationsPathForUntrusted } from "../integrations/oauth-client";
+import { workspaceIntegrationsPathForUntrusted } from "../integrations/oauth-client/state";
 import { listPersonalGitHubConnections } from "../integrations/personal-github";
 import {
   integrationCommitGrant,

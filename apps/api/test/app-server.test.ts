@@ -11,16 +11,13 @@ import {
 } from "@opengeni/contracts";
 import {
   AppServerChecksUnavailableError,
-  AppServerError,
   appServerAccountRouteBindings,
-  appServerManifestOf,
-  appServerOutboundFetch,
-  appServerToolValue,
   appServerViewerMayUse,
-  requireAppServerPublishable,
   routeAppServerTool,
-  type AppServerDeps,
-} from "../src/app-server/service";
+} from "../src/app-server/tool-routes";
+import { AppServerError, type AppServerDeps } from "../src/app-server/context";
+import { appServerManifestOf, requireAppServerPublishable } from "../src/app-server/publish";
+import { appServerOutboundFetch, appServerToolValue } from "../src/app-server/host-calls";
 import { mintAppServerRunToken, verifyAppServerRunToken } from "../src/app-server/token";
 import { parseAppPackageWithServer, portableServerTools } from "../src/app-packages/server";
 import {

@@ -15,7 +15,8 @@ import {
   type BrowserControlPlacementSession,
 } from "@opengeni/runtime/sandbox";
 import { deriveBrowserControllerAdminToken } from "./browser-controller-authority";
-import { withFormerConnectedMachine, type ChannelAServices } from "./sandbox/channel-a";
+import { withFormerConnectedMachine } from "./sandbox/channel-a";
+import { type ChannelAServices } from "./sandbox/channel-a/types";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type FormerPlacementControllerClient = Pick<

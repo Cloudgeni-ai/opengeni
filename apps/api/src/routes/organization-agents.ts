@@ -186,7 +186,7 @@ import {
   resolveConsoleAccess,
   type ConsoleAccess,
 } from "./console-roles";
-import { commandConflictResponse, sessionCreateErrorResponse } from "./sessions";
+import { commandConflictResponse, sessionCreateErrorResponse } from "./sessions/http-responses";
 
 const Uuid = z.string().uuid();
 const PositiveInt = z.coerce.number().int().positive();

@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   DEFAULT_OPENROUTER_MODEL_ID,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
@@ -21,6 +18,7 @@ import {
 import { modelPickerBillingClassFor } from "@opengeni/contracts/model-picker-order";
 import { WorkspaceModelCatalogResponse } from "@opengeni/contracts";
 import { isWorkspaceModelAdmissible, resolveWorkspaceModelSelection } from "@opengeni/core";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 test("client catalog retains configured model logos", () => {
   const model = configuredModels(testSettings())[0]!;
@@ -923,14 +921,10 @@ describe("workspace model catalog route discipline", () => {
     expect(runnable(project(true))).toEqual({ standard: true, fast: true, ultrafast: false });
   });
 
-  const here = dirname(fileURLToPath(import.meta.url));
-  const source = readFileSync(resolve(here, "..", "src", "routes", "workspaces.ts"), "utf8");
+  const source = moduleSource("apps/api/src/routes/workspaces");
 
   test("requires workspace:read before policy or connection reads", () => {
-    const start = source.indexOf('app.get("/v1/workspaces/:workspaceId/model-catalog"');
-    expect(start).toBeGreaterThanOrEqual(0);
-    const end = source.indexOf("app.get", start + 10);
-    const handler = source.slice(start, end);
+    const handler = sourceUnit(source, 'app.get("/v1/workspaces/:workspaceId/model-catalog"');
     const grant = handler.indexOf("requireAccessGrant");
     expect(grant).toBeGreaterThanOrEqual(0);
     expect(handler).toContain('"workspace:read"');

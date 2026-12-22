@@ -28,7 +28,8 @@ import {
   uploadSiteDataFile,
   writeSiteData,
 } from "../site-data/operations";
-import { setSiteSqlSettings, SiteSqlError } from "../site-sql/service";
+import { setSiteSqlSettings } from "../site-sql/manage";
+import { SiteSqlError } from "../site-sql/access";
 import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   SITE_AGENT_OTHER_SITE_MESSAGE,

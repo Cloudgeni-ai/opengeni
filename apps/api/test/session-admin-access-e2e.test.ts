@@ -18,7 +18,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { sql } from "drizzle-orm";
 
 import { createApp } from "../src/app";
-import { callOrganizationAction } from "../src/organization-mcp";
+import { callOrganizationAction } from "../src/organization-mcp/run";
 
 /* End to end through the real app and PostgreSQL: an owner allows admin
    access for agent sessions and gives it to their own session; an agent with

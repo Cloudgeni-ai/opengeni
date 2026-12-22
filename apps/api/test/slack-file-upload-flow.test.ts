@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  assertSlackPrivateTaskRecipient,
-  slackFileSharedToThread,
-  slackFileUploadUrl,
-} from "../src/integrations/slack-bot";
+import { assertSlackPrivateTaskRecipient } from "../src/integrations/slack-bot/projections";
+import { slackFileSharedToThread, slackFileUploadUrl } from "../src/integrations/slack-bot/files";
 import {
   runSlackFileUpload,
   SlackFileUploadClaimLostError,
