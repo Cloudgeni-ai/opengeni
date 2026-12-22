@@ -1,5 +1,12 @@
 import { sql, type SQL } from "drizzle-orm";
-import type { ConnectionHealth, ConnectionKind, ConnectionOwnership, ProviderId, SubscriptionConnection, SubscriptionSettingValues } from "@opengeni/subscriptions";
+import type {
+  ConnectionHealth,
+  ConnectionKind,
+  ConnectionOwnership,
+  ProviderId,
+  SubscriptionConnection,
+  SubscriptionSettingValues,
+} from "@opengeni/subscriptions";
 import {
   quotaAfterRateLimitReset,
   storedQuotaDocument,
