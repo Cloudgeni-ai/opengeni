@@ -7,7 +7,16 @@ import {
   PlusIcon,
   UploadIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 
 import { Button } from "@opengeni/react/ui/button";
@@ -74,7 +83,6 @@ import {
   type KnowledgeTab,
 } from "./knowledge-navigation";
 import { ReviewItemPage, ReviewList, useReviewFlow, useReviewQueue } from "./knowledge-review";
-import { ExternalKnowledge } from "./external-knowledge";
 import { UploadFilesDialog } from "./knowledge-upload";
 
 /* ----------------------------------------------------------------------------
@@ -87,6 +95,10 @@ import { UploadFilesDialog } from "./knowledge-upload";
    back button works. Agent learning is a workspace settings page; the ⋯ menu
    opens it there.
    -------------------------------------------------------------------------- */
+
+const ExternalKnowledge = lazy(async () => ({
+  default: (await import("./external-knowledge")).ExternalKnowledge,
+}));
 
 const TAB_LABEL: Record<KnowledgeTab, string> = {
   library: "Library",
@@ -560,7 +572,9 @@ export function KnowledgePage({
         />
         {tab === "external" ? (
           <LineTabsContent value="external">
-            <ExternalKnowledge workspaceId={workspaceId} />
+            <Suspense fallback={<p role="status">Loading sources…</p>}>
+              <ExternalKnowledge workspaceId={workspaceId} />
+            </Suspense>
           </LineTabsContent>
         ) : null}
         <LineTabsContent value="library">
