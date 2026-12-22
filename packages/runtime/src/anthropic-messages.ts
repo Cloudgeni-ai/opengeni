@@ -75,7 +75,7 @@ type Message = { role: "user" | "assistant" | "system"; content: Json[] };
 export const ANTHROPIC_PAUSE_TURN_MAX_REQUESTS = 8;
 
 export class AnthropicProtocolError extends Error {
-  readonly code = "anthropic_protocol_error";
+  readonly code: string = "anthropic_protocol_error";
   /** What the response held (stop reason, block types), never its content. */
   readonly detail: string | undefined;
   readonly requestId: string | undefined;
@@ -83,6 +83,20 @@ export class AnthropicProtocolError extends Error {
     super(message);
     this.detail = diagnostic.detail;
     this.requestId = diagnostic.requestId;
+  }
+}
+
+/**
+ * Claude stopped with `schema_enforcement_failed`: a structured output (or a
+ * strict tool call) never matched its schema. The request was valid and the
+ * answer is a 200, but its content may be missing or cut short, so none of it
+ * is used: no text, no tool call, no history.
+ * https://platform.claude.com/docs/en/build-with-claude/structured-outputs/output-that-never-matches
+ */
+export class AnthropicSchemaEnforcementError extends AnthropicProtocolError {
+  override readonly code = "anthropic_schema_enforcement_failed";
+  constructor(diagnostic: { detail?: string; requestId?: string } = {}) {
+    super("Claude could not produce output that matches the requested schema", diagnostic);
   }
 }
 
@@ -1597,6 +1611,11 @@ export function anthropicResponse(
   // become an empty successful response or admit a tool call from partial output.
   if (message.stop_reason === "refusal")
     throw new AnthropicProviderRejection("content_policy_violation", 200, requestId);
+  if (message.stop_reason === "schema_enforcement_failed")
+    throw new AnthropicSchemaEnforcementError({
+      detail: anthropicResponseShape(message),
+      ...(requestId ? { requestId } : {}),
+    });
   // pause_turn is continued inside the transport; it only reaches here to
   // replay the paused content on that continuation.
   if (
@@ -2522,6 +2541,19 @@ export class AnthropicMessagesModel implements Model {
               200,
               response.headers.get("request-id") ?? undefined,
             );
+          // Raised here, not at message_stop: the block that failed its
+          // schema can stay open on a stream.
+          if (message.stop_reason === "schema_enforcement_failed") {
+            const requestId = response.headers.get("request-id");
+            this.acceptedApiKey(response);
+            throw new AnthropicSchemaEnforcementError({
+              detail: anthropicResponseShape({
+                ...message,
+                content: [...blocks.values()].map((state) => state.block),
+              }),
+              ...(requestId ? { requestId } : {}),
+            });
+          }
           finalDelta = true;
           break;
         case "message_stop": {

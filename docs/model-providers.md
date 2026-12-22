@@ -3708,6 +3708,16 @@ or trimmed list is never changed, and a removed default stays removed. Migration
 5.5 was never added or removed there. Workspace model policy still decides who may
 pick each model.
 
+Check data retention before using Opus 5.6 on an Anthropic API key. Anthropic
+lists it among its Covered Models, which need 30-day retention. An organization
+on standard retention already meets that. One with a zero-data-retention
+arrangement needs to be eligible to use Opus 5.6 under it, or to turn on 30-day
+retention for the workspace the key belongs to; otherwise the Claude API answers
+Opus 5.6 requests with a 400 `invalid_request_error`. Sonnet 5.6 and Haiku 5.5
+are not Covered Models. See Anthropic's
+[model-specific data retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+(checked 2026-12-22).
+
 Workspace API-key credential rotation and disconnect/reconnect preserve the
 previous connection's model access policy, including deny-all restrictions and
 its policy revision. Credential management does not grant permission to reset

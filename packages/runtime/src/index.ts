@@ -130,6 +130,7 @@ export {
 export {
   AnthropicProviderRejection,
   AnthropicProtocolError,
+  AnthropicSchemaEnforcementError,
   AnthropicStreamInterruptedError,
   ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
   anthropicApiKeyOrder,

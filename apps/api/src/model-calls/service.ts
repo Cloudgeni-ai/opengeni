@@ -88,6 +88,7 @@ import {
   normalizeModelCallUsage,
   runEmbeddingsCall,
   runSingleModelCall,
+  AnthropicSchemaEnforcementError,
   SingleModelCallProviderError,
   SingleModelCallUnsupportedError,
   type SingleModelCallResult,
@@ -987,6 +988,14 @@ export function publicModelCallError(error: unknown): unknown {
       type: "api_error",
       code: "provider_error",
       message: providerMessage(error) || "The model request failed.",
+    });
+  }
+  if (error instanceof AnthropicSchemaEnforcementError) {
+    return new ModelCallError({
+      status: 502,
+      type: "api_error",
+      code: "schema_enforcement_failed",
+      message: "The model could not produce output that matches the requested schema.",
     });
   }
   const status = providerStatus(error);
