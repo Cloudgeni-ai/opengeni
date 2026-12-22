@@ -229,12 +229,14 @@ test.each([390, 900])(
             const drawn = (node: Element) => {
               const range = document.createRange();
               range.selectNodeContents(node);
-              const boxes = [...range.getClientRects()].filter((box) => box.width > 0);
+              const boxes = [...range.getClientRects()]
+                .filter((box) => box.width > 0)
+                .sort((a, b) => a.top - b.top);
               // One line can have boxes of several heights: a character the font
               // lacks ("…") comes from another. A new line starts below the last.
               let lines = 0;
               let lineBottom = -Infinity;
-              for (const box of boxes.toSorted((a, b) => a.top - b.top)) {
+              for (const box of boxes) {
                 if (box.top >= lineBottom - 1) {
                   lines += 1;
                   lineBottom = box.bottom;
@@ -273,22 +275,33 @@ test.each([390, 900])(
         "Running…",
         "Done",
       ]);
+      // Compared with the status beside it, so a failure names its row.
       for (const row of rows) {
         expect(row.title).toBe(title);
         expect(row.titleWidth).toBeGreaterThan(80);
-        expect(row.statusFits).toBe(true);
-        expect(row.textLines).toEqual([1, 1]);
-        expect(row.insideRow).toBe(true);
-        expect(row.overflow).toBe(false);
-      }
-      const [waiting, byPerson, automatic, runningRow, done] = rows;
-      for (const row of [waiting!, runningRow!, done!]) expect(row.besideTitle).toBe(true);
-      // How a declined call ended goes on the line below only when the two
-      // don't fit beside each other, and neither is ever cut.
-      for (const row of [byPerson!, automatic!]) {
-        expect(row.titleClipped).toBe(false);
-        expect(row.besideTitle).toBe(width === 900);
-        expect(row.belowTitle).toBe(width === 390);
+        const declined = row.status !== null && /declined/i.test(row.status);
+        // How a declined call ended goes on the line below only when the two
+        // don't fit beside each other, and neither is ever cut.
+        const below = declined && width === 390;
+        expect({
+          status: row.status,
+          statusFits: row.statusFits,
+          textLines: row.textLines,
+          besideTitle: row.besideTitle,
+          belowTitle: row.belowTitle,
+          insideRow: row.insideRow,
+          overflow: row.overflow,
+          ...(declined ? { titleClipped: row.titleClipped } : {}),
+        }).toEqual({
+          status: row.status,
+          statusFits: true,
+          textLines: [1, 1],
+          besideTitle: !below,
+          belowTitle: below,
+          insideRow: true,
+          overflow: false,
+          ...(declined ? { titleClipped: false } : {}),
+        });
       }
       expect(rows[0]!.titleClipped).toBe(width === 390);
       expect(await page.locator("button, [role=button], [aria-expanded], a").count()).toBe(0);
