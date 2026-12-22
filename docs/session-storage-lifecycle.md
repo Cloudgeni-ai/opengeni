@@ -64,6 +64,41 @@ Sets are introduced expand/contract, because binaries that predate migration
    the operating system, rewrite `sessions` afterwards (see "Returning disk
    space" below).
 
+## Preference descriptor sets
+
+Every attempt freezes the preference descriptors its initiating human saw
+in `preference_registry_snapshots.descriptors` (up to 16 KB of jsonb), and
+nearly every attempt of the same person carries the same list. Migration
+2082 adds `preference_registry_descriptor_sets`, which holds each list once
+per account, workspace, initiating human and `descriptor_hash` (the SHA-256
+of the list's canonical jsonb text). A snapshot row whose `descriptors` is
+NULL names its list through that key.
+
+- A set holds exactly the jsonb the row would hold, and every reader returns
+  `coalesce(row.descriptors, set.descriptors)`: the snapshot definer's
+  return, the recovery of an earlier generation's snapshot, the archive
+  export (whose row JSON stays byte-identical) and the runtime's two direct
+  reads. The model sees the same descriptors, byte for byte.
+- A CHECK constraint proves each set's hash matches its list, sets are
+  immutable, and a foreign key from the snapshot proves its set exists. The
+  snapshot validation trigger accepts a NULL list only when the hash is the
+  canonical one for the frozen registry state.
+- Sets are visible exactly like the snapshots that name them: same
+  workspace, the initiating human as the current subject, and (restrictive,
+  for reads) at least one snapshot of that human with that hash that the
+  reader can see. Only the snapshot definer writes them; the runtime role
+  can only read.
+- Sets are never shared across people or workspaces, and leave with their
+  workspace or account. Deleting a chat leaves its sets in place: they are
+  invisible without a snapshot naming them and hold nothing the person's own
+  registry history does not already hold.
+
+The rollout is expand/contract. The release with 2082 writes the set and
+still writes the row's own copy, so the previous release, which reads
+`descriptors` directly, keeps working. A later release stops writing the
+row's copy and clears existing copies in batches, once no running binary
+reads the column directly.
+
 ## Content-addressed session content
 
 `session_content_blobs` stores large JSON values once per session, keyed by
