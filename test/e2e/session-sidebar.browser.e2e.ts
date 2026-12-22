@@ -1,8 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 import { freePort } from "@opengeni/testing/compose";
-import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import { runCommand, startProcess, type StartedProcess } from "@opengeni/testing/process";
 import type { SessionSidebarEvidence } from "../../apps/web/test/session-sidebar-context";
 import { expectWindowTop, WINDOW_BAR_HEIGHT } from "./desktop-window-bar";
 
@@ -15,29 +17,42 @@ let context: BrowserContext;
 let page: Page;
 let web: StartedProcess;
 let url: string;
+let outDir: string;
 let pageErrors: string[];
 let consoleErrors: string[];
 
 beforeAll(async () => {
   const port = await freePort();
   url = `http://127.0.0.1:${port}/test/session-sidebar-preview.html`;
+  outDir = await mkdtemp(join(tmpdir(), "opengeni-session-sidebar-preview-"));
+  // Every test opens a fresh page, and against the dev server each one loads
+  // thousands of modules, the first while the server still transforms them.
+  // Build the preview once instead, as development code so that React's
+  // warnings still reach the console.
+  const vite = (command: "build" | "preview", ...args: string[]) => [
+    "bun",
+    "run",
+    "vite",
+    command,
+    ".",
+    "--config",
+    "test/session-sidebar-preview.vite.config.ts",
+    "--outDir",
+    outDir,
+    ...args,
+  ];
+  const cwd = `${new URL("../..", import.meta.url).pathname}/apps/web`;
+  const build = await runCommand(
+    vite("build", "--mode", "development", "--minify", "false", "--emptyOutDir"),
+    { cwd, env: { NODE_ENV: "development" }, timeoutMs: 90_000 },
+  );
+  if (build.exitCode !== 0) {
+    throw new Error(`Session sidebar preview build failed:\n${build.stdout}\n${build.stderr}`);
+  }
   web = await startProcess(
-    [
-      "bun",
-      "run",
-      "vite",
-      "dev",
-      ".",
-      "--config",
-      "test/session-sidebar-preview.vite.config.ts",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--strictPort",
-    ],
+    vite("preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"),
     {
-      cwd: `${new URL("../..", import.meta.url).pathname}/apps/web`,
+      cwd,
       ready: async () => (await fetch(url).catch(() => null))?.ok === true,
       timeoutMs: 45_000,
     },
@@ -49,15 +64,19 @@ beforeAll(async () => {
       : {}),
   });
   if (screenshots) await mkdir(screenshots, { recursive: true });
-}, 60_000);
+}, 150_000);
 
 beforeEach(async () => {
   context = await browser.newContext({ viewport: { width: 1160, height: 1100 } });
   page = await context.newPage();
   page.setDefaultTimeout(10_000);
-  // The preview serves no API; an App's connect card asks which tools need connecting.
+  // The preview serves no API; an App's connect card asks which tools need
+  // connecting, and its page how its syncs last ran.
   await page.route("**/v1/workspaces/*/tools/site-setup", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: '{"items":[]}' }),
+  );
+  await page.route("**/v1/workspaces/*/published-artifacts/*/data/syncs", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: '{"syncs":[]}' }),
   );
   pageErrors = [];
   consoleErrors = [];
@@ -75,6 +94,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   await Promise.allSettled([browser?.close(), web?.stop()]);
+  if (outDir) await rm(outDir, { recursive: true, force: true });
 });
 
 const group = (name: string) => page.getByRole("group", { name, exact: true });

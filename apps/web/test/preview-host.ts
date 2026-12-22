@@ -53,8 +53,9 @@ export function previewHost(): Plugin {
       return stub;
     },
     transformIndexHtml: {
-      // After React Refresh's preamble (head-prepend), before the page's own script.
-      order: "post",
+      // After React Refresh's preamble (head-prepend), before the page's own
+      // script. "pre" also lets a build bundle the setup with the page.
+      order: "pre",
       handler: () => [
         {
           tag: "script",
