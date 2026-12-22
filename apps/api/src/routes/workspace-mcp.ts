@@ -29,6 +29,7 @@ import {
 import { isCodemodeGrant } from "../codemode";
 import { registeredHandlerRoutePath } from "../http/registered-route-label";
 import { workspaceActorContextExempt } from "../http/request-guards";
+import { serverDrainSignal } from "../http/server-drain";
 import { mcpOAuthAuthenticateHeader, resolveMcpOAuthRouteAccess } from "../mcp-oauth";
 import { isAgentSetupChat } from "../mcp/agent-setup-tools";
 import { handleMcpRequestWithClientAbort } from "../mcp/request-abort";
@@ -301,6 +302,7 @@ export function registerWorkspaceMcpRoute(
         reads.handOffToToolDispatch();
         const mcp = buildOpenGeniMcpServer(mcpDeps, grant, {
           requestOrigin: new URL(c.req.url).origin,
+          drain: serverDrainSignal(c),
           slackBotAvailable,
           setupChat,
           organizationAuthority: authorization,

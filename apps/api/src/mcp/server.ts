@@ -543,6 +543,7 @@ export function buildOpenGeniMcpServer(
     // Chats in other workspaces: only while this session has full access.
     appActions?.fullAccess === true ? sessionAdminReach : null,
     options.organizationAuthority,
+    options.drain,
   );
 
   registerProjectTools(server, deps, grant, can, json);
