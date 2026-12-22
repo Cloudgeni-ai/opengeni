@@ -149,13 +149,13 @@ export function visibleSessionToolSelection(
 }
 
 import type { SessionConnectorsMenuProps } from "./session-connectors-menu-body";
-import { ConnectorsMenuFooter } from "./connectors-menu-footer";
 import {
   COMPOSER_MENU_PANEL_CLASS,
   ComposerMenuHeader,
   ComposerMenuRowsSkeleton,
   lazyComposerPanel,
 } from "../../ui/composer-menu";
+import { MENU_SEPARATOR_CLASS } from "../../ui/menu-styles";
 import { isComposerConnector } from "../lib/session-tools";
 
 const loadSessionConnectorsMenu = () => import("./session-connectors-menu-body");
@@ -166,9 +166,12 @@ const LazySessionConnectorsMenuBody = lazyComposerPanel(() =>
 
 /** Secondary connector/account controls load only when their menu is opened. */
 export function SessionToolsMenuBody(props: SessionConnectorsMenuProps) {
-  // Same header and footer and one row per known connector, so the menu keeps
-  // its size. A list of 16 already fills the tallest menu.
+  // Same header, one row per known connector and the same number of actions
+  // below, so the menu keeps its size. A list of 16 already fills the tallest
+  // menu. The actions themselves load with the list: importing them here moves
+  // shared code into the first load of a chat.
   const rows = Math.min(16, Math.max(1, props.servers.filter(isComposerConnector).length));
+  const actions = (props.customizing ? 1 : 0) + (props.onManage ? 1 : 0);
   return (
     <Suspense
       fallback={
@@ -177,7 +180,17 @@ export function SessionToolsMenuBody(props: SessionConnectorsMenuProps) {
           <div className="min-h-0 shrink overflow-hidden">
             <ComposerMenuRowsSkeleton rows={rows} size="connector" label="Loading connectors" />
           </div>
-          <ConnectorsMenuFooter {...props} />
+          {actions ? <div aria-hidden className={MENU_SEPARATOR_CLASS} /> : null}
+          {Array.from({ length: actions }, (_, index) => (
+            <div
+              key={index}
+              aria-hidden
+              className="flex h-8 shrink-0 items-center gap-2.5 px-2.5 pointer-coarse:h-11"
+            >
+              <span className="size-4 animate-og-skeleton rounded-og-md bg-og-surface-2" />
+              <span className="h-2.5 w-2/5 animate-og-skeleton rounded-og-md bg-og-surface-2" />
+            </div>
+          ))}
         </>
       }
     >

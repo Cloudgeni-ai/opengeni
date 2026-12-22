@@ -1,8 +1,10 @@
 import {
+  ArrowUpRightIcon,
   ChevronLeftIcon,
   PlugIcon,
   RefreshCwIcon,
   Loader2Icon,
+  RotateCcwIcon,
   SearchIcon,
   Settings2Icon,
 } from "lucide-react";
@@ -20,7 +22,6 @@ import type { FirstPartyMcpToolName } from "@opengeni/contracts";
 import { LogoTile } from "../../ui/logo-tile";
 import { capabilityMonogram } from "../lib/capabilities";
 import { ConnectorAction } from "../../ui/composer-menu-action";
-import { ConnectorsMenuFooter } from "./connectors-menu-footer";
 import {
   ComposerMenuHeader,
   ComposerMenuSwitchIndicator,
@@ -31,6 +32,7 @@ import {
   MENU_BACK_HEADER_CLASS,
   MENU_LABEL_CLASS,
   MENU_NOTE_CLASS,
+  MENU_SEPARATOR_CLASS,
 } from "../../ui/menu-styles";
 import { cn } from "../lib/utils";
 import type { SessionToolSelection } from "./pickers";
@@ -65,6 +67,7 @@ const SEARCH_THRESHOLD = 5;
 /** Connected apps for one chat. Built-in tools follow the agent's capabilities (+ > Capabilities). */
 export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
   const connectors = props.servers.filter(isComposerConnector);
+  const customizing = props.customizing === true;
   const [settingsId, setSettingsId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const settingsServer = connectors.find((server) => server.id === settingsId);
@@ -324,7 +327,31 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
           Retry accounts
         </ConnectorAction>
       ) : null}
-      <ConnectorsMenuFooter {...props} />
+      {customizing || props.onManage ? <div aria-hidden className={MENU_SEPARATOR_CLASS} /> : null}
+      {customizing ? (
+        <ConnectorAction
+          presentation={props.presentation}
+          keepOpen
+          label="Use workspace defaults"
+          className="flex min-h-8 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-og-fg-muted pointer-coarse:min-h-11"
+          onAction={() => props.onCustomizingChange?.(false)}
+        >
+          <RotateCcwIcon aria-hidden className="size-4 text-og-fg-muted" />
+          Use workspace defaults
+        </ConnectorAction>
+      ) : null}
+      {props.onManage ? (
+        <ConnectorAction
+          presentation={props.presentation}
+          label="Manage connectors"
+          className="flex min-h-8 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-og-fg-muted pointer-coarse:min-h-11"
+          onAction={props.onManage}
+        >
+          <PlugIcon aria-hidden className="size-4 text-og-fg-muted" />
+          <span className="flex-1">Manage connectors</span>
+          <ArrowUpRightIcon aria-hidden className="size-4 text-og-fg-subtle" />
+        </ConnectorAction>
+      ) : null}
     </>
   );
 }
