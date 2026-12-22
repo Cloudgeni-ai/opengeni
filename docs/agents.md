@@ -1708,8 +1708,17 @@ An agent runs in every workspace the product manages
 managed in Console) and in the team workspaces listed in its Available in
 (`agent_workspace_access`, `workspaceIds` on `PATCH .../agents/:agentId`).
 Team workspaces, the ones people make in the app, don't have it until they
-are added. Deploys never change Available in, so owners and admins change it
-in Console for code agents too.
+are added. Deploys never change Available in on their own; owners and admins
+change it in Console for code agents too, and organization keys with
+`agents:read` and `agents:manage` with `opengeni agents enable <key>
+--workspace <id>` (or `agents deploy --workspace <id>`, or the GitHub
+Action's `workspaces` input). The CLI reads the agent, adds only the named
+workspaces and writes the list back with `expectedVersion`; on
+`agent_version_conflict` it reads again and retries (at most 5 tries), so
+workspaces added in Console stay. Nothing is written when the workspaces are
+already there. `opengeni agents disable <key> --workspace <id>` removes only
+the named workspaces. Workspace ids stay out of agent files: they differ per
+environment and would fight Console edits.
 
 A create that names an agent that exists but can't run here answers 404
 with `details.code`:
@@ -1786,6 +1795,9 @@ The organization key needs `agents:manage` to deploy or publish, and also
 diff. Without `agents:read` the dry run still runs but shows no diff.
 `opengeni agents export <key> [--out <dir>]` writes an agent's YAML file
 (`agents:read`). A refusal for a missing permission names it.
+`opengeni agents enable|disable <key>... --workspace <id>` changes where
+agents are available (see Where it runs); `agents deploy --workspace <id>`
+(repeatable) adds every deployed agent to those workspaces after its deploy.
 
 ### Naming an agent in a chat
 
