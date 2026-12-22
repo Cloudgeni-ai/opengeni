@@ -589,7 +589,8 @@ test("Linux directory relaunch requires complete absence of verified and unverif
       },
       async realpath(path) { return path.startsWith("/synthetic/") ? path : await native.realpath(path); },
     }));
-    const { ManagedBrowserRunner, inspectOwnedManagedBrowserProcess } = await import(${JSON.stringify(new URL("../src/runner.ts", import.meta.url).href)});
+    const { ManagedBrowserRunner } = await import(${JSON.stringify(new URL("../src/runner.ts", import.meta.url).href)});
+    const { inspectOwnedManagedBrowserProcess } = await import(${JSON.stringify(new URL("../src/runner/managed-processes.ts", import.meta.url).href)});
     const receipt = { pid: 2001, birth: "synthetic-birth", executablePath: "/synthetic/chromium", profileDirectory,
       cdpEndpoint: "ws://127.0.0.1:12345/devtools/browser/11111111-1111-4111-8111-111111111111" };
     const options = {
@@ -698,7 +699,7 @@ test("a browser recorded in an earlier boot counts as exited even when its PID n
       },
       async realpath(path) { return path.startsWith("/synthetic/") ? path : await native.realpath(path); },
     }));
-    const { inspectOwnedManagedBrowserProcess } = await import(${JSON.stringify(new URL("../src/runner.ts", import.meta.url).href)});
+    const { inspectOwnedManagedBrowserProcess } = await import(${JSON.stringify(new URL("../src/runner/managed-processes.ts", import.meta.url).href)});
     const receipt = { pid: 2001, executablePath: "/synthetic/chromium", profileDirectory,
       cdpEndpoint: "ws://127.0.0.1:12345/devtools/browser/11111111-1111-4111-8111-111111111111" };
     const results = [];
