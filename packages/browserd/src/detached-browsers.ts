@@ -1,7 +1,7 @@
 import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { OwnedManagedBrowserProcess } from "./runner";
+import type { OwnedManagedBrowserProcess } from "./runner/types";
 
 /**
  * A managed browser a controller left running when it shut down (an agent

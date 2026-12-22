@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { constants } from "node:fs";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { stopEndedManagedBrowserProcess } from "../src/runner";
+import { stopEndedManagedBrowserProcess } from "../src/runner/managed-processes";
 
 // Real child processes stand in for a browser an ended session left running:
 // the same executable and exact --user-data-dir switch a managed browser has.

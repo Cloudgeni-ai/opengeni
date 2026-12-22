@@ -23,6 +23,11 @@ export function apiRequestBindingsForServerDrain(signal: AbortSignal): ServerDra
   return { [SERVER_DRAIN_SIGNAL_BINDING]: signal };
 }
 
+/** Aborted once the standalone server behind this request starts draining. */
+export function serverDrainSignal(c: Context): AbortSignal | undefined {
+  return (c.env as ServerDrainBindings | undefined)?.[SERVER_DRAIN_SIGNAL_BINDING];
+}
+
 /**
  * The signal a live event stream ends on: the client going away or, on a
  * standalone server, the start of its drain. An unbounded stream would
@@ -31,7 +36,7 @@ export function apiRequestBindingsForServerDrain(signal: AbortSignal): ServerDra
  * Ordinary requests keep `c.req.raw.signal` so they finish their work.
  */
 export function liveStreamSignal(c: Context): AbortSignal {
-  const drain = (c.env as ServerDrainBindings | undefined)?.[SERVER_DRAIN_SIGNAL_BINDING];
+  const drain = serverDrainSignal(c);
   return drain ? AbortSignal.any([c.req.raw.signal, drain]) : c.req.raw.signal;
 }
 
