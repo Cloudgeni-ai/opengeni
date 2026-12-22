@@ -528,3 +528,81 @@ test("code mode reads definitions from OPENGENI_MANAGED_MODELS_JSON", () => {
     ["low", "medium", "high", "xhigh", "max"],
   );
 });
+
+test("a new output limit alone keeps a compiled compaction trigger that still fits", () => {
+  for (const upstreamModelId of ["claude-opus-5-5", "claude-opus-5-6"]) {
+    const id = `organization-anthropic/${upstreamModelId}`;
+    const models = [{ upstreamModelId }];
+    const compiled = modelById(claudeCatalog(undefined, models), id);
+    expect([upstreamModelId, compiled.autoCompactTokenLimit]).toEqual([upstreamModelId, 300_000]);
+    const output = modelById(
+      claudeCatalog({ [`claude/${upstreamModelId}`]: { maxOutputTokens: 64_000 } }, models),
+      id,
+    );
+    expect([upstreamModelId, output.claudeProfile?.maxOutputTokens]).toEqual([
+      upstreamModelId,
+      64_000,
+    ]);
+    expect([upstreamModelId, output.autoCompactTokenLimit]).toEqual([upstreamModelId, 300_000]);
+    expect([upstreamModelId, output.claudeProfile?.autoCompactTokenLimit]).toEqual([
+      upstreamModelId,
+      300_000,
+    ]);
+    expect([upstreamModelId, output.effectiveContextWindowTokens]).toEqual([
+      upstreamModelId,
+      1_000_000 - 64_000,
+    ]);
+    // A new window is a new model shape: the generic trigger for it applies.
+    const window = modelById(
+      claudeCatalog(
+        {
+          [`claude/${upstreamModelId}`]: { contextWindowTokens: 200_000, maxOutputTokens: 32_000 },
+        },
+        models,
+      ),
+      id,
+    );
+    expect([upstreamModelId, window.autoCompactTokenLimit]).toEqual([upstreamModelId, 150_000]);
+  }
+});
+
+test("a tenant write is refused only for problems its own definition adds", () => {
+  // The deployment's own entry no longer fits the compiled 1M window; boot
+  // only warns about it, and it is not the tenant's to fix.
+  const settings = withDefinitions(base(), {
+    "claude/claude-opus-5-5": { maxOutputTokens: 1_000_000 },
+  });
+  const check = (definition: object) =>
+    customModelDefinitionProblems(settings, {
+      scope: "organization",
+      providerKind: "anthropic",
+      upstreamModelId: "claude-opus-5-5",
+      definition: ModelDefinitionSchema.parse(definition),
+    });
+  expect(check({ label: "Mine" })).toEqual([]);
+  expect(check({ autoCompactTokenLimit: 300_000 })).toEqual([]);
+  // A problem the tenant's own definition brings is still refused.
+  const added = check({ contextWindowTokens: 40_000 });
+  expect(added.length).toBeGreaterThan(0);
+  expect(added).not.toContain("maxOutputTokens: the output limit must be below the context window");
+  // The deployment-wide check still reports the deployment's own problem.
+  expect(modelDefinitionProblems(settings)).toContain(
+    "claude/claude-opus-5-5: maxOutputTokens: the output limit must be below the context window",
+  );
+});
+
+test("code mode refuses invalid definitions at boot; database mode warns", () => {
+  const raw = JSON.stringify({
+    modelDefinitions: { "claude/claude-opus-5-5": { maxOutputTokens: 1_000_000 } },
+  });
+  expect(() => getSettings({ OPENGENI_ENV: "test", OPENGENI_MANAGED_MODELS_JSON: raw })).toThrow(
+    /Invalid live model definitions: claude\/claude-opus-5-5: maxOutputTokens/u,
+  );
+  const env = getSettings({ OPENGENI_ENV: "test", OPENGENI_MODEL_CATALOG_SOURCE: "database" });
+  const stored = applyModelCatalogDocument(env, {
+    schemaVersion: 1,
+    builtInModels: ["gpt-5.6-sol"],
+    modelDefinitions: { "claude/claude-opus-5-5": { maxOutputTokens: 1_000_000 } },
+  });
+  expect(() => validateModelCatalogSettings(stored)).not.toThrow();
+});

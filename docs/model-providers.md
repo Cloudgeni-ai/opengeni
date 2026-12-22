@@ -1459,7 +1459,9 @@ A Claude model with neither a compiled profile nor a definition runs with the
 generic profile: no thinking, a 200K window, a 32K output limit, and automatic
 compaction at `min(150K, window − output − 18K)` (80% of the window at 1M or
 more). A definition only has to name what differs; unnamed fields keep the
-compiled profile, or the generic one.
+compiled profile, or the generic one. A compiled compaction trigger stays
+while the window is the compiled one and the trigger still fits below the
+window minus the output limit, so a new output limit alone doesn't move it.
 
 ### Where definitions live
 
@@ -1511,8 +1513,13 @@ speak Claude Messages. An invalid definition is refused with the reasons when
 it is written: by `bun run model-catalog:upsert`, and by the custom-model API
 with HTTP 422. The API checks a custom model exactly as the catalog will serve
 it: its real product id, provider API and base model, with the deployment
-catalog's definitions for that model merged in. Boot and catalog reads never
-refuse: a stored definition that does not (or no longer) validates, for
+catalog's definitions for that model merged in. It refuses only problems the
+custom model's own definition adds: a broken deployment entry for the same
+model is the operator's to fix and doesn't block tenant writes (while it is
+broken, reads skip the merged definition with a warning). Code mode refuses
+invalid definitions in `OPENGENI_MANAGED_MODELS_JSON` at boot, since the
+operator wrote them for that deploy. In database mode, boot and catalog reads
+never refuse: a stored definition that does not (or no longer) validates, for
 example after a compiled profile changed underneath it, is skipped with a
 warning and the model keeps its compiled definition, so a definition never
 breaks a turn or a start.

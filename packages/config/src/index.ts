@@ -18657,9 +18657,10 @@ export function validateModelCatalogSettings(
   options: {
     /**
      * Refuse a catalog whose live model definitions have problems. Catalog
-     * writes (`model-catalog:upsert`) set it; boot and catalog reads don't,
-     * so a stored definition that a later release stops accepting is
-     * skipped with a warning instead of stopping the deployment.
+     * writes (`model-catalog:upsert`) set it. It defaults to true in code
+     * mode, whose definitions come from this deploy's environment, and to
+     * false in database mode, so a stored definition that a later release
+     * stops accepting is skipped with a warning instead of stopping boot.
      */
     refuseInvalidModelDefinitions?: boolean;
   } = {},
@@ -18758,8 +18759,19 @@ export function validateModelCatalogSettings(
   // validated even when managed billing is disabled.
   const models = configuredModels(settings, source);
   // Reading skips an invalid live definition with a warning (the compiled
-  // one stays); a catalog write that carries one is refused.
-  if (options.refuseInvalidModelDefinitions) {
+  // one stays). A catalog write that carries one is refused, and so is
+  // OPENGENI_MANAGED_MODELS_JSON in code mode: the operator wrote it for
+  // this deploy. A stored database catalog only warns at boot.
+  const refuseInvalidModelDefinitions =
+    options.refuseInvalidModelDefinitions ?? settings.modelCatalogSource === "code";
+  const definedLive =
+    Object.keys(configuredModelDefinitions(settings)).length > 0 ||
+    registryProviders.some((provider) =>
+      provider.models.some(
+        (model) => model.maxOutputTokens !== undefined || model.claude !== undefined,
+      ),
+    );
+  if (refuseInvalidModelDefinitions && definedLive) {
     const definitionProblems = modelDefinitionProblems(settings, source);
     if (definitionProblems.length > 0)
       throw new Error(`Invalid live model definitions: ${definitionProblems.join("; ")}`);
@@ -19661,11 +19673,14 @@ function withLiveModelDefinition<Model extends LiveDefinableModel>(
           : null;
     const contextWindowTokens = live.contextWindowTokens ?? base.contextWindowTokens;
     const maxOutputTokens = live.maxOutputTokens ?? base.maxOutputTokens;
+    // The compiled trigger holds while the window is the compiled one and
+    // the trigger still fits below the window minus the output limit; a
+    // changed output limit alone doesn't move it to the generic default.
     const autoCompactTokenLimit =
       live.autoCompactTokenLimit ??
       (contextWindowTokens === base.contextWindowTokens &&
-      maxOutputTokens === base.maxOutputTokens &&
-      base.autoCompactTokenLimit !== undefined
+      base.autoCompactTokenLimit !== undefined &&
+      base.autoCompactTokenLimit < contextWindowTokens - maxOutputTokens
         ? base.autoCompactTokenLimit
         : claudeAutoCompactDefault(contextWindowTokens, maxOutputTokens));
     const resolved: ClaudeNativeModelProfile = {
@@ -19870,7 +19885,7 @@ export function modelDefinitionProblems(
     if (!key.startsWith(CLAUDE_MODEL_DEFINITION_KEY_PREFIX)) continue;
     const upstreamModelId = key.slice(CLAUDE_MODEL_DEFINITION_KEY_PREFIX.length);
     problems.push(
-      ...customModelDefinitionProblems(settings, {
+      ...catalogRouteDefinitionProblems(settings, {
         scope: "organization",
         providerKind: "anthropic",
         upstreamModelId,
@@ -19932,15 +19947,39 @@ function withCustomModelRows(
 }
 
 /**
- * The problems of a custom model's definition, found exactly as reading the
- * catalog would: the model is added to its scope's catalog with the
+ * The problems a custom model's definition adds, found exactly as reading
+ * the catalog would: the model is added to its scope's catalog with the
  * definition, under the deployment's definitions of the same product and
  * upstream model, with its real product id, wire API and base model.
- * Empty when it is valid, or when the catalog wouldn't serve the model (a
+ * Problems the deployment's own definitions already have without it (which
+ * boot reports as warnings) are not the tenant's and are left out. Empty
+ * when it adds none, or when the catalog wouldn't serve the model (a
  * deployment model with the same identity wins). Custom-model writes refuse
  * a definition with any problem.
  */
 export function customModelDefinitionProblems(
+  settings: Settings,
+  model: {
+    scope: "workspace" | "organization";
+    providerKind: DefinableCustomModelProviderKind;
+    upstreamModelId: string;
+    definition?: ModelDefinition | undefined;
+  },
+): string[] {
+  const problems = catalogRouteDefinitionProblems(settings, model);
+  if (problems.length === 0 || model.definition === undefined) return problems;
+  const operatorOnly = new Set(
+    catalogRouteDefinitionProblems(settings, { ...model, definition: undefined }),
+  );
+  return problems.filter((problem) => !operatorOnly.has(problem));
+}
+
+/**
+ * Every problem of a model's merged definition on its scope's catalog
+ * route: the deployment's definitions of that model with `definition`, if
+ * any, over them.
+ */
+function catalogRouteDefinitionProblems(
   settings: Settings,
   model: {
     scope: "workspace" | "organization";
