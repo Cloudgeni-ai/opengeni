@@ -360,6 +360,16 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     test: "scripts/check-migration-immutability.test.ts",
     areas: ["packages/db/drizzle/", "scripts/check-migration-immutability"],
   },
+  // The committed WASM packages carry the hash of the kernel source. Batch rebuilds them byte for
+  // byte; this only compares the hash.
+  {
+    test: "scripts/artifact-kernel-source-identity.test.ts",
+    areas: [
+      "packages/artifact-tool/kernel/",
+      "packages/artifact-kernel-wasm-",
+      "scripts/artifact-kernel-source-identity",
+    ],
+  },
   // Database performance budgets (docs/perf-budgets.md): every migration or
   // query change, including migration PRs whose other units Batch defers.
   {
