@@ -2,6 +2,7 @@ export * from "./orchestrator-jobs";
 export * from "./connection-scopes";
 export * from "./billing-credit-notifications";
 export * from "./application-name";
+export * from "./database-pool-metrics";
 export {
   agentRepositoriesToAttach,
   agentRepositoryAllowKey,
