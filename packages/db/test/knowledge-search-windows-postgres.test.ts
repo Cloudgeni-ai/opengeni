@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { createDb, knowledgeSearchWindowPruneAvailable, pruneKnowledgeSearchWindows } from "../src";
 
@@ -7,24 +7,23 @@ import { createDb, knowledgeSearchWindowPruneAvailable, pruneKnowledgeSearchWind
 // unavailable until the routine is there and granted, sweep in full batches
 // once it is, and go dormant again when a rollback revokes it. The routine
 // here stands in for the later migration's (same signature and contract).
+// Each test gets its own database, so either can run alone.
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 
-beforeAll(async () => {
+beforeEach(async () => {
   const acquired = await acquireSharedTestDatabase("knowledge-search-windows");
   if (!acquired) throw new Error("Knowledge search window sweep verification requires PostgreSQL");
   shared = acquired;
   client = createDb(shared.appUrl, { max: 2 });
 }, 900_000);
-afterAll(async () => {
+afterEach(async () => {
   await client?.close();
   await shared?.release();
 }, 180_000);
 
-test("the sweep stays dormant until the prune routine is granted, then prunes in full batches", async () => {
-  // Today: neither the table nor the routine exists.
-  expect(await knowledgeSearchWindowPruneAvailable(client.db)).toBe(false);
-
+/** The window table and the prune routine, created but not granted to the runtime role. */
+async function createWindowStorage() {
   await shared.admin.unsafe(`
     CREATE TABLE opengeni_private.knowledge_search_windows (
       handle uuid PRIMARY KEY, expires_at timestamptz NOT NULL);
@@ -42,6 +41,15 @@ test("the sweep stays dormant until the prune routine is granted, then prunes in
       SELECT count(*)::integer FROM removed
     $f$;
     REVOKE ALL ON FUNCTION opengeni_private.prune_knowledge_search_windows_v1(integer) FROM PUBLIC;
+  `);
+}
+
+test("the sweep stays dormant until the prune routine is granted, then prunes in full batches", async () => {
+  // Today: neither the table nor the routine exists.
+  expect(await knowledgeSearchWindowPruneAvailable(client.db)).toBe(false);
+
+  await createWindowStorage();
+  await shared.admin.unsafe(`
     INSERT INTO opengeni_private.knowledge_search_windows
       SELECT gen_random_uuid(), now() - interval '1 hour' FROM generate_series(1, 25);
     INSERT INTO opengeni_private.knowledge_search_windows
@@ -72,6 +80,7 @@ test("the sweep stays dormant until the prune routine is granted, then prunes in
 }, 120_000);
 
 test("one sweep stops after its call budget", async () => {
+  await createWindowStorage();
   await shared.admin.unsafe(`
     GRANT EXECUTE ON FUNCTION opengeni_private.prune_knowledge_search_windows_v1(integer) TO opengeni_app;
     INSERT INTO opengeni_private.knowledge_search_windows
