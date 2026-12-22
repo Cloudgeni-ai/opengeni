@@ -506,7 +506,9 @@ test("client replacement resets navigation even when the old client returns late
         });
   };
   const client = { searchSessionMessages: read } as ChatClient<OpenGeniBrowserClient>;
-  const view = await harness(read);
+  // The first render has its own client. Under load its request can start before
+  // the next render, so it must not be recorded as one from the old client.
+  const view = await harness(async () => page());
   const replacementCursors: Array<string | undefined> = [];
   const replacement = {
     searchSessionMessages: async (_workspace, request) => {
