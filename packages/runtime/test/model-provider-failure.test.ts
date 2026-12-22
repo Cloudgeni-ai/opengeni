@@ -126,6 +126,22 @@ describe("model provider failure classes", () => {
         ),
       ),
     ).toMatchObject({ failureClass: "connection_lost", evidence: "fetch_message" });
+    // Bun's codes for a stream or connection the provider ended over HTTP/2.
+    for (const code of ["HTTP2StreamReset", "HTTP2RefusedStream", "HTTP2GoAway"]) {
+      const lost = coded(`${code} fetching "https://models.example.test/v1/messages"`, code);
+      for (const error of [lost, new APIConnectionError({ cause: lost })]) {
+        const failure = classifyModelProviderFailure(error);
+        expect(failure).toMatchObject({
+          failureClass: "connection_lost",
+          evidence: "transport_code",
+        });
+        expect(isTransientModelProviderFailure(failure)).toBe(true);
+      }
+    }
+    // A protocol violation is a fault to look at, not a lost connection.
+    expect(
+      classifyModelProviderFailure(coded("HTTP2FrameSizeError fetching", "HTTP2FrameSizeError")),
+    ).toBeNull();
     // A name that does not exist is not an unreachable machine.
     expect(
       classifyModelProviderFailure(

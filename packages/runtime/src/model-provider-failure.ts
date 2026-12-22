@@ -1,3 +1,4 @@
+import { HTTP2_CONNECTION_LOST_CODES } from "@opengeni/network";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
 
@@ -82,6 +83,8 @@ const UNREACHABLE_TRANSPORT_CODE =
 // open in time (Node's ETIMEDOUT while connecting): nothing was sent.
 const TRANSIENT_TRANSPORT_CODE =
   /^(?:ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
+/** ECONNRESET's counterparts on a multiplexed HTTP/2 connection. */
+const HTTP2_CONNECTION_LOST_CODE: ReadonlySet<string> = new Set(HTTP2_CONNECTION_LOST_CODES);
 
 /**
  * The provider's own wording, in the OpenAI-compatible error format, for a
@@ -188,7 +191,10 @@ function transientTransportCode(error: unknown): string | undefined {
     if (seen.has(current)) break;
     seen.add(current);
     const value = current as { code?: unknown; cause?: unknown };
-    if (typeof value.code === "string" && TRANSIENT_TRANSPORT_CODE.test(value.code)) {
+    if (
+      typeof value.code === "string" &&
+      (TRANSIENT_TRANSPORT_CODE.test(value.code) || HTTP2_CONNECTION_LOST_CODE.has(value.code))
+    ) {
       return value.code;
     }
     current = value.cause;

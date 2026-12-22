@@ -3249,10 +3249,18 @@ Workspace OpenAI-compatible endpoints keep their own DNS-pinned transport.
 `OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED=false` sends every provider call over
 pooled HTTP/1.1.
 
-One caveat of multiplexing: if the shared connection is reset while calls are
-in flight, all of them fail together with a connection error (with HTTP/1.1
-only the affected socket's call fails). Each failed call then goes through its
-client's normal retry or turn recovery, exactly as for a single reset socket.
+A provider can end an HTTP/2 call in two ways. It can reset one stream, which
+fails only that call (`HTTP2StreamReset`, or `HTTP2RefusedStream` after a
+response started). Or the shared connection is lost, by a dropped socket
+(`ECONNRESET`) or a GOAWAY with an error (`HTTP2GoAway`), and every call in
+flight on it fails together; with HTTP/1.1 only the affected socket's call
+fails. All of these are classified as a lost connection, so each failed call
+goes through its client's normal retry or turn recovery, exactly as for a
+single reset socket. The transport does not resend them itself, because the
+provider may have processed the request. Bun resends only a request the
+provider declared unprocessed (a refused stream, or one above the last stream
+id of a graceful GOAWAY) before any response started. HTTP/2 protocol
+violations keep their own codes and are not treated as a lost connection.
 
 `opengeni_model_transport_*` metrics use the same bounded labels for every
 Responses provider: connection/input mode, first/later request, outcome and
