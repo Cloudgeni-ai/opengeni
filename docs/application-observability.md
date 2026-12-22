@@ -40,7 +40,9 @@ only `deliveryOutcome`, the bounded `deliveryErrorClass`, `emailKind`,
 whether the sender is the built-in default (`builtInSender`). Recipients,
 bodies, links, tokens, provider message text and the API key never cross the
 boundary. A Resend 400 or 422 refusal of `to` has `deliveryErrorClass`
-`recipient_refused`, and a provider 429 has `provider_throttled`. Resend and
+`recipient_refused`, and a provider 429 has `provider_throttled`, except
+Resend's used-up daily or monthly quota, which keeps its own class
+(`daily_quota_exceeded`, `monthly_quota_exceeded`). Resend and
 SES (on AWS's own endpoints, including VPC interface endpoints, but not an
 emulator) refuse reserved documentation and test domains (RFC 2606, RFC 6761)
 without contacting the provider and log one warning, with
