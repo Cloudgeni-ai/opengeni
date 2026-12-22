@@ -25,10 +25,15 @@
 #    changes. Core NATS drops messages across a broken route between servers
 #    without disconnecting anyone; the servers announce each route change to
 #    their clients, and Opengeni catches up from Postgres on it
-#    (opengeni_nats_recoveries_total{cause="route_change"}).
+#    (opengeni_nats_recoveries_total{cause="route_change"}). Return NATS to
+#    one server before rolling the app back past that release. Only routes
+#    are watched, not leafnode or gateway links.
 #
-# Switching an existing single server to this overlay, or back, restarts NATS
-# once: every client reconnects once, as in a node drain today.
+# Turn it on in two steps (docs/deployment.md, "Clustered NATS"): first with
+# --set config.cluster.replicas=1, which restarts the one server once, as in
+# a node drain today; then without, which adds two servers without a restart.
+# Turn it off with --reset-values and the value files without this one:
+# --reuse-values would keep these values. That restarts NATS once.
 config:
   cluster:
     enabled: true
@@ -41,7 +46,7 @@ config:
       # changes the peer list clients see. With a pool, one lost pooled
       # connection drops its share of messages and announces nothing.
       pool_size: -1
-      # Notice a silently broken route within about 30 seconds, not the
+      # Notice a silently broken route within about 40 seconds, not the
       # default 2 minutes per ping.
       ping_interval: 10s
       ping_max: 3

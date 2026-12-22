@@ -139,6 +139,7 @@ const {
   browserSseDeliveryOptions,
   createByteBoundedSseStream,
   HTTP1_BROWSER_SSE_BATCH_CONTENT_TYPE,
+  SSE_RECOVERY_READ_CONCURRENCY,
   sseSessionStream,
   sseWorkspaceControlStream,
   sseWorkspaceInteractionRevisionStream,
@@ -1142,6 +1143,54 @@ test("workspace-control recovery waits for bootstrap, and a burst during a catch
   } finally {
     controlReadGate = null;
     openGate();
+  }
+});
+
+test("a recovery wave across many streams reads at most SSE_RECOVERY_READ_CONCURRENCY at once", async () => {
+  durableControlEvents = [controlEvent(1)];
+  durableControlReads.length = 0;
+  const listeners: Array<(generation: number) => void> = [];
+  const bus = sessionEventBus({ subscribeWorkspaceControl: async () => () => {} }, (listener) => {
+    listeners.push(listener);
+    return () => {};
+  });
+  const streams = 10;
+  const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+  const nextEvents: Array<Promise<WorkspaceControlEvent[]>> = [];
+  for (let index = 0; index < streams; index += 1) {
+    const response = await sseWorkspaceControlStream(
+      fakeDb as never,
+      bus,
+      WORKSPACE_ID,
+      0,
+      new AbortController().signal,
+      { ...allControl, heartbeatIntervalMs: 1_000, stallTimeoutMs: 1_000 },
+    );
+    const reader = response.body!.getReader();
+    expect((await readControlEvents(reader, 1)).map((entry) => entry.sequence)).toEqual([1]);
+    readers.push(reader);
+    nextEvents.push(readControlEvents(reader, 1));
+  }
+  await waitFor(() => durableControlReads.length === streams);
+  let openGate = () => {};
+  controlReadGate = new Promise<void>((resolve) => (openGate = resolve));
+  try {
+    for (const listener of listeners) listener(1);
+    await waitFor(() => durableControlReads.length === streams + SSE_RECOVERY_READ_CONCURRENCY);
+    await Bun.sleep(30);
+    // The rest wait for a slot instead of queueing on the database pool.
+    expect(durableControlReads).toHaveLength(streams + SSE_RECOVERY_READ_CONCURRENCY);
+    durableControlEvents = [controlEvent(1), controlEvent(2)];
+    controlReadGate = null;
+    openGate();
+    for (const next of nextEvents) {
+      expect((await next).map((entry) => entry.sequence)).toEqual([2]);
+    }
+    expect(durableControlReads).toHaveLength(streams * 2);
+  } finally {
+    controlReadGate = null;
+    openGate();
+    for (const reader of readers) await reader.cancel();
   }
 });
 

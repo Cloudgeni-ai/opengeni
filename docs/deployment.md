@@ -4481,9 +4481,8 @@ existing-platform, upgrade, and uninstall guidance lives in
 For managed cloud profiles, the generated stack plan includes:
 
 - upstream NATS from `https://nats-io.github.io/k8s/helm/charts`, release
-  `opengeni-nats` in namespace `opengeni-platform`, one server by default;
-  `deploy/stacks/official-nats.ha.values.yaml`, applied last, runs three
-  servers on three nodes so node drains move one at a time (see
+  `opengeni-nats` in namespace `opengeni-platform`, one server (to run three,
+  apply `deploy/stacks/official-nats.ha.values.yaml` yourself, see
   [Clustered NATS](#clustered-nats));
 - upstream Temporal from `https://go.temporal.io/helm-charts`, release
   `opengeni-temporal` in namespace `opengeni-platform`;
@@ -4913,19 +4912,44 @@ websocket clients their internal pod addresses.
 Core NATS drops the messages that cross a broken route between two servers
 without disconnecting anyone. The overlay has servers advertise their peers
 (`noAdvertise: false`) with one route connection per peer (`pool_size: -1`),
-so each server tells its clients when a route to a peer is lost or restored.
-The API and workers then catch up from Postgres exactly as after a reconnect:
-open session and workspace streams replay what they missed, agent session
-waits re-check, machine op streams re-attach and pending control requests are
-resent. A second catch-up follows a second after the last route change or
-reconnect, once the servers have exchanged subscriptions. Each route change or
-reconnect counts once in `opengeni_nats_recoveries_total` by `cause`
-(`reconnect` or `route_change`). A clustered server that hides its peers is
-logged once as a warning, because route loss would then go unnoticed.
+so each server tells its clients when a route to a peer is lost or restored
+(a frozen peer is noticed within about 40 seconds). The API and workers then
+catch up from Postgres exactly as after a reconnect: open session and
+workspace streams replay what they missed, agent session waits re-check,
+machine op streams re-attach and pending control requests are resent. The
+catch-up runs one to two seconds after the last change (jittered per process,
+backing off while a route keeps flapping), and once more after a reconnect,
+when the servers have exchanged subscriptions. Each API process runs at most 8
+catch-up reads at once, so the wave leaves database connections for requests.
+While the connected server still misses peers it advertised before, the
+process catches up every 15 to 30 seconds until they return. Leafnode and
+gateway links are not watched; only routes within one cluster are.
+
+Two metrics cover it. `opengeni_nats_recoveries_total` counts catch-ups by
+`cause` (`reconnect`, `route_change` or `partition`), and
+`opengeni_nats_cluster_servers` reports how many servers the connected server
+advertises (1 when not clustered). Alert when it stays below 3 for 5 minutes:
+a route between servers is down. A clustered server that advertises nobody is
+also logged as a warning, because route loss would then go unnoticed.
 
 Run an Opengeni release that includes route-change recovery before applying
-the overlay. Switching between one server and three restarts NATS once;
-clients reconnect once, as in a node drain.
+the overlay, and return NATS to one server before rolling the app back past
+that release: older releases miss what a broken route drops.
+
+Turn the overlay on in two steps, so the first server already listens for
+routes when the others start:
+
+1. Apply the overlay with `--set config.cluster.replicas=1`. The one server
+   restarts once and clients reconnect once, as in a node drain today.
+2. Right after, apply it without that override. The second and third servers
+   start and join; the first one only reloads its configuration.
+
+Applied in one step, the new servers start before the old one restarts, and
+for about a minute clients on either side miss each other's messages and new
+machine logins can fail. To turn the overlay off, upgrade with
+`--reset-values` and the value files without the overlay (or `helm rollback`
+to the revision before it); `--reuse-values` would keep the overlay's values,
+including its `safe-to-evict: "true"`. That restarts NATS once.
 
 ### Sandbox backend and the Modal box image
 

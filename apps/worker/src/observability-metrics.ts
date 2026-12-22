@@ -31,6 +31,7 @@ import {
   type SessionEventAppendPhaseObservation,
 } from "@opengeni/db";
 import {
+  natsClusterServersGauge,
   natsRecoveryCounter,
   natsSubscriptionTerminationCounter,
   type EventBusOptions,
@@ -181,14 +182,18 @@ const CONTEXT_COMPACTIONS_METRIC = {
   help: "Total completed context compactions, by trigger.",
 } as const;
 
-/** Logger plus the closed-label subscription-termination and recovery counters for NATS connections. */
+/** Logger plus the closed-label subscription-termination and recovery counters and cluster gauge for NATS connections. */
 export function observabilityEventBusOptions(
   observability: Observability,
-): Pick<EventBusOptions, "logger" | "onSubscriptionTerminated" | "onRecovery"> {
+): Pick<
+  EventBusOptions,
+  "logger" | "onSubscriptionTerminated" | "onRecovery" | "onClusterServers"
+> {
   return {
     logger: observabilityEventLogger(observability),
     onSubscriptionTerminated: natsSubscriptionTerminationCounter(observability),
     onRecovery: natsRecoveryCounter(observability),
+    onClusterServers: natsClusterServersGauge(observability),
   };
 }
 

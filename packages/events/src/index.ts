@@ -38,6 +38,7 @@ import {
   type Status,
 } from "nats";
 import { recoveringRequest } from "./recovering-request";
+import { createClusterRouteWatch, type ClusterInfo } from "./cluster-routes";
 import { CONTROL_SIGNATURE_HEADER, type ControlRequestSigner } from "./control-signature";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -64,10 +65,20 @@ export type EventBusOptions = {
    */
   onRecovery?: (recovery: NatsRecovery) => void;
   /**
+   * Metrics seam: the number of servers the connected NATS server advertises
+   * (1 when it is not clustered), reported on connect and on every change
+   * (see {@link natsClusterServersGauge}). A throwing sink is ignored.
+   */
+  onClusterServers?: (servers: number) => void;
+  /**
    * Test seam for how long a cluster route change settles before it signals
    * recovery; production uses {@link NATS_ROUTE_RECOVERY_SETTLE_MS}.
    */
   routeRecoverySettleMs?: number;
+  /** Test seam for {@link NATS_PARTITION_RECOVERY_MS}. */
+  partitionRecoveryMs?: number;
+  /** Test seam for the recovery jitter, in [0, 1); production uses Math.random. */
+  random?: () => number;
   /** Test seam for the responder resubscribe backoff; production uses {@link natsResubscribeDelayMs}. */
   resubscribeDelayMs?: (attempt: number) => number;
   /**
@@ -311,13 +322,18 @@ export function natsSubscriptionTerminationCounter(sink: {
  *    cross-server messages of a broken route without disconnecting any client,
  *    so this is the only sign that live delivery between processes on
  *    different servers had a gap.
+ *  - `partition`: a periodic catch-up while that server is still missing
+ *    routes to peers it advertised before (see {@link NATS_PARTITION_RECOVERY_MS}).
  */
-export const NATS_RECOVERY_CAUSES = ["reconnect", "route_change"] as const;
+export const NATS_RECOVERY_CAUSES = ["reconnect", "route_change", "partition"] as const;
 export type NatsRecoveryCause = (typeof NATS_RECOVERY_CAUSES)[number];
 export type NatsRecovery = { cause: NatsRecoveryCause };
 
 /** Prometheus counter name for {@link natsRecoveryCounter}. */
 export const NATS_RECOVERIES_METRIC = "opengeni_nats_recoveries_total";
+
+/** Prometheus gauge name for {@link natsClusterServersGauge}. */
+export const NATS_CLUSTER_SERVERS_METRIC = "opengeni_nats_cluster_servers";
 
 /**
  * How long a cluster route change settles before the bus signals recovery.
@@ -327,9 +343,19 @@ export const NATS_RECOVERIES_METRIC = "opengeni_nats_recoveries_total";
  * The same applies to a reconnect in a cluster: the new server passes the
  * client's subscriptions to its peers asynchronously, so a settled catch-up
  * follows the immediate one. Every change gets a catch-up at least this long
- * after it, and a flapping route still causes at most one per this interval.
+ * after it, plus up to as long again of per-process jitter so the clients of
+ * one server don't all read Postgres at once. A route that keeps flapping
+ * doubles the wait per window, up to 16 times.
  */
 export const NATS_ROUTE_RECOVERY_SETTLE_MS = 1_000;
+
+/**
+ * While the connected server advertises fewer servers than it did earlier on
+ * this connection, routes to peers are missing and messages to and from them
+ * are dropped for as long as that lasts. The bus then catches up every 1-2
+ * times this interval (jittered) until the peers return.
+ */
+export const NATS_PARTITION_RECOVERY_MS = 15_000;
 
 /**
  * Adapt a counter sink (the API/worker `Observability`) into the `onRecovery`
@@ -343,6 +369,28 @@ export function natsRecoveryCounter(sink: {
       name: NATS_RECOVERIES_METRIC,
       help: "Recovery signals the NATS event bus sent its subscribers (each runs one durable catch-up), by cause.",
       labels: { cause },
+    });
+  };
+}
+
+/**
+ * Adapt a gauge sink (the API/worker `Observability`) into the
+ * `onClusterServers` hook. With the three-server overlay, a value below 3 for
+ * more than a few minutes means a route between servers is down.
+ */
+export function natsClusterServersGauge(sink: {
+  setGauge(input: {
+    name: string;
+    help?: string;
+    labels?: Record<string, string>;
+    value: number;
+  }): void;
+}): (servers: number) => void {
+  return (servers) => {
+    sink.setGauge({
+      name: NATS_CLUSTER_SERVERS_METRIC,
+      help: "Servers the NATS server this process is connected to advertises (1 when not clustered); fewer than the cluster size means missing routes.",
+      value: servers,
     });
   };
 }
@@ -843,52 +891,21 @@ export async function createNatsEventBus(
       // A metrics sink must never affect recovery.
     }
   };
-  // Settled recoveries (see NATS_ROUTE_RECOVERY_SETTLE_MS): changes inside one
-  // window share its signal, and a change after the window opened earns one
-  // more signal a full settle later, so the last change is always covered.
-  const routeRecoverySettleMs = options.routeRecoverySettleMs ?? NATS_ROUTE_RECOVERY_SETTLE_MS;
-  let routeRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  // The cause to count when the timer fires; undefined is an uncounted follow-up.
-  let settledCause: NatsRecoveryCause | undefined;
-  let changedDuringSettle = false;
-  const armSettledRecovery = () => {
-    routeRecoveryTimer = setTimeout(() => {
-      routeRecoveryTimer = null;
-      const cause = settledCause;
-      settledCause = undefined;
-      signalRecovery(cause ?? "route_change", cause !== undefined);
-      if (changedDuringSettle && !closing) {
-        changedDuringSettle = false;
-        armSettledRecovery();
+  const routes = createClusterRouteWatch({
+    info: () => nc.info as ClusterInfo,
+    signal: signalRecovery,
+    warn: (message, attributes) => warn(message, attributes),
+    onClusterServers: (servers) => {
+      try {
+        options.onClusterServers?.(servers);
+      } catch {
+        // A metrics sink must never affect recovery.
       }
-    }, routeRecoverySettleMs);
-    (routeRecoveryTimer as { unref?: () => void }).unref?.();
-  };
-  const scheduleSettledRecovery = (cause?: NatsRecoveryCause) => {
-    if (closing) return;
-    settledCause ??= cause;
-    if (routeRecoveryTimer) {
-      changedDuringSettle = true;
-      return;
-    }
-    armSettledRecovery();
-  };
-  let warnedUnadvertisedCluster = false;
-  const checkClusterAdvertisement = () => {
-    // A clustered server that does not advertise its peers (cluster
-    // no_advertise) sends no route changes, so a broken route between servers
-    // would go unnoticed. Say so once rather than fail: a cluster may be
-    // deliberately configured that way.
-    const info = nc.info as { cluster?: unknown; connect_urls?: unknown } | undefined;
-    if (warnedUnadvertisedCluster || !info?.cluster) return;
-    if (Array.isArray(info.connect_urls) && info.connect_urls.length > 0) return;
-    warnedUnadvertisedCluster = true;
-    warn("NATS cluster does not advertise its servers; cross-server route loss is undetectable", {
-      label: "event-bus",
-      remedy: "set cluster no_advertise: false (deploy/stacks/official-nats.ha.values.yaml)",
-    });
-  };
-  checkClusterAdvertisement();
+    },
+    settleMs: options.routeRecoverySettleMs ?? NATS_ROUTE_RECOVERY_SETTLE_MS,
+    partitionRecoveryMs: options.partitionRecoveryMs ?? NATS_PARTITION_RECOVERY_MS,
+    random: options.random ?? Math.random,
+  });
   logConnectionStatus(nc, "event-bus", options.logger, (type, status) => {
     for (const observer of requestObservers) observer(status);
     // An "error" status (for example one subscription's permissions violation)
@@ -899,36 +916,11 @@ export async function createNatsEventBus(
       disconnectedSince = null;
     }
     if (type === "reconnect") {
-      checkClusterAdvertisement();
-      // The immediate catch-up covers any settled recovery still pending; a
-      // genuine route change in it keeps its count on the follow-up.
-      if (routeRecoveryTimer) {
-        clearTimeout(routeRecoveryTimer);
-        routeRecoveryTimer = null;
-      }
-      const pendingCause = settledCause;
-      settledCause = undefined;
-      changedDuringSettle = false;
-      signalRecovery("reconnect");
-      // In a cluster, catch up once more after the new server has passed this
-      // client's subscriptions to its peers.
-      if ((nc.info as { cluster?: unknown } | undefined)?.cluster || pendingCause) {
-        scheduleSettledRecovery(pendingCause);
-      }
-    } else if (type === "update") {
-      const update = status.data as { added?: unknown; deleted?: unknown } | undefined;
-      const added = Array.isArray(update?.added) ? update.added.length : 0;
-      const deleted = Array.isArray(update?.deleted) ? update.deleted.length : 0;
+      routes.reconnected();
+    } else if (type === "update" && disconnectedSince === null) {
       // While this client reconnects, the new server's list is not a route
       // change: the reconnect's own catch-up and settled follow-up cover it.
-      if (added + deleted > 0 && disconnectedSince === null) {
-        warn("NATS cluster routes changed; catching up from durable state", {
-          label: "event-bus",
-          serversAdded: added,
-          serversRemoved: deleted,
-        });
-        scheduleSettledRecovery("route_change");
-      }
+      routes.infoUpdated();
     }
   });
   const signedHeaders = (
@@ -1099,11 +1091,7 @@ export async function createNatsEventBus(
     },
     close: async () => {
       closing = true;
-      if (routeRecoveryTimer) {
-        clearTimeout(routeRecoveryTimer);
-        routeRecoveryTimer = null;
-      }
-      changedDuringSettle = false;
+      routes.close();
       reconnectSubscribers.clear();
       requestRecoveries.clear();
       await nc.drain();

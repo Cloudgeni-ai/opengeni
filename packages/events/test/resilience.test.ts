@@ -21,7 +21,9 @@ import {
   createNatsEventBus,
   createResponderConnection,
   NATS_RECOVERIES_METRIC,
+  NATS_RECOVERY_CAUSES,
   NATS_SUBSCRIPTION_TERMINATIONS_METRIC,
+  natsClusterServersGauge,
   natsRecoveryCounter,
   natsResubscribeDelayMs,
   natsSubscriptionTerminationCounter,
@@ -235,25 +237,32 @@ describe("long-lived NATS connections survive an indefinite broker outage", () =
 // A clustered NATS server drops the messages of a broken route to a peer
 // without disconnecting any client, so the reconnect signal alone would let a
 // subscriber on one server silently miss events published on another. The
-// server does announce each route change to its clients (an async INFO that
-// nats.js reports as an `update` status); the bus turns that into the same
-// recovery signal a reconnect sends.
+// server does announce each route change to its clients (an async INFO with a
+// new connect_urls list, which nats.js reports as an `update` status); the bus
+// compares the lists itself and sends the same recovery signal a reconnect does.
 describe("a cluster route change recovers like a reconnect", () => {
+  const BOTH = ["10.0.0.1:4222", "10.0.0.2:4222"];
   async function routeBus(
-    info: Record<string, unknown> = {
+    initial: { cluster?: string; connect_urls?: string[] } = {
       cluster: "opengeni",
-      connect_urls: ["10.0.0.1:4222", "10.0.0.2:4222"],
+      connect_urls: BOTH,
     },
+    overrides: { settleMs?: number; partitionMs?: number } = {},
   ) {
+    const info: { cluster?: string; connect_urls?: string[] } = { ...initial };
     const statuses = controllableStatusFeed();
     const warnings: Array<{ message: string; attributes: Record<string, unknown> }> = [];
     const causes: string[] = [];
+    const clusterServers: number[] = [];
     const publications: Array<{ subject: string; reply?: string }> = [];
     const subscriptions = new Map<string, { callback?: (error: unknown, msg: unknown) => void }>();
     let draining = false;
     const bus = await createNatsEventBus("nats://route-change.test:4222", undefined, {
-      routeRecoverySettleMs: 20,
+      routeRecoverySettleMs: overrides.settleMs ?? 20,
+      partitionRecoveryMs: overrides.partitionMs ?? 60_000,
+      random: () => 0,
       onRecovery: ({ cause }) => causes.push(cause),
+      onClusterServers: (servers) => clusterServers.push(servers),
       logger: {
         warn: (message: string, attributes?: Record<string, unknown>) =>
           warnings.push({ message, attributes: attributes ?? {} }),
@@ -286,29 +295,39 @@ describe("a cluster route change recovers like a reconnect", () => {
       observed.push(generation),
     );
     bus.getOpStreamConnection!().subscribeReconnect!(() => streamRecoveries++);
+    // The server's new INFO, as nats.js applies it before reporting `update`.
+    // nats.js's own added/deleted are ignored: they never name this client's
+    // current or configured server.
+    const advertise = async (urls: string[]) => {
+      info.connect_urls = urls;
+      statuses.push("update", { added: [], deleted: [] });
+      await Bun.sleep(1);
+    };
     return {
       bus,
+      info,
       statuses,
+      advertise,
       warnings,
       causes,
+      clusterServers,
       observed,
       publications,
       subscriptions,
       streamRecoveries: () => streamRecoveries,
     };
   }
+  const routeWarning = "NATS cluster routes changed; catching up from durable state";
 
   test("a lost or regained route signals one recovery to SSE and op-stream subscribers", async () => {
     const fixture = await routeBus();
-    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
+    await fixture.advertise(["10.0.0.1:4222"]);
     await waitFor(() => fixture.observed.length === 1);
     expect(fixture.streamRecoveries()).toBe(1);
     expect(fixture.causes).toEqual(["route_change"]);
-    expect(fixture.warnings.map((warning) => warning.message)).toContain(
-      "NATS cluster routes changed; catching up from durable state",
-    );
+    expect(fixture.warnings.map((warning) => warning.message)).toContain(routeWarning);
 
-    fixture.statuses.push("update", { added: ["10.0.0.2:4222"], deleted: [] });
+    await fixture.advertise(BOTH);
     await waitFor(() => fixture.observed.length === 2);
     expect(fixture.observed).toEqual([1, 2]);
     expect(fixture.streamRecoveries()).toBe(2);
@@ -323,10 +342,21 @@ describe("a cluster route change recovers like a reconnect", () => {
     await fixture.bus.close();
   });
 
+  test("the change is found from the advertised list, whatever nats.js reports", async () => {
+    // A client configured with one server's own address: nats.js reports an
+    // empty added/deleted when that server's route goes, but the list shrinks.
+    const fixture = await routeBus();
+    fixture.info.connect_urls = ["10.0.0.2:4222"];
+    fixture.statuses.push("update", { added: [], deleted: [] });
+    await waitFor(() => fixture.observed.length === 1);
+    expect(fixture.causes).toEqual(["route_change"]);
+    await fixture.bus.close();
+  });
+
   test("an INFO without a server change signals nothing", async () => {
     const fixture = await routeBus();
-    fixture.statuses.push("update", { added: [], deleted: [] });
-    fixture.statuses.push("update", {});
+    await fixture.advertise([...BOTH].reverse());
+    fixture.statuses.push("update", { added: ["10.0.0.9:4222"], deleted: [] });
     await Bun.sleep(60);
     expect(fixture.observed).toEqual([]);
     expect(fixture.causes).toEqual([]);
@@ -334,14 +364,15 @@ describe("a cluster route change recovers like a reconnect", () => {
   });
 
   test("a flapping route coalesces into one recovery per settle window", async () => {
-    const fixture = await routeBus();
-    for (let flap = 0; flap < 5; flap += 1) {
-      fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
-      fixture.statuses.push("update", { added: ["10.0.0.2:4222"], deleted: [] });
+    const fixture = await routeBus(undefined, { settleMs: 40 });
+    for (let flap = 0; flap < 3; flap += 1) {
+      await fixture.advertise(["10.0.0.1:4222"]);
+      await fixture.advertise(BOTH);
     }
-    // The window's signal, then one more a settle after the changes inside it.
+    // The window's signal, then one more a (doubled) settle after the changes
+    // inside it.
     await waitFor(() => fixture.observed.length === 2);
-    await Bun.sleep(80);
+    await Bun.sleep(150);
     expect(fixture.observed).toEqual([1, 2]);
     expect(fixture.causes).toEqual(["route_change"]);
     await fixture.bus.close();
@@ -353,16 +384,28 @@ describe("a cluster route change recovers like a reconnect", () => {
     requireSessionEventDurableFanoutCapability(fixture.bus).subscribeRecovery(() =>
       signalledAt.push(performance.now()),
     );
-    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
+    await fixture.advertise(["10.0.0.1:4222"]);
     // The route comes back just before the first window (20 ms) closes.
-    await Bun.sleep(15);
-    fixture.statuses.push("update", { added: ["10.0.0.2:4222"], deleted: [] });
-    await Bun.sleep(0);
+    await Bun.sleep(12);
+    await fixture.advertise(BOTH);
     const restoredAt = performance.now();
     await waitFor(() => signalledAt.length === 2);
-    await Bun.sleep(60);
+    await Bun.sleep(100);
     expect(signalledAt).toHaveLength(2);
     expect(signalledAt[1]! - restoredAt).toBeGreaterThanOrEqual(19);
+    await fixture.bus.close();
+  });
+
+  test("a route that keeps flapping backs off", async () => {
+    const fixture = await routeBus(undefined, { settleMs: 10 });
+    const stopAt = performance.now() + 200;
+    while (performance.now() < stopAt) {
+      await fixture.advertise(["10.0.0.1:4222"]);
+      await fixture.advertise(BOTH);
+    }
+    // Without backoff, a 10 ms settle would signal about 20 times.
+    expect(fixture.observed.length).toBeGreaterThanOrEqual(2);
+    expect(fixture.observed.length).toBeLessThanOrEqual(6);
     await fixture.bus.close();
   });
 
@@ -370,7 +413,7 @@ describe("a cluster route change recovers like a reconnect", () => {
     const fixture = await routeBus();
     fixture.statuses.push("disconnect");
     // The new server's INFO drops the old server before the reconnect status.
-    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.1:4222"] });
+    await fixture.advertise(["10.0.0.2:4222"]);
     fixture.statuses.push("reconnect");
     await waitFor(() => fixture.observed.length === 1);
     expect(fixture.streamRecoveries()).toBe(1);
@@ -379,9 +422,7 @@ describe("a cluster route change recovers like a reconnect", () => {
     expect(fixture.observed).toEqual([1, 2]);
     // One reconnect, counted once, and no route-change warning for it.
     expect(fixture.causes).toEqual(["reconnect"]);
-    expect(fixture.warnings.map((warning) => warning.message)).not.toContain(
-      "NATS cluster routes changed; catching up from durable state",
-    );
+    expect(fixture.warnings.map((warning) => warning.message)).not.toContain(routeWarning);
     await fixture.bus.close();
 
     // A single server gets the immediate catch-up only.
@@ -396,8 +437,7 @@ describe("a cluster route change recovers like a reconnect", () => {
 
   test("a route change pending at a reconnect keeps its count on the follow-up", async () => {
     const fixture = await routeBus();
-    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
-    await Bun.sleep(0);
+    await fixture.advertise(["10.0.0.1:4222"]);
     fixture.statuses.push("disconnect");
     fixture.statuses.push("reconnect");
     await waitFor(() => fixture.observed.length === 2);
@@ -407,12 +447,41 @@ describe("a cluster route change recovers like a reconnect", () => {
     await fixture.bus.close();
   });
 
-  test("closing the bus cancels a pending route recovery", async () => {
-    const fixture = await routeBus();
-    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
-    await Bun.sleep(0);
+  test("missing peers catch up periodically until they return, and are gauged", async () => {
+    const fixture = await routeBus(
+      { cluster: "opengeni", connect_urls: ["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222"] },
+      { partitionMs: 15 },
+    );
+    expect(fixture.clusterServers).toEqual([3]);
+    await fixture.advertise(["10.0.0.1:4222", "10.0.0.2:4222"]);
+    await waitFor(() => fixture.causes.filter((cause) => cause === "partition").length >= 3);
+    expect(fixture.causes).toContain("route_change");
+    expect(fixture.clusterServers).toEqual([3, 2]);
+    expect(
+      fixture.warnings.filter((warning) => warning.message.includes("missing routes to peers")),
+    ).toHaveLength(1);
+
+    await fixture.advertise(["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222"]);
+    await Bun.sleep(5);
+    const partitions = fixture.causes.filter((cause) => cause === "partition").length;
+    await Bun.sleep(100);
+    expect(fixture.causes.filter((cause) => cause === "partition")).toHaveLength(partitions);
+    expect(fixture.clusterServers.at(-1)).toBe(3);
     await fixture.bus.close();
+
+    // A single server is gauged as one and never polls.
+    const standalone = await routeBus({}, { partitionMs: 15 });
+    expect(standalone.clusterServers).toEqual([1]);
     await Bun.sleep(60);
+    expect(standalone.causes).toEqual([]);
+    await standalone.bus.close();
+  });
+
+  test("closing the bus cancels pending route and partition recoveries", async () => {
+    const fixture = await routeBus(undefined, { partitionMs: 15 });
+    await fixture.advertise(["10.0.0.1:4222"]);
+    await fixture.bus.close();
+    await Bun.sleep(80);
     expect(fixture.observed).toEqual([]);
     expect(fixture.causes).toEqual([]);
   });
@@ -423,7 +492,7 @@ describe("a cluster route change recovers like a reconnect", () => {
       .getRequestConnection()
       .request("exact.delivery", new Uint8Array(), { timeout: 60_000, resendOn: "exact.hello" });
     expect(fixture.publications).toHaveLength(1);
-    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
+    await fixture.advertise(["10.0.0.1:4222"]);
     await waitFor(() => fixture.publications.length === 2);
     const reply = fixture.publications[1]!.reply!;
     const listener = `${reply.slice(0, reply.lastIndexOf("."))}.*`;
@@ -432,20 +501,25 @@ describe("a cluster route change recovers like a reconnect", () => {
     await fixture.bus.close();
   });
 
-  test("a clustered server that hides its peers is reported once", async () => {
+  test("a clustered server advertising nobody is reported once per occurrence", async () => {
+    const hiddenWarnings = (fixture: Awaited<ReturnType<typeof routeBus>>) =>
+      fixture.warnings.filter((warning) =>
+        warning.message.includes("advertises no cluster servers"),
+      );
     const fixture = await routeBus({ cluster: "opengeni" });
+    expect(hiddenWarnings(fixture)).toHaveLength(1);
     fixture.statuses.push("disconnect");
     fixture.statuses.push("reconnect");
-    await waitFor(() => fixture.observed.length === 1);
-    expect(
-      fixture.warnings.filter((warning) => warning.message.includes("does not advertise")),
-    ).toHaveLength(1);
+    await waitFor(() => fixture.observed.length >= 1);
+    expect(hiddenWarnings(fixture)).toHaveLength(1);
+    // Its routes form, then all of them go again.
+    await fixture.advertise(BOTH);
+    await fixture.advertise([]);
+    expect(hiddenWarnings(fixture)).toHaveLength(2);
     await fixture.bus.close();
 
     const standalone = await routeBus({});
-    expect(
-      standalone.warnings.filter((warning) => warning.message.includes("does not advertise")),
-    ).toHaveLength(0);
+    expect(hiddenWarnings(standalone)).toHaveLength(0);
     await standalone.bus.close();
   });
 
@@ -480,18 +554,25 @@ describe("a cluster route change recovers like a reconnect", () => {
     expect(bus.disconnectedForMs!()).toBe(Number.POSITIVE_INFINITY);
   });
 
-  test("natsRecoveryCounter emits the closed cause label", () => {
+  test("the metric adapters emit the closed cause label and the server count", () => {
     const calls: Array<{ name: string; labels?: Record<string, string> }> = [];
     natsRecoveryCounter({ incrementCounter: (input) => calls.push(input) })({
-      cause: "route_change",
+      cause: "partition",
     });
     expect(calls).toEqual([
       expect.objectContaining({
         name: NATS_RECOVERIES_METRIC,
-        labels: { cause: "route_change" },
+        labels: { cause: "partition" },
       }),
     ]);
     expect(NATS_RECOVERIES_METRIC).toBe("opengeni_nats_recoveries_total");
+    expect([...NATS_RECOVERY_CAUSES]).toEqual(["reconnect", "route_change", "partition"]);
+    const gauges: Array<{ name: string; value: number; labels?: Record<string, string> }> = [];
+    natsClusterServersGauge({ setGauge: (input) => gauges.push(input) })(2);
+    expect(gauges).toEqual([
+      expect.objectContaining({ name: "opengeni_nats_cluster_servers", value: 2 }),
+    ]);
+    expect(gauges[0]!.labels).toBeUndefined();
   });
 });
 
