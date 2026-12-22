@@ -224,22 +224,9 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 6,
     contract: "canonical",
   },
-  // The steps of one claim: claimSessionWorkForAttempt holds the lock for each.
-  "packages/db/src/sessions/claim/active-turn.ts#claimActiveTurn": {
-    inserts: 1,
-    contract: "owned_suffix",
-  },
-  "packages/db/src/sessions/claim/compaction-turn.ts#claimCompactionTurn": {
-    inserts: 1,
-    contract: "owned_suffix",
-  },
-  "packages/db/src/sessions/claim/machine-input-turn.ts#claimMachineInputTurn": {
-    inserts: 2,
-    contract: "owned_suffix",
-  },
-  "packages/db/src/sessions/claim/queued-turn.ts#claimQueuedTurn": {
-    inserts: 1,
-    contract: "owned_suffix",
+  "packages/db/src/sessions/claim.ts#claimSessionWorkForAttempt": {
+    inserts: 5,
+    contract: "canonical",
   },
   "packages/db/src/scheduled-tasks/runs.ts#failScheduledGeneratedSessionRoute": {
     inserts: 1,
@@ -468,10 +455,6 @@ const callerOwnedControlWriters = new Set([
 ]);
 
 const expectedOwnedSuffixCallers: Record<string, string[]> = {
-  claimActiveTurn: ["claimSessionWorkForAttempt"],
-  claimCompactionTurn: ["claimSessionWorkForAttempt"],
-  claimMachineInputTurn: ["claimSessionWorkForAttempt"],
-  claimQueuedTurn: ["claimSessionWorkForAttempt"],
   appendTimeline: ["importArchivedSession", "appendArchivedSessionEvents"],
   cancelSessionSubtreeInTransaction: ["mutateSessionControlInTransaction"],
   releaseCapacityWaitingTurnInTransaction: [
