@@ -335,7 +335,8 @@ export type PrivateGitIndexReport = {
   statusWorktreesMs: number | null;
   statusIndexMs: number | null;
   statusUntrackedMs: number | null;
-  /** Whether status saved its refresh into the index it read. */
+  /** Whether status saved its refresh into the index it read; null when
+   * none of status's own trace events arrived. */
   statusIndexWritten: boolean | null;
 };
 
@@ -558,6 +559,7 @@ export function parseStatusTraceReport(trace: string): PrivateGitIndexReport | n
   if (!trace.startsWith("\n")) return null;
   const totals: Partial<Record<(typeof REPORT_NUMBER_FIELDS)[number], number>> = {};
   let written = false;
+  let seen = false;
   for (const line of trace.split("\n")) {
     if (line === "") continue;
     let event: unknown;
@@ -571,6 +573,7 @@ export function parseStatusTraceReport(trace: string): PrivateGitIndexReport | n
     // Child processes (hooks, submodules) have a sid with a "/"; only the
     // status process's own events count.
     if (typeof record.sid !== "string" || record.sid.includes("/")) continue;
+    seen = true;
     if (record.event === "region_leave") {
       const key = `${String(record.category)}/${String(record.label)}`;
       const field = TRACE_REGIONS[key];
@@ -593,5 +596,6 @@ export function parseStatusTraceReport(trace: string): PrivateGitIndexReport | n
       return [field, value !== undefined && value < 1e12 ? Math.round(value) : null];
     }),
   ) as Omit<PrivateGitIndexReport, "statusIndexWritten">;
-  return { ...report, statusIndexWritten: written };
+  // Without any of status's own events, whether it saved the index is unknown.
+  return { ...report, statusIndexWritten: seen ? written : null };
 }

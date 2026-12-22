@@ -694,6 +694,7 @@ describe("capture diagnostics parsing", () => {
         `\n{"event":"region_leave","sid":"a","category":"index","label":"do_write_index","t_rel":0.001}`,
       )?.statusIndexWritten,
     ).toBe(true);
+    expect(parseStatusTraceReport("\n")?.statusIndexWritten).toBeNull();
     expect(parseStatusTraceReport("")).toBeNull();
     expect(parseStatusTraceReport("{")).toBeNull();
     expect(parsePrivateGitIndexClose("__OPENGENI_GIT_PRIVATE_INDEX_GONE_V1__\n")).toBe(true);
@@ -710,7 +711,7 @@ describe("capture diagnostics parsing", () => {
     expect(ok?.index).toBe("user");
     expect(ok?.unnamed).toBe(false);
     expect(ok?.status.toString()).toBe(status);
-    expect(ok?.report?.statusIndexWritten).toBe(false);
+    expect(ok?.report?.statusIndexWritten).toBeNull();
     const unnamed = parseCaptureStatus(
       Buffer.from(`__OPENGENI_GIT_PRIVATE_INDEX_V1__relative\t1:2\t1\0${status}${report}\0`),
       name,
