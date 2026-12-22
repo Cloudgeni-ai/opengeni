@@ -521,6 +521,7 @@ export type SessionState = {
   /** Installed workspace Skills. */
   skills: string[];
   governance: string;
+  knowledgeSources?: string[];
   /** The turn's person's own instructions; null when they set none. */
   personalInstructions: string | null;
   agentInstructions: string;
@@ -1218,6 +1219,7 @@ export function prefixChat(
                 input: {
                   catalog: string;
                   governance: string | null;
+                  knowledgeHints?: string | null;
                   personalInstructions?: string | null;
                   layout: string | null;
                   promptEpoch?: { modelKey: string; sessionInstructions: string | null };
@@ -1231,6 +1233,8 @@ export function prefixChat(
                 if (personal !== contracts.PERSONAL_INSTRUCTIONS_NONE || channels.has("personal"))
                   channelWrites.set("personal", personal);
                 if (input.layout) channelWrites.set("filesystem", input.layout);
+                if (input.knowledgeHints || channels.has("hints"))
+                  channelWrites.set("hints", input.knowledgeHints ?? "No current workspace hints.");
                 if (promptEpochs && input.promptEpoch) {
                   // The database's channel: the current instructions against
                   // the epoch's, written when the text differs from what the
@@ -1506,6 +1510,7 @@ export function prefixChat(
       const built = await buildTurnAgent({
         ...context,
         ...toolRuntime,
+        knowledgeSources: state.knowledgeSources ?? toolRuntime.knowledgeSources,
         workspaceGovernance: state.governance,
         personalInstructions: state.personalInstructions,
         agentPrompt: {
@@ -1994,6 +1999,9 @@ const COMPACTION_SUMMARY = "Summary of the conversation so far: the team is migr
 
 /** A session context channel's stored history item, as the database writes it. */
 function channelItem(channel: string, value: string): AgentInputItem {
+  if (channel === "hints") {
+    return contracts.knowledgeHintsContextItem(value) as unknown as AgentInputItem;
+  }
   const filesystemItem = (contracts as Record<string, unknown>).workspaceFilesystemContextItem as
     | ((text: string) => Record<string, unknown>)
     | undefined;

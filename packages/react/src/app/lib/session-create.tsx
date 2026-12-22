@@ -272,6 +272,10 @@ export type BuildCreateSessionRequestInput = {
   installedSkillIds?: string[] | undefined;
   /** Start the chat with an agent: it follows the agent's Instructions and shows its icon. */
   agent?: NewSessionAgent | undefined;
+  /** Its title, description and avatar (display only); an agent's avatar wins. */
+  profile?: CreateSessionRequest["profile"] | undefined;
+  /** Opaque metadata stored on the session (a guided setup's choices, for example). */
+  metadata?: Record<string, unknown> | undefined;
   startMode?: "realtime" | undefined;
   visibility?: "private" | "workspace" | undefined;
   omitWorkspaceResources?: boolean | undefined;
@@ -388,7 +392,14 @@ export function buildCreateSessionRequest(
     visibility: input.visibility ?? "workspace",
     instructions: input.instructions || undefined,
     ...(input.installedSkillIds?.length ? { installedSkillIds: input.installedSkillIds } : {}),
-    ...(input.agent ? { agentId: input.agent.id, profile: { avatar: input.agent.avatar } } : {}),
+    ...(input.agent
+      ? { agentId: input.agent.id, profile: { ...input.profile, avatar: input.agent.avatar } }
+      : input.profile
+        ? { profile: input.profile }
+        : {}),
+    ...(input.metadata && Object.keys(input.metadata).length > 0
+      ? { metadata: input.metadata }
+      : {}),
     resources,
     ...(tools === undefined ? {} : { tools }),
     ...(input.newSessionDraftToolPolicy?.excludedMcpServerIds !== undefined

@@ -98,7 +98,7 @@ import {
   orgAgentsEnabledForAccount,
   resolveFirstPartyDelegationVerificationSecrets,
   resolveBetterAuthVerificationSecrets,
-  resolveFirstPartyMcpToolPolicy,
+  selectableFirstPartyMcpToolPolicy,
   UnsupportedLatencyModeError,
   voiceInputPricingIssues,
   type Settings,
@@ -163,7 +163,7 @@ import {
   reapManagedAuthIsolatedSessions,
   reapExpiredManagedAuthSessionSets,
   resolveSessionAdminAuthority,
-  sessionStartedByPerson,
+  sessionToolFacts,
   rlsContextForWorkspace,
   SessionRepositoryRemovedError,
   withSubscriptionAccountAdministrators,
@@ -347,6 +347,7 @@ import {
   mcpMessageNeedsSlackBotAvailability,
   resolveSlackBotToolAvailability,
 } from "./mcp/server";
+import { isAgentSetupChat } from "./mcp/agent-setup-tools";
 import {
   buildWorkspaceToolGatewayMcpServer,
   approveWorkspaceToolGatewayCall,
@@ -2149,7 +2150,7 @@ export function createAppComposition(
           id: server.id,
           name: server.name ?? server.id,
         })),
-        firstPartyMcpTools: resolveFirstPartyMcpToolPolicy(deps.settings),
+        firstPartyMcpTools: selectableFirstPartyMcpToolPolicy(deps.settings),
         codeSearch: codeSearchDeploymentPolicy(residencySettings),
         // Archiving needs object storage; without it the worker never archives.
         ...(deps.settings.sessionArchiveEnabled && objectStorage
@@ -2652,12 +2653,14 @@ export function createAppComposition(
           typeof boundSessionId === "string"
             ? { accountId: grant.accountId, workspaceId, sessionId: boundSessionId }
             : null;
-        const [, [mcpDeps, startedByPerson, fullAccess, slackBotAvailable]] =
+        const [, [mcpDeps, sessionFacts, fullAccess, slackBotAvailable]] =
           await alongsideAuthorization(authorizeBoundSession(), () =>
             Promise.all([
               resolveWorkspaceMcpRouteDeps(routeDeps, grant),
-              // Fixed for the session's life: a person started it themselves.
-              sessionScope ? sessionStartedByPerson(routeDeps.db, sessionScope) : false,
+              // Fixed for the session's life, read together: a person started
+              // it themselves, and its guided setup (a ready-made agent's setup
+              // chat lists its plan tool).
+              sessionScope ? sessionToolFacts(routeDeps.db, sessionScope) : null,
               // Live, as before: full access lists the tools whatever the selection.
               sessionScope
                 ? resolveSessionAdminAuthority(routeDeps.db, sessionScope).then(
@@ -2671,10 +2674,13 @@ export function createAppComposition(
               ),
             ]),
           );
+        const startedByPerson = sessionFacts?.startedByPerson ?? false;
+        const setupChat = isAgentSetupChat(sessionFacts);
         reads.handOffToToolDispatch();
         const mcp = buildOpenGeniMcpServer(mcpDeps, grant, {
           requestOrigin: new URL(c.req.url).origin,
           slackBotAvailable,
+          setupChat,
           organizationAuthority: authorization,
           nangoReplacedSocialProviders: nangoReplacedSocialProviders(
             await nangoBackendsFor(routeDeps.db, routeDeps.settings),
@@ -3624,7 +3630,7 @@ export function configuredCodemodeSessionProxyTools(
 ): FirstPartyMcpToolName[] | null {
   if (!session.agent) return null;
   const families = resolveAgentToolFamilies(session.agent);
-  return resolveFirstPartyMcpToolPolicy(settings).allowed.filter((tool) =>
+  return selectableFirstPartyMcpToolPolicy(settings).allowed.filter((tool) =>
     families.allowsFirstPartyTool(tool),
   );
 }

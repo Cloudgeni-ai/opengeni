@@ -65,7 +65,9 @@ export function preflightModelCatalogDocument(
     throw new Error(`model catalog residency is invalid: ${residencyProblems.join("; ")}`);
   }
   const settings = applyModelCatalogDocument(hostSettings, document);
-  validateModelCatalogSettings(settings, databaseRuntimeEnv);
+  validateModelCatalogSettings(settings, databaseRuntimeEnv, {
+    refuseInvalidModelDefinitions: true,
+  });
   return document;
 }
 

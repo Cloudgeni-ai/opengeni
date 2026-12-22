@@ -193,7 +193,7 @@ const { AutomationsRoute, AutomationFormRoute, EventSourcesRoute, EventSourceNew
   await import("./automations");
 const { parseReturnTo, returnToOf } = await import("@opengeni/react/app/lib/return-to");
 const { ExternalKnowledge } = await import("@/components/knowledge/external-knowledge");
-const { enableHref, parseEnableSearch } = await import("@/components/enable/enable-subject");
+const { enableHref, parseEnableSearch } = await import("@/lib/enable-route");
 const { useNavigate, useLocation } = await import("@opengeni/react/app/lib/navigation");
 const { WindowBarPageTitle } = await import("@opengeni/react/app/components/window-bar");
 const { useWindowBarTitle } = await import("@opengeni/react/ui/window-bar-title");

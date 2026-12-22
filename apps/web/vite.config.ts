@@ -24,7 +24,8 @@ const allowedHosts = process.env.OPENGENI_WEB_ALLOWED_HOSTS?.split(",")
 const lucideIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/;
 // Icons the sign-in page draws that a chat group also names: in that group
 // they would make sign-in load the chat's code, so they stay in the icon leaf.
-const signInIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]message-square-text\.mjs$/;
+const signInIconFile =
+  /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:message-square-text|gauge)\.mjs$/;
 // The patterns of the other code-splitting groups, filled in below the config.
 const explicitGroupTests: RegExp[] = [];
 /** An icon no other group names (those stay where their group pins them), or a sign-in icon. */
@@ -377,11 +378,11 @@ const config = defineConfig({
               // lazy rail/conversation surfaces. Keep it here so recursive
               // session grouping cannot pull the workbench into startup.
               // App parses organization settings sections and the settings,
-              // models, knowledge, access, automation and API-key search params
+              // models, knowledge, access, Enable, automation and API-key search params
               // at startup. Keep those parsers here instead of a separate startup
               // request.
               name: "app-shell",
-              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:lib[\\/](?:routes|workspace-management-location|identity-link-continuation|session-search-route|organization-admin|organization-route|models-route|knowledge-route|access-route|api-keys-route|developer-route|automation-return|return-to)\.tsx?)|packages[\\/]react[\\/]src[\\/]ui[\\/](?:empty-state|meta-chip|status-dot|scope-switcher-trigger)\.tsx|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:arrow-left|bar-chart-3|bot|box|boxes|chart-column|chevron-down|chevron-left|circle-alert|database|key-round|laptop|plug|settings-2|shield-alert|shield-check|sparkles|users|x)\.mjs)$/,
+              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:lib[\\/](?:routes|workspace-management-location|identity-link-continuation|session-search-route|organization-admin|organization-route|models-route|knowledge-route|access-route|api-keys-route|developer-route|enable-route|automation-return|return-to)\.tsx?)|packages[\\/]react[\\/]src[\\/]ui[\\/](?:empty-state|meta-chip|status-dot|scope-switcher-trigger)\.tsx|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:arrow-left|bar-chart-3|bot|box|boxes|chart-column|chevron-down|chevron-left|circle-alert|database|key-round|laptop|plug|settings-2|shield-alert|shield-check|sparkles|users|x)\.mjs)$/,
               includeDependenciesRecursively: true,
               priority: 4,
             },
@@ -752,6 +753,16 @@ const config = defineConfig({
               priority: 21,
             },
             {
+              // The meetings theme wrapper reads the host theme, which lives
+              // in the embedded chat chunk. Left to entry-aware merging it can
+              // join the shared Switch chunk a direct session loads, and the
+              // session then downloads the embedded chat for nothing.
+              name: "meetings-overlay-scope",
+              test: /packages[\\/]react[\\/]src[\\/]meetings[\\/]overlay-scope\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
               // The window bar (with the actions provider behind it) serves
               // settings and full pages, not a direct session. Left to
               // entry-aware merging it can join the small chunk a direct
@@ -979,6 +990,16 @@ const config = defineConfig({
               priority: 5,
             },
             {
+              // Site HTTP paths are read only by the Site view and published
+              // frames. Entry-aware merging can fold them in with the Site
+              // tool consent provider the web host's root providers mount, so
+              // every first load downloads them. Keep them in a leaf.
+              name: "site-http-contracts",
+              test: /packages[\\/]contracts[\\/]src[\\/]site-(?:session-http|operations)\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
               // Keep schema parsing from being folded into a larger shared
               // startup chunk when a lazy route changes its import boundary.
               name: "schema-runtime",
@@ -1065,6 +1086,11 @@ const config = defineConfig({
     // shared primitives the Console session and agent pages load without
     // rendering grew by about 1.1 KB and 0.2 KB with no new module: both
     // allowances grew by 8 KB.
+    // On 19 Dec 2026 #8916's route changes (on main aeebe5ff) reshuffled
+    // entry-aware merging: the SDK's aws-event-stream and
+    // recording-audio-duration (about 5.9 KB) joined the pane-targets chunk
+    // the Console overview and API keys pages load, 4.6 KB and 0.1 KB over,
+    // so both allowances grew by 8 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1089,12 +1115,12 @@ const config = defineConfig({
         {
           name: "Console opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-          allowanceBytes: 296 * 1024,
+          allowanceBytes: 304 * 1024,
         },
         {
           name: "Console API keys opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-          allowanceBytes: 248 * 1024,
+          allowanceBytes: 256 * 1024,
         },
         {
           name: "Console session opened directly",

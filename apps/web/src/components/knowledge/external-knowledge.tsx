@@ -12,7 +12,7 @@ import {
 import { capabilityStateChip, connectionHealth } from "@opengeni/react/app/lib/capabilities";
 import { Button } from "@opengeni/react/ui/button";
 import { CapabilityMark } from "@opengeni/react/ui/capability-page";
-import { catalogConnectHref } from "../get-started/guided-setups";
+import { catalogConnectHref } from "../enable/enable-setup";
 
 // Match the curated endpoints, never a similarly named user-defined connection.
 // Keep an existing Atlassian v1 account reachable, but prefer v2 for new setups.

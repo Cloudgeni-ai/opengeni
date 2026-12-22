@@ -62,6 +62,8 @@ import {
 } from "../src/index";
 import { sanitizeHistoryItemsForModel } from "../src/history-sanitizer";
 import {
+  knowledgeHintsContextItem,
+  readKnowledgeHintsContext,
   MODEL_ATTACHMENT_CATALOG_MARKER,
   MODEL_ATTACHMENT_CATALOG_RENDERED_FIELD,
   MODEL_ATTACHMENT_CONVERTED_IMAGE_FORMATS_FIELD,
@@ -655,6 +657,24 @@ describe("complete outgoing model-input accounting", () => {
       }),
     ).toBeNull();
   });
+});
+
+test("both compaction paths carry only the latest Knowledge hints in snapshot order", () => {
+  const latest = knowledgeHintsContextItem("Configured Skills: 2.");
+  const history = [
+    knowledgeHintsContextItem("Configured Skills: 1."),
+    user("first question"),
+    { ...latest, role: "system", content: [{ type: "text", text: latest.content }] },
+    user(String(knowledgeHintsContextItem("not a snapshot").content)),
+  ];
+  for (const rebuilt of [
+    buildCompactionReplacementHistory(history, "summary"),
+    buildRemoteV2ReplacementHistory(history, { type: "compaction", encrypted_content: "b" }),
+  ]) {
+    expect(rebuilt[0]).toEqual(latest);
+    expect(rebuilt.filter((item) => readKnowledgeHintsContext(item) !== null)).toEqual([latest]);
+    expect(rebuilt).toContainEqual(history.at(-1)!);
+  }
 });
 
 describe("durable compaction progress identity", () => {

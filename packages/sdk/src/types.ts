@@ -3359,6 +3359,7 @@ export const SESSION_EVENT_TYPES = [
   "session.profile_set",
   "session.waiting_on.changed",
   "session.links.changed",
+  "session.agent_setup.changed",
   "session.visibility.changed",
   "session.personal_resources.attached",
   "session.mcp.approval_policy.updated",
@@ -5004,6 +5005,7 @@ export type FirstPartyMcpToolName =
   | "session_human_input_respond"
   | "set_other_session_title"
   | "bot_template_save"
+  | "agent_setup_plan_save"
   | "interaction_discover"
   | "browser_open"
   | "browser_tabs"
@@ -5455,10 +5457,51 @@ export type ModelPickerPreferences = {
 
 export type UpdateModelPickerPreferencesRequest = ModelPickerPreferences;
 
+/**
+ * A custom model's own live model definition: what the runtime uses for the
+ * model (limits, reasoning efforts and default, capabilities, Claude wire
+ * features, labels), over the deployment's definition and the compiled
+ * profile of the same model. Every field is optional; an omitted field keeps
+ * the model's own value. The server refuses an inconsistent definition (for
+ * example a compaction limit at or above the context window).
+ */
+export type CustomModelDefinition = {
+  label?: string | undefined;
+  shortLabel?: string | undefined;
+  logoUrl?: string | undefined;
+  contextWindowTokens?: number | undefined;
+  effectiveContextWindowTokens?: number | undefined;
+  autoCompactTokenLimit?: number | undefined;
+  toolOutputTruncationTokens?: number | undefined;
+  /** Claude models only: the model's own output limit. */
+  maxOutputTokens?: number | undefined;
+  /** A complete `ModelCapabilitiesV1` declaration that replaces the model's own. */
+  capabilities?: Record<string, unknown> | undefined;
+  /** The reasoning efforts the model accepts, lowest first (empty: none). */
+  reasoningEfforts?: ReasoningEffort[] | undefined;
+  defaultReasoningEffort?: ReasoningEffort | null | undefined;
+  /** Claude models only: the Claude Messages features the model supports. */
+  claude?:
+    | {
+        prefixBoundThinking?: boolean | undefined;
+        progressUpdates?: boolean | undefined;
+        conversationSystemMessages?: boolean | undefined;
+      }
+    | undefined;
+};
+
+/** Set (or with null, clear) a custom model's own live definition. */
+export type SetCustomModelDefinitionRequest = {
+  expectedVersion: number;
+  definition: CustomModelDefinition | null;
+};
+
 export type WorkspaceGatewayCustomModel = {
   id: string;
   upstreamModelId: string;
   label: string | null;
+  /** The model's own live definition; null or omitted when it has none. */
+  definition?: CustomModelDefinition | null | undefined;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -5472,6 +5515,8 @@ export type CreateWorkspaceGatewayCustomModelRequest = {
   operationId: string;
   upstreamModelId: string;
   label?: string | undefined;
+  /** The model's own live definition (see `CustomModelDefinition`). */
+  definition?: CustomModelDefinition | undefined;
 };
 
 export type DeleteWorkspaceGatewayCustomModelRequest = {

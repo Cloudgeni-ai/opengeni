@@ -18,7 +18,11 @@ import {
   type ModelResponse,
   type ResponseStreamEvent,
 } from "@openai/agents";
-import { claudeNativeModelProfile, type ResolvedModelProvider } from "@opengeni/config";
+import {
+  claudeNativeModelProfile,
+  type ClaudeNativeModelProfile,
+  type ResolvedModelProvider,
+} from "@opengeni/config";
 import {
   hasClaudeCiteTag,
   rewriteClaudeCiteTags,
@@ -71,7 +75,7 @@ type Message = { role: "user" | "assistant" | "system"; content: Json[] };
 export const ANTHROPIC_PAUSE_TURN_MAX_REQUESTS = 8;
 
 export class AnthropicProtocolError extends Error {
-  readonly code = "anthropic_protocol_error";
+  readonly code: string = "anthropic_protocol_error";
   /** What the response held (stop reason, block types), never its content. */
   readonly detail: string | undefined;
   readonly requestId: string | undefined;
@@ -79,6 +83,20 @@ export class AnthropicProtocolError extends Error {
     super(message);
     this.detail = diagnostic.detail;
     this.requestId = diagnostic.requestId;
+  }
+}
+
+/**
+ * Claude stopped with `schema_enforcement_failed`: a structured output (or a
+ * strict tool call) never matched its schema. The request was valid and the
+ * answer is a 200, but its content may be missing or cut short, so none of it
+ * is used: no text, no tool call, no history.
+ * https://platform.claude.com/docs/en/build-with-claude/structured-outputs/output-that-never-matches
+ */
+export class AnthropicSchemaEnforcementError extends AnthropicProtocolError {
+  override readonly code = "anthropic_schema_enforcement_failed";
+  constructor(diagnostic: { detail?: string; requestId?: string } = {}) {
+    super("Claude could not produce output that matches the requested schema", diagnostic);
   }
 }
 
@@ -105,8 +123,11 @@ function anthropicResponseShape(message: Json): string {
  * argument. Its signed block is replayed unchanged in place like any other
  * thinking block.
  */
-export function anthropicWritesProgressUpdates(model: string): boolean {
-  return claudeNativeModelProfile(model)?.progressUpdates === true;
+export function anthropicWritesProgressUpdates(
+  model: string,
+  profile: ClaudeNativeModelProfile | undefined = claudeNativeModelProfile(model),
+): boolean {
+  return profile?.progressUpdates === true;
 }
 
 const PROGRESS_UPDATE_SIGNATURE_MARKER = "narration";
@@ -246,9 +267,10 @@ export function claudeReplayScope(
   request: Pick<ModelRequest, "systemInstructions">,
   model: string,
   provider: ClaudeRequestProvider,
+  profile: ClaudeNativeModelProfile | undefined = claudeNativeModelProfile(model),
 ): string {
   const account = claudeAccountScope(model, provider);
-  return claudeNativeModelProfile(model)?.prefixBoundThinking
+  return profile?.prefixBoundThinking
     ? `${account}:${digest22(createHash("sha256").update(request.systemInstructions ?? ""))}`
     : account;
 }
@@ -266,8 +288,9 @@ function legacyClaudeReplayScope(
   request: Pick<ModelRequest, "systemInstructions">,
   model: string,
   provider: ClaudeRequestProvider,
+  profile: ClaudeNativeModelProfile | undefined,
 ): string | undefined {
-  if (!claudeNativeModelProfile(model)?.prefixBoundThinking) return undefined;
+  if (!profile?.prefixBoundThinking) return undefined;
   const binding = accountBinding(provider)
     .update("\0")
     .update(request.systemInstructions ?? "");
@@ -305,11 +328,11 @@ function honorsDropBlock(provider: ClaudeRequestProvider): boolean {
  * without forcing a tool.
  */
 function claudeDropsStaleThinking(
-  model: string,
+  profile: ClaudeNativeModelProfile | undefined,
   request: { thinking: boolean; resetsPrefix: boolean; forcesTool: boolean },
 ): boolean {
   return (
-    claudeNativeModelProfile(model)?.prefixBoundThinking === true &&
+    profile?.prefixBoundThinking === true &&
     (request.thinking || (request.resetsPrefix && !request.forcesTool))
   );
 }
@@ -1208,6 +1231,11 @@ export function buildAnthropicRequest(
     plainHistory?: boolean;
     /** Signed thinking (by fingerprint) to leave out of this request only. */
     omitThinking?: ReadonlySet<string>;
+    /**
+     * The model's resolved profile (a live definition's, `ConfiguredModel.claudeProfile`).
+     * Omitted: the compiled profile of `model`.
+     */
+    profile?: ClaudeNativeModelProfile | undefined;
   } = {},
 ): Json {
   if (request.previousResponseId || request.conversationId)
@@ -1217,7 +1245,7 @@ export function buildAnthropicRequest(
   if (request.prompt)
     throw new AnthropicProtocolError("OpenAI prompt templates cannot be used with Claude");
   const settings = request.modelSettings;
-  const profile = claudeNativeModelProfile(model);
+  const profile = "profile" in options ? options.profile : claudeNativeModelProfile(model);
   const managed =
     provider.kind === "anthropic-workspace" ||
     provider.kind === "anthropic-organization" ||
@@ -1313,11 +1341,11 @@ export function buildAnthropicRequest(
   // Later systems keep their authority within the same assistant-delimited phase.
   messages = placeConversationSystems(messages, profile?.conversationSystemMessages === true);
   omitThinkingUnderOtherBinding(messages, recordedThinkingOrigins(request.input), {
-    scope: claudeReplayScope(request, model, provider),
-    legacyScope: legacyClaudeReplayScope(request, model, provider),
+    scope: claudeReplayScope(request, model, provider, profile),
+    legacyScope: legacyClaudeReplayScope(request, model, provider, profile),
     dropsStaleBlocksFor:
       honorsDropBlock(provider) &&
-      claudeDropsStaleThinking(model, {
+      claudeDropsStaleThinking(profile, {
         thinking: thinks,
         resetsPrefix: resetsThinkingPrefix(request),
         forcesTool: forcedTool,
@@ -1583,6 +1611,11 @@ export function anthropicResponse(
   // become an empty successful response or admit a tool call from partial output.
   if (message.stop_reason === "refusal")
     throw new AnthropicProviderRejection("content_policy_violation", 200, requestId);
+  if (message.stop_reason === "schema_enforcement_failed")
+    throw new AnthropicSchemaEnforcementError({
+      detail: anthropicResponseShape(message),
+      ...(requestId ? { requestId } : {}),
+    });
   // pause_turn is continued inside the transport; it only reaches here to
   // replay the paused content on that continuation.
   if (
@@ -1763,11 +1796,18 @@ export class AnthropicMessagesModel implements Model {
   /** The pooled API key each accepted response was sent with. */
   private readonly responseApiKeys = new WeakMap<Response, string>();
   private readonly fetch: typeof globalThis.fetch;
+  readonly profile: ClaudeNativeModelProfile | undefined;
   constructor(
     readonly provider: ResolvedModelProvider,
     readonly model: string,
     fetch: typeof globalThis.fetch = globalThis.fetch,
+    /**
+     * The model's resolved profile: a live model definition's
+     * (`ConfiguredModel.claudeProfile`), else the compiled profile of `model`.
+     */
+    profile?: ClaudeNativeModelProfile,
   ) {
+    this.profile = profile ?? claudeNativeModelProfile(model);
     // Amazon Bedrock: the same Messages requests, SigV4-signed with AWS credentials.
     this.fetch = provider.bedrock ? bedrockFetch(provider, fetch) : fetch;
   }
@@ -1802,7 +1842,7 @@ export class AnthropicMessagesModel implements Model {
     const provider = this.providerFor(request);
     return {
       accountScope: anthropicSearchAccountScope(provider),
-      replayScope: claudeReplayScope(request, this.model, provider),
+      replayScope: claudeReplayScope(request, this.model, provider, this.profile),
     };
   }
 
@@ -1876,7 +1916,9 @@ export class AnthropicMessagesModel implements Model {
    */
   private requestSearchResults(request: ModelRequest): ClaudeCiteSource[] {
     return requestSearchResultSources(
-      buildAnthropicRequest(request, this.model, this.providerFor(request), false),
+      buildAnthropicRequest(request, this.model, this.providerFor(request), false, {
+        profile: this.profile,
+      }),
     );
   }
 
@@ -1890,6 +1932,7 @@ export class AnthropicMessagesModel implements Model {
     request.signal?.throwIfAborted();
     const provider = this.providerFor(request);
     const body = buildAnthropicRequest(request, this.model, provider, stream, {
+      profile: this.profile,
       plainHistory: replay.fallback === "plain",
       ...(replay.omitThinking ? { omitThinking: replay.omitThinking } : {}),
     });
@@ -1927,7 +1970,7 @@ export class AnthropicMessagesModel implements Model {
     // apply (another model, account or platform), our own replay policy still
     // keeps every request valid (opaque-reasoning-replay).
     if (
-      claudeDropsStaleThinking(this.model, {
+      claudeDropsStaleThinking(this.profile, {
         thinking: Boolean(body.thinking),
         resetsPrefix: projection.resized || resetsThinkingPrefix(request),
         forcesTool: body.tool_choice?.type === "any" || body.tool_choice?.type === "tool",
@@ -1945,7 +1988,7 @@ export class AnthropicMessagesModel implements Model {
       betas.add("thinking-binding-controls-2026-08-01");
       headers.set("anthropic-beta", [...betas].join(","));
     }
-    if ((claudeNativeModelProfile(this.model)?.contextWindowTokens ?? 0) > 200_000) {
+    if ((this.profile?.contextWindowTokens ?? 0) > 200_000) {
       const betas = new Set((headers.get("anthropic-beta") ?? "").split(",").filter(Boolean));
       betas.add("context-1m-2025-08-07");
       headers.set("anthropic-beta", [...betas].join(","));
@@ -2192,7 +2235,7 @@ export class AnthropicMessagesModel implements Model {
       merged!.requestUsages,
       accountScope,
       {
-        progressUpdates: anthropicWritesProgressUpdates(this.model),
+        progressUpdates: anthropicWritesProgressUpdates(this.model, this.profile),
         requestSearchResults: () => this.requestSearchResults(request),
         replayScope,
       },
@@ -2266,7 +2309,7 @@ export class AnthropicMessagesModel implements Model {
       merged!.requestUsages,
       accountScope,
       {
-        progressUpdates: anthropicWritesProgressUpdates(this.model),
+        progressUpdates: anthropicWritesProgressUpdates(this.model, this.profile),
         requestSearchResults: () => this.requestSearchResults(request),
         replayScope,
       },
@@ -2498,6 +2541,19 @@ export class AnthropicMessagesModel implements Model {
               200,
               response.headers.get("request-id") ?? undefined,
             );
+          // Raised here, not at message_stop: the block that failed its
+          // schema can stay open on a stream.
+          if (message.stop_reason === "schema_enforcement_failed") {
+            const requestId = response.headers.get("request-id");
+            this.acceptedApiKey(response);
+            throw new AnthropicSchemaEnforcementError({
+              detail: anthropicResponseShape({
+                ...message,
+                content: [...blocks.values()].map((state) => state.block),
+              }),
+              ...(requestId ? { requestId } : {}),
+            });
+          }
           finalDelta = true;
           break;
         case "message_stop": {

@@ -1248,7 +1248,9 @@ managed-provider slice of a catalog document:
   replaces that provider's code table, `[]` removes its deployment membership,
   and an omitted key keeps the code table. Unknown keys, `pricing`, credentials,
   billing, and duplicate ids fail boot.
-- Prices never come from this value. Gateway and Opper debit their reported
+- `modelDefinitions` takes the deployment's
+  [live model definitions](#live-model-definitions), including their prices.
+- Apart from `modelDefinitions`, prices never come from this value. Gateway and Opper debit their reported
   per-response cost; the reviewed code price table, then
   `OPENGENI_MODEL_PRICING_JSON`, supply the fallback and the boot validation
   that every credits-billed product has a price.
@@ -1321,7 +1323,9 @@ connected-subscription fallback), be active, and resolve through an enabled
 provider. No dummy built-in model is required. Runtime catalog preflight still
 rejects defaults that cannot execute.
 The strict document rejects keys, billing, pricing policy, enabled flags,
-bands, unknown note IDs, duplicate product IDs, and reserved provider IDs.
+bands, unknown note IDs, duplicate product IDs, and reserved provider IDs. Its
+optional `modelDefinitions` map holds [live model definitions](#live-model-definitions);
+a definition's `pricing` is the one price the document may set.
 Notes are at most 500 characters and cannot contain a newline or `|`.
 
 Migration 0389 is a drained maintenance cutover because it changes the exact
@@ -1418,6 +1422,174 @@ classifications; the executable provider inherits those complete maps and its
 credential only from the host declaration. The database document controls
 reviewed model membership and labels only. A mismatch fails closed, preventing
 a database document from redirecting a host credential to another endpoint.
+
+## Live model definitions
+
+Every model property the runtime uses can come from live configuration, so an
+operator can add or tune a model without a code change or a deploy. Compiled
+model profiles in the code are fallback defaults: **a live definition wins,
+then the compiled profile, then the generic defaults.** The runtime reads the
+profile from the model definition it resolved for the turn, never from a
+static lookup by model id, so a live definition reaches every place that sends
+or sizes a request: the turn, compaction and its summarizer, session titles on
+the turn's model, single model calls, Amazon Bedrock discovery and pricing.
+
+A definition is a JSON object with any of these optional fields:
+
+| Field                          | Applies to            | Meaning                                                                                       |
+| ------------------------------ | --------------------- | --------------------------------------------------------------------------------------------- |
+| `label`, `shortLabel`, `logoUrl` | every model         | Display metadata (not part of the definition version).                                        |
+| `contextWindowTokens`          | every model           | The model's context window.                                                                   |
+| `effectiveContextWindowTokens` | every model           | The input window Opengeni plans against. Claude default: window minus output limit.           |
+| `autoCompactTokenLimit`        | every model           | When automatic compaction starts.                                                             |
+| `toolOutputTruncationTokens`   | every model           | Tool-output truncation budget.                                                                |
+| `capabilities`                 | every model           | A complete V1 capability declaration that replaces the model's own.                           |
+| `reasoningEfforts`             | every model           | The efforts the model accepts (`[]` = no reasoning); patches `capabilities.reasoning`.        |
+| `defaultReasoningEffort`       | every model           | The effort used when a turn asks for none (`null` = none); must be one of `reasoningEfforts`. |
+| `maxOutputTokens`              | Claude Messages       | The `max_tokens` cap.                                                                         |
+| `claude.prefixBoundThinking`   | Claude Messages       | Signed thinking is bound to its exact prefix (`drop_block`, the thinking-binding beta, replay scope per system prompt). |
+| `claude.progressUpdates`       | Claude Messages       | The model writes progress updates between tool calls as `thinking` blocks.                    |
+| `claude.conversationSystemMessages` | Claude Messages  | The model accepts `role: "system"` messages inside `messages`.                                |
+| `pricing`                      | deployment catalog only | The model's price (flat or schedule), with the authority of `OPENGENI_MODEL_PRICING_JSON`. |
+
+For a Claude Messages model the efforts, default effort, window, output limit,
+compaction limit and `claude` features form its resolved Claude profile. A
+window above 200K sends the 1M-context beta; efforts turn on adaptive thinking.
+A Claude model with neither a compiled profile nor a definition runs with the
+generic profile: no thinking, a 200K window, a 32K output limit, and automatic
+compaction at `min(150K, window − output − 18K)` (80% of the window at 1M or
+more). A definition only has to name what differs; unnamed fields keep the
+compiled profile, or the generic one. A compiled compaction trigger stays
+while the window is the compiled one and the trigger still fits below the
+window minus the output limit, so a new output limit alone doesn't move it.
+
+### Where definitions live
+
+- **Deployment catalog.** The catalog document (database mode) or
+  `OPENGENI_MANAGED_MODELS_JSON` (code mode) takes a `modelDefinitions` map.
+  A key is either a product model id (`organization-anthropic/<id>`,
+  `openrouter/<id>`, a registry model id, `codex/<slug>` and so on) or
+  `claude/<upstream id>`, which defines that Claude model on every Claude
+  route: Anthropic API keys, Claude subscriptions and Amazon Bedrock (whose
+  profile ids and ARNs map to the same `claude/<base id>` key, priced with the
+  Bedrock multiplier). In database mode, update it with the version-checked
+  `bun run model-catalog:upsert`; running processes read the new document
+  without a restart.
+- **Organization and workspace custom models.** A custom model may carry its
+  own `definition` (every field above except `pricing`):
+  - create it with `definition` on
+    `POST /v1/organizations/:organizationId/model-providers/:providerKind/custom-models`
+    or the workspace equivalents (Claude API key, Claude subscription, Vercel
+    AI Gateway, OpenRouter, Opper);
+  - replace or clear it (`definition: null`) with
+    `PUT …/custom-models/:customModelId/definition` and
+    `{ "expectedVersion": n, "definition": { … } }`. A stale version answers
+    409; repeating the write that produced the current version returns it.
+  - The SDK exposes `setOrganizationProviderCustomModelDefinition` and
+    `setWorkspaceCustomModelDefinition` from `@opengeni/sdk/custom-model-definitions`.
+  Embedding models take no definition.
+
+Definitions merge field by field (`claude` one level deep), most specific
+last: registry `maxOutputTokens`/`claude` fields, then the catalog's
+`claude/<upstream id>` entry, then its product-id entry, then the custom
+model's own definition. A later definition that sets `capabilities` replaces
+the whole declaration, so it drops the `reasoningEfforts` and
+`defaultReasoningEffort` of earlier definitions; its own reasoning fields
+still apply on top of it.
+
+A custom model's own definition can never make a hosted tool (web search, X
+search, code execution, image generation) runnable when the model is not
+allowed to run it under the deployment's configuration and catalog. It can
+switch hosted tools off, never on.
+
+### Validation
+
+Definitions are validated strictly: known reasoning efforts without
+duplicates, a default effort among the efforts, positive token counts, an
+effective window and output limit below the window, and a compaction limit
+below the window, checked both on the definition alone and on the model it
+produces. `maxOutputTokens` and `claude` are refused on models that do not
+speak Claude Messages. An invalid definition is refused with the reasons when
+it is written: by `bun run model-catalog:upsert`, and by the custom-model API
+with HTTP 422. The API checks a custom model exactly as the catalog will serve
+it: its real product id, provider API and base model, with the deployment
+catalog's definitions for that model merged in. It refuses only problems the
+custom model's own definition adds: a broken deployment entry for the same
+model is the operator's to fix and doesn't block tenant writes (while it is
+broken, reads skip the merged definition with a warning). Code mode refuses
+invalid definitions in `OPENGENI_MANAGED_MODELS_JSON` at boot, since the
+operator wrote them for that deploy. In database mode, boot and catalog reads
+never refuse: a stored definition that does not (or no longer) validates, for
+example after a compiled profile changed underneath it, is skipped with a
+warning and the model keeps its compiled definition, so a definition never
+breaks a turn or a start.
+
+### Accepted turns and caching
+
+A model no definition names keeps exactly its compiled definition, digest and
+request bytes. So does a compiled Claude model whose definition changes only
+the label, logo or compaction trigger, or restates its compiled values: it
+keeps its compiled profile and digest, so a rename or a compaction tweak never
+fails accepted turns closed. A Claude model without a compiled profile gets a
+resolved profile only when its definition sets something that shapes the
+request (efforts, default effort, capabilities, window, output limit or a
+`claude` flag). A definition that changes executable fields changes the model's
+definition version, like any other capability change: turns accepted earlier
+keep their frozen definition digest and fail closed on recovery instead of
+silently running with the new one. The compaction trigger, labels and logo stay
+outside the digest, as for compiled models. A changed definition changes the
+requests of that model like switching models, so its next request writes its
+prompt cache again.
+
+### What still needs code
+
+Only a wire feature the runtime has never implemented (a new request field,
+beta or block type) needs code; then add a flag here for it. Everything
+already implemented is data. Known places that still read code alone:
+
+- Bedrock Chat Completions open-weight models keep their compiled protocol
+  profile (cache mode, required reasoning, scopes).
+- The pinned internal session-title model uses its compiled profile.
+- The prompt-cache-key scope of the built-in OpenAI route is classified by
+  model id (`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE` overrides it).
+- Organization OpenAI-compatible endpoint models have no per-model definition
+  setter; define them through a product-id key in the deployment catalog.
+- Membership of xAI, Antigravity and Codex models still comes from their own
+  catalogs (`codexModels` and the provider catalogs); a definition tunes a
+  model that is already a member.
+
+Example catalog fragment that adds a Claude model nobody compiled:
+
+```json
+{
+  "modelDefinitions": {
+    "claude/claude-example-9": {
+      "label": "Claude Example 9",
+      "contextWindowTokens": 1000000,
+      "maxOutputTokens": 128000,
+      "autoCompactTokenLimit": 600000,
+      "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+      "defaultReasoningEffort": "high",
+      "claude": {
+        "prefixBoundThinking": true,
+        "progressUpdates": true,
+        "conversationSystemMessages": true
+      },
+      "pricing": {
+        "inputMicrosPerMillionTokens": 5000000,
+        "cachedInputMicrosPerMillionTokens": 500000,
+        "cacheWriteMicrosPerMillionTokens": 6250000,
+        "outputMicrosPerMillionTokens": 25000000
+      }
+    }
+  }
+}
+```
+
+Add `claude-example-9` to a Claude connection (or the organization's model
+list) and it runs with adaptive thinking at `high` by default, a 128K output
+cap, the 1M-context beta, prefix-bound thinking and progress updates, and
+compacts at 600K.
 
 ## Registry configuration
 
@@ -3447,6 +3619,11 @@ model IDs to each connection; connecting alone does not validate model entitleme
 or make a paid model call. Subscription usage consumes the connected plan's limits;
 API-key usage is billed by Anthropic. Neither uses Opengeni credits.
 
+A Claude model's efforts, limits and wire features come from its resolved
+profile: a [live model definition](#live-model-definitions) when one names the
+model, else the compiled profile. A new Claude model therefore needs no code:
+define it under `claude/<upstream id>`.
+
 The `anthropic-messages` protocol is implemented by
 `packages/runtime/src/anthropic-messages.ts`, through the existing Agents SDK
 model interface and instrumented transport. It posts full projected history to
@@ -3530,6 +3707,16 @@ or trimmed list is never changed, and a removed default stays removed. Migration
 `0684` adds Haiku 5.5 where Claude models of a kind were already in use and Haiku
 5.5 was never added or removed there. Workspace model policy still decides who may
 pick each model.
+
+Check data retention before using Opus 5.6 on an Anthropic API key. Anthropic
+lists it among its Covered Models, which need 30-day retention. An organization
+on standard retention already meets that. One with a zero-data-retention
+arrangement needs to be eligible to use Opus 5.6 under it, or to turn on 30-day
+retention for the workspace the key belongs to; otherwise the Claude API answers
+Opus 5.6 requests with a 400 `invalid_request_error`. Sonnet 5.6 and Haiku 5.5
+are not Covered Models. See Anthropic's
+[model-specific data retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+(checked 2026-12-22).
 
 Workspace API-key credential rotation and disconnect/reconnect preserve the
 previous connection's model access policy, including deny-all restrictions and

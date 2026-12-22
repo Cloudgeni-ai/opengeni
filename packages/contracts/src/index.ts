@@ -280,6 +280,7 @@ export * from "./automation-templates";
 export * from "./bots";
 export * from "./slack-agents";
 export * from "./agents";
+export * from "./agent-setups";
 export * from "./organization-agents";
 export * from "./slack-agent-updates";
 export * from "./mcp-elicitation";
@@ -1281,6 +1282,7 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "session_human_input_respond",
   "set_other_session_title",
   "bot_template_save",
+  "agent_setup_plan_save",
   "interaction_discover",
   "browser_open",
   "browser_tabs",
@@ -1735,6 +1737,8 @@ export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
       name === "slack_bot_send_prepared_message") &&
     // Only chats started from Slack in an installation with Slack agents get these.
     !name.startsWith("slack_agent_") &&
+    // Only a ready-made agent's setup chat lists it, whatever the selection.
+    name !== "agent_setup_plan_save" &&
     !name.startsWith("fiken_") &&
     !name.startsWith("atlassian_"),
 ) satisfies readonly FirstPartyMcpToolName[];
@@ -4108,6 +4112,59 @@ export type WorkspaceModelPolicyResponse = z.infer<typeof WorkspaceModelPolicyRe
 
 export const WORKSPACE_GATEWAY_CUSTOM_MODEL_UPSTREAM_ID_MAX_LENGTH = 238;
 
+/**
+ * A custom model's own live model definition: what the runtime uses for the
+ * model (limits, reasoning efforts and default, capabilities, Claude wire
+ * features, labels), over the deployment's definition and the compiled
+ * profile of the same model. Every field is optional; an omitted field keeps
+ * the model's own value. The server validates the definition against the
+ * model and refuses an inconsistent one (for example a compaction limit at or
+ * above the context window). See docs/model-providers.md, "Live model
+ * definitions".
+ */
+export const CustomModelDefinition = /* @__PURE__ */ defineSchema(() => {
+  const tokens = z.number().int().positive().max(100_000_000);
+  return z
+    .object({
+      label: z.string().min(1).max(256).optional(),
+      shortLabel: z.string().min(1).max(64).optional(),
+      logoUrl: z.string().min(1).max(2048).optional(),
+      contextWindowTokens: tokens.optional(),
+      effectiveContextWindowTokens: tokens.optional(),
+      autoCompactTokenLimit: tokens.optional(),
+      toolOutputTruncationTokens: tokens.optional(),
+      /** Claude models only: the model's own output limit. */
+      maxOutputTokens: tokens.optional(),
+      /** A complete `ModelCapabilitiesV1` declaration that replaces the model's own. */
+      capabilities: z.record(z.string(), z.unknown()).optional(),
+      /** The reasoning efforts the model accepts, lowest first (empty: none). */
+      reasoningEfforts: z.array(ReasoningEffort).max(16).optional(),
+      defaultReasoningEffort: ReasoningEffort.nullable().optional(),
+      /** Claude models only: the Claude Messages features the model supports. */
+      claude: z
+        .object({
+          prefixBoundThinking: primitives.optionalBoolean,
+          progressUpdates: primitives.optionalBoolean,
+          conversationSystemMessages: primitives.optionalBoolean,
+        })
+        .strict()
+        .optional(),
+    })
+    .strict();
+});
+export type CustomModelDefinition = z.infer<typeof CustomModelDefinition>;
+
+/** Set (or with null, clear) a custom model's own live definition. */
+export const SetCustomModelDefinitionRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      expectedVersion: primitives.positiveInteger,
+      definition: CustomModelDefinition.nullable(),
+    })
+    .strict(),
+);
+export type SetCustomModelDefinitionRequest = z.infer<typeof SetCustomModelDefinitionRequest>;
+
 export const CreateWorkspaceGatewayCustomModelRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -4126,6 +4183,8 @@ export const CreateWorkspaceGatewayCustomModelRequest = /* @__PURE__ */ defineSc
           message: "label must not contain newlines or the | field separator",
         })
         .optional(),
+      /** The model's own live definition (see `CustomModelDefinition`). */
+      definition: CustomModelDefinition.optional(),
     })
     .strict(),
 );
@@ -4150,6 +4209,8 @@ export const WorkspaceGatewayCustomModel = /* @__PURE__ */ defineSchema(() =>
     id: primitives.uuid,
     upstreamModelId: primitives.string,
     label: primitives.nullableString,
+    /** The model's own live definition; null or omitted when it has none. */
+    definition: CustomModelDefinition.nullable().optional(),
     version: primitives.positiveInteger,
     createdAt: primitives.dateTime,
     updatedAt: primitives.dateTime,
@@ -14553,6 +14614,14 @@ export const IncidentTelemetrySeriesMetadata = /* @__PURE__ */ defineSchema(() =
 );
 export type IncidentTelemetrySeriesMetadata = z.infer<typeof IncidentTelemetrySeriesMetadata>;
 
+/**
+ * A first-party tool an incident preflight may name: any but a setup chat's
+ * own, so adding that tool left every other chat's tool schemas unchanged.
+ */
+const IncidentTelemetryFirstPartyMcpToolName = /* @__PURE__ */ defineSchema(() =>
+  FirstPartyMcpToolName.exclude(["agent_setup_plan_save"]),
+);
+
 export const IncidentTelemetryDataRoute = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("kind", [
     z
@@ -14564,7 +14633,7 @@ export const IncidentTelemetryDataRoute = /* @__PURE__ */ defineSchema(() =>
     z
       .object({
         kind: z.literal("first_party"),
-        tool: FirstPartyMcpToolName,
+        tool: IncidentTelemetryFirstPartyMcpToolName,
       })
       .strict(),
     z
@@ -14591,7 +14660,10 @@ export const IncidentTelemetryPreflight = /* @__PURE__ */ defineSchema(() =>
       // validator requires every entry to already be present in agentConfig.
       requiredResources: z.array(ResourceRef).max(100).default([]),
       requiredMcpServerIds: z.array(SessionMcpServerId).max(64).default([]),
-      requiredFirstPartyMcpTools: z.array(FirstPartyMcpToolName).max(100).default([]),
+      requiredFirstPartyMcpTools: z
+        .array(IncidentTelemetryFirstPartyMcpToolName)
+        .max(100)
+        .default([]),
       requiredFirstPartyMcpPermissions: z.array(Permission).max(100).default([]),
       requiredRig: z
         .object({
@@ -19625,6 +19697,8 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "session.waiting_on.changed",
     // The chat's Linked items changed; the payload carries the whole list.
     "session.links.changed",
+    // A guided agent setup on the chat changed (./agent-setups.ts); read it again.
+    "session.agent_setup.changed",
     "session.model_settings.updated",
     // An authorized person or host changed the task root's usage limit.
     "session.usage_limit.updated",
@@ -26432,6 +26506,7 @@ export * from "./session-mcp-tool-permissions";
 export * from "./mcp-catalog-limits";
 export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
+export * from "./knowledge-hints-context";
 export * from "./workspace-governance-context";
 export * from "./personal-instructions";
 export * from "./organization-instruction-policies";

@@ -210,6 +210,10 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
     if (!this.remote) return nangoDriveTools();
     return mergeDriveMcpTools(await this.remote.listTools());
   }
+  /** Through Nango every tool is Opengeni's; otherwise only the extensions are. */
+  definesTool(name: string): boolean {
+    return !this.remote || Object.hasOwn(definitions, name);
+  }
   async callTool(
     name: string,
     args: Record<string, unknown> | null,

@@ -22,6 +22,7 @@ export default defineConfig({
     "src/office/index.ts",
     "src/chat/index.ts",
     "src/tenant-workspaces.ts",
+    "src/custom-model-definitions.ts",
     "src/session-proxy.ts",
     "src/text-choice-features.ts",
     "src/tool-auth.ts",

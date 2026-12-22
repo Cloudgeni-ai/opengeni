@@ -789,7 +789,9 @@ export function ToolActionReviewCard({
                   ) : null}
                   {detailsLink}
                   {reason ? (
-                    <span className="min-w-0 text-og-xs leading-relaxed text-og-fg-subtle">
+                    // Beside Decline this may be the review's only explanation,
+                    // so it reads as body text, not a quiet aside.
+                    <span className="min-w-0 text-og-xs leading-relaxed text-og-fg-muted">
                       {reason}
                     </span>
                   ) : null}

@@ -1,12 +1,13 @@
 // Enable: turns on one ready-made agent or app (components/enable). The page
-// draws its own detail frame, like Get started.
+// draws its own detail frame.
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { listSearchKey, returnToList } from "@opengeni/react/app/lib/list-search";
 import { useNavigate } from "@opengeni/react/app/lib/navigation";
 
 import { EnablePage } from "@/components/enable/enable-page";
-import { enableSubjectOf, type EnableSearch } from "@/components/enable/enable-subject";
+import type { EnableSearch } from "@/lib/enable-route";
+import { enableSubjectOf } from "@/components/enable/enable-subject";
 
 /** Detail pages draw their own 960px frame, back link and padding. */
 const PAGE_FRAME = "max-w-none px-0 py-0 pb-0 sm:px-0 lg:px-0";

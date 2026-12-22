@@ -13659,6 +13659,8 @@ export const scheduledTaskScheduleOutbox = pgTable(
     temporalScheduleId: text("temporal_schedule_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Migration 2020: the entry id the scheduler permanently rejected (failed while equal to id). */
+    rejectedEntryId: uuid("rejected_entry_id"),
   },
   (table) => ({
     due: index("scheduled_task_schedule_outbox_due_idx").on(table.nextAttemptAt, table.id),
@@ -16303,6 +16305,8 @@ export const workspaceGatewayCustomModels = pgTable(
       .notNull(),
     upstreamModelId: text("upstream_model_id").notNull(),
     label: text("label"),
+    /** The model's own live definition (`ModelDefinitionSchema`), validated before it is stored. */
+    definition: jsonb("definition").$type<Record<string, unknown>>(),
     version: integer("version").notNull().default(1),
     createOperationId: uuid("create_operation_id").notNull(),
     createRequestHash: text("create_request_hash").notNull(),
@@ -16347,6 +16351,10 @@ export const workspaceGatewayCustomModels = pgTable(
       sql`octet_length(${table.createdBySubjectId}) between 1 and 1024`,
     ),
     versionCheck: check("workspace_gateway_custom_models_version_chk", sql`${table.version} > 0`),
+    definitionCheck: check(
+      "workspace_gateway_custom_models_definition_chk",
+      sql`${table.definition} is null or jsonb_typeof(${table.definition}) = 'object'`,
+    ),
     createHashCheck: check(
       "workspace_gateway_custom_models_create_hash_chk",
       sql`${table.createRequestHash} ~ '^[a-f0-9]{64}$'`,
@@ -16622,6 +16630,8 @@ export const organizationModelProviderCustomModels = pgTable(
      * (OpenAI and Azure OpenAI only) for a model that only serves embeddings.
      */
     kind: text("kind").$type<"chat" | "embedding">().notNull().default("chat"),
+    /** The model's own live definition (`ModelDefinitionSchema`), validated before it is stored. */
+    definition: jsonb("definition").$type<Record<string, unknown>>(),
     version: integer("version").notNull().default(1),
     createOperationId: uuid("create_operation_id").notNull(),
     createRequestHash: text("create_request_hash").notNull(),
@@ -16693,6 +16703,10 @@ export const organizationModelProviderCustomModels = pgTable(
     deleteReceiptCheck: check(
       "organization_model_provider_custom_models_delete_receipt_chk",
       sql`(${table.deleteOperationId} is null and ${table.deleteRequestHash} is null) or (${table.deleteOperationId} is not null and ${table.deleteRequestHash} ~ '^[a-f0-9]{64}$' and ${table.retiredAt} is not null)`,
+    ),
+    definitionCheck: check(
+      "organization_model_provider_custom_models_definition_chk",
+      sql`${table.definition} is null or jsonb_typeof(${table.definition}) = 'object'`,
     ),
     listPriceCheck: check(
       "organization_model_provider_custom_models_list_price_chk",

@@ -27,6 +27,7 @@
 //   /workspaces/:id/agents                   → agents (all or yours; new, import)
 //   /workspaces/:id/enable                   → turn on a ready-made agent or app (?agent|?app, ?step)
 //   /workspaces/:id/agents/new               → new agent (?sourceSessionId: Make this an agent)
+//   /workspaces/:id/agents/setup             → New agent: Create with chat or ready-made (?template, ?describe: guided setup)
 //   /workspaces/:id/agents/:agentId          → one agent (chats, instructions, memory, Slack)
 //   /workspaces/:id/agents/:agentId/settings → an agent's setup (Instructions, Can use, Memory, access, Skills)
 //   /workspaces/:id/agents/:agentId/edit     → edit agent
@@ -203,13 +204,7 @@ import {
   type CapabilitiesSection,
   type ReadyMadeKind,
 } from "@/components/capabilities/capabilities-section";
-import {
-  enableHref,
-  enableStepOf,
-  parseEnableSearch,
-  type EnableSearch,
-  type EnableStep,
-} from "@/components/enable/enable-subject";
+import { enableHref, parseEnableSearch, type EnableSearch } from "@/lib/enable-route";
 
 // Legacy section names (overview, knowledge, recovery, retention) still parse,
 // so older links keep working; they land on the page that holds them now.
@@ -352,13 +347,10 @@ const LazyAutomationTemplatesRoute = lazyRouteComponent(
 );
 const agentsRouteModule = warmablePageImport(() => import("@/routes/agents"));
 const LazyAgentsRoute = lazyRouteComponent(agentsRouteModule, "AgentsRoute");
-const LazyGetStartedRoute = lazyRouteComponent(
-  () => import("@/routes/get-started"),
-  "GetStartedRoute",
-);
 const LazyEnableRoute = lazyRouteComponent(() => import("@/routes/enable"), "EnableRoute");
 const LazyAgentRoute = lazyRouteComponent(agentsRouteModule, "AgentRoute");
 const LazyNewAgentRoute = lazyRouteComponent(agentsRouteModule, "NewAgentRoute");
+const LazyAgentSetupRoute = lazyRouteComponent(agentsRouteModule, "AgentSetupRoute");
 const LazyEditAgentRoute = lazyRouteComponent(agentsRouteModule, "EditAgentRoute");
 const LazyAgentSettingsRoute = lazyRouteComponent(agentsRouteModule, "AgentSettingsRoute");
 const LazyReadyMadeAgentRoute = lazyRouteComponent(agentsRouteModule, "ReadyMadeAgentRoute");
@@ -1196,20 +1188,20 @@ const workspaceAgentsRoute = createRoute({
   path: "agents",
   component: Agents,
 });
-// The guided setups; `?setup=` opens one by its key (the page ignores one it doesn't know).
+// Get started was retired for onboarding's first-agent step and the Agents
+// page; its links (bookmarks, sidebar links, a Connect step returning after a
+// sign-in) open the matching guided setup, Enable step or Agents.
 const workspaceGetStartedRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "get-started",
-  validateSearch: (search: Record<string, unknown>): { setup?: string; step?: EnableStep } => {
-    const step = enableStepOf(search.step);
-    return {
-      ...(typeof search.setup === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(search.setup)
-        ? { setup: search.setup }
-        : {}),
-      ...(step ? { step } : {}),
-    };
+  // Loaded only when a Get started link is opened, not with every page.
+  beforeLoad: async ({ params, search }) => {
+    const { getStartedRedirectHref } = await import("@/components/enable/enable-setup");
+    throw redirect({
+      href: getStartedRedirectHref(params.workspaceId, search as Record<string, unknown>),
+      replace: true,
+    });
   },
-  component: GetStarted,
 });
 // Enable: one ready-made agent (?agent=) or app (?app=), opened on a step (?step=).
 const workspaceEnableRoute = createRoute({
@@ -1226,6 +1218,33 @@ const workspaceAgentNewRoute = createRoute({
       ? { sourceSessionId: search.sourceSessionId }
       : {},
   component: AgentNew,
+});
+const AGENT_TEMPLATE_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+const workspaceAgentSetupRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/setup",
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { template?: string; describe?: string; resume?: string; model?: string; effort?: string } => {
+    if (typeof search.template === "string" && AGENT_TEMPLATE_KEY.test(search.template)) {
+      // An onboarding checkout returns with the credits model it paid for;
+      // the setup chat uses it only while the workspace can run it.
+      const model = typeof search.model === "string" ? search.model.trim().slice(0, 200) : "";
+      const effort = typeof search.effort === "string" ? search.effort.slice(0, 32) : "";
+      return {
+        template: search.template,
+        ...(model ? { model } : {}),
+        ...(model && effort ? { effort } : {}),
+      };
+    }
+    if (typeof search.describe === "string" && search.describe.trim())
+      return { describe: search.describe.slice(0, 2000) };
+    // A described setup back from Connect; its description waits in this tab.
+    if (typeof search.resume === "string" && /^[A-Za-z0-9_-]{8,64}$/u.test(search.resume))
+      return { resume: search.resume };
+    return {};
+  },
+  component: AgentSetup,
 });
 const workspaceAgentDetailRoute = createRoute({
   getParentRoute: () => workspaceRoute,
@@ -1640,6 +1659,7 @@ const routeTree = rootRoute.addChildren([
     workspaceEnableRoute,
     workspaceAgentsRoute,
     workspaceAgentNewRoute,
+    workspaceAgentSetupRoute,
     workspaceAgentDetailRoute,
     workspaceAgentEditRoute,
     workspaceAgentSettingsRoute,
@@ -2015,12 +2035,6 @@ function Agents() {
   return <LazyAgentsRoute workspaceId={workspaceId} />;
 }
 
-function GetStarted() {
-  const { workspaceId } = workspaceGetStartedRoute.useParams();
-  const { setup, step } = workspaceGetStartedRoute.useSearch();
-  return <LazyGetStartedRoute workspaceId={workspaceId} setup={setup} step={step} />;
-}
-
 function Enable() {
   const { workspaceId } = workspaceEnableRoute.useParams();
   const search = workspaceEnableRoute.useSearch();
@@ -2031,6 +2045,21 @@ function AgentNew() {
   const { workspaceId } = workspaceAgentNewRoute.useParams();
   const { sourceSessionId } = workspaceAgentNewRoute.useSearch();
   return <LazyNewAgentRoute workspaceId={workspaceId} sourceSessionId={sourceSessionId} />;
+}
+
+function AgentSetup() {
+  const { workspaceId } = workspaceAgentSetupRoute.useParams();
+  const { template, describe, resume, model, effort } = workspaceAgentSetupRoute.useSearch();
+  return (
+    <LazyAgentSetupRoute
+      workspaceId={workspaceId}
+      templateKey={template}
+      describe={describe}
+      resumeKey={resume}
+      launchModel={model}
+      launchEffort={effort}
+    />
+  );
 }
 
 function AgentDetail() {

@@ -12,7 +12,7 @@ const source = readFileSync(
   new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
   "utf8",
 );
-const start = source.indexOf("const canUseAgentsRead =");
+const start = source.indexOf("const canUseChainRead =");
 const end = source.indexOf("const selectedFirstPartyMcpTools", start);
 if (start < 0 || end < 0) throw new Error("Missing startup metadata stage");
 // The stage reads the personal Skill index under this module-level bound.
@@ -31,12 +31,14 @@ type StageOptions = {
   child?: boolean;
   /** The chat belongs to a Slack agent. */
   slackAgent?: boolean;
+  /** The chat is an agent's guided setup chat. */
+  setup?: boolean;
   /** The chat carries an agent configuration. */
   agent?: boolean;
 };
 type StageResult = {
   metadata: unknown[];
-  canUseAgentsRead: Promise<unknown>;
+  canUseChainRead: Promise<unknown>;
   toolRouterHistoryRead: Promise<unknown>;
 };
 const stage = new Function(
@@ -44,7 +46,7 @@ const stage = new Function(
   "options",
   `
   const { requireWorkspace, getWorkspaceVideoGenerationPolicy, listSkillDescriptors,
-    getSessionAgentChain, sessionHasToolRouterHistory, resolveInitiatingHuman } = ports;
+    getSessionCanUseChain, sessionHasToolRouterHistory, resolveInitiatingHuman } = ports;
   ${personalSkillBound}
   const db = {};
   const input = { accountId: "account", workspaceId: "workspace", sessionId: "session" };
@@ -58,8 +60,9 @@ const stage = new Function(
     rootSessionId: options.child ? "root" : "session",
     agentId: options.agentId ?? null,
     agent: options.agent ? {} : undefined,
-    metadata: {},
+    metadata: options.setup ? { agentSetup: {} } : {},
   };
+  const AGENT_SETUP_METADATA_KEY = "agentSetup";
   const sessionSlackAgent = () => (options.slackAgent ? {} : null);
   const toolFamilies = { skills: options.skills };
   const videoSkillSelected = options.video;
@@ -68,7 +71,7 @@ const stage = new Function(
     ${source.slice(start, end)}
     return {
       metadata: [workspaceResult.value, skillConfiguration, sharedSkillDescriptors],
-      canUseAgentsRead,
+      canUseChainRead,
       toolRouterHistoryRead,
     };
   })();
@@ -95,7 +98,7 @@ const metadataReaders = [
 ];
 // Read once per attempt further down; started here because nothing between
 // this stage and their use writes what they read.
-const earlyReaders = ["getSessionAgentChain", "sessionHasToolRouterHistory"];
+const earlyReaders = ["getSessionCanUseChain", "sessionHasToolRouterHistory"];
 const readers = [...metadataReaders, ...earlyReaders];
 // The initiating human is read under the turn's cancellation wait, after this
 // stage. The stage is still handed the reader, so a start here would be seen.
@@ -142,7 +145,7 @@ for (const first of readers.keys()) {
     for (const [i, read] of reads.entries()) read.resolve(i);
     const result = await running;
     expect(result.metadata).toEqual([0, 1, 2]);
-    expect(await result.canUseAgentsRead).toBe(3);
+    expect(await result.canUseChainRead).toBe(3);
     expect(await result.toolRouterHistoryRead).toBe(4);
     const argsOf = (name: string) => calls.find((call) => call.name === name)!.args;
     expect(argsOf("requireWorkspace")[1]).toBe("workspace");
@@ -153,7 +156,7 @@ for (const first of readers.keys()) {
       subjectId: "human",
     });
     expect(argsOf("listSkillDescriptors")[2]).toEqual({ personalSkillMarkdownMaxBytes: 8 * 1024 });
-    expect(argsOf("getSessionAgentChain")[1]).toEqual({
+    expect(argsOf("getSessionCanUseChain")[1]).toEqual({
       workspaceId: "workspace",
       sessionId: "session",
     });
@@ -213,7 +216,7 @@ for (const failed of earlyReaders.keys()) {
     // The stage itself succeeds: an earlier step's failure would still win.
     const result = await running;
     expect(result.metadata).toEqual(["value", "value", "value"]);
-    const early = [result.canUseAgentsRead, result.toolRouterHistoryRead];
+    const early = [result.canUseChainRead, result.toolRouterHistoryRead];
     for (const [i, read] of early.entries()) {
       if (i === failed) await expect(read).rejects.toBe(failure);
       else expect(await read).toBe("value");
@@ -259,7 +262,7 @@ test("a held initiating-human read cannot take the pool's last connection from t
   expect(settled).toBe(true);
   const result = await running;
   expect(result.metadata).toEqual(metadataReaders);
-  expect(await result.canUseAgentsRead).toBe("getSessionAgentChain");
+  expect(await result.canUseChainRead).toBe("getSessionCanUseChain");
   expect(await result.toolRouterHistoryRead).toBe("sessionHasToolRouterHistory");
   expect(pool.started).not.toContain(attributionReader);
   // The read starts where it is awaited, and there Stop ends the wait even
@@ -335,10 +338,15 @@ test("a chat without an agent reads no agent chain and no router history", async
     ]),
   );
   const plain = await stage(ports, { skills: false, video: false, scheduled: true });
-  expect(await plain.canUseAgentsRead).toEqual([]);
+  expect(await plain.canUseChainRead).toEqual({ agents: [], setups: [] });
   expect(await plain.toolRouterHistoryRead).toBe(false);
   expect(calls).toEqual([]);
-  for (const chained of [{ agentId: "agent" }, { child: true }, { slackAgent: true }]) {
+  for (const chained of [
+    { agentId: "agent" },
+    { child: true },
+    { slackAgent: true },
+    { setup: true },
+  ]) {
     calls.length = 0;
     const result = await stage(ports, {
       skills: false,
@@ -346,9 +354,9 @@ test("a chat without an agent reads no agent chain and no router history", async
       scheduled: true,
       ...chained,
     });
-    expect(await result.canUseAgentsRead).toBe("getSessionAgentChain");
+    expect(await result.canUseChainRead).toBe("getSessionCanUseChain");
     expect(await result.toolRouterHistoryRead).toBe(false);
-    expect(calls).toEqual(["getSessionAgentChain"]);
+    expect(calls).toEqual(["getSessionCanUseChain"]);
   }
   calls.length = 0;
   const configured = await stage(ports, {
@@ -357,7 +365,7 @@ test("a chat without an agent reads no agent chain and no router history", async
     scheduled: true,
     agent: true,
   });
-  expect(await configured.canUseAgentsRead).toEqual([]);
+  expect(await configured.canUseChainRead).toEqual({ agents: [], setups: [] });
   expect(await configured.toolRouterHistoryRead).toBe("sessionHasToolRouterHistory");
   expect(calls).toEqual(["sessionHasToolRouterHistory"]);
 });
@@ -390,7 +398,7 @@ test("each early read is made once and joined where it was read before", () => {
     return index;
   };
   // The agent chain still follows the title operation read.
-  const agentChainJoin = at("const canUseAgents = await canUseAgentsRead;");
+  const agentChainJoin = at("const canUseChain = await canUseChainRead;");
   expect(at("await getSessionTitleOperation(")).toBeLessThan(agentChainJoin);
   // The router fact is still joined before the session's tools revision is recorded.
   const routerJoin = at("const toolRouterInHistory = await toolRouterHistoryRead;");
