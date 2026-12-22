@@ -10,9 +10,17 @@
 # other two.
 #
 # Requirements:
-#  - at least three schedulable nodes (the anti-affinity below is hard), and
-#    the route rule in opengeni-platform-networkpolicies.yaml (port 6222
-#    between the NATS pods) applied before this overlay;
+#  - at least three schedulable nodes (the anti-affinity below is hard);
+#  - the route certificate from official-nats.ha.route-tls.yaml (cert-manager)
+#    applied before this overlay. Routes use mutual TLS: a server joins the
+#    cluster only with a certificate from that CA, so nothing else that can
+#    reach port 6222 can join and read or publish traffic. The route rule in
+#    opengeni-platform-networkpolicies.yaml adds defence in depth where the
+#    CNI enforces NetworkPolicy;
+#  - on deployments whose machines connect from outside the cluster, set the
+#    websocket advertise address to the public websocket host, for example
+#      --set-string config.websocket.merge.advertise=nats.example.com:443
+#    Otherwise servers tell websocket clients their internal pod addresses;
 #  - Opengeni API and workers from a release that detects cluster route
 #    changes. Core NATS drops messages across a broken route between servers
 #    without disconnecting anyone; the servers announce each route change to
@@ -37,11 +45,19 @@ config:
       # default 2 minutes per ping.
       ping_interval: 10s
       ping_max: 3
-# Websocket and auth callout need no change: every server carries the same
-# auth-callout configuration and serves the websocket behind the same ingress.
-# Machines are also told the servers' internal websocket addresses; the
-# Opengeni agent does not depend on them, because after any disconnect it
-# dials its configured public URL again.
+    tls:
+      enabled: true
+      # Issued by official-nats.ha.route-tls.yaml; its ca.crt is the route CA.
+      secretName: opengeni-nats-route-tls
+      merge:
+        # Require and verify a peer certificate on every route, both ways.
+        verify: true
+        ca_file: /etc/nats-certs/cluster/ca.crt
+# Auth callout needs no change: every server carries the same auth-callout
+# configuration, and each callout request names the server that asked.
+# Websocket clients reach any server through the same ingress. The Opengeni
+# agent ignores the server addresses NATS advertises and always dials its
+# configured URL; set the websocket advertise address above for older agents.
 
 # One server down at a time for voluntary disruptions such as node drains.
 podDisruptionBudget:

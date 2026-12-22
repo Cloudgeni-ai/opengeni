@@ -1,0 +1,70 @@
+# Route certificates for official-nats.ha.values.yaml: a private CA, issued
+# by cert-manager, that signs one certificate every NATS server presents on
+# its cluster routes. Servers verify each other against this CA, so only the
+# release's own servers can join the cluster. Apply it before the overlay:
+#
+#   kubectl apply -f deploy/stacks/official-nats.ha.route-tls.yaml
+#
+# Names assume release opengeni-nats in namespace opengeni-platform. The
+# chart's reloader picks up renewed certificates without a restart.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: opengeni-nats-route-selfsigned
+  namespace: opengeni-platform
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: opengeni-nats-route-ca
+  namespace: opengeni-platform
+spec:
+  isCA: true
+  commonName: opengeni-nats-route-ca
+  secretName: opengeni-nats-route-ca
+  duration: 87600h # 10 years; the CA only signs route certificates.
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: Issuer
+    name: opengeni-nats-route-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: opengeni-nats-route-ca
+  namespace: opengeni-platform
+spec:
+  ca:
+    secretName: opengeni-nats-route-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: opengeni-nats-route-tls
+  namespace: opengeni-platform
+spec:
+  secretName: opengeni-nats-route-tls
+  commonName: opengeni-nats-route
+  # The chart dials routes as <pod>.opengeni-nats-headless:6222.
+  dnsNames:
+    - "*.opengeni-nats-headless"
+    - "*.opengeni-nats-headless.opengeni-platform"
+    - "*.opengeni-nats-headless.opengeni-platform.svc"
+    - "*.opengeni-nats-headless.opengeni-platform.svc.cluster.local"
+  # Each server is both the server and the client of a route.
+  usages:
+    - server auth
+    - client auth
+    - digital signature
+    - key encipherment
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    kind: Issuer
+    name: opengeni-nats-route-ca

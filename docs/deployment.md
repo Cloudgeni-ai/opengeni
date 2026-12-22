@@ -4899,6 +4899,17 @@ hostname anti-affinity and a PodDisruptionBudget of one, so a drain moves one
 server while clients reconnect to the other two. Websocket and auth callout
 work unchanged across the servers.
 
+The servers' routes use mutual TLS from a private CA: apply
+`deploy/stacks/official-nats.ha.route-tls.yaml` (cert-manager issuer and
+certificate for release `opengeni-nats` in `opengeni-platform`) before the
+overlay. Without it, anything that can reach port 6222 could join the cluster
+as a server. The route rule in
+`deploy/stacks/opengeni-platform-networkpolicies.yaml` adds defence in depth
+where the CNI enforces NetworkPolicy. When machines connect from outside the
+cluster, also set `config.websocket.merge.advertise` to the public websocket
+host and port (for example `nats.example.com:443`), so servers don't hand
+websocket clients their internal pod addresses.
+
 Core NATS drops the messages that cross a broken route between two servers
 without disconnecting anyone. The overlay has servers advertise their peers
 (`noAdvertise: false`) with one route connection per peer (`pool_size: -1`),
@@ -4910,10 +4921,9 @@ counts in `opengeni_nats_recoveries_total` by `cause` (`reconnect` or
 `route_change`). A clustered server that hides its peers is logged once as a
 warning, because route loss would then go unnoticed.
 
-Apply the route rule from `deploy/stacks/opengeni-platform-networkpolicies.yaml`
-(port 6222 between the NATS pods) first, and run an Opengeni release that
-includes route-change recovery. Switching between one server and three
-restarts NATS once; clients reconnect once, as in a node drain.
+Run an Opengeni release that includes route-change recovery before applying
+the overlay. Switching between one server and three restarts NATS once;
+clients reconnect once, as in a node drain.
 
 ### Sandbox backend and the Modal box image
 

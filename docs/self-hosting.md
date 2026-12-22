@@ -621,7 +621,8 @@ chart's highly available defaults and keep its state outside the release:
   and `official-nats.production.values.yaml`. With three or more nodes, add
   `official-nats.ha.values.yaml` last to run three NATS servers, so a node
   drain no longer pauses live updates and machine connections for about a
-  minute; it needs the route rule in `opengeni-platform-networkpolicies.yaml`.
+  minute; it needs the route certificate in `official-nats.ha.route-tls.yaml`
+  (cert-manager) applied first.
 - An ingress controller your team maintains, cert-manager and, for a cloud
   secret manager, external-secrets, with `cert-manager.production.values.yaml`
   and `external-secrets.production.values.yaml` from the same directory.

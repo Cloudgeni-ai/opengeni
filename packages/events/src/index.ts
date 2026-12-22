@@ -217,7 +217,11 @@ function logConnectionStatus(
     try {
       for await (const status of nc.status()) {
         onStatus?.(status.type, status);
-        const attributes = { label, status: status.type, data: status.data };
+        // A route update's data lists server addresses; log only the type.
+        const attributes =
+          status.type === "update"
+            ? { label, status: status.type }
+            : { label, status: status.type, data: status.data };
         if (isWarnNatsStatus(status.type)) {
           (logger.warn ?? silentLogger.warn)("NATS connection status", attributes);
         } else {

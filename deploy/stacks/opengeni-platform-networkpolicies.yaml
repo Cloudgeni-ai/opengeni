@@ -34,11 +34,14 @@ spec:
           port: 8222
     # Cluster routes between the NATS servers themselves
     # (official-nats.ha.values.yaml). A single server never listens here.
+    # Defence in depth: the routes also require mutual TLS.
     - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: nats
               app.kubernetes.io/instance: opengeni-nats
+              # Not the chart's nats-box, which shares the other two labels.
+              app.kubernetes.io/component: nats
       ports:
         - protocol: TCP
           port: 6222
