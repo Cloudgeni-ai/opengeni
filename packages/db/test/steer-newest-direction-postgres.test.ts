@@ -12,6 +12,7 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  ensureExternalIdentity,
   failSessionWorkBeforeAttemptClaim,
   getActiveSessionHistoryItems,
   getSessionQueueSnapshot,
@@ -257,9 +258,14 @@ type Refusal = Pick<
   "reason" | "sqlState"
 >;
 
-/** Another member of the chat's workspace. */
+/** Another member of the chat's workspace and its organization. */
 async function addMember(chat: Chat): Promise<string> {
   const subjectId = `user:${crypto.randomUUID()}`;
+  const [personal] = await shared.admin`insert into workspaces (account_id, name)
+    values (${chat.accountId}, ${`personal-${subjectId}`}) returning id`;
+  await shared.admin`insert into organization_memberships
+      (account_id, subject_id, role, status, personal_workspace_id, authorization_revision)
+    values (${chat.accountId}, ${subjectId}, 'member', 'active', ${personal!.id}, 1)`;
   await shared.admin`insert into workspace_memberships
       (account_id, workspace_id, subject_id, role, permissions)
     values (${chat.accountId}, ${chat.workspaceId}, ${subjectId}, 'member',
@@ -323,6 +329,7 @@ async function refuseClaims(chat: Chat) {
     /** The claim fails, and the worker records the block. */
     claimIsRefused: async (
       reason: Refusal = { reason: "database_claim_rejected", sqlState: "42501" },
+      outcome: "blocked" | "stale" = "blocked",
     ) => {
       const peek = await peekSessionWork(client.db, chat.workspaceId, chat.sessionId, true);
       if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("Not runnable");
@@ -340,7 +347,7 @@ async function refuseClaims(chat: Chat) {
           fence: peek.admissionFence,
           ...reason,
         }),
-      ).toMatchObject({ action: "blocked" });
+      ).toMatchObject({ action: outcome });
     },
   };
 }
@@ -588,6 +595,123 @@ describe("the newest Steer decides", () => {
     await refusal.restore();
     await chat.control("resume");
     await expectIdle(chat, { id: answered!.id, status: "completed" });
+  });
+
+  test.each([
+    { person: "a product user in their own Personal workspace", personal: true },
+    { person: "someone known only from a host's signed token", personal: false },
+  ])("a refused Steer from $person is read, not withdrawn", async ({ personal }) => {
+    let chat = await fixture();
+    let sender = `user:host-${crypto.randomUUID()}`;
+    if (personal) {
+      const identity = await ensureExternalIdentity(client.db, {
+        accountId: chat.accountId,
+        externalId: crypto.randomUUID(),
+        source: "product",
+      });
+      sender = identity.subjectId;
+      chat = await fixture({
+        accountId: chat.accountId,
+        workspaceId: identity.personalWorkspaceId,
+        subjectId: sender,
+      });
+    }
+    const refusal = await refuseClaims(chat);
+    const refused = await chat.send("message-refused", "steer", { from: sender });
+    await refusal.refuse(refused);
+    await refusal.claimIsRefused();
+    const newest = await chat.send("message-newest", "steer", { from: sender });
+    expect(await chat.run()).toEqual([
+      { id: newest, model: "default-model", read: ["message-refused", "message-newest"] },
+    ]);
+    expect(await status(chat, refused)).toBe("superseded");
+  });
+
+  test("a refused Steer from a suspended product user is withdrawn unread", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const { subjectId } = await ensureExternalIdentity(client.db, {
+      accountId: chat.accountId,
+      externalId: crypto.randomUUID(),
+      source: "product",
+    });
+    const refused = await chat.send("message-refused", "steer", { from: subjectId });
+    await refusal.refuse(refused);
+    await refusal.claimIsRefused();
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update organization_memberships set status = 'suspended'
+        where subject_id = ${subjectId}`;
+    });
+    await chat.send("message-newest", "steer");
+    expect((await chat.run()).map((turn) => turn.read)).toEqual([["message-newest"]]);
+    expect(await status(chat, refused)).toBe("cancelled");
+  });
+
+  test.each(pairs)(
+    "a refusal lets a newer Steer already waiting run at once: %s then %s",
+    async (older, newer) => {
+      const chat = await fixture();
+      const refusal = await refuseClaims(chat);
+      const refused = await chat.send("message-older", "steer", { kind: older });
+      const other = await addMember(chat);
+      // Another person's, so that the two are never one claim.
+      const newest = await chat.send("message-newer", "steer", { kind: newer, from: other });
+      await refusal.refuse(refused);
+      await refusal.claimIsRefused(undefined, "stale");
+      const session = await shared.admin`select admission_block, status from sessions
+        where id = ${chat.sessionId}`;
+      expect(session[0]).toMatchObject({ admission_block: null, status: "queued" });
+      expect(await chat.run()).toEqual([
+        { id: newest, model: "default-model", read: ["message-older", "message-newer"] },
+      ]);
+      expect(await status(chat, refused)).toBe("superseded");
+      await expectIdle(chat, { id: newest, status: "completed" });
+    },
+  );
+
+  test("of three Steers waiting together, a refused middle one is read between the others", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const first = await chat.send("message-one", "steer", { kind: "voice" });
+    const refused = await chat.send("message-two", "steer", { kind: "voice" });
+    const newest = await chat.send("message-three", "steer", { kind: "voice" });
+    await refusal.refuse(refused);
+    const running = await chat.claim();
+    expect(running!.turn.id).toBe(first);
+    expect(await hasPendingSteerForTurn(client.db, { ...chat, turnId: first })).toBe(true);
+    await chat.settle(running!, "superseded");
+    await refusal.claimIsRefused(undefined, "stale");
+    expect(await chat.run()).toEqual([
+      {
+        id: newest,
+        model: "default-model",
+        read: ["message-one", "message-two", "message-three"],
+      },
+    ]);
+    await expectIdle(chat, { id: newest, status: "completed" });
+  });
+
+  test("a refusal lets an Agent Steer already waiting run, and parks when nothing can", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const agentSteer = await callerAgent(chat);
+    const refused = [
+      await chat.send("message-one", "steer", { kind: "voice" }),
+      await chat.send("message-two", "steer", { kind: "voice" }),
+    ];
+    for (const turnId of refused) await refusal.refuse(turnId);
+    await refusal.claimIsRefused(undefined, "stale");
+    await refusal.claimIsRefused();
+    await chat.control("resume");
+    await refusal.claimIsRefused();
+    const last = await chat.send("message-three", "steer", { kind: "voice" });
+    await refusal.refuse(last);
+    await agentSteer("newer instruction");
+    await refusal.claimIsRefused(undefined, "stale");
+    const running = await chat.claim();
+    expect(running!.turn.source).toBe("system");
+    expect(messages(await chat.history())).toEqual(["message-one", "message-two", "message-three"]);
   });
 
   test("a claim that fails after writing the refused message leaves nothing behind", async () => {

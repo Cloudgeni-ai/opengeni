@@ -1641,8 +1641,13 @@ newer one that can run reads them first, in the order given
 refused at claim (a grant is missing, its sender lost access) and carries
 `metadata.claimRefusal: "refused"`; reading a message needs none of what refused
 it. Their turns end `superseded` in the claim transaction, like any earlier
-Steer's. A refused Steer whose sender has left the workspace by then is not read:
-its turn ends `cancelled` with reason `authority_changed` and a
+Steer's. When a claim is refused while a newer Steer that can run already waits,
+the chat is not blocked: the workflow claims that one next
+(`blockSessionWorkBeforeAttemptClaim`). A message of either kind whose sender has
+provably left the workspace by then is not read. Proof is the organization's own
+record of them, giving no access here (`namedSubjectLeftWorkspace`); someone it
+has no record of, known only from a host's signed token, has not provably left.
+Its turn ends `cancelled` with reason `authority_changed` and a
 `session.queue.changed` delete, as a Stop ends a waiting message it cannot give
 back. A model, credit or usage limit never refuses a claim; that turn starts and
 enters its capacity wait. When the newer Steer fails for good before its claim,

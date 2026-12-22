@@ -17,11 +17,15 @@ import {
   lockSessionEventWriteRows,
   registerSessionWorkflowWakeInTransaction,
 } from "../session-control";
+import { CLAIM_REFUSAL_METADATA_KEY } from "../steer-order";
 import { mapEvent } from "./event-rows";
 import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
 import { pendingAgentSteerUpdateId } from "./turn-additions";
 
-/** Park only the exact pre-dispatch snapshot; late failures cannot block new work. */
+/**
+ * Park only the exact pre-dispatch snapshot; late failures cannot block new work.
+ * `stale` tells the workflow to read the queue again and claim what is next.
+ */
 export async function blockSessionWorkBeforeAttemptClaim(
   db: Database,
   workspaceId: string,
@@ -106,22 +110,26 @@ export async function blockSessionWorkBeforeAttemptClaim(
             return { action: "stale", events: [] };
         }
         // The refused claim read this same queue, so it chose this same batch. A
-        // newer Steer that can run then no longer waits behind it.
+        // newer Steer that can run no longer waits behind it: then nothing is
+        // parked and the workflow claims again.
         if (session.activeTurnId === null) {
-          const { batch } = await selectQueuedSessionClaimBatch(
-            tx as unknown as Database,
-            session,
-            await pendingAgentSteerUpdateId(
-              tx as unknown as Database,
-              workspaceId,
-              input.sessionId,
-            ),
-          );
-          await markSteersRefused(
-            tx as unknown as Database,
+          const txDb = tx as unknown as Database;
+          const agentSteerId = await pendingAgentSteerUpdateId(txDb, workspaceId, input.sessionId);
+          const select = async () =>
+            (await selectQueuedSessionClaimBatch(txDb, session, agentSteerId)).batch;
+          const refused = await select();
+          const newlyRefused = await markSteersRefused(
+            txDb,
             workspaceId,
-            batch.map((turn) => turn.id),
+            refused.map((turn) => turn.id),
           );
+          if (newlyRefused) {
+            const [next] = await select();
+            // Without a queued message left to claim, the Agent Steer they
+            // yielded to is next.
+            if (next ? !(CLAIM_REFUSAL_METADATA_KEY in next.metadata) : agentSteerId !== null)
+              return { action: "stale", events: [] };
+          }
         }
         const now = new Date();
         const block = StoredSessionAdmissionBlock.parse({

@@ -1640,6 +1640,30 @@ describe("messages from other people on a personal machine", () => {
     expect((await claimOutcome(f.workspaceId, session.id)).action).toBe("unclaimed");
   }, 120_000);
 
+  test.each(["send", "steer"] as const)(
+    "a waiting message whose sender left is not read by the owner's %s",
+    async (delivery) => {
+      const f = await fixture();
+      const session = await chatOnOwnersMachine(f);
+      const waiting = await submitAs(f, session.id, f.member, "Member left", "send");
+      await shared.admin`delete from workspace_memberships
+        where workspace_id = ${f.workspaceId} and subject_id = ${f.member}`;
+      const own = await submitAs(f, session.id, f.owner, "Owner next", delivery);
+      const claimed = await claimTurn(f.workspaceId, session.id);
+      expect(claimed.turn.id).toBe(own.turnId);
+      const read = (
+        await getActiveSessionHistoryItems(client.db, f.workspaceId, session.id)
+      ).flatMap((row) => JSON.stringify(row.item).match(/Member left|Owner next/g) ?? []);
+      expect(read).toEqual(["Owner next"]);
+      const [ended] = await shared.admin`select status, cancel_reason from session_turns
+        where id = ${waiting.turnId}`;
+      expect(ended).toMatchObject({ status: "cancelled", cancel_reason: "authority_changed" });
+      await completeTurn(f.workspaceId, session.id, claimed);
+      expect((await claimOutcome(f.workspaceId, session.id)).action).toBe("unclaimed");
+    },
+    120_000,
+  );
+
   test("the owner's Steer still waiting for the machine's approval is read by their newer one", async () => {
     const f = await fixture();
     await turnOffHere(f, f.enrollmentId);

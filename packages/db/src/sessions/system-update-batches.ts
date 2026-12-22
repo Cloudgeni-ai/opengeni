@@ -31,6 +31,7 @@ import {
 } from "../steer-order";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscription-core-acceptance-authority";
+import { namedSubjectLeftWorkspace } from "../workspaces/authority";
 import { agentSteerGivenAfter } from "./turn-additions";
 import { readTurnDispatchMetadata } from "./turn-metadata";
 
@@ -574,15 +575,16 @@ export async function planInboxBatch(
 /**
  * Record that these queued Steers' claim was refused. The row version stays,
  * so the person's view of the message still sends, edits or removes it.
+ * Returns whether any of them was not refused before.
  */
 export async function markSteersRefused(
   tx: Database,
   workspaceId: string,
   turnIds: string[],
-): Promise<void> {
-  if (turnIds.length === 0) return;
+): Promise<boolean> {
+  if (turnIds.length === 0) return false;
   const turns = schema.sessionTurns;
-  await tx
+  const marked = await tx
     .update(turns)
     .set({
       metadata: sql`${turns.metadata} || jsonb_build_object(${CLAIM_REFUSAL_METADATA_KEY}::text, 'refused'::text)`,
@@ -598,8 +600,11 @@ export async function markSteersRefused(
         isNull(turns.startedAt),
         isNull(turns.scheduledTaskRunId),
         sql`${turns.metadata} ->> 'delivery' = 'steer'`,
+        sql`not ${steerClaimRefusedSql()}`,
       ),
-    );
+    )
+    .returning({ id: turns.id });
+  return marked.length > 0;
 }
 
 /** The queued messages one claim takes, in the order the agent reads them. */
@@ -608,45 +613,38 @@ export type QueuedSessionClaim = {
   before: Array<{ turn: typeof schema.sessionTurns.$inferSelect; waitedForMachineOwner: boolean }>;
   /** The last one is the claimed turn. Empty when there is none to claim. */
   batch: Array<typeof schema.sessionTurns.$inferSelect>;
-  /** Refused Steers whose sender no longer has access: they end unread. */
+  /** Messages it would read, but whose sender has left: they end unread. */
   withdrawn: Array<typeof schema.sessionTurns.$inferSelect>;
 };
 
 /**
- * Which of these turns' senders are people who left the workspace. Leaving,
- * suspension and removal all delete the membership row. An API key or service
- * never has one, so only people count. Read live: access may have come back
- * since the claim was refused, and a bare refusal does not name its cause.
+ * Which of these turns' senders provably left the workspace. An API key or
+ * service never belongs to it, so only people count. Read live: access may have
+ * come back since the claim was refused, and a bare refusal does not name its
+ * cause.
  */
 async function turnsWhoseSenderLeft(
   tx: Database,
-  workspaceId: string,
+  session: Pick<typeof schema.sessions.$inferSelect, "accountId" | "workspaceId">,
   turns: Array<typeof schema.sessionTurns.$inferSelect>,
 ): Promise<Set<string>> {
   const sender = (turn: (typeof turns)[number]): string | null => {
     const human = turnHuman(turn)?.trim();
     return human && /^(user|external_user):/.test(human) ? human : null;
   };
-  const people = [...new Set(turns.map(sender).filter((human) => human !== null))];
-  if (people.length === 0) return new Set();
-  const members = await tx
-    .select({ subjectId: schema.workspaceMemberships.subjectId })
-    .from(schema.workspaceMemberships)
-    .where(
-      and(
-        eq(schema.workspaceMemberships.workspaceId, workspaceId),
-        inArray(schema.workspaceMemberships.subjectId, people),
-      ),
-    );
-  const present = new Set(members.map((member) => member.subjectId));
-  return new Set(
-    turns
-      .filter((turn) => {
-        const human = sender(turn);
-        return human !== null && !present.has(human);
-      })
-      .map((turn) => turn.id),
-  );
+  const left = new Set<string>();
+  for (const subjectId of new Set(turns.map(sender))) {
+    if (
+      subjectId !== null &&
+      (await namedSubjectLeftWorkspace(tx, {
+        accountId: session.accountId,
+        workspaceId: session.workspaceId,
+        subjectId,
+      }))
+    )
+      left.add(subjectId);
+  }
+  return new Set(turns.filter((turn) => left.has(sender(turn) ?? "")).map((turn) => turn.id));
 }
 
 /** The session lock must already be held. Shared with pre-claim failure settlement
@@ -660,9 +658,9 @@ async function turnsWhoseSenderLeft(
  *
  * A Steer whose claim was refused (`CLAIM_REFUSAL_METADATA_KEY`) does not hold
  * back a newer one that can run. Reading a message needs none of what refused
- * it, so the newer one reads it first, like any older Steer: it is in `before`,
- * or in `withdrawn` when its sender left. With an empty batch both belong to
- * the turn that the pending Agent Steer starts. */
+ * it, so the newer one reads it first, like any older Steer: it is in `before`.
+ * Any message in `before` whose sender left is in `withdrawn` instead. With an
+ * empty batch both belong to the turn that the pending Agent Steer starts. */
 export async function selectQueuedSessionClaimBatch(
   tx: Database,
   session: typeof schema.sessions.$inferSelect,
@@ -847,8 +845,8 @@ export async function selectQueuedSessionClaimBatch(
     );
   const left = await turnsWhoseSenderLeft(
     tx,
-    session.workspaceId,
-    read.filter((row) => !row.waits).map((row) => row.turn),
+    session,
+    read.map((row) => row.turn),
   );
   return {
     before: inSteerGivenOrder(read)
