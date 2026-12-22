@@ -141,7 +141,11 @@ attempt whose result line was cut is open again and replayed with its key.
   created. If the runner stops before recording the result, or the create's
   answer is lost, the resume sends the same create first, which returns that
   chat instead of starting another. Only a create the server refused
-  outright (a 4xx other than 408 and 429) gets a new key.
+  outright (a 4xx other than 408, 409 and 429) gets a new key. A 409 means
+  the key already has a chat created with other settings, such as a resume
+  that signs in where the run used an API key: the run stops with that
+  attempt still open, to be resumed with the credential and settings the
+  run started with.
 - An attempt is `settled` once its chat has stopped and its whole history
   was read afterwards: a turn's charge is published on its terminal event,
   which can come after a cancel is accepted. A chat that does not stop
@@ -168,12 +172,13 @@ attempt whose result line was cut is open again and replayed with its key.
   The run is refused before any chat on a server that does not report
   session usage limits on. Only a signed-in person or a workspace or
   organization API key may set a usage limit, so capped creates wait until
-  the first one is accepted before the workers run together. When the
-  server refuses the credential (a personal API key), the run stops at that
-  one create and records nothing for it: the server refused it before
-  looking the key up, so the attempt stays open and a resume with an allowed
-  credential replays the same key, which recovers a chat an earlier create
-  already started.
+  the first one is accepted before the workers run together; a waiting
+  create checks the budget only after its wait, so it sees an earlier
+  create whose answer was lost. When the server refuses the credential (a
+  personal API key), the run stops at that one create and records nothing
+  for it: the server refused it before looking the key up, so the attempt
+  stays open and a resume with an allowed credential replays the same key.
+  Creates that never went out leave no attempt behind.
 
 `regrade` scores each record's own stored transcript again with the current
 grader, without new chats, so a grader fix never needs a rerun. The first arm

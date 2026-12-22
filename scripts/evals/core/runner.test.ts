@@ -728,13 +728,22 @@ describe("a chat the harness lost track of", () => {
     await expect(
       runSuite(plan(dir, refused.api, { options: capped, trials: 3, concurrency: 2 })),
     ).rejects.toThrow(/usage limit \(--max-usd\): use a workspace or organization API key/);
-    // One create was sent, not one per worker, and nothing was recorded.
+    // One create was sent, not one per worker, and only its attempt is open.
     expect(refused.createKeys).toHaveLength(1);
     expect(readRecords(join(dir, "results.jsonl"))).toEqual([]);
+    expect(readFileSync(join(dir, "attempts.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
 
-    // With an allowed credential the same attempt is replayed before new ones.
+    // With an allowed credential the same attempt is replayed first, and an
+    // unsent create does not hold a budgeted run.
     const allowed = fakeApi({ events: () => finishedChat("hello", 1_000) });
-    await runSuite(plan(dir, allowed.api, { options: capped, trials: 3, concurrency: 2 }));
+    await runSuite(
+      plan(dir, allowed.api, {
+        options: capped,
+        trials: 3,
+        concurrency: 2,
+        budgetMicros: 1_000_000,
+      }),
+    );
     expect(allowed.createKeys[0]).toBe(refused.createKeys[0]);
     expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(3);
   });
@@ -757,19 +766,54 @@ describe("a chat the harness lost track of", () => {
     expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(3);
   });
 
-  test("a capped create with an unknown outcome lets the next one decide", async () => {
+  test("a capped create whose answer was lost holds the next one under a budget", async () => {
+    const capped = { ...options, usageLimitMicros: 1_000_000 };
+    let creates = 0;
+    const lost = fakeApi({
+      createError: () => (++creates === 1 ? new Error("socket closed") : null),
+      events: () => finishedChat("hello", 1_000),
+    });
+    const dir = runDir(null, []);
+    await runSuite(
+      plan(dir, lost.api, {
+        options: capped,
+        trials: 2,
+        concurrency: 2,
+        budgetMicros: 5_000_000,
+      }),
+    );
+    expect(lost.createKeys).toHaveLength(1);
+    expect(readRecords(join(dir, "results.jsonl"))).toMatchObject([{ settled: false }]);
+  });
+
+  test("a replay the server answers with a conflict stops the run and stays open", async () => {
+    const conflict = fakeApi({
+      createError: () => new HttpFailure("POST", "/sessions", 409, "idempotency conflict"),
+    });
+    const dir = runDir(manifest(), [], ["kept"]);
+    await expect(runSuite(plan(dir, conflict.api, { trials: 2 }))).rejects.toThrow(
+      /attempt kept's create key \(409\): resume with the credential/,
+    );
+    expect(conflict.createKeys).toEqual(["eval-word-kept"]);
+    expect(readRecords(join(dir, "results.jsonl"))).toEqual([]);
+  });
+
+  test("the limit gate lets the next create decide after an unknown outcome", async () => {
     const gate = limitGate();
-    expect(await gate.enter()).toBe(true);
+    const first = await gate.enter();
+    expect(first).not.toBeNull();
     const second = gate.enter();
-    gate.leave("unknown");
-    expect(await second).toBe(true);
+    first?.leave("unknown");
+    first?.leave("accepted"); // leaving twice is a no-op
+    const decider = await second;
+    expect(decider).not.toBeNull();
     const third = gate.enter();
-    gate.leave("accepted");
-    expect(await third).toBe(false);
+    decider?.leave("accepted");
+    expect(await third).toBeNull();
     const refusedGate = limitGate();
-    await refusedGate.enter();
+    const probe = await refusedGate.enter();
     const waiting = refusedGate.enter();
-    refusedGate.leave(new Error("no"));
+    probe?.leave(new Error("no"));
     await expect(waiting).rejects.toThrow("no");
   });
 

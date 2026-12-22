@@ -300,13 +300,18 @@ function limitRefused(error: unknown): boolean {
   }
 }
 
-/** A create the server refused outright; any other failure may have created the chat. */
+/**
+ * A create the server refused outright; any other failure may have created
+ * the chat. A 409 is not a refusal: a replayed key whose chat exists with
+ * other settings answers it.
+ */
 function createRefused(error: unknown): boolean {
   return (
     error instanceof HttpFailure &&
     error.status >= 400 &&
     error.status < 500 &&
     error.status !== 408 &&
+    error.status !== 409 &&
     error.status !== 429
   );
 }
@@ -315,38 +320,44 @@ export function readRecords(file: string): TrialRecord[] {
   return readJournal<TrialRecord>(file);
 }
 
+/** Held by the one capped create that decides; leaving twice is a no-op. */
+export type LimitTicket = { leave(outcome: "accepted" | "unknown" | Error): void };
+
 /**
  * Holds every capped create until one is accepted, so a credential that may
  * not set a usage limit is refused once, not once per worker. A create whose
- * outcome is unknown proves nothing; the next one waiting tries instead.
+ * outcome is unknown proves nothing; the next one waiting decides instead.
  */
 export function limitGate() {
   let accepted = false;
   let refused: Error | null = null;
   let probe: Promise<void> | null = null;
-  let finish = () => {};
   return {
-    /** Waits for its turn; true when this caller's create is the one that decides. */
-    async enter(): Promise<boolean> {
+    /** Waits for its turn: a ticket when this caller decides, null once one was accepted. */
+    async enter(): Promise<LimitTicket | null> {
       for (;;) {
         if (refused) throw refused;
-        if (accepted) return false;
+        if (accepted) return null;
         if (!probe) {
-          probe = new Promise((resolve) => (finish = resolve));
-          return true;
+          let wake = () => {};
+          probe = new Promise((resolve) => (wake = resolve));
+          let open = true;
+          return {
+            leave(outcome) {
+              if (!open) return;
+              open = false;
+              if (outcome === "accepted") accepted = true;
+              else if (outcome instanceof Error) refused = outcome;
+              probe = null;
+              wake();
+            },
+          };
         }
         await probe;
       }
     },
-    leave(outcome: "accepted" | "unknown" | Error) {
-      if (outcome === "accepted") accepted = true;
-      else if (outcome instanceof Error) refused = outcome;
-      probe = null;
-      finish();
-    },
   };
 }
-export type LimitGate = ReturnType<typeof limitGate>;
 
 export type RunContext = {
   api: OpengeniApi;
@@ -357,20 +368,22 @@ export type RunContext = {
   options: TrialOptions & { timeoutMs: number };
   /** How often a trial reads its chat; tests shorten it. */
   pollMs?: number;
-  /** Shared by a run's trials when they set a usage limit. */
-  limitGate?: LimitGate;
 };
 
 /**
  * One trial: start the chat, watch it, grade what it left. Throws only when
- * the server refuses this credential a usage limit: nothing is recorded then,
- * and the attempt stays open, so a resume with another credential replays
- * the same create key before starting anything new.
+ * the server refuses this credential a usage limit, or answers a create with
+ * a conflict: nothing is recorded then, and the attempt stays open, so a
+ * resume replays the same create key before starting anything new. `ticket`
+ * is the run's limit gate when this create decides it; it is left accepted
+ * or refused here, and an unknown outcome is left by the caller once the
+ * record is written.
  */
 export async function runTrial<C extends EvalCase>(
   suite: Suite<C>,
   job: Job<C>,
   context: RunContext,
+  ticket: LimitTicket | null = null,
 ): Promise<TrialRecord> {
   const { testCase, arm, trial } = job;
   const { api, workspaceId, outDir, appUrl, caller, options } = context;
@@ -396,14 +409,6 @@ export async function runTrial<C extends EvalCase>(
   }
   const chatUrl = (sessionId: string) =>
     `${appUrl}/workspaces/${workspaceId}/sessions/${sessionId}`;
-  // Entered after the attempt line, and left on every path from here, so a
-  // failed write never holds the other workers.
-  const gate = options.usageLimitMicros === null ? undefined : context.limitGate;
-  let deciding = (await gate?.enter()) ?? false;
-  const decide = (outcome: "accepted" | "unknown" | Error) => {
-    if (deciding) gate?.leave(outcome);
-    deciding = false;
-  };
   let sessionId: string | null = null;
   try {
     const session = await api.post<{ id: string }>(
@@ -418,7 +423,7 @@ export async function runTrial<C extends EvalCase>(
       ),
     );
     sessionId = session.id;
-    decide("accepted");
+    ticket?.leave("accepted");
     // A replayed attempt whose watch already ended (the runner stopped before
     // recording it) keeps how it ended: watching the stopped chat again would
     // turn a timeout into a finished chat.
@@ -474,10 +479,18 @@ export async function runTrial<C extends EvalCase>(
       // Refused before the server looked the key up: no chat exists and the
       // attempt stays open for a resume with an allowed credential.
       const refused = new Error(LIMIT_REFUSED, { cause: error });
-      decide(refused);
+      ticket?.leave(refused);
       throw refused;
     }
-    decide("unknown");
+    if (sessionId === null && error instanceof HttpFailure && error.status === 409) {
+      // The key already has a chat created with other settings, such as a
+      // resume that signs in where the run used an API key. That chat may
+      // have spent, so the attempt stays open and the run stops.
+      throw new Error(
+        `the server has another chat under attempt ${marker}'s create key (409): resume with the credential (API key or sign-in) and settings this run started with`,
+        { cause: error },
+      );
+    }
     const message = error instanceof Error ? error.message : String(error);
     // The chat may still be working; stop it so a retry does not run beside it,
     // and read what it spent.
@@ -791,8 +804,9 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
     caller,
     options: plan.options,
     ...(plan.pollMs === undefined ? {} : { pollMs: plan.pollMs }),
-    limitGate: limitGate(),
   };
+  // Capped creates wait until one is accepted; see `limitGate`.
+  const gate = plan.options.usageLimitMicros === null ? null : limitGate();
   // Every chat counts, retried ones too: they spent whether or not they scored.
   let spent = spentMicros(records);
   // Under a budget, an attempt whose cost is unknown stops new chats: it could
@@ -830,33 +844,42 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
     );
   const work = async (queue: Job<C>[]) => {
     while (queue.length > 0 && stopped === null) {
-      if (plan.budgetMicros !== null && spent >= plan.budgetMicros) {
-        stopped =
-          "at the --budget-usd ceiling; run the same command with a higher ceiling to continue";
-        return;
+      // Wait first, then check the budget: the create this one waited on
+      // may have ended unknown, and its record counts by the time it wakes.
+      const ticket = gate ? await gate.enter() : null;
+      try {
+        if (stopped !== null) return;
+        if (plan.budgetMicros !== null && spent >= plan.budgetMicros) {
+          stopped =
+            "at the --budget-usd ceiling; run the same command with a higher ceiling to continue";
+          return;
+        }
+        if (queue === fresh && plan.budgetMicros !== null && unsettled() > 0) {
+          stopped = `because ${unsettled()} attempt(s) are not settled, so the run's cost is unknown under --budget-usd; resume later`;
+          return;
+        }
+        if (queue === fresh && plan.budgetMicros !== null && unpriced() > 0) {
+          stopped = `because ${unpriced()} chat(s) had a turn with no recorded price, so the run's cost is unknown under --budget-usd; the deployment may not price turns: run without --budget-usd to continue`;
+          return;
+        }
+        const job = queue.shift();
+        if (!job) return;
+        const record = await runTrial(suite, job, context, ticket);
+        appendFileSync(resultsFile, `${JSON.stringify(record)}\n`);
+        records.push(record);
+        spent += record.usage.costMicros ?? 0;
+        finished += 1;
+        const result =
+          record.grade.status !== "valid"
+            ? record.grade.status.toUpperCase()
+            : (suite.trialResult?.(job.testCase, record.grade) ?? "graded");
+        console.log(
+          `[${finished}/${total}] ${record.caseId} ${record.arm} #${record.trial}: ${result} ${record.chatUrl ?? record.error ?? ""}`,
+        );
+      } finally {
+        // An unknown outcome wakes the next create only after its record.
+        ticket?.leave("unknown");
       }
-      if (queue === fresh && plan.budgetMicros !== null && unsettled() > 0) {
-        stopped = `because ${unsettled()} attempt(s) are not settled, so the run's cost is unknown under --budget-usd; resume later`;
-        return;
-      }
-      if (queue === fresh && plan.budgetMicros !== null && unpriced() > 0) {
-        stopped = `because ${unpriced()} chat(s) had a turn with no recorded price, so the run's cost is unknown under --budget-usd; the deployment may not price turns: run without --budget-usd to continue`;
-        return;
-      }
-      const job = queue.shift();
-      if (!job) return;
-      const record = await runTrial(suite, job, context);
-      appendFileSync(resultsFile, `${JSON.stringify(record)}\n`);
-      records.push(record);
-      spent += record.usage.costMicros ?? 0;
-      finished += 1;
-      const result =
-        record.grade.status !== "valid"
-          ? record.grade.status.toUpperCase()
-          : (suite.trialResult?.(job.testCase, record.grade) ?? "graded");
-      console.log(
-        `[${finished}/${total}] ${record.caseId} ${record.arm} #${record.trial}: ${result} ${record.chatUrl ?? record.error ?? ""}`,
-      );
     }
   };
   await runQueue(recovering);
