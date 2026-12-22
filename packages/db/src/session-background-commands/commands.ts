@@ -7,6 +7,7 @@ import {
 import { type SQL, and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext, withSessionActivityRlsContext } from "../database";
+import { anyOf } from "../sql-arrays";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import type { SessionCommandIdentity } from "./identity";
 
@@ -164,7 +165,7 @@ export async function backgroundCommandActivityForSessions(
         .where(
           and(
             eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
-            inArray(schema.sessionBackgroundCommands.sessionId, input.sessionIds),
+            anyOf(schema.sessionBackgroundCommands.sessionId, input.sessionIds),
             inArray(schema.sessionBackgroundCommands.state, ["running", "stopping"]),
             visibleBackgroundCommand,
           ),
