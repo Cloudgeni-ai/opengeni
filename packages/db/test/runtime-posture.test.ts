@@ -4469,6 +4469,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "session_content_collections",
     "workspace_content_collections",
     "sandbox_archive_retirements",
+    "knowledge_search_windows",
     "modal_inventory_read_capabilities",
     "inbox_items",
     "organization_tenancy_inventory_capabilities",
@@ -4641,6 +4642,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "prune_knowledge_search_windows_v1(integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4658,6 +4660,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "prune_knowledge_search_windows_v1(integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4762,6 +4765,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "prune_knowledge_search_windows_v1(integer)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
@@ -4781,6 +4785,15 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
         entry.name !== "deliver_app_notification_v1(uuid)",
     );
     expect(eventViolations(beforeOutbox)).toEqual([]);
+    // Registered before any migration creates it or its window table.
+    const beforeSearchWindows = eventPosture(false);
+    beforeSearchWindows.privateTables = beforeSearchWindows.privateTables.filter(
+      (table) => table.name !== "knowledge_search_windows",
+    );
+    beforeSearchWindows.privateRoutines = beforeSearchWindows.privateRoutines.filter(
+      (entry) => entry.name !== "prune_knowledge_search_windows_v1(integer)",
+    );
+    expect(eventViolations(beforeSearchWindows)).toEqual([]);
     const beforeRecordings = eventPosture(false);
     beforeRecordings.tables = beforeRecordings.tables.filter(
       (table) => table.name !== "recordings",

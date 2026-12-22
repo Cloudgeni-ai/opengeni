@@ -18,7 +18,9 @@ import {
   maintainActivityHours,
   browserDeadlineCheckpointDue,
   knowledgeIndexDue,
+  knowledgeSearchWindowPruneAvailable,
   maintainSubscriptionPlans,
+  pruneKnowledgeSearchWindows,
   sandboxIdleCheckpointDue,
   sandboxLeaseReaperDue,
   sandboxMaintenanceDue,
@@ -84,6 +86,8 @@ export const INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS = 3_000;
  * never waits for this; it bounds the backlog and notification delay.
  */
 export const USAGE_ALLOWANCE_FOLD_PERIOD_MS = 1_000;
+/** Expired Knowledge search windows are deleted within this long of expiring. */
+export const KNOWLEDGE_SEARCH_WINDOW_SWEEP_PERIOD_MS = 10 * 60_000;
 
 export const INTERNAL_MAINTENANCE_JOBS = [
   "session-workflow-wake-dispatcher",
@@ -101,6 +105,7 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "insights-usage-charge-fold",
   "usage-allowance-fold",
   "insights-activity-hours",
+  "knowledge-search-window-sweep",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
 
@@ -237,6 +242,33 @@ export async function internalMaintenanceCadences(input: {
       hasWork: async () => true,
       start: async () => {
         await maintainActivityHours(db);
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("knowledge-search-window-sweep")) {
+    // Dormant until a release creates and grants the prune routine
+    // (DEFERRED_RUNTIME_PRIVATE_ROUTINES). Checked on every tick: a migration
+    // grants it, and a rolled-back release's role provisioning revokes it,
+    // while this process runs. Each change is reported once.
+    let available: boolean | undefined;
+    cadences.push({
+      job: "knowledge-search-window-sweep",
+      periodMs: KNOWLEDGE_SEARCH_WINDOW_SWEEP_PERIOD_MS,
+      hasWork: async () => {
+        const now = await knowledgeSearchWindowPruneAvailable(db);
+        if (now !== available) {
+          observability.info(
+            now
+              ? "Knowledge search window sweep is available"
+              : "Knowledge search window sweep is unavailable: its routine is not granted",
+          );
+          available = now;
+        }
+        return now;
+      },
+      start: async () => {
+        await pruneKnowledgeSearchWindows(db);
         return "started";
       },
     });

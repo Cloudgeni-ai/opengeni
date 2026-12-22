@@ -909,6 +909,7 @@ export * from "./session-final-reply";
 export * from "./session-turn-final-answer";
 export * from "./knowledge-entries";
 export * from "./knowledge-indexing";
+export * from "./knowledge-search-windows";
 export * from "./knowledge-document-preparation";
 export { apiIntegrationToolEffect } from "./api-integration-approvals";
 export {
