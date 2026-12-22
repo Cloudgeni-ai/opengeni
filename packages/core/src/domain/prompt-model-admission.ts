@@ -106,28 +106,29 @@ export async function admitPromptModel<
     settings,
     model,
     turnExecutionPolicy,
-    /**
-     * Before the transaction that accepts the work, or inside it (`tx`) when
-     * that transaction already accepted other work this check must count.
-     */
-    requireFunding: async (
-      initiatingHumanSubjectId: string | null,
-      tx?: Database,
-    ): Promise<void> => {
-      if (!fundedOnAcceptance)
-        await requireLimit(tx ? { ...deps, db: tx } : deps, limit(initiatingHumanSubjectId));
+    /** Before the transaction that accepts the work. */
+    requireFunding: async (initiatingHumanSubjectId: string | null): Promise<void> => {
+      if (!fundedOnAcceptance) await requireLimit(deps, limit(initiatingHumanSubjectId));
     },
-    /** Inside it, once the exact turn's authority is frozen; a refusal rolls the work back. */
+    /**
+     * Inside it, once the exact turn's authority is frozen; a refusal rolls the
+     * work back. `afterOtherAcceptedWork`: this transaction already accepted
+     * other work, which the check before it could not count, so it is checked
+     * again here, where that work is visible.
+     */
     requireAcceptedFunding: async (
       tx: Database,
       acceptedTurn: { sessionId: string; turnId: string },
       initiatingHumanSubjectId: string | null,
+      afterOtherAcceptedWork = false,
     ): Promise<void> => {
       if (fundedOnAcceptance)
         await requireLimit(
           { ...deps, db: tx },
           { ...limit(initiatingHumanSubjectId), acceptedTurn },
         );
+      else if (afterOtherAcceptedWork)
+        await requireLimit({ ...deps, db: tx }, limit(initiatingHumanSubjectId));
     },
   };
 }
