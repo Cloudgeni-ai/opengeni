@@ -1,11 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
-import { freePort } from "@opengeni/testing/compose";
-import { runCommand, startProcess, type StartedProcess } from "@opengeni/testing/process";
 import type { SessionSidebarEvidence } from "../../apps/web/test/session-sidebar-context";
+import {
+  BUILT_WEB_PREVIEW_TIMEOUT_MS,
+  startBuiltWebPreview,
+  type BuiltWebPreview,
+} from "./built-web-preview";
 import { expectWindowTop, WINDOW_BAR_HEIGHT } from "./desktop-window-bar";
 
 const workspaceId = "11111111-1111-4111-8111-111111111111";
@@ -15,48 +16,17 @@ const screenshots = process.env.OPENGENI_SESSION_SIDEBAR_ARTIFACT_DIR;
 let browser: Browser;
 let context: BrowserContext;
 let page: Page;
-let web: StartedProcess;
+let web: BuiltWebPreview;
 let url: string;
-let outDir: string;
 let pageErrors: string[];
 let consoleErrors: string[];
 
 beforeAll(async () => {
-  const port = await freePort();
-  url = `http://127.0.0.1:${port}/test/session-sidebar-preview.html`;
-  outDir = await mkdtemp(join(tmpdir(), "opengeni-session-sidebar-preview-"));
-  // Every test opens a fresh page, and against the dev server each one loads
-  // thousands of modules, the first while the server still transforms them.
-  // Build the preview once instead, as development code so that React's
-  // warnings still reach the console.
-  const vite = (command: "build" | "preview", ...args: string[]) => [
-    "bun",
-    "run",
-    "vite",
-    command,
-    ".",
-    "--config",
-    "test/session-sidebar-preview.vite.config.ts",
-    "--outDir",
-    outDir,
-    ...args,
-  ];
-  const cwd = `${new URL("../..", import.meta.url).pathname}/apps/web`;
-  const build = await runCommand(
-    vite("build", "--mode", "development", "--minify", "false", "--emptyOutDir"),
-    { cwd, env: { NODE_ENV: "development" }, timeoutMs: 90_000 },
-  );
-  if (build.exitCode !== 0) {
-    throw new Error(`Session sidebar preview build failed:\n${build.stdout}\n${build.stderr}`);
-  }
-  web = await startProcess(
-    vite("preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"),
-    {
-      cwd,
-      ready: async () => (await fetch(url).catch(() => null))?.ok === true,
-      timeoutMs: 45_000,
-    },
-  );
+  web = await startBuiltWebPreview({
+    config: "test/session-sidebar-preview.vite.config.ts",
+    page: "test/session-sidebar-preview.html",
+  });
+  url = web.url;
   browser = await chromium.launch({
     headless: true,
     ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
@@ -64,7 +34,7 @@ beforeAll(async () => {
       : {}),
   });
   if (screenshots) await mkdir(screenshots, { recursive: true });
-}, 150_000);
+}, BUILT_WEB_PREVIEW_TIMEOUT_MS);
 
 beforeEach(async () => {
   context = await browser.newContext({ viewport: { width: 1160, height: 1100 } });
@@ -94,7 +64,6 @@ afterEach(async () => {
 
 afterAll(async () => {
   await Promise.allSettled([browser?.close(), web?.stop()]);
-  if (outDir) await rm(outDir, { recursive: true, force: true });
 });
 
 const group = (name: string) => page.getByRole("group", { name, exact: true });

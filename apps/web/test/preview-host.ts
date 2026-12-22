@@ -32,7 +32,36 @@ function aliasTarget(aliases: readonly Alias[], specifier: string): string | nul
   return null;
 }
 
-export function previewHost(): Plugin {
+export function previewHost(): Plugin[] {
+  return [previewModules(), previewSetup("serve"), previewSetup("build")];
+}
+
+/** Runs the host setup before the page's own script. */
+function previewSetup(command: "serve" | "build"): Plugin {
+  return {
+    name: `opengeni-preview-host-setup-${command}`,
+    apply: command,
+    // A build also follows lazy imports the page never makes; a stub need not
+    // cover those.
+    ...(command === "build"
+      ? { config: () => ({ build: { rolldownOptions: { shimMissingExports: true } } }) }
+      : {}),
+    transformIndexHtml: {
+      // The dev server gets it after React Refresh's preamble (head-prepend). A
+      // build has to see it before it bundles the page's scripts.
+      order: command === "serve" ? "post" : "pre",
+      handler: () => [
+        {
+          tag: "script",
+          attrs: { type: "module", src: `/@fs${hostSetup}` },
+          injectTo: "head",
+        },
+      ],
+    },
+  };
+}
+
+function previewModules(): Plugin {
   const redirects = new Map<string, string>();
   return {
     name: "opengeni-preview-host",
@@ -51,18 +80,6 @@ export function previewHost(): Plugin {
       // A stub may import the real module it stands in for (its types, a helper).
       if (!stub || importer.split("?")[0] === stub) return null;
       return stub;
-    },
-    transformIndexHtml: {
-      // After React Refresh's preamble (head-prepend), before the page's own
-      // script. "pre" also lets a build bundle the setup with the page.
-      order: "pre",
-      handler: () => [
-        {
-          tag: "script",
-          attrs: { type: "module", src: `/@fs${hostSetup}` },
-          injectTo: "head",
-        },
-      ],
     },
   };
 }
