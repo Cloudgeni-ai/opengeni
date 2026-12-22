@@ -1,0 +1,137 @@
+import type { McpElicitationAnswer } from "@opengeni/contracts/mcp-elicitation-model";
+import { formatApprovalToolName } from "@opengeni/react/approval-review-model";
+import { type OpenGeniText, createOpenGeniText } from "@opengeni/react/messages";
+import type { PendingApproval } from "@opengeni/react/session";
+import {
+  type HumanInputFormMessages,
+  defaultHumanInputFormMessages,
+} from "@opengeni/react/timeline-model";
+import { type ReactNode, createContext, useContext, useMemo } from "react";
+import { Text, type TextStyle, View } from "react-native";
+import type { ApprovalReviewLoader } from "../approval-reviews";
+import type { NativeMarkdownRenderer } from "../message-timeline";
+import { type SecretFieldMessages, defaultSecretFieldMessages } from "../secret-field-model";
+import type { NativeSkillReviewLoader } from "../skill-review";
+
+export const HumanInputMessagesContext = createContext<HumanInputFormMessages>(
+  defaultHumanInputFormMessages(createOpenGeniText()),
+);
+
+export const SecretFieldMessagesContext = createContext<SecretFieldMessages>(
+  defaultSecretFieldMessages(createOpenGeniText()),
+);
+
+export const QuestionMarkdownContext = createContext<NativeMarkdownRenderer | undefined>(undefined);
+
+export const SkillReviewLoaderContext = createContext<NativeSkillReviewLoader | undefined>(
+  undefined,
+);
+
+/** Emphasis, code, links, lists or line breaks: text a plain label would show raw. */
+const MARKDOWN_SYNTAX = /[*_`#[\]]|https?:\/\/|\n/;
+
+/**
+ * Question copy as the web form shows it (inline Markdown, so links and
+ * emphasis work). Plain text keeps the card's own type style; only copy that
+ * actually carries Markdown goes through the conversation's renderer.
+ */
+export function QuestionText({
+  text,
+  style,
+  tone,
+  prefix,
+  suffix,
+}: {
+  text: string;
+  style: TextStyle;
+  tone: "body" | "muted";
+  /** Plain lead-in kept outside the Markdown, such as a "2. " step number. */
+  prefix?: string;
+  suffix?: ReactNode;
+}) {
+  const render = useContext(QuestionMarkdownContext);
+  // Callers build the style inline; keep it stable for the Markdown renderer.
+  const styleKey = JSON.stringify(style);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed on the style's content
+  const textStyle = useMemo(() => style, [styleKey]);
+  if (!render || !MARKDOWN_SYNTAX.test(text))
+    return (
+      <Text style={style}>
+        {prefix}
+        {text}
+        {suffix}
+      </Text>
+    );
+  return (
+    <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
+      {prefix ? <Text style={style}>{prefix}</Text> : null}
+      <View style={{ flexShrink: 1, minWidth: 0 }}>{render(text, { tone, textStyle })}</View>
+      {suffix ? <Text style={style}>{suffix}</Text> : null}
+    </View>
+  );
+}
+
+export interface ApprovalStripMessages {
+  approve: string;
+  reject: string;
+  approved: string;
+  rejected: string;
+  /**
+   * The card's quiet status line while one action waits ("Approval
+   * needed"); several read "3 waiting".
+   */
+  status?: string | undefined;
+  /** The tool's readable name, preferred over a runtime title only in the compact loading state. */
+  formatToolName: (name: string) => string;
+}
+
+export const defaultApprovalStripMessages = (t: OpenGeniText): ApprovalStripMessages => ({
+  approve: t("native.timeline.decisions.approve"),
+  reject: t("native.timeline.decisions.reject"),
+  approved: t("native.timeline.decisions.approved"),
+  rejected: t("native.timeline.decisions.rejected"),
+  formatToolName: (name) => formatApprovalToolName(t, name),
+});
+
+export interface ApprovalStripProps {
+  approvals: PendingApproval[];
+  /**
+   * Folded into a one-line bar (title, status and a chevron) so the
+   * conversation behind it can be read; a tap or an upward drag unfolds it.
+   * The bar stays until every request is answered. Without it the strip
+   * folds itself (`useApprovalStripCollapse`): a request not seen before
+   * always arrives unfolded.
+   */
+  collapsed?: boolean | undefined;
+  onCollapsedChange?: ((collapsed: boolean) => void) | undefined;
+  /**
+   * `answer` is present when approving answers its MCP server's question
+   * (`approval.elicitation`): the answers and the round they answer. Send
+   * both with the decision.
+   */
+  onDecide: (
+    approvalId: string,
+    decision: "approve" | "reject",
+    answer?: McpElicitationAnswer,
+  ) => void | Promise<void>;
+  messages?: Partial<ApprovalStripMessages> | undefined;
+  /**
+   * The review each card shows, as the web `ApprovalSurface`'s `loadReview`
+   * reads it: the server's (`client.getToolActionReview`) or the host's own
+   * `ToolActionReview`, with a plain title, consequence and the fields worth
+   * reading. While it loads the card shows what the call itself says and
+   * holds Approve; resolving `null` (or a 404) keeps the standard card, and a
+   * failed read shows the standard card with Try again. The approval decided
+   * never changes.
+   */
+  loadReview?: ApprovalReviewLoader | undefined;
+  /** Set false to show only the heading and account until the review arrives. Defaults to true. */
+  showArgumentsWhileLoading?: boolean | undefined;
+  /**
+   * With several actions waiting, whether the stack offers "Approve all"
+   * (default true). Turn it off when any waiting action should be approved
+   * only on its own card, such as one that can't be undone; "Decline all"
+   * stays.
+   */
+  allowApproveAll?: boolean | undefined;
+}
