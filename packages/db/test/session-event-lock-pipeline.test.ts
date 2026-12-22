@@ -222,53 +222,130 @@ test("pipelined statements retain READ COMMITTED snapshots after a blocked prede
   }
 });
 
+/** The table a statement reads and the row lock it takes, as sent to PostgreSQL. */
+function lockStep(text: string): string {
+  const target = /pg_advisory\w*|(?<=from "?)[a-z_]+/.exec(text)?.[0];
+  const strength = /\bfor (no key update|key share|update|share)\b/.exec(text)?.[0];
+  return [target, strength].filter(Boolean).join(" ");
+}
+
+// The order is the lock order of every session event writer, so it is checked
+// on the statements PostgreSQL receives. Steer and Pause insert their
+// interruption while holding the turn and attempt locks: only a probe that
+// runs after the attempt lock sees one that just committed.
+const canonicalPrefix = {
+  no_key_update: [
+    "pg_advisory_xact_lock_shared",
+    "workspace_inference_controls for share",
+    "workspaces for key share",
+    "sessions for no key update",
+    "session_event_cursors for update",
+    "session_turns for update",
+    "session_turn_attempts for update",
+    "session_attempt_interruptions",
+  ],
+  // A raw writer shares the session row, so it reads it again once it owns the cursor.
+  key_share: [
+    "pg_advisory_xact_lock_shared",
+    "workspace_inference_controls for share",
+    "workspaces for key share",
+    "sessions for key share",
+    "session_event_cursors for update",
+    "sessions for key share",
+    "session_turns for update",
+    "session_turn_attempts for update",
+    "session_attempt_interruptions",
+  ],
+  // A read-only admission allocates no sequence and never touches the cursor.
+  share: [
+    "pg_advisory_xact_lock_shared",
+    "workspace_inference_controls for share",
+    "workspaces for key share",
+    "sessions for share",
+    "session_turns for share",
+    "session_turn_attempts for share",
+    "session_attempt_interruptions",
+  ],
+};
+
 test("the whole lock prefix is one wait, in canonical order", async () => {
   const input = await fixture();
   const proxy = await startPgWireProxy(shared.appUrl, { trace: true });
   const traced = createDb(proxy.url, { max: 1 });
   try {
     for (const sessionLock of ["no_key_update", "key_share", "share"] as const) {
-      const lock = () =>
-        withWorkspaceRls(traced.db, input.workspaceId, async (tx) => {
-          proxy.reset();
-          const locks = await lockSessionEventWriteRows(tx, {
-            ...input,
-            controlLock: "share",
-            rowProjection: "event",
-            sessionLock,
-            pendingInterruptionProbe: {
-              sessionId: input.sessionIds[0]!,
-              attemptId: input.attemptIds[0]!,
-            },
+      for (const rowProjection of ["event", "full"] as const) {
+        const lock = () =>
+          withWorkspaceRls(traced.db, input.workspaceId, async (tx) => {
+            proxy.reset();
+            const locks = await lockSessionEventWriteRows(tx, {
+              ...input,
+              controlLock: "share",
+              rowProjection,
+              sessionLock,
+              pendingInterruptionProbe: {
+                sessionId: input.sessionIds[0]!,
+                attemptId: input.attemptIds[0]!,
+              },
+            });
+            return {
+              waits: proxy.flights(),
+              steps: proxy.statements().map(lockStep),
+              found: [
+                locks.sessions.length,
+                locks.cursors.length,
+                locks.turns.length,
+                locks.attempts.length,
+              ],
+            };
           });
-          return {
-            waits: proxy.flights(),
-            tables: proxy
-              .statements()
-              .map((text) => /pg_advisory\w*|(?<=from "?)[a-z_]+/.exec(text)?.[0]),
-            found: [locks.sessions.length, locks.turns.length, locks.attempts.length],
-          };
+        // The first use of a connection also prepares each statement.
+        await lock();
+        expect(await lock()).toEqual({
+          waits: 1,
+          steps: canonicalPrefix[sessionLock],
+          found: [1, sessionLock === "share" ? 0 : 1, 1, 1],
         });
-      // The first use of a connection also prepares each statement.
-      await lock();
-      expect(await lock()).toEqual({
-        waits: 1,
-        tables: [
-          "pg_advisory_xact_lock_shared",
-          "workspace_inference_controls",
-          "workspaces",
-          "sessions",
-          ...(sessionLock === "share" ? [] : ["session_event_cursors"]),
-          ...(sessionLock === "key_share" ? ["sessions"] : []),
-          "session_turns",
-          "session_turn_attempts",
-          "session_attempt_interruptions",
-        ],
-        found: [1, 1, 1],
-      });
+      }
     }
   } finally {
     await traced.close();
     await proxy.close();
   }
 }, 60_000);
+
+test("the sequence of a locked session comes only from its cursor", async () => {
+  const input = await fixture();
+  const sessionId = input.sessionIds[0]!;
+  const [cursor] = await shared.admin`
+    select last_sequence from session_event_cursors where session_id = ${sessionId}`;
+  // The retired projection on the session row disagrees with the cursor.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set last_sequence = last_sequence + 1000 where id = ${sessionId}`;
+  });
+  for (const sessionLock of ["no_key_update", "key_share"] as const) {
+    for (const rowProjection of ["event", "full"] as const) {
+      const locks = await withWorkspaceRls(client.db, input.workspaceId, (tx) =>
+        lockSessionEventWriteRows(tx, {
+          ...input,
+          controlLock: "none",
+          rowProjection,
+          sessionLock,
+        }),
+      );
+      expect(locks.sessions.map((session) => session.lastSequence)).toEqual([
+        cursor!.last_sequence,
+      ]);
+    }
+  }
+  const admission = await withWorkspaceRls(client.db, input.workspaceId, (tx) =>
+    lockSessionEventWriteRows(tx, {
+      ...input,
+      controlLock: "none",
+      rowProjection: "full",
+      sessionLock: "share",
+    }),
+  );
+  expect(admission.sessions[0]).not.toHaveProperty("lastSequence");
+});
