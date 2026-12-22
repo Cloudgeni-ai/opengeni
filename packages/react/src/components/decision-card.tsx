@@ -61,7 +61,8 @@ export function DecisionMark({
  * `pair` (an approval's Decline and Approve) keeps the buttons side by side
  * at every width, equal and 44 px tall, the primary (last child) on the
  * trailing side; its `lead` sits on its own line above them while the card
- * is narrow.
+ * is narrow. On a wide card a long lead wraps in the room the buttons leave;
+ * when the labels leave it too little, the buttons take the next line.
  *
  * `inline` (a question's Skip, Back and Next) keeps one row at every width:
  * the lead at the start, the buttons at their own width at the end. It
@@ -99,17 +100,17 @@ export function DecisionActions({
     return (
       <div
         className={cn(
-          "flex min-w-0 flex-col gap-2 @md/decision:flex-row @md/decision:items-center",
+          "flex min-w-0 flex-col gap-2 @md/decision:flex-row @md/decision:flex-wrap @md/decision:items-center",
           className,
         )}
         data-og-decision-pair=""
       >
         {lead ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @md/decision:mr-auto">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @md/decision:grow @md/decision:basis-28">
             {lead}
           </div>
         ) : null}
-        <div className="grid min-w-0 auto-cols-fr grid-flow-col gap-2 @md/decision:ml-auto @md/decision:flex @md/decision:justify-end [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:text-center @md/decision:[&>button]:min-w-28">
+        <div className="grid min-w-0 auto-cols-fr grid-flow-col gap-2 @md/decision:ml-auto @md/decision:flex @md/decision:justify-end [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:text-center [&>button]:wrap-anywhere @max-md/decision:[&>button]:px-2 @md/decision:[&>button]:min-w-28">
           {children}
         </div>
       </div>
