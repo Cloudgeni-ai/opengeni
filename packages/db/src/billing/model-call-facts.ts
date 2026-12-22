@@ -11,7 +11,7 @@ import {
   parseModelCallProcessingResidency,
   parsePromptCacheObservation,
 } from "@opengeni/contracts";
-import { and, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
 import {
@@ -431,6 +431,14 @@ async function promptCacheDiagnosticsForCall(
     current: PromptCacheCallSample;
   },
 ): Promise<PromptCacheDiagnostics | null> {
+  const earlierMeasuredCalls = and(
+    eq(schema.modelCallFacts.workspaceId, input.workspaceId),
+    eq(schema.modelCallFacts.sessionId, input.sessionId),
+    eq(schema.modelCallFacts.model, input.model),
+    gt(schema.modelCallFacts.inputTokens, 0),
+    lt(schema.modelCallFacts.occurredAt, input.current.occurredAt),
+    ne(schema.modelCallFacts.sourceKey, input.current.sourceKey),
+  );
   const [previous] = await scopedDb
     .select({
       sourceKey: schema.modelCallFacts.sourceKey,
@@ -439,46 +447,37 @@ async function promptCacheDiagnosticsForCall(
       connectionId: schema.modelCallFacts.connectionId,
       occurredAt: schema.modelCallFacts.occurredAt,
       promptCacheDiagnostics: schema.modelCallFacts.promptCacheDiagnostics,
-      firstCallCachedTokens: sql<number | null>`(
-        select first_call.cached_tokens
-        from model_call_facts first_call
-        where first_call.workspace_id = ${input.workspaceId}
-          and first_call.session_id = ${input.sessionId}
-          and first_call.model = ${input.model}
-          and first_call.input_tokens > 0
-          and first_call.occurred_at < ${input.current.occurredAt.toISOString()}::timestamptz
-          and first_call.source_key <> ${input.current.sourceKey}
-        order by first_call.occurred_at asc
-        limit 1
-      )`.mapWith(Number),
     })
     .from(schema.modelCallFacts)
-    .where(
-      and(
-        eq(schema.modelCallFacts.workspaceId, input.workspaceId),
-        eq(schema.modelCallFacts.sessionId, input.sessionId),
-        eq(schema.modelCallFacts.model, input.model),
-        gt(schema.modelCallFacts.inputTokens, 0),
-        lt(schema.modelCallFacts.occurredAt, input.current.occurredAt),
-        ne(schema.modelCallFacts.sourceKey, input.current.sourceKey),
-      ),
-    )
+    .where(earlierMeasuredCalls)
     .orderBy(desc(schema.modelCallFacts.occurredAt))
     .limit(1);
-  const warmMiss = classifyPromptCacheWarmMiss(
-    previous
-      ? {
-          sourceKey: previous.sourceKey,
-          inputTokens: previous.inputTokens,
-          cachedTokens: previous.cachedTokens,
-          connectionId: previous.connectionId,
-          occurredAt: previous.occurredAt,
-          observation: parsePromptCacheObservation(previous.promptCacheDiagnostics),
-        }
-      : null,
-    input.current,
-    previous ? { firstCallCachedTokens: previous.firstCallCachedTokens } : null,
-  );
+  const previousSample: PromptCacheCallSample | null = previous
+    ? {
+        sourceKey: previous.sourceKey,
+        inputTokens: previous.inputTokens,
+        cachedTokens: previous.cachedTokens,
+        connectionId: previous.connectionId,
+        occurredAt: previous.occurredAt,
+        observation: parsePromptCacheObservation(previous.promptCacheDiagnostics),
+      }
+    : null;
+  let warmMiss = classifyPromptCacheWarmMiss(previousSample, input.current);
+  // The session baseline only ever tells an unexplained partial miss apart, so
+  // read it for those alone. In a chat that switched models, the model's first
+  // call sits behind every call of the earlier model, and reading it for every
+  // call cost more than recording the call.
+  if (warmMiss?.class === "unexplained" && (input.current.cachedTokens ?? 0) > 0) {
+    const [firstCall] = await scopedDb
+      .select({ cachedTokens: schema.modelCallFacts.cachedTokens })
+      .from(schema.modelCallFacts)
+      .where(earlierMeasuredCalls)
+      .orderBy(asc(schema.modelCallFacts.occurredAt))
+      .limit(1);
+    warmMiss = classifyPromptCacheWarmMiss(previousSample, input.current, {
+      firstCallCachedTokens: firstCall?.cachedTokens ?? null,
+    });
+  }
   const observation = input.current.observation;
   if (!observation && !warmMiss) return null;
   return { ...observation, ...(warmMiss ? { warmMiss } : {}) };

@@ -59,6 +59,9 @@ import {
 import { createObjectStorage } from "@opengeni/storage";
 import { isArtifactRuntimeConfigured } from "@opengeni/artifact-tool/runtime/development";
 import {
+  createGitHubWebhookIntake,
+  GITHUB_WEBHOOK_PROCESS_CONCURRENCY,
+  githubWebhooksReachSources,
   installComputeAgentPlane,
   resolveCatalogSettings,
   scheduledTaskSpringForwardFires,
@@ -109,6 +112,7 @@ import {
   startEventSubscriptionPump,
 } from "./event-trigger-dispatch";
 import { githubWebhookRedeliveryPort } from "./github-access";
+import { handleVerifiedGitHubAppDelivery } from "./github-installation-sync";
 import {
   EDITABLE_ARTIFACT_LIVE_WEBSOCKET_MAX_MESSAGE_BYTES,
   EditableArtifactWebSocketTransport,
@@ -506,6 +510,19 @@ export async function startApi(options: StartApiOptions = {}) {
     onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
   });
   const readinessDb = readinessDbClient?.db ?? dbClient.db;
+  // GitHub webhooks a replica can't record while GitHub waits are kept and
+  // recorded in the background, on connections of their own: the processor's
+  // plus one for keeping deliveries. Only where the GitHub App's webhooks
+  // reach workspaces' sources.
+  const githubWebhookQueue =
+    settings.githubWebhookSecret?.trim() && githubWebhooksReachSources(settings)
+      ? dedicatedDatabasePoolFor(dbClient.db, GITHUB_WEBHOOK_PROCESS_CONCURRENCY + 1, {
+          onCredentialEvent: observeDatabaseCredentialEvents("api-github-webhooks", observability),
+        })
+      : null;
+  const githubWebhookIntake = githubWebhookQueue
+    ? createGitHubWebhookIntake({ queueDb: githubWebhookQueue.db, settings, observability })
+    : undefined;
   const { app, routeDeps, renewBrowserHolds, stopBillingAutoTopUps } = createAppComposition(
     {
       ...startApiSessionAuthorizationOverride(options),
@@ -530,6 +547,7 @@ export async function startApi(options: StartApiOptions = {}) {
       readinessChecks: {
         db: runtimeDatabaseReadyCheck(readinessDb, databasePosture, reportDegradedPosture),
       },
+      ...(githubWebhookIntake ? { githubWebhookIntake } : {}),
     },
     { startBillingAutoTopUps: true },
   );
@@ -720,6 +738,10 @@ export async function startApi(options: StartApiOptions = {}) {
     observability,
   });
   const stopEventIntakePrunePump = startEventIntakePrunePump({ db: dbClient.db, observability });
+  const stopGitHubWebhookIntake =
+    githubWebhookIntake?.start({
+      onVerified: async (delivery) => await handleVerifiedGitHubAppDelivery(routeDeps, delivery),
+    }) ?? (async () => undefined);
   const githubRedelivery = githubWebhookRedeliveryPort(routeDeps);
   const stopGitHubWebhookReconcilerPump = githubRedelivery
     ? startGitHubWebhookReconcilerPump({
@@ -845,6 +867,7 @@ export async function startApi(options: StartApiOptions = {}) {
       await stopAppPackageExportSweepPump();
       await stopEventIntakePrunePump();
       await stopGitHubWebhookReconcilerPump();
+      await stopGitHubWebhookIntake();
       await stopBrowserHoldRenewalPump();
       await stopEventSubscriptionPump();
       await stopWorkspaceWebhookDispatchPump();
@@ -852,8 +875,12 @@ export async function startApi(options: StartApiOptions = {}) {
       await billingAutoTopUpsStopped;
       await httpDrained;
       // Slack callbacks answered during the drain may still be recording into
-      // the workspaces their bot is shared with.
-      await settleSlackEventRecordings(httpDrainDeadline);
+      // the workspaces their bot is shared with, and GitHub deliveries answered
+      // over budget may still be recording; both need the pools below.
+      await Promise.all([
+        settleSlackEventRecordings(httpDrainDeadline),
+        githubWebhookIntake?.settle(httpDrainDeadline),
+      ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
       await routeDeps.decisions?.flushUsage().catch(() => {
@@ -866,6 +893,7 @@ export async function startApi(options: StartApiOptions = {}) {
         computeGateway?.close(),
         bus.close(),
         workflowClient.close(),
+        githubWebhookQueue?.close(),
         dbClient.close(),
         readinessDbClient?.close(),
       ]);

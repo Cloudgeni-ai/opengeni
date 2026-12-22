@@ -175,6 +175,8 @@ export const FORCE_RLS_TABLES = [
   "github_installations",
   // 2011_github_webhook_delivery_states: unused since 2023; retiring (RETIRING_FEATURE_TABLES).
   "github_webhook_delivery_states",
+  // 2112_github_webhook_intake: GitHub webhook deliveries acknowledged before they were recorded.
+  "github_webhook_intake",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
   // 2023_github_webhook_redelivery_states: the GitHub webhook reconciler's per-delivery state, with exact attempt ids.
@@ -796,6 +798,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_installations",
   // 2011_github_webhook_delivery_states: unused since 2023; retiring (RETIRING_FEATURE_TABLES).
   "github_webhook_delivery_states",
+  // 2112_github_webhook_intake: GitHub webhook deliveries acknowledged before they were recorded.
+  "github_webhook_intake",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
   // 2023_github_webhook_redelivery_states: the GitHub webhook reconciler's per-delivery state, with exact attempt ids.
