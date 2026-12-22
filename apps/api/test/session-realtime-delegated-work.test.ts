@@ -7,6 +7,7 @@ import {
 import {
   allAgentCapabilities,
   noneAgentCapabilities,
+  SessionRealtimeInboundEntry,
   signDelegatedAccessToken,
 } from "@opengeni/contracts";
 import { CAPACITY_WAIT_REASONS } from "@opengeni/contracts/subscription-capacity-wait";
@@ -51,6 +52,9 @@ let workflowClient: SessionWorkflowClient;
 let app: Hono;
 /** The same routes on a deployment that sells credits and offers every subscription. */
 let paidApp: Hono;
+/** Both deployments again, with a monthly limit of two agent runs per workspace. */
+let cappedApp: Hono;
+let cappedPaidApp: Hono;
 
 setDefaultTimeout(60_000);
 
@@ -77,7 +81,7 @@ beforeAll(async () => {
     return hono;
   };
   app = routes(settings);
-  paidApp = routes({
+  const paidSettings: typeof settings = {
     ...settings,
     billingMode: "stripe",
     usageLimitsMode: "managed",
@@ -87,7 +91,11 @@ beforeAll(async () => {
     antigravitySubscriptionModels: ["gemini-3-flash"],
     antigravityClientVersion: "1.2.3",
     antigravityClientBuild: "1000000001",
-  });
+  };
+  paidApp = routes(paidSettings);
+  const runCap = { staticUsageLimitsJson: JSON.stringify({ maxMonthlyAgentRunsPerWorkspace: 2 }) };
+  cappedApp = routes({ ...settings, usageLimitsMode: "static", ...runCap });
+  cappedPaidApp = routes({ ...paidSettings, ...runCap });
 }, 180_000);
 
 afterAll(async () => {
@@ -1041,6 +1049,118 @@ describe("a voice request counts as one run (sync route, real PostgreSQL)", () =
     const refused = await call.sync({ entries: [call.delegation("And that")] });
     expect(refused.accepted[0]!.entry.turnId).toBeNull();
     expect(await runs()).toEqual([turnId]);
+  });
+
+  test("several requests in one sync each count against the monthly run limit, as typed ones do", async () => {
+    const cases: Array<{ chat: () => Promise<Call>; model: string | null }> = [
+      {
+        // No credits sold: only the run limit applies.
+        chat: async () => Object.assign(await Call.chat(), { server: cappedApp }),
+        model: null,
+      },
+      {
+        chat: async () => Object.assign(await paidChat(true), { server: cappedPaidApp }),
+        model: "gpt-5.6-terra",
+      },
+      {
+        // A subscription whose funding is checked before the transaction.
+        chat: async () => {
+          const call = Object.assign(await paidChat(false), { server: cappedPaidApp });
+          await connectSubscription(call, "claude");
+          return call;
+        },
+        model: CLAUDE_MODEL,
+      },
+      {
+        // Codex is funded on acceptance, so each request was already checked
+        // inside the transaction; it stays so.
+        chat: async () => {
+          const call = Object.assign(await paidChat(false), { server: cappedPaidApp });
+          await connectSubscription(call, "codex");
+          return call;
+        },
+        model: "codex/gpt-6-sol",
+      },
+    ];
+    for (const { chat, model } of cases) {
+      const call = await chat();
+      if (model) await call.pick({ model, reasoningEffort: "medium", latencyMode: "standard" });
+      await call.start();
+      await call.sync({ started: true });
+      const { accepted, outbound } = await call.sync({
+        entries: ["One", "Two", "Three"].map((words) => call.delegation(words)),
+      });
+      expect({ model, accepted: accepted.map(({ entry }) => entry.turnId !== null) }).toEqual({
+        model,
+        accepted: [true, true, false],
+      });
+      const refusals = outbound.flatMap((entry) => REFUSED.exec(entry.text)?.[1] ?? []);
+      expect(refusals).toEqual(["monthly agent run limit reached (2)"]);
+      const [runs] = await shared.admin<{ count: number }[]>`select count(*)::int as count
+        from usage_events where workspace_id = ${call.workspaceId}
+          and event_type = 'agent_run.created'`;
+      expect(runs!.count).toBe(2);
+    }
+  });
+});
+
+describe("a call's own entry on a wait notice's id (sync route, real PostgreSQL)", () => {
+  /** A call whose first notice id its client may also use; about one call in eight. */
+  async function callWhoseClientCanTakeNoticeId(): Promise<{ call: Call; noticeId: string }> {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const call = await (await Call.chat()).start();
+      const [row] = await shared.admin<{ id: string }[]>`
+        select md5(${call.realtimeId}::text || ':work_wait:1')::uuid::text as id`;
+      const entry = { operationId: row!.id, kind: "interruption" };
+      if (SessionRealtimeInboundEntry.safeParse(entry).success) {
+        return { call, noticeId: row!.id };
+      }
+    }
+    throw new Error("no call whose notice id is a valid client operation id");
+  }
+
+  function claim(noticeId: string, workWait: Record<string, unknown>) {
+    return { operationId: noticeId, kind: "interruption", payload: { workWait } };
+  }
+
+  test("is not taken for a notice the voice heard", async () => {
+    const { call, noticeId } = await callWhoseClientCanTakeNoticeId();
+    await call.sync({ started: true });
+    const { accepted } = await call.sync({ entries: [call.delegation("Check the report")] });
+    const turnId = accepted[0]!.entry.turnId!;
+    await call.sync({
+      entries: [
+        claim(noticeId, {
+          state: "waiting",
+          turnId,
+          cause: "capacity:codex:model_not_allowed",
+          resetsAt: null,
+        }),
+      ],
+    });
+    await call.park(turnId, "model_not_allowed");
+    const told = notices((await call.sync()).outbound);
+    expect(told.map((entry) => entry.payload.channel)).toEqual(["speakable"]);
+    expect((await call.sync()).outbound).toEqual([]);
+    await call.run(turnId, 30);
+    expect(notices((await call.sync()).outbound)[0]!.text).toStartWith("<session_work_continued>");
+    const ids = await shared.admin<{ ordinal: number }[]>`
+      select ordinal from session_realtime_entries, generate_series(1, 4) as ordinal
+      where realtime_id = ${call.realtimeId} and payload->>'source' = 'work_wait'
+        and operation_id = md5(${call.realtimeId}::text || ':work_wait:' || ordinal)::uuid
+      order by ordinal`;
+    expect(ids.map(({ ordinal }) => ordinal)).toEqual([2, 3]);
+  });
+
+  test("taken before the provider started, does not break the call's syncs", async () => {
+    const { call, noticeId } = await callWhoseClientCanTakeNoticeId();
+    await call.sync({
+      entries: [claim(noticeId, { state: "waiting", turnId: "not-a-turn", cause: "x" })],
+    });
+    expect((await call.sync({ started: true })).outbound).toEqual([]);
+    const { accepted } = await call.sync({ entries: [call.delegation("Check the report")] });
+    await call.park(accepted[0]!.entry.turnId!, "model_not_allowed");
+    expect(notices((await call.sync()).outbound)).toHaveLength(1);
   });
 });
 
