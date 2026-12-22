@@ -5,7 +5,7 @@ import { Hono } from "hono";
 
 import { registeredApiRoutes } from "../../../scripts/public-api/action-catalog";
 import surface from "../../../scripts/public-api/surface.gen.json";
-import { moduleSource, sourceUnit } from "./helpers/module-source";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 import { connectedInteractionRouteSession } from "../src/connected-interaction-route";
 import { computerRouteError } from "../src/routes/computer-sessions/requests";
 import { registerComputerSessionRoutes } from "../src/routes/computer-sessions";
@@ -91,7 +91,7 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("authenticates before parsing and derives physical facts only from controller output", async () => {
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const create = sourceUnit(source, 'app.post("/v1/workspaces/:workspaceId/computer-sessions"');
     expect(create.indexOf("requireAccessGrant")).toBeGreaterThanOrEqual(0);
     expect(create.indexOf("requireAccessGrant")).toBeLessThan(
@@ -115,7 +115,7 @@ describe("ComputerSession route discipline", () => {
     // The first computer or browser call after a chat's own sandbox parked
     // starts it again from its workspace archive, which lives in object storage.
     for (const route of ["computer-sessions", "browser-sessions"]) {
-      const source = moduleSource(`routes/${route}`);
+      const source = moduleSource(`apps/api/src/routes/${route}`);
       const services = source.slice(
         source.indexOf("const channelServices = {"),
         source.indexOf("};", source.indexOf("const channelServices = {")),
@@ -125,7 +125,7 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("admits every active operation through the exact durable controller and lease fence", async () => {
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const active = sourceUnit(
       source,
       "async function withActiveComputerController<",
@@ -144,7 +144,7 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("routes attached-device ComputerSessions through the exact connected agent fence", async () => {
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const placement = sourceUnit(source, "async function withComputerPlacement");
     expect(placement).toContain('expectedPlacement?.kind === "attached_device"');
     expect(placement).toContain("getAttachedBrowserDevice(deps.db");
@@ -162,7 +162,7 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("keeps a Desktop its task left on another machine, with a final 409 that says where it is", async () => {
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const placement = sourceUnit(source, "async function withComputerPlacement");
     const active = sourceUnit(
       source,
@@ -205,7 +205,7 @@ describe("ComputerSession route discipline", () => {
       connectedInteractionRouteSession(mac, opener, { ...child, activeSandboxId: "other" }),
     ).toBeNull();
     expect(connectedInteractionRouteSession(mac, opener, null)).toBeNull();
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const active = sourceUnit(source, "async function withActiveComputerControllerReads");
     // The routed chat is authorized for the request and carries it.
     expect(active).toContain("connectedInteractionRouteSession(machineId, sourceSession, caller)");
@@ -219,7 +219,7 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("reports a request for another machine before the routed machine's desktop state", async () => {
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const placement = sourceUnit(source, "async function withComputerPlacement");
     const routed = placement.slice(placement.indexOf("handle.routingSession.prime()"));
     // A locked or display-less routed machine must not answer for the machine
@@ -234,7 +234,7 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("resolves a routed Connected Machine with the turn's machine authority, not the agent grant", async () => {
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const placement = sourceUnit(source, "async function withComputerPlacement");
     const routed = placement.slice(placement.indexOf("handle.routingSession.prime()"));
     // The machine this request pinned was already resolved under the turn's
@@ -256,7 +256,7 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("dispatches lifecycle authority before physical mutation and preserves unknown outcomes", async () => {
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const create = sourceUnit(source, 'app.post("/v1/workspaces/:workspaceId/computer-sessions"');
     expect(create.indexOf("ensureDispatchedGeneration")).toBeLessThan(
       create.indexOf("client.createComputerSession"),
@@ -283,7 +283,7 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("ends a computer in a Chrome profile nobody here can reach in the control plane", async () => {
-    const source = moduleSource("routes/computer-sessions");
+    const source = moduleSource("apps/api/src/routes/computer-sessions");
     const route = sourceUnit(
       source,
       '"/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/end"',

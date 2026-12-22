@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { moduleFiles, sourceUnit } from "./helpers/module-source";
+import { moduleFiles, sourceUnit } from "@opengeni/testing/module-source";
 
 /** Each route module and how many times its handlers dispatch an operation. */
 const routes = {
-  computer: { module: "routes/computer-sessions", dispatches: 2 },
-  browser: { module: "routes/browser-sessions", dispatches: 4 },
+  computer: { module: "apps/api/src/routes/computer-sessions", dispatches: 2 },
+  browser: { module: "apps/api/src/routes/browser-sessions", dispatches: 4 },
 };
 
 /** Calls that move a lifecycle operation to dispatched inside a route. */

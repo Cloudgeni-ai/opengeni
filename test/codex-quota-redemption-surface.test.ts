@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { moduleSource } from "../apps/api/test/helpers/module-source";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 const repo = join(import.meta.dir, "..");
 
@@ -65,7 +65,7 @@ describe("Codex quota human-only reset-credit surface", () => {
   });
 
   test("the mutation exists only at the API route and bespoke browser API seam", async () => {
-    const route = moduleSource("routes/codex");
+    const route = moduleSource("apps/api/src/routes/codex");
     const browser = await readFile(join(repo, "apps/web/src/api.ts"), "utf8");
     expect(route).toContain("consumeCodexRateLimitResetCredit");
     expect(route).toContain("/reset-credits/prepare");

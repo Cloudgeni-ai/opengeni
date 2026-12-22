@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { negotiateCapabilities } from "@opengeni/runtime/sandbox";
-import { moduleSource } from "./helpers/module-source";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 // P1.4 route-discipline guards for the API-direct viewer + capability-negotiation
 // routes (a complement to the real-DB lifecycle test, which needs docker):
@@ -16,7 +16,7 @@ import { moduleSource } from "./helpers/module-source";
 //       SessionCapabilities (every capability present with availability + a
 //       typed reason; cold lease degrades the desktop with lease_cold).
 
-const sessionsRoute = moduleSource("routes/sessions");
+const sessionsRoute = moduleSource("apps/api/src/routes/sessions");
 
 // The four new route registrations, by their app.<method>("…") path literal.
 const NEW_ROUTES = [

@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { moduleSource, sourceUnit } from "./helpers/module-source";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 const repoRoot = join(import.meta.dir, "../../..");
 
 describe("composer submit application boundary", () => {
   test("keeps the HTTP route as an adapter over the public core command", () => {
     const handler = sourceUnit(
-      moduleSource("routes/sessions"),
+      moduleSource("apps/api/src/routes/sessions"),
       'app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/composer-draft/submit"',
     );
 

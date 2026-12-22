@@ -7,7 +7,7 @@ import {
   apiRequestBindingsForIdleTimeout,
   withoutRequestIdleTimeout,
 } from "../src/http/request-idle-timeout";
-import { moduleSource, sourceUnit } from "./helpers/module-source";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 /** A server wired exactly as the API server wires it, with a one-second idle
  * timeout standing in for the production 255 seconds. */
@@ -114,12 +114,12 @@ describe("request idle timeout", () => {
   test("browser and computer action routes run the controller call without it", async () => {
     for (const [module, route, controller] of [
       [
-        "routes/browser-sessions",
+        "apps/api/src/routes/browser-sessions",
         '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions"',
         "withActiveBrowserController(",
       ],
       [
-        "routes/computer-sessions",
+        "apps/api/src/routes/computer-sessions",
         '"/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/actions"',
         "withActiveComputerController(",
       ],

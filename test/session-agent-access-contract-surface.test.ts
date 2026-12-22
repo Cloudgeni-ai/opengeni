@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sessionAuthorizationOperationForHttp } from "../apps/api/src/routes/sessions/http-responses";
-import { moduleFiles, moduleSource, sourceUnit } from "../apps/api/test/helpers/module-source";
+import { moduleFiles, moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 import { FIRST_PARTY_TOOL_AUTHORIZATION } from "@opengeni/contracts";
 import { withFirstPartyToolClient } from "../apps/api/test/helpers/first-party-tool-client";
 
@@ -20,7 +20,7 @@ import { withFirstPartyToolClient } from "../apps/api/test/helpers/first-party-t
 // ---------------------------------------------------------------------------
 
 const repo = join(import.meta.dir, "..");
-const SESSION_ROUTES = "routes/sessions";
+const SESSION_ROUTES = "apps/api/src/routes/sessions";
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 test("exact artifact association reads retain source session authorization", () => {
   expect(
@@ -305,9 +305,7 @@ describe("agent-access scope stays enforced at every session entry point", () =>
 
   test("session routes registered outside the session module call the seam themselves", async () => {
     let found = 0;
-    const sessionModule = new Set(
-      moduleFiles(SESSION_ROUTES).map(({ path }) => `apps/api/src/${path}`),
-    );
+    const sessionModule = new Set(moduleFiles(SESSION_ROUTES).map(({ path }) => path));
     for (const file of await sourceFiles("apps/api/src/routes")) {
       if (sessionModule.has(file)) continue;
       const source = await read(file);
@@ -415,7 +413,10 @@ describe("agent-access scope stays enforced at every session entry point", () =>
   });
 
   test("browser and computer inventories use source-session access for every caller", async () => {
-    for (const module of ["routes/browser-sessions", "routes/computer-sessions"]) {
+    for (const module of [
+      "apps/api/src/routes/browser-sessions",
+      "apps/api/src/routes/computer-sessions",
+    ]) {
       const source = moduleSource(module);
       expect(source).toContain("filterInteractionSessionsForGrant(deps, grant, listed.sessions)");
       expect(source).toContain(

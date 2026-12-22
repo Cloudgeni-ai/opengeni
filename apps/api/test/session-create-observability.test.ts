@@ -16,7 +16,7 @@ import {
   sessionCreationMetadata,
   withSiteSessionOrigin,
 } from "../../../packages/core/src/site-session-origin";
-import { moduleSource } from "./helpers/module-source";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 const parent = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
 
@@ -53,7 +53,7 @@ function observer(end?: Span["end"]) {
 }
 
 function productionRoute() {
-  const source = moduleSource("routes/sessions");
+  const source = moduleSource("apps/api/src/routes/sessions");
   const parsed = parseSync("sessions.ts", source);
   expect(parsed.errors).toEqual([]);
   let handler: any;

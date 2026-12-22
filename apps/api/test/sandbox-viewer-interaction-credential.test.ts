@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AccessGrant } from "@opengeni/contracts";
 import { stampDelegatedHumanAuthorization } from "@opengeni/core";
 import { viewerInteractionAgeFor } from "../src/sandbox/viewer";
-import { moduleSource } from "./helpers/module-source";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 // Interaction a viewer reports may keep a viewer-only box past the idle window
 // (docs/run-lifecycle.md, "Boxes held only by viewers"). Only a person's own
@@ -73,7 +73,7 @@ describe("viewer interaction reports by credential", () => {
   });
 
   test("both viewer routes pass reported interaction through the credential filter", () => {
-    const sessionsRoute = moduleSource("routes/sessions");
+    const sessionsRoute = moduleSource("apps/api/src/routes/sessions");
     expect(
       sessionsRoute.match(
         /viewerInteractionAgeFor\(c\.req\.raw, grant, parsed\.lastInteractionAgeMs\)/g,

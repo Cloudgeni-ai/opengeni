@@ -1,21 +1,22 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const apiSource = join(import.meta.dir, "../../src");
+const repo = join(import.meta.dir, "../../..");
 
 /**
- * The files of one API module: `<path>.ts` and those under `<path>/`. Files
- * whose `register…` functions the entry calls come first, in that order, so a
- * route module reads in the order it registers its routes.
+ * The files of one module, named by its path from the repository root without
+ * `.ts`: `<path>.ts` and those under `<path>/`. Files whose `register…`
+ * functions the entry calls come first, in that order, so a route module reads
+ * in the order it registers its routes.
  */
 export function moduleFiles(path: string): { path: string; text: string }[] {
   const read = (name: string) => ({
     path: name,
-    text: readFileSync(join(apiSource, name), "utf8"),
+    text: readFileSync(join(repo, name), "utf8"),
   });
-  const entry = existsSync(join(apiSource, `${path}.ts`)) ? [read(`${path}.ts`)] : [];
-  const files = existsSync(join(apiSource, path))
-    ? readdirSync(join(apiSource, path), { recursive: true, encoding: "utf8" })
+  const entry = existsSync(join(repo, `${path}.ts`)) ? [read(`${path}.ts`)] : [];
+  const files = existsSync(join(repo, path))
+    ? readdirSync(join(repo, path), { recursive: true, encoding: "utf8" })
         .filter((name) => name.endsWith(".ts"))
         .sort()
         .map((name) => read(join(path, name)))
@@ -26,7 +27,7 @@ export function moduleFiles(path: string): { path: string; text: string }[] {
   return [...entry, ...new Set([...registered, ...files])];
 }
 
-/** The source of one API module as one text, in the order `moduleFiles` gives. */
+/** The source of one module as one text, in the order `moduleFiles` gives. */
 export function moduleSource(path: string): string {
   return moduleFiles(path)
     .map(({ text }) => text)

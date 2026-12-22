@@ -4,7 +4,7 @@ import {
   agentVersionRejectsSecretValues,
   MINIMUM_AGENT_VERSION_FOR_SECRET_VALUES,
 } from "../src/interaction-agent-version";
-import { moduleSource } from "./helpers/module-source";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 describe("agents that predate secret values", () => {
   test("only a known version older than the first supporting release is refused", () => {
@@ -40,8 +40,8 @@ describe("agents that predate secret values", () => {
 
   test("every device dispatch that carries secret values checks the controller first", () => {
     const sources = {
-      computer: moduleSource("routes/computer-sessions"),
-      browser: moduleSource("routes/browser-sessions"),
+      computer: moduleSource("apps/api/src/routes/computer-sessions"),
+      browser: moduleSource("apps/api/src/routes/browser-sessions"),
     };
     const expected = { computer: 2, browser: 1 };
     for (const [name, source] of Object.entries(sources)) {

@@ -11,7 +11,7 @@ import {
   WorkspaceCaptureManifestCache,
   type CaptureStoragePort,
 } from "../src/routes/workspace-capture";
-import { moduleSource } from "./helpers/module-source";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 // M2 capture-read routes. Two layers of coverage, both hermetic:
 //
@@ -24,7 +24,7 @@ import { moduleSource } from "./helpers/module-source";
 //       delegate to, driven with an in-memory storage + fabricated rows — every
 //       branch ({available:false}, inline vs signed, file resolve / marker / 404).
 
-const sessionsRoute = moduleSource("routes/sessions");
+const sessionsRoute = moduleSource("apps/api/src/routes/sessions");
 
 function routeRegex(method: string, path: string): RegExp {
   // Wrap-tolerant: the formatter may break a long registration across lines, so

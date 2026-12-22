@@ -31,7 +31,7 @@ import {
   runConcurrentChannelAReads,
   shouldEvictChannelAHandleAfterError,
 } from "../src/sandbox/channel-a/handle-cache";
-import { moduleSource, sourceUnit } from "./helpers/module-source";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 // P4.4 route-discipline guards for all Channel-A structured-service routes (a
 // complement to the real-box runtime test + the docker e2e). The invariants the
@@ -46,8 +46,8 @@ import { moduleSource, sourceUnit } from "./helpers/module-source";
 //   (4) CORRECT PERMISSION: FS reads/Git ride files:read, FS mutations ride
 //       files:write, Terminal exec + PTY ride terminal:attach.
 
-const sessionsRoute = moduleSource("routes/sessions");
-const channelASeam = moduleSource("sandbox/channel-a");
+const sessionsRoute = moduleSource("apps/api/src/routes/sessions");
+const channelASeam = moduleSource("apps/api/src/sandbox/channel-a");
 
 test("pending synchronous commands preserve their original handle and never refresh/replay", async () => {
   const pending = new SynchronousCommandOutcomeUnknownError(31, {
@@ -855,7 +855,7 @@ describe("ephemeral controller callback replay fence", () => {
   }
 
   test("uncached browser placement carries the persisted ephemeral mode into Channel-A", () => {
-    const route = moduleSource("routes/browser-sessions");
+    const route = moduleSource("apps/api/src/routes/browser-sessions");
     const active = sourceUnit(route, "async function withActiveBrowserControllerReads");
     const uncached = active.slice(active.indexOf("return await withBrowserPlacement("));
     expect(uncached).toContain('browserSessionStorageMode(record.session) !== "ephemeral_context"');

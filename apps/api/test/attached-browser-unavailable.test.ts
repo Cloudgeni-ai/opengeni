@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { ErrorCode, userSetupBlocker } from "@opengeni/contracts";
 import { attachedBrowserUnavailableError } from "../src/attached-browser-viewer";
-import { moduleSource, sourceUnit } from "./helpers/module-source";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 test("a person's Chrome that isn't connected now is a refusal they fix with the Chrome card", () => {
   for (const reason of ["disconnected", "machine_unavailable"] as const) {
@@ -20,7 +20,7 @@ test("a person's Chrome that isn't connected now is a refusal they fix with the 
 
 test("opening a person's Chrome refuses a disconnected profile or offline machine that way", () => {
   const placement = sourceUnit(
-    moduleSource("routes/browser-sessions"),
+    moduleSource("apps/api/src/routes/browser-sessions"),
     "async function withBrowserPlacement",
   );
   expect(placement).toContain('throw attachedBrowserUnavailableError("disconnected")');

@@ -18,7 +18,7 @@ import {
 import { modelPickerBillingClassFor } from "@opengeni/contracts/model-picker-order";
 import { WorkspaceModelCatalogResponse } from "@opengeni/contracts";
 import { isWorkspaceModelAdmissible, resolveWorkspaceModelSelection } from "@opengeni/core";
-import { moduleSource, sourceUnit } from "./helpers/module-source";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 test("client catalog retains configured model logos", () => {
   const model = configuredModels(testSettings())[0]!;
@@ -921,7 +921,7 @@ describe("workspace model catalog route discipline", () => {
     expect(runnable(project(true))).toEqual({ standard: true, fast: true, ultrafast: false });
   });
 
-  const source = moduleSource("routes/workspaces");
+  const source = moduleSource("apps/api/src/routes/workspaces");
 
   test("requires workspace:read before policy or connection reads", () => {
     const handler = sourceUnit(source, 'app.get("/v1/workspaces/:workspaceId/model-catalog"');
