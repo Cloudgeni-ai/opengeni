@@ -488,18 +488,17 @@ async function readSessionListForSubject(
           throw new SessionListCursorExpiredError();
         }
         // Every run passes the page's own predicate before it can hide or count.
-        // The fold reads sessions alone, so a pin is a per-row probe rather
-        // than a join that would keep an automation's runs from an ordered
-        // index walk.
+        // The caller's few pinned chats are read once and compared by id: a
+        // probe per row would make the planner price every run it might read.
         const foldMatching = and(
           ...filters,
           archiveMode === "archived"
             ? sql`true`
-            : sql`not coalesce((
-                select fold_pin.pinned from ${schema.sessionPins} fold_pin
-                where fold_pin.workspace_id = ${schema.sessions.workspaceId}
+            : sql`not ${schema.sessions.id} = any(array(
+                select fold_pin.session_id from ${schema.sessionPins} fold_pin
+                where fold_pin.workspace_id = ${workspaceId}::uuid
                   and fold_pin.subject_id = ${options.subjectId}
-                  and fold_pin.session_id = ${schema.sessions.id}), false)`,
+                  and fold_pin.pinned))`,
         )!;
         // Filters few runs pass (a person, search, ids) find heads from the
         // matching runs; a walk down each automation's newest runs would step
