@@ -313,11 +313,12 @@ describe("a cluster route change recovers like a reconnect", () => {
     expect(fixture.observed).toEqual([1, 2]);
     expect(fixture.streamRecoveries()).toBe(2);
 
-    // A reconnect shares the same generation sequence.
+    // A reconnect shares the same generation sequence; in a cluster a settled,
+    // uncounted catch-up follows it.
     fixture.statuses.push("disconnect");
     fixture.statuses.push("reconnect");
-    await waitFor(() => fixture.observed.length === 3);
-    expect(fixture.observed).toEqual([1, 2, 3]);
+    await waitFor(() => fixture.observed.length === 4);
+    expect(fixture.observed).toEqual([1, 2, 3, 4]);
     expect(fixture.causes).toEqual(["route_change", "route_change", "reconnect"]);
     await fixture.bus.close();
   });
@@ -338,10 +339,71 @@ describe("a cluster route change recovers like a reconnect", () => {
       fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
       fixture.statuses.push("update", { added: ["10.0.0.2:4222"], deleted: [] });
     }
-    await waitFor(() => fixture.observed.length === 1);
-    await Bun.sleep(60);
-    expect(fixture.observed).toEqual([1]);
+    // The window's signal, then one more a settle after the changes inside it.
+    await waitFor(() => fixture.observed.length === 2);
+    await Bun.sleep(80);
+    expect(fixture.observed).toEqual([1, 2]);
     expect(fixture.causes).toEqual(["route_change"]);
+    await fixture.bus.close();
+  });
+
+  test("the last route change is always followed by a full settle", async () => {
+    const fixture = await routeBus();
+    const signalledAt: number[] = [];
+    requireSessionEventDurableFanoutCapability(fixture.bus).subscribeRecovery(() =>
+      signalledAt.push(performance.now()),
+    );
+    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
+    // The route comes back just before the first window (20 ms) closes.
+    await Bun.sleep(15);
+    fixture.statuses.push("update", { added: ["10.0.0.2:4222"], deleted: [] });
+    await Bun.sleep(0);
+    const restoredAt = performance.now();
+    await waitFor(() => signalledAt.length === 2);
+    await Bun.sleep(60);
+    expect(signalledAt).toHaveLength(2);
+    expect(signalledAt[1]! - restoredAt).toBeGreaterThanOrEqual(19);
+    await fixture.bus.close();
+  });
+
+  test("a reconnect in a cluster catches up at once and again once settled", async () => {
+    const fixture = await routeBus();
+    fixture.statuses.push("disconnect");
+    // The new server's INFO drops the old server before the reconnect status.
+    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.1:4222"] });
+    fixture.statuses.push("reconnect");
+    await waitFor(() => fixture.observed.length === 1);
+    expect(fixture.streamRecoveries()).toBe(1);
+    await waitFor(() => fixture.observed.length === 2);
+    await Bun.sleep(60);
+    expect(fixture.observed).toEqual([1, 2]);
+    // One reconnect, counted once, and no route-change warning for it.
+    expect(fixture.causes).toEqual(["reconnect"]);
+    expect(fixture.warnings.map((warning) => warning.message)).not.toContain(
+      "NATS cluster routes changed; catching up from durable state",
+    );
+    await fixture.bus.close();
+
+    // A single server gets the immediate catch-up only.
+    const standalone = await routeBus({});
+    standalone.statuses.push("disconnect");
+    standalone.statuses.push("reconnect");
+    await waitFor(() => standalone.observed.length === 1);
+    await Bun.sleep(60);
+    expect(standalone.observed).toEqual([1]);
+    await standalone.bus.close();
+  });
+
+  test("a route change pending at a reconnect keeps its count on the follow-up", async () => {
+    const fixture = await routeBus();
+    fixture.statuses.push("update", { added: [], deleted: ["10.0.0.2:4222"] });
+    await Bun.sleep(0);
+    fixture.statuses.push("disconnect");
+    fixture.statuses.push("reconnect");
+    await waitFor(() => fixture.observed.length === 2);
+    await Bun.sleep(60);
+    expect(fixture.observed).toEqual([1, 2]);
+    expect(fixture.causes).toEqual(["reconnect", "route_change"]);
     await fixture.bus.close();
   });
 

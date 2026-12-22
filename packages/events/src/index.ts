@@ -324,8 +324,10 @@ export const NATS_RECOVERIES_METRIC = "opengeni_nats_recoveries_total";
  * A server announces a new route to its clients right after it sends its own
  * subscription interest over it, but the peer applies that interest a moment
  * later; catching up after the settle covers anything published before then.
- * It also bounds route-change recoveries to one per process per second when a
- * route flaps.
+ * The same applies to a reconnect in a cluster: the new server passes the
+ * client's subscriptions to its peers asynchronously, so a settled catch-up
+ * follows the immediate one. Every change gets a catch-up at least this long
+ * after it, and a flapping route still causes at most one per this interval.
  */
 export const NATS_ROUTE_RECOVERY_SETTLE_MS = 1_000;
 
@@ -811,7 +813,8 @@ export async function createNatsEventBus(
   const reconnectSubscribers = new Set<(generation: number) => void>();
   const requestObservers = new Set<(status: Status) => void>();
   const requestRecoveries = new Set<() => void>();
-  const signalRecovery = (cause: NatsRecoveryCause) => {
+  // `counted` is false for the settled follow-up of a recovery already counted.
+  const signalRecovery = (cause: NatsRecoveryCause, counted = true) => {
     if (closing) return;
     recoveryGeneration += 1;
     for (const subscriber of reconnectSubscribers) {
@@ -833,23 +836,42 @@ export async function createNatsEventBus(
         // A resend failure settles its own request.
       }
     }
+    if (!counted) return;
     try {
       options.onRecovery?.({ cause });
     } catch {
       // A metrics sink must never affect recovery.
     }
   };
-  // A route change is signalled once it settles (see NATS_ROUTE_RECOVERY_SETTLE_MS);
-  // changes inside that window share one signal.
+  // Settled recoveries (see NATS_ROUTE_RECOVERY_SETTLE_MS): changes inside one
+  // window share its signal, and a change after the window opened earns one
+  // more signal a full settle later, so the last change is always covered.
   const routeRecoverySettleMs = options.routeRecoverySettleMs ?? NATS_ROUTE_RECOVERY_SETTLE_MS;
   let routeRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  const scheduleRouteRecovery = () => {
-    if (closing || routeRecoveryTimer) return;
+  // The cause to count when the timer fires; undefined is an uncounted follow-up.
+  let settledCause: NatsRecoveryCause | undefined;
+  let changedDuringSettle = false;
+  const armSettledRecovery = () => {
     routeRecoveryTimer = setTimeout(() => {
       routeRecoveryTimer = null;
-      signalRecovery("route_change");
+      const cause = settledCause;
+      settledCause = undefined;
+      signalRecovery(cause ?? "route_change", cause !== undefined);
+      if (changedDuringSettle && !closing) {
+        changedDuringSettle = false;
+        armSettledRecovery();
+      }
     }, routeRecoverySettleMs);
     (routeRecoveryTimer as { unref?: () => void }).unref?.();
+  };
+  const scheduleSettledRecovery = (cause?: NatsRecoveryCause) => {
+    if (closing) return;
+    settledCause ??= cause;
+    if (routeRecoveryTimer) {
+      changedDuringSettle = true;
+      return;
+    }
+    armSettledRecovery();
   };
   let warnedUnadvertisedCluster = false;
   const checkClusterAdvertisement = () => {
@@ -878,18 +900,34 @@ export async function createNatsEventBus(
     }
     if (type === "reconnect") {
       checkClusterAdvertisement();
+      // The immediate catch-up covers any settled recovery still pending; a
+      // genuine route change in it keeps its count on the follow-up.
+      if (routeRecoveryTimer) {
+        clearTimeout(routeRecoveryTimer);
+        routeRecoveryTimer = null;
+      }
+      const pendingCause = settledCause;
+      settledCause = undefined;
+      changedDuringSettle = false;
       signalRecovery("reconnect");
+      // In a cluster, catch up once more after the new server has passed this
+      // client's subscriptions to its peers.
+      if ((nc.info as { cluster?: unknown } | undefined)?.cluster || pendingCause) {
+        scheduleSettledRecovery(pendingCause);
+      }
     } else if (type === "update") {
       const update = status.data as { added?: unknown; deleted?: unknown } | undefined;
       const added = Array.isArray(update?.added) ? update.added.length : 0;
       const deleted = Array.isArray(update?.deleted) ? update.deleted.length : 0;
-      if (added + deleted > 0) {
+      // While this client reconnects, the new server's list is not a route
+      // change: the reconnect's own catch-up and settled follow-up cover it.
+      if (added + deleted > 0 && disconnectedSince === null) {
         warn("NATS cluster routes changed; catching up from durable state", {
           label: "event-bus",
           serversAdded: added,
           serversRemoved: deleted,
         });
-        scheduleRouteRecovery();
+        scheduleSettledRecovery("route_change");
       }
     }
   });
@@ -1065,6 +1103,7 @@ export async function createNatsEventBus(
         clearTimeout(routeRecoveryTimer);
         routeRecoveryTimer = null;
       }
+      changedDuringSettle = false;
       reconnectSubscribers.clear();
       requestRecoveries.clear();
       await nc.drain();

@@ -13,6 +13,8 @@ let durableEvents: SessionEvent[] = [];
 const durableReads: Array<{ after: number; limit: number }> = [];
 let durableControlEvents: WorkspaceControlEvent[] = [];
 const durableControlReads: Array<{ after: number; limit: number }> = [];
+// When set, fake control reads wait for it (after being recorded).
+let controlReadGate: Promise<void> | null = null;
 let interactionRevisionState = { revision: 0, updatedAt: null as Date | null };
 let interactionRevisionReads = 0;
 
@@ -118,6 +120,7 @@ mock.module("@opengeni/db", () => ({
       return await realListWorkspaceControlEvents(db as never, workspaceId, after, limit);
     }
     durableControlReads.push({ after, limit });
+    if (controlReadGate) await controlReadGate;
     return durableControlEvents.filter((candidate) => candidate.sequence > after).slice(0, limit);
   },
   getWorkspaceInteractionRevisionState: async (
@@ -1078,6 +1081,68 @@ test("workspace-control SSE catches up a dropped tail when the bus recovers", as
 
   await reader.cancel();
   expect(recoveryReleased).toBe(1);
+});
+
+test("workspace-control recovery waits for bootstrap, and a burst during a catch-up runs once more", async () => {
+  durableControlEvents = [controlEvent(1)];
+  durableControlReads.length = 0;
+  let recover: ((generation: number) => void) | null = null;
+  const bus = sessionEventBus({ subscribeWorkspaceControl: async () => () => {} }, (listener) => {
+    recover = listener;
+    return () => {};
+  });
+  let openGate = () => {};
+  controlReadGate = new Promise<void>((resolve) => (openGate = resolve));
+  try {
+    const response = await sseWorkspaceControlStream(
+      fakeDb as never,
+      bus,
+      WORKSPACE_ID,
+      0,
+      new AbortController().signal,
+      { ...allControl, heartbeatIntervalMs: 1_000, stallTimeoutMs: 100 },
+    );
+    const reader = response.body!.getReader();
+    // A recovery during the bootstrap replay does not read alongside it...
+    await waitFor(() => durableControlReads.length === 1);
+    recover!(1);
+    await Bun.sleep(20);
+    expect(durableControlReads).toEqual([{ after: 0, limit: 100 }]);
+    controlReadGate = null;
+    openGate();
+    expect((await readControlEvents(reader, 1)).map((entry) => entry.sequence)).toEqual([1]);
+    // Keep reading, so delivery is never held back by the test.
+    const nextEvent = readControlEvents(reader, 1);
+    // ...it runs once, after bootstrap.
+    await waitFor(() => durableControlReads.length === 2);
+    expect(durableControlReads[1]).toEqual({ after: 1, limit: 100 });
+
+    // Recoveries while a catch-up is reading merge into one more pass.
+    controlReadGate = new Promise<void>((resolve) => (openGate = resolve));
+    recover!(2);
+    await waitFor(() => durableControlReads.length === 3);
+    recover!(3);
+    recover!(4);
+    await Bun.sleep(20);
+    expect(durableControlReads).toHaveLength(3);
+    durableControlEvents = [controlEvent(1), controlEvent(2)];
+    controlReadGate = null;
+    openGate();
+    expect((await nextEvent).map((entry) => entry.sequence)).toEqual([2]);
+    await waitFor(() => durableControlReads.length === 4);
+    await Bun.sleep(30);
+    // The blocked pass delivered event 2; recoveries 3 and 4 made one more.
+    expect(durableControlReads).toEqual([
+      { after: 0, limit: 100 },
+      { after: 1, limit: 100 },
+      { after: 1, limit: 100 },
+      { after: 2, limit: 100 },
+    ]);
+    await reader.cancel();
+  } finally {
+    controlReadGate = null;
+    openGate();
+  }
 });
 
 test("workspace-control live fanout rechecks durable actor visibility and never forwards a private bus payload", async () => {

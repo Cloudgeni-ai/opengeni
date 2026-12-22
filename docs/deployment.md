@@ -4915,11 +4915,13 @@ without disconnecting anyone. The overlay has servers advertise their peers
 (`noAdvertise: false`) with one route connection per peer (`pool_size: -1`),
 so each server tells its clients when a route to a peer is lost or restored.
 The API and workers then catch up from Postgres exactly as after a reconnect:
-open session and workspace streams replay what they missed, machine op
-streams re-attach and pending control requests are resent. Each catch-up
-counts in `opengeni_nats_recoveries_total` by `cause` (`reconnect` or
-`route_change`). A clustered server that hides its peers is logged once as a
-warning, because route loss would then go unnoticed.
+open session and workspace streams replay what they missed, agent session
+waits re-check, machine op streams re-attach and pending control requests are
+resent. A second catch-up follows a second after the last route change or
+reconnect, once the servers have exchanged subscriptions. Each route change or
+reconnect counts once in `opengeni_nats_recoveries_total` by `cause`
+(`reconnect` or `route_change`). A clustered server that hides its peers is
+logged once as a warning, because route loss would then go unnoticed.
 
 Run an Opengeni release that includes route-change recovery before applying
 the overlay. Switching between one server and three restarts NATS once;
