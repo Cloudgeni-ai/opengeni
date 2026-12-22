@@ -432,7 +432,7 @@ selection/pin/lease · failure + settlement · durable wait/recovery · status s
 Note: `subscription-pool-access.ts` registers **no routes**; it only holds the helpers above.
 
 ##### EP-S01 — Codex workspace connect (device code)
-- Consumer: web `useCodexSubscriptions` (`apps/web/src/components/codex-connection.tsx:701`), SDK `codexConnectStart/Poll` (`packages/sdk/src/client.ts:9324`, `:9332`).
+- Consumer: web `useCodexSubscriptions` (`apps/web/src/components/codex-connection.tsx:701`), SDK `codexConnectStart/Poll` (`packages/sdk/src/client/subscription-accounts.ts`).
 - Providers: Codex.
 - Routes:
 
@@ -677,7 +677,7 @@ Background facts:
 
 #### SDK, React and web
 
-##### EP-S26 — SDK (`packages/sdk/src/client.ts`, types in `packages/sdk/src/types.ts`)
+##### EP-S26 — SDK (`packages/sdk/src/client/subscription-accounts.ts`, types in `packages/sdk/src/types/subscription-accounts.ts`)
 
 | Area | Codex | Claude | SuperGrok |
 |---|---|---|---|
@@ -1176,7 +1176,7 @@ Where the code is:
 - Call site: `turncap.ts:479-532`, once per `selectCodexTurnCapacity` (proactive admission only), after the lease is acquired and the selection receipt written.
 - Payload builder and publisher: removed (`publishCodexFleetShadowDecisionV1`, `buildCodexFleetShadowPayloadV1`, `compareDecision`).
 - Pure policy, record and replay: `packages/contracts/src/codex-fleet-policy.ts` (`createCodexFleetReplayRecordV1` `277`, `replayCodexFleetDecisionV1` `298`, `readCodexFleetReplayRecordV1` `338`, `evaluateCodexFleetDecisionV1` `391`, `DEFAULT_CODEX_FLEET_POLICY_V1` `161`).
-- Persistence: the attempt-fenced `eventing.publish` (session event, workspace RLS); SDK type at `packages/sdk/src/types.ts:2217`; a React timeline projection. Tests: `packages/contracts/test/codex-fleet-policy.test.ts`, `packages/db/test/codex-fleet-shadow-events.test.ts`. The repo has no offline replay script or job; `replayCodexFleetDecisionV1` is only called from tests.
+- Persistence: the attempt-fenced `eventing.publish` (session event, workspace RLS); SDK type at `packages/sdk/src/types/session-event-payloads.ts`; a React timeline projection. Tests: `packages/contracts/test/codex-fleet-policy.test.ts`, `packages/db/test/codex-fleet-shadow-events.test.ts`. The repo has no offline replay script or job; `replayCodexFleetDecisionV1` is only called from tests.
 
 What it records (`CodexFleetShadowPayloadV1`):
 

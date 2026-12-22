@@ -155,7 +155,7 @@ const organizationMcpSurfaceFiles = new Set([
   "apps/web/src/dev/ui-kit/sections/page-connected-agents.tsx",
   // The auto-connect resource and audience name the organization MCP endpoint.
   "packages/contracts/src/mcp-auto-connect.ts",
-  "packages/sdk/src/client.ts",
+  "packages/sdk/src/client/organization-connectors.ts",
   "packages/sdk/src/site-browser-runtime.gen.ts",
   // Opengeni's organization MCP endpoint added as a remote MCP server.
   "packages/runtime/test/calling-workspace-prepare.test.ts",
@@ -281,7 +281,7 @@ function runtimeLoader(file: string): RuntimeLoader | null {
 
 const billingPortalSurfaceFiles = new Set([
   "apps/api/src/routes/billing.ts",
-  "packages/sdk/src/client.ts",
+  "packages/sdk/src/client/billing.ts",
   // Generated browser distribution of the canonical SDK client.
   "packages/sdk/src/site-browser-runtime.gen.ts",
   "packages/sdk/test/client-coverage.test.ts",

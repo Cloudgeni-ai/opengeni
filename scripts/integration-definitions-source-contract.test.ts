@@ -61,7 +61,10 @@ test("Integration Definitions are the only production identity for API integrati
     join(repositoryRoot, "apps/api/src/routes/api-integrations.ts"),
     "utf8",
   );
-  const sdkClient = readFileSync(join(repositoryRoot, "packages/sdk/src/client.ts"), "utf8");
+  const sdkClient = readFileSync(
+    join(repositoryRoot, "packages/sdk/src/client/integrations.ts"),
+    "utf8",
+  );
 
   expect(definitions).toContain("export interface IntegrationDefinition");
   expect(definitions).toContain("CORE_INTEGRATION_DEFINITIONS");
