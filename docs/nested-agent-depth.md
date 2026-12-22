@@ -126,7 +126,7 @@ that policy.
 
 Canonical implementation: `packages/contracts/src/index.ts`,
 `packages/db/src/schema.ts`, `packages/db/src/sessions/spawn-depth.ts`,
-`packages/core/src/domain/sessions.ts`,
-`packages/core/src/domain/scheduled-tasks.ts`,
+`packages/core/src/domain/sessions/`,
+`packages/core/src/domain/scheduled-tasks/`,
 `apps/api/src/routes/sessions.ts`, `apps/api/src/mcp/server.ts`, and
-`apps/worker/src/activities/scheduled-tasks.ts`.
+`apps/worker/src/activities/scheduled-tasks/`.

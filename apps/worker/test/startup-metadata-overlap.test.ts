@@ -5,20 +5,18 @@ import {
   TurnOperationCancelledError,
   waitForTurnOperation,
 } from "../src/activities/agent-turn/sandbox-provision";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 // Execute the production declarations with held I/O, not a second concurrency
 // implementation. The placement check pins the authority and history boundaries.
-const source = readFileSync(
-  new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-  "utf8",
-);
+const source = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
 const start = source.indexOf("const canUseChainRead =");
 const end = source.indexOf("const selectedFirstPartyMcpTools", start);
 if (start < 0 || end < 0) throw new Error("Missing startup metadata stage");
 // The stage reads the personal Skill index under this module-level bound.
-const personalSkillBound = /^const PERSONAL_SKILL_MARKDOWN_MAX_BYTES = [^;\n]+;$/mu.exec(
-  source,
-)?.[0];
+const personalSkillBound = /^(?:export )?const PERSONAL_SKILL_MARKDOWN_MAX_BYTES = [^;\n]+;$/mu
+  .exec(source)?.[0]
+  .replace(/^export /u, "");
 if (!personalSkillBound) throw new Error("Missing personal Skill index bound");
 
 type StageOptions = {

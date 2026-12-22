@@ -120,7 +120,7 @@ The database helper:
 | Semantic activity finalization | `packages/db/src/database.ts` — session activity gate | Preserve initially; optimize independently |
 | Event constraints and indexes | `packages/db/src/schema.ts` — `sessionEvents` | Add head/outbox schemas without weakening existing uniqueness |
 | PostgreSQL migrations | `packages/db/drizzle/` | Add FORCE-RLS head, policies, functions, outbox, and bounded backfill |
-| Append latency metric | `apps/worker/src/observability-metrics.ts` | Add pool, phase, lock, parity, and outbox metrics |
+| Append latency metric | `apps/worker/src/observability-metrics/` | Add pool, phase, lock, parity, and outbox metrics |
 | Lock-order regression coverage | `packages/db/test/session-event-lock-order.test.ts` | Extend for narrow head and control cutover races |
 
 ### Canonical lock order

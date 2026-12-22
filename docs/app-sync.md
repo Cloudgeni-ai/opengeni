@@ -18,7 +18,7 @@ automation, and every run is an ordinary `scheduled_task_runs` row, so it shows
 in the automation's run history with its status, error and a `syncSummary`
 (`received`, `written`, `skipped`, `truncated`, `pages`, `removed`, `people`).
 
-- The worker's scheduled-task dispatch (`apps/worker/src/activities/scheduled-tasks.ts`)
+- The worker's scheduled-task dispatch (`apps/worker/src/activities/scheduled-tasks/`)
   records the run and enqueues it in `app_sync_queue`, returning
   `handed_off`. It starts no session and no model.
 - The API's sync executor (`apps/api/src/app-sync/service.ts`,

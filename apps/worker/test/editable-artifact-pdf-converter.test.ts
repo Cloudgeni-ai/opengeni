@@ -571,17 +571,16 @@ type MutableJob = {
         -readonly [
           K in keyof NonNullable<ClaimedEditableArtifactConversion["source"]>
         ]: K extends "result"
-          ?
-              | {
-                  -readonly [
-                    R in keyof NonNullable<
-                      NonNullable<ClaimedEditableArtifactConversion["source"]>["result"]
-                    >
-                  ]: NonNullable<
+          ? | {
+                -readonly [
+                  R in keyof NonNullable<
                     NonNullable<ClaimedEditableArtifactConversion["source"]>["result"]
-                  >[R];
-                }
-              | null
+                  >
+                ]: NonNullable<
+                  NonNullable<ClaimedEditableArtifactConversion["source"]>["result"]
+                >[R];
+              }
+            | null
           : NonNullable<ClaimedEditableArtifactConversion["source"]>[K];
       }
     | null;

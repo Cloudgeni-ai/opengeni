@@ -30,6 +30,7 @@ import {
   sandboxLifecycleTaskQueue,
   SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
 } from "../src/sandbox-reaper-contract";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 describe("sandbox reaper per-box timeout contract", () => {
   test("normal captures use the short per-box activity", () => {
@@ -124,18 +125,15 @@ describe("sandbox reaper per-box timeout contract", () => {
   });
 
   test("every lifecycle caller reaches both deadline-aware database wait loops", () => {
-    const callerFiles = [
-      "../../../packages/core/src/sandbox/routing.ts",
-      "../src/sandbox-routing.ts",
-      "../src/sandbox-resume.ts",
-      "../src/activities/rig-verification.ts",
-      "../src/activities/agent-turn/sandbox-runtime.ts",
-      "../../../apps/api/src/sandbox/channel-a.ts",
-      "../../../apps/api/src/sandbox/viewer.ts",
-    ];
-    const callerSources = callerFiles.map((path) =>
-      readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8"),
-    );
+    const callerSources = [
+      "packages/core/src/sandbox/routing",
+      "apps/worker/src/sandbox-routing",
+      "apps/worker/src/sandbox-resume",
+      "apps/worker/src/activities/rig-verification",
+      "apps/worker/src/activities/agent-turn/sandbox-runtime",
+      "apps/api/src/sandbox/channel-a",
+      "apps/api/src/sandbox/viewer",
+    ].map(moduleSource);
     const waitCallCount = callerSources.reduce(
       (count, source) =>
         count + (source.match(/captureWaitMs: sandboxLifecycleTransitionWaitMs\(/gu)?.length ?? 0),
@@ -267,10 +265,7 @@ describe("sandbox reaper per-box timeout contract", () => {
       fileURLToPath(new URL("../src/internal-maintenance.ts", import.meta.url)),
       "utf8",
     );
-    const activitySource = readFileSync(
-      fileURLToPath(new URL("../src/activities/sandbox-lease.ts", import.meta.url)),
-      "utf8",
-    );
+    const activitySource = moduleSource("apps/worker/src/activities/sandbox-lease");
 
     expect(SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS).toBe(5 * 60_000);
     expect(SANDBOX_REAPER_ACTIVITY_HEARTBEAT_INTERVAL_MS).toBe(5_000);

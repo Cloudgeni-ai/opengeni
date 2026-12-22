@@ -187,6 +187,7 @@ import {
   prepareHistoryWithStartupPhase,
 } from "../src/activities/agent-turn/stream-attempt";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
+import { moduleSource } from "@opengeni/testing/module-source";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();
 
@@ -194,9 +195,9 @@ const OPENAI_RESPONSES_RAW_MODEL_EVENT_SOURCE = "openai-responses";
 
 describe("approval RunState materialization boundary", () => {
   test("ordinary agent turns never read or decode the approval blob", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/run.ts", import.meta.url),
-    ).text();
+    const source = ["run", "provider-requests", "sandbox-file-delivery"]
+      .map((name) => moduleSource(`apps/worker/src/activities/agent-turn/${name}`))
+      .join("\n");
     const streamSource = await Bun.file(
       new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
     ).text();
@@ -1489,9 +1490,7 @@ describe("turn exact-content boundaries", () => {
       closedFailureAdmission,
     );
 
-    const failureSource = await Bun.file(
-      new URL("../src/activities/agent-turn/failure-settlement.ts", import.meta.url),
-    ).text();
+    const failureSource = moduleSource("apps/worker/src/activities/agent-turn/failure-settlement");
     const failureClassifier = failureSource.indexOf("const earlyDefinitionMismatch =");
     // Early setup exhaustion has no event sink; inspect the final common
     // eventing path rather than its earlier typed Temporal failure branch.
@@ -4141,9 +4140,7 @@ describe("lazy sandbox provisioner single-flight", () => {
       establishCallAt,
     );
     const lazyBindAt = source.indexOf("await bindLazySandboxProvisioner(", toolsCallAt);
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const toolsAt = toolsSource.indexOf('phase: "tools"');
     const provisionerAt = establishSource.indexOf(
       "sandboxState.turnSandboxProvisioner = createTurnSandboxProvisioner<ResumedTurnSandbox>",
@@ -4181,9 +4178,7 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("personal-connection membership uses named live-authority, not a bare grant join", async () => {
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     expect(toolsSource).toContain("namedSubjectHasLiveWorkspaceAuthority");
     expect(toolsSource).not.toContain("getWorkspaceGrant");
   });
@@ -4199,9 +4194,7 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("lazy tool readiness installs its rejection handler before publishing the promise", async () => {
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const readinessAt = toolsSource.indexOf(
       "const toolPreparationReady = eventing.preparedTools.ready.then",
     );

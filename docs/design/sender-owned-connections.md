@@ -39,7 +39,7 @@ selection does not imply an account connection.
   work identity.
 - `packages/db/src/connection-authority.ts` and the existing accepted-turn
   connection resolver: database ownership, membership, and live-use checks.
-- `packages/core/src/domain/scheduled-tasks.ts`: causal creator identity and
+- `packages/core/src/domain/scheduled-tasks/`: causal creator identity and
   material-update checks. Personal schedule ownership must also cover every
   mutation entry point, rather than only edits that preserve captured grants.
 - `inheritConnectedMcpServers` and the workspace default editor: automatic

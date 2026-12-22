@@ -198,21 +198,19 @@ function isConnectionAuthenticationSqlState(sqlState: string | null): boolean {
 function retryablePersistenceFailureCode(
   sqlState: string | null,
 ): PostClaimDatabaseRecoveryDetail["code"] | null {
-  if (
-    !(
-      sqlState === null ||
-      sqlState.startsWith("08") ||
-      isConnectionAuthenticationSqlState(sqlState) ||
-      isRetryablePersistenceSqlState(sqlState) ||
-      sqlState.startsWith("53") ||
-      sqlState === "55P03" ||
-      sqlState === "57014" ||
-      sqlState === "57P01" ||
-      sqlState === "57P02" ||
-      sqlState === "57P03" ||
-      sqlState.startsWith("58")
-    )
-  ) {
+  if (!(
+    sqlState === null ||
+    sqlState.startsWith("08") ||
+    isConnectionAuthenticationSqlState(sqlState) ||
+    isRetryablePersistenceSqlState(sqlState) ||
+    sqlState.startsWith("53") ||
+    sqlState === "55P03" ||
+    sqlState === "57014" ||
+    sqlState === "57P01" ||
+    sqlState === "57P02" ||
+    sqlState === "57P03" ||
+    sqlState.startsWith("58")
+  )) {
     return null;
   }
   return databaseFailureCode(sqlState);

@@ -6349,7 +6349,7 @@ history keeps their markers, and user attachments and native
 `computer_call_result` screenshots are not affected; Opengeni's own
 `interaction__browser_*` and `interaction__computer_*` screenshots are function
 results and are omitted like any other
-(`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots.ts`).
+(`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots/history-omission.ts`).
 
 Recording excerpts (`recording_audio` and `recording_frames`, see
 [recordings](recordings.md#recordings-for-the-chats-agent)) use the same

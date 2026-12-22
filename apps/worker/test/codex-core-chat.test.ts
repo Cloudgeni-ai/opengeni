@@ -2711,7 +2711,7 @@ describe("core Codex lease-busy chain", () => {
   });
 });
 
-describe("run.ts records Codex response completion", () => {
+describe("a turn records Codex response completion", () => {
   test("only a completed call is recorded", () => {
     const providerTurn: { lastCodexResponseCompletedAt?: number | null } = {
       lastCodexResponseCompletedAt: null,
@@ -2725,7 +2725,7 @@ describe("run.ts records Codex response completion", () => {
 
   test("the Codex request context's diagnostic handler records it", async () => {
     const source = await Bun.file(
-      new URL("../src/activities/agent-turn/run.ts", import.meta.url),
+      new URL("../src/activities/agent-turn/provider-requests/codex.ts", import.meta.url),
     ).text();
     // The Codex request context is the first diagnostic handler after it is
     // declared; it must hand every diagnostic event to the recorder.

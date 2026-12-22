@@ -18,6 +18,7 @@ import {
   checkpointHistoryBeforeProviderDispatch,
 } from "../src/activities/agent-turn/provider-dispatch-barrier";
 import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors/sandbox-failures";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 function routedSession() {
   let pointer = { activeSandboxId: null as string | null, activeEpoch: 0 };
@@ -268,9 +269,7 @@ describe("provider dispatch history barrier", () => {
   });
 
   test("wires the barrier before generic and native provider started audits", async () => {
-    const runSource = await Bun.file(
-      new URL("../src/activities/agent-turn/run.ts", import.meta.url),
-    ).text();
+    const requestSource = moduleSource("apps/worker/src/activities/agent-turn/provider-requests");
     const streamSource = await Bun.file(
       new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
     ).text();
@@ -287,14 +286,19 @@ describe("provider dispatch history barrier", () => {
     expect(genericBarrier).toBeGreaterThan(genericCallback);
     expect(genericAudit).toBeGreaterThan(genericBarrier);
 
-    const nativeCallbacks = [...runSource.matchAll(/onModelRequestEvent: async \(event\) => \{/gu)];
+    const nativeCallbacks = [
+      ...requestSource.matchAll(/onModelRequestEvent: async \(event\) => \{/gu),
+    ];
     expect(nativeCallbacks).toHaveLength(2);
     for (const callback of nativeCallbacks) {
       const callbackAt = callback.index!;
-      const nextCallbackAt = runSource.indexOf("onModelRequestEvent: async", callbackAt + 1);
-      const callbackEnd = nextCallbackAt === -1 ? runSource.length : nextCallbackAt;
-      const barrierAt = runSource.indexOf("await checkpointBeforeProviderDispatch();", callbackAt);
-      const auditAt = runSource.indexOf(
+      const nextCallbackAt = requestSource.indexOf("onModelRequestEvent: async", callbackAt + 1);
+      const callbackEnd = nextCallbackAt === -1 ? requestSource.length : nextCallbackAt;
+      const barrierAt = requestSource.indexOf(
+        "await checkpointBeforeProviderDispatch();",
+        callbackAt,
+      );
+      const auditAt = requestSource.indexOf(
         "await publishModelRequestAudit(eventing, event.phase, [",
         callbackAt,
       );
