@@ -9,7 +9,7 @@ import {
   withSessionActivityRlsContext,
 } from "../database";
 import { fromPostgresLosslessText, withLosslessContentWriteVersion } from "../lossless-json";
-import { runnableQueuedTurnSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
+import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import {
   TURN_ADDITION_DELIVERY,
@@ -322,7 +322,7 @@ export async function pendingSteerPromptId(
               turns.id,
               newer.map((row) => row.id),
             ),
-            runnableQueuedTurnSql(owner),
+            notWaitingForMachineOwnerSql(owner),
           ),
         )
     ).map((row) => row.id),

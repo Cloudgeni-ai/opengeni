@@ -12,6 +12,7 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  failSessionWorkBeforeAttemptClaim,
   getActiveSessionHistoryItems,
   getSessionQueueSnapshot,
   getSessionTurn,
@@ -19,7 +20,9 @@ import {
   listOutstandingSessionSystemUpdates,
   mutateSessionControlInTransaction,
   peekSessionWork,
+  requestSessionArchive,
   resolveWaitingSteer,
+  sessionLatestTurnsForSessions,
   steerAgentSessionInTransaction,
   steerQueuedTurnInTransaction,
   submitHumanPromptInTransaction,
@@ -83,14 +86,15 @@ async function fixture(beside?: { accountId: string; workspaceId: string; subjec
   const send = async (
     text: string,
     delivery: "send" | "steer" | "steer_or_send",
-    options: { model?: string; kind?: Kind } = {},
+    options: { model?: string; kind?: Kind; from?: string } = {},
   ) => {
+    const sender = options.from ?? subjectId;
     const accepted = await withWorkspaceSessionActivityRls(client.db, scope.workspaceId, (db) =>
       db.transaction((tx) =>
         submitHumanPromptInTransaction(tx as unknown as typeof db, {
           ...inSession,
-          subjectId,
-          actor,
+          subjectId: sender,
+          actor: { type: "human", subjectId: sender },
           operationKey: crypto.randomUUID(),
           delivery,
           text,
@@ -248,6 +252,53 @@ async function callerAgent(chat: Chat) {
   };
 }
 
+type Refusal = Pick<
+  Parameters<typeof blockSessionWorkBeforeAttemptClaim>[2],
+  "reason" | "sqlState"
+>;
+
+/** Another member of the chat's workspace. */
+async function addMember(chat: Chat): Promise<string> {
+  const subjectId = `user:${crypto.randomUUID()}`;
+  await shared.admin`insert into workspace_memberships
+      (account_id, workspace_id, subject_id, role, permissions)
+    values (${chat.accountId}, ${chat.workspaceId}, ${subjectId}, 'member',
+      '["sessions:read","sessions:control"]'::jsonb)`;
+  return subjectId;
+}
+
+/** Nothing is queued, running or blocked, for any reader that asks. */
+async function expectIdle(chat: Chat, latest: { id: string; status: string }) {
+  expect(await chat.claim()).toBeNull();
+  expect((await peekSessionWork(client.db, chat.workspaceId, chat.sessionId)).kind).not.toBe(
+    "runnable",
+  );
+  const queue = await getSessionQueueSnapshot(client.db, chat.workspaceId, chat.sessionId);
+  expect(queue!.items).toEqual([]);
+  const latestTurns = await withWorkspaceSessionActivityRls(client.db, chat.workspaceId, (db) =>
+    sessionLatestTurnsForSessions(db, chat.workspaceId, [chat.sessionId]),
+  );
+  expect(latestTurns.get(chat.sessionId)).toMatchObject(latest);
+  // Archive asks before it takes along a sub-chat that is still in use. Far
+  // enough ahead, a recent message alone no longer counts as in use.
+  const parent = await fixture(chat);
+  await shared.admin.begin(async (tx) => {
+    // A chat's parent is otherwise fixed when it is created.
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set parent_session_id = ${parent.sessionId}
+      where id = ${chat.sessionId}`;
+  });
+  const archived = await requestSessionArchive(
+    client.db,
+    { ...chat, sessionId: parent.sessionId },
+    new Date(Date.now() + 365 * 24 * 60 * 60 * 1_000),
+  );
+  expect(archived!.sessionIds).toContain(chat.sessionId);
+}
+
+const status = async (chat: Chat, turnId: string) =>
+  (await getSessionTurn(client.db, chat.workspaceId, turnId))!.status;
+
 /** Makes the database refuse chosen turns' claims, as lost membership or a missing grant does. */
 async function refuseClaims(chat: Chat) {
   await shared.admin.unsafe(`
@@ -270,7 +321,9 @@ async function refuseClaims(chat: Chat) {
       await shared.admin`delete from public.test_refused_turns`;
     },
     /** The claim fails, and the worker records the block. */
-    claimIsRefused: async () => {
+    claimIsRefused: async (
+      reason: Refusal = { reason: "database_claim_rejected", sqlState: "42501" },
+    ) => {
       const peek = await peekSessionWork(client.db, chat.workspaceId, chat.sessionId, true);
       if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("Not runnable");
       let failure: unknown = null;
@@ -285,8 +338,7 @@ async function refuseClaims(chat: Chat) {
           workflowId: `session-${chat.sessionId}`,
           attemptId: crypto.randomUUID(),
           fence: peek.admissionFence,
-          reason: "database_claim_rejected",
-          sqlState: "42501",
+          ...reason,
         }),
       ).toMatchObject({ action: "blocked" });
     },
@@ -420,37 +472,183 @@ describe("the newest Steer decides", () => {
     expect(await pending()).toEqual([newer]);
   });
 
-  test("a refused older Steer holds back no newer one, and never runs after it", async () => {
+  const refusals: Refusal[] = [
+    { reason: "initiator_membership_required", sqlState: "OG001" },
+    { reason: "personal_resource_grant_required", sqlState: "OG002" },
+    { reason: "database_claim_rejected", sqlState: "42501" },
+  ];
+  test.each(refusals)(
+    "a refused older Steer is read before the newer one and never runs ($reason)",
+    async (reason) => {
+      const chat = await fixture();
+      const refusal = await refuseClaims(chat);
+      const refused = await chat.send("message-refused", "steer", { model: "old-model" });
+      await refusal.refuse(refused);
+      await refusal.claimIsRefused(reason);
+      // Alone, it is tried again on every explicit recheck.
+      await chat.control("resume");
+      await refusal.claimIsRefused(reason);
+      const newest = await chat.send("message-newest", "steer", { model: "new-model" });
+      expect(await chat.run()).toEqual([
+        { id: newest, model: "new-model", read: ["message-refused", "message-newest"] },
+      ]);
+      expect(await status(chat, refused)).toBe("superseded");
+      const events = await shared.admin`select payload from session_events
+        where turn_id = ${refused} and type = 'turn.superseded'`;
+      expect(events).toHaveLength(1);
+      expect(events.map((event) => event.payload)).toMatchObject([
+        { reason: "steer", targetTurnId: newest, beforeAttempt: true },
+      ]);
+      // Access returning starts nothing.
+      await refusal.restore();
+      await chat.control("resume");
+      await expectIdle(chat, { id: newest, status: "completed" });
+    },
+  );
+
+  test("several refused Steers are read in the order given, between the ones that run", async () => {
     const chat = await fixture();
     const refusal = await refuseClaims(chat);
-    const refused = await chat.send("message-refused", "steer", { kind: "voice" });
+    const refuseNext = async (text: string, kind: Kind) => {
+      const turnId = await chat.send(text, "steer", { kind });
+      await refusal.refuse(turnId);
+      await refusal.claimIsRefused();
+      return turnId;
+    };
+    const refused = [
+      await refuseNext("message-one", "voice"),
+      await refuseNext("message-two", "typed"),
+      await refuseNext("message-three", "voice"),
+    ];
+    // Given last but one: it is read by the turn after it, not before it.
+    const middle = await chat.send("message-four", "steer");
+    await chat.sendNow(refused[1]!);
+    await shared.admin`update session_turns
+      set metadata = metadata || '{"claimRefusal":"refused"}'::jsonb where id = ${refused[1]!}`;
+    const newest = await chat.send("message-five", "steer");
+    expect(await chat.run()).toEqual([
+      {
+        id: newest,
+        model: "default-model",
+        read: ["message-one", "message-three", "message-four", "message-two", "message-five"],
+      },
+    ]);
+    for (const turnId of [...refused, middle])
+      expect(await status(chat, turnId)).toBe("superseded");
+    await expectIdle(chat, { id: newest, status: "completed" });
+  });
+
+  test("another person's refused Steer is read as theirs while they have access", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const member = await addMember(chat);
+    const refused = await chat.send("message-theirs", "steer", { from: member });
+    await refusal.refuse(refused);
+    await refusal.claimIsRefused(refusals[0]);
+    const newest = await chat.send("message-mine", "steer");
+    expect(await chat.run()).toEqual([
+      { id: newest, model: "default-model", read: ["message-theirs", "message-mine"] },
+    ]);
+    expect(await status(chat, refused)).toBe("superseded");
+    await expectIdle(chat, { id: newest, status: "completed" });
+  });
+
+  test.each([
+    { newer: "a person's Steer", agent: false },
+    { newer: "an Agent Steer", agent: true },
+  ])("a refused Steer from someone who left is withdrawn unread by $newer", async ({ agent }) => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const agentSteer = await callerAgent(chat);
+    const member = await addMember(chat);
+    const mine = await chat.send("message-mine", "steer");
+    await refusal.refuse(mine);
+    await refusal.claimIsRefused();
+    const theirs = await chat.send("message-theirs", "steer", { from: member });
+    await refusal.refuse(theirs);
+    await refusal.claimIsRefused();
+    await shared.admin`delete from workspace_memberships where subject_id = ${member}`;
+    if (agent) await agentSteer("newer instruction");
+    else await chat.send("message-newest", "steer");
+    const [answered] = await chat.run();
+    expect(answered!.read).toEqual(agent ? ["message-mine"] : ["message-mine", "message-newest"]);
+    expect(await status(chat, mine)).toBe("superseded");
+    expect(await getSessionTurn(client.db, chat.workspaceId, theirs)).toMatchObject({
+      status: "cancelled",
+      cancelReason: "authority_changed",
+    });
+    const events = await shared.admin`select payload from session_events
+        where turn_id = ${theirs} and type = 'session.queue.changed' order by sequence desc limit 1`;
+    expect(events[0]!.payload).toMatchObject({
+      operation: "delete",
+      turnId: theirs,
+      reason: "authority_changed",
+    });
+    // They come back: nothing runs later.
+    await refusal.restore();
+    await chat.control("resume");
+    await expectIdle(chat, { id: answered!.id, status: "completed" });
+  });
+
+  test("a claim that fails after writing the refused message leaves nothing behind", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const refused = await chat.send("message-refused", "steer");
     await refusal.refuse(refused);
     await refusal.claimIsRefused();
-    // Alone, it is tried again on every explicit recheck.
-    await chat.control("resume");
-    await refusal.claimIsRefused();
-    const middle = await chat.send("message-middle", "steer", { kind: "voice" });
-    const newest = await chat.send("message-newest", "steer", { kind: "voice" });
-    const running = await chat.claim();
-    expect(running!.turn.id).toBe(middle);
-    await chat.settle(running!, "superseded");
+    const newest = await chat.send("message-newest", "steer");
+    const before = await chat.history();
+    // The refused message's history row and receipt come before this row.
+    await shared.admin.unsafe(`
+      create function public.test_crash_claim() returns trigger language plpgsql as $$
+      begin raise exception 'claim crashed' using errcode = 'XX000'; end $$;
+      create trigger test_crash_claim before update of active_turn_id on sessions
+        for each row when (new.id = '${chat.sessionId}' and new.active_turn_id is not null)
+        execute function public.test_crash_claim();`);
+    let failure: unknown = null;
+    await chat.claim().catch((error: unknown) => {
+      failure = error;
+    });
+    expect(failure).not.toBeNull();
+    await shared.admin.unsafe(`drop trigger test_crash_claim on sessions;
+      drop function public.test_crash_claim()`);
+    expect(await chat.history()).toEqual(before);
+    expect(await status(chat, refused)).toBe("queued");
+    // The retry reads it once.
     expect(await chat.run()).toEqual([
-      { id: newest, model: "default-model", read: ["message-middle", "message-newest"] },
+      { id: newest, model: "default-model", read: ["message-refused", "message-newest"] },
     ]);
-    // Access returns: it is still there for the person, but starts nothing.
-    await refusal.restore();
-    expect(await chat.claim()).toBeNull();
-    expect((await peekSessionWork(client.db, chat.workspaceId, chat.sessionId)).kind).not.toBe(
+    await expectIdle(chat, { id: newest, status: "completed" });
+  });
+
+  test("a refused Steer stays refused when the newer one fails before its claim", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const refused = await chat.send("message-refused", "steer");
+    await refusal.refuse(refused);
+    await refusal.claimIsRefused();
+    const failing = await chat.send("message-failing", "steer");
+    expect(
+      await failSessionWorkBeforeAttemptClaim(client.db, chat.workspaceId, {
+        accountId: chat.accountId,
+        sessionId: chat.sessionId,
+        workflowId: `session-${chat.sessionId}`,
+        trigger: { kind: "next" },
+        error: "Agent turn admission failed before attempt claim.",
+        admissionFailure: { disposition: "permanent", code: "claim_invariant" },
+      }),
+    ).toMatchObject({ action: "failed", turnId: failing });
+    expect(await status(chat, refused)).toBe("queued");
+    expect(messages(await chat.history())).toEqual([]);
+    // Nothing newer took effect, so it is next again and runs once it may.
+    expect((await peekSessionWork(client.db, chat.workspaceId, chat.sessionId)).kind).toBe(
       "runnable",
     );
-    const queue = await getSessionQueueSnapshot(client.db, chat.workspaceId, chat.sessionId);
-    expect(queue!.items.map((item) => item.id)).toEqual([refused]);
-    // A later message is not behind it.
-    const later = await chat.send("message-later", "send");
-    expect((await chat.run()).map((turn) => turn.id)).toEqual([later]);
-    // Sending it now makes it the newest direction.
-    await chat.sendNow(refused);
-    expect((await chat.run()).map((turn) => turn.id)).toEqual([refused]);
+    await refusal.restore();
+    expect(await chat.run()).toEqual([
+      { id: refused, model: "default-model", read: ["message-refused"] },
+    ]);
+    await expectIdle(chat, { id: refused, status: "completed" });
   });
 
   test("refused Steers run in the order given once access returns, when nothing newer ran", async () => {
@@ -479,9 +677,16 @@ describe("the newest Steer decides", () => {
     await agentSteer("newer instruction");
     const running = await chat.claim();
     expect(running!.turn.source).toBe("system");
+    const read = (await chat.history()).map(
+      (item) => item.match(/message-refused|newer instruction/)?.[0],
+    );
+    expect(read).toEqual(["message-refused", "newer instruction"]);
+    expect(await status(chat, refused)).toBe("superseded");
     expect(await hasPendingSteerForTurn(client.db, { ...chat, turnId: running!.turn.id })).toBe(
       false,
     );
+    await chat.settle(running!, "completed");
+    await expectIdle(chat, { id: running!.turn.id, status: "completed" });
   });
 
   test("a Steer waiting before a question is still waiting after its answer", async () => {

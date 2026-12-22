@@ -43,19 +43,11 @@ export function inSteerGivenOrder<T extends { given: number | null }>(rows: T[])
 }
 
 /**
- * Set on a queued Steer whose claim was refused (its sender lost access, a
- * grant is missing): `refused` while it is still next, `held` once a newer
- * Steer was claimed past it. A held one stays queued and visible but never
- * starts by itself; sending it now makes it the newest direction again.
+ * Set to `refused` on a queued Steer whose claim was refused (a grant is
+ * missing, its sender lost access). It then yields to any newer Steer that can
+ * run, whose claim reads it first (`selectQueuedSessionClaimBatch`).
  */
 export const CLAIM_REFUSAL_METADATA_KEY = "claimRefusal";
 
-const claimRefusalSql = (): SQL =>
-  sql`coalesce(${schema.sessionTurns.metadata} ->> ${sql.raw(`'${CLAIM_REFUSAL_METADATA_KEY}'`)}, '')`;
-
-export const steerClaimRefusedSql = (): SQL => sql`(${claimRefusalSql()} <> '')`;
-export const steerHeldAfterRefusalSql = (): SQL => sql`(${claimRefusalSql()} = 'held')`;
-
-export function steerHeldAfterRefusal(metadata: unknown): boolean {
-  return (metadata as Record<string, unknown> | null)?.[CLAIM_REFUSAL_METADATA_KEY] === "held";
-}
+export const steerClaimRefusedSql = (): SQL =>
+  sql`(coalesce(${schema.sessionTurns.metadata} ->> ${sql.raw(`'${CLAIM_REFUSAL_METADATA_KEY}'`)}, '') <> '')`;

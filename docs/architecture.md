@@ -1635,13 +1635,22 @@ the next before its first model request. So the newest Steer decides with every
 earlier one in its history, and none runs after it. An Agent Steer follows the
 same rule; one given before a turn that takes no session updates in stays pending
 and runs after it.
-Two kinds of Steer do not hold that order up. One waiting for the personal
-machine's owner is passed over, and its message joins the claimed turn it was
-given before. One refused at claim (its sender lost access, or a grant is
-missing) is marked `metadata.claimRefusal: "refused"` and yields to any newer
-Steer that can run; once one is claimed past it, it is `"held"`: still queued and
-visible, but it starts only if someone sends it now. Refused Steers with nothing
-newer run in order when access returns.
+Two kinds of Steer cannot start, and neither holds that order up: the claim of a
+newer one that can run reads them first, in the order given
+(`earlier-messages.ts`). One waits for the personal machine's owner. The other was
+refused at claim (a grant is missing, its sender lost access) and carries
+`metadata.claimRefusal: "refused"`; reading a message needs none of what refused
+it. Their turns end `superseded` in the claim transaction, like any earlier
+Steer's. A refused Steer whose sender has left the workspace by then is not read:
+its turn ends `cancelled` with reason `authority_changed` and a
+`session.queue.changed` delete, as a Stop ends a waiting message it cannot give
+back. A model, credit or usage limit never refuses a claim; that turn starts and
+enters its capacity wait. When the newer Steer fails for good before its claim,
+nothing newer took effect: the older one stays queued and refused, is next again,
+and runs if access has returned when it is tried. That failure also fails the
+chat, so access returning later does not start it by itself; the next Steer reads
+it first, or someone sends it now. Refused Steers with nothing newer run in order
+when access returns.
 An ownerless current turn (approval, human input, recovery or capacity wait) is
 superseded at once. A live running attempt is not interrupted: Steer writes no
 `session_attempt_interruptions` row, records `deferredUntilModelStep` on the

@@ -18,7 +18,7 @@ import {
   registerSessionWorkflowWakeInTransaction,
 } from "../session-control";
 import { mapEvent } from "./event-rows";
-import { markSteerClaimRefusal, selectQueuedSessionClaimBatch } from "./system-update-batches";
+import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
 import { pendingAgentSteerUpdateId } from "./turn-additions";
 
 /** Park only the exact pre-dispatch snapshot; late failures cannot block new work. */
@@ -117,11 +117,10 @@ export async function blockSessionWorkBeforeAttemptClaim(
               input.sessionId,
             ),
           );
-          await markSteerClaimRefusal(
+          await markSteersRefused(
             tx as unknown as Database,
             workspaceId,
             batch.map((turn) => turn.id),
-            "refused",
           );
         }
         const now = new Date();

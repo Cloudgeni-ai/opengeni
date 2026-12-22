@@ -7,7 +7,7 @@ import {
   isChildLifecycleSystemUpdateKind,
   stableJson,
 } from "@opengeni/contracts";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { automationRunPresentation } from "../automation-run-presentation";
 import { UUID_PATTERN } from "../column-values";
@@ -28,7 +28,6 @@ import {
   inSteerGivenOrder,
   steerClaimRefusedSql,
   steerGivenSequenceSql,
-  steerHeldAfterRefusalSql,
 } from "../steer-order";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscription-core-acceptance-authority";
@@ -573,22 +572,20 @@ export async function planInboxBatch(
 }
 
 /**
- * Record that these queued Steers' claim was refused, or that a newer Steer
- * was claimed past a refused one. The row version stays, so the person's view
- * of the message still sends, edits or removes it.
+ * Record that these queued Steers' claim was refused. The row version stays,
+ * so the person's view of the message still sends, edits or removes it.
  */
-export async function markSteerClaimRefusal(
+export async function markSteersRefused(
   tx: Database,
   workspaceId: string,
   turnIds: string[],
-  refusal: "refused" | "held",
 ): Promise<void> {
   if (turnIds.length === 0) return;
   const turns = schema.sessionTurns;
   await tx
     .update(turns)
     .set({
-      metadata: sql`${turns.metadata} || jsonb_build_object(${CLAIM_REFUSAL_METADATA_KEY}::text, ${refusal}::text)`,
+      metadata: sql`${turns.metadata} || jsonb_build_object(${CLAIM_REFUSAL_METADATA_KEY}::text, 'refused'::text)`,
       updatedAt: new Date(),
     })
     .where(
@@ -596,32 +593,81 @@ export async function markSteerClaimRefusal(
         eq(turns.workspaceId, workspaceId),
         inArray(turns.id, turnIds),
         eq(turns.status, "queued"),
+        // A turn that already started, or belongs to a scheduled run, only
+        // ever ends through its own settlement.
+        isNull(turns.startedAt),
+        isNull(turns.scheduledTaskRunId),
         sql`${turns.metadata} ->> 'delivery' = 'steer'`,
       ),
     );
+}
+
+/** The queued messages one claim takes, in the order the agent reads them. */
+export type QueuedSessionClaim = {
+  /** Read by the claimed turn before its own batch; none of them ever runs. */
+  before: Array<{ turn: typeof schema.sessionTurns.$inferSelect; waitedForMachineOwner: boolean }>;
+  /** The last one is the claimed turn. Empty when there is none to claim. */
+  batch: Array<typeof schema.sessionTurns.$inferSelect>;
+  /** Refused Steers whose sender no longer has access: they end unread. */
+  withdrawn: Array<typeof schema.sessionTurns.$inferSelect>;
+};
+
+/**
+ * Which of these turns' senders are people who left the workspace. Leaving,
+ * suspension and removal all delete the membership row. An API key or service
+ * never has one, so only people count. Read live: access may have come back
+ * since the claim was refused, and a bare refusal does not name its cause.
+ */
+async function turnsWhoseSenderLeft(
+  tx: Database,
+  workspaceId: string,
+  turns: Array<typeof schema.sessionTurns.$inferSelect>,
+): Promise<Set<string>> {
+  const sender = (turn: (typeof turns)[number]): string | null => {
+    const human = turnHuman(turn)?.trim();
+    return human && /^(user|external_user):/.test(human) ? human : null;
+  };
+  const people = [...new Set(turns.map(sender).filter((human) => human !== null))];
+  if (people.length === 0) return new Set();
+  const members = await tx
+    .select({ subjectId: schema.workspaceMemberships.subjectId })
+    .from(schema.workspaceMemberships)
+    .where(
+      and(
+        eq(schema.workspaceMemberships.workspaceId, workspaceId),
+        inArray(schema.workspaceMemberships.subjectId, people),
+      ),
+    );
+  const present = new Set(members.map((member) => member.subjectId));
+  return new Set(
+    turns
+      .filter((turn) => {
+        const human = sender(turn);
+        return human !== null && !present.has(human);
+      })
+      .map((turn) => turn.id),
+  );
 }
 
 /** The session lock must already be held. Shared with pre-claim failure settlement
  * so a failed batch claim is attributed to the same logical turn.
  *
  * On a personal machine, messages from anyone but its owner wait
- * (`machine-owner-wait.ts`): they are never the head. `waiting` returns the
- * ones sent before the owner's claimed head (queued ahead of it, or sent
- * before an owner's Steer that jumped them), oldest first, which that turn
- * takes in as context ahead of its own prompt.
+ * (`machine-owner-wait.ts`): they are never the head. `before` has the ones
+ * sent before the owner's claimed head (queued ahead of it, or sent before an
+ * owner's Steer that jumped them), which that turn takes in as context ahead of
+ * its own prompt.
  *
- * A Steer whose claim was refused does not hold back a newer one that can run:
- * `passedOver` returns the refused Steers older than what this claims, which
- * the claim holds so they never run after it (`CLAIM_REFUSAL_METADATA_KEY`). */
+ * A Steer whose claim was refused (`CLAIM_REFUSAL_METADATA_KEY`) does not hold
+ * back a newer one that can run. Reading a message needs none of what refused
+ * it, so the newer one reads it first, like any older Steer: it is in `before`,
+ * or in `withdrawn` when its sender left. With an empty batch both belong to
+ * the turn that the pending Agent Steer starts. */
 export async function selectQueuedSessionClaimBatch(
   tx: Database,
   session: typeof schema.sessions.$inferSelect,
   pendingAgentSteerId: string | null,
-): Promise<{
-  batch: Array<typeof schema.sessionTurns.$inferSelect>;
-  waiting: Array<typeof schema.sessionTurns.$inferSelect>;
-  passedOver: string[];
-}> {
+): Promise<QueuedSessionClaim> {
   const machineOwner = await sessionMachineOwnerSubject(tx, {
     accountId: session.accountId,
     workspaceId: session.workspaceId,
@@ -653,7 +699,6 @@ export async function selectQueuedSessionClaimBatch(
       from session_turns
       where workspace_id = ${session.workspaceId} and session_id = ${session.id}
         and status = 'queued' and source in ('user', 'api')
-        and not ${steerHeldAfterRefusalSql()}
         and (${pendingAgentSteerId === null} or metadata->>'delivery' = 'steer')
     ), ordered as (
       select *,
@@ -697,21 +742,22 @@ export async function selectQueuedSessionClaimBatch(
     ),
   );
   const claimable = run.filter((_, index) => !yields[index]);
-  const refusedBefore = (last: (typeof run)[number] | undefined) =>
-    run
-      .slice(0, last ? run.indexOf(last) : run.length)
-      .filter((row) => yields[run.indexOf(row)])
-      .map((row) => row.id);
   const head = claimable[0];
-  if (!head) return { batch: [], waiting: [], passedOver: refusedBefore(undefined) };
-  // Waiting messages the claimed turn takes in: those sent before it, or
-  // queued ahead of an ordinary Send.
-  const taken = previews.filter(
-    (row) =>
-      row.waits &&
-      ((head.send && row.ahead) ||
-        (row.given !== null && head.given !== null && row.given < head.given)),
-  );
+  const headIndex = head ? run.indexOf(head) : run.length;
+  const taken = [
+    // Waiting messages the claimed turn takes in: those sent before it, or
+    // queued ahead of an ordinary Send.
+    ...previews.filter(
+      (row) =>
+        head &&
+        row.waits &&
+        ((head.send && row.ahead) ||
+          (row.given !== null && head.given !== null && row.given < head.given)),
+    ),
+    // Refused Steers given before it.
+    ...run.filter((_, index) => yields[index] && index < headIndex),
+  ];
+  if (claimable.length + taken.length === 0) return { before: [], batch: [], withdrawn: [] };
   const locked = await lockSessionEventWriteRows(tx, {
     workspaceId: session.workspaceId,
     controlLock: "already_locked",
@@ -734,9 +780,9 @@ export async function selectQueuedSessionClaimBatch(
     }
     return turn;
   };
+  type QueuedTurn = ReturnType<typeof lockedTurn>;
   const queued = claimable.map(lockedTurn);
-  const first = queued[0]!;
-  const plainSteer = (turn: typeof first) =>
+  const plainSteer = (turn: QueuedTurn) =>
     turn.metadata?.delivery === "steer" &&
     turn.executionGeneration === 0 &&
     turn.activeAttemptId === null &&
@@ -746,10 +792,9 @@ export async function selectQueuedSessionClaimBatch(
     Array.isArray(turn.resources) &&
     turn.resources.length === 0 &&
     turn.personalResourceAttachmentSummary === null;
-  const batch = [first];
   // Validate before adding another member: a corrupt member must remain the
   // target of the ordinary claim/failure path, not fail an unrelated last row.
-  const validHistory = (turn: typeof first) => {
+  const validHistory = (turn: QueuedTurn) => {
     try {
       const dispatch = readTurnDispatchMetadata(turn.metadata);
       if (dispatch.kind === "malformed" || dispatch.generation >= Number.MAX_SAFE_INTEGER)
@@ -762,9 +807,10 @@ export async function selectQueuedSessionClaimBatch(
       return false;
     }
   };
-  // A waiting message sent between two Steers is read between them, so they
-  // are claimed as separate turns.
-  const waitsBetween = (index: number) =>
+  // A waiting or refused message given between two Steers is read between them,
+  // so they are claimed as separate turns.
+  const readBetween = (index: number) =>
+    run.indexOf(claimable[index]!) - run.indexOf(claimable[index - 1]!) > 1 ||
     previews.some(
       (row) =>
         row.waits &&
@@ -772,10 +818,12 @@ export async function selectQueuedSessionClaimBatch(
         row.given > (claimable[index - 1]!.given ?? Infinity) &&
         row.given < (claimable[index]!.given ?? -Infinity),
     );
+  const batch = queued.slice(0, 1);
   for (const [index, next] of queued.entries()) {
     if (index === 0) continue;
+    const first = queued[0]!;
     if (
-      waitsBetween(index) ||
+      readBetween(index) ||
       !plainSteer(batch[batch.length - 1]!) ||
       !validHistory(batch[batch.length - 1]!) ||
       !plainSteer(next) ||
@@ -787,14 +835,26 @@ export async function selectQueuedSessionClaimBatch(
       break;
     batch.push(next);
   }
-  // A waiting message whose history cannot be rendered stays queued rather
-  // than failing the owner's claim.
-  const waiting = taken
-    .map(lockedTurn)
-    .filter(validHistory)
+  // A message whose history cannot be rendered stays queued rather than failing
+  // the claim of the one that would read it.
+  const read = taken
+    .map((row) => ({ ...row, turn: lockedTurn(row) }))
+    .filter((row) => validHistory(row.turn))
     .sort(
       (left, right) =>
-        left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id),
+        left.turn.createdAt.getTime() - right.turn.createdAt.getTime() ||
+        left.id.localeCompare(right.id),
     );
-  return { batch, waiting, passedOver: refusedBefore(claimable[batch.length - 1]) };
+  const left = await turnsWhoseSenderLeft(
+    tx,
+    session.workspaceId,
+    read.filter((row) => !row.waits).map((row) => row.turn),
+  );
+  return {
+    before: inSteerGivenOrder(read)
+      .filter((row) => !left.has(row.id))
+      .map((row) => ({ turn: row.turn, waitedForMachineOwner: row.waits })),
+    batch,
+    withdrawn: read.filter((row) => left.has(row.id)).map((row) => row.turn),
+  };
 }

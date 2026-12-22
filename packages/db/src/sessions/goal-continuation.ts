@@ -24,7 +24,7 @@ import {
   withWorkspaceRls,
 } from "../database";
 import { LOSSLESS_CONTENT_CODEC_VERSION, withLosslessContentWriteVersion } from "../lossless-json";
-import { runnableQueuedTurnSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
+import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import {
   GOAL_IDLE_BACKOFF_WAKE_REASON,
@@ -199,7 +199,7 @@ export async function evaluateGoalContinuation(
               eq(schema.sessionTurns.workspaceId, input.workspaceId),
               eq(schema.sessionTurns.sessionId, input.sessionId),
               inArray(schema.sessionTurns.status, ["queued", "running", "requires_action"]),
-              runnableQueuedTurnSql(machineOwner),
+              notWaitingForMachineOwnerSql(machineOwner),
             ),
           )
           .limit(1);
@@ -563,7 +563,7 @@ export async function materializeGoalContinuation(
                 "waiting_capacity",
               ]),
               // Waiting messages never hold back the owner's goal.
-              runnableQueuedTurnSql(machineOwner),
+              notWaitingForMachineOwnerSql(machineOwner),
             ),
           )
           .orderBy(asc(schema.sessionTurns.position), asc(schema.sessionTurns.createdAt))
