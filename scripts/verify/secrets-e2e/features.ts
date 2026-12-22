@@ -164,7 +164,7 @@ export async function probeFeatures(context: ProbeContext): Promise<FeatureRepor
   );
 
   // Ask-card secret field: the contract adds `kind: "secret"` questions (§10B.1.5).
-  const contracts = join(context.stack.worktree, "packages/contracts/src/index.ts");
+  const contracts = join(context.stack.worktree, "packages/contracts/src/sessions/human-input.ts");
   const contractText = existsSync(contracts) ? await Bun.file(contracts).text() : "";
   set(
     "ask_card_secret_field",

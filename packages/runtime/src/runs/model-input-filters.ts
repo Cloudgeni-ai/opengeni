@@ -1,3 +1,4 @@
+import { markEventLoopStep } from "@opengeni/observability";
 import type { Agent, CallModelInputFilter } from "@openai/agents";
 import {
   agentInputFileMediaTypes,
@@ -62,6 +63,7 @@ export function measuredModelInputFilter(
 ): CallModelInputFilter | undefined {
   if (!filter) return undefined;
   return async (args) => {
+    markEventLoopStep(phase);
     const startedAt = performance.now();
     let outcome: "completed" | "failed" = "completed";
     try {
