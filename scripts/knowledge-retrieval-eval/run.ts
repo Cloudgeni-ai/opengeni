@@ -348,6 +348,14 @@ try {
       questions: corpus.questions.length,
     },
   };
+  // The export is closed before the report is written: a close can still fail
+  // (a full disk, a size limit), and a report must not stand beside a cut-off
+  // export. The finally below then has nothing left to close.
+  if (responses) {
+    const sink = responses;
+    responses = null;
+    await sink.end();
+  }
   await mkdir(options.out, { recursive: true });
   const report = markdownReport(run, results);
   await writeFile(join(options.out, "report.md"), report);
