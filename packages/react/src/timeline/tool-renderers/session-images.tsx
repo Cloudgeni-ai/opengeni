@@ -14,7 +14,7 @@ import {
   ScreenshotFigure,
   Thumbnail,
 } from "../shared";
-import { truncatePreview } from "../tool-presentation";
+import { truncatePreview } from "../tool-presentation/text";
 import { ICON_SIZE } from "./presented-row";
 
 type RetainedSessionImageDisclosureProps = {

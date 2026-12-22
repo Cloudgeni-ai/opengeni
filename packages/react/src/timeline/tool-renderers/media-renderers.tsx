@@ -17,7 +17,8 @@ import {
   ScreenshotFigure,
   Thumbnail,
 } from "../shared";
-import { pathBasename, truncatePreview } from "../tool-presentation";
+import { pathBasename } from "../tool-presentation/patches";
+import { truncatePreview } from "../tool-presentation/text";
 import { GenericRenderer } from "./generic-renderers";
 import { ICON_SIZE, RunningPreview } from "./presented-row";
 import { GeneratedImageDisclosure, RetainedSessionImageDisclosure } from "./session-images";

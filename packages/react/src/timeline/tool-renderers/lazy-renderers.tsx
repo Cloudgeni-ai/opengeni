@@ -14,11 +14,11 @@ import { useToolDetails } from "../tool-details";
 import { toolDisplayName } from "../tool-display-name";
 import {
   parseDisclosedTools,
-  parseSearchHits,
   toolSearchPreview,
   toolSearchQuery,
-  truncatePreview,
-} from "../tool-presentation";
+} from "../tool-presentation/tool-search";
+import { parseSearchHits } from "../tool-presentation/docs-search";
+import { truncatePreview } from "../tool-presentation/text";
 import { UnreviewedGenericRenderer } from "./generic-renderers";
 import { ICON_SIZE, RunningPreview } from "./presented-row";
 

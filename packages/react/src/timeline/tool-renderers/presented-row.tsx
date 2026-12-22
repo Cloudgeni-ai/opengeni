@@ -19,10 +19,9 @@ import {
   type ToolPreview,
   type ToolRowPresentation,
   type WebSearchResult,
-  pathBasename,
-  pathDirname,
-  plainToolRow,
-} from "../tool-presentation";
+} from "../tool-presentation/types";
+import { pathBasename, pathDirname } from "../tool-presentation/patches";
+import { plainToolRow } from "../tool-presentation";
 import type { ToolCallItem } from "../types";
 
 /* ----------------------------------------------------------------------------

@@ -31,9 +31,6 @@ import { useScheduleNavigation } from "./schedule-parts";
 import { SAVED_TEMPLATE_ID } from "./use-automation-templates";
 import { useEventTriggersEnabled } from "./use-event-sources";
 
-export * from "./schedule-form-page/agent-trigger";
-export type { ScheduleFormMode, AgentTriggerStart } from "./schedule-form-page/types";
-
 export function ScheduleFormPage({
   workspaceId,
   mode,

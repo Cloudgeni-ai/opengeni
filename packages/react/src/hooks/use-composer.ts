@@ -32,36 +32,6 @@ import {
 } from "./use-composer/stored-operations";
 import type { ComposerControllerState, UseComposerOptions } from "./use-composer/types";
 
-export { isComposerDraftEvent } from "./use-composer/draft-payload";
-export type { InitialComposerDraft } from "./use-composer/draft-shadow";
-export {
-  type ComposerOptimisticMessage,
-  forgetAllComposerOperations,
-} from "./use-composer/operation-memory";
-export {
-  FILE_ONLY_MESSAGE_TEXT,
-  resolveSendExtras,
-  composeSendInput,
-  shouldSubmitOnKey,
-  shouldSteerOnKey,
-} from "./use-composer/send-input";
-export { subscribeComposerSends } from "./use-composer/send-notifications";
-export {
-  type PendingComposerSendTarget,
-  listPendingComposerSendTargets,
-} from "./use-composer/stored-operations";
-export type {
-  ComposerPolicy,
-  ComposerSendExtras,
-  ComposerSendOptions,
-  ComposerBusySend,
-  UseComposerOptions,
-  ComposerStopConfirmation,
-  ComposerState,
-  ComposerControllerState,
-  ComposerSteeringState,
-} from "./use-composer/types";
-
 /**
  * Draft + send + Pause/Resume state for the chat composer — the only
  * human-to-agent input surface. The draft survives a failed send (nothing is

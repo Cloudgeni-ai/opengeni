@@ -58,12 +58,6 @@ import { InteractionInterventionBanner } from "./interaction-intervention-banner
 import { TooltipProvider } from "./tooltip";
 import { browserViewerFrameLimit, useFitBrowserViewport } from "./use-fit-browser-viewport";
 
-export {
-  staleBrowserEndRetryDelayMs,
-  type BrowserViewerNotification,
-  type BrowserViewerProps,
-} from "./browser-viewer/types";
-
 /**
  * Complete browser-native session surface: workspace discovery, agent relevance,
  * browser/tab switching, live frames, semantic fallback, direct human input,

@@ -1,5 +1,5 @@
 import { type SessionEvent, type SessionStatus, isSessionModelResponsePhase } from "@opengeni/sdk";
-import { sessionStatusFromEvents } from "../../timeline/projection";
+import { sessionStatusFromEvents } from "../../timeline/projection/session-status";
 
 export function observeSessionStatus(
   events: readonly SessionEvent[],

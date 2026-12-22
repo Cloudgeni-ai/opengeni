@@ -1,6 +1,6 @@
 import type { ChatClient } from "@opengeni/sdk";
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
-import type { SessionEventsConnectionState } from "../../hooks/use-session-events";
+import type { SessionEventsConnectionState } from "../../hooks/use-session-events/types";
 import {
   type AppContextValue,
   type SessionCreationHandoff,

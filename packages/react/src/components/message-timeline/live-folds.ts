@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { prefersReducedMotion } from "../../lib/motion";
 import type { OlderHistoryLoader } from "../../older-history";
-import { knownSkillTitles } from "../../timeline/tool-presentation";
+import { knownSkillTitles } from "../../timeline/tool-presentation/skills";
 import {
   timelineTurnsWithOutput,
   timelineTurnsWithUnloadedSteps,

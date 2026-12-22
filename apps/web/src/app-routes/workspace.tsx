@@ -77,7 +77,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { toast } from "sonner";
-import type { AgentTriggerStart } from "../components/schedules/schedule-form-page";
+import type { AgentTriggerStart } from "../components/schedules/schedule-form-page/types";
 import {
   LazyAgentRoute,
   LazyAgentSettingsRoute,

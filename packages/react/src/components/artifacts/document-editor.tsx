@@ -11,8 +11,6 @@ import type {
 } from "./document-editor/types";
 import { asDocumentView } from "./document-editor/view-model";
 
-export * from "./document-editor/types";
-
 /** Compatibility adapter for the public authoring model. */
 export function DocumentEditor(props: DocumentEditorProps) {
   return <DocumentEditorCore {...props} document={asDocumentView(props.document)} />;

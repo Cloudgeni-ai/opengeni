@@ -46,7 +46,7 @@ import {
   DecisionMeta,
 } from "../decision-card";
 import { Icon } from "../icon";
-import type { NativeMarkdownRenderer } from "../message-timeline";
+import type { NativeMarkdownRenderer } from "../message-timeline/types";
 import { useNativeTimelineMessages } from "../messages";
 import { withAlpha } from "../primitives";
 import { SecretQuestionField } from "../secret-field";

@@ -53,19 +53,6 @@ import type { SessionChromeProps } from "./session-chrome/types";
 import { SessionChromeView } from "./session-chrome/view";
 
 export { countAuthoritativeQueuedTurns } from "../queue-presentation-model";
-export {
-  sessionChromeGoalPillLabel,
-  sessionChromeGoalPillExplanation,
-  sessionChromeInitialActive,
-  sessionChromeShouldOfferQueue,
-  sessionChromeGoalPillState,
-} from "./session-chrome/goal-pill";
-export * from "./session-chrome/needs-you";
-export * from "./session-chrome/types";
-export {
-  type SessionChromeWaitPresentation,
-  sessionChromeWaitPresentation,
-} from "./session-chrome/waiting";
 
 /**
  * Under a single-Send composer (`composer.singleSend`) the chrome speaks of

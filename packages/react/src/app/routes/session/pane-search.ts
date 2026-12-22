@@ -6,7 +6,7 @@ import type {
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApprovalSurfaceProps } from "../../../components/approval-surface";
 import type { AuthNeededRecoveryHandler } from "../../../components/auth-needed-row";
-import type { InitialComposerDraft } from "../../../hooks/use-composer";
+import type { InitialComposerDraft } from "../../../hooks/use-composer/draft-shadow";
 import type { CreditRefusalKind } from "../../../lib/format";
 import type {
   OlderHistoryLoader,

@@ -1,6 +1,7 @@
 import { isMaintenanceError } from "@opengeni/sdk";
 import { useCallback, useEffect, useRef } from "react";
-import { type ComposerState, FILE_ONLY_MESSAGE_TEXT } from "../../../hooks/use-composer";
+import { type ComposerState } from "../../../hooks/use-composer/types";
+import { FILE_ONLY_MESSAGE_TEXT } from "../../../hooks/use-composer/send-input";
 import { connectionWaitState } from "../../../lib/use-calm-service-failure";
 import type { AppContextValue } from "../../app-context";
 import { useBrowserAccountBridgeBlocker } from "../../lib/browser-account-bridge";

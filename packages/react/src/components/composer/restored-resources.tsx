@@ -2,7 +2,7 @@ import type { EffectiveSessionControl } from "@opengeni/sdk";
 import { FileIcon, XIcon } from "lucide-react";
 import { useMemo, useRef } from "react";
 import type { ChatComposerMessages } from "../../composer-messages";
-import type { ComposerState } from "../../hooks/use-composer";
+import type { ComposerState } from "../../hooks/use-composer/types";
 import { restoredImageKey } from "../../lib/image-markers";
 import { useOpenGeniText } from "../../messages/runtime";
 import { readStoredFilePreviewUrl, useStoredFiles } from "../../stored-file-preview";

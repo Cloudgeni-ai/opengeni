@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useEffect, useState } from "react";
-import type { ComposerOptimisticMessage } from "../../hooks/use-composer";
+import type { ComposerOptimisticMessage } from "../../hooks/use-composer/operation-memory";
 import type { UseTurnQueueResult } from "../../hooks/use-turn-queue";
 import { cn } from "../../lib/cn";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";

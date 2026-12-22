@@ -5,7 +5,7 @@ import type { McpElicitationAnswer, SessionRealtimeModel } from "@opengeni/sdk";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import { Suspense, useCallback } from "react";
 import { LazyPart } from "../../components/lazy-part";
-import type { InitialComposerDraft } from "../../hooks/use-composer";
+import type { InitialComposerDraft } from "../../hooks/use-composer/draft-shadow";
 import { sessionUploadScopeCurrent } from "../../hooks/use-file-attachments";
 import { SessionStartupProvider } from "../../lib/session-startup";
 import { sessionHasPendingWake, withLineageAutomationFacts } from "../../session-list-model";
@@ -45,7 +45,7 @@ import { useRouteTimeline } from "./session/route-timeline";
 
 // The rail reads a chat's newest window ahead through this module, so it
 // loads with the page it warms (see session-open-prefetch).
-export { prefetchLatestSessionWindow } from "../../hooks/use-session-events";
+export { prefetchLatestSessionWindow } from "../../hooks/use-session-events/prefetch";
 
 export function SessionRoute({
   workspaceId,

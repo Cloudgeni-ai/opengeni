@@ -18,7 +18,8 @@ import { ActivityDisclosure, type DisclosureChip, PayloadBlock } from "../shared
 import { useTimelineSkillTitles } from "../skill-titles";
 import { useToolDetails } from "../tool-details";
 import { toolIcon } from "../tool-icon";
-import { genericToolIconKind, toolRowPresentation } from "../tool-presentation";
+import { genericToolIconKind } from "../tool-presentation/step-icons";
+import { toolRowPresentation } from "../tool-presentation";
 import { ICON_SIZE, PresentedBody, PresentedToolRow, RunningPreview } from "./presented-row";
 import { RetainedSessionImageDisclosure } from "./session-images";
 

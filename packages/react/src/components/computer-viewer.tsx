@@ -40,9 +40,6 @@ import { ComputerViewport, assertExactComputerClipboard } from "./computer-viewe
 import { DesktopViewer } from "./desktop-viewer";
 import { InteractionInterventionBanner } from "./interaction-intervention-banner";
 
-export { computerKey } from "./computer-viewer/canvas";
-export type { ComputerViewerNotification, ComputerViewerProps } from "./computer-viewer/types";
-
 /** Full ComputerSession surface: workspace discovery, peer switching, app/window/
  * screen navigation, semantic controls, exact-frame input, and live media. */
 export function ComputerViewer({

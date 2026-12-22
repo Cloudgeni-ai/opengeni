@@ -15,7 +15,7 @@ import {
 import { defaultCommands } from "../../commands/registry";
 import type { Notice, SlashCommand } from "../../commands/types";
 import { defaultChatComposerMessages } from "../../composer-messages";
-import type { ComposerState } from "../../hooks/use-composer";
+import type { ComposerState } from "../../hooks/use-composer/types";
 import { useComposerImageTags } from "../../hooks/use-composer-image-tags";
 import type { UseFileAttachmentsResult } from "../../hooks/use-file-attachments";
 import { shouldRecallQueuedOnKey } from "../../hooks/use-queued-prompt-recall";

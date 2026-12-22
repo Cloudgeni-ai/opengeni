@@ -35,30 +35,6 @@ import {
 import { useTurnSteps } from "./use-session-events/turn-steps";
 import type { UseSessionEventsOptions, UseSessionEventsResult } from "./use-session-events/types";
 
-export {
-  SESSION_EVENT_BROWSER_MAX_BYTES,
-  SESSION_EVENT_BROWSER_MAX_COUNT,
-  SESSION_EVENT_BROWSER_PENDING_MAX_BYTES,
-  SESSION_EVENT_BROWSER_PENDING_MAX_COUNT,
-  type BrowserSessionEventWindow,
-  boundBrowserSessionEventWindow,
-  appendBrowserSessionEventWindow,
-} from "./use-session-events/browser-window";
-export { conversationFilterMode } from "./use-session-events/conversation-read";
-export { REJOIN_STALL_TIMEOUT_MS } from "./use-session-events/limits";
-export { prefetchLatestSessionWindow } from "./use-session-events/prefetch";
-export {
-  SESSION_TURN_STEP_PAGE_SIZE,
-  SESSION_TURN_LIVE_STEP_TAIL,
-  isConversationHistoryEvent,
-} from "./use-session-events/step-stores";
-export {
-  SESSION_STEP_BROWSER_MAX_BYTES,
-  conversationTurnBounds,
-  activeConversationTurn,
-} from "./use-session-events/turn-bounds";
-export * from "./use-session-events/types";
-
 /**
  * Live-stream a session's event log with replay-by-sequence, reconnect, and
  * batched React updates. Fresh loads default to a bounded tail window; pass

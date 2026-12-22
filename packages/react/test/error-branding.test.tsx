@@ -23,7 +23,8 @@ import {
   useFileAttachments,
   type UseFileAttachmentsResult,
 } from "../src/hooks/use-file-attachments";
-import { useComposer, type ComposerControllerState } from "../src/hooks/use-composer";
+import { useComposer } from "../src/hooks/use-composer";
+import { type ComposerControllerState } from "../src/hooks/use-composer/types";
 import { conversationTimeline } from "../src/conversation-timeline";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { SERVICE_UPDATING_CALM_WINDOW_MS } from "../src/lib/transient-retry";

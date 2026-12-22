@@ -14,10 +14,6 @@ import { useTimelineSource } from "./message-timeline/source";
 import type { MessageTimelineProps } from "./message-timeline/types";
 import { MessageTimelineView } from "./message-timeline/view";
 
-export { trailingAgentTextAfterTurn } from "./message-timeline/copy-text";
-export * from "./message-timeline/row";
-export * from "./message-timeline/types";
-
 /**
  * The session timeline: chat messages with streaming deltas, collapsed
  * activity clusters (reasoning, tool calls, sandbox work), spawned-worker

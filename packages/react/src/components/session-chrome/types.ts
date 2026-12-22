@@ -1,6 +1,6 @@
 import type { SessionStatus } from "@opengeni/sdk";
 import type { ReactNode } from "react";
-import type { ComposerState } from "../../hooks/use-composer";
+import type { ComposerState } from "../../hooks/use-composer/types";
 import type { UseGoalResult } from "../../hooks/use-goal";
 import type { ComposerQueuedRecall } from "../../hooks/use-queued-prompt-recall";
 import type { UseTurnQueueResult } from "../../hooks/use-turn-queue";

@@ -1,4 +1,4 @@
-import { shouldSteerOnKey, shouldSubmitOnKey } from "../../hooks/use-composer";
+import { shouldSteerOnKey, shouldSubmitOnKey } from "../../hooks/use-composer/send-input";
 import type { ComposerSubmitMode } from "./types";
 
 // Keys a screen keyboard doesn't send: pressing one shows a hardware keyboard.

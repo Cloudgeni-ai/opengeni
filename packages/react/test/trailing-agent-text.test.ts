@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { trailingAgentTextAfterTurn } from "../src/components/message-timeline";
+import { trailingAgentTextAfterTurn } from "../src/components/message-timeline/copy-text";
 import type { TimelineGroup } from "../src/timeline/types";
 
 function turnWithActivity(turnId: string): TimelineGroup {

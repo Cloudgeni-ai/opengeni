@@ -1,7 +1,8 @@
 import type { ChatClient, SessionEvent } from "@opengeni/sdk";
 import type { EmbeddedSessionClientLike } from "../../client";
 import type { OpenGeniText } from "../../messages/runtime";
-import { buildTimeline, groupTimeline } from "../../timeline/projection";
+import { buildTimeline } from "../../timeline/projection";
+import { groupTimeline } from "../../timeline/projection/grouping";
 import {
   CONVERSATION_FILTER,
   type ConversationReadOptions,

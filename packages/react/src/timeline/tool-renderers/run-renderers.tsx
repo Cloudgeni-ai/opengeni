@@ -4,15 +4,11 @@ import { useTimelineComputeLabel } from "../compute-label";
 import { retainedScreenshotMetadata } from "../parsers";
 import type { ToolRendererProps } from "../registry";
 import { mcpToolLeaf } from "../tool-display-name";
-import {
-  applyPatchPresentation,
-  askPresentation,
-  execPresentation,
-  machinePresentation,
-  runOnPresentation,
-  webSearchPresentation,
-  writeStdinPresentation,
-} from "../tool-presentation";
+import { applyPatchPresentation } from "../tool-presentation/patches";
+import { askPresentation, runOnPresentation } from "../tool-presentation/coordination";
+import { execPresentation, writeStdinPresentation } from "../tool-presentation/commands";
+import { machinePresentation } from "../tool-presentation/machines";
+import { webSearchPresentation } from "../tool-presentation/web-search";
 import { GenericRenderer } from "./generic-renderers";
 import { ICON_SIZE, PresentedToolRow } from "./presented-row";
 import { RetainedSessionImageDisclosure } from "./session-images";

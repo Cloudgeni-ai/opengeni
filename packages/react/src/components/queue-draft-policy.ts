@@ -1,4 +1,4 @@
-import type { ComposerState } from "../hooks/use-composer";
+import type { ComposerState } from "../hooks/use-composer/types";
 
 /**
  * Decide whether checking out a queued prompt would replace current composer

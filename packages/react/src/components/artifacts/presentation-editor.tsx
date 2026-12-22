@@ -11,36 +11,6 @@ import type {
   PresentationProjectionEditorProps,
 } from "./presentation-editor/types";
 
-export * from "./presentation-editor/projection-view";
-export { PresentationSlideCanvas } from "./presentation-editor/slide-canvas";
-export type {
-  PresentationCommit,
-  PresentationCommitHandler,
-  PresentationProjectionPosition,
-  PresentationProjectionFill,
-  PresentationProjectionLine,
-  PresentationProjectionTextStyle,
-  PresentationProjectionTextRun,
-  PresentationProjectionTextParagraph,
-  PresentationProjectionRichText,
-  PresentationProjectionElementMetadata,
-  PresentationProjectionShape,
-  PresentationProjectionChartSeries,
-  PresentationProjectionChart,
-  PresentationProjectionImage,
-  PresentationProjectionTableCell,
-  PresentationProjectionTable,
-  PresentationProjectionGroup,
-  PresentationProjectionConnector,
-  PresentationProjectionElement,
-  PresentationSlideProjection,
-  PresentationEditorProjection,
-  PresentationProjectionEditorProps,
-  PresentationProjectionArtifactSurfaceProps,
-  PresentationEditorProps,
-  PresentationArtifactSurfaceProps,
-} from "./presentation-editor/types";
-
 /** Compatibility adapter for the public authoring model. */
 export function PresentationEditor(props: PresentationEditorProps) {
   return <PresentationEditorCore {...props} />;

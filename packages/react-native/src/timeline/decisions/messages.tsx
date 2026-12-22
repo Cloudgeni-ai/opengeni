@@ -9,7 +9,7 @@ import {
 import { type ReactNode, createContext, useContext, useMemo } from "react";
 import { Text, type TextStyle, View } from "react-native";
 import type { ApprovalReviewLoader } from "../approval-reviews";
-import type { NativeMarkdownRenderer } from "../message-timeline";
+import type { NativeMarkdownRenderer } from "../message-timeline/types";
 import { type SecretFieldMessages, defaultSecretFieldMessages } from "../secret-field-model";
 import type { NativeSkillReviewLoader } from "../skill-review";
 

@@ -25,24 +25,6 @@ import { webSearchPresentation } from "./tool-presentation/web-search";
 import { toolStepLabel, toolStepPhase } from "./tool-steps";
 import type { ToolCallItem } from "./types";
 
-export * from "./tool-presentation/commands";
-export * from "./tool-presentation/coordination";
-export * from "./tool-presentation/docs-search";
-export {
-  genericToolPresentation,
-  callUserPreview,
-  callStepPhase,
-} from "./tool-presentation/generic";
-export * from "./tool-presentation/machines";
-export * from "./tool-presentation/patches";
-export * from "./tool-presentation/session-title";
-export * from "./tool-presentation/skills";
-export * from "./tool-presentation/step-icons";
-export { withComputePreview, truncatePreview, readableToolError } from "./tool-presentation/text";
-export * from "./tool-presentation/tool-search";
-export * from "./tool-presentation/types";
-export * from "./tool-presentation/web-search";
-
 /**
  * A row reduced to what a person needs: the plain step, its status and any
  * human-readable result. Commands, arguments, output, diffs and JSON are left

@@ -1,6 +1,6 @@
 import { stableJson } from "@opengeni/contracts";
 import type { SessionRealtimeModel } from "@opengeni/sdk";
-import { FILE_ONLY_MESSAGE_TEXT } from "../../../hooks/use-composer";
+import { FILE_ONLY_MESSAGE_TEXT } from "../../../hooks/use-composer/send-input";
 import { newSessionDraftConflictRevision } from "../../../hooks/use-new-session-draft";
 import {
   composerSubmissionErrorMessage,

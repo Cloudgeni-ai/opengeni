@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useId, useRef } from "react";
 import type { SlashCommand } from "../../commands/types";
 import { type ChatComposerMessages, defaultStopConfirmDescription } from "../../composer-messages";
-import type { ComposerStopConfirmation } from "../../hooks/use-composer";
+import type { ComposerStopConfirmation } from "../../hooks/use-composer/types";
 import { useOpenGeniText } from "../../messages/runtime";
 import { STOP_CONFIRM_ARM_MS } from "./restored-resources";
 

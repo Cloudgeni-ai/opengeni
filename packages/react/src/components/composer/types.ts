@@ -2,7 +2,7 @@ import type { EffectiveSessionControl } from "@opengeni/sdk";
 import type { ClipboardEvent } from "react";
 import type { SlashCommand } from "../../commands/types";
 import type { ChatComposerMessages } from "../../composer-messages";
-import type { ComposerState } from "../../hooks/use-composer";
+import type { ComposerState } from "../../hooks/use-composer/types";
 import type { UseFileAttachmentsResult } from "../../hooks/use-file-attachments";
 import type { ComposerQueuedRecall } from "../../hooks/use-queued-prompt-recall";
 import type { SlashCommandContext } from "../../hooks/use-slash-commands";

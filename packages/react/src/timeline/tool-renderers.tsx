@@ -4,11 +4,8 @@ import {
   type ToolRenderer,
   createToolRegistry,
 } from "./registry";
-import {
-  type PresentedToolKind,
-  presentedToolKind,
-  presentsToolOutputPreview,
-} from "./tool-presentation";
+import { type PresentedToolKind } from "./tool-presentation/types";
+import { presentedToolKind, presentsToolOutputPreview } from "./tool-presentation";
 import {
   BrowserScreenshotRenderer,
   ComputerCallRenderer,
