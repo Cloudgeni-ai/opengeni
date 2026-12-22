@@ -219,6 +219,10 @@ import { SessionSpawnDeniedError } from "./spawn-denial";
 import { createAndStartSessionWithOutcome, scheduleSessionStartPostCommit } from "./start";
 import { requireSetupChatPermissionsLeft } from "./tool-policy";
 import { organizationPlanAllowsLargeSandbox, withSessionCreateUsageRecording } from "./usage";
+import type { Settings } from "@opengeni/config";
+import type { ResolvedAgentConfig, TurnExecutionPolicyV1, Workspace } from "@opengeni/contracts";
+import type { HostSessionUsageLimit } from "../../host-session-usage-limit";
+import type { SessionCreateScope } from "./create-scope";
 
 /** Trusted entry-point options for creating a session outside the REST body. */
 export type SessionCreateRequestOptions = {
@@ -268,6 +272,865 @@ function lowercaseVaultPolicy(policy: VaultPolicy): VaultPolicy {
   return policy.mode === "all"
     ? { mode: "all" }
     : { mode: "selected", vaultIds: [...new Set(policy.vaultIds.map((id) => id.toLowerCase()))] };
+}
+
+/** The spending limit a chat starts with, and who set it. Only a person or the trusted host may set one. */
+function resolveCreationUsageLimit({
+  unresolvedDeps,
+  grant,
+  authorization,
+  payload,
+  parentSessionId,
+}: {
+  unresolvedDeps: ApiRouteDeps;
+  grant: AccessGrant;
+  authorization: AccessGrantAuthorization | undefined;
+  payload: CreateSessionRequest;
+  parentSessionId: string | null;
+}) {
+  // a create-time usage limit belongs to a new ROOT task and only a
+  // person or the trusted host may set it. Agents (including children, which
+  // always share their root's limit) are rejected even when the value is null.
+  let initialUsageLimitActor: ReturnType<typeof sessionUsageLimitWriteActorForAccess> | null = null;
+  if (payload.usageLimitMicros !== undefined) {
+    try {
+      if (parentSessionId || !authorization) {
+        throw new SessionUsageLimitHttpError(
+          403,
+          "session_usage_limit_forbidden",
+          "Only a person or the application's server can set a task usage limit.",
+        );
+      }
+      initialUsageLimitActor = sessionUsageLimitWriteActorForAccess(authorization);
+    } catch (error) {
+      recordSessionUsageLimitEvent(unresolvedDeps.observability, "create", "forbidden");
+      throw error;
+    }
+  }
+  if (
+    payload.usageLimitMicros !== undefined &&
+    payload.usageLimitMicros !== null &&
+    !sessionUsageLimitsProducerEnabled(unresolvedDeps.settings)
+  ) {
+    recordSessionUsageLimitEvent(unresolvedDeps.observability, "create", "disabled");
+    throw new SessionUsageLimitHttpError(
+      422,
+      "session_usage_limit_disabled",
+      "Usage limits are not enabled on this server.",
+    );
+  }
+  // The trusted server in this process (published Site runtime) may attach a
+  // limit to a root session it creates as its own service principal, so the
+  // limit is in place before the first model call. Requests cannot set it.
+  const hostUsageLimit = currentHostSessionUsageLimit();
+  const hostInitialUsageLimit =
+    payload.usageLimitMicros === undefined &&
+    !parentSessionId &&
+    hostUsageLimit !== undefined &&
+    hostUsageLimit.subjectId === grant.subjectId
+      ? hostUsageLimit
+      : null;
+  if (hostInitialUsageLimit && !sessionUsageLimitsProducerEnabled(unresolvedDeps.settings)) {
+    recordSessionUsageLimitEvent(unresolvedDeps.observability, "create", "disabled");
+    throw new SessionUsageLimitHttpError(
+      422,
+      "session_usage_limit_disabled",
+      "Usage limits are not enabled on this server.",
+    );
+  }
+  return { initialUsageLimitActor, hostInitialUsageLimit };
+}
+
+/** The MCP servers a new chat may use and the policy that selection follows. */
+function resolveSessionToolSelection({
+  payload,
+  parentSession,
+  workspaceSessionToolDefaults,
+  agentConfigCreator,
+  agentConfig,
+  settings,
+  capabilityRuntimeSettings,
+  sessionMcpServers,
+  runtimeSettings,
+  toolsProvided,
+  isLapsedToolRef,
+  requestedTools,
+}: {
+  payload: CreateSessionRequest;
+  parentSession: Session | null;
+  workspaceSessionToolDefaults: ReturnType<typeof resolveWorkspaceSessionToolDefaults>;
+  agentConfigCreator: AgentConfigCreator;
+  agentConfig: ResolvedAgentConfig | null;
+  settings: Settings;
+  capabilityRuntimeSettings: Settings;
+  sessionMcpServers: ReturnType<typeof validateSessionMcpServersForCreate>;
+  runtimeSettings: Settings;
+  toolsProvided: boolean;
+  isLapsedToolRef: (tool: ToolRef) => boolean;
+  requestedTools: ToolRef[];
+}) {
+  let selectedTools: ToolRef[];
+  let toolPolicy: SessionToolPolicy;
+  if (parentSession) {
+    const parentTracksWorkspaceDefaults = parentSession.toolPolicy?.mode === "workspace_default";
+    const parentEffective = withFirstPartyTools(
+      parentTracksWorkspaceDefaults
+        ? withWorkspaceDefaultMcpTools(
+            availableToolRefs(parentSession.tools, runtimeSettings),
+            settings,
+            runtimeSettings,
+            workspaceSessionToolDefaults,
+          )
+        : parentSession.tools,
+      runtimeSettings,
+    ).filter(
+      (tool) =>
+        tool.id === "opengeni" || !parentSession.toolPolicy.excludedMcpServerIds?.includes(tool.id),
+    );
+    if (toolsProvided) {
+      // Every requested ref, a lapsed one included, must already be the
+      // parent's: a lapsed ref counts as allowed only when the parent itself
+      // keeps it chosen, so a child can't widen through a lapsed connector.
+      assertToolRefsSubset(
+        requestedTools,
+        [
+          ...parentEffective,
+          ...parentSession.tools.filter(
+            (tool) =>
+              isLapsedToolRef(tool) &&
+              !parentSession.toolPolicy.excludedMcpServerIds?.includes(tool.id),
+          ),
+        ],
+        "child tools may only narrow the parent session tool policy",
+      );
+      selectedTools = requestedTools;
+      toolPolicy = {
+        mode: "explicit",
+        inheritedFromSessionId: parentSession.id,
+      };
+    } else {
+      selectedTools = parentEffective;
+      toolPolicy = {
+        mode: parentTracksWorkspaceDefaults ? "workspace_default" : "inherited",
+        inheritedFromSessionId: parentSession.id,
+        ...defaultPolicyExclusions(parentSession.toolPolicy.excludedMcpServerIds),
+      };
+    }
+  } else if (toolsProvided) {
+    selectedTools = requestedTools;
+    toolPolicy = { mode: "explicit", inheritedFromSessionId: null };
+  } else {
+    selectedTools = withWorkspaceDefaultMcpTools(
+      requestedTools,
+      settings,
+      capabilityRuntimeSettings,
+      workspaceSessionToolDefaults,
+    );
+    toolPolicy = { mode: "workspace_default", inheritedFromSessionId: null };
+  }
+  if (!parentSession) {
+    selectedTools = withSameRequestSessionMcpServerTools(
+      selectedTools,
+      sessionMcpServers.runtimeServers.map((server) => ({
+        id: server.id,
+        eager: payload.mcpServers.find((input) => input.id === server.id)?.eager,
+      })),
+    );
+  }
+  if (payload.excludedMcpServerIds !== undefined) {
+    if (toolPolicy.mode !== "workspace_default") {
+      throw new HTTPException(403, {
+        message: "connector exclusions require workspace-default tools",
+      });
+    }
+    toolPolicy = {
+      ...toolPolicy,
+      ...defaultPolicyExclusions([
+        ...(toolPolicy.excludedMcpServerIds ?? []),
+        ...payload.excludedMcpServerIds,
+      ]),
+    };
+  }
+  selectedTools = withoutExcludedMcpServers(selectedTools, toolPolicy.excludedMcpServerIds);
+  if (agentConfig) {
+    // Product refs survive a connectors-off configuration: servers attached to
+    // this session, refs the request named, and a parent's explicit refs.
+    const productServerIds = new Set<string>([
+      ...sessionMcpServers.runtimeServers.map((server) => server.id),
+      ...(toolsProvided ? payload.tools.map((tool) => tool.id) : []),
+      ...(parentSession && parentSession.toolPolicy.mode !== "workspace_default"
+        ? parentSession.tools.map((tool) => tool.id)
+        : []),
+    ]);
+    const writeThrough = applySessionAgentConfigWriteThrough({
+      config: agentConfig,
+      firstPartyMcpTools: [],
+      tools: selectedTools,
+      toolPolicy,
+      productServerIds,
+      ...(toolsProvided && agentConfigCreator !== "slack"
+        ? { explicitServerIds: payload.tools.map((tool) => tool.id) }
+        : {}),
+    });
+    selectedTools = writeThrough.tools;
+    toolPolicy = writeThrough.toolPolicy;
+  }
+  return { selectedTools, toolPolicy };
+}
+
+/** The first-party permissions a new chat holds: never more than its creator, or its parent. */
+function resolveFirstPartyPermissions({
+  grant,
+  authorization,
+  requestOptions,
+  payload,
+  creationMetadata,
+  parentSession,
+  automaticGoal,
+  effectiveGoal,
+  turnExecutionPolicy,
+}: {
+  grant: AccessGrant;
+  authorization: AccessGrantAuthorization | undefined;
+  requestOptions: SessionCreateRequestOptions;
+  payload: CreateSessionRequest;
+  creationMetadata: ReturnType<typeof externalCreationMetadata>;
+  parentSession: Session | null;
+  automaticGoal: ReturnType<typeof unattendedRequestGoal>;
+  effectiveGoal:
+    | NonNullable<CreateSessionRequest["goal"]>
+    | ReturnType<typeof unattendedRequestGoal>;
+  turnExecutionPolicy: TurnExecutionPolicyV1;
+}) {
+  // Parent linkage was resolved above, before context validation. A child with
+  // no explicit permission override inherits the creating session's effective
+  // grant instead of silently expanding to standalone worker defaults.
+  // A session's first-party MCP token can carry a non-default permission set
+  // (how an operator hands a manager-style session the orchestration tools),
+  // but never one out-ranking its creator: every requested permission must be
+  // held by the creating grant. A top-level omission keeps the deployment's
+  // normal worker defaults. A child omission inherits its creator's exact
+  // effective grant, preserving a host/operator's narrowed capability boundary
+  // through the whole session tree.
+  const parentFirstPartyMcpPermissions = parentSession
+    ? [...(parentSession.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS)]
+    : null;
+  requireDeveloperSetupDelegatedPermissions(turnExecutionPolicy, payload.firstPartyMcpPermissions);
+  if (
+    parentFirstPartyMcpPermissions &&
+    payload.firstPartyMcpPermissions?.some(
+      (permission) => !hasPermission(parentFirstPartyMcpPermissions, permission),
+    )
+  ) {
+    throw new HTTPException(403, {
+      message: "child first-party MCP permissions may only narrow the parent session grant",
+    });
+  }
+  // A worker-signed creator may itself carry less authority than its parent
+  // session (for example a narrowly delegated spawn token). Inherit the
+  // intersection in the shared canonical default order so null/default parent
+  // policies cannot expand when runtime signing resolves them. Organization
+  // powers are inherited only when the token carries them literally, so a
+  // narrowed token leaves them out instead of refusing the child.
+  let firstPartyMcpPermissions =
+    payload.firstPartyMcpPermissions ??
+    (parentFirstPartyMcpPermissions
+      ? parentFirstPartyMcpPermissions.filter((permission) =>
+          WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission)
+            ? hasLiteralPermission(grant.permissions, permission)
+            : hasPermission(grant.permissions, permission),
+        )
+      : grant.permissionMode === "explicit"
+        ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+            hasPermission(grant.permissions, permission),
+          )
+        : null);
+  if (!parentSession) {
+    // A ready-made agent's setup chat adds no automations itself (see
+    // agentSetupChatPermissions); its children inherit the narrower set.
+    const setupChatPermissions = agentSetupChatPermissions(
+      creationMetadata,
+      firstPartyMcpPermissions ??
+        DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+          hasPermission(grant.permissions, permission),
+        ),
+    );
+    firstPartyMcpPermissions =
+      requireSetupChatPermissionsLeft(setupChatPermissions) ?? firstPartyMcpPermissions;
+  }
+  if (firstPartyMcpPermissions && firstPartyMcpPermissions.length === 0) {
+    // An empty set would sign an unusable zero-permission token; the default
+    // worker set is expressed by omitting the field.
+    throw new HTTPException(422, {
+      message:
+        "firstPartyMcpPermissions must not be empty; omit it for the default worker permission set",
+    });
+  }
+  requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
+  // A child keeps what its parent's agent literally holds (that was checked
+  // when the parent got it) and the token creating it still carries literally;
+  // anything else needs the caller's own grant. A token narrowed below its
+  // chat's set never hands a child back what it lacks.
+  requireAgentOrganizationPermissionsHeld(
+    authorization ?? requestOptions.organizationAuthority,
+    grant,
+    (firstPartyMcpPermissions ?? []).filter(
+      (permission) =>
+        !parentFirstPartyMcpPermissions?.includes(permission) ||
+        !hasLiteralPermission(grant.permissions, permission),
+    ),
+  );
+  for (const permission of firstPartyMcpPermissions ?? []) {
+    if (!hasPermission(grant.permissions, permission)) {
+      throw new HTTPException(403, {
+        message: `cannot grant first-party MCP permission beyond the creating grant: ${permission}`,
+      });
+    }
+  }
+  // A goal-bearing session with an explicit/effective permission set must
+  // already carry goals:manage. Without it the worker cannot stop its own
+  // continuation loop, but silently adding it would violate the child
+  // authority contract: a child inherits or narrows its creator's exact grant
+  // and never gains an unrequested permission. Top-level omission remains the
+  // deployment's worker default, which includes the goal tools.
+  if (
+    effectiveGoal &&
+    firstPartyMcpPermissions &&
+    !firstPartyMcpPermissions.includes("goals:manage")
+  ) {
+    if (effectiveGoal === automaticGoal) effectiveGoal = undefined;
+    else
+      throw new HTTPException(422, {
+        message:
+          "goal-bearing sessions require goals:manage in the resulting first-party MCP permission set",
+      });
+  }
+  return { firstPartyMcpPermissions, effectiveGoal };
+}
+
+/** The first-party tools a new chat gets, narrowed by its agent's capabilities. */
+function resolveFirstPartyTools({
+  grant,
+  requestOptions,
+  payload,
+  parentSession,
+  workspace,
+  workspaceSessionToolDefaults,
+  agentConfigCreator,
+  agentConfig,
+  settings,
+  toolPolicy,
+}: {
+  grant: AccessGrant;
+  requestOptions: SessionCreateRequestOptions;
+  payload: CreateSessionRequest;
+  parentSession: Session | null;
+  workspace: Workspace;
+  workspaceSessionToolDefaults: ReturnType<typeof resolveWorkspaceSessionToolDefaults>;
+  agentConfigCreator: AgentConfigCreator;
+  agentConfig: ResolvedAgentConfig | null;
+  settings: Settings;
+  toolPolicy: SessionToolPolicy;
+}) {
+  // Tool visibility is independent from permission authority. A child that
+  // omits the field inherits the parent's exact effective selection; a
+  // top-level omission selects the workspace's exact default catalog (or the
+  // deployment default when the workspace has not configured one).
+  const deploymentFirstPartyMcpToolPolicy = resolveFirstPartyMcpToolPolicy(settings);
+  const workspaceFirstPartyDefaults = workspaceSessionToolDefaults?.firstPartyMcpTools?.filter(
+    (tool) => deploymentFirstPartyMcpToolPolicy.allowed.includes(tool),
+  );
+  const resolvedCreatorFirstPartyMcpTools = resolveFirstPartyMcpToolsForCreate(
+    payload.firstPartyMcpTools,
+    parentSession
+      ? resolveSessionFirstPartyMcpTools(settings, parentSession, workspace.settings)
+      : undefined,
+    workspaceFirstPartyDefaults && !parentSession
+      ? {
+          ...deploymentFirstPartyMcpToolPolicy,
+          default: workspaceFirstPartyDefaults,
+        }
+      : deploymentFirstPartyMcpToolPolicy,
+  );
+  // Capabilities only narrow the creator's exact legacy selection; "all" keeps it.
+  const followsFirstPartyDefaults =
+    payload.firstPartyMcpTools === undefined &&
+    (!parentSession || parentSession.toolPolicy.firstPartyMode === "workspace_default");
+  // A child following defaults keeps its parent's guaranteed additions; a
+  // top-level session takes them from its trusted entry point.
+  const firstPartyAdditions = followsFirstPartyDefaults
+    ? (parentSession
+        ? (parentSession.toolPolicy.firstPartyAdditions ?? [])
+        : (requestOptions.firstPartyMcpToolAdditions ?? [])
+      ).filter((tool) => deploymentFirstPartyMcpToolPolicy.allowed.includes(tool))
+    : [];
+  if (followsFirstPartyDefaults) {
+    toolPolicy = {
+      ...toolPolicy,
+      firstPartyMode: "workspace_default",
+      ...(firstPartyAdditions.length
+        ? { firstPartyAdditions: [...new Set(firstPartyAdditions)] }
+        : {}),
+    };
+  }
+  const creatorFirstPartyMcpTools = firstPartyAdditions.length
+    ? [...new Set([...resolvedCreatorFirstPartyMcpTools, ...firstPartyAdditions])]
+    : resolvedCreatorFirstPartyMcpTools;
+  const firstPartyMcpTools = applySessionAgentConfigWriteThrough({
+    config: agentConfig,
+    firstPartyMcpTools: creatorFirstPartyMcpTools,
+    // Only an agent's own explicit list is checked strictly against the
+    // capabilities: it reads the live tool catalog, so a conflict is its
+    // mistake. An API or SDK client was built against a capability map that
+    // grows (a tool can move under a capability it turns off), so its list is
+    // narrowed to the capabilities like the default selection, never refused.
+    // Slack computes its own baseline selection.
+    explicitFirstPartyMcpTools:
+      agentConfigCreator === "slack" || grant.principalKind !== "agent_attempt"
+        ? undefined
+        : payload.firstPartyMcpTools,
+    tools: [],
+    toolPolicy,
+    productServerIds: [],
+  }).firstPartyMcpTools;
+  return { firstPartyMcpTools, toolPolicy };
+}
+
+/** Where a new chat runs: the box it joins or its own one, that box's backend, OS and size, and the machine it starts on. */
+async function resolveSessionSandbox({
+  grant,
+  workspaceId,
+  orgAgent,
+  payload,
+  db,
+  parentSessionId,
+  parentSession,
+  settings,
+  personalResourceSubjectId,
+  frozenRigVersionId,
+}: {
+  grant: AccessGrant;
+  workspaceId: string;
+  orgAgent: PreparedOrgAgentSessionCreate | null;
+  payload: CreateSessionRequest;
+  db: Database;
+  parentSessionId: string | null;
+  parentSession: Session | null;
+  settings: Settings;
+  personalResourceSubjectId: string | null;
+  frozenRigVersionId: string | null;
+}) {
+  // Parent linkage: a worker is linked to its manager ONLY from the
+  // worker-signed sessionId claim on the creating grant — the manager
+  // session's own id, signed into the delegated token by the worker and never
+  // agent- or caller-controlled. A grant without that claim (a workspace API
+  // key, any non-delegated grant) creates a parentless top-level session.
+  //
+  // We deliberately do NOT honor a caller-supplied parentSessionId: it would
+  // let any sessions:create grant aim a worker at an arbitrary session's id so
+  // its completion wake injects a user.message + queued turn into that session
+  // without holding sessions:control on it (a cross-session write escalation).
+  // The claim is the only trustworthy parent source.
+  // Shared-sandbox placement (addendum 05 §D.2/§D.3, decision I10/OD-S1).
+  //
+  // The DEFAULT rule is context-dependent and resolved server-side from the
+  // TRUSTED claim, never caller-supplied: when `sandbox` is omitted, a session
+  // spawned FROM INSIDE a session (parentSessionId present ⇒ a worker-signed
+  // sessionId claim) defaults to "shared" (join the creator's box); a top-level
+  // create (no parent) defaults to "new" (a private singleton box). Explicit
+  // values always win — except a named `targetSandboxId` is a different compute
+  // home, not a share of the creator's box. Omission plus a machine target
+  // therefore defaults to "new" so the honest-label selfhosted home can fire
+  // (a backend:"none" parent has no box to share; inheriting "none" then 422s
+  // at seed). Explicit shared/{groupId} plus a machine target is contradictory
+  // and 422s rather than silently dropping the target.
+  //
+  // null sandboxGroupId ⇒ createSession seeds the new row's own id (singleton,
+  // today's 1:1 behavior). A shared/{groupId} spawn inherits the box's backend
+  // (it is literally the same box; the child cannot pick its own). Cross-
+  // workspace sharing is forbidden by construction: getSession/
+  // getAnySessionInGroup are RLS-workspace-scoped, so a foreign parent/group
+  // returns null → 404; the group uuid is NOT an access boundary, the workspace
+  // filter is (stress (e)).
+  if (payload.targetSandboxId && payload.sandbox !== undefined && payload.sandbox !== "new") {
+    throw new HTTPException(422, {
+      message:
+        "targetSandboxId requires an own sandbox (omit sandbox or pass 'new'); it cannot join a shared group",
+    });
+  }
+  const sandboxChoice =
+    payload.sandbox ?? (payload.targetSandboxId ? "new" : parentSessionId ? "shared" : "new");
+  let sandboxGroupId: string | null = null;
+  let inheritedBackend: Session["sandboxBackend"] | undefined;
+  let inheritedSandboxOs: Session["sandboxOs"] | undefined;
+  // The size of the box a shared spawn joins. A box keeps the size it was
+  // created with, so every session of a group carries the group's size.
+  let inheritedSandboxSize: NonNullable<Session["sandboxSize"]> | undefined;
+  // A Free or unpaid organization's box is never large, so its sessions are
+  // created standard and never split a box over size. Read only when a large
+  // size is asked for where the deployment offers it.
+  const planAllowsLarge =
+    payload.sandboxSize === "large" && sandboxSizeOffered(settings, "compute", "large")
+      ? await organizationPlanAllowsLargeSandbox(db, settings, {
+          accountId: grant.accountId,
+          workspaceId,
+        })
+      : false;
+  // Whether this deployment can give this session on `backend` the large size.
+  const largeSizeOffered = (backend: Session["sandboxBackend"]): boolean => {
+    const managed = managedSessionGroupBackend(settings.sandboxBackend, backend);
+    return managed !== null && sandboxSizeOffered(settings, managed, "large") && planAllowsLarge;
+  };
+  let inheritedActiveTarget: {
+    sandboxId: string;
+    workingDir: string | null;
+  } | null = null;
+  // Variable Sets no longer split boxes (W1 secrets delivery): user secrets are
+  // resolved per command from `{{secret:…}}` references and never ride the box
+  // manifest, so sessions with different selections share a box safely.
+  // RIG-AWARE GROUPING (M3): the
+  // box's rig-baked setup/tooling is fixed at cold-create, so a session joining a
+  // shared box must ride the SAME frozen rig_version_id. A mismatch is a genuine
+  // shared-state conflict (the box was set up for a different rig) — the INHERITED
+  // default falls back to an own box, an EXPLICIT shared/{groupId} request 422s at
+  // create rather than poisoning the first turn on the lease's rig-conflict guard.
+  // null on either side = compatible (a rig-less session shares with a rig-less
+  // box exactly as today); the boxless backend:'none' exemption is shared with the
+  // env gate (no box state to conflict).
+  const rigVersionMatchesGroup = (memberRigVersionId: string | null): boolean =>
+    memberRigVersionId === frozenRigVersionId;
+  if (sandboxChoice === "shared") {
+    if (!parentSessionId) {
+      throw new HTTPException(422, {
+        message:
+          "sandbox:'shared' requires a parent session (spawn from inside a session); use 'new' for a top-level create.",
+      });
+    }
+    if (!parentSession) {
+      throw new Error("trusted parent session was not resolved");
+    }
+    const parent = parentSession;
+    const parentBoxed = parent.sandboxBackend !== "none";
+    const parentSize = parent.sandboxSize ?? "standard";
+    // An omitted `sandbox` with a size the creator's box does not have, which
+    // an own box could have, means an own box at that size. A child naming
+    // `sandbox` explicitly joins and keeps the box's size.
+    const sizeSplit =
+      payload.sandbox === undefined &&
+      parentBoxed &&
+      payload.sandboxSize !== undefined &&
+      payload.sandboxSize !== parentSize &&
+      (payload.sandboxSize === "standard" ||
+        largeSizeOffered(payload.sandboxBackend ?? settings.sandboxBackend));
+    let rigMismatch = parentBoxed && !rigVersionMatchesGroup(parent.rigVersionId ?? null);
+    if (parentBoxed && !rigMismatch) {
+      const memberRigVersionIds = await listDistinctRigVersionIdsInGroup(
+        db,
+        workspaceId,
+        parent.sandboxGroupId,
+      );
+      rigMismatch = !memberRigVersionIds.every((memberRigVersionId) =>
+        rigVersionMatchesGroup(memberRigVersionId),
+      );
+    }
+    if (rigMismatch) {
+      if (payload.sandbox === "shared") {
+        // The caller explicitly asked to share while carrying a different rig —
+        // surface the conflict at create time, not turn time.
+        throw new HTTPException(422, {
+          message:
+            "sandbox:'shared' requires the same sandbox environment as the creator's box (setup is fixed at creation); omit sandbox or pass 'new' when selecting a different sandbox environment.",
+        });
+      }
+      // Inherited default: deterministic separation on the genuine shared-state
+      // conflict — the worker gets its own box (resolved like a top-level
+      // create: payload.sandboxBackend, else the deployment default) and its
+      // turn runs.
+    } else if (!sizeSplit) {
+      sandboxGroupId = parent.sandboxGroupId;
+      inheritedBackend = parent.sandboxBackend;
+      inheritedSandboxOs = parent.sandboxOs;
+      inheritedSandboxSize = parentSize;
+      // A Connected Machine route is session-local even when two sessions share
+      // one logical sandbox group. Copy the trusted parent's exact active route
+      // so an omitted child sandbox really does share the creator's current box
+      // instead of creating a selfhosted row with no bound agent.
+      inheritedActiveTarget = parent.activeSandboxId
+        ? {
+            sandboxId: parent.activeSandboxId,
+            workingDir: parent.workingDir,
+          }
+        : null;
+    }
+  } else if (typeof sandboxChoice === "object") {
+    const member = await getAnySessionInGroup(db, workspaceId, sandboxChoice.groupId);
+    if (!member) {
+      throw new HTTPException(404, {
+        message: `sandbox group not found in workspace: ${sandboxChoice.groupId}`,
+      });
+    }
+    if (member.sandboxBackend !== "none") {
+      // Deterministic all-members check for the frozen rig version (M3): the
+      // box's rig setup is fixed at creation, so every member must ride the rig
+      // this create resolved (or the group is rig-less and so is this create).
+      const memberRigVersionIds = await listDistinctRigVersionIdsInGroup(
+        db,
+        workspaceId,
+        sandboxChoice.groupId,
+      );
+      if (
+        !memberRigVersionIds.every((memberRigVersionId) =>
+          rigVersionMatchesGroup(memberRigVersionId),
+        )
+      ) {
+        throw new HTTPException(422, {
+          message: `sandbox group ${sandboxChoice.groupId} uses a different sandbox environment (setup is fixed at creation); select the group's sandbox environment or omit sandbox for a separate box.`,
+        });
+      }
+    }
+    sandboxGroupId = sandboxChoice.groupId;
+    inheritedBackend = member.sandboxBackend;
+    inheritedSandboxOs = member.sandboxOs;
+    inheritedSandboxSize = member.sandboxSize ?? "standard";
+    // Naming the creator's own group is the explicit spelling of "shared".
+    // The machine route is session-local, so copy the trusted parent's exact
+    // route as the omitted default does; otherwise the child lands on the
+    // group's managed box, a different filesystem from the creator's machine.
+    if (parentSession && parentSession.sandboxGroupId === sandboxChoice.groupId) {
+      inheritedActiveTarget = parentSession.activeSandboxId
+        ? {
+            sandboxId: parentSession.activeSandboxId,
+            workingDir: parentSession.workingDir,
+          }
+        : null;
+    }
+  }
+  // else "new": leave sandboxGroupId null → own singleton group (group ≡ id).
+  // A working dir is only meaningful for a TARGETED machine (it is the chosen
+  // box's path/cwd base). Present without a targetSandboxId is a malformed request
+  // — reject it at the edge (mirrors the backend:'none' guard) rather than silently
+  // dropping it, since the default group box has no working-dir seam yet.
+  if (payload.workingDir !== undefined && !payload.targetSandboxId) {
+    throw new HTTPException(422, {
+      message:
+        "workingDir requires targetSandboxId (it is the targeted machine's working directory)",
+    });
+  }
+  // A registry-built selfhosted client is deliberately inert: it has no live
+  // agent identity until a concrete Connected Machine is named. Reject an own
+  // targetless home before persisting a session whose first turn can only fail.
+  // Shared children retain their already-bound group through inheritedBackend.
+  if (
+    inheritedBackend === undefined &&
+    !payload.targetSandboxId &&
+    (payload.sandboxBackend ?? settings.sandboxBackend) === "selfhosted"
+  ) {
+    throw new HTTPException(422, {
+      message: "selfhosted sessions require targetSandboxId; select an online Connected Machine",
+    });
+  }
+  // Honest-label (Stage-D closure): a session TARGETED at a Connected
+  // Machine (a selfhosted sandbox) runs machine-primary every turn, so its HOME
+  // sandbox_backend must read "selfhosted" — not the deployment cloud default —
+  // so the session row + first turn honestly reflect where the agent runs (the
+  // Machines dashboard, the turn's warm-metering, and the file-download plane all
+  // key off this). GUARDS: (1) only when not inheriting a shared box
+  // (inheritedBackend undefined). Named targetSandboxId already 422s
+  // shared/{groupId} and defaults omission to own-box above, so this check is a
+  // backstop if those placement rules change; a shared spawn without a target
+  // is still literally the creator's box and must NOT be relabeled; (2) only
+  // when the target's kind is actually "selfhosted" — targetSandboxId also
+  // accepts a first-class MODAL sandbox id (resolveTarget), which must never be
+  // mislabeled. A not-found / non-selfhosted / modal target falls through to the
+  // default; the seed swap in createAndStartSession still validates
+  // ownership/liveness and 422s a bad target. (3) only when the feature flags
+  // that make the worker actually take the machine-primary path are ON
+  // (sandboxOwnershipEnabled + sandboxSelfhostedEnabled/routing) — otherwise the
+  // worker ignores the active pointer and a home="selfhosted" turn would fall to
+  // the registry client with no bound agentId and throw; with the flags off we
+  // keep the cloud default and the machine layers as a (pre-honest-label) overlay.
+  // sandbox_os (the OS axis the worker's group-box resume + the OS-labeling
+  // surfaces key off) must ALSO reflect the targeted machine, not the "linux"
+  // schema default — a session run on a macOS Connected Machine that labels
+  // itself linux lies to those surfaces. Derived under the SAME guards as the
+  // backend relabel; the enrollment (joined via the sandbox's enrollmentId)
+  // carries the OS. enrollmentOsValues and the sessions.sandbox_os value set are
+  // both ("linux","macos","windows"), so a known value maps 1:1; any other value
+  // is left to the "linux" default (never write a value no reader understands).
+  let machineHomeBackend: Session["sandboxBackend"] | undefined;
+  let machineHomeOs: Session["sandboxOs"] | undefined;
+  if (
+    payload.targetSandboxId &&
+    inheritedBackend === undefined &&
+    settings.sandboxOwnershipEnabled &&
+    settings.sandboxSelfhostedEnabled
+  ) {
+    const targetSandbox = await getSandbox(
+      db,
+      personalResourceSubjectId ? { ...grant, subjectId: personalResourceSubjectId } : grant,
+      payload.targetSandboxId,
+    );
+    if (targetSandbox?.kind === "selfhosted") {
+      machineHomeBackend = "selfhosted";
+      if (targetSandbox.enrollmentId) {
+        const enrollment = await getEnrollment(
+          db,
+          targetSandbox.workspaceId,
+          targetSandbox.enrollmentId,
+        );
+        if (
+          enrollment &&
+          (enrollment.os === "macos" || enrollment.os === "windows" || enrollment.os === "linux")
+        ) {
+          machineHomeOs = enrollment.os;
+        }
+      }
+    }
+  }
+  // A child of a chat stored on a removed backend (OpenSandbox) is created on
+  // this deployment's backend, where its parent's next turn also runs.
+  const effectiveSandboxBackend = currentSandboxBackendFor(
+    settings,
+    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend,
+  );
+  const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
+  // Never refuses a create: a size this deployment does not offer for the
+  // session's box is the standard size.
+  const effectiveSandboxSize =
+    inheritedSandboxSize ??
+    (payload.sandboxSize === "large" && largeSizeOffered(effectiveSandboxBackend)
+      ? "large"
+      : "standard");
+  const effectiveSeedTarget = payload.targetSandboxId
+    ? {
+        sandboxId: payload.targetSandboxId,
+        workingDir: payload.workingDir ?? null,
+      }
+    : inheritedActiveTarget;
+  // A Personal (Only me) machine never runs an organization agent chat, named
+  // on create or inherited by a worker, wherever the machine came from: the
+  // request, a default, or the parent's box a worker joins.
+  if (effectiveSeedTarget && (orgAgent || parentSession?.orgAgent)) {
+    await refuseOrgAgentChatMachine(
+      db,
+      {
+        accountId: grant.accountId,
+        workspaceId,
+        subjectId: personalResourceSubjectId ?? grant.subjectId ?? "",
+      },
+      effectiveSeedTarget.sandboxId,
+    );
+  }
+  if (
+    effectiveSandboxBackend === "selfhosted" &&
+    effectiveSeedTarget === null &&
+    managedSessionGroupBackend(settings.sandboxBackend, effectiveSandboxBackend) === null
+  ) {
+    throw new HTTPException(422, {
+      message:
+        "self-hosted execution runs on a Connected Machine, but no machine was selected or inherited; connect the parent session to a machine or provide machineTarget",
+    });
+  }
+  return {
+    sandboxGroupId,
+    effectiveSandboxBackend,
+    effectiveSandboxOs,
+    effectiveSandboxSize,
+    effectiveSeedTarget,
+  };
+}
+
+/** What commits together with the new chat: its host's own work, its spending limit and its learning settings. */
+async function prepareCreateCommitHook({
+  unresolvedDeps,
+  grant,
+  workspaceId,
+  authorization,
+  payload,
+  externalBeforeCreateCommit,
+  initialUsageLimitActor,
+  hostInitialUsageLimit,
+  effectiveVisibility,
+  sessionScope,
+  deps,
+}: {
+  unresolvedDeps: ApiRouteDeps;
+  grant: AccessGrant;
+  workspaceId: string;
+  authorization: AccessGrantAuthorization | undefined;
+  payload: CreateSessionRequest;
+  externalBeforeCreateCommit: ReturnType<typeof externalContinuationCommitAuthorizer>;
+  initialUsageLimitActor: ReturnType<typeof sessionUsageLimitWriteActorForAccess> | null;
+  hostInitialUsageLimit: HostSessionUsageLimit | null;
+  effectiveVisibility: "user_private" | "workspace_shared";
+  sessionScope: SessionCreateScope;
+  deps: ApiRouteDeps;
+}) {
+  const initialLearning =
+    payload.agentLearning && Object.keys(payload.agentLearning).length
+      ? payload.agentLearning
+      : null;
+  const initialLearningContext =
+    initialLearning && authorization
+      ? await knowledgeContextForAccess(deps, authorization, "sessions:control")
+      : null;
+  if (initialLearning && initialLearningContext?.actor.kind !== "human") {
+    throw new HTTPException(403, {
+      message: "Chat learning settings require authenticated human session control",
+    });
+  }
+  const initialLearningScope =
+    effectiveVisibility === "user_private" || sessionScope.memoryScope === "user"
+      ? ("personal" as const)
+      : ("workspace" as const);
+  const initialLearningActor = initialLearningContext?.actor;
+  const initialUsageLimit =
+    initialUsageLimitActor && payload.usageLimitMicros != null
+      ? { actor: initialUsageLimitActor, limitMicros: payload.usageLimitMicros }
+      : hostInitialUsageLimit
+        ? {
+            actor: { type: "host" as const, subjectId: hostInitialUsageLimit.subjectId },
+            limitMicros: hostInitialUsageLimit.limitMicros,
+          }
+        : null;
+  const applyInitialUsageLimit = initialUsageLimit
+    ? async (tx: Database, sessionId: string) =>
+        await applyInitialSessionUsageLimit(tx, {
+          accountId: grant.accountId,
+          workspaceId,
+          sessionId,
+          limitMicros: initialUsageLimit.limitMicros,
+          actor: initialUsageLimit.actor,
+          producerEnabled: sessionUsageLimitsProducerEnabled(unresolvedDeps.settings),
+        })
+    : null;
+  const beforeCreateCommit =
+    initialLearning && initialLearningContext && initialLearningActor?.kind === "human"
+      ? async (tx: Database, sessionId: string) => {
+          await externalBeforeCreateCommit?.(tx);
+          await applyInitialUsageLimit?.(tx, sessionId);
+          await saveAgentLearningSettings(
+            tx,
+            {
+              ...initialLearningContext,
+              actor: { ...initialLearningActor, settingsScopes: [initialLearningScope] },
+            },
+            {
+              scope: initialLearningScope,
+              source: { kind: "chat", id: sessionId },
+              operationId: sessionId,
+              expectedVersion: 0,
+              settings: initialLearning,
+            },
+          );
+        }
+      : applyInitialUsageLimit
+        ? async (tx: Database, sessionId: string) => {
+            await externalBeforeCreateCommit?.(tx);
+            await applyInitialUsageLimit(tx, sessionId);
+          }
+        : externalBeforeCreateCommit;
+  return { beforeCreateCommit };
 }
 
 async function createSessionForRequestInFileScope(
@@ -432,56 +1295,13 @@ async function createSessionForRequestInFileScope(
       workspaceId,
     });
   }
-  // a create-time usage limit belongs to a new ROOT task and only a
-  // person or the trusted host may set it. Agents (including children, which
-  // always share their root's limit) are rejected even when the value is null.
-  let initialUsageLimitActor: ReturnType<typeof sessionUsageLimitWriteActorForAccess> | null = null;
-  if (payload.usageLimitMicros !== undefined) {
-    try {
-      if (parentSessionId || !authorization) {
-        throw new SessionUsageLimitHttpError(
-          403,
-          "session_usage_limit_forbidden",
-          "Only a person or the application's server can set a task usage limit.",
-        );
-      }
-      initialUsageLimitActor = sessionUsageLimitWriteActorForAccess(authorization);
-    } catch (error) {
-      recordSessionUsageLimitEvent(unresolvedDeps.observability, "create", "forbidden");
-      throw error;
-    }
-  }
-  if (
-    payload.usageLimitMicros !== undefined &&
-    payload.usageLimitMicros !== null &&
-    !sessionUsageLimitsProducerEnabled(unresolvedDeps.settings)
-  ) {
-    recordSessionUsageLimitEvent(unresolvedDeps.observability, "create", "disabled");
-    throw new SessionUsageLimitHttpError(
-      422,
-      "session_usage_limit_disabled",
-      "Usage limits are not enabled on this server.",
-    );
-  }
-  // The trusted server in this process (published Site runtime) may attach a
-  // limit to a root session it creates as its own service principal, so the
-  // limit is in place before the first model call. Requests cannot set it.
-  const hostUsageLimit = currentHostSessionUsageLimit();
-  const hostInitialUsageLimit =
-    payload.usageLimitMicros === undefined &&
-    !parentSessionId &&
-    hostUsageLimit !== undefined &&
-    hostUsageLimit.subjectId === grant.subjectId
-      ? hostUsageLimit
-      : null;
-  if (hostInitialUsageLimit && !sessionUsageLimitsProducerEnabled(unresolvedDeps.settings)) {
-    recordSessionUsageLimitEvent(unresolvedDeps.observability, "create", "disabled");
-    throw new SessionUsageLimitHttpError(
-      422,
-      "session_usage_limit_disabled",
-      "Usage limits are not enabled on this server.",
-    );
-  }
+  const { initialUsageLimitActor, hostInitialUsageLimit } = resolveCreationUsageLimit({
+    unresolvedDeps,
+    grant,
+    authorization,
+    payload,
+    parentSessionId,
+  });
   // A task whose usage limit is reached cannot start more inference by
   // spawning another agent.
   if (parentSessionId) {
@@ -1141,112 +1961,22 @@ async function createSessionForRequestInFileScope(
   const requestedTools = lapsedToolIds.size
     ? [...runnableRequestedTools, ...submittedTools.filter(isLapsedToolRef)]
     : runnableRequestedTools;
-  let selectedTools: ToolRef[];
-  let toolPolicy: SessionToolPolicy;
-  if (parentSession) {
-    const parentTracksWorkspaceDefaults = parentSession.toolPolicy?.mode === "workspace_default";
-    const parentEffective = withFirstPartyTools(
-      parentTracksWorkspaceDefaults
-        ? withWorkspaceDefaultMcpTools(
-            availableToolRefs(parentSession.tools, runtimeSettings),
-            settings,
-            runtimeSettings,
-            workspaceSessionToolDefaults,
-          )
-        : parentSession.tools,
-      runtimeSettings,
-    ).filter(
-      (tool) =>
-        tool.id === "opengeni" || !parentSession.toolPolicy.excludedMcpServerIds?.includes(tool.id),
-    );
-    if (toolsProvided) {
-      // Every requested ref, a lapsed one included, must already be the
-      // parent's: a lapsed ref counts as allowed only when the parent itself
-      // keeps it chosen, so a child can't widen through a lapsed connector.
-      assertToolRefsSubset(
-        requestedTools,
-        [
-          ...parentEffective,
-          ...parentSession.tools.filter(
-            (tool) =>
-              isLapsedToolRef(tool) &&
-              !parentSession.toolPolicy.excludedMcpServerIds?.includes(tool.id),
-          ),
-        ],
-        "child tools may only narrow the parent session tool policy",
-      );
-      selectedTools = requestedTools;
-      toolPolicy = {
-        mode: "explicit",
-        inheritedFromSessionId: parentSession.id,
-      };
-    } else {
-      selectedTools = parentEffective;
-      toolPolicy = {
-        mode: parentTracksWorkspaceDefaults ? "workspace_default" : "inherited",
-        inheritedFromSessionId: parentSession.id,
-        ...defaultPolicyExclusions(parentSession.toolPolicy.excludedMcpServerIds),
-      };
-    }
-  } else if (toolsProvided) {
-    selectedTools = requestedTools;
-    toolPolicy = { mode: "explicit", inheritedFromSessionId: null };
-  } else {
-    selectedTools = withWorkspaceDefaultMcpTools(
-      requestedTools,
-      settings,
-      capabilityRuntimeSettings,
-      workspaceSessionToolDefaults,
-    );
-    toolPolicy = { mode: "workspace_default", inheritedFromSessionId: null };
-  }
-  if (!parentSession) {
-    selectedTools = withSameRequestSessionMcpServerTools(
-      selectedTools,
-      sessionMcpServers.runtimeServers.map((server) => ({
-        id: server.id,
-        eager: payload.mcpServers.find((input) => input.id === server.id)?.eager,
-      })),
-    );
-  }
-  if (payload.excludedMcpServerIds !== undefined) {
-    if (toolPolicy.mode !== "workspace_default") {
-      throw new HTTPException(403, {
-        message: "connector exclusions require workspace-default tools",
-      });
-    }
-    toolPolicy = {
-      ...toolPolicy,
-      ...defaultPolicyExclusions([
-        ...(toolPolicy.excludedMcpServerIds ?? []),
-        ...payload.excludedMcpServerIds,
-      ]),
-    };
-  }
-  selectedTools = withoutExcludedMcpServers(selectedTools, toolPolicy.excludedMcpServerIds);
-  if (agentConfig) {
-    // Product refs survive a connectors-off configuration: servers attached to
-    // this session, refs the request named, and a parent's explicit refs.
-    const productServerIds = new Set<string>([
-      ...sessionMcpServers.runtimeServers.map((server) => server.id),
-      ...(toolsProvided ? payload.tools.map((tool) => tool.id) : []),
-      ...(parentSession && parentSession.toolPolicy.mode !== "workspace_default"
-        ? parentSession.tools.map((tool) => tool.id)
-        : []),
-    ]);
-    const writeThrough = applySessionAgentConfigWriteThrough({
-      config: agentConfig,
-      firstPartyMcpTools: [],
-      tools: selectedTools,
-      toolPolicy,
-      productServerIds,
-      ...(toolsProvided && agentConfigCreator !== "slack"
-        ? { explicitServerIds: payload.tools.map((tool) => tool.id) }
-        : {}),
-    });
-    selectedTools = writeThrough.tools;
-    toolPolicy = writeThrough.toolPolicy;
-  }
+  const sessionToolSelection = resolveSessionToolSelection({
+    payload,
+    parentSession,
+    workspaceSessionToolDefaults,
+    agentConfigCreator,
+    agentConfig,
+    settings,
+    capabilityRuntimeSettings,
+    sessionMcpServers,
+    runtimeSettings,
+    toolsProvided,
+    isLapsedToolRef,
+    requestedTools,
+  });
+  const { selectedTools } = sessionToolSelection;
+  let { toolPolicy } = sessionToolSelection;
   // The first-party MCP server is attached to EVERY session. Registration is
   // independently intersected with the exact model-visible selection and the
   // tool's permission/target authorization predicate, so attachment alone
@@ -1444,170 +2174,33 @@ async function createSessionForRequestInFileScope(
     }),
     { grant, authorization, trustedMetadata: [parentSession?.metadata] },
   );
-  // Parent linkage was resolved above, before context validation. A child with
-  // no explicit permission override inherits the creating session's effective
-  // grant instead of silently expanding to standalone worker defaults.
-  // A session's first-party MCP token can carry a non-default permission set
-  // (how an operator hands a manager-style session the orchestration tools),
-  // but never one out-ranking its creator: every requested permission must be
-  // held by the creating grant. A top-level omission keeps the deployment's
-  // normal worker defaults. A child omission inherits its creator's exact
-  // effective grant, preserving a host/operator's narrowed capability boundary
-  // through the whole session tree.
-  const parentFirstPartyMcpPermissions = parentSession
-    ? [...(parentSession.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS)]
-    : null;
-  requireDeveloperSetupDelegatedPermissions(turnExecutionPolicy, payload.firstPartyMcpPermissions);
-  if (
-    parentFirstPartyMcpPermissions &&
-    payload.firstPartyMcpPermissions?.some(
-      (permission) => !hasPermission(parentFirstPartyMcpPermissions, permission),
-    )
-  ) {
-    throw new HTTPException(403, {
-      message: "child first-party MCP permissions may only narrow the parent session grant",
-    });
-  }
-  // A worker-signed creator may itself carry less authority than its parent
-  // session (for example a narrowly delegated spawn token). Inherit the
-  // intersection in the shared canonical default order so null/default parent
-  // policies cannot expand when runtime signing resolves them. Organization
-  // powers are inherited only when the token carries them literally, so a
-  // narrowed token leaves them out instead of refusing the child.
-  let firstPartyMcpPermissions =
-    payload.firstPartyMcpPermissions ??
-    (parentFirstPartyMcpPermissions
-      ? parentFirstPartyMcpPermissions.filter((permission) =>
-          WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission)
-            ? hasLiteralPermission(grant.permissions, permission)
-            : hasPermission(grant.permissions, permission),
-        )
-      : grant.permissionMode === "explicit"
-        ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
-            hasPermission(grant.permissions, permission),
-          )
-        : null);
-  if (!parentSession) {
-    // A ready-made agent's setup chat adds no automations itself (see
-    // agentSetupChatPermissions); its children inherit the narrower set.
-    const setupChatPermissions = agentSetupChatPermissions(
-      creationMetadata,
-      firstPartyMcpPermissions ??
-        DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
-          hasPermission(grant.permissions, permission),
-        ),
-    );
-    firstPartyMcpPermissions =
-      requireSetupChatPermissionsLeft(setupChatPermissions) ?? firstPartyMcpPermissions;
-  }
-  if (firstPartyMcpPermissions && firstPartyMcpPermissions.length === 0) {
-    // An empty set would sign an unusable zero-permission token; the default
-    // worker set is expressed by omitting the field.
-    throw new HTTPException(422, {
-      message:
-        "firstPartyMcpPermissions must not be empty; omit it for the default worker permission set",
-    });
-  }
-  requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
-  // A child keeps what its parent's agent literally holds (that was checked
-  // when the parent got it) and the token creating it still carries literally;
-  // anything else needs the caller's own grant. A token narrowed below its
-  // chat's set never hands a child back what it lacks.
-  requireAgentOrganizationPermissionsHeld(
-    authorization ?? requestOptions.organizationAuthority,
+  const firstPartyPermissions = resolveFirstPartyPermissions({
     grant,
-    (firstPartyMcpPermissions ?? []).filter(
-      (permission) =>
-        !parentFirstPartyMcpPermissions?.includes(permission) ||
-        !hasLiteralPermission(grant.permissions, permission),
-    ),
-  );
-  for (const permission of firstPartyMcpPermissions ?? []) {
-    if (!hasPermission(grant.permissions, permission)) {
-      throw new HTTPException(403, {
-        message: `cannot grant first-party MCP permission beyond the creating grant: ${permission}`,
-      });
-    }
-  }
-  // A goal-bearing session with an explicit/effective permission set must
-  // already carry goals:manage. Without it the worker cannot stop its own
-  // continuation loop, but silently adding it would violate the child
-  // authority contract: a child inherits or narrows its creator's exact grant
-  // and never gains an unrequested permission. Top-level omission remains the
-  // deployment's worker default, which includes the goal tools.
-  if (
-    effectiveGoal &&
-    firstPartyMcpPermissions &&
-    !firstPartyMcpPermissions.includes("goals:manage")
-  ) {
-    if (effectiveGoal === automaticGoal) effectiveGoal = undefined;
-    else
-      throw new HTTPException(422, {
-        message:
-          "goal-bearing sessions require goals:manage in the resulting first-party MCP permission set",
-      });
-  }
-  // Tool visibility is independent from permission authority. A child that
-  // omits the field inherits the parent's exact effective selection; a
-  // top-level omission selects the workspace's exact default catalog (or the
-  // deployment default when the workspace has not configured one).
-  const deploymentFirstPartyMcpToolPolicy = resolveFirstPartyMcpToolPolicy(settings);
-  const workspaceFirstPartyDefaults = workspaceSessionToolDefaults?.firstPartyMcpTools?.filter(
-    (tool) => deploymentFirstPartyMcpToolPolicy.allowed.includes(tool),
-  );
-  const resolvedCreatorFirstPartyMcpTools = resolveFirstPartyMcpToolsForCreate(
-    payload.firstPartyMcpTools,
-    parentSession
-      ? resolveSessionFirstPartyMcpTools(settings, parentSession, workspace.settings)
-      : undefined,
-    workspaceFirstPartyDefaults && !parentSession
-      ? {
-          ...deploymentFirstPartyMcpToolPolicy,
-          default: workspaceFirstPartyDefaults,
-        }
-      : deploymentFirstPartyMcpToolPolicy,
-  );
-  // Capabilities only narrow the creator's exact legacy selection; "all" keeps it.
-  const followsFirstPartyDefaults =
-    payload.firstPartyMcpTools === undefined &&
-    (!parentSession || parentSession.toolPolicy.firstPartyMode === "workspace_default");
-  // A child following defaults keeps its parent's guaranteed additions; a
-  // top-level session takes them from its trusted entry point.
-  const firstPartyAdditions = followsFirstPartyDefaults
-    ? (parentSession
-        ? (parentSession.toolPolicy.firstPartyAdditions ?? [])
-        : (requestOptions.firstPartyMcpToolAdditions ?? [])
-      ).filter((tool) => deploymentFirstPartyMcpToolPolicy.allowed.includes(tool))
-    : [];
-  if (followsFirstPartyDefaults) {
-    toolPolicy = {
-      ...toolPolicy,
-      firstPartyMode: "workspace_default",
-      ...(firstPartyAdditions.length
-        ? { firstPartyAdditions: [...new Set(firstPartyAdditions)] }
-        : {}),
-    };
-  }
-  const creatorFirstPartyMcpTools = firstPartyAdditions.length
-    ? [...new Set([...resolvedCreatorFirstPartyMcpTools, ...firstPartyAdditions])]
-    : resolvedCreatorFirstPartyMcpTools;
-  const firstPartyMcpTools = applySessionAgentConfigWriteThrough({
-    config: agentConfig,
-    firstPartyMcpTools: creatorFirstPartyMcpTools,
-    // Only an agent's own explicit list is checked strictly against the
-    // capabilities: it reads the live tool catalog, so a conflict is its
-    // mistake. An API or SDK client was built against a capability map that
-    // grows (a tool can move under a capability it turns off), so its list is
-    // narrowed to the capabilities like the default selection, never refused.
-    // Slack computes its own baseline selection.
-    explicitFirstPartyMcpTools:
-      agentConfigCreator === "slack" || grant.principalKind !== "agent_attempt"
-        ? undefined
-        : payload.firstPartyMcpTools,
-    tools: [],
+    authorization,
+    requestOptions,
+    payload,
+    creationMetadata,
+    parentSession,
+    automaticGoal,
+    effectiveGoal,
+    turnExecutionPolicy,
+  });
+  const { firstPartyMcpPermissions } = firstPartyPermissions;
+  effectiveGoal = firstPartyPermissions.effectiveGoal;
+  const firstPartyTools = resolveFirstPartyTools({
+    grant,
+    requestOptions,
+    payload,
+    parentSession,
+    workspace,
+    workspaceSessionToolDefaults,
+    agentConfigCreator,
+    agentConfig,
+    settings,
     toolPolicy,
-    productServerIds: [],
-  }).firstPartyMcpTools;
+  });
+  const { firstPartyMcpTools } = firstPartyTools;
+  toolPolicy = firstPartyTools.toolPolicy;
   tools = newSessionKnowledgeSearchTools(
     tools,
     agentConfig,
@@ -1671,317 +2264,24 @@ async function createSessionForRequestInFileScope(
       });
     }
   }
-  // Parent linkage: a worker is linked to its manager ONLY from the
-  // worker-signed sessionId claim on the creating grant — the manager
-  // session's own id, signed into the delegated token by the worker and never
-  // agent- or caller-controlled. A grant without that claim (a workspace API
-  // key, any non-delegated grant) creates a parentless top-level session.
-  //
-  // We deliberately do NOT honor a caller-supplied parentSessionId: it would
-  // let any sessions:create grant aim a worker at an arbitrary session's id so
-  // its completion wake injects a user.message + queued turn into that session
-  // without holding sessions:control on it (a cross-session write escalation).
-  // The claim is the only trustworthy parent source.
-  // Shared-sandbox placement (addendum 05 §D.2/§D.3, decision I10/OD-S1).
-  //
-  // The DEFAULT rule is context-dependent and resolved server-side from the
-  // TRUSTED claim, never caller-supplied: when `sandbox` is omitted, a session
-  // spawned FROM INSIDE a session (parentSessionId present ⇒ a worker-signed
-  // sessionId claim) defaults to "shared" (join the creator's box); a top-level
-  // create (no parent) defaults to "new" (a private singleton box). Explicit
-  // values always win — except a named `targetSandboxId` is a different compute
-  // home, not a share of the creator's box. Omission plus a machine target
-  // therefore defaults to "new" so the honest-label selfhosted home can fire
-  // (a backend:"none" parent has no box to share; inheriting "none" then 422s
-  // at seed). Explicit shared/{groupId} plus a machine target is contradictory
-  // and 422s rather than silently dropping the target.
-  //
-  // null sandboxGroupId ⇒ createSession seeds the new row's own id (singleton,
-  // today's 1:1 behavior). A shared/{groupId} spawn inherits the box's backend
-  // (it is literally the same box; the child cannot pick its own). Cross-
-  // workspace sharing is forbidden by construction: getSession/
-  // getAnySessionInGroup are RLS-workspace-scoped, so a foreign parent/group
-  // returns null → 404; the group uuid is NOT an access boundary, the workspace
-  // filter is (stress (e)).
-  if (payload.targetSandboxId && payload.sandbox !== undefined && payload.sandbox !== "new") {
-    throw new HTTPException(422, {
-      message:
-        "targetSandboxId requires an own sandbox (omit sandbox or pass 'new'); it cannot join a shared group",
-    });
-  }
-  const sandboxChoice =
-    payload.sandbox ?? (payload.targetSandboxId ? "new" : parentSessionId ? "shared" : "new");
-  let sandboxGroupId: string | null = null;
-  let inheritedBackend: Session["sandboxBackend"] | undefined;
-  let inheritedSandboxOs: Session["sandboxOs"] | undefined;
-  // The size of the box a shared spawn joins. A box keeps the size it was
-  // created with, so every session of a group carries the group's size.
-  let inheritedSandboxSize: NonNullable<Session["sandboxSize"]> | undefined;
-  // A Free or unpaid organization's box is never large, so its sessions are
-  // created standard and never split a box over size. Read only when a large
-  // size is asked for where the deployment offers it.
-  const planAllowsLarge =
-    payload.sandboxSize === "large" && sandboxSizeOffered(settings, "compute", "large")
-      ? await organizationPlanAllowsLargeSandbox(db, settings, {
-          accountId: grant.accountId,
-          workspaceId,
-        })
-      : false;
-  // Whether this deployment can give this session on `backend` the large size.
-  const largeSizeOffered = (backend: Session["sandboxBackend"]): boolean => {
-    const managed = managedSessionGroupBackend(settings.sandboxBackend, backend);
-    return managed !== null && sandboxSizeOffered(settings, managed, "large") && planAllowsLarge;
-  };
-  let inheritedActiveTarget: {
-    sandboxId: string;
-    workingDir: string | null;
-  } | null = null;
-  // Variable Sets no longer split boxes (W1 secrets delivery): user secrets are
-  // resolved per command from `{{secret:…}}` references and never ride the box
-  // manifest, so sessions with different selections share a box safely.
-  // RIG-AWARE GROUPING (M3): the
-  // box's rig-baked setup/tooling is fixed at cold-create, so a session joining a
-  // shared box must ride the SAME frozen rig_version_id. A mismatch is a genuine
-  // shared-state conflict (the box was set up for a different rig) — the INHERITED
-  // default falls back to an own box, an EXPLICIT shared/{groupId} request 422s at
-  // create rather than poisoning the first turn on the lease's rig-conflict guard.
-  // null on either side = compatible (a rig-less session shares with a rig-less
-  // box exactly as today); the boxless backend:'none' exemption is shared with the
-  // env gate (no box state to conflict).
-  const rigVersionMatchesGroup = (memberRigVersionId: string | null): boolean =>
-    memberRigVersionId === frozenRigVersionId;
-  if (sandboxChoice === "shared") {
-    if (!parentSessionId) {
-      throw new HTTPException(422, {
-        message:
-          "sandbox:'shared' requires a parent session (spawn from inside a session); use 'new' for a top-level create.",
-      });
-    }
-    if (!parentSession) {
-      throw new Error("trusted parent session was not resolved");
-    }
-    const parent = parentSession;
-    const parentBoxed = parent.sandboxBackend !== "none";
-    const parentSize = parent.sandboxSize ?? "standard";
-    // An omitted `sandbox` with a size the creator's box does not have, which
-    // an own box could have, means an own box at that size. A child naming
-    // `sandbox` explicitly joins and keeps the box's size.
-    const sizeSplit =
-      payload.sandbox === undefined &&
-      parentBoxed &&
-      payload.sandboxSize !== undefined &&
-      payload.sandboxSize !== parentSize &&
-      (payload.sandboxSize === "standard" ||
-        largeSizeOffered(payload.sandboxBackend ?? settings.sandboxBackend));
-    let rigMismatch = parentBoxed && !rigVersionMatchesGroup(parent.rigVersionId ?? null);
-    if (parentBoxed && !rigMismatch) {
-      const memberRigVersionIds = await listDistinctRigVersionIdsInGroup(
-        db,
-        workspaceId,
-        parent.sandboxGroupId,
-      );
-      rigMismatch = !memberRigVersionIds.every((memberRigVersionId) =>
-        rigVersionMatchesGroup(memberRigVersionId),
-      );
-    }
-    if (rigMismatch) {
-      if (payload.sandbox === "shared") {
-        // The caller explicitly asked to share while carrying a different rig —
-        // surface the conflict at create time, not turn time.
-        throw new HTTPException(422, {
-          message:
-            "sandbox:'shared' requires the same sandbox environment as the creator's box (setup is fixed at creation); omit sandbox or pass 'new' when selecting a different sandbox environment.",
-        });
-      }
-      // Inherited default: deterministic separation on the genuine shared-state
-      // conflict — the worker gets its own box (resolved like a top-level
-      // create: payload.sandboxBackend, else the deployment default) and its
-      // turn runs.
-    } else if (!sizeSplit) {
-      sandboxGroupId = parent.sandboxGroupId;
-      inheritedBackend = parent.sandboxBackend;
-      inheritedSandboxOs = parent.sandboxOs;
-      inheritedSandboxSize = parentSize;
-      // A Connected Machine route is session-local even when two sessions share
-      // one logical sandbox group. Copy the trusted parent's exact active route
-      // so an omitted child sandbox really does share the creator's current box
-      // instead of creating a selfhosted row with no bound agent.
-      inheritedActiveTarget = parent.activeSandboxId
-        ? {
-            sandboxId: parent.activeSandboxId,
-            workingDir: parent.workingDir,
-          }
-        : null;
-    }
-  } else if (typeof sandboxChoice === "object") {
-    const member = await getAnySessionInGroup(db, workspaceId, sandboxChoice.groupId);
-    if (!member) {
-      throw new HTTPException(404, {
-        message: `sandbox group not found in workspace: ${sandboxChoice.groupId}`,
-      });
-    }
-    if (member.sandboxBackend !== "none") {
-      // Deterministic all-members check for the frozen rig version (M3): the
-      // box's rig setup is fixed at creation, so every member must ride the rig
-      // this create resolved (or the group is rig-less and so is this create).
-      const memberRigVersionIds = await listDistinctRigVersionIdsInGroup(
-        db,
-        workspaceId,
-        sandboxChoice.groupId,
-      );
-      if (
-        !memberRigVersionIds.every((memberRigVersionId) =>
-          rigVersionMatchesGroup(memberRigVersionId),
-        )
-      ) {
-        throw new HTTPException(422, {
-          message: `sandbox group ${sandboxChoice.groupId} uses a different sandbox environment (setup is fixed at creation); select the group's sandbox environment or omit sandbox for a separate box.`,
-        });
-      }
-    }
-    sandboxGroupId = sandboxChoice.groupId;
-    inheritedBackend = member.sandboxBackend;
-    inheritedSandboxOs = member.sandboxOs;
-    inheritedSandboxSize = member.sandboxSize ?? "standard";
-    // Naming the creator's own group is the explicit spelling of "shared".
-    // The machine route is session-local, so copy the trusted parent's exact
-    // route as the omitted default does; otherwise the child lands on the
-    // group's managed box, a different filesystem from the creator's machine.
-    if (parentSession && parentSession.sandboxGroupId === sandboxChoice.groupId) {
-      inheritedActiveTarget = parentSession.activeSandboxId
-        ? {
-            sandboxId: parentSession.activeSandboxId,
-            workingDir: parentSession.workingDir,
-          }
-        : null;
-    }
-  }
-  // else "new": leave sandboxGroupId null → own singleton group (group ≡ id).
-  // A working dir is only meaningful for a TARGETED machine (it is the chosen
-  // box's path/cwd base). Present without a targetSandboxId is a malformed request
-  // — reject it at the edge (mirrors the backend:'none' guard) rather than silently
-  // dropping it, since the default group box has no working-dir seam yet.
-  if (payload.workingDir !== undefined && !payload.targetSandboxId) {
-    throw new HTTPException(422, {
-      message:
-        "workingDir requires targetSandboxId (it is the targeted machine's working directory)",
-    });
-  }
-  // A registry-built selfhosted client is deliberately inert: it has no live
-  // agent identity until a concrete Connected Machine is named. Reject an own
-  // targetless home before persisting a session whose first turn can only fail.
-  // Shared children retain their already-bound group through inheritedBackend.
-  if (
-    inheritedBackend === undefined &&
-    !payload.targetSandboxId &&
-    (payload.sandboxBackend ?? settings.sandboxBackend) === "selfhosted"
-  ) {
-    throw new HTTPException(422, {
-      message: "selfhosted sessions require targetSandboxId; select an online Connected Machine",
-    });
-  }
-  // Honest-label (Stage-D closure): a session TARGETED at a Connected
-  // Machine (a selfhosted sandbox) runs machine-primary every turn, so its HOME
-  // sandbox_backend must read "selfhosted" — not the deployment cloud default —
-  // so the session row + first turn honestly reflect where the agent runs (the
-  // Machines dashboard, the turn's warm-metering, and the file-download plane all
-  // key off this). GUARDS: (1) only when not inheriting a shared box
-  // (inheritedBackend undefined). Named targetSandboxId already 422s
-  // shared/{groupId} and defaults omission to own-box above, so this check is a
-  // backstop if those placement rules change; a shared spawn without a target
-  // is still literally the creator's box and must NOT be relabeled; (2) only
-  // when the target's kind is actually "selfhosted" — targetSandboxId also
-  // accepts a first-class MODAL sandbox id (resolveTarget), which must never be
-  // mislabeled. A not-found / non-selfhosted / modal target falls through to the
-  // default; the seed swap in createAndStartSession still validates
-  // ownership/liveness and 422s a bad target. (3) only when the feature flags
-  // that make the worker actually take the machine-primary path are ON
-  // (sandboxOwnershipEnabled + sandboxSelfhostedEnabled/routing) — otherwise the
-  // worker ignores the active pointer and a home="selfhosted" turn would fall to
-  // the registry client with no bound agentId and throw; with the flags off we
-  // keep the cloud default and the machine layers as a (pre-honest-label) overlay.
-  // sandbox_os (the OS axis the worker's group-box resume + the OS-labeling
-  // surfaces key off) must ALSO reflect the targeted machine, not the "linux"
-  // schema default — a session run on a macOS Connected Machine that labels
-  // itself linux lies to those surfaces. Derived under the SAME guards as the
-  // backend relabel; the enrollment (joined via the sandbox's enrollmentId)
-  // carries the OS. enrollmentOsValues and the sessions.sandbox_os value set are
-  // both ("linux","macos","windows"), so a known value maps 1:1; any other value
-  // is left to the "linux" default (never write a value no reader understands).
-  let machineHomeBackend: Session["sandboxBackend"] | undefined;
-  let machineHomeOs: Session["sandboxOs"] | undefined;
-  if (
-    payload.targetSandboxId &&
-    inheritedBackend === undefined &&
-    settings.sandboxOwnershipEnabled &&
-    settings.sandboxSelfhostedEnabled
-  ) {
-    const targetSandbox = await getSandbox(
-      db,
-      personalResourceSubjectId ? { ...grant, subjectId: personalResourceSubjectId } : grant,
-      payload.targetSandboxId,
-    );
-    if (targetSandbox?.kind === "selfhosted") {
-      machineHomeBackend = "selfhosted";
-      if (targetSandbox.enrollmentId) {
-        const enrollment = await getEnrollment(
-          db,
-          targetSandbox.workspaceId,
-          targetSandbox.enrollmentId,
-        );
-        if (
-          enrollment &&
-          (enrollment.os === "macos" || enrollment.os === "windows" || enrollment.os === "linux")
-        ) {
-          machineHomeOs = enrollment.os;
-        }
-      }
-    }
-  }
-  // A child of a chat stored on a removed backend (OpenSandbox) is created on
-  // this deployment's backend, where its parent's next turn also runs.
-  const effectiveSandboxBackend = currentSandboxBackendFor(
+  const {
+    sandboxGroupId,
+    effectiveSandboxBackend,
+    effectiveSandboxOs,
+    effectiveSandboxSize,
+    effectiveSeedTarget,
+  } = await resolveSessionSandbox({
+    grant,
+    workspaceId,
+    orgAgent,
+    payload,
+    db,
+    parentSessionId,
+    parentSession,
     settings,
-    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend,
-  );
-  const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
-  // Never refuses a create: a size this deployment does not offer for the
-  // session's box is the standard size.
-  const effectiveSandboxSize =
-    inheritedSandboxSize ??
-    (payload.sandboxSize === "large" && largeSizeOffered(effectiveSandboxBackend)
-      ? "large"
-      : "standard");
-  const effectiveSeedTarget = payload.targetSandboxId
-    ? {
-        sandboxId: payload.targetSandboxId,
-        workingDir: payload.workingDir ?? null,
-      }
-    : inheritedActiveTarget;
-  // A Personal (Only me) machine never runs an organization agent chat, named
-  // on create or inherited by a worker, wherever the machine came from: the
-  // request, a default, or the parent's box a worker joins.
-  if (effectiveSeedTarget && (orgAgent || parentSession?.orgAgent)) {
-    await refuseOrgAgentChatMachine(
-      db,
-      {
-        accountId: grant.accountId,
-        workspaceId,
-        subjectId: personalResourceSubjectId ?? grant.subjectId ?? "",
-      },
-      effectiveSeedTarget.sandboxId,
-    );
-  }
-  if (
-    effectiveSandboxBackend === "selfhosted" &&
-    effectiveSeedTarget === null &&
-    managedSessionGroupBackend(settings.sandboxBackend, effectiveSandboxBackend) === null
-  ) {
-    throw new HTTPException(422, {
-      message:
-        "self-hosted execution runs on a Connected Machine, but no machine was selected or inherited; connect the parent session to a machine or provide machineTarget",
-    });
-  }
+    personalResourceSubjectId,
+    frozenRigVersionId,
+  });
   if (payload.startMode !== "realtime" && !requiresAcceptedSubscriptionFunding(model)) {
     const frozenCreationInitiator = await measureSessionStartPhase(
       unresolvedDeps.observability,
@@ -2015,70 +2315,19 @@ async function createSessionForRequestInFileScope(
       }),
     );
   }
-  const initialLearning =
-    payload.agentLearning && Object.keys(payload.agentLearning).length
-      ? payload.agentLearning
-      : null;
-  const initialLearningContext =
-    initialLearning && authorization
-      ? await knowledgeContextForAccess(deps, authorization, "sessions:control")
-      : null;
-  if (initialLearning && initialLearningContext?.actor.kind !== "human") {
-    throw new HTTPException(403, {
-      message: "Chat learning settings require authenticated human session control",
-    });
-  }
-  const initialLearningScope =
-    effectiveVisibility === "user_private" || sessionScope.memoryScope === "user"
-      ? ("personal" as const)
-      : ("workspace" as const);
-  const initialLearningActor = initialLearningContext?.actor;
-  const initialUsageLimit =
-    initialUsageLimitActor && payload.usageLimitMicros != null
-      ? { actor: initialUsageLimitActor, limitMicros: payload.usageLimitMicros }
-      : hostInitialUsageLimit
-        ? {
-            actor: { type: "host" as const, subjectId: hostInitialUsageLimit.subjectId },
-            limitMicros: hostInitialUsageLimit.limitMicros,
-          }
-        : null;
-  const applyInitialUsageLimit = initialUsageLimit
-    ? async (tx: Database, sessionId: string) =>
-        await applyInitialSessionUsageLimit(tx, {
-          accountId: grant.accountId,
-          workspaceId,
-          sessionId,
-          limitMicros: initialUsageLimit.limitMicros,
-          actor: initialUsageLimit.actor,
-          producerEnabled: sessionUsageLimitsProducerEnabled(unresolvedDeps.settings),
-        })
-    : null;
-  const beforeCreateCommit =
-    initialLearning && initialLearningContext && initialLearningActor?.kind === "human"
-      ? async (tx: Database, sessionId: string) => {
-          await externalBeforeCreateCommit?.(tx);
-          await applyInitialUsageLimit?.(tx, sessionId);
-          await saveAgentLearningSettings(
-            tx,
-            {
-              ...initialLearningContext,
-              actor: { ...initialLearningActor, settingsScopes: [initialLearningScope] },
-            },
-            {
-              scope: initialLearningScope,
-              source: { kind: "chat", id: sessionId },
-              operationId: sessionId,
-              expectedVersion: 0,
-              settings: initialLearning,
-            },
-          );
-        }
-      : applyInitialUsageLimit
-        ? async (tx: Database, sessionId: string) => {
-            await externalBeforeCreateCommit?.(tx);
-            await applyInitialUsageLimit(tx, sessionId);
-          }
-        : externalBeforeCreateCommit;
+  const { beforeCreateCommit } = await prepareCreateCommitHook({
+    unresolvedDeps,
+    grant,
+    workspaceId,
+    authorization,
+    payload,
+    externalBeforeCreateCommit,
+    initialUsageLimitActor,
+    hostInitialUsageLimit,
+    effectiveVisibility,
+    sessionScope,
+    deps,
+  });
   let createOutcome: CreateSessionOutcome;
   try {
     createOutcome = await createAndStartSessionWithOutcome({
