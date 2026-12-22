@@ -187,7 +187,7 @@ describe("rolling activity reel", () => {
 test.each([390, 900])(
   "plain static tool rows keep their status visible at %i px",
   async (width) => {
-    const title = "Update permissions for shared documents";
+    const title = "Update access to shared documents";
     const states: Partial<ToolCallItem>[] = [
       { awaitingApproval: true },
       { approvalRejected: "person", status: "complete" },
@@ -234,18 +234,18 @@ test.each([390, 900])(
                 .sort((a, b) => a.top - b.top);
               // One line can have boxes of several heights: a character the font
               // lacks ("…") comes from another. A new line starts below the last.
-              let lines = 0;
+              let count = 0;
               let lineBottom = -Infinity;
               for (const box of boxes) {
                 if (box.top >= lineBottom - 1) {
-                  lines += 1;
+                  count += 1;
                   lineBottom = box.bottom;
                 }
               }
               return {
                 top: Math.min(...boxes.map((box) => box.top)),
                 bottom: Math.max(...boxes.map((box) => box.bottom)),
-                lines,
+                lines: count,
               };
             };
             const cut = (node: Element) =>
