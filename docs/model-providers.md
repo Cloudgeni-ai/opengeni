@@ -56,7 +56,10 @@ It builds a UTC hour-of-week profile from up to seven days, compares the same
 completed hours this calendar week and last week, and applies damped trend
 scaling. The 5-hour projection additionally uses the last full hour. Combined
 scaling is bounded to 0.5–2x; spikes are winsorized. Missing hours use the observed
-average. Sparse history falls back to average pace since the inferred last reset,
+average. The weekly projection's next twelve hours follow the recent pace instead:
+the demand `h` hours ahead is the pool's movement over the last `h` hours (at least
+one), as observed. So a burst that lasts carries through, one busy hour weighs less
+with every hour ahead, and neither changes anything past the twelve hours. Sparse history falls back to average pace since the inferred last reset,
 only when positive usage and elapsed time are known. Without sufficient evidence,
 it reports an unavailable forecast rather than assuming no use.
 
@@ -70,6 +73,22 @@ left at its own first reset, divided by total weight; it includes usage already
 consumed. Each account's first-reset remainder is counted once, never its later
 refilled capacity. Times display in the viewer's
 timezone. Stale, unknown or already-reset observations never imply a full pool.
+
+The control worker reads the same forecast every ten minutes for each pool some
+workspace used in the last day (`sweepSubscriptionPoolNotices`), and keeps one inbox
+notice while the weekly allowance runs out within six hours and stays out for two
+hours or more. It says which accounts, about when they run out, when capacity
+returns and what to do; its first opening also sends one phone push. Workspaces
+with the same set of accounts are one pool, and each person gets one notice per
+pool and refill period. It goes to the people who connected the accounts while they
+can still manage them, otherwise to the organization's owners and admins; for a
+person's own accounts, only to them. The notice changes in place when a time moves
+by at least an hour and a quarter of the time left, says so when the pool has run
+out, and closes when capacity returns or the runout moves more than twelve hours
+away. Five-hour limits alone never open one. A few readings per account rule out
+the pools that cannot run out soon, so only the others cost the two weeks of
+history. `decideSubscriptionPoolNotice` in `packages/subscriptions` holds the
+policy, `opengeni_private.subscription_pool_notices` what was last told.
 
 `subscription_usage_readings` retains original endpoint/header observations in
 the private schema, including organization Codex inspection without changing

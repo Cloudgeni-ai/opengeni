@@ -2336,7 +2336,8 @@ reads 30-day private observation/call history; `packages/subscriptions/src/pool-
 owns pure weighting and reset-aware forecasts. Organization and workspace API
 reads expose percentages and relative weights only. See
 [pooled limits](model-providers.md#pooled-subscription-limits) for estimates,
-retention and incomplete-history behavior.
+retention, incomplete-history behavior and the inbox notice that the control worker
+opens from the same forecast before a pool runs out.
 
 Codex requires exact live credential leases and frozen accepted source/rotation
 policy; recovery preserves that policy while current health governs capacity.
