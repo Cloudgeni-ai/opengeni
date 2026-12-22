@@ -31,7 +31,6 @@ import {
   type ResponseStreamEvent,
 } from "@openai/agents";
 import OpenAI, { APIError } from "openai";
-import { withModelProviderConnections } from "@opengeni/network";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { projectChatToolImages } from "./chat-tool-images";
 import {
@@ -57,7 +56,7 @@ import {
   withChatReasoning,
   type ChatReasoning,
 } from "./chat-reasoning";
-import { instrumentedModelFetch } from "./model-provider-client";
+import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
 import { modelRouteReporter } from "./model-request-capture";
 import { RouteFallbackModel, type ModelRouteFallback } from "./model-route-fallback";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
@@ -779,12 +778,7 @@ export function buildModelInstance(
     return new AnthropicMessagesModel(
       provider,
       modelId,
-      instrumentedModelFetch(
-        provider.id,
-        withModelProviderConnections(globalThis.fetch),
-        false,
-        residency,
-      ),
+      instrumentedModelFetch(provider.id, anthropicMessagesFetch(provider), false, residency),
       claudeProfile,
     );
   return provider.api === "chat"

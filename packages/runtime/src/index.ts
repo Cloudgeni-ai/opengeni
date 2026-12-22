@@ -17,7 +17,7 @@ export {
 } from "./mcp-account-parameters";
 import type { SearchRecordForm } from "./hosted-search-evidence";
 import type { NangoIntegrationDefinition, NangoProxyTransport } from "@opengeni/contracts/nango";
-import { withModelProviderConnections, type DestinationPolicyReason } from "@opengeni/network";
+import type { DestinationPolicyReason } from "@opengeni/network";
 import { NANGO_TOOLS_MCP_BRIDGE_ADAPTER, type NangoToolsMcpBridgeContext } from "./nango-tools-mcp";
 import {
   NANGO_PROXY_TRANSPORTS as NANGO_PREFLIGHT_TRANSPORTS,
@@ -167,7 +167,7 @@ export {
   type SingleModelCallResult,
   type SingleModelCallTarget,
 } from "./single-model-call";
-import { instrumentedModelFetch } from "./model-provider-client";
+import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
 import { inferenceResidencyRequirement, sideFeatureRouteRunnable } from "./inference-residency";
 import type {
   ClaudeNativeModelProfile,
@@ -2049,7 +2049,7 @@ export async function summarizeForCompaction(
       model,
       instrumentedModelFetch(
         provider.id,
-        withModelProviderConnections(globalThis.fetch),
+        anthropicMessagesFetch(provider),
         false,
         inferenceResidencyRequirement(settings),
       ),

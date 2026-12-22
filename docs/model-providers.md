@@ -3214,6 +3214,11 @@ normally. A graceful GOAWAY from a provider (a load balancer rotating
 connections) also lets in-flight streams finish while new calls open a new
 connection.
 
+Claude subscriptions are the exception. Their requests present themselves as
+Claude Code, which offers only HTTP/1.1 and sends no warm-ups, so they use the
+runtime's ordinary fetch (`anthropicMessagesFetch`). Anthropic API keys use the
+shared connections.
+
 The transport only adds the session and protocol to the fetch init: bodies,
 headers, signals, streaming, retries and error responses are those of the
 caller, and process-level wrappers such as tracing still see every call. An
