@@ -564,6 +564,36 @@ describe("capture diagnostics parsing", () => {
     expect(readdirSync(join(root, "proj", "tmp"))).toEqual([]);
   }, 60_000);
 
+  test("the status trace sends back only the status process's own known events", () => {
+    const sub = temporary("opengeni-trace-sub-");
+    initRepo(sub);
+    const root = temporary("opengeni-trace-super-");
+    initRepo(root);
+    const added = sh(
+      root,
+      [
+        "for i in 1 2 3 4 5 6; do git -c protocol.file.allow=always submodule add -q " +
+          `${JSON.stringify(sub)} sub$i || exit 1; done`,
+        "git commit -q -m subs",
+        "for i in 1 2 3 4 5 6; do echo change >> sub$i/tracked.txt; done",
+      ].join(" && "),
+    );
+    expect(added.status).toBe(0);
+    const run = sh(root, captureStatusCommand(newPrivateGitIndexName(), "git status -z"));
+    expect(run.status).toBe(0);
+    const bytes = run.stdout as Buffer;
+    const trailer = bytes
+      .subarray(bytes.lastIndexOf(0, bytes.byteLength - 2) + 1, bytes.byteLength - 1)
+      .toString("utf8");
+    const events = trailer.split("\n").slice(1).filter(Boolean);
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.length).toBeLessThan(20);
+    for (const event of events) expect(JSON.parse(event).sid).not.toContain("/");
+    expect(
+      parseCaptureStatus(bytes, "opengeni-capture-index.0123456789abcdef01234567")?.report,
+    ).toMatchObject({ trackedFiles: 9, changedFiles: 6 });
+  }, 60_000);
+
   test("host pressure keeps only known numbers", () => {
     expect(
       parseHostPressure(

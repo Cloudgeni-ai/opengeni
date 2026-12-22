@@ -341,11 +341,18 @@ export type PrivateGitIndexReport = {
 
 /** Most bytes {@link captureStatusCommand} adds to status's own output: the
  * receipt, the trace events and the record framing. */
-export const CAPTURE_STATUS_EXTRA_MAX_BYTES = 256 * 1024 + 4096;
+export const CAPTURE_STATUS_EXTRA_MAX_BYTES = 64 * 1024 + 4096;
 
-// Only these trace2 events are sent back (at most 256 KiB, without NULs); they
-// are reduced to numbers by parseStatusTraceReport.
-const STATUS_TRACE_FILTER = `grep -E '"event":"(region_leave|data)"' "$opengeni_trace" 2>/dev/null | tr -d '\\000' | head -c 262144`;
+// Only the status process's own (a child's sid contains "/") region and data
+// events with the labels and keys parseStatusTraceReport reads are sent back,
+// without NULs and at most 64 KiB.
+const STATUS_TRACE_FILTER = [
+  `grep -E '"event":"(region_leave|data)"' "$opengeni_trace" 2>/dev/null`,
+  `grep -v '"sid":"[^"]*/'`,
+  `grep -E '"(label|key)":"(do_read_index|refresh|worktrees|index|untracked|do_write_index|read/cache_nr|count/untracked|count/changed)"'`,
+  "tr -d '\\000'",
+  "head -c 65536",
+].join(" | ");
 
 const PRIVATE_INDEX_SKIP_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_SKIP_V1__";
 const SKIP_LABELS = new Set<PrivateGitIndexSkipReason | "user">([
@@ -561,8 +568,9 @@ export function parseStatusTraceReport(trace: string): PrivateGitIndexReport | n
     }
     if (!event || typeof event !== "object" || Array.isArray(event)) continue;
     const record = event as Record<string, unknown>;
-    // Child processes (hooks, submodules) have a sid with a "/".
-    const top = typeof record.sid === "string" && !record.sid.includes("/");
+    // Child processes (hooks, submodules) have a sid with a "/"; only the
+    // status process's own events count.
+    if (typeof record.sid !== "string" || record.sid.includes("/")) continue;
     if (record.event === "region_leave") {
       const key = `${String(record.category)}/${String(record.label)}`;
       const field = TRACE_REGIONS[key];
@@ -570,8 +578,8 @@ export function parseStatusTraceReport(trace: string): PrivateGitIndexReport | n
       if (field && typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) {
         totals[field] = (totals[field] ?? 0) + seconds * 1000;
       }
-      if (top && key === "index/do_write_index") written = true;
-    } else if (record.event === "data" && top) {
+      if (key === "index/do_write_index") written = true;
+    } else if (record.event === "data") {
       const field = TRACE_COUNTS[`${String(record.category)}/${String(record.key)}`];
       const value = typeof record.value === "string" ? record.value : String(record.value);
       if (field && /^\d{1,12}$/.test(value)) {
