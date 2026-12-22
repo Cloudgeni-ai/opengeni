@@ -25,11 +25,11 @@ import { gitCommandCapture } from "./git-command-capture";
 import {
   GIT_UNTRACKED_CAPTURE_FRAME,
   newPrivateGitIndexName,
+  captureStatusCommand,
+  parseCaptureStatus,
   parsePrivateGitIndexClose,
-  parsePrivateGitIndexOpen,
   privateGitIndexCloseCommand,
   privateGitIndexEnvironment,
-  privateGitIndexOpenCommand,
   untrackedSnapshotReaderInvocation,
   type PrivateGitIndexLocation,
   type PrivateGitIndexReport,
@@ -594,11 +594,18 @@ export type HostPressure = {
 };
 
 /** A repository's private, refreshed copy of its index for one capture read,
- * issued by {@link SandboxChannelAService.openPrivateGitIndex}. */
+ * issued by {@link SandboxChannelAService.gitCaptureStatus}. */
 export type PrivateGitIndex = { readonly location: PrivateGitIndexLocation };
-export type PrivateGitIndexOpenResult =
-  | { index: PrivateGitIndex; skipped: null }
-  | { index: null; skipped: PrivateGitIndexSkipReason };
+/** The capture's status of one repository. `index` says which index status
+ * read: the user's (no other Git process held its lock), a private copy (the
+ * diffs must then use `privateIndex` and close it), or why no copy was made
+ * while the lock was held. */
+export type GitCaptureStatusResult = {
+  status: GitStatusResponse;
+  privateIndex: PrivateGitIndex | null;
+  index: "private" | "user" | PrivateGitIndexSkipReason;
+  report: PrivateGitIndexReport | null;
+};
 export type { PrivateGitIndexReport, PrivateGitIndexSkipReason };
 /** Options for one capture read of a repository. */
 export type GitCaptureReadOptions = { privateIndex?: PrivateGitIndex | null };
@@ -882,6 +889,7 @@ const GIT_MEASURE_FRAME = "__OPENGENI_GIT_MEASURE_V1__";
 const GIT_CHUNK_FRAME = "__OPENGENI_GIT_CHUNK_V1__";
 const GIT_CHUNK_FRAME_END = "__OPENGENI_GIT_CHUNK_END_V1__";
 const GIT_STATUS_REPO_FRAME = "__OPENGENI_GIT_STATUS_REPO_V1__";
+const GIT_STATUS_COMMAND = `if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then printf '${GIT_STATUS_REPO_FRAME}\\0'; git status --porcelain=v2 --branch -z; else printf '${GIT_STATUS_REPO_FRAME}not-repo\\0'; fi`;
 // Keep Channel-A's remote hashing aligned with the existing git-credential
 // wrapper portability contract: GNU coreutils on managed Linux boxes, stock
 // shasum on macOS/BSD Connected Machines, then OpenSSL as the final common
@@ -3626,86 +3634,83 @@ export class SandboxChannelAService {
     ].join("; ");
   }
 
-  /** The capture read's private index steers every Git command of the read. */
-  private gitReadCommand(
-    command: string,
-    options: GitCaptureReadOptions | undefined,
-    trace: "status" | "diff",
-  ): string {
+  /** The capture read's private index steers the read's diffs. */
+  private gitReadCommand(command: string, options: GitCaptureReadOptions | undefined): string {
     const index = options?.privateIndex;
     if (!index) return command;
     if (!this.privateIndexes.has(index)) {
       throw new ChannelAValidationError("unknown private Git index");
     }
-    return `${privateGitIndexEnvironment(index.location, trace)}; ${command}`;
+    return `${privateGitIndexEnvironment(index.location)}; ${command}`;
   }
 
   /**
-   * Copy a repository's index to a private temporary directory for one capture
-   * read. Status refreshes that copy once and every later diff of the read
-   * reuses the refresh, whether or not another Git process holds the user's
-   * index lock; the user's index and lock are never written. The caller must
-   * {@link closePrivateGitIndex} it on every path. A repository that cannot use
-   * one (split index, interpreter unavailable) reads the user's index as before.
+   * The capture's status of one repository, in one provider operation. When
+   * another Git process holds the repository's index lock, status could not
+   * save its refresh and every diff would refresh the whole repository again,
+   * so status then refreshes a private copy of the index that the diffs reuse
+   * (the user's index and lock are never written); the caller must
+   * {@link closePrivateGitIndex} a returned `privateIndex` on every path.
+   * Without a lock, status reads and refreshes the user's index as
+   * {@link gitStatus} does. Also returns Git's content-free status timings.
    */
-  async openPrivateGitIndex(path: string): Promise<PrivateGitIndexOpenResult> {
+  async gitCaptureStatus(path: string): Promise<GitCaptureStatusResult> {
     const repo = assertSafeRelPathOrRoot(path, this.workspaceRoot);
     if (this.signal?.aborted) throw new TurnSandboxCommandCancelledError(this.signal.reason);
-    // The name is chosen here, so a transport retry of the open reuses the
-    // same directory and anything an open may have left can be removed by name.
+    // The name is chosen here, so a transport retry reuses the same directory
+    // and anything the operation may have left can be removed by name.
     const name = newPrivateGitIndexName();
-    const result = await this.runInConfinedDirectory(repo, {
-      cmd: privateGitIndexOpenCommand(name),
-      maxOutputTokens: 1_024,
-    }).catch(async (error: unknown) => {
-      await this.discardPrivateGitIndex(repo, name);
-      throw error;
-    });
-    if (result.exitCode === 0) {
-      const location = parsePrivateGitIndexOpen(result.stdout, name);
-      if (location) {
-        const index: PrivateGitIndex = Object.freeze({ location: Object.freeze({ ...location }) });
-        this.privateIndexes.set(index, repo);
-        return { index, skipped: null };
+    let parsed: ReturnType<typeof parseCaptureStatus> = null;
+    try {
+      const read = await this.readConfinedCommandBytes(
+        repo,
+        captureStatusCommand(name, GIT_STATUS_COMMAND),
+        GIT_METADATA_MAX_BYTES,
+      );
+      if (read.truncated) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git metadata exceeded the safe capture limit. Retry with a narrower path.",
+        );
       }
-      await this.discardPrivateGitIndex(repo, name);
-      return { index: null, skipped: "open_failed" };
-    }
-    switch (result.exitCode) {
-      // These exit before anything is created.
-      case 71:
-        return { index: null, skipped: "not_repository" };
-      case 73:
-        return { index: null, skipped: "split_index" };
-      case 75:
-      case 126:
-      case 127:
-        return { index: null, skipped: "interpreter_unavailable" };
-      default:
-        await this.discardPrivateGitIndex(repo, name);
-        return { index: null, skipped: "open_failed" };
+      parsed = parseCaptureStatus(read.bytes, name);
+      if (!parsed) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      const status = this.parseGitStatusBytes(parsed.status);
+      if (typeof parsed.index === "string") {
+        // A copy Git used that cannot be named here is removed by name.
+        if (parsed.unnamed) await this.discardPrivateGitIndex(repo, name);
+        return { status, privateIndex: null, index: parsed.index, report: parsed.report };
+      }
+      const privateIndex: PrivateGitIndex = Object.freeze({
+        location: Object.freeze({ ...parsed.index }),
+      });
+      this.privateIndexes.set(privateIndex, repo);
+      return { status, privateIndex, index: "private", report: parsed.report };
+    } catch (error) {
+      if (!parsed?.unnamed) await this.discardPrivateGitIndex(repo, name);
+      throw error;
     }
   }
 
-  /** Best-effort removal of whatever a failed open may have left under its
-   * name. Never throws: the read goes on with the user's index. */
+  /** Best-effort removal of whatever a failed read may have left under its
+   * name. Never throws. */
   private async discardPrivateGitIndex(repo: string, name: string): Promise<void> {
     try {
       await this.runInConfinedDirectory(repo, {
         cmd: privateGitIndexCloseCommand(name, null),
-        maxOutputTokens: 2_048,
+        maxOutputTokens: 1_024,
       });
     } catch {
       // Nothing more can be done without a reachable sandbox.
     }
   }
 
-  /** Remove a private index and return Git's content-free timings for the
-   * read. Runs even after the read was cancelled: cleanup is not new work.
-   * Returns null when removal could not be confirmed. */
-  async closePrivateGitIndex(
-    index: PrivateGitIndex,
-  ): Promise<{ report: PrivateGitIndexReport | null } | null> {
+  /** Remove a private index. Runs even after the read was cancelled: cleanup
+   * is not new work. Returns whether removal was confirmed. */
+  async closePrivateGitIndex(index: PrivateGitIndex): Promise<boolean> {
     const repo = this.privateIndexes.get(index);
     if (repo === undefined) {
       throw new ChannelAValidationError("unknown private Git index");
@@ -3713,25 +3718,16 @@ export class SandboxChannelAService {
     this.privateIndexes.delete(index);
     const result = await this.runInConfinedDirectory(repo, {
       cmd: privateGitIndexCloseCommand(index.location.name, index.location.identity),
-      maxOutputTokens: 2_048,
+      maxOutputTokens: 1_024,
     });
-    if (result.exitCode !== 0) return null;
-    const closed = parsePrivateGitIndexClose(result.stdout);
-    return closed ? { report: closed.report } : null;
+    return result.exitCode === 0 && parsePrivateGitIndexClose(result.stdout);
   }
 
-  async gitStatus(
-    req: GitStatusRequest,
-    options?: GitCaptureReadOptions,
-  ): Promise<GitStatusResponse> {
+  async gitStatus(req: GitStatusRequest): Promise<GitStatusResponse> {
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
     const status = await this.readConfinedCommandBytes(
       repo,
-      this.gitReadCommand(
-        `if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then printf '${GIT_STATUS_REPO_FRAME}\\0'; git status --porcelain=v2 --branch -z; else printf '${GIT_STATUS_REPO_FRAME}not-repo\\0'; fi`,
-        options,
-        "status",
-      ),
+      GIT_STATUS_COMMAND,
       GIT_METADATA_MAX_BYTES,
     );
     if (status.truncated) {
@@ -3739,9 +3735,13 @@ export class SandboxChannelAService {
         "Workspace Git metadata exceeded the safe capture limit. Retry with a narrower path.",
       );
     }
+    return this.parseGitStatusBytes(status.bytes);
+  }
+
+  private parseGitStatusBytes(bytes: Buffer): GitStatusResponse {
     const repoFrame = Buffer.from(`${GIT_STATUS_REPO_FRAME}${NUL}`);
     const notRepoFrame = Buffer.from(`${GIT_STATUS_REPO_FRAME}not-repo${NUL}`);
-    if (status.bytes.equals(notRepoFrame)) {
+    if (bytes.equals(notRepoFrame)) {
       return {
         isRepo: false,
         head: null,
@@ -3754,13 +3754,13 @@ export class SandboxChannelAService {
         revision: this.revision,
       };
     }
-    if (!status.bytes.subarray(0, repoFrame.byteLength).equals(repoFrame)) {
+    if (!bytes.subarray(0, repoFrame.byteLength).equals(repoFrame)) {
       throw new ChannelAUnavailableError(
         "Workspace Git data is temporarily unavailable. Retry the operation.",
       );
     }
     return {
-      ...parsePorcelainV2(decodeGitMetadataUtf8(status.bytes.subarray(repoFrame.byteLength))),
+      ...parsePorcelainV2(decodeGitMetadataUtf8(bytes.subarray(repoFrame.byteLength))),
       revision: this.revision,
     };
   }
@@ -3768,7 +3768,7 @@ export class SandboxChannelAService {
   async gitDiff(req: GitDiffRequest, options?: GitCaptureReadOptions): Promise<GitDiffResponse> {
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
     // Validate a private index once before starting any provider operation.
-    const scoped = (command: string) => this.gitReadCommand(command, options, "diff");
+    const scoped = (command: string) => this.gitReadCommand(command, options);
     scoped(":");
     const ctx = req.contextLines;
     // Selector precedence: refs > staged > worktree.

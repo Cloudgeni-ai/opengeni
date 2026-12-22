@@ -669,7 +669,7 @@ export {
   type HostPressure,
   type GitCaptureReadOptions,
   type PrivateGitIndex,
-  type PrivateGitIndexOpenResult,
+  type GitCaptureStatusResult,
   type PrivateGitIndexReport,
   type PrivateGitIndexSkipReason,
   type NumstatEntry,

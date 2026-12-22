@@ -24,7 +24,9 @@ import { SandboxChannelAService, untrackedSnapshotCommand } from "../src/sandbox
 import {
   CAPTURE_READER_UNSUPPORTED_EXIT,
   newPrivateGitIndexName,
+  parseCaptureStatus,
   parsePrivateGitIndexClose,
+  parseStatusTraceReport,
   parsePrivateGitIndexOpen,
   privateGitIndexOpenCommand,
   untrackedSnapshotReaderScript,
@@ -377,9 +379,22 @@ describe("capture diagnostics parsing", () => {
     };
   }
 
+  const DIFF = {
+    path: "",
+    staged: false,
+    includeUntracked: true,
+    fromRef: "HEAD",
+    pathspec: [],
+    contextLines: 3,
+    maxBytesPerFile: 1024 * 1024,
+  };
+  /** Another Git process holds the repository's index lock. */
+  const lock = (repo: string) => writeFileSync(join(repo, ".git", "index.lock"), "");
+
   test("any temporary directory gets a private index that is removed afterwards", async () => {
     const root = temporary("opengeni-private-index-tmp-");
     initRepo(root);
+    lock(root);
     const parent = temporary("opengeni-private-index-parent-");
     for (const name of ["my tmp", "jørgen", "plain"]) {
       const spool = join(parent, name);
@@ -388,10 +403,12 @@ describe("capture diagnostics parsing", () => {
         workspaceRoot: root,
         session: spoolSession(root, spool),
       });
-      const opened = await svc.openPrivateGitIndex("");
-      expect(opened.skipped).toBeNull();
-      expect(Object.isFrozen(opened.index?.location)).toBe(true);
-      expect(await svc.closePrivateGitIndex(opened.index!)).not.toBeNull();
+      const opened = await svc.gitCaptureStatus("");
+      expect(opened.index).toBe("private");
+      expect(opened.status.isRepo).toBe(true);
+      expect(opened.report?.trackedFiles).toBeGreaterThan(0);
+      expect(Object.isFrozen(opened.privateIndex?.location)).toBe(true);
+      expect(await svc.closePrivateGitIndex(opened.privateIndex!)).toBe(true);
       expect(readdirSync(spool)).toEqual([]);
     }
   }, 60_000);
@@ -399,6 +416,7 @@ describe("capture diagnostics parsing", () => {
   test("an open whose result is lost leaves no copy behind", async () => {
     const root = temporary("opengeni-private-index-retry-");
     initRepo(root);
+    lock(root);
     const parent = temporary("opengeni-private-index-retry-parent-");
     const isOpen = (cmd: string) => cmd.includes("--shared-index-path");
     // A transport fault after the open ran (retried once), a garbled receipt,
@@ -427,8 +445,8 @@ describe("capture diagnostics parsing", () => {
         workspaceRoot: root,
         session: spoolSession(root, spool, fault),
       });
-      const opened = await svc.openPrivateGitIndex("").catch(() => null);
-      if (opened?.index) await svc.closePrivateGitIndex(opened.index);
+      const opened = await svc.gitCaptureStatus("").catch(() => null);
+      if (opened?.privateIndex) await svc.closePrivateGitIndex(opened.privateIndex);
       expect(readdirSync(spool)).toEqual([]);
     }
   }, 60_000);
@@ -468,16 +486,17 @@ describe("capture diagnostics parsing", () => {
   test("a read fails when its copied private index is gone", async () => {
     const root = temporary("opengeni-private-index-gone-");
     initRepo(root);
+    lock(root);
     const spool = temporary("opengeni-private-index-gone-spool-");
     const svc = new SandboxChannelAService({
       workspaceRoot: root,
       session: spoolSession(root, spool),
     });
-    const opened = await svc.openPrivateGitIndex("");
-    expect(opened.index?.location.copied).toBe(true);
-    rmSync(join(opened.index!.location.directory, "index"));
-    await expect(svc.gitStatus({ path: "" }, { privateIndex: opened.index })).rejects.toThrow();
-    await svc.closePrivateGitIndex(opened.index!);
+    const opened = await svc.gitCaptureStatus("");
+    expect(opened.privateIndex?.location.copied).toBe(true);
+    rmSync(join(opened.privateIndex!.location.directory, "index"));
+    await expect(svc.gitDiff(DIFF, { privateIndex: opened.privateIndex })).rejects.toThrow();
+    await svc.closePrivateGitIndex(opened.privateIndex!);
     expect(readdirSync(spool)).toEqual([]);
   }, 60_000);
 
@@ -487,6 +506,7 @@ describe("capture diagnostics parsing", () => {
     initRepo(join(root, "proj"));
     mkdirSync(join(root, "proj", "tmp"));
     sh(join(root, "proj"), "echo tmp/ >> .git/info/exclude");
+    lock(join(root, "proj"));
     const svc = new SandboxChannelAService({
       workspaceRoot: root,
       session: {
@@ -506,9 +526,9 @@ describe("capture diagnostics parsing", () => {
         },
       },
     });
-    const opened = await svc.openPrivateGitIndex("proj");
-    expect(opened.skipped).toBeNull();
-    expect(await svc.closePrivateGitIndex(opened.index!)).not.toBeNull();
+    const opened = await svc.gitCaptureStatus("proj");
+    expect(opened.index).toBe("private");
+    expect(await svc.closePrivateGitIndex(opened.privateIndex!)).toBe(true);
     expect(readdirSync(join(root, "proj", "tmp"))).toEqual([]);
   }, 60_000);
 
@@ -556,29 +576,53 @@ describe("capture diagnostics parsing", () => {
     ]) {
       expect(parsePrivateGitIndexOpen(bad, name)).toBeNull();
     }
-    const report = "__OPENGENI_GIT_PRIVATE_INDEX_REPORT_V1__";
     expect(
-      parsePrivateGitIndexClose(
-        `${report}{"trackedFiles": 80000.4, "statusRefreshMs": 1234.6, "statusTraced": true, "statusReadMs": "x", "path": "/secret"}\n`,
+      parseStatusTraceReport(
+        `{"trackedFiles": 80000.4, "statusRefreshMs": 1234.6, "statusTraced": true, "statusReadMs": "x", "path": "/secret"}`,
       ),
     ).toEqual({
-      removed: true,
-      report: {
-        trackedFiles: 80000,
-        untrackedFiles: null,
-        changedFiles: null,
-        statusReadMs: null,
-        statusRefreshMs: 1235,
-        statusWorktreesMs: null,
-        statusIndexMs: null,
-        statusUntrackedMs: null,
-        statusIndexWritten: false,
-      },
+      trackedFiles: 80000,
+      untrackedFiles: null,
+      changedFiles: null,
+      statusReadMs: null,
+      statusRefreshMs: 1235,
+      statusWorktreesMs: null,
+      statusIndexMs: null,
+      statusUntrackedMs: null,
+      statusIndexWritten: false,
     });
-    expect(parsePrivateGitIndexClose("__OPENGENI_GIT_PRIVATE_INDEX_GONE_V1__\n")).toEqual({
-      removed: true,
-      report: null,
-    });
-    expect(parsePrivateGitIndexClose("")).toBeNull();
+    expect(parseStatusTraceReport("")).toBeNull();
+    expect(parseStatusTraceReport("{")).toBeNull();
+    expect(parsePrivateGitIndexClose("__OPENGENI_GIT_PRIVATE_INDEX_GONE_V1__\n")).toBe(true);
+    expect(parsePrivateGitIndexClose("__OPENGENI_GIT_PRIVATE_INDEX_REMOVED_V1__\n")).toBe(true);
+    expect(parsePrivateGitIndexClose("")).toBe(false);
+  });
+
+  test("capture status records are split strictly", () => {
+    const name = "opengeni-capture-index.0123456789abcdef01234567";
+    const skip = "__OPENGENI_GIT_PRIVATE_INDEX_SKIP_V1__";
+    const report = "__OPENGENI_GIT_PRIVATE_INDEX_REPORT_V1__";
+    const status = "__OPENGENI_GIT_STATUS_REPO_V1__\0# branch.oid abc\0? a\0";
+    const ok = parseCaptureStatus(
+      Buffer.from(`${skip}user\0${status}${report}{"statusTraced": true}\0`),
+      name,
+    );
+    expect(ok?.index).toBe("user");
+    expect(ok?.unnamed).toBe(false);
+    expect(ok?.status.toString()).toBe(status);
+    expect(ok?.report?.statusIndexWritten).toBe(false);
+    const unnamed = parseCaptureStatus(
+      Buffer.from(`__OPENGENI_GIT_PRIVATE_INDEX_V1__relative\t1:2\t1\0${status}${report}\0`),
+      name,
+    );
+    expect(unnamed).toMatchObject({ index: "open_failed", unnamed: true, report: null });
+    for (const bad of [
+      `${skip}user\0${status}`,
+      `${skip}other\0${status}${report}\0`,
+      `${skip}user\0${status}? ${report}{}`,
+      "",
+    ]) {
+      expect(parseCaptureStatus(Buffer.from(bad), name)).toBeNull();
+    }
   });
 });

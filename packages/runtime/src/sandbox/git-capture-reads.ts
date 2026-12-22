@@ -3,9 +3,10 @@
 // Two jobs, both done by one runtime interpreter process instead of a shell
 // loop that starts programs per file:
 //   • reading every untracked file into the length-delimited untracked frame,
-//   • giving one repository read a private copy of its Git index, so status
-//     refreshes it once and every diff reuses that refresh without touching the
-//     user's index or its lock, and reporting content-free Git timings.
+//   • the capture's status of one repository: when another Git process holds
+//     the index lock, a private copy of the index that status refreshes once
+//     and every diff reuses, without touching the user's index or its lock,
+//     and content-free Git timings for the status.
 //
 // Interpreter lookup matches gitCommandCapture: a fixed system PATH, never a
 // task-owned PATH entry, and `-I -S` so no startup hooks or task modules load.
@@ -148,10 +149,9 @@ export function untrackedSnapshotReaderInvocation(maxBytesPerFile: number): stri
 const PRIVATE_INDEX_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_V1__";
 const PRIVATE_INDEX_REPORT_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_REPORT_V1__";
 const PRIVATE_INDEX_GONE_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_GONE_V1__";
+const PRIVATE_INDEX_REMOVED_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_REMOVED_V1__";
 const PRIVATE_INDEX_NAME_PATTERN = /^opengeni-capture-index\.[0-9a-f]{24}$/;
 const PRIVATE_INDEX_IDENTITY_PATTERN = /^\d{1,20}:\d{1,20}$/;
-/** Git's trace of the read's status, written into the private directory. */
-const PRIVATE_INDEX_STATUS_TRACE = "status.trace2";
 
 /** `name` is chosen by the caller and is a directory directly inside the
  * runtime temporary directory; `directory` is its resolved path, which Git is
@@ -311,24 +311,16 @@ export function parsePrivateGitIndexOpen(
   return { name, directory, identity, copied: copied === "1" };
 }
 
-/** Environment for every Git command of one repository read. Status also
- * writes Git's own timings, which the close step reduces to numbers. */
-export function privateGitIndexEnvironment(
-  location: PrivateGitIndexLocation,
-  command: "status" | "diff",
-): string {
-  // A copied index that is gone fails the read rather than letting Git read
-  // an empty index and report every tracked file as deleted.
-  const index = `export GIT_INDEX_FILE=${quote(`${location.directory}/index`)}${
-    location.copied ? '; [ -f "$GIT_INDEX_FILE" ] || exit 70' : ""
-  }`;
-  return command === "status"
-    ? `${index}; export GIT_TRACE2_EVENT=${quote(`${location.directory}/${PRIVATE_INDEX_STATUS_TRACE}`)}`
-    : index;
+/** Environment for the diffs of a read whose status used a private index. A
+ * copied index that is gone fails the read rather than letting Git read an
+ * empty index and report every tracked file as deleted. */
+export function privateGitIndexEnvironment(location: PrivateGitIndexLocation): string {
+  const index = `export GIT_INDEX_FILE=${quote(`${location.directory}/index`)}`;
+  return location.copied ? `${index}; [ -f "$GIT_INDEX_FILE" ] || exit 70` : index;
 }
 
-/** Content-free Git timings for one repository read. Every value is a number
- * Git reported about itself; no path, name or content is kept. */
+/** Content-free Git timings for one repository's status. Every value is a
+ * number Git reported about itself; no path, name or content is kept. */
 export type PrivateGitIndexReport = {
   /** Tracked entries in the index Git read for status. */
   trackedFiles: number | null;
@@ -340,17 +332,163 @@ export type PrivateGitIndexReport = {
   statusWorktreesMs: number | null;
   statusIndexMs: number | null;
   statusUntrackedMs: number | null;
-  /** Whether status saved its refresh into the private index. */
+  /** Whether status saved its refresh into the index it read. */
   statusIndexWritten: boolean | null;
 };
 
+// Reduces Git's trace2 events for one status (argv[1]) to numbers.
+const STATUS_TRACE_REDUCER = [
+  "import os, sys, json",
+  "REGIONS = {'index/do_read_index': 'statusReadMs', 'index/refresh': 'statusRefreshMs', 'status/worktrees': 'statusWorktreesMs', 'status/index': 'statusIndexMs', 'status/untracked': 'statusUntrackedMs'}",
+  "COUNTS = {'index/read/cache_nr': 'trackedFiles', 'status/count/untracked': 'untrackedFiles', 'status/count/changed': 'changedFiles'}",
+  "report = {'statusTraced': True}",
+  "fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
+  "try:",
+  "    data = os.read(fd, 4194304)",
+  "finally:",
+  "    os.close(fd)",
+  "for raw in data.split(b'\\n'):",
+  "    try:",
+  "        event = json.loads(raw.decode('utf-8'))",
+  "    except Exception:",
+  "        continue",
+  "    if not isinstance(event, dict): continue",
+  "    kind = event.get('event')",
+  "    top = '/' not in str(event.get('sid', ''))",
+  "    if kind == 'region_leave':",
+  "        key = str(event.get('category')) + '/' + str(event.get('label'))",
+  "        seconds = event.get('t_rel')",
+  "        if key in REGIONS and isinstance(seconds, (int, float)) and seconds >= 0:",
+  "            report[REGIONS[key]] = report.get(REGIONS[key], 0) + seconds * 1000.0",
+  "        if top and key == 'index/do_write_index': report['statusIndexWritten'] = True",
+  "    elif kind == 'data' and top:",
+  "        target = COUNTS.get(str(event.get('category')) + '/' + str(event.get('key')))",
+  "        if target is None: continue",
+  "        try:",
+  "            value = int(str(event.get('value')))",
+  "        except Exception:",
+  "            continue",
+  "        if value >= 0: report[target] = max(report.get(target, 0), value)",
+  `sys.stdout.write('${PRIVATE_INDEX_REPORT_FRAME}' + json.dumps(report, sort_keys=True))`,
+].join("\n");
+
+const PRIVATE_INDEX_SKIP_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_SKIP_V1__";
+const SKIP_LABELS = new Set<PrivateGitIndexSkipReason | "user">([
+  "user",
+  "split_index",
+  "not_repository",
+  "interpreter_unavailable",
+  "open_failed",
+]);
+
 /**
- * Remove the named private directory and report Git's own timings from its
- * trace. The directory must be a real directory of this user with mode 0700
- * and, when its identity is known, the same device and inode that was opened.
- * Only regular files and symlinks directly inside it are removed, then the
- * directory itself; never recursive. Without an identity (an open whose
- * receipt was lost) this discards whatever that open may have left.
+ * The capture's status for one repository in one provider operation:
+ *
+ *   1. When another Git process holds the repository's `index.lock`, status
+ *      could not save its refresh and every later diff would refresh the whole
+ *      repository again. The index is then copied into the named private
+ *      directory and status and the diffs use that copy, so the refresh
+ *      happens once. Without a lock, status refreshes and saves the user's
+ *      index exactly as before, so a stale index heals once.
+ *   2. Status runs with Git's trace2 events written to a temporary file, which
+ *      is reduced to numbers in the same operation and then removed.
+ *
+ * Output records, each NUL-terminated: the private index receipt or a skip
+ * label, then `statusCommand`'s own output, then the trace report frame
+ * (possibly empty). Exits with status's exit code.
+ */
+export function captureStatusCommand(name: string, statusCommand: string): string {
+  assertPrivateGitIndexName(name);
+  const skip = (label: PrivateGitIndexSkipReason | "user") =>
+    `opengeni_index=${quote(`${PRIVATE_INDEX_SKIP_FRAME}${label}`)}`;
+  return [
+    `opengeni_capture_python=$(${CAPTURE_PYTHON_LOOKUP}) || opengeni_capture_python=""`,
+    'opengeni_trace=""',
+    'opengeni_index_check=""',
+    'if [ -n "$opengeni_capture_python" ]; then opengeni_trace=$(mktemp "${TMPDIR:-/tmp}/opengeni-status-trace.XXXXXX" 2>/dev/null) || opengeni_trace=""; fi',
+    `if [ -n "$opengeni_trace" ]; then trap 'rm -f "$opengeni_trace"' EXIT; fi`,
+    skip("user"),
+    'opengeni_lock=$(git rev-parse --git-path index.lock 2>/dev/null) || opengeni_lock=""',
+    'if [ -n "$opengeni_lock" ] && [ -e "$opengeni_lock" ]; then',
+    `  opengeni_index=$(${privateGitIndexOpenCommand(name)})`,
+    "  case $? in",
+    `    0) case "$opengeni_index" in ${quote(PRIVATE_INDEX_FRAME)}*/${name}"$(printf '\\t')"*) ;; *) ${skip("open_failed")} ;; esac ;;`,
+    `    71) ${skip("not_repository")} ;;`,
+    `    73) ${skip("split_index")} ;;`,
+    `    75|126|127) ${skip("interpreter_unavailable")} ;;`,
+    `    *) ${skip("open_failed")} ;;`,
+    "  esac",
+    `  case "$opengeni_index" in`,
+    `    ${quote(PRIVATE_INDEX_FRAME)}*)`,
+    `      opengeni_index_dir=\${opengeni_index#${quote(PRIVATE_INDEX_FRAME)}}`,
+    `      opengeni_index_dir=\${opengeni_index_dir%%"$(printf '\\t')"*}`,
+    '      export GIT_INDEX_FILE="$opengeni_index_dir/index"',
+    `      case "$opengeni_index" in *"$(printf '\\t')"1) opengeni_index_check=1 ;; esac ;;`,
+    // Whatever a failed open left under this name is removed here.
+    `    *open_failed) ( ${privateGitIndexCloseCommand(name, null)} ) >/dev/null 2>&1 ;;`,
+    "  esac",
+    "fi",
+    `printf '%s\\0' "$opengeni_index"`,
+    "(",
+    '  if [ -n "$opengeni_index_check" ]; then [ -f "$GIT_INDEX_FILE" ] || exit 70; fi',
+    '  if [ -n "$opengeni_trace" ]; then export GIT_TRACE2_EVENT="$opengeni_trace"; fi',
+    `  ${statusCommand}`,
+    ")",
+    "opengeni_status=$?",
+    `opengeni_report=${quote(PRIVATE_INDEX_REPORT_FRAME)}`,
+    `if [ -n "$opengeni_trace" ]; then opengeni_report=$("$opengeni_capture_python" -I -S -c ${quote(STATUS_TRACE_REDUCER)} "$opengeni_trace" 2>/dev/null) || opengeni_report=${quote(PRIVATE_INDEX_REPORT_FRAME)}; fi`,
+    `printf '%s\\0' "$opengeni_report"`,
+    'exit "$opengeni_status"',
+  ].join("\n");
+}
+
+/** Split a {@link captureStatusCommand} output into its index receipt, the
+ * status command's own output and Git's timings. `null` when malformed. */
+export function parseCaptureStatus(
+  bytes: Buffer,
+  name: string,
+): {
+  index: PrivateGitIndexLocation | PrivateGitIndexSkipReason | "user";
+  /** A private copy was made but its receipt could not be read here. */
+  unnamed: boolean;
+  status: Buffer;
+  report: PrivateGitIndexReport | null;
+} | null {
+  const first = bytes.indexOf(0);
+  if (first < 0 || bytes.byteLength === 0 || bytes[bytes.byteLength - 1] !== 0) return null;
+  const last = bytes.lastIndexOf(0, bytes.byteLength - 2);
+  if (last < first) return null;
+  const receipt = bytes.subarray(0, first).toString("utf8");
+  const trailer = bytes.subarray(last + 1, bytes.byteLength - 1).toString("utf8");
+  if (!trailer.startsWith(PRIVATE_INDEX_REPORT_FRAME)) return null;
+  let index: PrivateGitIndexLocation | PrivateGitIndexSkipReason | "user";
+  let unnamed = false;
+  if (receipt.startsWith(PRIVATE_INDEX_SKIP_FRAME)) {
+    const label = receipt.slice(PRIVATE_INDEX_SKIP_FRAME.length);
+    if (!SKIP_LABELS.has(label as PrivateGitIndexSkipReason | "user")) return null;
+    index = label as PrivateGitIndexSkipReason | "user";
+  } else {
+    // An index Git already used that cannot be named here is still removed
+    // by name; its diffs then read the user's index.
+    const location = parsePrivateGitIndexOpen(receipt, name);
+    unnamed = location === null;
+    index = location ?? "open_failed";
+  }
+  return {
+    index,
+    unnamed,
+    status: bytes.subarray(first + 1, last + 1),
+    report: parseStatusTraceReport(trailer.slice(PRIVATE_INDEX_REPORT_FRAME.length)),
+  };
+}
+
+/**
+ * Remove the named private directory. The directory must be a real directory
+ * of this user with mode 0700 and, when its identity is known, the same device
+ * and inode that was opened. Only regular files and symlinks directly inside
+ * it are removed, then the directory itself; never recursive. Without an
+ * identity (an open whose receipt was lost) this discards whatever that open
+ * may have left.
  */
 export function privateGitIndexCloseCommand(name: string, identity: string | null): string {
   assertPrivateGitIndexName(name);
@@ -358,46 +496,10 @@ export function privateGitIndexCloseCommand(name: string, identity: string | nul
     throw new Error("invalid private Git index identity");
   }
   const script = [
-    "import os, stat, sys, json",
+    "import os, stat, sys",
     ...PRIVATE_DIRECTORY_CHECK,
     "name, expected = sys.argv[1], sys.argv[2]",
     "parent_path = os.path.realpath(os.environ.get('TMPDIR') or '/tmp')",
-    "REGIONS = {'index/do_read_index': 'statusReadMs', 'index/refresh': 'statusRefreshMs', 'status/worktrees': 'statusWorktreesMs', 'status/index': 'statusIndexMs', 'status/untracked': 'statusUntrackedMs'}",
-    "report = {}",
-    "def add(key, value):",
-    "    report[key] = report.get(key, 0) + value",
-    "def biggest(key, value):",
-    "    report[key] = max(report.get(key, 0), value)",
-    "def read_trace(directory, entry):",
-    "    fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)",
-    "    try:",
-    "        data = os.read(fd, 4194304)",
-    "    finally:",
-    "        os.close(fd)",
-    "    report['statusTraced'] = True",
-    "    for raw in data.split(b'\\n'):",
-    "        try:",
-    "            event = json.loads(raw.decode('utf-8'))",
-    "        except Exception:",
-    "            continue",
-    "        if not isinstance(event, dict): continue",
-    "        name_ = event.get('event')",
-    "        top = '/' not in str(event.get('sid', ''))",
-    "        if name_ == 'region_leave':",
-    "            key = str(event.get('category')) + '/' + str(event.get('label'))",
-    "            seconds = event.get('t_rel')",
-    "            if key in REGIONS and isinstance(seconds, (int, float)) and seconds >= 0:",
-    "                add(REGIONS[key], seconds * 1000.0)",
-    "            if top and key == 'index/do_write_index': report['statusIndexWritten'] = True",
-    "        elif name_ == 'data' and top:",
-    "            key = str(event.get('category')) + '/' + str(event.get('key'))",
-    "            target = {'index/read/cache_nr': 'trackedFiles', 'status/count/untracked': 'untrackedFiles', 'status/count/changed': 'changedFiles'}.get(key)",
-    "            if target is None: continue",
-    "            try:",
-    "                value = int(str(event.get('value')))",
-    "            except Exception:",
-    "                continue",
-    "            if value >= 0: biggest(target, value)",
     "code = 0",
     "try:",
     "    parent = os.open(parent_path, os.O_RDONLY | os.O_DIRECTORY)",
@@ -416,14 +518,11 @@ export function privateGitIndexCloseCommand(name: string, identity: string | nul
     "            for entry in os.listdir(directory):",
     "                current = os.stat(entry, dir_fd=directory, follow_symlinks=False)",
     "                if not (stat.S_ISREG(current.st_mode) or stat.S_ISLNK(current.st_mode)): continue",
-    `                if entry == '${PRIVATE_INDEX_STATUS_TRACE}' and stat.S_ISREG(current.st_mode):`,
-    "                    try: read_trace(directory, entry)",
-    "                    except Exception: pass",
     "                os.unlink(entry, dir_fd=directory)",
     "        finally:",
     "            os.close(directory)",
     "        os.rmdir(name, dir_fd=parent)",
-    `        sys.stdout.write('${PRIVATE_INDEX_REPORT_FRAME}' + json.dumps(report, sort_keys=True) + '\\n')`,
+    `        sys.stdout.write('${PRIVATE_INDEX_REMOVED_FRAME}\\n')`,
     "except Exception:",
     "    code = 70",
     "finally:",
@@ -449,22 +548,21 @@ const REPORT_NUMBER_FIELDS = [
   "statusUntrackedMs",
 ] as const;
 
-/** Parse the close receipt. `null` means the directory was not confirmed
- * removed. A directory already gone reports no timings. */
-export function parsePrivateGitIndexClose(
-  stdout: string,
-): { removed: true; report: PrivateGitIndexReport | null } | null {
-  const lines = stdout.split("\n");
-  if (lines.some((line) => line === PRIVATE_INDEX_GONE_FRAME)) {
-    return { removed: true, report: null };
-  }
-  const line = lines.find((candidate) => candidate.startsWith(PRIVATE_INDEX_REPORT_FRAME));
-  if (!line) return null;
+/** Parse the close receipt: true when the directory is confirmed gone. */
+export function parsePrivateGitIndexClose(stdout: string): boolean {
+  return stdout
+    .split("\n")
+    .some((line) => line === PRIVATE_INDEX_GONE_FRAME || line === PRIVATE_INDEX_REMOVED_FRAME);
+}
+
+/** Git's timings from the status trace, kept only as bounded numbers. */
+export function parseStatusTraceReport(json: string): PrivateGitIndexReport | null {
+  if (json === "") return null;
   let raw: unknown;
   try {
-    raw = JSON.parse(line.slice(PRIVATE_INDEX_REPORT_FRAME.length));
+    raw = JSON.parse(json);
   } catch {
-    return { removed: true, report: null };
+    return null;
   }
   const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const report = Object.fromEntries(
@@ -479,10 +577,7 @@ export function parsePrivateGitIndexClose(
     }),
   ) as Omit<PrivateGitIndexReport, "statusIndexWritten">;
   return {
-    removed: true,
-    report: {
-      ...report,
-      statusIndexWritten: record.statusTraced === true ? record.statusIndexWritten === true : null,
-    },
+    ...report,
+    statusIndexWritten: record.statusTraced === true ? record.statusIndexWritten === true : null,
   };
 }

@@ -491,17 +491,18 @@ export async function openFreshWorkspaceCaptureSession(input: {
 }
 
 type CaptureRepositoryReader = Pick<SandboxChannelAService, "gitStatus" | "gitDiff"> &
-  Partial<Pick<SandboxChannelAService, "openPrivateGitIndex" | "closePrivateGitIndex">>;
+  Partial<Pick<SandboxChannelAService, "gitCaptureStatus" | "closePrivateGitIndex">>;
 
 /** One discovered repository is all-or-nothing capture authority. A provider
  * transport failure must never be represented as an authoritative empty diff.
  *
- * Status and both diffs read one private copy of the repository's index:
- * status refreshes it once and the diffs reuse that refresh, even while another
- * Git process holds the user's index lock (which would otherwise make every
- * diff refresh the whole repository again). The user's index and lock are only
- * read. The copy is removed on every path, including a cancelled or timed-out
- * capture, once the reads that use it have settled. */
+ * Status refreshes the repository's index once and both diffs reuse that
+ * refresh. Normally status saves it into the user's index, as Git does. When
+ * another Git process holds the index lock, status cannot save it and every
+ * diff would refresh the whole repository again; status and the diffs then
+ * share a private copy of the index instead, which is removed on every path,
+ * including a cancelled or timed-out capture, once the reads that use it have
+ * settled. */
 export async function readCaptureRepository(
   svc: CaptureRepositoryReader,
   root: string,
@@ -509,31 +510,34 @@ export async function readCaptureRepository(
   diagnostics: CaptureDiagnostics = new CaptureDiagnostics(),
 ): Promise<CaptureRepositoryReadResult> {
   const repository = diagnostics.repository();
+  const { gitCaptureStatus, closePrivateGitIndex } = svc;
+  let status: Awaited<ReturnType<SandboxChannelAService["gitStatus"]>>;
   let privateIndex: PrivateGitIndex | null = null;
-  const { openPrivateGitIndex, closePrivateGitIndex } = svc;
-  if (openPrivateGitIndex && closePrivateGitIndex) {
-    try {
-      const opened = await timings.time("private_index", () => openPrivateGitIndex.call(svc, root));
-      privateIndex = opened.index;
-      repository.index = opened.index ? "private" : opened.skipped;
-    } catch (error) {
-      const boxExiting = classifyCaptureEntryError(error);
-      if (boxExiting) throw boxExiting;
-      // Reading the user's index is the previous, still correct behavior.
-      repository.index = "open_failed";
+  try {
+    if (gitCaptureStatus && closePrivateGitIndex) {
+      const captured = await timings.time("git_status", () => gitCaptureStatus.call(svc, root));
+      status = captured.status;
+      privateIndex = captured.privateIndex;
+      repository.index = captured.index;
+      repository.report = captured.report;
+    } else {
+      status = await timings.time("git_status", () => svc.gitStatus({ path: root }));
     }
+  } catch (error) {
+    const boxExiting = classifyCaptureEntryError(error);
+    if (boxExiting) throw boxExiting;
+    return { complete: false, degradedReason: "repository_read_unavailable" };
   }
   if (privateIndex) repository.cleanup = "pending";
   try {
-    return await readCaptureRepositoryWith(svc, root, timings, { privateIndex });
+    return await readCaptureRepositoryWith(svc, root, timings, status, { privateIndex });
   } finally {
     if (privateIndex && closePrivateGitIndex) {
       const index = privateIndex;
-      const closed = await timings
+      const removed = await timings
         .time("private_index", () => closePrivateGitIndex.call(svc, index))
-        .catch(() => null);
-      repository.cleanup = closed ? "ok" : "failed";
-      repository.report = closed?.report ?? null;
+        .catch(() => false);
+      repository.cleanup = removed ? "ok" : "failed";
     }
   }
 }
@@ -542,16 +546,9 @@ async function readCaptureRepositoryWith(
   svc: CaptureRepositoryReader,
   root: string,
   timings: CapturePhaseTimings,
+  status: Awaited<ReturnType<SandboxChannelAService["gitStatus"]>>,
   options: { privateIndex: PrivateGitIndex | null },
 ): Promise<CaptureRepositoryReadResult> {
-  let status: Awaited<ReturnType<SandboxChannelAService["gitStatus"]>>;
-  try {
-    status = await timings.time("git_status", () => svc.gitStatus({ path: root }, options));
-  } catch (error) {
-    const boxExiting = classifyCaptureEntryError(error);
-    if (boxExiting) throw boxExiting;
-    return { complete: false, degradedReason: "repository_read_unavailable" };
-  }
   if (!status.isRepo) {
     return { complete: false, degradedReason: "repository_read_unavailable" };
   }

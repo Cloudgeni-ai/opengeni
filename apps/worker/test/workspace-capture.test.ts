@@ -570,7 +570,7 @@ describe("workspace-capture — branch view reuses the working-tree untracked re
   });
 });
 
-describe("workspace-capture — one private, refreshed index per repository read", () => {
+describe("workspace-capture — each repository's index is refreshed once per read", () => {
   const SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin";
   // 2001-01-01T00:00:00Z: every tracked file's on-disk time after the fixture
   // touches it, so an index entry carrying it was refreshed after the commit.
@@ -586,8 +586,9 @@ describe("workspace-capture — one private, refreshed index per repository read
   };
 
   /** A repository whose index is stale for every tracked file (as after a
-   * checkout, build or file sync), while another Git process holds its lock. */
-  function staleLockedRepository() {
+   * checkout, build or file sync), while another Git process holds its lock
+   * unless `locked` is false. */
+  function staleLockedRepository(locked = true) {
     const root = temporary("opengeni-capture-private-index-");
     const script = [
       "git init -q -b main",
@@ -605,7 +606,7 @@ describe("workspace-capture — one private, refreshed index per repository read
       "printf 'new\\n' > untracked-2.txt",
       "find src -type f -exec touch -m -d '2001-01-01 00:00:00 UTC' {} +",
       // The concurrent Git process: its lock stays for the whole capture.
-      ": > .git/index.lock",
+      locked ? ": > .git/index.lock" : ":",
     ].join(" && ");
     execFileSync("/bin/bash", ["-c", script], {
       cwd: root,
@@ -721,12 +722,12 @@ describe("workspace-capture — one private, refreshed index per repository read
       let opened = 0;
       const result = await readCaptureRepository(
         {
-          gitStatus: (request, options) => svc.gitStatus(request, options),
+          gitStatus: (request) => svc.gitStatus(request),
           gitDiff: async () => {
             opened = privateIndexes().length;
             throw new ChannelAUnavailableError("diff transport failed");
           },
-          openPrivateGitIndex: (path) => svc.openPrivateGitIndex(path),
+          gitCaptureStatus: (path) => svc.gitCaptureStatus(path),
           closePrivateGitIndex: (index) => svc.closePrivateGitIndex(index),
         },
         "",
@@ -752,15 +753,15 @@ describe("workspace-capture — one private, refreshed index per repository read
       let opened = 0;
       const outcome = await readCaptureRepository(
         {
-          gitStatus: async (request, options) => {
-            const status = await svc.gitStatus(request, options);
+          gitStatus: (request) => svc.gitStatus(request),
+          gitCaptureStatus: async (path) => {
+            const status = await svc.gitCaptureStatus(path);
             // The capture deadline fires between status and the diffs.
             opened = privateIndexes().length;
             owner.abort("capture deadline");
             return status;
           },
           gitDiff: (request, options) => svc.gitDiff(request, options),
-          openPrivateGitIndex: (path) => svc.openPrivateGitIndex(path),
           closePrivateGitIndex: (index) => svc.closePrivateGitIndex(index),
         },
         "",
@@ -773,6 +774,38 @@ describe("workspace-capture — one private, refreshed index per repository read
       expect(commands.some((cmd) => cmd.includes("opengeni-untracked-list"))).toBe(false);
       expect(privateIndexes()).toEqual([]);
       expect(indexState(root)).toEqual(before);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("without a lock, status saves its refresh into the user's index and adds no operations", async () => {
+    try {
+      const root = staleLockedRepository(false);
+      const { svc, commands, diffIndexMtimes, privateIndexes } = realService(root);
+      const diagnostics = new CaptureDiagnostics();
+      const result = await readCaptureRepository(svc, "", new CapturePhaseTimings(), diagnostics);
+      expect(result.complete).toBe(true);
+      // Status refreshed and saved the user's index, so no diff rehashed and
+      // the next capture starts from a fresh index.
+      const mtimes = diffIndexMtimes();
+      expect(mtimes.length).toBeGreaterThanOrEqual(3);
+      expect(mtimes.every((mtime) => mtime === REFRESHED_MTIME)).toBe(true);
+      expect(privateIndexes()).toEqual([]);
+      expect(diagnostics.summary()).toContain("repo1[index=user,tracked=400,");
+      expect(diagnostics.summary()).toContain("statusIndexWritten=1");
+      expect(diagnostics.summary()).not.toContain("cleanup=");
+      // The same provider operations as a plain status read.
+      const plainRoot = staleLockedRepository(false);
+      const plain = realService(plainRoot);
+      await readCaptureRepository(
+        {
+          gitStatus: (request) => plain.svc.gitStatus(request),
+          gitDiff: (r) => plain.svc.gitDiff(r),
+        },
+        "",
+      );
+      expect(commands.length).toBe(plain.commands.length);
     } finally {
       cleanup();
     }

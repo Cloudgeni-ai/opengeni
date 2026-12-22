@@ -208,9 +208,11 @@ line then add content-free diagnostics: `host[…]` with the box's pressure
 stall averages (`cpuSome10`, `ioSome10`, `memorySome10`, …), `memAvailableMiB`,
 `load1`, `load5` and `cpus` when the capture started (`host[unavailable]` where
 `/proc` does not expose them), `discovery=ok` or the bounded discovery degraded
-reason, and per repository, by position (`repo1[…]`), how it read its index
-(`index=private`, or why it read the user's index such as `split_index`) and
-Git's own trace timings: `statusRead`, `statusRefresh`, `statusWorktrees`,
+reason, and per repository, by position (`repo1[…]`; the first 8 and the 8
+slowest of the rest, then `repos+Nmore`), which index status read
+(`index=user`; `index=private` when another Git process held the index lock and
+status and the diffs shared a private copy; or why no copy was made under a
+held lock, such as `split_index`) and Git's own trace timings: `statusRead`, `statusRefresh`, `statusWorktrees`,
 `statusIndex` and `statusUntracked`, whether status saved its refresh
 (`statusIndexWritten`), and `tracked`, `changed` and `untracked` counts. A capture that failed at its
 deadline logs a second `workspace capture reads settled after its deadline`
