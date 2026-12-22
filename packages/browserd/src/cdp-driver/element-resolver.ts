@@ -905,9 +905,9 @@ export class BrowserElementResolver extends BrowserNavigation {
         }
       } catch (error) {
         // A match removed between listing and reading is simply not visible.
-        if (!(
-          error instanceof InteractionDefiniteDriverError && error.code === "locator_not_found"
-        )) {
+        if (
+          !(error instanceof InteractionDefiniteDriverError && error.code === "locator_not_found")
+        ) {
           throw error;
         }
       }
