@@ -1,5 +1,5 @@
 import postgres from "postgres";
-import { readFile, readdir, stat as statPath } from "node:fs/promises";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseTemplateStamp, quoteIdent, quoteLiteral, templateStampComment } from "./ownership";
@@ -62,18 +62,20 @@ export async function sharedTestTemplateName(dbPackageDir: string): Promise<stri
  */
 export async function checkoutTemplateDbName(packagesDir: string): Promise<string> {
   const migrationsDir = join(packagesDir, "db/drizzle");
-  const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
+  const files = readdirSync(migrationsDir)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
   const hasher = new Bun.CryptoHasher("sha256");
   for (const file of files) {
     hasher.update(file);
     hasher.update("\0");
-    hasher.update(await readFile(join(migrationsDir, file)));
+    hasher.update(readFileSync(join(migrationsDir, file)));
     hasher.update("\0");
   }
   for (const file of await templateSourceFiles(packagesDir)) {
     hasher.update(file);
     hasher.update("\0");
-    hasher.update(await readFile(join(packagesDir, file)));
+    hasher.update(readFileSync(join(packagesDir, file)));
     hasher.update("\0");
   }
   return `${TEMPLATE_DB_PREFIX}${hasher.digest("hex").slice(0, 12)}`;
@@ -93,13 +95,17 @@ const SCANNABLE_SOURCE = /\.(?:[cm]?[jt]sx?)$/u;
  * editing them does not force a rebuild. A workspace import that cannot be
  * resolved precisely pulls in that
  * package's whole `src`, erring toward a new template rather than a stale one.
+ *
+ * Every database test process runs this before its first query, over more than
+ * a thousand small files, so it reads them synchronously: one await per file
+ * and per candidate path costs several times the work itself.
  */
 export async function templateSourceFiles(packagesDir: string): Promise<string[]> {
   const packages = new Map<string, { directory: string; manifest: PackageManifest }>();
-  for (const entry of (await readdir(packagesDir)).sort()) {
+  for (const entry of readdirSync(packagesDir).sort()) {
     try {
       const manifest = JSON.parse(
-        await readFile(join(packagesDir, entry, "package.json"), "utf8"),
+        readFileSync(join(packagesDir, entry, "package.json"), "utf8"),
       ) as PackageManifest;
       if (typeof manifest.name !== "string") continue;
       packages.set(manifest.name, { directory: entry, manifest });
@@ -107,8 +113,15 @@ export async function templateSourceFiles(packagesDir: string): Promise<string[]
       // not a package
     }
   }
-  const isFile = async (relative: string) =>
-    (await statPath(join(packagesDir, relative)).catch(() => null))?.isFile() === true;
+  const known = new Map<string, boolean>();
+  const isFile = (relative: string): boolean => {
+    let found = known.get(relative);
+    if (found === undefined) {
+      found = statSync(join(packagesDir, relative), { throwIfNoEntry: false })?.isFile() === true;
+      known.set(relative, found);
+    }
+    return found;
+  };
   const files = new Set<string>();
   const scanned = new Set<string>();
   const pending: string[] = [];
@@ -118,14 +131,14 @@ export async function templateSourceFiles(packagesDir: string): Promise<string[]
     scanned.add(relative);
     pending.push(relative);
   };
-  const addTree = async (directory: string) => {
-    for (const file of await sourceFiles(join(packagesDir, directory))) add(`${directory}/${file}`);
+  const addTree = (directory: string) => {
+    for (const file of sourceFiles(join(packagesDir, directory))) add(`${directory}/${file}`);
   };
   // Hashed, but only followed where the build actually imports them.
-  for (const file of await sourceFiles(join(packagesDir, "db/src"))) files.add(`db/src/${file}`);
-  for (const entry of TEMPLATE_ENTRY_POINTS) if (await isFile(entry)) add(entry);
+  for (const file of sourceFiles(join(packagesDir, "db/src"))) files.add(`db/src/${file}`);
+  for (const entry of TEMPLATE_ENTRY_POINTS) if (isFile(entry)) add(entry);
 
-  const resolveFile = async (base: string): Promise<string | null> => {
+  const resolveFile = (base: string): string | null => {
     const candidates = [
       base,
       `${base}.ts`,
@@ -134,10 +147,10 @@ export async function templateSourceFiles(packagesDir: string): Promise<string[]
       base.replace(/\.[cm]?js$/u, ".ts"),
       base.replace(/\.[cm]?js$/u, ".tsx"),
     ];
-    for (const candidate of candidates) if (await isFile(candidate)) return candidate;
+    for (const candidate of candidates) if (isFile(candidate)) return candidate;
     return null;
   };
-  const resolveWorkspace = async (specifier: string): Promise<void> => {
+  const resolveWorkspace = (specifier: string): void => {
     const match = /^(@[^/]+\/[^/]+|[^@./][^/]*)(\/.*)?$/u.exec(specifier);
     const target = match ? packages.get(match[1]!) : undefined;
     // External dependencies and the harness itself are not template inputs.
@@ -145,30 +158,32 @@ export async function templateSourceFiles(packagesDir: string): Promise<string[]
     const subpath = match![2] ? `.${match![2]}` : ".";
     const exported = exportTarget(target.manifest, subpath);
     const resolved = exported
-      ? await resolveFile(posix.join(target.directory, exported))
-      : await resolveFile(posix.join(target.directory, "src", subpath));
+      ? resolveFile(posix.join(target.directory, exported))
+      : resolveFile(posix.join(target.directory, "src", subpath));
     if (resolved) add(resolved);
-    else await addTree(`${target.directory}/src`);
+    else addTree(`${target.directory}/src`);
   };
 
+  const transpilers = {
+    ts: new Bun.Transpiler({ loader: "ts" }),
+    tsx: new Bun.Transpiler({ loader: "tsx" }),
+  };
   while (pending.length > 0) {
     const file = pending.pop()!;
     if (!SCANNABLE_SOURCE.test(file)) continue;
     let imports: { path: string }[];
     try {
-      const code = await readFile(join(packagesDir, file), "utf8");
-      imports = new Bun.Transpiler({
-        loader: file.endsWith("x") ? "tsx" : "ts",
-      }).scanImports(code);
+      const code = readFileSync(join(packagesDir, file), "utf8");
+      imports = transpilers[file.endsWith("x") ? "tsx" : "ts"].scanImports(code);
     } catch {
       continue; // still hashed; it just adds no imports
     }
     for (const { path: specifier } of imports) {
       if (specifier.startsWith(".")) {
-        const resolved = await resolveFile(posix.join(posix.dirname(file), specifier));
+        const resolved = resolveFile(posix.join(posix.dirname(file), specifier));
         if (resolved && !resolved.startsWith("..")) add(resolved);
       } else if (!specifier.startsWith("node:") && !specifier.startsWith("bun:")) {
-        await resolveWorkspace(specifier);
+        resolveWorkspace(specifier);
       }
     }
   }
@@ -204,19 +219,19 @@ function exportTarget(manifest: PackageManifest, subpath: string): string | null
 }
 
 /** Non-test files under `root`, as sorted `/`-separated relative paths. */
-async function sourceFiles(root: string, prefix = ""): Promise<string[]> {
+function sourceFiles(root: string, prefix = ""): string[] {
   const files: string[] = [];
   let entries: string[];
   try {
-    entries = (await readdir(join(root, prefix))).sort();
+    entries = readdirSync(join(root, prefix)).sort();
   } catch {
     return files;
   }
   for (const entry of entries) {
     const relative = prefix ? `${prefix}/${entry}` : entry;
     if (/\.test\.|^__tests__$|^test$/u.test(entry)) continue;
-    const info = await statPath(join(root, relative)).catch(() => null);
-    if (info?.isDirectory()) files.push(...(await sourceFiles(root, relative)));
+    const info = statSync(join(root, relative), { throwIfNoEntry: false });
+    if (info?.isDirectory()) files.push(...sourceFiles(root, relative));
     else if (info?.isFile()) files.push(relative);
   }
   return files;
