@@ -14,6 +14,7 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
+  canonicalJson,
   createWorkspaceProviderCustomModel,
   deleteWorkspaceProviderCustomModel,
   listWorkspaceProviderCustomModels,
@@ -105,7 +106,11 @@ export function registerWorkspaceModelProviderRoutes(app: Hono, deps: ApiRouteDe
       upstreamModelId: payload.upstreamModelId,
       label: payload.label ?? null,
       // Present only with a definition, so every other request keeps its hash.
-      ...(payload.definition === undefined ? {} : { definition: payload.definition }),
+      // Key order is free inside `capabilities`, so hash the definition
+      // canonically, as the organization route does.
+      ...(payload.definition === undefined
+        ? {}
+        : { definition: canonicalJson(payload.definition) }),
     });
     const replay = await replayWorkspaceProviderCustomModelCreate(deps.db, {
       ...input,

@@ -6,8 +6,10 @@ import {
   customModelDefinitionProblems,
   getSettings,
   modelDefinitionProblems,
+  modelCatalogStorageDocument,
   ModelDefinitionSchema,
   parseManagedModelsJson,
+  parseModelCatalogDocument,
   resolveTurnExecutionPolicyV1,
   validateModelCatalogSettings,
   withClaudeConnectionCatalog,
@@ -320,6 +322,40 @@ test("the deployment catalog carries definitions and refuses invalid ones", () =
     validateModelCatalogSettings(invalid, process.env, { refuseInvalidModelDefinitions: true }),
   ).toThrow(/Invalid live model definitions/u);
   expect(() => validateModelCatalogSettings(invalid)).not.toThrow();
+});
+
+test("a catalog is stored without an empty definitions map, so older releases still read it", () => {
+  const legacy = { schemaVersion: 1, builtInModels: ["gpt-5.6-sol"] };
+  const parsed = parseModelCatalogDocument(legacy);
+  expect(parsed.modelDefinitions).toEqual({});
+  const stored = modelCatalogStorageDocument(parsed);
+  // Releases before live definitions refuse any key they don't know.
+  expect(Object.keys(stored).sort()).toEqual([
+    "builtInModels",
+    "gatewayModels",
+    "modelNotes",
+    "openrouterModels",
+    "opperModels",
+    "registryProviders",
+    "schemaVersion",
+  ]);
+  expect(parseModelCatalogDocument(stored)).toEqual(parsed);
+
+  const defining = parseModelCatalogDocument({
+    ...legacy,
+    modelDefinitions: { "gpt-5.6-sol": { label: "Sol (live)" } },
+  });
+  expect(modelCatalogStorageDocument(defining)).toEqual(defining);
+});
+
+test("a catalog using no newer feature is stored exactly as the previous release stores it", async () => {
+  // Every section filled in, Codex and capabilities included. The expectation
+  // is what 21a1ecd0 (the release before live definitions) stores for this
+  // input, so a new default anywhere in the document fails here.
+  const fixtures = new URL("./fixtures/model-catalog-previous-release/", import.meta.url);
+  const input = await Bun.file(new URL("input.json", fixtures)).json();
+  const previous = await Bun.file(new URL("stored-by-21a1ecd0.json", fixtures)).json();
+  expect(modelCatalogStorageDocument(parseModelCatalogDocument(input))).toEqual(previous);
 });
 
 test("boot keeps running when a stored definition stops fitting a compiled profile", () => {
