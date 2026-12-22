@@ -574,7 +574,7 @@ const config = defineConfig({
               // reads the rail context, so those leaves (and the icons both
               // sides draw) stay here rather than in the lazy action chunk.
               name: "session-shared-primitives",
-              test: /(?:packages[\\/]contracts[\\/]src[\\/](?:session-titles|session-final-reply)\.tsx?|packages[\\/]sdk[\\/]src[\\/]transcription\.tsx?|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:use-workspace-rigs|dollars|format|machine-selectability|create-composer-focus|session-focus|pane-targets|conversation-find-event|session-ui-features|actions[\\/]events)\.tsx?|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]rail[\\/]rail-context\.tsx|packages[\\/]react[\\/]src[\\/]model-policy\.ts|packages[\\/]contracts[\\/]src[\\/]model-picker-order\.ts|packages[\\/]react[\\/]src[\\/](?:hooks[\\/]use-(?:machines|rigs)|workstream-control-event)\.tsx?|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:archive|archive-restore|arrow-down|arrow-up|building-2|calendar-clock|chevron-up|circle-user-round|command|gauge|git-branch|git-fork|inbox|keyboard|link|mail-open|menu|message-circle-question-mark|message-square-text|mic|panel-left|panel-right|pin|pin-off|plus|rotate-ccw|rotate-ccw-clock|rotate-cw|save|server|square|text-search|zap|zap-off)\.mjs)$/,
+              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:use-workspace-rigs|dollars|machine-selectability|create-composer-focus|session-focus|pane-targets|conversation-find-event|session-ui-features|actions[\\/]events)\.tsx?|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]rail[\\/]rail-context\.tsx|packages[\\/]react[\\/]src[\\/]model-policy\.ts|packages[\\/]contracts[\\/]src[\\/]model-picker-order\.ts|packages[\\/]react[\\/]src[\\/](?:hooks[\\/]use-(?:machines|rigs)|workstream-control-event|session-admission-model|machine-swap-copy)\.tsx?)$/,
               includeDependenciesRecursively: false,
               priority: 16,
             },
@@ -682,8 +682,12 @@ const config = defineConfig({
               // the session group's entry-aware merging these leaves join the
               // chat's chunks, and a Console page then downloads the whole chat
               // (3.6 MB of code it never imports).
+              // The glyphs and label helpers that chats, the Console and the
+              // settings pages all draw belong here too: beside the chat's model
+              // policy, rail context and machine hooks they made every Console
+              // page download those for an icon.
               name: "barrel-shared-helpers",
-              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:terminal|desktop|message-links|connected-machine-output|prepared-mcp-setup|tool-display-metadata|mcp-output)|packages[\\/]contracts[\\/]src[\\/](?:tool-review-presentation|mcp-elicitation-model)|packages[\\/]react[\\/]src[\\/](?:session-agents-model|session-admission-model|machine-swap-copy))\.tsx?$|(?:node_modules|\.bun)[\\/]entities(?:@|[\\/])/,
+              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:terminal|desktop|message-links|connected-machine-output|prepared-mcp-setup|tool-display-metadata|mcp-output|transcription)|packages[\\/]contracts[\\/]src[\\/](?:tool-review-presentation|mcp-elicitation-model|session-titles|session-final-reply)|packages[\\/]react[\\/]src[\\/](?:session-agents-model|app[\\/]lib[\\/]format))\.tsx?$|(?:node_modules|\.bun)[\\/]entities(?:@|[\\/])|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:archive|archive-restore|arrow-down|arrow-up|building-2|calendar-clock|chevron-up|circle-user-round|command|gauge|git-branch|git-fork|inbox|keyboard|link|mail-open|menu|message-circle-question-mark|message-square-text|mic|panel-left|panel-right|pin|pin-off|plus|rotate-ccw|rotate-ccw-clock|rotate-cw|save|server|square|text-search|zap|zap-off)\.mjs$/,
               includeDependenciesRecursively: false,
               priority: 16,
             },
@@ -1138,6 +1142,9 @@ const config = defineConfig({
     // recording-audio-duration (about 5.9 KB) joined the pane-targets chunk
     // the Console overview and API keys pages load, 4.6 KB and 0.1 KB over,
     // so both allowances grew by 8 KB.
+    // On 22 Dec 2026 the glyphs every page draws left the chat's primitives
+    // chunk, which the Console pages then no longer load: 74 KB less unused
+    // code on each, so their allowances fell to what they load now plus 8 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1162,29 +1169,27 @@ const config = defineConfig({
         {
           name: "Console opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-          allowanceBytes: 304 * 1024,
+          allowanceBytes: 232 * 1024,
         },
         {
           name: "Console API keys opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-          allowanceBytes: 256 * 1024,
+          allowanceBytes: 180 * 1024,
         },
         {
           name: "Console session opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-          allowanceBytes: 240 * 1024,
+          allowanceBytes: 170 * 1024,
         },
         {
           name: "Console agent opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-          // Raised from 164 KiB: the model picker's shared modules, which this page loads
-          // without using, name the Google Antigravity subscription (about 600 bytes).
-          allowanceBytes: 173 * 1024,
+          allowanceBytes: 104 * 1024,
         },
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 200 * 1024,
+          allowanceBytes: 118 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,
