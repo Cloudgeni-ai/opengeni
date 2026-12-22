@@ -419,8 +419,8 @@ export const githubWebhookRedeliveryStates = pgTable(
 );
 
 // Migration 2112: verified GitHub App deliveries the API acknowledged before
-// it recorded them, until it does (or, after the last attempt, dead_at),
-// deployment-wide. One row per X-GitHub-Delivery.
+// it recorded them, until it does (or, once given up, dead_at), deployment-
+// wide. One row per X-GitHub-Delivery.
 export const githubWebhookIntake = pgTable(
   "github_webhook_intake",
   {
@@ -438,5 +438,8 @@ export const githubWebhookIntake = pgTable(
     turn: index("github_webhook_intake_turn_idx")
       .on(table.installationId, table.availableAt)
       .where(sql`dead_at IS NULL`),
+    dead: index("github_webhook_intake_dead_idx")
+      .on(table.deadAt)
+      .where(sql`dead_at IS NOT NULL`),
   }),
 );

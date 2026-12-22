@@ -875,8 +875,12 @@ export async function startApi(options: StartApiOptions = {}) {
       await billingAutoTopUpsStopped;
       await httpDrained;
       // Slack callbacks answered during the drain may still be recording into
-      // the workspaces their bot is shared with.
-      await settleSlackEventRecordings(httpDrainDeadline);
+      // the workspaces their bot is shared with, and GitHub deliveries answered
+      // over budget may still be recording; both need the pools below.
+      await Promise.all([
+        settleSlackEventRecordings(httpDrainDeadline),
+        githubWebhookIntake?.settle(httpDrainDeadline),
+      ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
       await routeDeps.decisions?.flushUsage().catch(() => {

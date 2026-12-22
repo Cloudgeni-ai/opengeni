@@ -77,8 +77,10 @@ export async function enqueueGitHubWebhook(
  * Lease up to `limit` waiting deliveries for `leaseMs`, oldest first and
  * taking turns between installations: those after `afterInstallationId` in
  * id order, at most `perInstallation` of each, the first of every
- * installation before any second. Rows another replica holds are skipped.
- * Each claim counts as an attempt.
+ * installation before any second. Rows another replica holds are skipped
+ * where each installation's candidates are chosen, so concurrent claims take
+ * the next ones instead of colliding on the oldest. Each claim counts as an
+ * attempt.
  */
 export async function claimGitHubWebhooks(
   db: Database,
@@ -110,23 +112,23 @@ export async function claimGitHubWebhooks(
           where installs.installation_id is not null and installs.visited < ${limit}
         ),
         candidates as (
-          select candidate.delivery_id, candidate.turn, candidate.available_at
+          select candidate.delivery_id, candidate.available_at,
+            row_number() over (
+              partition by installs.installation_id order by candidate.available_at
+            ) as turn
           from installs cross join lateral (
-            select intake.delivery_id, intake.available_at,
-              row_number() over (order by intake.available_at) as turn
+            select intake.delivery_id, intake.available_at
             from github_webhook_intake intake
             where intake.installation_id = installs.installation_id
               and intake.dead_at is null and intake.available_at <= now()
-            order by intake.available_at limit ${per}) candidate
+            order by intake.available_at limit ${per}
+            for update of intake skip locked) candidate
           where installs.installation_id is not null
         ),
         picked as (
-          select intake.delivery_id from github_webhook_intake intake
-          join candidates on candidates.delivery_id = intake.delivery_id
-          where intake.dead_at is null and intake.available_at <= now()
+          select candidates.delivery_id from candidates
           order by candidates.turn, candidates.available_at
           limit ${limit}
-          for update of intake skip locked
         )
         update github_webhook_intake intake
         set attempts = intake.attempts + 1,
@@ -193,16 +195,24 @@ export async function releaseGitHubWebhook(
   );
 }
 
-/** Waiting and given-up deliveries, for metrics. */
+/** Counts stop here: enough for metrics, and cheap during a large backlog. */
+export const GITHUB_WEBHOOK_COUNT_CAP = 10_000;
+
+/**
+ * Waiting and given-up deliveries, for metrics, each counted up to
+ * GITHUB_WEBHOOK_COUNT_CAP through its partial index.
+ */
 export async function countGitHubWebhooks(
   db: Database,
 ): Promise<{ waiting: number; dead: number } | "unavailable"> {
   try {
     const [row] = await rawRows<{ waiting: number; dead: number }>(
       db,
-      sql`select count(*) filter (where dead_at is null)::int as waiting,
-          count(*) filter (where dead_at is not null)::int as dead
-        from github_webhook_intake`,
+      sql`select
+          (select count(*) from (select 1 from github_webhook_intake
+            where dead_at is null limit ${GITHUB_WEBHOOK_COUNT_CAP}) waiting)::int as waiting,
+          (select count(*) from (select 1 from github_webhook_intake
+            where dead_at is not null limit ${GITHUB_WEBHOOK_COUNT_CAP}) dead)::int as dead`,
     );
     return { waiting: row?.waiting ?? 0, dead: row?.dead ?? 0 };
   } catch (error) {

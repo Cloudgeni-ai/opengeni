@@ -33,7 +33,7 @@ import { GITHUB_DELIVERY_RETENTION_MS } from "./github-redelivery";
  * and this replica's processor, or any other's, records it in the background
  * on a small pool of its own. A burst then holds at most `inlineConcurrency`
  * of the shared pool's connections per replica, and GitHub gets its answer
- * within the budget whatever the database does.
+ * after at most the budget plus one insert into the queue.
  *
  * A delivery over budget goes on recording in its request; its row waits a
  * lease first, so the processor takes it only if that request fails or its
@@ -53,6 +53,11 @@ export type GitHubWebhookIntake = {
   start(input: {
     onVerified: (delivery: VerifiedGitHubDelivery) => Promise<void>;
   }): () => Promise<void>;
+  /**
+   * Wait, up to `timeoutMs`, for deliveries answered over budget that are
+   * still recording, so their bookkeeping runs before the pools close.
+   */
+  settle(timeoutMs?: number): Promise<void>;
 };
 
 export type GitHubWebhookIntakeOptions = {
@@ -111,6 +116,8 @@ export function createGitHubWebhookIntake(
   let inline = 0;
   let unavailableUntil = 0;
   let wake: (() => void) | undefined;
+  /** Bookkeeping of deliveries answered over budget, still recording. */
+  const lateWork = new Set<Promise<unknown>>();
 
   const count = (outcome: string, amount = 1) =>
     observability?.incrementCounter({
@@ -193,7 +200,7 @@ export function createGitHubWebhookIntake(
     }
     count("late");
     const deliveryId = webhook.deliveryId!;
-    void work
+    const bookkeeping = work
       .then(
         () => finishGitHubWebhook(queueDb, deliveryId),
         (error: unknown) =>
@@ -210,7 +217,24 @@ export function createGitHubWebhookIntake(
           },
         ),
       );
+    lateWork.add(bookkeeping);
+    void bookkeeping.finally(() => lateWork.delete(bookkeeping));
     return { outcome: "queued" };
+  };
+
+  const settle: GitHubWebhookIntake["settle"] = async (timeoutMs) => {
+    const settled = (async () => {
+      while (lateWork.size > 0) await Promise.allSettled([...lateWork]);
+    })();
+    if (timeoutMs === undefined) return settled;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      settled,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, timeoutMs));
+      }),
+    ]);
+    clearTimeout(timer);
   };
 
   const start: GitHubWebhookIntake["start"] = ({ onVerified }) => {
@@ -218,6 +242,10 @@ export function createGitHubWebhookIntake(
     let after = -1;
     let gaugedAt = 0;
     let prunedAt = Date.now();
+    /** Claimed deliveries no lane has taken yet. */
+    const ready: QueuedGitHubWebhook[] = [];
+    let claiming: Promise<boolean> | undefined;
+    let idle: Promise<void> | undefined;
 
     const recordQueued = async (row: QueuedGitHubWebhook) => {
       const restored = restoreGitHubWebhook({
@@ -266,8 +294,8 @@ export function createGitHubWebhookIntake(
       }
     };
 
-    /** One claim and its recording; whether it found any, so more may wait. */
-    const pass = async (): Promise<boolean> => {
+    /** Claim the next few into `ready`; whether it found any, so more may wait. */
+    const claim = async (): Promise<boolean> => {
       if (Date.now() < unavailableUntil) return false;
       const limit = processConcurrency * 2;
       let claimed = await claimGitHubWebhooks(queueDb, {
@@ -291,16 +319,7 @@ export function createGitHubWebhookIntake(
       }
       // A short claim reached the last installation waiting: start over next.
       after = claimed.length === limit ? Math.max(...claimed.map((row) => row.installationId)) : -1;
-      let next = 0;
-      const lanes = Array.from(
-        { length: Math.min(processConcurrency, claimed.length) },
-        async () => {
-          while (next < claimed.length) await recordQueued(claimed[next++]!);
-        },
-      );
-      // A lane never throws (recordQueued keeps its failures), so a pass ends
-      // only when all its lanes have: no lane outlives its pass.
-      await Promise.allSettled(lanes);
+      ready.push(...claimed);
       return claimed.length > 0;
     };
 
@@ -326,39 +345,71 @@ export function createGitHubWebhookIntake(
       }
     };
 
-    const loop = (async () => {
-      for (;;) {
-        // `stopped` is set by the returned stop function.
-        if (stopped) break;
-        let more = false;
-        try {
-          more = await pass();
-          await housekeeping();
-        } catch (error) {
-          observability?.error("GitHub webhook processor pass failed; it will retry", {
-            op: "github_webhook_intake",
-            error: errorMessage(error),
-          });
+    /** Until a delivery is kept (`wake`) or the idle poll; shared by the lanes. */
+    const rest = () =>
+      (idle ??= new Promise<void>((resolve) => {
+        const timer = setTimeout(done, idlePollMs);
+        function done() {
+          clearTimeout(timer);
+          wake = undefined;
+          idle = undefined;
+          resolve();
         }
-        if (more || stopped) continue;
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, idlePollMs);
-          function done() {
-            clearTimeout(timer);
-            wake = undefined;
-            resolve();
+        wake = done;
+      }));
+
+    /**
+     * The next claimed delivery. When none is left, one lane claims more
+     * while the others wait for that claim; when the claim finds none, they
+     * rest. Once stopped, only what was claimed already.
+     */
+    const take = async (): Promise<QueuedGitHubWebhook | undefined> => {
+      for (;;) {
+        const row = ready.shift();
+        // `stopped` is set by the returned stop function.
+        if (row || stopped) return row;
+        claiming ??= (async () => {
+          try {
+            const found = await claim();
+            await housekeeping();
+            return found;
+          } catch (error) {
+            observability?.error("GitHub webhook processor claim failed; it will retry", {
+              op: "github_webhook_intake",
+              error: errorMessage(error),
+            });
+            return false;
+          } finally {
+            claiming = undefined;
           }
-          wake = done;
-        });
+        })();
+        if (!(await claiming) && !stopped) await rest();
       }
-    })();
+    };
+
+    // Each lane records one delivery at a time and takes the next as soon as
+    // it is done, so one slow delivery holds up only its own lane.
+    const lane = async () => {
+      for (;;) {
+        const row = await take();
+        if (!row) return;
+        await recordQueued(row).catch((error: unknown) =>
+          observability?.error("Recording a kept GitHub webhook delivery failed", {
+            op: "github_webhook_intake",
+            correlationId: row.deliveryId,
+            error: errorMessage(error),
+          }),
+        );
+      }
+    };
+    const lanes = Promise.allSettled(Array.from({ length: processConcurrency }, lane));
 
     return async () => {
       stopped = true;
       wake?.();
-      await loop;
+      await lanes;
     };
   };
 
-  return { receive, start };
+  return { receive, start, settle };
 }

@@ -145,6 +145,34 @@ describe("GitHub webhook intake (migration 2112)", () => {
     expect((await row(ids[0]!))!.available_in).toBeGreaterThan(50);
   });
 
+  test("a claim skips deliveries another claim holds and takes the next of the same installation", async () => {
+    const base = installations();
+    const ids: string[] = [];
+    for (let index = 0; index < 4; index += 1) ids.push(await enqueue(base));
+    let held!: () => void;
+    const holding = new Promise<void>((resolve) => (held = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    // Another replica's claim, still open, holds the two oldest.
+    const holder = client.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select delivery_id from github_webhook_intake
+          where delivery_id in (${ids[0]!}, ${ids[1]!}) for update`,
+      );
+      held();
+      await released;
+    });
+    await holding;
+    try {
+      // Not nothing: the installation's next two.
+      const claimed = await claim(base, 2);
+      expect(claimed.map((entry) => entry.deliveryId)).toEqual([ids[2]!, ids[3]!]);
+    } finally {
+      release();
+      await holder;
+    }
+  });
+
   test("a retry waits its backoff, and only the latest claim can change it", async () => {
     const base = installations();
     const id = await enqueue(base);

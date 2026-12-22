@@ -52,6 +52,9 @@ CREATE TABLE github_webhook_intake (
 -- the oldest few of each, so one installation's burst doesn't hold up others.
 CREATE INDEX github_webhook_intake_turn_idx
   ON github_webhook_intake (installation_id, available_at) WHERE dead_at IS NULL;
+-- Given-up deliveries, for their metric and pruning; normally none.
+CREATE INDEX github_webhook_intake_dead_idx
+  ON github_webhook_intake (dead_at) WHERE dead_at IS NOT NULL;
 COMMENT ON TABLE github_webhook_intake IS 'Verified GitHub App webhook deliveries acknowledged before they were recorded, until the API records them.';
 
 ALTER TABLE github_webhook_intake ENABLE ROW LEVEL SECURITY;
