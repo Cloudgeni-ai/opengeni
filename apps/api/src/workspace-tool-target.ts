@@ -594,7 +594,7 @@ async function withTarget<T>(
           ? siteToolNotAvailableForViewer()
           : // A required server that could not be reached fails its preparation.
             !(error instanceof HTTPException) && isMcpServerUnreachableError(error)
-            ? toolServerUnreachableError()
+            ? toolServerUnreachableError(error)
             : error,
       );
     }

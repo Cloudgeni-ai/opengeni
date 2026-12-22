@@ -205,7 +205,7 @@ const precedence: Array<[string, Refusals, (error: unknown) => void]> = [
     { runs: true },
     (error) => {
       expect(error).toBeInstanceOf(TurnAdmissionRefusedError);
-      expect((error as Error).message).toBe("monthly agent run limit reached (1)");
+      expect((error as Error).message).toBe("Monthly agent run limit reached (1)");
     },
   ],
 ];

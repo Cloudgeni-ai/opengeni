@@ -10820,6 +10820,11 @@ const MCP_REQUEST_TIMEOUT_MESSAGES = new Set([
   "Maximum total timeout exceeded",
   "MCP error -32001: Maximum total timeout exceeded",
 ]);
+// The client SDK's own RequestTimeout for its version negotiation probe, the
+// first request to a server it has not negotiated with yet (as when a connect
+// never completes on first contact).
+const MCP_PROBE_TIMEOUT_MESSAGE =
+  /^(?:MCP error -32001: )?Version negotiation probe timed out after \d+ms$/;
 // -32000 also sits at the edge of JSON-RPC's implementation-defined server
 // error range, so the numeric code alone cannot prove a transport closure.
 const MCP_CONNECTION_CLOSED_MESSAGES = new Set([
@@ -10924,7 +10929,7 @@ function inspectMcpTransportError(
       failureKind === "request_timeout" ||
       (timeoutCode === -32_001 &&
         typeof message === "string" &&
-        MCP_REQUEST_TIMEOUT_MESSAGES.has(message))
+        (MCP_REQUEST_TIMEOUT_MESSAGES.has(message) || MCP_PROBE_TIMEOUT_MESSAGE.test(message)))
     ) {
       hasRequestTimeout = true;
     }

@@ -1395,7 +1395,14 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
         },
       },
     },
-  );
+  ).catch((error: unknown) => {
+    // A server this preparation requires (the called tool's own server, or a
+    // first-party one) could not be reached: nothing was sent, so say so
+    // instead of failing with the raw transport error.
+    if (!(error instanceof HTTPException) && isMcpServerUnreachableError(error))
+      throw toolServerUnreachableError(error);
+    throw error;
+  });
   if (!prepared.toolGateway || !prepared.toolGatewayCatalog) {
     await prepared.close().catch(() => undefined);
     throw new Error("workspace tool gateway preparation did not produce a gateway");
@@ -1895,13 +1902,14 @@ export function throwWorkspaceToolGatewayHttpError(error: unknown): never {
  * The tool's server could not be reached (connection refused, DNS failure, a
  * tunnel that is gone), and the call itself was never sent. Safe to retry.
  */
-export function toolServerUnreachableError(): ApiHttpError {
+export function toolServerUnreachableError(cause?: unknown): ApiHttpError {
   return new ApiHttpError(503, {
     code: "upstream_unavailable",
     message: "The tool's server couldn't be reached. Nothing was sent; try again.",
     retryable: true,
     outcomeUnknown: false,
     details: { code: "tool_server_unreachable" },
+    ...(cause === undefined ? {} : { cause }),
   });
 }
 
