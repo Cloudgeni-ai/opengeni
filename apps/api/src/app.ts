@@ -174,6 +174,7 @@ import {
   admitMcpConnectionRateLimit,
   type OrganizationMcpConnectionSettings,
   readHeedeoSignupMode,
+  RUNTIME_DATABASE_READINESS_TTL_MS,
 } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability } from "@opengeni/events";
 import { githubAppBotIdentityWarnings } from "@opengeni/github";
@@ -1877,13 +1878,15 @@ export function createAppComposition(
     });
   });
 
+  // Kept across probes; dependencies are read when a probe runs, as before.
+  const catalogReady = readinessCatalogCheck(deps);
   app.get("/readyz", async (c) => {
-    const result = await runReadinessChecks(readinessChecks(deps), 2_000);
+    const result = await runReadinessChecks(readinessChecks(deps, catalogReady), 2_000);
     return c.json(result, result.ok ? 200 : 503);
   });
 
   app.get("/traffic-readyz", async (c) => {
-    const { db } = readinessChecks(deps);
+    const { db } = readinessChecks(deps, catalogReady);
     const result = await runReadinessChecks({ db }, 2_000);
     return c.json(result, result.ok ? 200 : 503);
   });
@@ -3944,16 +3947,37 @@ type ReadinessChecks = Record<"db" | "nats", ReadinessCheck> &
   Partial<Record<"temporal" | "orchestrator", ReadinessCheck>>;
 type ReadinessCheckResult = { ok: boolean; error?: string };
 
-function readinessChecks(deps: AppDependencies): ReadinessChecks {
+/**
+ * The catalog is the same for every probe until it changes: a pass stands as
+ * long as the runtime posture's does, and a failure is never kept. Built once
+ * per app; it reads `deps` only when a probe runs.
+ */
+function readinessCatalogCheck(deps: AppDependencies): () => Promise<void> {
+  const check = passCachedReadinessCheck(
+    () => resolveCatalogSettings(deps.readinessDb ?? deps.db, deps.settings),
+    RUNTIME_DATABASE_READINESS_TTL_MS,
+  );
+  return async () => {
+    await check();
+  };
+}
+
+function readinessChecks(
+  deps: AppDependencies,
+  catalogReady: () => Promise<void>,
+): ReadinessChecks {
   const configuredNatsCheck = deps.readinessChecks?.nats;
+  // Probes read on their own pool when the host gives one (see
+  // AppDependencies.readinessDb), never queued behind the requests they judge.
+  const database = deps.readinessDb ?? deps.db;
   return {
     db: async () => {
       if (deps.readinessChecks?.db) {
         await deps.readinessChecks.db();
       } else {
-        await deps.db.execute(dbSql`select 1`);
+        await database.execute(dbSql`select 1`);
       }
-      await resolveCatalogSettings(deps.db, deps.settings);
+      await catalogReady();
     },
     nats: async () => {
       requireSessionEventDurableFanoutCapability(deps.bus);
@@ -3985,6 +4009,37 @@ function readinessWorkflowChecks(
   return {
     ...(temporal ? { temporal } : {}),
     orchestrator: client.orchestratorCheck,
+  };
+}
+
+/**
+ * A readiness check whose pass stands for `ttlMs` from when it started.
+ * A failure is never kept: every probe after one runs the check again.
+ * Concurrent probes share one run, so a slow answer can't pile up reads.
+ */
+export function passCachedReadinessCheck(
+  check: () => Promise<unknown>,
+  ttlMs: number,
+  now: () => number = Date.now,
+): () => Promise<void> {
+  let passedAt: number | undefined;
+  let inFlight: Promise<void> | undefined;
+  return () => {
+    const startedAt = now();
+    if (passedAt !== undefined && startedAt >= passedAt && startedAt - passedAt < ttlMs) {
+      return Promise.resolve();
+    }
+    if (inFlight) return inFlight;
+    passedAt = undefined;
+    inFlight = Promise.resolve()
+      .then(check)
+      .then(() => {
+        passedAt = startedAt;
+      })
+      .finally(() => {
+        inFlight = undefined;
+      });
+    return inFlight;
   };
 }
 
