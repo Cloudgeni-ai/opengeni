@@ -190,6 +190,10 @@ import { createPromptEpochBinding, promptEpochSkillVersions } from "./prompt-epo
 import { assertTurnSandboxBackendServed, shouldDeferRepositorySkillIndex } from "./sandbox-route";
 import { runAuxiliaryProviderDispatch } from "../auxiliary-provider-dispatch";
 import { untilWorkerShutdown } from "./worker-shutdown-handoff";
+import type { ClaimTurnOk } from "./claim";
+import type { TurnStreamAttemptDeps } from "./stream-attempt";
+import type { Settings } from "@opengeni/config";
+import type { TurnExecutionPolicyV1 } from "@opengeni/contracts";
 
 /**
  * Retain subscription credential/account authority for the title sidecar
@@ -298,6 +302,1000 @@ export function sessionTitleXaiRequestContext(
  * the bound the two-minute heartbeat timeout gave claims before they
  * heartbeated, made generous. */
 export const TURN_CLAIM_STALL_MS = 10 * 60_000;
+
+/** The Codex request context of a turn on a Codex subscription: its credential, custody, credit guard, telemetry and request audit. Null for every other turn. */
+function createCodexRequestContext({
+  input,
+  db,
+  observability,
+  signalCodexCapacityWorkflow,
+  attempt,
+  sandboxState,
+  eventing,
+  providerTurn,
+  dispatchId,
+  requestIdPrefix,
+  leases,
+  checkpointBeforeProviderDispatch,
+  session,
+  turnExecutionPolicy,
+  runSettings,
+  resolvedModel,
+  startupSurface,
+}: {
+  input: RunAgentTurnInput;
+  db: ActivityServices["db"];
+  observability: ActivityServices["observability"];
+  signalCodexCapacityWorkflow: ActivityServices["signalCodexCapacityWorkflow"];
+  attempt: TurnStreamAttemptDeps["attempt"];
+  sandboxState: TurnStreamAttemptDeps["sandboxState"];
+  eventing: EventingState;
+  providerTurn: TurnStreamAttemptDeps["providerTurn"];
+  dispatchId: string;
+  requestIdPrefix: string;
+  leases: TurnStreamAttemptDeps["leases"];
+  checkpointBeforeProviderDispatch: () => Promise<void>;
+  session: ClaimTurnOk["session"];
+  turnExecutionPolicy: TurnExecutionPolicyV1;
+  runSettings: Settings;
+  resolvedModel: TurnStreamAttemptDeps["resolvedModel"];
+  startupSurface: () => { backend: string; toolCount: number };
+}) {
+  let codexModelRequestSequence = 0;
+  let firstModelRequestAuditRecorded = false;
+  const firstModelRequestCheckpoints = new Set<string>();
+  const enterModelRequestStage = (stage: ModelRequestPreDispatchStage) =>
+    eventing.enterModelRequestStage?.(stage);
+  const codexContext: CodexRequestContext | null =
+    resolvedModel?.provider.kind === "codex-subscription"
+      ? ((): CodexRequestContext => {
+          const coreCodex = providerTurn.codexSubscriptionCore;
+          if (!coreCodex) throw new Error("Codex core placement is required for dispatch");
+          if (coreCodex) {
+            const ref = {
+              connectionId: coreCodex.connectionId,
+              holderId: leases.codex.holderId!,
+              generation: leases.codex.generation!,
+            };
+            const execution = {
+              attemptId: input.attemptId,
+              executionGeneration: attempt.executionGeneration!,
+            };
+            const requestDeps: Parameters<typeof createCoreCodexRequests>[0] = {
+              reserve: (request) =>
+                reserveSubscriptionCoreCodexRequest(db, coreCodex.identity, ref, {
+                  ...request,
+                  ...execution,
+                }),
+              settle: (request) =>
+                settleSubscriptionCoreCodexRequest(db, coreCodex.identity, ref, {
+                  ...request,
+                  ...execution,
+                }),
+            };
+            coreCodex.requests = createCoreCodexRequests(requestDeps);
+            coreCodex.titleRequests = createCoreCodexRequests(requestDeps);
+          }
+          const resolver = buildCoreCodexRequestTokenResolver(
+            db,
+            runSettings,
+            coreCodex,
+            leases.codex,
+            {
+              signalCodexCapacityWorkflow,
+            },
+          );
+          const trackToken = (token: Awaited<ReturnType<typeof resolver.getToken>>) => {
+            providerTurn.effectiveCodexCredentialVersion = token.credentialVersion;
+            return token;
+          };
+          const codexRequestTransports = new Map<string, ModelRequestTransportLabel>();
+          const creditGuard = createCodexCreditGuard({
+            canSpendCredits: async () => {
+              if (!leases.codex.holderId || leases.codex.generation === null) return false;
+              return await canSpendSubscriptionCoreCodexExtraCredits(db, {
+                identity: coreCodex.identity,
+                connectionId: coreCodex.connectionId,
+                attemptId: input.attemptId,
+                executionGeneration: attempt.executionGeneration!,
+                holderId: leases.codex.holderId,
+                productModelId: providerTurn.codexProductModelId!,
+                reasoningLevel: turnExecutionPolicy.reasoningEffort,
+                leaseTtlMs: 60_000,
+              });
+            },
+          });
+          const resolveTrackedToken = async (
+            resolve: () => ReturnType<typeof resolver.getToken>,
+          ) => {
+            const token = trackToken(await resolve());
+            await leases.codex.assertCurrentForDispatch();
+            return token;
+          };
+          return {
+            clientVersion: CODEX_CLIENT_VERSION,
+            sessionId: input.sessionId,
+            cacheAffinityKey: codexCacheAffinityKey(
+              input.workspaceId,
+              session.scopeSubjectId,
+              input.sessionId,
+            ),
+            // One attempt is one turn for the backend's sticky routing:
+            // a retried or resumed attempt starts with fresh routing.
+            turnState: createCodexTurnState(),
+            getToken: () => resolveTrackedToken(resolver.getToken),
+            refresh: () => resolveTrackedToken(resolver.refresh),
+            resolveModel: buildModelResolver(codexUpstreamModelSlugs(runSettings)),
+            onUsageHeaders: (snapshot) => {
+              providerTurn.latestCodexUsage = snapshot;
+            }, // latest wins; flushed once in finally
+            onReportedUsage: (usage) => creditGuard.observe(usage),
+            persistUsageHeaders: async (snapshot) => {
+              if (!coreCodex) return;
+              await recordCoreCodexUsageReading({
+                db,
+                core: coreCodex,
+                lease: leases.codex,
+                usage: snapshot,
+                credentialVersion: providerTurn.effectiveCodexCredentialVersion,
+              });
+            },
+            beforeProviderDispatch: async (request) => {
+              enterModelRequestStage("provider_admission");
+              await admitCoreCodexDispatch({
+                lease: leases.codex,
+                assertSourceConnected: () => assertCoreCodexSourceConnected(db, coreCodex),
+                assertCredits: creditGuard.assertKnownUsageAllowsDispatch,
+                reserve: request ? () => coreCodex.requests!.reserve(request) : null,
+              });
+              enterModelRequestStage("transport");
+            },
+            ...(coreCodex ? { onProviderRequestSettled: coreCodex.requests!.observe } : {}),
+            onRequestPreparationDiagnostic: (phase) => {
+              enterModelRequestStage(phase === "transport_entry" ? "credential" : "request_build");
+              if (
+                eventing.firstModelRequestCheckpointAt === null ||
+                firstModelRequestCheckpoints.has(phase)
+              ) {
+                return;
+              }
+              const now = performance.now();
+              const metricPhase =
+                phase === "transport_entry"
+                  ? "model_sdk_serialization"
+                  : phase === "credential_ready"
+                    ? "model_credential_resolution"
+                    : "model_wire_normalization";
+              firstModelRequestCheckpoints.add(phase);
+              recordTurnStartupPhase(observability, {
+                phase: metricPhase,
+                provider: turnExecutionPolicy.providerId,
+                backend: startupSurface().backend,
+                outcome: "completed",
+                durationSeconds: (now - eventing.firstModelRequestCheckpointAt) / 1_000,
+                count: startupSurface().toolCount,
+              });
+              eventing.firstModelRequestCheckpointAt = now;
+            },
+            onRequestOpaqueArtifacts: ({ fingerprints }) => {
+              providerTurn.lastCodexRequestOpaqueArtifacts = fingerprints;
+            },
+            onModelRequestDiagnostic: (event) => {
+              if (event.phase === "started") sandboxState.firstProviderRequestStarted = true;
+              // Only a call that produced a response advances the core
+              // binding's cache clock at finalization.
+              observeCodexResponseCompletion(providerTurn, event);
+              if (
+                event.phase === "started" &&
+                eventing.firstModelRequestPreparationStartedAt !== null &&
+                !eventing.firstModelRequestPreparationRecorded
+              ) {
+                eventing.firstModelRequestPreparationRecorded = true;
+                recordTurnStartupPhase(observability, {
+                  phase: "model_request_preparation",
+                  provider: turnExecutionPolicy.providerId,
+                  backend: startupSurface().backend,
+                  outcome: "completed",
+                  durationSeconds:
+                    (performance.now() - eventing.firstModelRequestPreparationStartedAt) / 1_000,
+                  count: startupSurface().toolCount,
+                });
+              }
+              const phase =
+                event.phase === "headers"
+                  ? "headers"
+                  : event.phase === "first_byte"
+                    ? "first_byte"
+                    : event.phase === "completed" ||
+                        event.phase === "failed" ||
+                        event.phase === "timed_out"
+                      ? "terminal"
+                      : null;
+              if (!phase) return;
+              // The transport is known once headers arrive; later
+              // phases of the same request carry the same label.
+              const transportKey = `${event.requestId}:${event.transportAttempt}`;
+              if (event.transport) {
+                codexRequestTransports.set(
+                  transportKey,
+                  codexRequestTransportLabel(event.transport),
+                );
+                if (
+                  event.transport.kind === "websocket" &&
+                  event.transport.handshakeMs !== undefined
+                ) {
+                  recordModelRequestPhase(observability, {
+                    provider: "codex-subscription",
+                    transport: "websocket_new",
+                    phase: "handshake",
+                    durationSeconds: event.transport.handshakeMs / 1000,
+                  });
+                }
+              }
+              const transport = codexRequestTransports.get(transportKey);
+              if (phase === "terminal") codexRequestTransports.delete(transportKey);
+              if (event.phase === "failed" || event.phase === "timed_out") {
+                logIncompleteModelRequest(observability, {
+                  correlationId: turnExecutionTelemetryKey(
+                    input.workspaceId,
+                    input.sessionId,
+                    input.attemptId,
+                  ),
+                  provider: "codex-subscription",
+                  model: event.model,
+                  transportAttempt: event.transportAttempt,
+                  outcome: event.phase,
+                  durationMs: event.durationMs,
+                  timeoutClass: event.timeoutClass,
+                  transport,
+                  stream: event.streamEvidence,
+                });
+              }
+              recordModelRequestPhase(observability, {
+                provider: "codex-subscription",
+                ...(transport ? { transport } : {}),
+                phase,
+                ...(event.phase === "completed"
+                  ? { outcome: "completed" as const }
+                  : event.phase === "failed"
+                    ? { outcome: "failed" as const }
+                    : event.phase === "timed_out"
+                      ? { outcome: "timed_out" as const }
+                      : {}),
+                durationSeconds: event.durationMs / 1000,
+              });
+            },
+            nextRequestId: () => `${requestIdPrefix}:${++codexModelRequestSequence}`,
+            onModelRequestEvent: async (event) => {
+              if (!eventing.publish || !attempt.turnId) {
+                throw new Error("Codex model request started before the turn event producer");
+              }
+              if (event.phase === "started") {
+                enterModelRequestStage("dispatch_checkpoint");
+                await checkpointBeforeProviderDispatch();
+                enterModelRequestStage("request_audit");
+              }
+              const shouldRecordStartedAudit =
+                event.phase === "started" && !firstModelRequestAuditRecorded;
+              if (shouldRecordStartedAudit) {
+                firstModelRequestAuditRecorded = true;
+              }
+              const auditStartedAt = shouldRecordStartedAudit ? performance.now() : null;
+              let auditOutcome: "completed" | "failed" = "completed";
+              try {
+                await publishModelRequestAudit(eventing, event.phase, [
+                  ...(shouldRecordStartedAudit &&
+                  eventing.firstModelRequestPreparationStartedAt !== null
+                    ? [
+                        {
+                          type: "turn.startup.phase.completed" as const,
+                          payload: {
+                            phase: "model_preparation",
+                            durationMs: Math.max(
+                              0,
+                              Math.round(
+                                performance.now() - eventing.firstModelRequestPreparationStartedAt,
+                              ),
+                            ),
+                          },
+                        },
+                      ]
+                    : []),
+                  {
+                    type: "agent.model.request",
+                    payload: {
+                      ...event,
+                      provider: "codex-subscription",
+                      turnId: attempt.turnId,
+                      attemptId: input.attemptId,
+                      dispatchId,
+                      executionGeneration: attempt.executionGeneration,
+                    },
+                  },
+                ]);
+                attempt.providerRecoveryCount = providerRecoveryCountAfterModelRequestPhase(
+                  attempt.providerRecoveryCount,
+                  event.phase,
+                );
+              } catch (error) {
+                auditOutcome = "failed";
+                throw error;
+              } finally {
+                if (auditStartedAt !== null) {
+                  recordTurnStartupPhase(observability, {
+                    phase: "model_request_audit",
+                    provider: turnExecutionPolicy.providerId,
+                    backend: startupSurface().backend,
+                    outcome: auditOutcome,
+                    durationSeconds: (performance.now() - auditStartedAt) / 1_000,
+                    count: startupSurface().toolCount,
+                  });
+                }
+              }
+            },
+          };
+        })()
+      : null;
+  return { codexContext };
+}
+
+/** Gives a SuperGrok turn its request context. Any other turn is left as it is. */
+function createXaiCoreAuthorization({
+  input,
+  db,
+  observability,
+  attempt,
+  sandboxState,
+  eventing,
+  providerTurn,
+  dispatchId,
+  requestIdPrefix,
+  leases,
+  checkpointBeforeProviderDispatch,
+  turn,
+  session,
+  turnExecutionPolicy,
+  runSettings,
+  resolvedModel,
+  startupSurface,
+}: {
+  input: RunAgentTurnInput;
+  db: ActivityServices["db"];
+  observability: ActivityServices["observability"];
+  attempt: TurnStreamAttemptDeps["attempt"];
+  sandboxState: TurnStreamAttemptDeps["sandboxState"];
+  eventing: EventingState;
+  providerTurn: TurnStreamAttemptDeps["providerTurn"];
+  dispatchId: string;
+  requestIdPrefix: string;
+  leases: TurnStreamAttemptDeps["leases"];
+  checkpointBeforeProviderDispatch: () => Promise<void>;
+  turn: ClaimTurnOk["turn"];
+  session: ClaimTurnOk["session"];
+  turnExecutionPolicy: TurnExecutionPolicyV1;
+  runSettings: Settings;
+  resolvedModel: TurnStreamAttemptDeps["resolvedModel"];
+  startupSurface: () => { backend: string; toolCount: number };
+}) {
+  let xaiCoreAuthorization: XaiCoreRequestAuthorization | null = null;
+  if (resolvedModel?.provider.kind === "xai-subscription") {
+    const xaiCore = providerTurn.xaiSubscriptionCore;
+    if (!providerTurn.effectiveXaiCredentialId || !xaiCore) {
+      throw new Error("SuperGrok subscription execution has no leased credential");
+    }
+    let xaiModelRequestSequence = 0;
+    let firstModelRequestAuditRecorded = false;
+    const xaiRequestOptions: XaiTurnRequestContextOptions = {
+      sessionId: input.sessionId,
+      turnId: turn.id,
+      hostedSearch: {
+        webSearch: resolveAgentToolFamilies(session.agent, {
+          webSearch: runSettings.webSearchEnabled,
+        }).webSearch,
+        xSearch: resolveAgentToolFamilies(session.agent, {
+          webSearch: runSettings.webSearchEnabled,
+        }).webSearch,
+      },
+      streamIdleTimeoutMs: runSettings.supergrokResponseStreamIdleTimeoutMs,
+      nextRequestId: () => `${requestIdPrefix}:xai:${++xaiModelRequestSequence}`,
+      onModelRequestDiagnostic: (event) => {
+        const requestKey = `${event.requestId}:${event.transportAttempt}`;
+        if (event.phase === "started") {
+          sandboxState.firstProviderRequestStarted = true;
+          modelRequestLifecycleMetricsFor(observability).start(
+            requestKey,
+            "supergrok-subscription",
+          );
+          if (
+            eventing.firstModelRequestPreparationStartedAt !== null &&
+            !eventing.firstModelRequestPreparationRecorded
+          ) {
+            eventing.firstModelRequestPreparationRecorded = true;
+            recordTurnStartupPhase(observability, {
+              phase: "model_request_preparation",
+              provider: turnExecutionPolicy.providerId,
+              backend: startupSurface().backend,
+              outcome: "completed",
+              durationSeconds:
+                (performance.now() - eventing.firstModelRequestPreparationStartedAt) / 1_000,
+              count: startupSurface().toolCount,
+            });
+          }
+        }
+        if (event.phase === "first_event" || event.phase === "progress") {
+          modelRequestLifecycleMetricsFor(observability).event(
+            requestKey,
+            event.phase === "progress" ? event.interEventGapMs : undefined,
+          );
+        }
+        const terminal =
+          event.phase === "completed" || event.phase === "failed" || event.phase === "timed_out";
+        if (terminal) {
+          modelRequestLifecycleMetricsFor(observability).finish(requestKey);
+        }
+        if (event.phase === "failed" || event.phase === "timed_out") {
+          logIncompleteModelRequest(observability, {
+            correlationId: turnExecutionTelemetryKey(
+              input.workspaceId,
+              input.sessionId,
+              input.attemptId,
+            ),
+            provider: "supergrok-subscription",
+            model: event.model,
+            transportAttempt: event.transportAttempt,
+            outcome: event.phase,
+            durationMs: event.durationMs,
+            timeoutClass: event.timeoutClass,
+            stream: {
+              events: event.eventCount,
+              lastEventType: event.lastEventType,
+            },
+          });
+        }
+        const phase =
+          event.phase === "headers"
+            ? "headers"
+            : event.phase === "first_event"
+              ? "first_byte"
+              : terminal
+                ? "terminal"
+                : null;
+        if (!phase) return;
+        recordModelRequestPhase(observability, {
+          provider: "supergrok-subscription",
+          phase,
+          ...(terminal
+            ? {
+                outcome:
+                  event.phase === "completed"
+                    ? ("completed" as const)
+                    : event.phase === "timed_out"
+                      ? ("timed_out" as const)
+                      : ("failed" as const),
+              }
+            : {}),
+          durationSeconds: event.durationMs / 1_000,
+        });
+      },
+      onModelRequestEvent: async (event) => {
+        if (!eventing.publish || !attempt.turnId) {
+          throw new Error("SuperGrok model request started before the turn event producer");
+        }
+        if (event.phase === "started") {
+          await checkpointBeforeProviderDispatch();
+        }
+        const shouldRecordStartedAudit =
+          event.phase === "started" && !firstModelRequestAuditRecorded;
+        if (shouldRecordStartedAudit) firstModelRequestAuditRecorded = true;
+        const auditStartedAt = shouldRecordStartedAudit ? performance.now() : null;
+        let auditOutcome: "completed" | "failed" = "completed";
+        try {
+          await publishModelRequestAudit(eventing, event.phase, [
+            ...(shouldRecordStartedAudit && eventing.firstModelRequestPreparationStartedAt !== null
+              ? [
+                  {
+                    type: "turn.startup.phase.completed" as const,
+                    payload: {
+                      phase: "model_preparation",
+                      durationMs: Math.max(
+                        0,
+                        Math.round(
+                          performance.now() - eventing.firstModelRequestPreparationStartedAt,
+                        ),
+                      ),
+                    },
+                  },
+                ]
+              : []),
+            {
+              type: "agent.model.request",
+              payload: xaiModelRequestEventPayload(event, {
+                turnId: attempt.turnId,
+                attemptId: input.attemptId,
+                dispatchId,
+                executionGeneration: attempt.executionGeneration,
+              }),
+            },
+          ]);
+          attempt.providerRecoveryCount = providerRecoveryCountAfterModelRequestPhase(
+            attempt.providerRecoveryCount,
+            event.phase,
+          );
+        } catch (error) {
+          auditOutcome = "failed";
+          throw error;
+        } finally {
+          if (auditStartedAt !== null) {
+            recordTurnStartupPhase(observability, {
+              phase: "model_request_audit",
+              provider: turnExecutionPolicy.providerId,
+              backend: startupSurface().backend,
+              outcome: auditOutcome,
+              durationSeconds: (performance.now() - auditStartedAt) / 1_000,
+              count: startupSurface().toolCount,
+            });
+          }
+        }
+      },
+    };
+    // The bearer, refresh and request custody come from the core
+    // placement.
+    xaiCoreAuthorization = buildXaiCoreRequestAuthorization({
+      db,
+      settings: runSettings,
+      core: xaiCore,
+      lease: leases.xai,
+      execution: {
+        attemptId: input.attemptId,
+        executionGeneration: attempt.executionGeneration!,
+      },
+    });
+    providerTurn.xaiRequestContext = xaiTurnRequestContext(xaiRequestOptions, xaiCoreAuthorization);
+  }
+  return { xaiCoreAuthorization };
+}
+
+/** Runs a model request with the credentials and connection of the turn's provider, for the turn itself, its session title and Codex's remote compaction. */
+function createProviderRequestLanes({
+  input,
+  db,
+  observability,
+  providerTurn,
+  requestIdPrefix,
+  turn,
+  claudeCoreAuthorization,
+  claudeCore,
+  runSettings,
+  codexContext,
+  responsesTurn,
+  antigravity,
+  xaiCoreAuthorization,
+}: {
+  input: RunAgentTurnInput;
+  db: ActivityServices["db"];
+  observability: ActivityServices["observability"];
+  providerTurn: TurnStreamAttemptDeps["providerTurn"];
+  requestIdPrefix: string;
+  turn: ClaimTurnOk["turn"];
+  claudeCoreAuthorization: ClaudeCoreRequestAuthorization | null;
+  claudeCore: TurnStreamAttemptDeps["providerTurn"]["claudeSubscriptionCore"] | null;
+  runSettings: Settings;
+  codexContext: CodexRequestContext | null;
+  responsesTurn: ReturnType<typeof createResponsesTurn>;
+  antigravity: ReturnType<typeof antigravityRequestContexts> | null;
+  xaiCoreAuthorization: XaiCoreRequestAuthorization | null;
+}) {
+  // A core-placed Claude turn: every physical request carries the core
+  // bearer and the custody of its lane (the agent's, or the session
+  // title's). Any other turn sends no Claude subscription request.
+  const claudeProviderIds = claudeSubscriptionProviderIds(runSettings);
+  let claudeModelRequestSequence = 0;
+  let claudeTitleRequestSequence = 0;
+  const withClaudeCoreLane =
+    (lane: "requests" | "titleRequests") =>
+    <T>(fn: () => Promise<T>): Promise<T> => {
+      const custody = claudeCore?.[lane];
+      if (!claudeCoreAuthorization || !custody)
+        throw new Error("Claude core request custody was not initialized");
+      return withClaudeUsageObserver(
+        () => undefined,
+        fn,
+        claudeCoreRequestPreparer({
+          authorization: claudeCoreAuthorization,
+          lane: custody,
+          mainLane: lane === "requests",
+          nextRequestId: () =>
+            lane === "requests"
+              ? `${requestIdPrefix}:claude:${++claudeModelRequestSequence}`
+              : `${requestIdPrefix}:claude:title:${++claudeTitleRequestSequence}`,
+          providerIds: claudeProviderIds,
+          observe: claudeCoreAuthorization.observeResponse,
+        }),
+      );
+    };
+  // The organization's pooled Anthropic API keys: one Anthropic
+  // refuses for lack of credits is recorded, so later turns skip it.
+  // Recording never holds up or fails the turn.
+  const creditRecheckStartedAt = readCodexCapacityRecovery(turn.metadata).apiKeyRecheck
+    ? new Date()
+    : null;
+  const restoredAnthropicKeys = new Set<string>();
+  const recordAnthropicCreditRecheck = creditRecheckStartedAt
+    ? (providerId: string, keyId: string) => {
+        if (providerId !== "organization-anthropic" || restoredAnthropicKeys.has(keyId)) return;
+        restoredAnthropicKeys.add(keyId);
+        void restoreOrganizationAnthropicApiKeyAfterCreditRecheck(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          keyId,
+          checkedAfter: creditRecheckStartedAt,
+        }).catch(() =>
+          observability.warn(
+            "Could not restore an Anthropic API key after a successful credit recheck",
+          ),
+        );
+      }
+    : undefined;
+  const recordAnthropicApiKeyRefusal = (providerId: string, keyId: string) => {
+    if (providerId !== "organization-anthropic") return;
+    void markOrganizationAnthropicApiKeyCreditRefused(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      keyId,
+      ...(creditRecheckStartedAt ? { recheck: true } : {}),
+    }).catch((error: unknown) =>
+      observability.warn("Could not record an Anthropic API key out of credits", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  };
+  // Amazon Bedrock bills the person who started the turn when the
+  // deployment configured per-user attribution (docs/amazon-bedrock.md).
+  const withClaudeUsage = <T>(fn: () => Promise<T>): Promise<T> =>
+    withBedrockCaller(turn.initiatingHumanSubjectId, () =>
+      withAnthropicApiKeyRefusals(
+        recordAnthropicApiKeyRefusal,
+        () => (claudeCore ? withClaudeCoreLane("requests")(fn) : fn()),
+        recordAnthropicCreditRecheck,
+      ),
+    );
+  const withClaudeTitleUsage = <T>(fn: () => Promise<T>): Promise<T> =>
+    withBedrockCaller(turn.initiatingHumanSubjectId, () =>
+      withAnthropicApiKeyRefusals(recordAnthropicApiKeyRefusal, () =>
+        claudeCore ? withClaudeCoreLane("titleRequests")(fn) : fn(),
+      ),
+    );
+  const withCodex = <T>(fn: () => Promise<T>): Promise<T> =>
+    codexContext ? codexRequestStorage.run(codexContext, fn) : fn();
+  // The turn's model requests belong to this session's conversation,
+  // so OpenAI/Azure Responses requests can share one WebSocket
+  // connection and continue the previous response on it.
+  const withProviderRequestContext = <T>(fn: () => Promise<T>): Promise<T> =>
+    withResponsesConversation(responsesTurn, () =>
+      withClaudeUsage(() =>
+        providerTurn.xaiRequestContext
+          ? xaiSubscriptionRequestStorage.run(providerTurn.xaiRequestContext, fn)
+          : antigravity
+            ? antigravitySubscriptionRequestStorage.run(antigravity.main, fn)
+            : withCodex(fn),
+      ),
+    );
+  let codexSessionTitleRequestSequence = 0;
+  let xaiSessionTitleRequestSequence = 0;
+  const codexSessionTitleContext = codexContext
+    ? sessionTitleCodexRequestContext(
+        codexContext,
+        () => `${requestIdPrefix}:title:${++codexSessionTitleRequestSequence}`,
+        providerTurn.codexSubscriptionCore?.titleRequests,
+      )
+    : null;
+  const xaiSessionTitleContext = providerTurn.xaiRequestContext
+    ? sessionTitleXaiRequestContext(
+        providerTurn.xaiRequestContext,
+        () => `${requestIdPrefix}:xai:title:${++xaiSessionTitleRequestSequence}`,
+        xaiCoreTitleCustody(providerTurn.xaiSubscriptionCore, xaiCoreAuthorization),
+      )
+    : null;
+  const withSessionTitleProviderRequestContext = <T>(fn: () => Promise<T>): Promise<T> =>
+    withResponsesConversation(undefined, () =>
+      withClaudeTitleUsage(() =>
+        xaiSessionTitleContext
+          ? xaiSubscriptionRequestStorage.run(xaiSessionTitleContext, fn)
+          : codexSessionTitleContext
+            ? codexRequestStorage.run(codexSessionTitleContext, fn)
+            : antigravity
+              ? antigravitySubscriptionRequestStorage.run(antigravity.title, fn)
+              : fn(),
+      ),
+    );
+  const withCodexRemoteCompaction = <T>(fn: () => Promise<T>): Promise<T> =>
+    withClaudeUsage(() =>
+      withCodex(() =>
+        withCodexRequestOverrides(
+          {
+            betaFeatures: [REMOTE_COMPACTION_V2_BETA_FEATURE],
+            turnMetadata: {
+              request_kind: "compaction",
+              compaction: {
+                implementation: REMOTE_COMPACTION_V2_IMPLEMENTATION,
+                strategy: "memento",
+              },
+            },
+          },
+          fn,
+        ),
+      ),
+    );
+  return {
+    withProviderRequestContext,
+    withSessionTitleProviderRequestContext,
+    withCodexRemoteCompaction,
+  };
+}
+
+/** The files the turn's sandbox needs: its attached files and the generated videos it still lacks. */
+async function collectSandboxFileDownloads({
+  input,
+  db,
+  objectStorage,
+  observability,
+  cancellationSignal,
+  eventing,
+  media,
+  requiredGeneratedVideoFiles,
+  turn,
+  fileAuthoritySubjectId,
+  turnExecutionPolicy,
+  runSettings,
+  activeSandboxBackend,
+  groupBoxBackend,
+}: {
+  input: RunAgentTurnInput;
+  db: ActivityServices["db"];
+  objectStorage: ActivityServices["objectStorage"];
+  observability: ActivityServices["observability"];
+  cancellationSignal: AbortSignal | undefined;
+  eventing: EventingState;
+  media: TurnStreamAttemptDeps["media"];
+  requiredGeneratedVideoFiles: Array<{
+    operationId: string;
+    artifactId: string;
+    fileId: string;
+    objectKey: string;
+    sizeBytes: number;
+    sha256: string;
+    filename: string;
+  }>;
+  turn: ClaimTurnOk["turn"];
+  fileAuthoritySubjectId: string | null;
+  turnExecutionPolicy: TurnExecutionPolicyV1;
+  runSettings: Settings;
+  activeSandboxBackend: TurnStreamAttemptDeps["activeSandboxBackend"];
+  groupBoxBackend: TurnStreamAttemptDeps["groupBoxBackend"];
+}) {
+  const ordinaryFileResourceDownloads = await (async () => {
+    const fileResolutionStartedAt = performance.now();
+    let fileResolutionOutcome: "completed" | "failed" = "completed";
+    try {
+      return await waitForTurnOperation(
+        sandboxFileDownloadsForRun(
+          runSettings,
+          db,
+          objectStorage,
+          input.accountId,
+          input.workspaceId,
+          fileAuthoritySubjectId,
+          turn.resources,
+          activeSandboxBackend ?? groupBoxBackend,
+        ),
+        cancellationSignal,
+        undefined,
+      );
+    } catch (error) {
+      fileResolutionOutcome = "failed";
+      throw error;
+    } finally {
+      recordTurnStartupPhase(observability, {
+        phase: "file_resolution",
+        provider: turnExecutionPolicy.providerId,
+        backend: activeSandboxBackend ?? groupBoxBackend,
+        outcome: fileResolutionOutcome,
+        durationSeconds: (performance.now() - fileResolutionStartedAt) / 1_000,
+        count: turn.resources.length,
+      });
+    }
+  })();
+  if (requiredGeneratedVideoFiles.length > 0 && !objectStorage) {
+    throw new Error("Generated video materialization requires object storage");
+  }
+  const generatedVideoDownloads: SandboxFileDownload[] = [];
+  if (objectStorage && requiredGeneratedVideoFiles.length > 0) {
+    const downloadStorage = objectStorageForSandboxDownloads(
+      eventing.modelRunSettings,
+      objectStorage,
+      media.sandboxFileDownloadBackend,
+    );
+    for (const file of requiredGeneratedVideoFiles) {
+      const signed = await downloadStorage.createGetUrl({
+        key: file.objectKey,
+      });
+      generatedVideoDownloads.push({
+        fileId: file.fileId,
+        mountPath: "generated-videos",
+        filename: file.filename,
+        url: signed.url,
+        expiresAt: signed.expiresAt,
+        sizeBytes: file.sizeBytes,
+        sha256: file.sha256,
+      });
+    }
+  }
+  const fileResourceDownloads = [
+    ...new Map(
+      [...ordinaryFileResourceDownloads, ...generatedVideoDownloads].map((download) => [
+        download.fileId,
+        download,
+      ]),
+    ).values(),
+  ];
+  return { fileResourceDownloads };
+}
+
+/** Copies the turn's files into its sandbox before the first model request, and names the ones that could not be copied. */
+async function deliverSandboxFiles({
+  input,
+  db,
+  observability,
+  sandboxState,
+  eventing,
+  runWorkspaceMutationForSandbox,
+  requiredGeneratedVideoFiles,
+  session,
+  turnExecutionPolicy,
+  activeSandboxBackend,
+  groupBoxBackend,
+  fileResourceDownloads,
+}: {
+  input: RunAgentTurnInput;
+  db: ActivityServices["db"];
+  observability: ActivityServices["observability"];
+  sandboxState: TurnStreamAttemptDeps["sandboxState"];
+  eventing: EventingState;
+  runWorkspaceMutationForSandbox: TurnStreamAttemptDeps["runWorkspaceMutationForSandbox"];
+  requiredGeneratedVideoFiles: Array<{
+    operationId: string;
+    artifactId: string;
+    fileId: string;
+    objectKey: string;
+    sizeBytes: number;
+    sha256: string;
+    filename: string;
+  }>;
+  session: ClaimTurnOk["session"];
+  turnExecutionPolicy: TurnExecutionPolicyV1;
+  activeSandboxBackend: TurnStreamAttemptDeps["activeSandboxBackend"];
+  groupBoxBackend: TurnStreamAttemptDeps["groupBoxBackend"];
+  fileResourceDownloads: SandboxFileDownload[];
+}) {
+  let fileMaterializationFailures: SandboxFileDownloadFailure[] = [];
+  let fileDownloadsMaterializedForRun = false;
+  let deliveredFileDirectories: DeliveredSandboxDirectories | undefined;
+  if (
+    sandboxState.resolvedSandbox &&
+    sandboxState.setupBoxSession &&
+    fileResourceDownloads.length > 0
+  ) {
+    const fileMaterializationStartedAt = performance.now();
+    let fileMaterializationOutcome: "completed" | "failed" = "completed";
+    let fileMaterializationCache: "hit" | "miss" = "miss";
+    try {
+      const boxInstanceId = sandboxState.resolvedSandbox.established.instanceId;
+      const deliveryBox = eagerSandboxIdentity(sandboxState);
+      // A successful transfer is durable for this exact filesystem instance.
+      // Do not turn later model startup into an integrity scan. If an owner or
+      // agent removes the file, it can be restored explicitly through the
+      // existing Files MCP using the durable file id carried in model history.
+      const alreadyMaterialized = await getMaterializedSandboxFileResources(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sandboxGroupId: session.sandboxGroupId,
+        expectedEpoch: sandboxState.resolvedSandbox.leaseEpoch,
+        instanceId: boxInstanceId,
+      });
+      const downloadsToMaterialize = filterUnmaterializedSandboxFileDownloads(
+        fileResourceDownloads,
+        alreadyMaterialized,
+      );
+      if (downloadsToMaterialize.length === 0) {
+        fileMaterializationCache = "hit";
+      }
+      if (downloadsToMaterialize.length > 0) {
+        const materialized = await runWorkspaceMutationForSandbox(
+          sandboxState.resolvedSandbox,
+          "fileMaterialization",
+          async () =>
+            await materializeSandboxFileDownloads(
+              sandboxState.setupBoxSession as CodemodeTokenWriterSession,
+              downloadsToMaterialize,
+              {
+                sandboxBackend: activeSandboxBackend ?? groupBoxBackend,
+                onRuntimeEvent: async (event) => {
+                  await eventing.publish!([{ type: event.type, payload: event.payload }], true);
+                },
+                ...(eventing.toolCancellationFenceRef.current
+                  ? {
+                      commandRunner:
+                        eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
+                          eventing.toolCancellationFenceRef.current,
+                        ),
+                    }
+                  : {}),
+              },
+            ),
+        );
+        fileMaterializationFailures = materialized.failures;
+        fileMaterializationOutcome = sandboxFileMaterializationOutcome(materialized.failures);
+        const failedFileIds = new Set(materialized.failures.map((failure) => failure.fileId));
+        const succeededFileIds = downloadsToMaterialize
+          .map((download) => download.fileId)
+          .filter((fileId) => !failedFileIds.has(fileId));
+        deliveredFileDirectories = deliveredSandboxDirectories(
+          deliveryBox,
+          downloadsToMaterialize,
+          failedFileIds,
+        );
+        if (succeededFileIds.length > 0) {
+          await markSandboxFileResourcesMaterialized(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sandboxGroupId: session.sandboxGroupId,
+            expectedEpoch: sandboxState.resolvedSandbox.leaseEpoch,
+            instanceId: boxInstanceId,
+            fileIds: succeededFileIds,
+          });
+        }
+      }
+      fileDownloadsMaterializedForRun = true;
+    } catch (error) {
+      fileMaterializationOutcome = "failed";
+      throw error;
+    } finally {
+      recordTurnStartupPhase(observability, {
+        phase: "file_materialization",
+        provider: turnExecutionPolicy.providerId,
+        backend: activeSandboxBackend ?? groupBoxBackend,
+        outcome: fileMaterializationOutcome,
+        durationSeconds: (performance.now() - fileMaterializationStartedAt) / 1_000,
+        count: fileResourceDownloads.length,
+        cache: fileMaterializationCache,
+      });
+    }
+  } else {
+    recordTurnStartupPhase(observability, {
+      phase: "file_materialization",
+      provider: turnExecutionPolicy.providerId,
+      backend: activeSandboxBackend ?? groupBoxBackend,
+      outcome: "completed",
+      durationSeconds: 0,
+      count: 0,
+    });
+  }
+  const requiredVideoFileIds = new Set(requiredGeneratedVideoFiles.map((file) => file.fileId));
+  const failedRequiredVideo = fileMaterializationFailures.find((failure) =>
+    requiredVideoFileIds.has(failure.fileId),
+  );
+  if (failedRequiredVideo) {
+    // Retention is already durable. A sandbox copy miss must not fail the
+    // turn or replay generation; the File remains retrievable via Files MCP.
+    observability.warn("Generated video sandbox materialization deferred", {
+      errorClass: "SandboxFileDownloadFailure",
+      errorCode: "generated_video_materialization_deferred",
+      origin: "worker",
+    });
+  }
+  const unavailableSandboxFilesNote = sandboxFileDownloadFailureNote(fileMaterializationFailures);
+  return { fileDownloadsMaterializedForRun, deliveredFileDirectories, unavailableSandboxFilesNote };
+}
 
 /** Lifecycle orchestrator: claim → capacity → governance → sandbox → tools → stream. */
 export function createRunAgentTurnActivity(services: () => Promise<ActivityServices>) {
@@ -922,308 +1920,30 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           // Build it once and wrap BOTH the compaction summarizer (a separate model
           // call on the same codex client) and the main run; otherwise the summarizer
           // would hit the codex backend unauthenticated.
-          let codexModelRequestSequence = 0;
-          let firstModelRequestAuditRecorded = false;
-          const firstModelRequestCheckpoints = new Set<string>();
-          const enterModelRequestStage = (stage: ModelRequestPreDispatchStage) =>
-            eventing.enterModelRequestStage?.(stage);
-          const codexContext: CodexRequestContext | null =
-            resolvedModel?.provider.kind === "codex-subscription"
-              ? ((): CodexRequestContext => {
-                  const coreCodex = providerTurn.codexSubscriptionCore;
-                  if (!coreCodex) throw new Error("Codex core placement is required for dispatch");
-                  if (coreCodex) {
-                    const ref = {
-                      connectionId: coreCodex.connectionId,
-                      holderId: leases.codex.holderId!,
-                      generation: leases.codex.generation!,
-                    };
-                    const execution = {
-                      attemptId: input.attemptId,
-                      executionGeneration: attempt.executionGeneration!,
-                    };
-                    const requestDeps: Parameters<typeof createCoreCodexRequests>[0] = {
-                      reserve: (request) =>
-                        reserveSubscriptionCoreCodexRequest(db, coreCodex.identity, ref, {
-                          ...request,
-                          ...execution,
-                        }),
-                      settle: (request) =>
-                        settleSubscriptionCoreCodexRequest(db, coreCodex.identity, ref, {
-                          ...request,
-                          ...execution,
-                        }),
-                    };
-                    coreCodex.requests = createCoreCodexRequests(requestDeps);
-                    coreCodex.titleRequests = createCoreCodexRequests(requestDeps);
-                  }
-                  const resolver = buildCoreCodexRequestTokenResolver(
-                    db,
-                    runSettings,
-                    coreCodex,
-                    leases.codex,
-                    {
-                      signalCodexCapacityWorkflow,
-                    },
-                  );
-                  const trackToken = (token: Awaited<ReturnType<typeof resolver.getToken>>) => {
-                    providerTurn.effectiveCodexCredentialVersion = token.credentialVersion;
-                    return token;
-                  };
-                  const codexRequestTransports = new Map<string, ModelRequestTransportLabel>();
-                  const creditGuard = createCodexCreditGuard({
-                    canSpendCredits: async () => {
-                      if (!leases.codex.holderId || leases.codex.generation === null) return false;
-                      return await canSpendSubscriptionCoreCodexExtraCredits(db, {
-                        identity: coreCodex.identity,
-                        connectionId: coreCodex.connectionId,
-                        attemptId: input.attemptId,
-                        executionGeneration: attempt.executionGeneration!,
-                        holderId: leases.codex.holderId,
-                        productModelId: providerTurn.codexProductModelId!,
-                        reasoningLevel: turnExecutionPolicy.reasoningEffort,
-                        leaseTtlMs: 60_000,
-                      });
-                    },
-                  });
-                  const resolveTrackedToken = async (
-                    resolve: () => ReturnType<typeof resolver.getToken>,
-                  ) => {
-                    const token = trackToken(await resolve());
-                    await leases.codex.assertCurrentForDispatch();
-                    return token;
-                  };
-                  return {
-                    clientVersion: CODEX_CLIENT_VERSION,
-                    sessionId: input.sessionId,
-                    cacheAffinityKey: codexCacheAffinityKey(
-                      input.workspaceId,
-                      session.scopeSubjectId,
-                      input.sessionId,
-                    ),
-                    // One attempt is one turn for the backend's sticky routing:
-                    // a retried or resumed attempt starts with fresh routing.
-                    turnState: createCodexTurnState(),
-                    getToken: () => resolveTrackedToken(resolver.getToken),
-                    refresh: () => resolveTrackedToken(resolver.refresh),
-                    resolveModel: buildModelResolver(codexUpstreamModelSlugs(runSettings)),
-                    onUsageHeaders: (snapshot) => {
-                      providerTurn.latestCodexUsage = snapshot;
-                    }, // latest wins; flushed once in finally
-                    onReportedUsage: (usage) => creditGuard.observe(usage),
-                    persistUsageHeaders: async (snapshot) => {
-                      if (!coreCodex) return;
-                      await recordCoreCodexUsageReading({
-                        db,
-                        core: coreCodex,
-                        lease: leases.codex,
-                        usage: snapshot,
-                        credentialVersion: providerTurn.effectiveCodexCredentialVersion,
-                      });
-                    },
-                    beforeProviderDispatch: async (request) => {
-                      enterModelRequestStage("provider_admission");
-                      await admitCoreCodexDispatch({
-                        lease: leases.codex,
-                        assertSourceConnected: () => assertCoreCodexSourceConnected(db, coreCodex),
-                        assertCredits: creditGuard.assertKnownUsageAllowsDispatch,
-                        reserve: request ? () => coreCodex.requests!.reserve(request) : null,
-                      });
-                      enterModelRequestStage("transport");
-                    },
-                    ...(coreCodex ? { onProviderRequestSettled: coreCodex.requests!.observe } : {}),
-                    onRequestPreparationDiagnostic: (phase) => {
-                      enterModelRequestStage(
-                        phase === "transport_entry" ? "credential" : "request_build",
-                      );
-                      if (
-                        eventing.firstModelRequestCheckpointAt === null ||
-                        firstModelRequestCheckpoints.has(phase)
-                      ) {
-                        return;
-                      }
-                      const now = performance.now();
-                      const metricPhase =
-                        phase === "transport_entry"
-                          ? "model_sdk_serialization"
-                          : phase === "credential_ready"
-                            ? "model_credential_resolution"
-                            : "model_wire_normalization";
-                      firstModelRequestCheckpoints.add(phase);
-                      recordTurnStartupPhase(observability, {
-                        phase: metricPhase,
-                        provider: turnExecutionPolicy.providerId,
-                        backend: activeSandboxBackend ?? groupBoxBackend,
-                        outcome: "completed",
-                        durationSeconds: (now - eventing.firstModelRequestCheckpointAt) / 1_000,
-                        count: turnTools.length,
-                      });
-                      eventing.firstModelRequestCheckpointAt = now;
-                    },
-                    onRequestOpaqueArtifacts: ({ fingerprints }) => {
-                      providerTurn.lastCodexRequestOpaqueArtifacts = fingerprints;
-                    },
-                    onModelRequestDiagnostic: (event) => {
-                      if (event.phase === "started")
-                        sandboxState.firstProviderRequestStarted = true;
-                      // Only a call that produced a response advances the core
-                      // binding's cache clock at finalization.
-                      observeCodexResponseCompletion(providerTurn, event);
-                      if (
-                        event.phase === "started" &&
-                        eventing.firstModelRequestPreparationStartedAt !== null &&
-                        !eventing.firstModelRequestPreparationRecorded
-                      ) {
-                        eventing.firstModelRequestPreparationRecorded = true;
-                        recordTurnStartupPhase(observability, {
-                          phase: "model_request_preparation",
-                          provider: turnExecutionPolicy.providerId,
-                          backend: activeSandboxBackend ?? groupBoxBackend,
-                          outcome: "completed",
-                          durationSeconds:
-                            (performance.now() - eventing.firstModelRequestPreparationStartedAt) /
-                            1_000,
-                          count: turnTools.length,
-                        });
-                      }
-                      const phase =
-                        event.phase === "headers"
-                          ? "headers"
-                          : event.phase === "first_byte"
-                            ? "first_byte"
-                            : event.phase === "completed" ||
-                                event.phase === "failed" ||
-                                event.phase === "timed_out"
-                              ? "terminal"
-                              : null;
-                      if (!phase) return;
-                      // The transport is known once headers arrive; later
-                      // phases of the same request carry the same label.
-                      const transportKey = `${event.requestId}:${event.transportAttempt}`;
-                      if (event.transport) {
-                        codexRequestTransports.set(
-                          transportKey,
-                          codexRequestTransportLabel(event.transport),
-                        );
-                        if (
-                          event.transport.kind === "websocket" &&
-                          event.transport.handshakeMs !== undefined
-                        ) {
-                          recordModelRequestPhase(observability, {
-                            provider: "codex-subscription",
-                            transport: "websocket_new",
-                            phase: "handshake",
-                            durationSeconds: event.transport.handshakeMs / 1000,
-                          });
-                        }
-                      }
-                      const transport = codexRequestTransports.get(transportKey);
-                      if (phase === "terminal") codexRequestTransports.delete(transportKey);
-                      if (event.phase === "failed" || event.phase === "timed_out") {
-                        logIncompleteModelRequest(observability, {
-                          correlationId: turnExecutionTelemetryKey(
-                            input.workspaceId,
-                            input.sessionId,
-                            input.attemptId,
-                          ),
-                          provider: "codex-subscription",
-                          model: event.model,
-                          transportAttempt: event.transportAttempt,
-                          outcome: event.phase,
-                          durationMs: event.durationMs,
-                          timeoutClass: event.timeoutClass,
-                          transport,
-                          stream: event.streamEvidence,
-                        });
-                      }
-                      recordModelRequestPhase(observability, {
-                        provider: "codex-subscription",
-                        ...(transport ? { transport } : {}),
-                        phase,
-                        ...(event.phase === "completed"
-                          ? { outcome: "completed" as const }
-                          : event.phase === "failed"
-                            ? { outcome: "failed" as const }
-                            : event.phase === "timed_out"
-                              ? { outcome: "timed_out" as const }
-                              : {}),
-                        durationSeconds: event.durationMs / 1000,
-                      });
-                    },
-                    nextRequestId: () => `${requestIdPrefix}:${++codexModelRequestSequence}`,
-                    onModelRequestEvent: async (event) => {
-                      if (!eventing.publish || !attempt.turnId) {
-                        throw new Error(
-                          "Codex model request started before the turn event producer",
-                        );
-                      }
-                      if (event.phase === "started") {
-                        enterModelRequestStage("dispatch_checkpoint");
-                        await checkpointBeforeProviderDispatch();
-                        enterModelRequestStage("request_audit");
-                      }
-                      const shouldRecordStartedAudit =
-                        event.phase === "started" && !firstModelRequestAuditRecorded;
-                      if (shouldRecordStartedAudit) {
-                        firstModelRequestAuditRecorded = true;
-                      }
-                      const auditStartedAt = shouldRecordStartedAudit ? performance.now() : null;
-                      let auditOutcome: "completed" | "failed" = "completed";
-                      try {
-                        await publishModelRequestAudit(eventing, event.phase, [
-                          ...(shouldRecordStartedAudit &&
-                          eventing.firstModelRequestPreparationStartedAt !== null
-                            ? [
-                                {
-                                  type: "turn.startup.phase.completed" as const,
-                                  payload: {
-                                    phase: "model_preparation",
-                                    durationMs: Math.max(
-                                      0,
-                                      Math.round(
-                                        performance.now() -
-                                          eventing.firstModelRequestPreparationStartedAt,
-                                      ),
-                                    ),
-                                  },
-                                },
-                              ]
-                            : []),
-                          {
-                            type: "agent.model.request",
-                            payload: {
-                              ...event,
-                              provider: "codex-subscription",
-                              turnId: attempt.turnId,
-                              attemptId: input.attemptId,
-                              dispatchId,
-                              executionGeneration: attempt.executionGeneration,
-                            },
-                          },
-                        ]);
-                        attempt.providerRecoveryCount = providerRecoveryCountAfterModelRequestPhase(
-                          attempt.providerRecoveryCount,
-                          event.phase,
-                        );
-                      } catch (error) {
-                        auditOutcome = "failed";
-                        throw error;
-                      } finally {
-                        if (auditStartedAt !== null) {
-                          recordTurnStartupPhase(observability, {
-                            phase: "model_request_audit",
-                            provider: turnExecutionPolicy.providerId,
-                            backend: activeSandboxBackend ?? groupBoxBackend,
-                            outcome: auditOutcome,
-                            durationSeconds: (performance.now() - auditStartedAt) / 1_000,
-                            count: turnTools.length,
-                          });
-                        }
-                      }
-                    },
-                  };
-                })()
-              : null;
+          // Read when a request starts: the tools and the sandbox route are settled later in preparation.
+          const startupSurface = () => ({
+            backend: activeSandboxBackend ?? groupBoxBackend,
+            toolCount: turnTools.length,
+          });
+          const { codexContext } = createCodexRequestContext({
+            input,
+            db,
+            observability,
+            signalCodexCapacityWorkflow,
+            attempt,
+            sandboxState,
+            eventing,
+            providerTurn,
+            dispatchId,
+            requestIdPrefix,
+            leases,
+            checkpointBeforeProviderDispatch,
+            session,
+            turnExecutionPolicy,
+            runSettings,
+            resolvedModel,
+            startupSurface,
+          });
           providerTurn.persistentModelTransportHttpOnly =
             turn.metadata?.persistentModelTransportHttpOnly === true;
           const responsesTurn = createResponsesTurn(
@@ -1302,330 +2022,44 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                 requestIdPrefix,
               })
             : null;
-          let xaiCoreAuthorization: XaiCoreRequestAuthorization | null = null;
-          if (resolvedModel?.provider.kind === "xai-subscription") {
-            const xaiCore = providerTurn.xaiSubscriptionCore;
-            if (!providerTurn.effectiveXaiCredentialId || !xaiCore) {
-              throw new Error("SuperGrok subscription execution has no leased credential");
-            }
-            let xaiModelRequestSequence = 0;
-            const xaiRequestOptions: XaiTurnRequestContextOptions = {
-              sessionId: input.sessionId,
-              turnId: turn.id,
-              hostedSearch: {
-                webSearch: resolveAgentToolFamilies(session.agent, {
-                  webSearch: runSettings.webSearchEnabled,
-                }).webSearch,
-                xSearch: resolveAgentToolFamilies(session.agent, {
-                  webSearch: runSettings.webSearchEnabled,
-                }).webSearch,
-              },
-              streamIdleTimeoutMs: runSettings.supergrokResponseStreamIdleTimeoutMs,
-              nextRequestId: () => `${requestIdPrefix}:xai:${++xaiModelRequestSequence}`,
-              onModelRequestDiagnostic: (event) => {
-                const requestKey = `${event.requestId}:${event.transportAttempt}`;
-                if (event.phase === "started") {
-                  sandboxState.firstProviderRequestStarted = true;
-                  modelRequestLifecycleMetricsFor(observability).start(
-                    requestKey,
-                    "supergrok-subscription",
-                  );
-                  if (
-                    eventing.firstModelRequestPreparationStartedAt !== null &&
-                    !eventing.firstModelRequestPreparationRecorded
-                  ) {
-                    eventing.firstModelRequestPreparationRecorded = true;
-                    recordTurnStartupPhase(observability, {
-                      phase: "model_request_preparation",
-                      provider: turnExecutionPolicy.providerId,
-                      backend: activeSandboxBackend ?? groupBoxBackend,
-                      outcome: "completed",
-                      durationSeconds:
-                        (performance.now() - eventing.firstModelRequestPreparationStartedAt) /
-                        1_000,
-                      count: turnTools.length,
-                    });
-                  }
-                }
-                if (event.phase === "first_event" || event.phase === "progress") {
-                  modelRequestLifecycleMetricsFor(observability).event(
-                    requestKey,
-                    event.phase === "progress" ? event.interEventGapMs : undefined,
-                  );
-                }
-                const terminal =
-                  event.phase === "completed" ||
-                  event.phase === "failed" ||
-                  event.phase === "timed_out";
-                if (terminal) {
-                  modelRequestLifecycleMetricsFor(observability).finish(requestKey);
-                }
-                if (event.phase === "failed" || event.phase === "timed_out") {
-                  logIncompleteModelRequest(observability, {
-                    correlationId: turnExecutionTelemetryKey(
-                      input.workspaceId,
-                      input.sessionId,
-                      input.attemptId,
-                    ),
-                    provider: "supergrok-subscription",
-                    model: event.model,
-                    transportAttempt: event.transportAttempt,
-                    outcome: event.phase,
-                    durationMs: event.durationMs,
-                    timeoutClass: event.timeoutClass,
-                    stream: {
-                      events: event.eventCount,
-                      lastEventType: event.lastEventType,
-                    },
-                  });
-                }
-                const phase =
-                  event.phase === "headers"
-                    ? "headers"
-                    : event.phase === "first_event"
-                      ? "first_byte"
-                      : terminal
-                        ? "terminal"
-                        : null;
-                if (!phase) return;
-                recordModelRequestPhase(observability, {
-                  provider: "supergrok-subscription",
-                  phase,
-                  ...(terminal
-                    ? {
-                        outcome:
-                          event.phase === "completed"
-                            ? ("completed" as const)
-                            : event.phase === "timed_out"
-                              ? ("timed_out" as const)
-                              : ("failed" as const),
-                      }
-                    : {}),
-                  durationSeconds: event.durationMs / 1_000,
-                });
-              },
-              onModelRequestEvent: async (event) => {
-                if (!eventing.publish || !attempt.turnId) {
-                  throw new Error("SuperGrok model request started before the turn event producer");
-                }
-                if (event.phase === "started") {
-                  await checkpointBeforeProviderDispatch();
-                }
-                const shouldRecordStartedAudit =
-                  event.phase === "started" && !firstModelRequestAuditRecorded;
-                if (shouldRecordStartedAudit) firstModelRequestAuditRecorded = true;
-                const auditStartedAt = shouldRecordStartedAudit ? performance.now() : null;
-                let auditOutcome: "completed" | "failed" = "completed";
-                try {
-                  await publishModelRequestAudit(eventing, event.phase, [
-                    ...(shouldRecordStartedAudit &&
-                    eventing.firstModelRequestPreparationStartedAt !== null
-                      ? [
-                          {
-                            type: "turn.startup.phase.completed" as const,
-                            payload: {
-                              phase: "model_preparation",
-                              durationMs: Math.max(
-                                0,
-                                Math.round(
-                                  performance.now() -
-                                    eventing.firstModelRequestPreparationStartedAt,
-                                ),
-                              ),
-                            },
-                          },
-                        ]
-                      : []),
-                    {
-                      type: "agent.model.request",
-                      payload: xaiModelRequestEventPayload(event, {
-                        turnId: attempt.turnId,
-                        attemptId: input.attemptId,
-                        dispatchId,
-                        executionGeneration: attempt.executionGeneration,
-                      }),
-                    },
-                  ]);
-                  attempt.providerRecoveryCount = providerRecoveryCountAfterModelRequestPhase(
-                    attempt.providerRecoveryCount,
-                    event.phase,
-                  );
-                } catch (error) {
-                  auditOutcome = "failed";
-                  throw error;
-                } finally {
-                  if (auditStartedAt !== null) {
-                    recordTurnStartupPhase(observability, {
-                      phase: "model_request_audit",
-                      provider: turnExecutionPolicy.providerId,
-                      backend: activeSandboxBackend ?? groupBoxBackend,
-                      outcome: auditOutcome,
-                      durationSeconds: (performance.now() - auditStartedAt) / 1_000,
-                      count: turnTools.length,
-                    });
-                  }
-                }
-              },
-            };
-            // The bearer, refresh and request custody come from the core
-            // placement.
-            xaiCoreAuthorization = buildXaiCoreRequestAuthorization({
-              db,
-              settings: runSettings,
-              core: xaiCore,
-              lease: leases.xai,
-              execution: {
-                attemptId: input.attemptId,
-                executionGeneration: attempt.executionGeneration!,
-              },
-            });
-            providerTurn.xaiRequestContext = xaiTurnRequestContext(
-              xaiRequestOptions,
-              xaiCoreAuthorization,
-            );
-          }
-          // A core-placed Claude turn: every physical request carries the core
-          // bearer and the custody of its lane (the agent's, or the session
-          // title's). Any other turn sends no Claude subscription request.
-          const claudeProviderIds = claudeSubscriptionProviderIds(runSettings);
-          let claudeModelRequestSequence = 0;
-          let claudeTitleRequestSequence = 0;
-          const withClaudeCoreLane =
-            (lane: "requests" | "titleRequests") =>
-            <T>(fn: () => Promise<T>): Promise<T> => {
-              const custody = claudeCore?.[lane];
-              if (!claudeCoreAuthorization || !custody)
-                throw new Error("Claude core request custody was not initialized");
-              return withClaudeUsageObserver(
-                () => undefined,
-                fn,
-                claudeCoreRequestPreparer({
-                  authorization: claudeCoreAuthorization,
-                  lane: custody,
-                  mainLane: lane === "requests",
-                  nextRequestId: () =>
-                    lane === "requests"
-                      ? `${requestIdPrefix}:claude:${++claudeModelRequestSequence}`
-                      : `${requestIdPrefix}:claude:title:${++claudeTitleRequestSequence}`,
-                  providerIds: claudeProviderIds,
-                  observe: claudeCoreAuthorization.observeResponse,
-                }),
-              );
-            };
-          // The organization's pooled Anthropic API keys: one Anthropic
-          // refuses for lack of credits is recorded, so later turns skip it.
-          // Recording never holds up or fails the turn.
-          const creditRecheckStartedAt = readCodexCapacityRecovery(turn.metadata).apiKeyRecheck
-            ? new Date()
-            : null;
-          const restoredAnthropicKeys = new Set<string>();
-          const recordAnthropicCreditRecheck = creditRecheckStartedAt
-            ? (providerId: string, keyId: string) => {
-                if (providerId !== "organization-anthropic" || restoredAnthropicKeys.has(keyId))
-                  return;
-                restoredAnthropicKeys.add(keyId);
-                void restoreOrganizationAnthropicApiKeyAfterCreditRecheck(db, {
-                  accountId: input.accountId,
-                  workspaceId: input.workspaceId,
-                  keyId,
-                  checkedAfter: creditRecheckStartedAt,
-                }).catch(() =>
-                  observability.warn(
-                    "Could not restore an Anthropic API key after a successful credit recheck",
-                  ),
-                );
-              }
-            : undefined;
-          const recordAnthropicApiKeyRefusal = (providerId: string, keyId: string) => {
-            if (providerId !== "organization-anthropic") return;
-            void markOrganizationAnthropicApiKeyCreditRefused(db, {
-              accountId: input.accountId,
-              workspaceId: input.workspaceId,
-              keyId,
-              ...(creditRecheckStartedAt ? { recheck: true } : {}),
-            }).catch((error: unknown) =>
-              observability.warn("Could not record an Anthropic API key out of credits", {
-                error: error instanceof Error ? error.message : String(error),
-              }),
-            );
-          };
-          // Amazon Bedrock bills the person who started the turn when the
-          // deployment configured per-user attribution (docs/amazon-bedrock.md).
-          const withClaudeUsage = <T>(fn: () => Promise<T>): Promise<T> =>
-            withBedrockCaller(turn.initiatingHumanSubjectId, () =>
-              withAnthropicApiKeyRefusals(
-                recordAnthropicApiKeyRefusal,
-                () => (claudeCore ? withClaudeCoreLane("requests")(fn) : fn()),
-                recordAnthropicCreditRecheck,
-              ),
-            );
-          const withClaudeTitleUsage = <T>(fn: () => Promise<T>): Promise<T> =>
-            withBedrockCaller(turn.initiatingHumanSubjectId, () =>
-              withAnthropicApiKeyRefusals(recordAnthropicApiKeyRefusal, () =>
-                claudeCore ? withClaudeCoreLane("titleRequests")(fn) : fn(),
-              ),
-            );
-          const withCodex = <T>(fn: () => Promise<T>): Promise<T> =>
-            codexContext ? codexRequestStorage.run(codexContext, fn) : fn();
-          // The turn's model requests belong to this session's conversation,
-          // so OpenAI/Azure Responses requests can share one WebSocket
-          // connection and continue the previous response on it.
-          const withProviderRequestContext = <T>(fn: () => Promise<T>): Promise<T> =>
-            withResponsesConversation(responsesTurn, () =>
-              withClaudeUsage(() =>
-                providerTurn.xaiRequestContext
-                  ? xaiSubscriptionRequestStorage.run(providerTurn.xaiRequestContext, fn)
-                  : antigravity
-                    ? antigravitySubscriptionRequestStorage.run(antigravity.main, fn)
-                    : withCodex(fn),
-              ),
-            );
-          let codexSessionTitleRequestSequence = 0;
-          let xaiSessionTitleRequestSequence = 0;
-          const codexSessionTitleContext = codexContext
-            ? sessionTitleCodexRequestContext(
-                codexContext,
-                () => `${requestIdPrefix}:title:${++codexSessionTitleRequestSequence}`,
-                providerTurn.codexSubscriptionCore?.titleRequests,
-              )
-            : null;
-          const xaiSessionTitleContext = providerTurn.xaiRequestContext
-            ? sessionTitleXaiRequestContext(
-                providerTurn.xaiRequestContext,
-                () => `${requestIdPrefix}:xai:title:${++xaiSessionTitleRequestSequence}`,
-                xaiCoreTitleCustody(providerTurn.xaiSubscriptionCore, xaiCoreAuthorization),
-              )
-            : null;
-          const withSessionTitleProviderRequestContext = <T>(fn: () => Promise<T>): Promise<T> =>
-            withResponsesConversation(undefined, () =>
-              withClaudeTitleUsage(() =>
-                xaiSessionTitleContext
-                  ? xaiSubscriptionRequestStorage.run(xaiSessionTitleContext, fn)
-                  : codexSessionTitleContext
-                    ? codexRequestStorage.run(codexSessionTitleContext, fn)
-                    : antigravity
-                      ? antigravitySubscriptionRequestStorage.run(antigravity.title, fn)
-                      : fn(),
-              ),
-            );
-          const withCodexRemoteCompaction = <T>(fn: () => Promise<T>): Promise<T> =>
-            withClaudeUsage(() =>
-              withCodex(() =>
-                withCodexRequestOverrides(
-                  {
-                    betaFeatures: [REMOTE_COMPACTION_V2_BETA_FEATURE],
-                    turnMetadata: {
-                      request_kind: "compaction",
-                      compaction: {
-                        implementation: REMOTE_COMPACTION_V2_IMPLEMENTATION,
-                        strategy: "memento",
-                      },
-                    },
-                  },
-                  fn,
-                ),
-              ),
-            );
+          const { xaiCoreAuthorization } = createXaiCoreAuthorization({
+            input,
+            db,
+            observability,
+            attempt,
+            sandboxState,
+            eventing,
+            providerTurn,
+            dispatchId,
+            requestIdPrefix,
+            leases,
+            checkpointBeforeProviderDispatch,
+            turn,
+            session,
+            turnExecutionPolicy,
+            runSettings,
+            resolvedModel,
+            startupSurface,
+          });
+          const {
+            withProviderRequestContext,
+            withSessionTitleProviderRequestContext,
+            withCodexRemoteCompaction,
+          } = createProviderRequestLanes({
+            input,
+            db,
+            observability,
+            providerTurn,
+            requestIdPrefix,
+            turn,
+            claudeCoreAuthorization,
+            claudeCore,
+            runSettings,
+            codexContext,
+            responsesTurn,
+            antigravity,
+            xaiCoreAuthorization,
+          });
           // The agent revision in this chat's system prompt, read once so every
           // compaction and the turn itself use the same instructions. The
           // turn's first attempt records it, so retries build the same prompt.
@@ -1975,71 +2409,22 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             turnResources,
           });
 
-          const ordinaryFileResourceDownloads = await (async () => {
-            const fileResolutionStartedAt = performance.now();
-            let fileResolutionOutcome: "completed" | "failed" = "completed";
-            try {
-              return await waitForTurnOperation(
-                sandboxFileDownloadsForRun(
-                  runSettings,
-                  db,
-                  objectStorage,
-                  input.accountId,
-                  input.workspaceId,
-                  fileAuthoritySubjectId,
-                  turn.resources,
-                  activeSandboxBackend ?? groupBoxBackend,
-                ),
-                cancellationSignal,
-                undefined,
-              );
-            } catch (error) {
-              fileResolutionOutcome = "failed";
-              throw error;
-            } finally {
-              recordTurnStartupPhase(observability, {
-                phase: "file_resolution",
-                provider: turnExecutionPolicy.providerId,
-                backend: activeSandboxBackend ?? groupBoxBackend,
-                outcome: fileResolutionOutcome,
-                durationSeconds: (performance.now() - fileResolutionStartedAt) / 1_000,
-                count: turn.resources.length,
-              });
-            }
-          })();
-          if (requiredGeneratedVideoFiles.length > 0 && !objectStorage) {
-            throw new Error("Generated video materialization requires object storage");
-          }
-          const generatedVideoDownloads: SandboxFileDownload[] = [];
-          if (objectStorage && requiredGeneratedVideoFiles.length > 0) {
-            const downloadStorage = objectStorageForSandboxDownloads(
-              eventing.modelRunSettings,
-              objectStorage,
-              media.sandboxFileDownloadBackend,
-            );
-            for (const file of requiredGeneratedVideoFiles) {
-              const signed = await downloadStorage.createGetUrl({
-                key: file.objectKey,
-              });
-              generatedVideoDownloads.push({
-                fileId: file.fileId,
-                mountPath: "generated-videos",
-                filename: file.filename,
-                url: signed.url,
-                expiresAt: signed.expiresAt,
-                sizeBytes: file.sizeBytes,
-                sha256: file.sha256,
-              });
-            }
-          }
-          const fileResourceDownloads = [
-            ...new Map(
-              [...ordinaryFileResourceDownloads, ...generatedVideoDownloads].map((download) => [
-                download.fileId,
-                download,
-              ]),
-            ).values(),
-          ];
+          const { fileResourceDownloads } = await collectSandboxFileDownloads({
+            input,
+            db,
+            objectStorage,
+            observability,
+            cancellationSignal,
+            eventing,
+            media,
+            requiredGeneratedVideoFiles,
+            turn,
+            fileAuthoritySubjectId,
+            turnExecutionPolicy,
+            runSettings,
+            activeSandboxBackend,
+            groupBoxBackend,
+          });
           // Connected vaults (1Password, host) resolve under the acting human;
           // one provider read budget covers every resolver of this attempt.
           const vaultAccess = createAttemptVaultAccess({
@@ -2432,134 +2817,24 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               : undefined,
           );
           try {
-            let fileMaterializationFailures: SandboxFileDownloadFailure[] = [];
-            let fileDownloadsMaterializedForRun = false;
-            let deliveredFileDirectories: DeliveredSandboxDirectories | undefined;
-            if (
-              sandboxState.resolvedSandbox &&
-              sandboxState.setupBoxSession &&
-              fileResourceDownloads.length > 0
-            ) {
-              const fileMaterializationStartedAt = performance.now();
-              let fileMaterializationOutcome: "completed" | "failed" = "completed";
-              let fileMaterializationCache: "hit" | "miss" = "miss";
-              try {
-                const boxInstanceId = sandboxState.resolvedSandbox.established.instanceId;
-                const deliveryBox = eagerSandboxIdentity(sandboxState);
-                // A successful transfer is durable for this exact filesystem instance.
-                // Do not turn later model startup into an integrity scan. If an owner or
-                // agent removes the file, it can be restored explicitly through the
-                // existing Files MCP using the durable file id carried in model history.
-                const alreadyMaterialized = await getMaterializedSandboxFileResources(db, {
-                  accountId: input.accountId,
-                  workspaceId: input.workspaceId,
-                  sandboxGroupId: session.sandboxGroupId,
-                  expectedEpoch: sandboxState.resolvedSandbox.leaseEpoch,
-                  instanceId: boxInstanceId,
-                });
-                const downloadsToMaterialize = filterUnmaterializedSandboxFileDownloads(
-                  fileResourceDownloads,
-                  alreadyMaterialized,
-                );
-                if (downloadsToMaterialize.length === 0) {
-                  fileMaterializationCache = "hit";
-                }
-                if (downloadsToMaterialize.length > 0) {
-                  const materialized = await runWorkspaceMutationForSandbox(
-                    sandboxState.resolvedSandbox,
-                    "fileMaterialization",
-                    async () =>
-                      await materializeSandboxFileDownloads(
-                        sandboxState.setupBoxSession as CodemodeTokenWriterSession,
-                        downloadsToMaterialize,
-                        {
-                          sandboxBackend: activeSandboxBackend ?? groupBoxBackend,
-                          onRuntimeEvent: async (event) => {
-                            await eventing.publish!(
-                              [{ type: event.type, payload: event.payload }],
-                              true,
-                            );
-                          },
-                          ...(eventing.toolCancellationFenceRef.current
-                            ? {
-                                commandRunner:
-                                  eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
-                                    eventing.toolCancellationFenceRef.current,
-                                  ),
-                              }
-                            : {}),
-                        },
-                      ),
-                  );
-                  fileMaterializationFailures = materialized.failures;
-                  fileMaterializationOutcome = sandboxFileMaterializationOutcome(
-                    materialized.failures,
-                  );
-                  const failedFileIds = new Set(
-                    materialized.failures.map((failure) => failure.fileId),
-                  );
-                  const succeededFileIds = downloadsToMaterialize
-                    .map((download) => download.fileId)
-                    .filter((fileId) => !failedFileIds.has(fileId));
-                  deliveredFileDirectories = deliveredSandboxDirectories(
-                    deliveryBox,
-                    downloadsToMaterialize,
-                    failedFileIds,
-                  );
-                  if (succeededFileIds.length > 0) {
-                    await markSandboxFileResourcesMaterialized(db, {
-                      accountId: input.accountId,
-                      workspaceId: input.workspaceId,
-                      sandboxGroupId: session.sandboxGroupId,
-                      expectedEpoch: sandboxState.resolvedSandbox.leaseEpoch,
-                      instanceId: boxInstanceId,
-                      fileIds: succeededFileIds,
-                    });
-                  }
-                }
-                fileDownloadsMaterializedForRun = true;
-              } catch (error) {
-                fileMaterializationOutcome = "failed";
-                throw error;
-              } finally {
-                recordTurnStartupPhase(observability, {
-                  phase: "file_materialization",
-                  provider: turnExecutionPolicy.providerId,
-                  backend: activeSandboxBackend ?? groupBoxBackend,
-                  outcome: fileMaterializationOutcome,
-                  durationSeconds: (performance.now() - fileMaterializationStartedAt) / 1_000,
-                  count: fileResourceDownloads.length,
-                  cache: fileMaterializationCache,
-                });
-              }
-            } else {
-              recordTurnStartupPhase(observability, {
-                phase: "file_materialization",
-                provider: turnExecutionPolicy.providerId,
-                backend: activeSandboxBackend ?? groupBoxBackend,
-                outcome: "completed",
-                durationSeconds: 0,
-                count: 0,
-              });
-            }
-            const requiredVideoFileIds = new Set(
-              requiredGeneratedVideoFiles.map((file) => file.fileId),
-            );
-            const failedRequiredVideo = fileMaterializationFailures.find((failure) =>
-              requiredVideoFileIds.has(failure.fileId),
-            );
-            if (failedRequiredVideo) {
-              // Retention is already durable. A sandbox copy miss must not fail the
-              // turn or replay generation; the File remains retrievable via Files MCP.
-              observability.warn("Generated video sandbox materialization deferred", {
-                errorClass: "SandboxFileDownloadFailure",
-                errorCode: "generated_video_materialization_deferred",
-                origin: "worker",
-              });
-            }
-            const unavailableSandboxFilesNote = sandboxFileDownloadFailureNote(
-              fileMaterializationFailures,
-            );
+            const {
+              fileDownloadsMaterializedForRun,
+              deliveredFileDirectories,
+              unavailableSandboxFilesNote,
+            } = await deliverSandboxFiles({
+              input,
+              db,
+              observability,
+              sandboxState,
+              eventing,
+              runWorkspaceMutationForSandbox,
+              requiredGeneratedVideoFiles,
+              session,
+              turnExecutionPolicy,
+              activeSandboxBackend,
+              groupBoxBackend,
+              fileResourceDownloads,
+            });
             return await runTurnStreamAttempt({
               input,
               settings: capabilitySettings,
