@@ -4,19 +4,23 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import {
-  addSessionSystemUpdate,
+  acceptSessionHumanInputResponse,
   applySessionTurnSettlement,
   armSubscriptionCoreCapacityWait,
+  blockSessionWorkBeforeAttemptClaim,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
   getActiveSessionHistoryItems,
+  getSessionQueueSnapshot,
   getSessionTurn,
   hasPendingSteerForTurn,
   listOutstandingSessionSystemUpdates,
   mutateSessionControlInTransaction,
+  peekSessionWork,
   resolveWaitingSteer,
+  steerAgentSessionInTransaction,
   steerQueuedTurnInTransaction,
   submitHumanPromptInTransaction,
   withWorkspaceSessionActivityRls,
@@ -42,20 +46,25 @@ afterAll(async () => {
 
 type Kind = "typed" | "voice";
 
-async function fixture() {
+async function fixture(beside?: { accountId: string; workspaceId: string; subjectId: string }) {
   const id = crypto.randomUUID();
-  const subjectId = `user:${id}`;
-  const access = await bootstrapWorkspace(client.db, {
-    accountExternalSource: "steer-newest",
-    accountExternalId: id,
-    accountName: "Newest Steer",
-    workspaceExternalSource: "steer-newest",
-    workspaceExternalId: id,
-    workspaceName: "Newest Steer",
-    subjectId,
-  });
-  const grant = access.workspaceGrants[0]!;
-  const scope = { accountId: grant.accountId, workspaceId: grant.workspaceId! };
+  const subjectId = beside?.subjectId ?? `user:${id}`;
+  const newWorkspace = async () => {
+    const access = await bootstrapWorkspace(client.db, {
+      accountExternalSource: "steer-newest",
+      accountExternalId: id,
+      accountName: "Newest Steer",
+      workspaceExternalSource: "steer-newest",
+      workspaceExternalId: id,
+      workspaceName: "Newest Steer",
+      subjectId,
+    });
+    const grant = access.workspaceGrants[0]!;
+    return { accountId: grant.accountId, workspaceId: grant.workspaceId! };
+  };
+  const scope = beside
+    ? { accountId: beside.accountId, workspaceId: beside.workspaceId }
+    : await newWorkspace();
   const session = await createSession(client.db, {
     ...scope,
     initialMessage: "initial",
@@ -131,7 +140,9 @@ async function fixture() {
         }),
       ),
     );
-  const claim = async () => {
+  const claim = async (
+    trigger: Parameters<typeof claimSessionWorkForAttempt>[2]["trigger"] = { kind: "next" },
+  ) => {
     const attemptId = crypto.randomUUID();
     const result = await claimSessionWorkForAttempt(client.db, scope.workspaceId, {
       sessionId,
@@ -139,7 +150,7 @@ async function fixture() {
       workflowRunId: crypto.randomUUID(),
       attemptId,
       dispatchId: crypto.randomUUID(),
-      trigger: { kind: "next" },
+      trigger,
     });
     return result.action === "claimed" ? { turn: result.turn, attemptId } : null;
   };
@@ -204,7 +215,82 @@ async function fixture() {
     }
     throw new Error("The queue never drained");
   };
-  return { ...inSession, shared, send, sendNow, control, claim, settle, run, history };
+  return { ...inSession, subjectId, shared, send, sendNow, control, claim, settle, run, history };
+}
+
+type Chat = Awaited<ReturnType<typeof fixture>>;
+
+/** Another chat's running agent, which Steers `chat` with an instruction. */
+async function callerAgent(chat: Chat) {
+  const caller = await fixture(chat);
+  await caller.send("message-caller", "send");
+  const running = (await caller.claim())!;
+  return async (instruction: string): Promise<string> => {
+    const steered = await withWorkspaceSessionActivityRls(client.db, chat.workspaceId, (db) =>
+      db.transaction((tx) =>
+        steerAgentSessionInTransaction(tx as unknown as typeof db, {
+          accountId: chat.accountId,
+          workspaceId: chat.workspaceId,
+          targetSessionId: chat.sessionId,
+          actor: {
+            type: "agent_attempt",
+            sessionId: caller.sessionId,
+            turnId: running.turn.id,
+            attemptId: running.attemptId,
+            executionGeneration: running.turn.executionGeneration,
+          },
+          operationKey: crypto.randomUUID(),
+          instruction,
+        }),
+      ),
+    );
+    return steered.updateId;
+  };
+}
+
+/** Makes the database refuse chosen turns' claims, as lost membership or a missing grant does. */
+async function refuseClaims(chat: Chat) {
+  await shared.admin.unsafe(`
+    create table if not exists public.test_refused_turns (turn_id uuid primary key);
+    grant select on public.test_refused_turns to public;
+    create or replace function public.test_refuse_turn() returns trigger language plpgsql as $$
+    begin
+      if exists (select 1 from public.test_refused_turns where turn_id = new.turn_id) then
+        raise exception 'claim refused' using errcode = '42501';
+      end if;
+      return new;
+    end $$;
+    create or replace trigger test_refuse_turn before insert on session_turn_attempts
+      for each row execute function public.test_refuse_turn();`);
+  return {
+    refuse: async (turnId: string) => {
+      await shared.admin`insert into public.test_refused_turns values (${turnId})`;
+    },
+    restore: async () => {
+      await shared.admin`delete from public.test_refused_turns`;
+    },
+    /** The claim fails, and the worker records the block. */
+    claimIsRefused: async () => {
+      const peek = await peekSessionWork(client.db, chat.workspaceId, chat.sessionId, true);
+      if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("Not runnable");
+      let failure: unknown = null;
+      await chat.claim().catch((error: unknown) => {
+        failure = error;
+      });
+      expect(failure).not.toBeNull();
+      expect(
+        await blockSessionWorkBeforeAttemptClaim(client.db, chat.workspaceId, {
+          accountId: chat.accountId,
+          sessionId: chat.sessionId,
+          workflowId: `session-${chat.sessionId}`,
+          attemptId: crypto.randomUUID(),
+          fence: peek.admissionFence,
+          reason: "database_claim_rejected",
+          sqlState: "42501",
+        }),
+      ).toMatchObject({ action: "blocked" });
+    },
+  };
 }
 
 /** The fixture's messages, in history order. */
@@ -315,25 +401,7 @@ describe("the newest Steer decides", () => {
   // before it is still pending while it runs.
   test("an Agent Steer takes over from a voice request only when it is the newer one", async () => {
     const chat = await fixture();
-    const agentSteer = async (instruction: string) => {
-      const added = await addSessionSystemUpdate(client.db, {
-        accountId: chat.accountId,
-        workspaceId: chat.workspaceId,
-        sessionId: chat.sessionId,
-        kind: "agent_steer_instruction",
-        classification: "action_required",
-        sourceId: crypto.randomUUID(),
-        dedupeKey: `agent-steer:${crypto.randomUUID()}`,
-        summary: instruction,
-        payload: {
-          type: "agent_steer_instruction",
-          instruction,
-          operationId: crypto.randomUUID(),
-        },
-      });
-      if (!added.added) throw new Error("Agent Steer was not added");
-      return added.update.id;
-    };
+    const agentSteer = await callerAgent(chat);
     const pending = async () =>
       (await listOutstandingSessionSystemUpdates(client.db, chat.workspaceId, chat.sessionId)).map(
         (update) => update.id,
@@ -346,10 +414,149 @@ describe("the newest Steer decides", () => {
     expect(await hasPendingSteerForTurn(client.db, scope)).toBe(false);
     // Not taken in and not lost.
     expect(await pending()).toEqual([older]);
-    // A new Agent Steer replaces the pending one, as `steerAgentSession` does.
-    await shared.admin`update session_system_updates set state = 'superseded' where id = ${older}`;
+    // A new Agent Steer replaces the pending one.
     const newer = await agentSteer("newer instruction");
     expect(await hasPendingSteerForTurn(client.db, scope)).toBe(true);
     expect(await pending()).toEqual([newer]);
+  });
+
+  test("a refused older Steer holds back no newer one, and never runs after it", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const refused = await chat.send("message-refused", "steer", { kind: "voice" });
+    await refusal.refuse(refused);
+    await refusal.claimIsRefused();
+    // Alone, it is tried again on every explicit recheck.
+    await chat.control("resume");
+    await refusal.claimIsRefused();
+    const middle = await chat.send("message-middle", "steer", { kind: "voice" });
+    const newest = await chat.send("message-newest", "steer", { kind: "voice" });
+    const running = await chat.claim();
+    expect(running!.turn.id).toBe(middle);
+    await chat.settle(running!, "superseded");
+    expect(await chat.run()).toEqual([
+      { id: newest, model: "default-model", read: ["message-middle", "message-newest"] },
+    ]);
+    // Access returns: it is still there for the person, but starts nothing.
+    await refusal.restore();
+    expect(await chat.claim()).toBeNull();
+    expect((await peekSessionWork(client.db, chat.workspaceId, chat.sessionId)).kind).not.toBe(
+      "runnable",
+    );
+    const queue = await getSessionQueueSnapshot(client.db, chat.workspaceId, chat.sessionId);
+    expect(queue!.items.map((item) => item.id)).toEqual([refused]);
+    // A later message is not behind it.
+    const later = await chat.send("message-later", "send");
+    expect((await chat.run()).map((turn) => turn.id)).toEqual([later]);
+    // Sending it now makes it the newest direction.
+    await chat.sendNow(refused);
+    expect((await chat.run()).map((turn) => turn.id)).toEqual([refused]);
+  });
+
+  test("refused Steers run in the order given once access returns, when nothing newer ran", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const older = await chat.send("message-older", "steer", { kind: "voice" });
+    await refusal.refuse(older);
+    await refusal.claimIsRefused();
+    const newer = await chat.send("message-newer", "steer", { kind: "voice" });
+    await refusal.refuse(newer);
+    await refusal.claimIsRefused();
+    await refusal.restore();
+    await chat.control("resume");
+    expect(await chat.run()).toEqual([
+      { id: newer, model: "default-model", read: ["message-older", "message-newer"] },
+    ]);
+  });
+
+  test("a refused Steer yields to a newer Agent Steer", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const agentSteer = await callerAgent(chat);
+    const refused = await chat.send("message-refused", "steer", { kind: "voice" });
+    await refusal.refuse(refused);
+    await refusal.claimIsRefused();
+    await agentSteer("newer instruction");
+    const running = await chat.claim();
+    expect(running!.turn.source).toBe("system");
+    expect(await hasPendingSteerForTurn(client.db, { ...chat, turnId: running!.turn.id })).toBe(
+      false,
+    );
+  });
+
+  test("a Steer waiting before a question is still waiting after its answer", async () => {
+    const chat = await fixture();
+    await chat.send("message-working", "send");
+    const asking = await chat.claim();
+    const turnId = asking!.turn.id;
+    const waiting = await chat.send("message-newer", "steer");
+    const requestId = crypto.randomUUID();
+    await applySessionTurnSettlement(client.db, chat.workspaceId, {
+      sessionId: chat.sessionId,
+      turnId,
+      triggerEventId: asking!.turn.triggerEventId,
+      attemptId: asking!.attemptId,
+      turnStatus: "requires_action",
+      sessionStatus: "requires_action",
+      activeTurnId: turnId,
+      runState: {
+        serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
+        pendingApprovals: [],
+        humanInputRequests: [
+          {
+            id: requestId,
+            toolCallId: "question-call",
+            questions: [
+              {
+                id: "note",
+                kind: "text",
+                prompt: "Anything else?",
+                options: [],
+                required: false,
+                allowOther: false,
+              },
+            ],
+            allowSkip: true,
+            expiresAt: null,
+          },
+        ],
+      },
+      events: [{ type: "session.status.changed", payload: { status: "requires_action" } }],
+    });
+    // The worker ended before it handed the question over to the Steer.
+    const accepted = await acceptSessionHumanInputResponse(client.db, {
+      accountId: chat.accountId,
+      workspaceId: chat.workspaceId,
+      sessionId: chat.sessionId,
+      requestId,
+      response: { outcome: "answered", answers: [{ questionId: "note", values: ["Go on"] }] },
+      respondedBy: chat.subjectId,
+    });
+    if (accepted.action !== "accepted") throw new Error(`Answer was ${accepted.action}`);
+    const [answer] = await shared.admin`select id from session_events
+      where session_id = ${chat.sessionId} and type = 'user.humanInputResponse'`;
+    const resumed = await chat.claim({ kind: "approval", triggerEventId: answer!.id });
+    expect(resumed!.turn.id).toBe(turnId);
+    expect(await hasPendingSteerForTurn(client.db, { ...chat, turnId })).toBe(true);
+    await chat.settle(resumed!, "superseded");
+    expect((await chat.run()).map((turn) => turn.id)).toEqual([waiting]);
+  });
+
+  test("a message sent now by an earlier release counts from when it was sent now", async () => {
+    const chat = await fixture();
+    const promoted = await chat.send("message-queued", "send", { model: "queued-model" });
+    await chat.send("message-newer", "steer", { kind: "voice", model: "newer-model" });
+    const running = await chat.claim();
+    await chat.sendNow(promoted);
+    // An earlier release leaves only its `steer_requested` event.
+    await shared.admin`update session_turns set metadata = metadata - 'steeredSequence'
+      where id = ${promoted}`;
+    expect(await hasPendingSteerForTurn(client.db, { ...chat, turnId: running!.turn.id })).toBe(
+      true,
+    );
+    await chat.settle(running!, "superseded");
+    expect(await chat.run()).toEqual([
+      { id: promoted, model: "queued-model", read: ["message-newer", "message-queued"] },
+    ]);
   });
 });

@@ -1,6 +1,6 @@
 import { omitOutputOnlyHistoryItemFields } from "@opengeni/codex";
 import { TimelineAnnotations, messageTimeZoneFromTurnMetadata } from "@opengeni/contracts";
-import { and, asc, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
   type Database,
@@ -9,14 +9,14 @@ import {
   withSessionActivityRlsContext,
 } from "../database";
 import { fromPostgresLosslessText, withLosslessContentWriteVersion } from "../lossless-json";
-import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
+import { runnableQueuedTurnSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import {
   TURN_ADDITION_DELIVERY,
   TURN_ADDITION_MODEL_CONTEXT,
   pendingTurnAdditions,
 } from "../turn-additions";
-import { steerGivenSequenceSql } from "../steer-order";
+import { steerClaimRefusedSql, steerGivenSequenceSql } from "../steer-order";
 import { humanTurnSenderLabel } from "../turn-initiator";
 import { durableUserHistoryItem } from "./history";
 import type { SessionEventInsertWithPayload } from "./row-types";
@@ -224,6 +224,9 @@ export async function absorbPendingTurnAdditions(
   );
 }
 
+/** Sources of a turn that a person's message started. */
+const PERSON_TURN_SOURCES = ["user", "api"];
+
 /**
  * When the current turn's own direction was given, or null when any Steer may
  * take over from it: a turn no person's message started (a goal continuation,
@@ -243,7 +246,7 @@ async function currentTurnGivenSequence(
         eq(schema.sessionTurns.workspaceId, workspaceId),
         eq(schema.sessionTurns.sessionId, sessionId),
         eq(schema.sessionTurns.id, turnId),
-        inArray(schema.sessionTurns.source, ["user", "api"]),
+        inArray(schema.sessionTurns.source, PERSON_TURN_SOURCES),
       ),
     )
     .limit(1);
@@ -257,6 +260,7 @@ async function currentTurnGivenSequence(
  * ran, before the turn was claimed (it then carries no deferral facts), or as
  * an older queued message Steered later. A Steer that waits for the personal
  * machine's owner cannot run, so it must not hand the owner's turn over to it.
+ * One whose claim was refused comes after every other one.
  * The model-step handover and the handover of an ownerless wait
  * (`resolveWaitingSteerInTransaction`) both read this.
  */
@@ -266,36 +270,123 @@ export async function pendingSteerPromptId(
   sessionId: string,
   turnId: string,
 ): Promise<string | null> {
-  const first = async (condition: SQL): Promise<string | null> => {
-    const [row] = await db
-      .select({ id: schema.sessionTurns.id })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          eq(schema.sessionTurns.sessionId, sessionId),
-          eq(schema.sessionTurns.status, "queued"),
-          ne(schema.sessionTurns.id, turnId),
-          sql`${schema.sessionTurns.metadata} ->> 'delivery' = 'steer'`,
-          condition,
-        ),
-      )
-      .orderBy(
-        asc(steerGivenSequenceSql()),
-        asc(schema.sessionTurns.position),
-        asc(schema.sessionTurns.createdAt),
-        asc(schema.sessionTurns.id),
-      )
-      .limit(1);
-    return row?.id ?? null;
-  };
-  if ((await first(sql`true`)) === null) return null;
-  const given = await currentTurnGivenSequence(db, workspaceId, sessionId, turnId);
-  const owner = await sessionMachineOwnerSubject(db, { accountId: null, workspaceId, sessionId });
-  return await first(
-    sql`${given === null ? sql`true` : sql`coalesce(${steerGivenSequenceSql()} > ${given}, true)`}
-      and ${notWaitingForMachineOwnerSql(owner)}`,
+  const turns = schema.sessionTurns;
+  const waiting = await db
+    .select({
+      id: turns.id,
+      refused: sql<boolean>`${steerClaimRefusedSql()}`,
+    })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        eq(turns.sessionId, sessionId),
+        eq(turns.status, "queued"),
+        ne(turns.id, turnId),
+        sql`${turns.metadata} ->> 'delivery' = 'steer'`,
+      ),
+    )
+    .orderBy(asc(turns.position), asc(turns.createdAt), asc(turns.id));
+  // Nearly always there is none, and this runs before every model request.
+  // Planning the event lookups costs more than running them, so every time
+  // needed is read in one plain query.
+  if (waiting.length === 0) return null;
+  const times = await db
+    .select({ id: turns.id, source: turns.source, given: steerGivenSequenceSql() })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        inArray(turns.id, [turnId, ...waiting.map((row) => row.id)]),
+      ),
+    );
+  const givenAt = new Map(
+    times.map((row) => [row.id, row.given === null ? Infinity : Number(row.given)]),
   );
+  const own = times.find((row) => row.id === turnId);
+  const current =
+    own?.given != null && PERSON_TURN_SOURCES.includes(own.source) ? Number(own.given) : -Infinity;
+  const given = (row: { id: string }) => givenAt.get(row.id) ?? Infinity;
+  const newer = waiting.filter((row) => given(row) > current);
+  if (newer.length === 0) return null;
+  const owner = await sessionMachineOwnerSubject(db, { accountId: null, workspaceId, sessionId });
+  const runnable = new Set(
+    (
+      await db
+        .select({ id: turns.id })
+        .from(turns)
+        .where(
+          and(
+            eq(turns.workspaceId, workspaceId),
+            inArray(
+              turns.id,
+              newer.map((row) => row.id),
+            ),
+            runnableQueuedTurnSql(owner),
+          ),
+        )
+    ).map((row) => row.id),
+  );
+  const [next] = newer
+    .filter((row) => runnable.has(row.id))
+    .sort(
+      (left, right) =>
+        Number(left.refused) - Number(right.refused) ||
+        (given(left) === given(right) ? 0 : given(left) - given(right)),
+    );
+  return next?.id ?? null;
+}
+
+/** The chat's pending Agent Steer. There is at most one: a newer one replaces it. */
+export async function pendingAgentSteerUpdateId(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<string | null> {
+  const updates = schema.sessionSystemUpdates;
+  const [pending] = await db
+    .select({ id: updates.id })
+    .from(updates)
+    .where(
+      and(
+        eq(updates.workspaceId, workspaceId),
+        eq(updates.sessionId, sessionId),
+        eq(updates.kind, "agent_steer_instruction"),
+        eq(updates.state, "pending"),
+      ),
+    )
+    .limit(1);
+  return pending?.id ?? null;
+}
+
+/**
+ * Whether the pending Agent Steer was given after `sequence`. Its own
+ * `steer_requested` event says when. Only Steers given since are read, and a
+ * newer one always replaces the pending one, so this stays a point lookup
+ * however long the chat is.
+ */
+export async function agentSteerGivenAfter(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  updateId: string,
+  sequence: number,
+): Promise<boolean> {
+  const events = schema.sessionEvents;
+  const [given] = await db
+    .select({ id: events.id })
+    .from(events)
+    .where(
+      and(
+        eq(events.workspaceId, workspaceId),
+        eq(events.sessionId, sessionId),
+        eq(events.type, "session.control.steer_requested"),
+        gt(events.sequence, sequence),
+        sql`${events.payload} ->> 'targetUpdateId' = ${updateId}`,
+      ),
+    )
+    .limit(1);
+  return given !== undefined;
 }
 
 /**
@@ -310,34 +401,11 @@ export async function pendingAgentSteerId(
   sessionId: string,
   turnId: string,
 ): Promise<string | null> {
-  const updates = schema.sessionSystemUpdates;
-  const pending = and(
-    eq(updates.workspaceId, workspaceId),
-    eq(updates.sessionId, sessionId),
-    eq(updates.kind, "agent_steer_instruction"),
-    eq(updates.state, "pending"),
-  );
-  const [any] = await db.select({ id: updates.id }).from(updates).where(pending).limit(1);
-  if (!any) return null;
+  const pending = await pendingAgentSteerUpdateId(db, workspaceId, sessionId);
+  if (pending === null) return null;
   const given = await currentTurnGivenSequence(db, workspaceId, sessionId, turnId);
-  if (given === null) return any.id;
-  const events = schema.sessionEvents;
-  const [newer] = await db
-    .select({ id: updates.id })
-    .from(updates)
-    .where(
-      and(
-        pending,
-        sql`exists (select 1 from ${events}
-          where ${events.workspaceId} = ${workspaceId}
-            and ${events.sessionId} = ${sessionId}
-            and ${events.type} = 'system.update.pending'
-            and ${events.sequence} > ${given}
-            and ${events.payload} ->> 'updateId' = ${updates.id}::text)`,
-      ),
-    )
-    .limit(1);
-  return newer?.id ?? null;
+  if (given === null) return pending;
+  return (await agentSteerGivenAfter(db, workspaceId, sessionId, pending, given)) ? pending : null;
 }
 
 /** The single predicate for a Steer waiting for a running turn's next model step. */

@@ -36,6 +36,7 @@ import {
   resolvePersonalMachineRouteForAttempt,
   resolveWaitingSteer,
   revokeSelfUserResourceGrant,
+  getActiveSessionHistoryItems,
   setActiveSandbox,
   steerAgentSessionInTransaction,
   steerQueuedTurnInTransaction,
@@ -1582,6 +1583,56 @@ describe("messages from other people on a personal machine", () => {
     expect(
       await resolveWaitingSteer(client.db, { ...scope, turnId: ownerTurn.turn.id }),
     ).toBeNull();
+  }, 120_000);
+
+  test("a waiting Steer between two of the owner's leaves the newest in charge", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    const older = await submitAs(f, session.id, f.owner, "Owner older", "steer");
+    // The member Steers while the chat is off the machine, so that Steer
+    // stands between the owner's two in the queue.
+    const move = async (targetSandboxId: string | null, moves: number) =>
+      expect(
+        await setActiveSandbox(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          sessionId: session.id,
+          subjectId: f.owner,
+          expectedEpoch: session.activeEpoch + moves,
+          targetSandboxId,
+        }),
+      ).toMatchObject({ swapped: true });
+    await move(null, 1);
+    const waiting = await submitAs(f, session.id, f.member, "Member between", "steer");
+    await move(f.sandboxId, 2);
+    const newest = await submitAs(f, session.id, f.owner, "Owner newest", "steer");
+    const positions = await shared.admin`select id from session_turns
+      where session_id = ${session.id} and status = 'queued' order by position`;
+    expect(positions.map((row) => row.id)).toEqual([newest.turnId, waiting.turnId, older.turnId]);
+
+    const first = await claimTurn(f.workspaceId, session.id);
+    expect(first.turn.id).toBe(older.turnId);
+    expect(await pendingSteer(f, session.id, first.turn.id)).toBe(true);
+    await applySessionTurnSettlement(client.db, f.workspaceId, {
+      sessionId: session.id,
+      turnId: first.turn.id,
+      triggerEventId: first.turn.triggerEventId,
+      attemptId: first.attemptId,
+      turnStatus: "superseded",
+      sessionStatus: "queued",
+      activeTurnId: null,
+      requirePendingSteer: true,
+      events: [],
+    });
+    const last = await claimTurn(f.workspaceId, session.id);
+    expect(last.turn.id).toBe(newest.turnId);
+    expect(await pendingSteer(f, session.id, last.turn.id)).toBe(false);
+    const read = (await getActiveSessionHistoryItems(client.db, f.workspaceId, session.id)).flatMap(
+      (row) => JSON.stringify(row.item).match(/Owner older|Member between|Owner newest/g) ?? [],
+    );
+    expect(read).toEqual(["Owner older", "Member between", "Owner newest"]);
+    await completeTurn(f.workspaceId, session.id, last);
+    expect((await claimOutcome(f.workspaceId, session.id)).action).toBe("unclaimed");
   }, 120_000);
 
   test("another member's agent cannot steer a chat on the owner's personal machine", async () => {

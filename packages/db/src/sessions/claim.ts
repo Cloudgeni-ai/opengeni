@@ -131,6 +131,7 @@ import {
   pendingInboxReadWindow,
   planInboxBatch,
   recognizedInboxPayload,
+  markSteerClaimRefusal,
   selectQueuedSessionClaimBatch,
   systemUpdateCausalHumanTurnId,
   systemUpdatesInModelOrder,
@@ -1686,12 +1687,16 @@ export async function claimSessionWorkForAttempt(
         // internal instruction is delivered as context on that same human turn
         // instead of manufacturing another system inference ahead of it.
         // Ordinary queued sends retain the established Agent-Steer priority.
-        const { batch: queuedBatch, waiting: waitingMessages } =
-          await selectQueuedSessionClaimBatch(
-            tx as unknown as Database,
-            session,
-            Boolean(pendingAgentSteer),
-          );
+        const {
+          batch: queuedBatch,
+          waiting: waitingMessages,
+          passedOver,
+        } = await selectQueuedSessionClaimBatch(
+          tx as unknown as Database,
+          session,
+          pendingAgentSteer?.id ?? null,
+        );
+        await markSteerClaimRefusal(tx as unknown as Database, workspaceId, passedOver, "held");
         const queuedTurnRow = queuedBatch.at(-1);
         for (const member of queuedBatch) {
           await goalSnapshotForAcceptedTurnInTransaction(tx as unknown as Database, member);

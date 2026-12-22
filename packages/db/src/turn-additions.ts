@@ -6,7 +6,7 @@ import {
 } from "@opengeni/contracts";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { rawRows, type Database } from "./database";
-import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "./machine-owner-wait";
+import { runnableQueuedTurnSql, sessionMachineOwnerSubject } from "./machine-owner-wait";
 import * as schema from "./schema";
 
 // `add_or_send` (the Steer route's third delivery) adds a message to the turn
@@ -254,7 +254,7 @@ export async function turnAdditionTargetInTransaction(
       where ${turns.workspaceId} = ${input.workspaceId} and ${turns.sessionId} = ${input.sessionId}
         and ${turns.status} = 'queued' and ${turns.id} <> ${carrier.id}
         and not ${isTurnAdditionForSql(running.id)}
-        and ${notWaitingForMachineOwnerSql(owner)}
+        and ${runnableQueuedTurnSql(owner)}
       limit 1`,
   );
   if (ahead) return null;
@@ -333,7 +333,7 @@ export async function pendingTurnAdditions(
         eq(turns.sessionId, input.sessionId),
         eq(turns.status, "queued"),
         ne(turns.id, input.turnId),
-        notWaitingForMachineOwnerSql(owner),
+        runnableQueuedTurnSql(owner),
       ),
     )
     .orderBy(asc(turns.position), asc(turns.createdAt), asc(turns.id))

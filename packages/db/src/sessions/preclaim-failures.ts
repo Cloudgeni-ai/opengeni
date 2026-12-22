@@ -504,7 +504,7 @@ export async function settleSessionWorkBeforeAttemptClaim(
           const { batch: queuedBatch } = await selectQueuedSessionClaimBatch(
             tx as unknown as Database,
             session,
-            Boolean(pendingAgentSteer),
+            pendingAgentSteer?.id ?? null,
           );
           if (queuedBatch.length > 0) {
             turn = queuedBatch.at(-1) ?? null;

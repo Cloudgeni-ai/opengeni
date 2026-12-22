@@ -18,6 +18,8 @@ import {
   registerSessionWorkflowWakeInTransaction,
 } from "../session-control";
 import { mapEvent } from "./event-rows";
+import { markSteerClaimRefusal, selectQueuedSessionClaimBatch } from "./system-update-batches";
+import { pendingAgentSteerUpdateId } from "./turn-additions";
 
 /** Park only the exact pre-dispatch snapshot; late failures cannot block new work. */
 export async function blockSessionWorkBeforeAttemptClaim(
@@ -102,6 +104,25 @@ export async function blockSessionWorkBeforeAttemptClaim(
             .limit(1);
           if ((wake ? Number(wake.wakeRevision) : 0) !== input.wakeRevision)
             return { action: "stale", events: [] };
+        }
+        // The refused claim read this same queue, so it chose this same batch. A
+        // newer Steer that can run then no longer waits behind it.
+        if (session.activeTurnId === null) {
+          const { batch } = await selectQueuedSessionClaimBatch(
+            tx as unknown as Database,
+            session,
+            await pendingAgentSteerUpdateId(
+              tx as unknown as Database,
+              workspaceId,
+              input.sessionId,
+            ),
+          );
+          await markSteerClaimRefusal(
+            tx as unknown as Database,
+            workspaceId,
+            batch.map((turn) => turn.id),
+            "refused",
+          );
         }
         const now = new Date();
         const block = StoredSessionAdmissionBlock.parse({

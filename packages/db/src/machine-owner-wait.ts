@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { rawRows, type Database } from "./database";
 import * as schema from "./schema";
+import { steerHeldAfterRefusalSql } from "./steer-order";
 
 // A chat that runs on a member's personal machine can only start work its
 // owner caused (the attempt admission trigger enforces it). A queued message
@@ -78,14 +79,21 @@ export function waitsForMachineOwnerSql(ownerSubjectId: string): SQL {
       is distinct from ${ownerSubjectId})`;
 }
 
-/** Excludes waiting messages from a queued-turn predicate; a no-op off personal machines. */
-export function notWaitingForMachineOwnerSql(ownerSubjectId: string | null): SQL {
-  return ownerSubjectId === null ? sql`true` : sql`not ${waitsForMachineOwnerSql(ownerSubjectId)}`;
+/**
+ * Excludes queued messages that cannot start by themselves from a turn
+ * predicate: those waiting for the machine owner, and Steers held after a
+ * refused claim (`steer-order.ts`).
+ */
+export function runnableQueuedTurnSql(ownerSubjectId: string | null): SQL {
+  const notHeld = sql`not ${steerHeldAfterRefusalSql()}`;
+  return ownerSubjectId === null
+    ? notHeld
+    : sql`(${notHeld} and not ${waitsForMachineOwnerSql(ownerSubjectId)})`;
 }
 
 /**
  * Whether the chat has a queued turn that can start: any queued turn except a
- * message waiting for the machine owner. Pass `sources` to look only at those.
+ * message waiting for the machine owner or held after a refused claim. Pass `sources` to look only at those.
  */
 export async function runnableQueuedTurnExists(
   db: Pick<Database, "execute">,
@@ -109,6 +117,7 @@ export async function runnableQueuedTurnExists(
       from ${turns}
       where ${turns.workspaceId} = ${input.workspaceId} and ${turns.sessionId} = ${input.sessionId}
         and ${turns.status} = 'queued' ${sourceFilter}
+        and ${runnableQueuedTurnSql(null)}
       order by 1
       limit 1`,
   );
@@ -123,7 +132,7 @@ export async function runnableQueuedTurnExists(
     sql`select ${turns.id} as id from ${turns}
       where ${turns.workspaceId} = ${input.workspaceId} and ${turns.sessionId} = ${input.sessionId}
         and ${turns.status} = 'queued' ${sourceFilter}
-        and ${notWaitingForMachineOwnerSql(owner)}
+        and ${runnableQueuedTurnSql(owner)}
       limit 1`,
   );
   return runnable !== undefined;

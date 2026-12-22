@@ -124,7 +124,7 @@ import {
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
   subscriptionAuthorityV2OrEmpty,
 } from "./subscription-core-acceptance-authority";
-import { STEERED_SEQUENCE_METADATA_KEY } from "./steer-order";
+import { CLAIM_REFUSAL_METADATA_KEY, steerHeldAfterRefusal } from "./steer-order";
 import { insertSessionTurn } from "./session-turn-creation";
 import { pendingAgentSteerId, pendingSteerPromptId } from "./sessions/turn-additions";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
@@ -1216,9 +1216,11 @@ function steerStartingTurnOrder(
   others: QueuedTurnRow[],
   machineOwner: string | null,
 ): QueuedTurnRow[] {
-  // Messages waiting for a personal machine's owner never start by themselves
-  // (`machine-owner-wait.ts`), so the starting turn is the first other row.
+  // Messages waiting for a personal machine's owner (`machine-owner-wait.ts`)
+  // or held after a refused claim never start by themselves, so the starting
+  // turn is the first other row.
   const waits = (row: QueuedTurnRow): boolean => {
+    if (steerHeldAfterRefusal(row.metadata)) return true;
     if (machineOwner === null || row.startedAt !== null) return false;
     const causal =
       row.initiatingHumanSubjectId?.trim() ||
@@ -2261,11 +2263,7 @@ export async function steerQueuedTurnInTransaction(
   );
   const now = new Date();
   const queueVersion = session.queueVersion + 1;
-  // Each Steered row's own `steer_requested` event below, after the replaced
-  // turn's `turn.superseded` when there is one.
-  const firstSteeredSequence =
-    supersession.lastSequence + (supersededTurnId && !liveCurrentTurnId ? 2 : 1);
-  for (const [index, row] of steered.entries()) {
+  for (const row of steered) {
     // A repeated Steer (for example "Send now" on a deferred one) replaces the
     // earlier deferral facts instead of accumulating them.
     // A message marked to be added to a running turn becomes a real Steer:
@@ -2274,6 +2272,7 @@ export async function steerQueuedTurnInTransaction(
       deferredUntilCompaction: _previousCompactionDeferral,
       deferredUntilModelStep: _previousModelStepDeferral,
       [TURN_ADDITION_TARGET_METADATA_KEY]: _previousAdditionTarget,
+      [CLAIM_REFUSAL_METADATA_KEY]: _previousClaimRefusal,
       ...rowMetadata
     } = row.metadata;
     await db
@@ -2283,7 +2282,6 @@ export async function steerQueuedTurnInTransaction(
         metadata: {
           ...rowMetadata,
           delivery: "steer",
-          [STEERED_SEQUENCE_METADATA_KEY]: firstSteeredSequence + index,
           replacedTurnId: supersededTurnId,
           replacedAttemptId: supersededAttemptId,
           interruptionCount,
@@ -3185,17 +3183,17 @@ export async function submitHumanPromptInTransaction(
       ? editedSourceModelContext
       : (input.modelContext ?? null);
   const existingQueued = await loadQueuedTurns(db, input.workspaceId, input.sessionId, true);
-  // Messages waiting for the machine's owner are not ahead of anyone: the
-  // owner's message runs next and takes them in.
+  // Messages that cannot start by themselves are not ahead of anyone: one
+  // waiting for the machine's owner is taken in by the owner's next message,
+  // and one held after a refused claim waits for the person.
   const queuedAhead =
-    machineOwner === null || existingQueued.length === 0
-      ? existingQueued.length > 0
-      : await runnableQueuedTurnExists(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          sources: ["user", "api"],
-        });
+    existingQueued.length > 0 &&
+    (await runnableQueuedTurnExists(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      sources: ["user", "api"],
+    }));
   const routing: SessionPromptRouting =
     effectiveDelivery === "steer"
       ? "accepted_for_steering"

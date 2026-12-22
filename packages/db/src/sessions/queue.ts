@@ -13,6 +13,7 @@ import { scheduledRunPreclaimDenial } from "../scheduled-tasks/runs";
 import { evaluateSessionControl, serializeEffectiveSessionControl } from "../session-control";
 import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger";
 import { mapSessionTurn, publicSessionTurn } from "../session-turn-mapping";
+import { steerHeldAfterRefusal } from "../steer-order";
 import { withTurnUsage } from "../turn-credit-usage";
 import {
   boundedInternalUpdateEventText,
@@ -102,7 +103,10 @@ export async function getSessionQueueMonitoringSummary(
     return {
       effectiveControl: serializeEffectiveSessionControl(effectiveControl),
       queuedTurns: rows.filter(
-        (row) => row.promptRouting === null || row.promptRouting === "queued_for_execution",
+        (row) =>
+          row.promptRouting === null ||
+          row.promptRouting === "queued_for_execution" ||
+          steerHeldAfterRefusal(row.metadata),
       ).length,
       pendingInputs: Number(pending!.count),
       stoppingPreviousAttempt: await sessionQueueStoppingPreviousAttempt(
@@ -195,10 +199,16 @@ export async function getSessionQueueSnapshot(
     // `status=queued` is the physical worker-claim queue. Only an explicit
     // queued_for_execution admission belongs in the operator-visible queue.
     // Null remains visible during rolling deploys and for legacy rows so a
-    // prompt written by an older process can never disappear from the UI.
+    // prompt written by an older process can never disappear from the UI. A
+    // Steer held after a refused claim waits for the person, so it shows too.
     const physicalItems = rows.map(mapSessionTurn);
     const items = rows
-      .filter((row) => row.promptRouting === null || row.promptRouting === "queued_for_execution")
+      .filter(
+        (row) =>
+          row.promptRouting === null ||
+          row.promptRouting === "queued_for_execution" ||
+          steerHeldAfterRefusal(row.metadata),
+      )
       .map(mapSessionTurn);
     const stoppingPreviousAttempt = await sessionQueueStoppingPreviousAttempt(
       scopedDb,
@@ -210,9 +220,10 @@ export async function getSessionQueueSnapshot(
     const hasPendingAgentSteer = pendingInputs.some(
       (update) => update.kind === "agent_steer_instruction",
     );
+    const claimable = physicalItems.filter((turn) => !steerHeldAfterRefusal(turn.metadata));
     const attachmentTurn = hasPendingAgentSteer
-      ? physicalItems.find((turn) => turn.metadata.delivery === "steer")
-      : physicalItems[0];
+      ? claimable.find((turn) => turn.metadata.delivery === "steer")
+      : claimable[0];
     const attachmentRow = attachmentTurn
       ? rows.find((row) => row.id === attachmentTurn.id)
       : undefined;
