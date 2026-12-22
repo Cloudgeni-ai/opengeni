@@ -195,7 +195,8 @@ function removeNode(source: string, predicate: (node: t.Node) => boolean): strin
 // through live delegation and transcript handoff.
 const sourceDirectory = new URL("../src/", import.meta.url);
 const domainModules = (await readdir(sourceDirectory, { recursive: true }))
-  .filter((name) => name.includes("/") && name.endsWith(".ts"))
+  // Table definitions name columns; they copy no authority.
+  .filter((name) => name.includes("/") && !name.startsWith("schema/") && name.endsWith(".ts"))
   .sort();
 
 for (const [label, filenames] of [
