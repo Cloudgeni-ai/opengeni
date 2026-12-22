@@ -149,6 +149,7 @@ export function visibleSessionToolSelection(
 }
 
 import type { SessionConnectorsMenuProps } from "./session-connectors-menu-body";
+import { ConnectorsMenuFooter } from "./connectors-menu-footer";
 import {
   COMPOSER_MENU_PANEL_CLASS,
   ComposerMenuHeader,
@@ -165,14 +166,18 @@ const LazySessionConnectorsMenuBody = lazyComposerPanel(() =>
 
 /** Secondary connector/account controls load only when their menu is opened. */
 export function SessionToolsMenuBody(props: SessionConnectorsMenuProps) {
-  // Same header and one row per known connector, so the menu keeps its size.
-  const rows = Math.min(6, Math.max(1, props.servers.filter(isComposerConnector).length));
+  // Same header and footer and one row per known connector, so the menu keeps
+  // its size. A list of 16 already fills the tallest menu.
+  const rows = Math.min(16, Math.max(1, props.servers.filter(isComposerConnector).length));
   return (
     <Suspense
       fallback={
         <>
           <ComposerMenuHeader title="Connectors" leading={props.leading} />
-          <ComposerMenuRowsSkeleton rows={rows} size="tile" label="Loading connectors" />
+          <div className="min-h-0 shrink overflow-hidden">
+            <ComposerMenuRowsSkeleton rows={rows} size="connector" label="Loading connectors" />
+          </div>
+          <ConnectorsMenuFooter {...props} />
         </>
       }
     >

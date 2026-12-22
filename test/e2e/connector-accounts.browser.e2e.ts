@@ -78,12 +78,16 @@ describe("composer connector account controls (local fixture)", () => {
       expect(await loading.locator(':scope > [aria-hidden="true"]').count()).toBe(4);
       expect(await loading.innerText()).toBe("");
       expect(moduleRequests).toBe(1);
+      const menuHeight = async () => (await page.getByRole("menu").boundingBox())!.height;
+      const loadingHeight = await menuHeight();
       await page.getByRole("menuitem", { name: "Back", exact: true }).click();
       await page.getByRole("menuitem", { name: /Connectors/ }).waitFor();
       release();
       await page.getByRole("menuitem", { name: /Connectors/ }).click();
       await page.getByRole("menuitem", { name: "Slack account settings" }).waitFor();
       expect(await loading.count()).toBe(0);
+      // The menu opened at its final size.
+      expect(await menuHeight()).toBe(loadingHeight);
     } finally {
       release();
       await page.close();
