@@ -1,4 +1,4 @@
-import { resolveTurnExecutionPolicyV1 } from "@opengeni/config";
+import { admitPromptModel } from "../prompt-model-admission";
 import {
   type AccessGrant,
   type BillingOrigin,
@@ -22,7 +22,6 @@ import {
   type Database,
   type SessionCommandActor,
   type TeamsConversationProof,
-  assertSessionIsNotImported,
   canonicalSessionCommandHash,
   endSessionUnattendedDefault,
   frozenInitiatorForCommandActor,
@@ -45,12 +44,9 @@ import { turnAppActionGrant } from "../../app-action-turn-grant";
 import { prepareExternalLinkTurnAdmission } from "../../application/external-link-work-admission";
 import { authorizeTeamsConversationAdmission } from "../../application/teams-private-session";
 import { resolveTurnBillingOrigin } from "../../billing-origin";
-import { requireLimit } from "../../billing/limits";
 import type { AcceptSessionUserMessageDependencies } from "../../dependencies";
-import { withDeveloperSetupCredentialRestriction } from "../../developer-setup-credential-ceiling";
 import { recordUserMessageAccepted } from "../../product-usage-metrics";
 import { requireSessionAuthorization } from "../../session-authorization";
-import { requireSessionUsageLimitAllows } from "../../session-usage-limits";
 import { resolveTurnSurface } from "../../turn-surface";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import { reportOmittedConnectionAccounts } from "../connections-needing-reconnect";
@@ -85,12 +81,6 @@ import {
   settingsWithSessionMcpServerMetadata,
   validateSessionMcpCredentialUpdates,
 } from "./mcp-servers";
-import {
-  assertWorkspaceModelPolicyAllows,
-  canonicalConfiguredModel,
-  requiresAcceptedSubscriptionFunding,
-  resolveWorkspaceModelBoundarySettings,
-} from "./model-policy";
 import { type MessageDelivery, requireAtomicPersonalResourceAttachment } from "./request-values";
 import { finalizePostUserMessageTurn, postUserMessageTurn } from "./user-message";
 
@@ -318,51 +308,19 @@ async function acceptSessionUserMessageInFileScope(
     // turn's effective model (a follow-up turn inherits the session's model). A
     // pure read with no side effects.
     const existingSession = await requireSession(db, workspaceId, sessionId);
-    assertSessionIsNotImported(existingSession);
-    // a reached task usage limit refuses a fresh Send/Steer here,
-    // after exact replays returned above and before any queue/interrupt write.
-    await requireSessionUsageLimitAllows(
-      db,
-      { accountId: grant.accountId, workspaceId, sessionId, runtime: true },
-      { sink: deps.observability, boundary: deliveryIsSend(delivery) ? "send" : "steer" },
-    );
-    const settings = await resolveWorkspaceModelBoundarySettings(
-      deps,
+    // Exact replays returned above; no queue or interrupt write has happened.
+    const promptModel = await admitPromptModel(deps, {
       grant,
+      authorization: input.authorization,
       workspaceId,
-      [input.model ?? existingSession.model],
-      existingSession.model,
-    );
-    if (settings !== deps.settings) {
-      deps = {
-        ...deps,
-        catalogSourceSettings: deps.catalogSourceSettings ?? deps.settings,
-        settings,
-      };
-    }
-    const requestedModel = canonicalConfiguredModel(settings, input.model ?? null) ?? null;
-    const effectiveModel =
-      canonicalConfiguredModel(settings, requestedModel ?? existingSession.model) ?? null;
-    if (effectiveModel === null) {
-      throw new Error("effective follow-up model unexpectedly resolved to null");
-    }
-    await assertWorkspaceModelPolicyAllows(db, settings, workspaceId, requestedModel);
+      session: existingSession,
+      picked: input,
+      billingOrigin,
+      boundary: deliveryIsSend(delivery) ? "send" : "steer",
+    });
+    const { settings, turnExecutionPolicy } = promptModel;
+    deps = promptModel.deps;
     const sessionReasoningEffort = existingSession.reasoningEffort;
-    const effectiveReasoningEffort = input.reasoningEffort ?? sessionReasoningEffort;
-    const sessionLatencyMode = existingSession.latencyMode;
-    const effectiveLatencyMode = input.latencyMode ?? sessionLatencyMode;
-    const turnExecutionPolicy = withDeveloperSetupCredentialRestriction(
-      resolveTurnExecutionPolicyV1(settings, {
-        modelId: effectiveModel,
-        requestedModelId: input.model ?? null,
-        modelSource: input.model == null ? "session" : "explicit",
-        reasoningEffort: effectiveReasoningEffort,
-        reasoningSource: input.reasoningEffort == null ? "session" : "explicit",
-        latencyMode: effectiveLatencyMode,
-        latencyModeSource: input.latencyMode == null ? "session" : "explicit",
-      }),
-      { grant, authorization: input.authorization, trustedMetadata: [existingSession.metadata] },
-    );
     if (composerDraftResources) {
       const acceptedResources = new Set(requestedResources.map((resource) => stableJson(resource)));
       const unacceptedDraftResource = composerDraftResources.find(
@@ -436,17 +394,8 @@ async function acceptSessionUserMessageInFileScope(
         }
       }
     }
-    if (!requiresAcceptedSubscriptionFunding(effectiveModel)) {
-      await requireLimit(deps, {
-        accountId: grant.accountId,
-        workspaceId,
-        initiatingHumanSubjectId: initiatingHumanForAllowance(frozenAdmissionInitiator),
-        action: "agent_run:create",
-        quantity: 1,
-        model: effectiveModel,
-        billingOrigin,
-      });
-    }
+    const initiatingHumanSubjectId = initiatingHumanForAllowance(frozenAdmissionInitiator);
+    await promptModel.requireFunding(initiatingHumanSubjectId);
     if (requestedResources.some((resource) => resource.kind === "file") && !objectStorage) {
       throw new HTTPException(503, {
         message: "object storage is not configured",
@@ -665,20 +614,11 @@ async function acceptSessionUserMessageInFileScope(
           });
         // The prompt transaction has frozen the exact authority at this
         // point. A refusal rolls back both prompt and receipt atomically.
-        if (requiresAcceptedSubscriptionFunding(effectiveModel))
-          await requireLimit(
-            { ...deps, db: tx },
-            {
-              accountId: grant.accountId,
-              workspaceId,
-              initiatingHumanSubjectId: initiatingHumanForAllowance(frozenAdmissionInitiator),
-              action: "agent_run:create",
-              quantity: 1,
-              model: effectiveModel,
-              billingOrigin,
-              acceptedTurn: { sessionId, turnId },
-            },
-          );
+        await promptModel.requireAcceptedFunding(
+          tx,
+          { sessionId, turnId },
+          initiatingHumanSubjectId,
+        );
       },
       ...(input.personalResourceAttachment
         ? { personalResourceAttachment: input.personalResourceAttachment }

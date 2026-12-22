@@ -1,3 +1,4 @@
+import { requireActiveCustomModelAtCommit } from "../prompt-model-admission";
 import type { Settings } from "@opengeni/config";
 import {
   type BillingOrigin,
@@ -45,18 +46,13 @@ import {
 } from "@opengeni/events";
 import { HTTPException } from "hono/http-exception";
 import type { SessionWorkflowClient } from "../../dependencies";
-import {
-  isWorkspaceCustomModelId,
-  lockActiveCustomModelForAdmission,
-  workspaceCustomModelReference,
-} from "../../model-catalog";
+import { isWorkspaceCustomModelId } from "../../model-catalog";
 import { SITE_ORIGIN_METADATA_KEY, currentSiteSessionOrigin } from "../../site-session-origin";
 import type { ConnectionAccountGap } from "./connector-picks";
 import {
   assertConfiguredModel,
   assertWorkspaceModelPolicyAllows,
   canonicalConfiguredModel,
-  modelUnavailableHttpException,
 } from "./model-policy";
 import { type MessageDelivery, repositoryRemovedHttpError } from "./request-values";
 
@@ -381,30 +377,13 @@ export async function postUserMessageTurn(
               mcpCredentialUpdates: input.mcpCredentialUpdates ?? [],
               ...(freshWorkspaceCustomModel
                 ? {
-                    beforeFreshPromptCommit: async (
-                      tx: Database,
-                      { claudeProviderAccountAuthoritySnapshot, claudeAcceptedSource },
-                    ): Promise<void> => {
-                      const reference = workspaceCustomModelReference(
-                        settings,
-                        freshWorkspaceCustomModel,
-                      );
-                      if (!reference) {
-                        throw new Error("workspace custom model reference disappeared");
-                      }
-                      const active = await lockActiveCustomModelForAdmission(tx, {
+                    beforeFreshPromptCommit: (tx: Database, authority) =>
+                      requireActiveCustomModelAtCommit(tx, settings, {
                         accountId,
                         workspaceId,
-                        reference,
-                        claudeAuthority: {
-                          authoritySnapshot: claudeProviderAccountAuthoritySnapshot,
-                          ...(claudeAcceptedSource ? { acceptedSource: claudeAcceptedSource } : {}),
-                        },
-                      });
-                      if (!active) {
-                        throw modelUnavailableHttpException(freshWorkspaceCustomModel);
-                      }
-                    },
+                        model: freshWorkspaceCustomModel,
+                        authority,
+                      }),
                   }
                 : {}),
               controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),

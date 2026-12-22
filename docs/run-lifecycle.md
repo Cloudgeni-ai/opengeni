@@ -511,8 +511,8 @@ session fork copies the source session's exact typed reasoning and latency; it
 does not invent defaults or consult either composer.
 
 Session detail/list and Insights model labels project the newest turn with a
-durable `turn.started` event. Fresh actor drafts, omitted follow-up fields, voice
-delegations and voice-end handoffs inherit that same model, reasoning and latency
+durable `turn.started` event. Fresh actor drafts, omitted follow-up fields and
+voice-end handoffs inherit that same model, reasoning and latency
 policy through `packages/db/src/session-execution-policy.ts`, unless a newer
 explicit settings/composer-submission boundary selects the stored defaults.
 Turns accepted before that boundary cannot undo it by starting later.
@@ -523,6 +523,18 @@ accepted composer submission, not merely when a turn starts. API admission freez
 resolved policy so billing validation and the accepted turn cannot disagree if
 another turn starts before the prompt transaction commits. A removed or blocked
 inherited model requires a new selection, never a silent switch to the original.
+
+Work that a voice call hands to the session uses the model, reasoning and
+latency of the call owner's own composer. Every client with durable drafts
+saves a pick there at once, so the server reads that draft for each delegation
+and a change during the call applies to the next one. A draft without a pick
+follows the chat's policy above. A typed message and a delegation are admitted
+by the same function (usage limit, catalog, workspace model policy, spending
+limit), and each accepted one counts as one run. A refusal starts no turn, and
+the voice receives a `delegation_refused` error entry that says why. Using a
+pick by voice does not make it the chat's saved setting. Canonical:
+`packages/core/src/domain/prompt-model-admission.ts` and
+`packages/core/src/domain/realtime-delegation-admission.ts`.
 
 On the server, prompt acceptance remains one canonical Postgres transaction:
 the user event, physically queued turn, immutable admission routing,
@@ -863,7 +875,33 @@ voice's own status or result to say. Accepted human Send/Steer is mirrored once 
 that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
-Opengeni. Pinned V3 exposes no provider receipt for either append event, so
+Opengeni.
+
+Work that cannot run produces no progress or result, so each ledger sync also
+compares the session's present wait (a capacity wait or an admission block) with
+the last wait notice in the call's own ledger and appends a notice only when
+they differ: waiting with its reason and any known reset, then running again,
+replaced or ended. This covers a wait that began before the call, and every
+voice provider. An unchanged wait is not repeated. A changed reset time is
+restated once without a speakable channel, and so is the wait on a replacement
+connection whose predecessor already took the notice. "Running again" waits
+until the turn has run for a few seconds, so a release that falls straight back
+says nothing. A turn that then waits for the person's answer or approval ends
+the wait without a notice, because the voice hears that request itself. While
+the chat, a parent chat or the workspace is paused, held work is told as paused,
+without a reset time, and nothing is told as running. Waits for a personal machine's owner and transient provider
+retries are not told. Canonical: `packages/db/src/session-realtime-work-wait.ts`.
+
+A chat whose agent lacks the `privacyFacts` capability may not have its model
+or provider named, so there the voice gets a neutral wording: the work waits,
+any known reset, and whether it continues by itself or needs someone who
+manages the app. Refusals and the error of a delegated turn that failed or was
+cancelled follow the same rule, and causes that read the same
+count as one wait. The choice and every text live in
+`packages/db/src/session-realtime-work-wording.ts`. Notices have numbered
+operation ids, so a sync finds the last one by index and never reads the ledger.
+
+Pinned V3 exposes no provider receipt for either append event, so
 the bridge records provider delivery (`providerAckedAt`) itself: a row fully
 handed to an open event channel counts as delivered once that connection
 stayed healthy (channel open, nothing buffered, transport reporting connected)
