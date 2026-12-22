@@ -450,6 +450,91 @@ product. The Opengeni web app renders its session UI from the same
 `@opengeni/react` components as `SessionApp`. Existing explicit settings keep
 working.
 
+### The chat list beside your own conversation
+
+`SessionListPanel` from `@opengeni/react/session-list` is the web app's own
+chat list for a page that keeps its own navigation, conversation, composer and
+new-chat flow: search in titles and messages, projects, pins, unread and
+running state, subagent rows, rename, archive and delete. It renders under the
+page's `OpenGeniProvider`, makes every call through that provider's client
+(so through your proxy), and shares its live stream.
+
+```tsx
+import { OpenGeniProvider } from "@opengeni/react";
+import { SessionListPanel } from "@opengeni/react/session-list";
+import "@opengeni/react/compiled.css";
+
+<OpenGeniProvider client={client} workspaceId={workspaceId}>
+  <aside style={{ width: 300, height: "100%" }}>
+    <SessionListPanel
+      sessionId={openChatId}
+      onOpenSession={(sessionId) => showChat(sessionId)}
+      onNewSession={({ channelId }) => showNewChat(channelId)}
+      sessionHref={(sessionId) => `/assistant/${sessionId}`}
+      theme="light"
+    />
+  </aside>
+  <YourConversation sessionId={openChatId} />
+</OpenGeniProvider>;
+```
+
+- `client` is an `OpenGeniClient` or `OpenGeniBrowserClient` with your proxy as
+  its `baseUrl`.
+- Your page decides what opening means: `onOpenSession` only asks, and the row
+  is highlighted when the id comes back as `sessionId`. A search result opens
+  its chat, not the message that matched.
+- `sessionId` also marks that chat read while the page is in front. Pass null
+  while the chat isn't on screen, for example on a phone that shows the list.
+- `onNewSession` names the project (`channelId`) when the person pressed "+" on
+  one; pass it on when you create the chat. It also runs, without a project,
+  from the button in an empty list and after the open chat is deleted. The list
+  has no other new-chat button, so your page keeps its own.
+- `sessionHref` gives rows a real address and adds "Copy link".
+- The panel fills its container and scrolls. Menus and dialogs open in a layer
+  on `document.body`, so a drawer doesn't clip them.
+
+Links to the app's other pages, Sites, side-by-side chats and keyboard
+shortcuts are left out. Use `SessionApp` when you want Opengeni's conversation
+and new-chat page too: it always renders its own, its `features` and `slots`
+only hide or add parts, and it loads the whole app.
+
+**Routes.** `createSessionProxyHandler` forwards all of these already. A proxy
+with its own list must forward query strings unchanged (the client rejects a
+page that ignored its filters) and keep the response headers in
+`OPENGENI_BROWSER_RESPONSE_HEADERS`. A refused route never breaks the rest of
+the list. Refused actions stay in the menus, say that they failed and change
+nothing.
+
+| Route | For | Without it |
+| --- | --- | --- |
+| `GET /v1/workspaces/:workspace/sessions` | the list, its pins, counts and title search | no list; the panel offers to try again |
+| `GET /v1/workspaces/:workspace/sessions/:session` | the open chat | it isn't marked read, and its place in a tree of chats isn't followed |
+| `GET /v1/config/client` | live updates | the list and the open chat are polled |
+| `GET /v1/workspaces/:workspace` | live updates | the list and the open chat are polled |
+| `GET /v1/workspaces/:workspace/live-events/stream` | live updates | the list and the open chat are polled |
+| `GET /v1/access/me` | who is looking and what they may do | no Archive; view settings are kept per browser, not per person |
+| `GET /v1/workspaces/:workspace/channels` | projects | every chat is under Default |
+| `GET /v1/workspaces/:workspace/members` | names on colleagues' chats | no names |
+| `GET /v1/workspaces/:workspace/sessions/:session/lineage` | the open chat's parents and subagents | only rows the list already loaded |
+| `GET /v1/workspaces/:workspace/agents/:agent` | the icon of a chat's agent | the chat's own saved icon or initials |
+| `GET /v1/workspaces/:workspace/artifacts/:artifact` | picture avatars | initials |
+| `GET /v1/workspaces/:workspace/artifacts/:artifact/content` | picture avatars | initials |
+| `GET /v1/workspaces/:workspace/session-message-search` | search | search says it is unavailable and offers to try again |
+| `GET /v1/workspaces/:workspace/sessions/:session/events` | search: the messages around a result | the same; allow all three search routes or none |
+| `GET /v1/workspaces/:workspace/sessions/:session/events/:event/message-preview` | search: the text of a result | the same |
+| `PATCH /v1/workspaces/:workspace/sessions/:session` | Rename, Edit profile | the action fails |
+| `DELETE /v1/workspaces/:workspace/sessions/:session` | deleting an archived chat | the action fails |
+| `POST /v1/workspaces/:workspace/sessions/:session/control` | stopping a chat that still runs when it is deleted | that chat isn't deleted |
+| `PUT /v1/workspaces/:workspace/sessions/:session/pin` | Pin | the action fails |
+| `PUT /v1/workspaces/:workspace/sessions/:session/attention` | read and unread | chats stay unread after they are opened |
+| `PUT /v1/workspaces/:workspace/sessions/:session/archive` | Archive | the action fails |
+| `PUT /v1/workspaces/:workspace/sessions/:session/retention` | keeping an archived chat's workspace | the action fails |
+| `PUT /v1/workspaces/:workspace/sessions/:session/channel` | moving a chat to a project | the action fails |
+| `POST /v1/workspaces/:workspace/channels` | creating a project | the action fails |
+| `PATCH /v1/workspaces/:workspace/channels/:channel` | changing a project | the action fails |
+| `DELETE /v1/workspaces/:workspace/channels/:channel` | deleting a project | the action fails |
+| `PUT /v1/workspaces/:workspace/channels/order` | reordering projects | the action fails |
+
 ### Computer connection offers
 
 The agent offers `api:connected-machine` without deciding whether the person is

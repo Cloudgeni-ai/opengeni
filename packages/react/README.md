@@ -188,6 +188,13 @@ separately. Pass `conversationProps` for message rendering and tool renderers,
 `createSession` to create chats through your own endpoint, or `sessionId` /
 `onSessionChange` to control the selection (for example from the URL).
 
+When the page has its own conversation but wants the web app's full chat list
+(search, projects, pins, unread and running state) beside it, render
+`SessionListPanel` from `@opengeni/react/session-list`: it asks your page to
+open or start a chat. See
+[The chat list beside your own conversation](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/embedding.md#the-chat-list-beside-your-own-conversation)
+for the example and the routes a proxy must allow.
+
 Sending returns a scrolled-up reader to the latest message by default. To
 keep their reading position, set `followOwnSend={false}` on `SessionConversation`,
 `SessionConversationView`, `SessionApp`, or `MessageTimeline`. With `OpenGeniChat`,

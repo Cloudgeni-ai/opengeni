@@ -42,6 +42,7 @@ const demoInputs = {
   sessionHistoryImport: resolve(__dirname, "session-history-import.html"),
   embeddedChat: resolve(__dirname, "embedded-chat.html"),
   embeddedMeeting: resolve(__dirname, "embedded-meeting.html"),
+  sessionList: resolve(__dirname, "session-list.html"),
   skills: resolve(__dirname, "skills.html"),
 };
 

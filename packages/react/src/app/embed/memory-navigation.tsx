@@ -38,6 +38,14 @@ export type MemoryNavigationOptions = Readonly<{
   openTab?: (() => Window | null) | undefined;
   /** Called after every in-embed location change. */
   onLocationChange?: ((location: NavigationLocation) => void) | undefined;
+  /**
+   * Takes the person's own in-embed navigations (a click, a search result)
+   * instead of moving there: the host decides, and moves the embed with
+   * `page.assign`.
+   */
+  onNavigate?: ((location: NavigationLocation) => void) | undefined;
+  /** The address an in-embed link shows and opens in a new tab; its own path by default. */
+  linkHref?: ((location: NavigationLocation) => string) | undefined;
 }>;
 
 type Listener = () => void;
@@ -167,7 +175,11 @@ function createMemoryNavigation(options: MemoryNavigationOptions): NavigationHos
     options.onLocationChange?.(next);
   };
 
-  const navigate = async (navigation: NavigateOptions) => commit(target(navigation));
+  const go = (next: NavigationLocation) => {
+    if (options.onNavigate && options.handles(next.pathname)) options.onNavigate(next);
+    else commit(next);
+  };
+  const navigate = async (navigation: NavigateOptions) => go(target(navigation));
 
   const useLocation = () => useSyncExternalStore(subscribe, snapshot, snapshot);
 
@@ -204,7 +216,7 @@ function createMemoryNavigation(options: MemoryNavigationOptions): NavigationHos
         {
           ...anchor,
           ref,
-          href: internal ? next.href : absolute(next.href),
+          href: internal ? (options.linkHref?.(next) ?? next.href) : absolute(next.href),
           target: internal ? linkTarget : "_blank",
           rel: internal ? anchor.rel : "noopener noreferrer",
           "aria-disabled": disabled || undefined,
@@ -224,7 +236,7 @@ function createMemoryNavigation(options: MemoryNavigationOptions): NavigationHos
             }
             if (linkTarget === "_blank") return;
             event.preventDefault();
-            commit(next);
+            go(next);
           },
         },
         typeof children === "function" ? children({ isActive, isTransitioning: false }) : children,
@@ -295,6 +307,11 @@ export function useMemoryNavigation(options: MemoryNavigationOptions): Navigatio
             : void window.open(url, "_blank", "noopener,noreferrer"),
         openTab: () => (latest.current.openTab ?? openBlankTab)(),
         onLocationChange: (location) => latest.current.onLocationChange?.(location),
+        // Whether the host decides is fixed at mount; what it does is read live.
+        ...(options.onNavigate
+          ? { onNavigate: (location) => latest.current.onNavigate?.(location) }
+          : {}),
+        linkHref: (location) => latest.current.linkHref?.(location) ?? location.href,
       }),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- one history per mount
     [],

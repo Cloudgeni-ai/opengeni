@@ -9,6 +9,7 @@ import { appViewerKey } from "../../lib/viewer-key";
 import { useSessionListHintRefresh } from "../../lib/use-session-list-hint-refresh";
 import { useSiteOpenedListener } from "../../lib/site-opened";
 import { useSessionOpenPrefetch } from "../../lib/session-open-prefetch";
+import { useSessionListHost } from "../../lib/session-list-host";
 import { SessionShellSlotsContext } from "./session-shell-slots";
 import { publishSiteSidebarBridge } from "../../lib/site-sidebar-bridge";
 import { useOpenGeni } from "../../../session-context";
@@ -448,6 +449,7 @@ function findSessionTreeNode(
 
 export function SessionList() {
   const windowEvents = useUiEventTarget("window");
+  const listHost = useSessionListHost();
   const rail = useRail();
   const context = useAppContext();
   const { workspaceSessionListEvent, workspaceControlEvent } = useOpenGeni();
@@ -4549,23 +4551,25 @@ export function SessionList() {
                   appsPlacement={appsPlacement ?? undefined}
                   onAppsPlacementChange={shellSlots.onAppsPlacementChange}
                 />
-                <DropdownMenuSeparator />
+                {listHost && !ungroupedShowLess ? null : <DropdownMenuSeparator />}
                 {ungroupedShowLess ? (
                   <DropdownMenuItem onSelect={ungroupedShowLess}>
                     <ChevronsDownUpIcon aria-hidden="true" />
                     Show less
                   </DropdownMenuItem>
                 ) : null}
-                <DropdownMenuItem
-                  onSelect={() =>
-                    void navigate({
-                      to: "/workspaces/$workspaceId/archived",
-                      params: { workspaceId: rail.workspaceId },
-                    })
-                  }
-                >
-                  Archived
-                </DropdownMenuItem>
+                {listHost ? null : (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void navigate({
+                        to: "/workspaces/$workspaceId/archived",
+                        params: { workspaceId: rail.workspaceId },
+                      })
+                    }
+                  >
+                    Archived
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -6034,12 +6038,14 @@ function SessionRow(props: {
   const focusEvents = useUiEventTarget("window");
   const creator = useResolvedCreator(props.session.workspaceId, railRowCreator(props.session));
   const jumpKey = usePinnedJumpKey(props.session.id, props.depth, rail.isMobile);
+  const listHost = useSessionListHost();
   // Resting on the row reads the chat ahead, so it opens with its content.
   const openPrefetch = useSessionOpenPrefetch(
     context.client,
     rail.workspaceId,
     props.session.id,
-    !props.active && !props.nestedInSiteId,
+    // A host's own conversation takes no reads the list starts ahead.
+    !props.active && !props.nestedInSiteId && !listHost,
   );
   const pinnedParentTitles = useContext(PinnedParentTitles);
   const parentTitle =
@@ -6187,7 +6193,9 @@ function SessionRow(props: {
       <ContextMenuTrigger asChild>
         <div className={rowClassName}>
           {lead}
-          {props.nestedInSiteId ? null : <SiteOriginLink session={props.session} compact />}
+          {props.nestedInSiteId || listHost ? null : (
+            <SiteOriginLink session={props.session} compact />
+          )}
           <HoverCard
             openDelay={100}
             closeDelay={80}
@@ -6412,14 +6420,16 @@ function SessionRow(props: {
             Edit profile…
           </ContextMenuItem>
         ) : null}
-        <ContextMenuItem
-          aria-keyshortcuts={copyLinkKeys?.ariaKeys}
-          onSelect={() => void chatOps.copyLink(props.session)}
-        >
-          <LinkIcon className="size-4" />
-          Copy link
-          {copyLinkKeys ? <ContextMenuShortcut>{copyLinkKeys.label}</ContextMenuShortcut> : null}
-        </ContextMenuItem>
+        {listHost && !listHost.sessionHref ? null : (
+          <ContextMenuItem
+            aria-keyshortcuts={copyLinkKeys?.ariaKeys}
+            onSelect={() => void chatOps.copyLink(props.session)}
+          >
+            <LinkIcon className="size-4" />
+            Copy link
+            {copyLinkKeys ? <ContextMenuShortcut>{copyLinkKeys.label}</ContextMenuShortcut> : null}
+          </ContextMenuItem>
+        )}
         {!props.session.archived ? (
           <>
             <ContextMenuItem
@@ -6629,6 +6639,7 @@ function RowActionsMenu({
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
   const openToSide = useOpenToSide(session);
+  const listHost = useSessionListHost();
   // Filing is a root-session concept: the rail groups a whole tree by its
   // root's channel, so children offer no move affordance.
   const canMove = channels.length > 0 && session.parentSessionId === null && !session.archived;
@@ -6680,15 +6691,19 @@ function RowActionsMenu({
           <PencilIcon className="size-4" />
           Rename
         </DropdownMenuItem>
-        <DropdownMenuItem
-          aria-keyshortcuts={copyLinkKeys?.ariaKeys}
-          onSelect={() => void chatOps.copyLink(session)}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <LinkIcon className="size-4" />
-          Copy link
-          {copyLinkKeys ? <DropdownMenuShortcut>{copyLinkKeys.label}</DropdownMenuShortcut> : null}
-        </DropdownMenuItem>
+        {listHost && !listHost.sessionHref ? null : (
+          <DropdownMenuItem
+            aria-keyshortcuts={copyLinkKeys?.ariaKeys}
+            onSelect={() => void chatOps.copyLink(session)}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <LinkIcon className="size-4" />
+            Copy link
+            {copyLinkKeys ? (
+              <DropdownMenuShortcut>{copyLinkKeys.label}</DropdownMenuShortcut>
+            ) : null}
+          </DropdownMenuItem>
+        )}
         {!session.archived ? (
           <>
             <DropdownMenuItem
@@ -6889,7 +6904,7 @@ export function CollapsedSessionsButton() {
   );
 }
 
-function SessionListSkeleton() {
+export function SessionListSkeleton() {
   const skeletonRows = [
     "session-skeleton-1",
     "session-skeleton-2",

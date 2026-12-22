@@ -80,6 +80,10 @@
       "types": "./src/session-app.ts",
       "default": "./src/session-app.ts"
     },
+    "./session-list": {
+      "types": "./src/session-list.ts",
+      "default": "./src/session-list.ts"
+    },
     "./session-ui": {
       "types": "./src/session-ui.ts",
       "default": "./src/session-ui.ts"

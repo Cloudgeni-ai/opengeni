@@ -8,10 +8,14 @@ import {
   settleWorkspaceOperation,
 } from "@opengeni/react/app/lib/workspace-transition";
 
-// The web shell (context.tsx) composes the shared state machine (app-state.tsx).
+// The web shell (context.tsx) composes the shared state machine (app-state.tsx),
+// which shares its chat updates with the chat list (session-updates.ts).
 const contextSource = [
   await Bun.file(`${import.meta.dir}/context.tsx`).text(),
   await Bun.file(`${import.meta.dir}/../../../packages/react/src/app/app-state.tsx`).text(),
+  await Bun.file(
+    `${import.meta.dir}/../../../packages/react/src/app/lib/session-updates.ts`,
+  ).text(),
 ].join("\n");
 const sessionListSource = await Bun.file(
   `${import.meta.dir}/../../../packages/react/src/app/components/rail/session-list.tsx`,
@@ -175,9 +179,9 @@ describe("principal transition contract", () => {
         "async function updateWorkspaceSettings(",
         "async function setWorkspaceDefaultRig(",
       ),
-      sourceBetween("async function setWorkspaceDefaultRig(", "async function updateSessionTitle("),
+      sourceBetween("async function setWorkspaceDefaultRig(", "createSessionUpdates({"),
       sourceBetween("async function updateSessionTitle(", "async function updateSessionPin("),
-      sourceBetween("async function updateSessionPin(", "async function deleteWorkspace("),
+      sourceBetween("async function updateSessionPin(", "return { updateSessionTitle"),
       sourceBetween("async function deleteWorkspace(", "const refreshGitHub"),
     ];
     for (const section of sections) {

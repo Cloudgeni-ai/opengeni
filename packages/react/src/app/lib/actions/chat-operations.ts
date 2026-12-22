@@ -8,6 +8,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { sessionDisplayTitle, type SessionListRow } from "../../../session-list-model";
 import { useAppContext } from "../../app-context";
 import { usePage } from "../navigation";
+import { useSessionListHost } from "../session-list-host";
 import { applySessionArchiveProjection } from "../session-pagination";
 import { notifySessionListChanged } from "../session-list-invalidation";
 import { toast } from "../toast";
@@ -32,10 +33,14 @@ export function chatPath(chat: Pick<SessionListRow, "id" | "workspaceId">): stri
 export function useChatOperations(): ChatOperations {
   const context = useAppContext();
   const page = usePage();
+  const sessionHref = useSessionListHost()?.sessionHref;
   const archiving = useRef(new Set<string>());
   const linkTo = useCallback(
-    (chat: Pick<SessionListRow, "id" | "workspaceId">) => `${page.origin()}${chatPath(chat)}`,
-    [page],
+    (chat: Pick<SessionListRow, "id" | "workspaceId">) =>
+      sessionHref
+        ? new URL(sessionHref(chat.id), document.baseURI).toString()
+        : `${page.origin()}${chatPath(chat)}`,
+    [page, sessionHref],
   );
   const copyLink = useCallback(
     (chat: Pick<SessionListRow, "id" | "workspaceId">) => copyLinkWithToast(linkTo(chat)),
