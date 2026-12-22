@@ -1106,24 +1106,10 @@ function backendIdentity(
     : undefined;
 }
 
-/**
- * ONE stable session-shaped object the SDK binds to. Every method re-reads the
- * pointer, resolves the active backend (cached by epoch), and dispatches. A
- * stale-epoch fence (the pointer moved mid-op) re-resolves and retries.
- *
- * The proxy implements ALL of the consumed surface so the SDK (which binds method
- * presence ONCE) always sees `exec`/`readFile`/`resolveExposedPort`/… present. If
- * the CURRENTLY-active backend lacks a method, the proxy applies the natural
- * fallback (`exec`→`execCommand`) or throws `RoutingUnsupportedError` — degrade is
- * a value, not a crash.
- *
- * `state` is a STABLE getter so a consumer reading `session.state` (channel-a's
- * `readInstanceId`, the docker-network decoration) gets a coherent snapshot of the
- * currently-active backend without a method call.
- */
-export class RoutingSandboxSession implements RoutableBackendSession {
-  private readonly deps: RoutingSandboxSessionDeps;
-  private readonly maxFenceRetries: number;
+/** Which machine a call runs on now, and what happens when that changes. @internal */
+class RoutingRoutes {
+  protected readonly deps: RoutingSandboxSessionDeps;
+  protected readonly maxFenceRetries: number;
   private boundWorkspaceRoot: string | null;
   private boundActiveRoute: ActivePointer | null = null;
   // The resolved-backend cache. Keyed by the FULL pointer tuple
@@ -1137,26 +1123,26 @@ export class RoutingSandboxSession implements RoutableBackendSession {
   // op re-resolves (and, for a null id, re-resolves the session HOME).
   private cachedEpoch: number | undefined;
   private cachedSandboxId: string | null | undefined;
-  private cached: ResolvedActiveBackend | undefined;
+  protected cached: ResolvedActiveBackend | undefined;
   private readonly homeResolutions = new Map<number, Promise<ResolvedActiveBackend>>();
   // The last-resolved backend, exposed via the `state` getter (a method-free read
   // of the active backend's `state`). Updated on every resolve.
-  private lastResolved: ResolvedActiveBackend | undefined;
+  protected lastResolved: ResolvedActiveBackend | undefined;
   // The first backend this proxy resolved (a lazy turn's first real box).
   private firstResolved: ResolvedActiveBackend | undefined;
   /** Claimed synchronously before the first dispatch awaits, so concurrent
    * callers cannot emit duplicate first-operation observations. */
-  private firstOperationClaimed = false;
+  protected firstOperationClaimed = false;
   /** Provider session ids are scoped to one backend instance. Each entry copies
    * that exact resolved route so pointer movement can never redirect stdin,
    * polling, or process-group helpers to another box. */
-  private readonly retainedProcesses = new Map<number, RetainedProcessRecord>();
+  protected readonly retainedProcesses = new Map<number, RetainedProcessRecord>();
   /** Private cleanup follows the exact recipient, never the current route. */
-  private readonly secretScopes = new Map<RoutableBackendSession, Set<string>>();
+  protected readonly secretScopes = new Map<RoutableBackendSession, Set<string>>();
   /** Attempt scopes already told that this sandbox could not receive a profile. */
-  private readonly profileDeliveryNoted = new Set<string>();
-  private readonly processControlReads = new Map<number, SharedProcessRead>();
-  private readonly commandOwnerBackends = new Set<RoutableBackendSession>();
+  protected readonly profileDeliveryNoted = new Set<string>();
+  protected readonly processControlReads = new Map<number, SharedProcessRead>();
+  protected readonly commandOwnerBackends = new Set<RoutableBackendSession>();
   /** Every backend whose settled op-stream results may still need a final ack.
    * Keep old epoch targets too: a mid-turn swap must not orphan the machine the
    * previous command actually ran on. */
@@ -1245,7 +1231,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
    * cached backend; if it moved (a swap) we re-resolve and update the cache. This
    * is THE per-call re-read that makes a mid-turn swap land on the next op.
    */
-  private async resolve(
+  protected async resolve(
     remainingFenceRetries = this.maxFenceRetries,
   ): Promise<ResolvedActiveBackend> {
     const resolved = await resolveRoutedCallRoute(() => this.resolveRoute(remainingFenceRetries));
@@ -1379,7 +1365,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     return routed;
   }
 
-  private invalidate(backend: ResolvedActiveBackend): void {
+  protected invalidate(backend: ResolvedActiveBackend): void {
     this.cachedEpoch = undefined;
     this.cachedSandboxId = undefined;
     this.cached = undefined;
@@ -1391,8 +1377,271 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       kind: backend.kind,
     });
   }
+}
 
-  private registerRetainedProcess(
+/** Calls the resolved machine once: admission, timing and what a fault means. @internal */
+class RoutingProviderCalls extends RoutingRoutes {
+  /**
+   * Run one complete routed operation, timed when the routed-operation
+   * observer is set or it belongs to a timed tool call. Untimed, it runs
+   * exactly as before. The timing never affects the operation.
+   */
+  protected async observeRoutedOperation<T>(
+    op: string,
+    backend: string | undefined,
+    operation: (timing: RoutingSandboxFirstOperationTiming | undefined) => Promise<T>,
+  ): Promise<T> {
+    let callTiming: RoutedSandboxOperationTiming | undefined;
+    try {
+      callTiming = openRoutedSandboxOperation();
+    } catch {
+      callTiming = undefined;
+    }
+    if (!this.deps.onRoutedOperation && !callTiming) return await operation(undefined);
+    const timing: RoutingSandboxFirstOperationTiming = {
+      phases: {},
+      ...(backend ? { backend } : {}),
+    };
+    const startedAt = performance.now();
+    let outcome: RoutingSandboxPhaseOutcome = "failed";
+    try {
+      const result = callTiming
+        ? await callTiming.run(async () => await operation(timing))
+        : await operation(timing);
+      outcome = "completed";
+      return result;
+    } catch (error) {
+      if (isReadOnlyPathProbeMiss(op, error) || isCallerPathRejection(op, error)) {
+        outcome = "completed";
+      }
+      throw error;
+    } finally {
+      this.reportRoutedOperation(op, outcome, performance.now() - startedAt, timing, callTiming);
+    }
+  }
+
+  /** Diagnostics for one complete routed operation; never affects it. */
+  private reportRoutedOperation(
+    op: string,
+    outcome: RoutingSandboxPhaseOutcome,
+    elapsedMs: number,
+    timing: RoutingSandboxFirstOperationTiming,
+    callTiming: RoutedSandboxOperationTiming | undefined,
+  ): void {
+    const durationMs = Math.max(0, elapsedMs);
+    if (callTiming) {
+      const phasesMs: Partial<Record<Exclude<ToolCallSandboxPhase, "other">, number>> = {};
+      try {
+        for (const [phase, observed] of Object.entries(timing.phases) as Array<
+          [RoutingSandboxFirstOperationPhase, RoutingSandboxFirstOperationPhaseObservation]
+        >) {
+          const name = TOOL_CALL_SANDBOX_PHASE[phase];
+          if (name) phasesMs[name] = (phasesMs[name] ?? 0) + observed.durationMs;
+        }
+      } catch {
+        // Diagnostics never participate in routing or settlement authority.
+      }
+      // Always closed, so the call's busy time never stays open.
+      try {
+        callTiming.close({ durationMs, phasesMs });
+      } catch {
+        // Diagnostics never participate in routing or settlement authority.
+      }
+    }
+    try {
+      this.deps.onRoutedOperation?.({
+        op,
+        outcome,
+        durationMs,
+        phases: timing.phases,
+        ...(timing.backend ? { backend: timing.backend } : {}),
+      });
+    } catch {
+      // Diagnostics never participate in routing or settlement authority.
+    }
+  }
+
+  /**
+   * Admit a mutating dispatch's provider call before its durable admission,
+   * so a backoff or a refusal never holds an open admission row and a refused
+   * call writes none. Without a budget (or for a non-mutating dispatch) the
+   * call is admitted where it is made, as before.
+   */
+  protected async withEarlyProviderCallAdmission<T>(
+    op: string | null,
+    run: (earlyAdmission: EarlyProviderCallAdmission | undefined) => Promise<T>,
+  ): Promise<T> {
+    const admitted = op === null ? null : await this.admitProviderCall(op);
+    if (!admitted) return await run(undefined);
+    let settle: RoutingSandboxProviderCallSettle | undefined = admitted;
+    try {
+      return await run({
+        take: () => {
+          const taken = settle;
+          settle = undefined;
+          return taken;
+        },
+      });
+    } finally {
+      // A no-op once the provider call settled it.
+      admitted("not_dispatched");
+    }
+  }
+
+  /** Admit one provider call through the request's budget, if it has one. A
+   * call made while an enclosing durable admission is open does not back off. */
+  private async admitProviderCall(op: string): Promise<RoutingSandboxProviderCallSettle | null> {
+    const admit = this.deps.admitProviderCall;
+    if (!admit) return null;
+    return openMutationAdmission.getStore() ? await admit(op, { backoff: false }) : await admit(op);
+  }
+
+  /** Admit one physical provider call that does not go through
+   * {@link invokeProviderOperation} (process cancellation and capture helpers),
+   * so a direct request's budget counts and bounds it too. */
+  protected async withProviderCallAdmission<T>(op: string, fn: () => Promise<T>): Promise<T> {
+    const settle = await this.admitProviderCall(op);
+    let outcome: RoutingSandboxOperationObservation["outcome"] | "not_dispatched" =
+      "not_dispatched";
+    try {
+      // The request may have stopped after this call was admitted: then it
+      // never reaches the provider, and its failure count starts here.
+      settle?.start?.();
+      outcome = "failed";
+      const result = await fn();
+      outcome = "ok";
+      return result;
+    } finally {
+      try {
+        settle?.(outcome);
+      } catch {
+        // Admission bookkeeping never changes the provider result.
+      }
+    }
+  }
+
+  protected observeCaptureWait(
+    op: string,
+    backend: ResolvedActiveBackend,
+    captureWaitStage: "admission" | "provider",
+    observation: RoutingSandboxWaitObservation,
+  ): void {
+    try {
+      this.deps.onCaptureWait?.({
+        backend: backend.kind,
+        op,
+        outcome: observation.outcome === "completed" ? "ok" : "failed",
+        durationMs: observation.durationMs,
+        captureWaitStage,
+      });
+    } catch {
+      // Capture admission and provider execution never depend on telemetry.
+    }
+  }
+
+  protected async invokeProviderOperation<T>(
+    op: string,
+    backend: ResolvedActiveBackend,
+    fn: () => Promise<T>,
+    onCaptureWait?: (observation: RoutingSandboxWaitObservation) => void,
+    admitted?: RoutingSandboxProviderCallSettle,
+  ): Promise<T> {
+    // Admission runs before the call is timed or observed: a refused call
+    // never reached the provider and is no provider failure. A mutating
+    // dispatch was admitted before its durable admission already.
+    const settleAdmission = admitted ?? (await this.admitProviderCall(op));
+    const startedAt = performance.now();
+    let outcome: RoutingSandboxOperationObservation["outcome"] = "failed";
+    let materializationFailureReason: MaterializationFailureReason | undefined;
+    // Until the gate opens the call has not been dispatched: a call stopped
+    // while it waits (or refused at `start`) never reached the provider.
+    let dispatched = false;
+    let refused = false;
+    // The call starts once the provider gate is open (it may have waited
+    // behind a capture): it is counted against the failures from then, and
+    // refused there if its request stopped in the meantime.
+    const dispatch = async (): Promise<T> => {
+      try {
+        settleAdmission?.start?.();
+      } catch (error) {
+        refused = true;
+        throw error;
+      }
+      dispatched = true;
+      return await fn();
+    };
+    try {
+      const result = await withSandboxProviderOperation(
+        backend.session,
+        dispatch,
+        onCaptureWait,
+        settleAdmission?.signal,
+      );
+      outcome = "ok";
+      return result;
+    } catch (error) {
+      if (!dispatched) refused = true;
+      if (refused) throw error;
+      retainTypedMutationUncertainty(error);
+      materializationFailureReason = materializationVerificationDiagnostic(error)?.reason;
+      if (isReadOnlyPathProbeMiss(op, error)) {
+        outcome = "not_found";
+      } else if (isCallerPathRejection(op, error)) {
+        outcome = "rejected";
+      }
+      throw error;
+    } finally {
+      try {
+        settleAdmission?.(refused ? "not_dispatched" : outcome);
+      } catch {
+        // Admission bookkeeping never changes the provider result.
+      }
+      // A refused call never reached the provider: it is no provider outcome.
+      if (!refused) {
+        try {
+          this.deps.onOperation?.({
+            backend: backend.kind,
+            op,
+            outcome,
+            durationMs: Math.max(0, performance.now() - startedAt),
+            ...(materializationFailureReason ? { materializationFailureReason } : {}),
+          });
+        } catch {
+          // Telemetry is never part of provider or durable-settlement authority.
+        }
+      }
+    }
+  }
+
+  /**
+   * The failure-visibility boundary for the `exec_command` SDK capability tool — the
+   * dominant fault surface, and the one whose thrown `SelfhostedControlError` reaches
+   * the model wrapped by the SDK's generic tool-error function as
+   * "…Please try again. Error: …" — actively wrong for a machine that is offline, a
+   * consent that is not granted, or an oversized reply. Since the SDK closure-captures
+   * its `errorFunction` (there is no seam to attach one to its internally-built tools),
+   * we render the fault into the doctrine's four fields HERE and return it as the
+   * tool's string result — legible, in-band, and free of the misleading wrapper.
+   * (`apply_patch` already surfaces `error.message` via the SDK's own catch; the
+   * skills / `view_image` tools consume their session methods internally, so they are
+   * rendered elsewhere or left to their own SDK renderers — not this string boundary.)
+   *
+   * A FENCE error is re-thrown, NEVER rendered: `dispatch` already retries it against
+   * a re-resolved backend, and a fence that escapes retries is a routing condition the
+   * turn handles, not a model-facing fault. Any non-selfhosted error (a Modal fault, a
+   * `RoutingUnsupportedError`) is re-thrown unchanged.
+   */
+  protected renderSelfhostedFaultOrThrow(error: unknown, backendKind?: string): string {
+    if (error instanceof SelfhostedControlError && !error.fenced) {
+      return renderSelfhostedFault(error, selfhostedFaultContext(backendKind));
+    }
+    throw error;
+  }
+}
+
+/** Commands that keep running after the call that started them, and the record of who owns them. @internal */
+class RoutingRetainedProcesses extends RoutingProviderCalls {
+  protected registerRetainedProcess(
     process: RoutingRetainedProcess,
     backend: ResolvedActiveBackend,
   ): RetainedProcessRecord {
@@ -1435,7 +1684,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     );
   }
 
-  private retainedProcess(providerSessionId: number): RetainedProcessRecord {
+  protected retainedProcess(providerSessionId: number): RetainedProcessRecord {
     const retained = this.retainedProcesses.get(providerSessionId);
     if (!retained) throw new RoutingRetainedProcessNotFoundError(providerSessionId);
     return retained;
@@ -1450,7 +1699,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     this.bindDurableRetainedProcess(input, this.deps.defaultResolved);
   }
 
-  private bindDurableRetainedProcess(
+  protected bindDurableRetainedProcess(
     input: RoutingRetainedProcessAdoption,
     seed: ResolvedActiveBackend | undefined,
   ): void {
@@ -1503,7 +1752,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     });
   }
 
-  private async ensureParentPromotion(record: RetainedProcessRecord): Promise<void> {
+  protected async ensureParentPromotion(record: RetainedProcessRecord): Promise<void> {
     if (record.durable) return;
     const pending = record.pendingParentPromotion;
     if (!pending || !this.deps.afterMutation) {
@@ -1527,7 +1776,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     if (pending.result !== undefined) await this.captureRetainedOutput(record, pending.result);
   }
 
-  private confirmDurableRejectedPromotion(
+  protected confirmDurableRejectedPromotion(
     record: RetainedProcessRecord,
     result: RoutingMutationSettlementResult,
   ): void {
@@ -1545,7 +1794,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     record.durable = true;
   }
 
-  private async settleRetainedProcess(
+  protected async settleRetainedProcess(
     record: RetainedProcessRecord,
     proof: RoutingRetainedProcessTerminalProof,
     result: string,
@@ -1616,7 +1865,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     return record.pendingTerminal;
   }
 
-  private async flushPendingProcessMutation(
+  protected async flushPendingProcessMutation(
     record: RetainedProcessRecord,
     snapshot?: ProcessReadSnapshot,
   ): Promise<string | null> {
@@ -1664,7 +1913,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     return null;
   }
 
-  private async dispatchProcessMutation(args: unknown): Promise<string> {
+  protected async dispatchProcessMutation(args: unknown): Promise<string> {
     return await this.observeRoutedOperation(
       "writeStdin",
       this.retainedProcessBackendKind(args),
@@ -1864,7 +2113,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     return result;
   }
 
-  private async dispatchProcessControl(
+  protected async dispatchProcessControl(
     args: unknown,
     modelVisible = false,
     onPage?: ProcessReadSnapshot,
@@ -1996,7 +2245,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     return result;
   }
 
-  private async captureRetainedOutput(
+  protected async captureRetainedOutput(
     record: RetainedProcessRecord,
     result?: unknown,
   ): Promise<void> {
@@ -2107,7 +2356,10 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       delete record.pendingProviderReceipt;
     }
   }
+}
 
+/** Runs one operation on the resolved machine, again after a move or a lost machine when that is safe. @internal */
+class RoutingDispatch extends RoutingRetainedProcesses {
   /**
    * Dispatch an op to the currently-active backend, retrying on a stale-epoch
    * fence. The sequence per attempt:
@@ -2119,7 +2371,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
    * A non-fence error propagates immediately (it is a real op failure, not a swap
    * race).
    */
-  private async dispatch<T>(
+  protected async dispatch<T>(
     op: string,
     mutatesWorkspace: boolean,
     fn: (session: RoutableBackendSession, backend: ResolvedActiveBackend) => Promise<T>,
@@ -2148,145 +2400,6 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       const track = mutatesWorkspace ? this.deps.trackWorkspaceMutation : undefined;
       return track ? await track(dispatchOnce) : await dispatchOnce();
     });
-  }
-
-  /**
-   * Run one complete routed operation, timed when the routed-operation
-   * observer is set or it belongs to a timed tool call. Untimed, it runs
-   * exactly as before. The timing never affects the operation.
-   */
-  private async observeRoutedOperation<T>(
-    op: string,
-    backend: string | undefined,
-    operation: (timing: RoutingSandboxFirstOperationTiming | undefined) => Promise<T>,
-  ): Promise<T> {
-    let callTiming: RoutedSandboxOperationTiming | undefined;
-    try {
-      callTiming = openRoutedSandboxOperation();
-    } catch {
-      callTiming = undefined;
-    }
-    if (!this.deps.onRoutedOperation && !callTiming) return await operation(undefined);
-    const timing: RoutingSandboxFirstOperationTiming = {
-      phases: {},
-      ...(backend ? { backend } : {}),
-    };
-    const startedAt = performance.now();
-    let outcome: RoutingSandboxPhaseOutcome = "failed";
-    try {
-      const result = callTiming
-        ? await callTiming.run(async () => await operation(timing))
-        : await operation(timing);
-      outcome = "completed";
-      return result;
-    } catch (error) {
-      if (isReadOnlyPathProbeMiss(op, error) || isCallerPathRejection(op, error)) {
-        outcome = "completed";
-      }
-      throw error;
-    } finally {
-      this.reportRoutedOperation(op, outcome, performance.now() - startedAt, timing, callTiming);
-    }
-  }
-
-  /** Diagnostics for one complete routed operation; never affects it. */
-  private reportRoutedOperation(
-    op: string,
-    outcome: RoutingSandboxPhaseOutcome,
-    elapsedMs: number,
-    timing: RoutingSandboxFirstOperationTiming,
-    callTiming: RoutedSandboxOperationTiming | undefined,
-  ): void {
-    const durationMs = Math.max(0, elapsedMs);
-    if (callTiming) {
-      const phasesMs: Partial<Record<Exclude<ToolCallSandboxPhase, "other">, number>> = {};
-      try {
-        for (const [phase, observed] of Object.entries(timing.phases) as Array<
-          [RoutingSandboxFirstOperationPhase, RoutingSandboxFirstOperationPhaseObservation]
-        >) {
-          const name = TOOL_CALL_SANDBOX_PHASE[phase];
-          if (name) phasesMs[name] = (phasesMs[name] ?? 0) + observed.durationMs;
-        }
-      } catch {
-        // Diagnostics never participate in routing or settlement authority.
-      }
-      // Always closed, so the call's busy time never stays open.
-      try {
-        callTiming.close({ durationMs, phasesMs });
-      } catch {
-        // Diagnostics never participate in routing or settlement authority.
-      }
-    }
-    try {
-      this.deps.onRoutedOperation?.({
-        op,
-        outcome,
-        durationMs,
-        phases: timing.phases,
-        ...(timing.backend ? { backend: timing.backend } : {}),
-      });
-    } catch {
-      // Diagnostics never participate in routing or settlement authority.
-    }
-  }
-
-  /**
-   * Admit a mutating dispatch's provider call before its durable admission,
-   * so a backoff or a refusal never holds an open admission row and a refused
-   * call writes none. Without a budget (or for a non-mutating dispatch) the
-   * call is admitted where it is made, as before.
-   */
-  private async withEarlyProviderCallAdmission<T>(
-    op: string | null,
-    run: (earlyAdmission: EarlyProviderCallAdmission | undefined) => Promise<T>,
-  ): Promise<T> {
-    const admitted = op === null ? null : await this.admitProviderCall(op);
-    if (!admitted) return await run(undefined);
-    let settle: RoutingSandboxProviderCallSettle | undefined = admitted;
-    try {
-      return await run({
-        take: () => {
-          const taken = settle;
-          settle = undefined;
-          return taken;
-        },
-      });
-    } finally {
-      // A no-op once the provider call settled it.
-      admitted("not_dispatched");
-    }
-  }
-
-  /** Admit one provider call through the request's budget, if it has one. A
-   * call made while an enclosing durable admission is open does not back off. */
-  private async admitProviderCall(op: string): Promise<RoutingSandboxProviderCallSettle | null> {
-    const admit = this.deps.admitProviderCall;
-    if (!admit) return null;
-    return openMutationAdmission.getStore() ? await admit(op, { backoff: false }) : await admit(op);
-  }
-
-  /** Admit one physical provider call that does not go through
-   * {@link invokeProviderOperation} (process cancellation and capture helpers),
-   * so a direct request's budget counts and bounds it too. */
-  private async withProviderCallAdmission<T>(op: string, fn: () => Promise<T>): Promise<T> {
-    const settle = await this.admitProviderCall(op);
-    let outcome: RoutingSandboxOperationObservation["outcome"] | "not_dispatched" =
-      "not_dispatched";
-    try {
-      // The request may have stopped after this call was admitted: then it
-      // never reaches the provider, and its failure count starts here.
-      settle?.start?.();
-      outcome = "failed";
-      const result = await fn();
-      outcome = "ok";
-      return result;
-    } finally {
-      try {
-        settle?.(outcome);
-      } catch {
-        // Admission bookkeeping never changes the provider result.
-      }
-    }
   }
 
   private async dispatchObserved<T>(
@@ -2883,125 +2996,10 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     // caller (turn) backs off — never loop forever.
     throw lastError ?? new Error(`routing op "${op}" exhausted fence retries`);
   }
+}
 
-  private observeCaptureWait(
-    op: string,
-    backend: ResolvedActiveBackend,
-    captureWaitStage: "admission" | "provider",
-    observation: RoutingSandboxWaitObservation,
-  ): void {
-    try {
-      this.deps.onCaptureWait?.({
-        backend: backend.kind,
-        op,
-        outcome: observation.outcome === "completed" ? "ok" : "failed",
-        durationMs: observation.durationMs,
-        captureWaitStage,
-      });
-    } catch {
-      // Capture admission and provider execution never depend on telemetry.
-    }
-  }
-
-  private async invokeProviderOperation<T>(
-    op: string,
-    backend: ResolvedActiveBackend,
-    fn: () => Promise<T>,
-    onCaptureWait?: (observation: RoutingSandboxWaitObservation) => void,
-    admitted?: RoutingSandboxProviderCallSettle,
-  ): Promise<T> {
-    // Admission runs before the call is timed or observed: a refused call
-    // never reached the provider and is no provider failure. A mutating
-    // dispatch was admitted before its durable admission already.
-    const settleAdmission = admitted ?? (await this.admitProviderCall(op));
-    const startedAt = performance.now();
-    let outcome: RoutingSandboxOperationObservation["outcome"] = "failed";
-    let materializationFailureReason: MaterializationFailureReason | undefined;
-    // Until the gate opens the call has not been dispatched: a call stopped
-    // while it waits (or refused at `start`) never reached the provider.
-    let dispatched = false;
-    let refused = false;
-    // The call starts once the provider gate is open (it may have waited
-    // behind a capture): it is counted against the failures from then, and
-    // refused there if its request stopped in the meantime.
-    const dispatch = async (): Promise<T> => {
-      try {
-        settleAdmission?.start?.();
-      } catch (error) {
-        refused = true;
-        throw error;
-      }
-      dispatched = true;
-      return await fn();
-    };
-    try {
-      const result = await withSandboxProviderOperation(
-        backend.session,
-        dispatch,
-        onCaptureWait,
-        settleAdmission?.signal,
-      );
-      outcome = "ok";
-      return result;
-    } catch (error) {
-      if (!dispatched) refused = true;
-      if (refused) throw error;
-      retainTypedMutationUncertainty(error);
-      materializationFailureReason = materializationVerificationDiagnostic(error)?.reason;
-      if (isReadOnlyPathProbeMiss(op, error)) {
-        outcome = "not_found";
-      } else if (isCallerPathRejection(op, error)) {
-        outcome = "rejected";
-      }
-      throw error;
-    } finally {
-      try {
-        settleAdmission?.(refused ? "not_dispatched" : outcome);
-      } catch {
-        // Admission bookkeeping never changes the provider result.
-      }
-      // A refused call never reached the provider: it is no provider outcome.
-      if (!refused) {
-        try {
-          this.deps.onOperation?.({
-            backend: backend.kind,
-            op,
-            outcome,
-            durationMs: Math.max(0, performance.now() - startedAt),
-            ...(materializationFailureReason ? { materializationFailureReason } : {}),
-          });
-        } catch {
-          // Telemetry is never part of provider or durable-settlement authority.
-        }
-      }
-    }
-  }
-
-  /**
-   * The failure-visibility boundary for the `exec_command` SDK capability tool — the
-   * dominant fault surface, and the one whose thrown `SelfhostedControlError` reaches
-   * the model wrapped by the SDK's generic tool-error function as
-   * "…Please try again. Error: …" — actively wrong for a machine that is offline, a
-   * consent that is not granted, or an oversized reply. Since the SDK closure-captures
-   * its `errorFunction` (there is no seam to attach one to its internally-built tools),
-   * we render the fault into the doctrine's four fields HERE and return it as the
-   * tool's string result — legible, in-band, and free of the misleading wrapper.
-   * (`apply_patch` already surfaces `error.message` via the SDK's own catch; the
-   * skills / `view_image` tools consume their session methods internally, so they are
-   * rendered elsewhere or left to their own SDK renderers — not this string boundary.)
-   *
-   * A FENCE error is re-thrown, NEVER rendered: `dispatch` already retries it against
-   * a re-resolved backend, and a fence that escapes retries is a routing condition the
-   * turn handles, not a model-facing fault. Any non-selfhosted error (a Modal fault, a
-   * `RoutingUnsupportedError`) is re-thrown unchanged.
-   */
-  private renderSelfhostedFaultOrThrow(error: unknown, backendKind?: string): string {
-    if (error instanceof SelfhostedControlError && !error.fenced) {
-      return renderSelfhostedFault(error, selfhostedFaultContext(backendKind));
-    }
-    throw error;
-  }
-
+/** Starts commands, talks to them and stops them. @internal */
+class RoutingCommands extends RoutingDispatch {
   // ── The forwarded structural surface ──────────────────────────────────────
   // Every method is PRESENT on the proxy (the SDK binds presence once) and
   // dispatches to the active backend at call-time. A missing backend method
@@ -3052,7 +3050,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     return await this.execRetainedJobOnBackend(args, undefined, options);
   }
 
-  private async execRetainedJobOnBackend(
+  protected async execRetainedJobOnBackend(
     args: ChannelAExecArgs,
     pinnedBackend?: ResolvedActiveBackend,
     options?: WorkspaceTransferJobOptions,
@@ -3105,7 +3103,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     return await this.execSynchronousOnBackend(args, runner);
   }
 
-  private async execSynchronousOnBackend(
+  protected async execSynchronousOnBackend(
     args: ChannelAExecArgs,
     runner: SynchronousCommandRunner,
     pinnedBackend?: ResolvedActiveBackend,
@@ -3773,7 +3771,24 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       await session.cancelPendingExecCommand();
     });
   }
+}
 
+/**
+ * ONE stable session-shaped object the SDK binds to. Every method re-reads the
+ * pointer, resolves the active backend (cached by epoch), and dispatches. A
+ * stale-epoch fence (the pointer moved mid-op) re-resolves and retries.
+ *
+ * The proxy implements ALL of the consumed surface so the SDK (which binds method
+ * presence ONCE) always sees `exec`/`readFile`/`resolveExposedPort`/… present. If
+ * the CURRENTLY-active backend lacks a method, the proxy applies the natural
+ * fallback (`exec`→`execCommand`) or throws `RoutingUnsupportedError` — degrade is
+ * a value, not a crash.
+ *
+ * `state` is a STABLE getter so a consumer reading `session.state` (channel-a's
+ * `readInstanceId`, the docker-network decoration) gets a coherent snapshot of the
+ * currently-active backend without a method call.
+ */
+export class RoutingSandboxSession extends RoutingCommands implements RoutableBackendSession {
   async readFile(args: unknown): Promise<string | Uint8Array> {
     return this.dispatch("readFile", false, async (s) => {
       if (!s.readFile) {

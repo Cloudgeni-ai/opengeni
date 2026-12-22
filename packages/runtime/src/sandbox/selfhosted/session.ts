@@ -688,63 +688,41 @@ type RetainedOpStreamOutput = {
   completed?: RemoteOperationObservation;
 };
 
-/**
- * A live selfhosted session — the structural `SandboxSessionLike` surface over a
- * `ControlRpc`. Mirrors Modal's session shape so Channel-A and viewer surfaces
- * consume it unchanged.
- */
-export class SelfhostedSession {
+/** Sends operations to a connected machine: which agent answers, what it supports, and whether a call may still start. @internal */
+class SelfhostedCalls {
   /** "compute" for a compute sandbox's agent session (a subclass). */
   readonly backendId: "selfhosted" | "compute" = "selfhosted";
   readonly workspaceId: string;
   readonly controlWorkspaceId: string;
   readonly agentId: string;
-  private readonly controlRpc: ControlRpc;
+  protected readonly controlRpc: ControlRpc;
   /** Attempt scopes this session wrote `{{secretfile:…}}` files under. */
-  private readonly secretScopes = new Set<string>();
-  private readonly relay: SelfhostedRelayConfig;
-  private readonly terminalScopeId: string;
-  private readonly epoch: number;
-  private readonly timeoutMs: number;
+  protected readonly secretScopes = new Set<string>();
+  protected readonly relay: SelfhostedRelayConfig;
+  protected readonly terminalScopeId: string;
+  protected readonly epoch: number;
+  protected readonly timeoutMs: number;
   /** The exec process deadline (0 = none; omission is legacy embedding behavior). */
-  private readonly execTimeoutMs: number | undefined;
+  protected readonly execTimeoutMs: number | undefined;
   private readonly retryClock: SelfhostedRetryClock;
   private readonly onOp: SelfhostedOpObserver | undefined;
   private readonly subject: string;
   /** Command clients are admission-snapshot-bound. Keep them through the turn-end
    * durability hook; never retarget an already-admitted operation on reconnect. */
-  private readonly opStreamClients = new Map<string, OpStreamExecClient>();
-  private readonly inFlightOpStreamClients = new Map<string, OpStreamExecClient>();
+  protected readonly opStreamClients = new Map<string, OpStreamExecClient>();
+  protected readonly inFlightOpStreamClients = new Map<string, OpStreamExecClient>();
   /** Each command of this session from its op id's mint until it settles. A
    *  cancel aborts its entry: admission (which may wait for a box's recovery)
    *  ends at once, and no later admission of it, after a start that reached
    *  no agent, is made. */
-  private readonly commandsStopping = new Map<string, AbortController>();
-  private readonly inFlightOpStreamOutput = new Map<string, RetainedOpStreamOutput>();
-  private readonly ownedCommandReaders = new Map<string, () => Promise<void>>();
-  private readonly commandRefreshes = new Map<string, Promise<void>>();
-
-  /** Attach only to operations adopted by this exact live session. Output and
-   * terminal settlement are durable control work, never model observation. */
-  async refreshOwnedCommand(commandId: string): Promise<boolean> {
-    const read = this.ownedCommandReaders.get(commandId);
-    if (!read) return false;
-    let pending = this.commandRefreshes.get(commandId);
-    if (!pending) {
-      pending = read();
-      this.commandRefreshes.set(commandId, pending);
-    }
-    try {
-      await pending;
-    } finally {
-      if (this.commandRefreshes.get(commandId) === pending) this.commandRefreshes.delete(commandId);
-    }
-    return true;
-  }
-  private readonly defaultOpStreamClient: OpStreamExecClient | undefined;
+  protected readonly commandsStopping = new Map<string, AbortController>();
+  protected readonly inFlightOpStreamOutput = new Map<string, RetainedOpStreamOutput>();
+  protected readonly ownedCommandReaders = new Map<string, () => Promise<void>>();
+  protected readonly commandRefreshes = new Map<string, Promise<void>>();
+  protected readonly defaultOpStreamClient: OpStreamExecClient | undefined;
   /** Exact host-native root bound for this session/attempt. */
   readonly workspaceRoot: string;
-  private readonly transientExecEnvironment:
+  protected readonly transientExecEnvironment:
     | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
     | undefined;
   private readonly resourcePolicy: OperationResourcePolicy | undefined;
@@ -756,20 +734,20 @@ export class SelfhostedSession {
   private readonly runAsSupported: boolean;
   /** The runner advertised the per-command GitHub gateway proxy when this session was built. */
   readonly githubGatewayProxySupported: boolean;
-  private readonly githubGatewayRequired: boolean;
+  protected readonly githubGatewayRequired: boolean;
   private readonly defaultOpStream: SelfhostedOpStreamDeps | undefined;
   private readonly connectionInstanceId: string;
   private readonly resolveOperationAdmission: SelfhostedSessionDeps["resolveOperationAdmission"];
   private readonly liveConnectionInstance: (() => Promise<string | null>) | undefined;
-  private readonly adoptBackgroundCommand:
+  protected readonly adoptBackgroundCommand:
     | SelfhostedSessionDeps["adoptBackgroundCommand"]
     | undefined;
-  private readonly abandonCommand: SelfhostedSessionDeps["abandonCommand"] | undefined;
-  private readonly retainInternalJob: SelfhostedSessionDeps["retainInternalJob"] | undefined;
-  private readonly settleBackgroundCommand:
+  protected readonly abandonCommand: SelfhostedSessionDeps["abandonCommand"] | undefined;
+  protected readonly retainInternalJob: SelfhostedSessionDeps["retainInternalJob"] | undefined;
+  protected readonly settleBackgroundCommand:
     | SelfhostedSessionDeps["settleBackgroundCommand"]
     | undefined;
-  private readonly captureBackgroundCommandOutput: SelfhostedSessionDeps["captureBackgroundCommandOutput"];
+  protected readonly captureBackgroundCommandOutput: SelfhostedSessionDeps["captureBackgroundCommandOutput"];
 
   /**
    * The structural `state` slice consumers read. `agentId`/`instanceId` serve the
@@ -897,7 +875,7 @@ export class SelfhostedSession {
 
   /** Invoke the injected per-op observer, guarded: a telemetry tap must NEVER break
    *  an op (a throwing sink is swallowed). No-op when no observer is wired. */
-  private emitOp(observation: SelfhostedOpObservation): void {
+  protected emitOp(observation: SelfhostedOpObservation): void {
     if (!this.onOp) {
       return;
     }
@@ -908,7 +886,7 @@ export class SelfhostedSession {
     }
   }
 
-  private emitExecFailure(error: SelfhostedControlError, startedAt: number): void {
+  protected emitExecFailure(error: SelfhostedControlError, startedAt: number): void {
     this.emitOp({
       op: "exec",
       outcome: "failed",
@@ -950,7 +928,7 @@ export class SelfhostedSession {
     }
   }
 
-  private async admitOperation(
+  protected async admitOperation(
     commandPolicy: boolean,
     noWake = false,
   ): Promise<{
@@ -1029,7 +1007,9 @@ export class SelfhostedSession {
     };
   }
 
-  private async admitCommand(): Promise<Awaited<ReturnType<SelfhostedSession["admitOperation"]>>> {
+  protected async admitCommand(): Promise<
+    Awaited<ReturnType<SelfhostedSession["admitOperation"]>>
+  > {
     return await this.admitOperation(true);
   }
 
@@ -1042,7 +1022,7 @@ export class SelfhostedSession {
   }
 
   /** The exec `runAs` for a dispatch admission (see `runAsForRunner`). */
-  private execRunAs(runAs: string, runAsSupported: boolean): string {
+  protected execRunAs(runAs: string, runAsSupported: boolean): string {
     if (!runAs || runAsSupported) return runAs;
     if (this.runAsRequired) throw runAsUnsupportedError(false);
     return "";
@@ -1109,7 +1089,7 @@ export class SelfhostedSession {
 
   /** Whether `admission`'s connection is still the agent's live one (see
    * ControlRpc). Unknown counts as current. A static session cannot tell. */
-  private connectionCurrentFor(admission: {
+  protected connectionCurrentFor(admission: {
     connectionInstanceId: string;
   }): (() => Promise<boolean>) | undefined {
     const live = this.liveConnectionInstance;
@@ -1120,7 +1100,7 @@ export class SelfhostedSession {
     };
   }
 
-  private opStreamClientFor(
+  protected opStreamClientFor(
     admission: Awaited<ReturnType<SelfhostedSession["admitCommand"]>>,
   ): OpStreamExecClient | undefined {
     const stream = admission.opStream;
@@ -1191,7 +1171,7 @@ export class SelfhostedSession {
    *     routing proxy retries it against a re-resolved backend under a fresh epoch.
    * Each attempt carries a FRESH `requestId` (a retry is a distinct request).
    */
-  private async call(
+  protected async call(
     op: NonNullable<ControlRequest["op"]>,
     timeoutMs = this.timeoutMs,
     admitted?: Awaited<ReturnType<SelfhostedSession["admitOperation"]>>,
@@ -1303,22 +1283,8 @@ export class SelfhostedSession {
     }
   }
 
-  /** The effective clamped exec process deadline (ms). 0 means no process
-   *  deadline; positive configured values are clamped to the wire-safe range.
-   *  Public so adapters that project a
-   *  structured command receipt can report the exact deadline the agent enforces
-   *  instead of repeating (and potentially drifting from) this normalization. */
-  get effectiveExecDeadlineMs(): number {
-    // Production always threads the setting explicitly (default 0). Preserve the
-    // short control timeout only for structural/test callers that omit the newer
-    // exec field entirely, so those callers remain safely bounded.
-    const configured = Math.trunc(this.execTimeoutMs ?? this.timeoutMs);
-    if (configured <= 0) return 0;
-    return Math.min(configured, SELFHOSTED_MAX_EXEC_TIMEOUT_MS);
-  }
-
   /** Host OS family, from the Hello workspace root (drive letter / UNC => Windows). */
-  private hostOs(): "linux" | "windows" | "unknown" {
+  protected hostOs(): "linux" | "windows" | "unknown" {
     const root = this.workspaceRoot;
     if (/^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\")) return "windows";
     if (root.startsWith("/")) return "linux";
@@ -1333,6 +1299,577 @@ export class SelfhostedSession {
   /** Host family for the browser/computer controller transport. */
   controllerHostOs(): "posix" | "windows" {
     return this.hostOs() === "windows" ? "windows" : "posix";
+  }
+}
+
+/** Reads, writes and transfers files on the machine. @internal */
+class SelfhostedFiles extends SelfhostedCalls {
+  /** SDK filesystem capability `view_image`: read the image bytes off the machine
+   *  and wrap them in the tool-output image shape (magic-byte sniff + path fallback,
+   *  mirroring the SDK's `imageOutputFromBytes`). */
+  async viewImage(args: { path: string; runAs?: string }): Promise<SelfhostedImageOutput> {
+    const bytes = await this.readFile({
+      path: args.path,
+      ...(args.runAs ? { runAs: args.runAs } : {}),
+    });
+    const mediaType = sniffImageMediaType(bytes, args.path);
+    if (!mediaType) {
+      throw new Error(`selfhosted view_image: unsupported image format for ${args.path}`);
+    }
+    return {
+      type: "image",
+      image: { data: new Uint8Array(bytes), mediaType },
+    };
+  }
+
+  /** SDK skills/filesystem `pathExists`: whether a path exists on the machine. */
+  async pathExists(path: string, runAs?: string): Promise<boolean> {
+    const { exists } = await this.statFile({ path, ...(runAs ? { runAs } : {}) });
+    return exists;
+  }
+
+  /** SDK skills `listDir`: list a directory as `{name, path, type}[]`. Like the
+   *  other providers, an entry's `path` is absolute when the listed path was and
+   *  workspace-relative otherwise, so it can be passed straight back to
+   *  `readFile`/`listDir`; the machine reports it relative to the listed
+   *  directory, which is only the bare name. */
+  async listDir(args: {
+    path: string;
+    runAs?: string;
+  }): Promise<Array<{ name: string; path: string; type: "file" | "dir" | "other" }>> {
+    const result = await this.listFiles({
+      path: args.path,
+      ...(args.runAs ? { runAs: args.runAs } : {}),
+    });
+    const directory = resolveConnectedMachinePath(this.workspaceRoot, args.path);
+    const windows = isWindowsConnectedMachinePath(this.workspaceRoot);
+    const base = isConnectedMachineAbsolutePath(args.path)
+      ? directory
+      : (relativeConnectedMachinePath(this.workspaceRoot, directory) ?? directory);
+    // Join literally: a POSIX name may contain a backslash or other bytes the
+    // path normalizers reject, and the machine never reports `.` or `..`.
+    const entryPath = (reported: string) => {
+      const relative = windows ? reported.replaceAll("\\", "/") : reported;
+      if (windows ? isConnectedMachineAbsolutePath(relative) : relative.startsWith("/")) {
+        return relative;
+      }
+      if (!base) return relative;
+      return `${base.endsWith("/") ? base : `${base}/`}${relative}`;
+    };
+    return result.fsList.entries.map((entry) => ({
+      name: entry.name,
+      path: entryPath(entry.path),
+      type:
+        entry.kind === FsEntryKind.FS_ENTRY_KIND_DIRECTORY
+          ? ("dir" as const)
+          : entry.kind === FsEntryKind.FS_ENTRY_KIND_FILE
+            ? ("file" as const)
+            : ("other" as const),
+    }));
+  }
+
+  /** SDK manifest-delta `materializeEntry`: a NO-OP for selfhosted. Source
+   *  materialization (cloning repos / staging files into the box) is how cloud
+   *  providers prepare a fresh box; a bring-your-own machine already owns its
+   *  filesystem and is prepared by the agent itself, so there is nothing to stage.
+   *  Present (not absent) so the SDK's provided-session manifest apply path — which
+   *  requires `applyManifest()` OR `materializeEntry()` when the agent declares
+   *  entries — is satisfied without error. A session swapped from a managed
+   *  sandbox can still present managed-only manifest entries here; they remain
+   *  intentionally unstaged on the user-owned machine. */
+  async materializeEntry(_args: { path: string; entry: unknown; runAs?: string }): Promise<void> {
+    // There is deliberately no provider write for BYO compute, but the model's
+    // materialization operation must still fail closed when a cached personal
+    // route lost its exact-attempt authority.
+    await this.admitOperation(false);
+    return;
+  }
+
+  /** SDK filesystem capability `createEditor`: the apply_patch host. Applies V4A
+   *  diffs over the NATS fs ops (read → applyDiff → write). `applyDiff` is the SDK's
+   *  own parser, injected by the runtime barrel (the leaf cannot import it). */
+  createEditor(runAs?: string): SelfhostedEditor {
+    const applyDiff = injectedApplyDiff;
+    if (!applyDiff) {
+      throw new Error(
+        "selfhosted createEditor: applyDiff not injected (the runtime barrel must call setSelfhostedApplyDiff before an agent turn binds the filesystem capability)",
+      );
+    }
+    const pathExists = (path: string): Promise<boolean> => this.pathExists(path, runAs);
+    const readText = async (path: string): Promise<string> =>
+      decoder.decode(await this.readFile({ path, ...(runAs ? { runAs } : {}) }));
+    // Direct writes carry the user only to a runner that honors it; older
+    // runners keep their existing behavior.
+    // A session that requires run-as always sends the user, so writeFile refuses
+    // it on a runner without run-as instead of writing as the runner's account.
+    const directWriteUser = async (): Promise<{ runAs?: string }> =>
+      runAs && (this.runAsRequired || (await this.admitOperation(false)).runAsSupported)
+        ? { runAs }
+        : {};
+    const writeText = async (
+      path: string,
+      content: string,
+      base?: string | (() => Promise<string | undefined>),
+    ): Promise<((source: string, sourceBase: string) => Promise<void>) | undefined> => {
+      const bytes = encoder.encode(content);
+      // Atomic publication and exact base checks matter for small edits too:
+      // a direct fsWrite can be interrupted after truncating the destination.
+      // Preserve legacy small moves into write-only destinations: their lazy
+      // base reader would introduce a new destination-read requirement.
+      if (bytes.byteLength <= SELFHOSTED_FILE_CHUNK_BYTES && typeof base === "function") {
+        await this.writeFile({ path, content, createParents: true, ...(await directWriteUser()) });
+        return;
+      }
+      const initial = await this.admitOperation(false);
+      if (!this.supportsFileTransfer(initial)) {
+        // Preserve small legacy writes. writeFile preflights an old transactional
+        // agent's missing machine scope; agents with no transactional support
+        // retain their existing single-message transport budget.
+        await this.writeFile({ path, content, createParents: true, ...(await directWriteUser()) });
+        return;
+      }
+      if (runAs && !initial.runAsSupported) {
+        throw new SelfhostedControlError({
+          code: ErrorCode.ERROR_CODE_UNSUPPORTED,
+          message:
+            "Transactional file editing does not support runAs impersonation; no file was written.",
+          reason: null,
+          retryable: false,
+        });
+      }
+      const requestTransfer = this.fileTransferRequest(initial);
+      const resolvedBase = typeof base === "function" ? await base() : base;
+      const transferStartedAt = Date.now();
+      try {
+        const result = await transferEditorFile({
+          path: resolveConnectedMachinePath(this.workspaceRoot, path),
+          content: bytes,
+          ...(resolvedBase === undefined ? {} : { baseContent: encoder.encode(resolvedBase) }),
+          runAs: runAs ?? "",
+          request: requestTransfer,
+        });
+        // Unlike physical request observations, this is a verified file outcome.
+        this.emitOp({
+          op: "fsWrite",
+          outcome: "ok",
+          healed: result.recovered,
+          retries: 0,
+          durationMs: Date.now() - transferStartedAt,
+          machineId: this.agentId,
+        });
+      } catch (error) {
+        this.emitOp({
+          op: "fsWrite",
+          outcome: "failed",
+          healed: false,
+          retries: 0,
+          durationMs: Date.now() - transferStartedAt,
+          machineId: this.agentId,
+        });
+        throw error;
+      }
+      return async (source, sourceBase) => {
+        // A move is verified destination replacement followed by source cleanup,
+        // not an atomic rename. Never retarget cleanup after a runner change.
+        // The source check and deletion are not CAS against unrelated writers.
+        try {
+          const sourcePath = resolveConnectedMachinePath(this.workspaceRoot, source);
+          const sourceBytes: Uint8Array[] = [];
+          let offset = 0;
+          let total = Infinity;
+          while (offset < total) {
+            const reply = await requestTransfer(crypto.randomUUID(), {
+              $case: "fsRead",
+              fsRead: {
+                path: sourcePath,
+                offset: String(offset),
+                length: String(SELFHOSTED_FILE_CHUNK_BYTES),
+                runAs: runAs ?? "",
+              },
+            });
+            if (reply.error) throw agentErrorToControlError(reply.error);
+            if (reply.result?.$case !== "fsRead")
+              throw new Error("Source verification response missing");
+            const part = reply.result.fsRead;
+            total = safeWireSize(part.totalSize, "source file size");
+            if (!part.content.length && offset < total)
+              throw new Error("Source verification was incomplete");
+            sourceBytes.push(part.content);
+            offset += part.content.length;
+          }
+          const actual = new Uint8Array(offset);
+          let cursor = 0;
+          for (const chunk of sourceBytes) {
+            actual.set(chunk, cursor);
+            cursor += chunk.length;
+          }
+          if (fileContentDigest(actual) !== fileContentDigest(encoder.encode(sourceBase)))
+            throw new Error("Source changed before move cleanup");
+          const reply = await requestTransfer(crypto.randomUUID(), {
+            $case: "fsRemove",
+            fsRemove: { path: sourcePath, recursive: false, runAs: runAs ?? "" },
+          });
+          if (reply.error) throw agentErrorToControlError(reply.error);
+          if (reply.result?.$case !== "fsRemove")
+            throw new Error("Source cleanup response missing");
+        } catch (cause) {
+          throw new Error(
+            "The destination edit was verified, but source cleanup was not verified. The move was not replayed; inspect both paths.",
+            { cause },
+          );
+        }
+      };
+    };
+    const deletePath = async (path: string): Promise<void> => {
+      const result = await this.call({
+        $case: "fsRemove",
+        fsRemove: {
+          path: resolveConnectedMachinePath(this.workspaceRoot, path),
+          recursive: true,
+          runAs: runAs ?? "",
+        },
+      });
+      if (result.$case !== "fsRemove") {
+        throw new Error(`selfhosted deleteFile: unexpected result ${result.$case}`);
+      }
+    };
+    return {
+      async createFile(operation) {
+        if (await pathExists(operation.path)) {
+          throw new Error(`selfhosted createFile: file already exists: ${operation.path}`);
+        }
+        await writeText(operation.path, applyDiff("", operation.diff, "create"));
+        return {};
+      },
+      async updateFile(operation) {
+        const current = await readText(operation.path);
+        const next = applyDiff(current, operation.diff);
+        const destination = operation.moveTo ?? operation.path;
+        const destinationBase =
+          destination === operation.path
+            ? current
+            : async () =>
+                (await pathExists(destination)) ? await readText(destination) : undefined;
+        const cleanup = await writeText(destination, next, destinationBase);
+        if (operation.moveTo && destination !== operation.path) {
+          if (cleanup) await cleanup(operation.path, current);
+          else await deletePath(operation.path);
+        }
+        return {};
+      },
+      async deleteFile(operation) {
+        await deletePath(operation.path);
+        return {};
+      },
+    };
+  }
+
+  /** Channel-A `readFile`: read a file off the machine (binary-safe). */
+  async readFile(args: { path: string; runAs?: string; maxBytes?: number }): Promise<Uint8Array> {
+    const path = resolveConnectedMachinePath(this.workspaceRoot, args.path);
+    const requestedBytes = args.maxBytes ?? Number.POSITIVE_INFINITY;
+    const chunks: Uint8Array[] = [];
+    let offset = 0;
+    let totalSize = Number.POSITIVE_INFINITY;
+
+    while (offset < requestedBytes && offset < totalSize) {
+      const remaining = Math.min(requestedBytes - offset, SELFHOSTED_FS_READ_CHUNK_BYTES);
+      const result = await this.call({
+        $case: "fsRead",
+        fsRead: {
+          path,
+          offset: String(offset),
+          length: String(remaining),
+          runAs: args.runAs ?? "",
+        },
+      });
+      if (result.$case !== "fsRead") {
+        throw new Error(`selfhosted readFile: unexpected result ${result.$case}`);
+      }
+      totalSize = safeWireSize(result.fsRead.totalSize, "selfhosted file size");
+      if (result.fsRead.content.byteLength === 0) break;
+      chunks.push(result.fsRead.content);
+      offset += result.fsRead.content.byteLength;
+    }
+
+    const content = new Uint8Array(offset);
+    let cursor = 0;
+    for (const chunk of chunks) {
+      content.set(chunk, cursor);
+      cursor += chunk.byteLength;
+    }
+    return content;
+  }
+
+  private fileTransferRequest(initial: Awaited<ReturnType<SelfhostedSession["admitOperation"]>>) {
+    return async (
+      requestId: string,
+      op: NonNullable<ControlRequest["op"]>,
+    ): Promise<ControlResponse> => {
+      const startedAt = Date.now();
+      try {
+        const current = await this.admitOperation(false);
+        // The same machine's agent on a new connection (it restarted, or a
+        // compute box's agent reconnected through its host): this request was
+        // not sent. Typed as that replacement, as a request the transport
+        // finds replaced is, so sandbox setup retries it as agent liveness.
+        if (
+          this.supportsFileTransfer(current) &&
+          current.controlWorkspaceId === initial.controlWorkspaceId &&
+          current.connectionInstanceId !== initial.connectionInstanceId
+        ) {
+          throw agentErrorToControlError(connectionReplacedAgentError(true), requestId);
+        }
+        if (
+          !this.supportsFileTransfer(current) ||
+          current.subject !== initial.subject ||
+          current.connectionInstanceId !== initial.connectionInstanceId
+        ) {
+          throw new Error(
+            "The authorized machine connection changed during the file transfer; the operation was not replayed.",
+          );
+        }
+        // The exact admission this request is dispatched with decides run-as:
+        // a transfer that asks for a user is refused, never sent without it.
+        if (requestedRunAs(op) !== "" && !current.runAsSupported) {
+          throw runAsUnsupportedError(writesFiles(op));
+        }
+        const connectionCurrent = this.connectionCurrentFor(current);
+        const response = await this.controlRpc.request(
+          current.subject,
+          {
+            requestId,
+            epoch: this.epoch,
+            op,
+            resourcePolicy: undefined,
+          },
+          { timeoutMs: this.timeoutMs, ...(connectionCurrent ? { connectionCurrent } : {}) },
+        );
+        if (response.requestId !== requestId)
+          throw new Error("The machine returned a mismatched file-transfer response identity.");
+        const error = response.error
+          ? agentErrorToControlError(response.error, requestId)
+          : undefined;
+        this.emitOp({
+          op: op.$case,
+          outcome: error || !response.result ? "failed" : "ok",
+          healed: false,
+          retries: 0,
+          durationMs: Date.now() - startedAt,
+          machineId: this.agentId,
+          ...(error
+            ? { code: error.code, reason: error.reason, faultClass: selfhostedFaultClass(error) }
+            : {}),
+        });
+        return response;
+      } catch (error) {
+        this.emitOp({
+          op: op.$case,
+          outcome: "failed",
+          healed: false,
+          retries: 0,
+          durationMs: Date.now() - startedAt,
+          machineId: this.agentId,
+          ...(error instanceof SelfhostedControlError
+            ? { code: error.code, reason: error.reason, faultClass: selfhostedFaultClass(error) }
+            : {}),
+        });
+        throw error;
+      }
+    };
+  }
+
+  private supportsFileTransfer(
+    admission: Awaited<ReturnType<SelfhostedSession["admitOperation"]>>,
+  ): boolean {
+    return (
+      admission.transactionalFsWriteSupported &&
+      (this.epoch !== 0 || admission.transactionalFsWriteMachineSupported)
+    );
+  }
+
+  /** Write a file onto the machine (the fs surface the descriptor advertises). */
+  async writeFile(args: {
+    path: string;
+    content: string | Uint8Array;
+    createParents?: boolean;
+    append?: boolean;
+    runAs?: string;
+  }): Promise<number> {
+    const content = typeof args.content === "string" ? encoder.encode(args.content) : args.content;
+    const runAs = args.runAs ?? "";
+    // One admission decides run-as support and carries the write: a reconnect
+    // between a separate check and the dispatch could otherwise reach a runner
+    // that never advertised run-as.
+    const initial = await this.admitOperation(false);
+    if (runAs && !initial.runAsSupported) throw runAsUnsupportedError(true);
+    if (content.byteLength > SELFHOSTED_FILE_CHUNK_BYTES && !args.append) {
+      if (initial.transactionalFsWriteSupported && !this.supportsFileTransfer(initial)) {
+        throw new SelfhostedControlError({
+          code: ErrorCode.ERROR_CODE_UNSUPPORTED,
+          message:
+            "This Connected Machine's agent requires a session route epoch for transactional writes. Machine-addressed writes are limited to 262144 bytes (256 KiB) until the agent is updated; no file was written.",
+          reason: null,
+          retryable: false,
+        });
+      }
+      if (initial.transactionalFsWriteSupported) {
+        const asUser = runAs ? { runAs } : {};
+        const baseContent = (await this.pathExists(args.path, runAs || undefined))
+          ? await this.readFile({ path: args.path, ...asUser })
+          : undefined;
+        await transferEditorFile({
+          path: resolveConnectedMachinePath(this.workspaceRoot, args.path),
+          content,
+          ...(baseContent === undefined ? {} : { baseContent }),
+          createParents: args.createParents ?? true,
+          runAs,
+          request: this.fileTransferRequest(initial),
+        });
+        return content.byteLength;
+      }
+    }
+    const result = await this.call(
+      {
+        $case: "fsWrite",
+        fsWrite: {
+          path: resolveConnectedMachinePath(this.workspaceRoot, args.path),
+          content,
+          createParents: args.createParents ?? true,
+          append: args.append ?? false,
+          mode: 0,
+          runAs,
+        },
+      },
+      this.timeoutMs,
+      initial,
+    );
+    if (result.$case !== "fsWrite") {
+      throw new Error(`selfhosted writeFile: unexpected result ${result.$case}`);
+    }
+    return Number(result.fsWrite.bytesWritten);
+  }
+
+  /** Stage one bounded controller-owned authority file outside the workspace.
+   * The exact private path is deliberately narrower than the ordinary fs
+   * surface, and the explicit wire mode keeps the file private even when the
+   * Connected Machine agent was launched under a permissive umask. */
+  async writePlacementPrivate(args: {
+    path: string;
+    content: string | Uint8Array;
+    createParents?: boolean;
+    runAs?: string;
+  }): Promise<number> {
+    const path = selfhostedPlacementPrivatePath(args.path);
+    const content = typeof args.content === "string" ? encoder.encode(args.content) : args.content;
+    if (content.byteLength > SELFHOSTED_PLACEMENT_PRIVATE_FILE_MAX_BYTES) {
+      throw new TypeError("selfhosted placement-private content is invalid");
+    }
+    const result = await this.call({
+      $case: "fsWrite",
+      fsWrite: {
+        path,
+        content,
+        createParents: args.createParents ?? true,
+        append: false,
+        mode: 0o600,
+        // Controller-owned authority stays the agent's.
+        runAs: "",
+      },
+    });
+    if (result.$case !== "fsWrite") {
+      throw new Error(`selfhosted writePlacementPrivate: unexpected result ${result.$case}`);
+    }
+    return Number(result.fsWrite.bytesWritten);
+  }
+
+  /** Idempotently remove only an Opengeni placement-private authority file.
+   * This uses the filesystem control op rather than exec, so cleanup still
+   * runs when the consuming command fails before a child process starts. */
+  async deletePlacementPrivate(path: string, _runAs?: string): Promise<void> {
+    const privatePath = selfhostedPlacementPrivatePath(path);
+    try {
+      const result = await this.call({
+        $case: "fsRemove",
+        fsRemove: { path: privatePath, recursive: false, runAs: "" },
+      });
+      if (result.$case !== "fsRemove") {
+        throw new Error(`selfhosted deletePlacementPrivate: unexpected result ${result.$case}`);
+      }
+    } catch (error) {
+      if (error instanceof SelfhostedControlError && error.osNotFound) return;
+      throw error;
+    }
+  }
+
+  /** List a directory on the machine. */
+  async listFiles(args: {
+    path: string;
+    recursive?: boolean;
+    runAs?: string;
+  }): Promise<NonNullable<ControlResponse["result"]> & { $case: "fsList" }> {
+    const result = await this.call({
+      $case: "fsList",
+      fsList: {
+        path: resolveConnectedMachinePath(this.workspaceRoot, args.path),
+        recursive: args.recursive ?? false,
+        runAs: args.runAs ?? "",
+      },
+    });
+    if (result.$case !== "fsList") {
+      throw new Error(`selfhosted listFiles: unexpected result ${result.$case}`);
+    }
+    return result;
+  }
+
+  /** Stat a path on the machine. */
+  async statFile(args: { path: string; runAs?: string }): Promise<{ exists: boolean }> {
+    const result = await this.call({
+      $case: "fsStat",
+      fsStat: {
+        path: resolveConnectedMachinePath(this.workspaceRoot, args.path),
+        runAs: args.runAs ?? "",
+      },
+    });
+    if (result.$case !== "fsStat") {
+      throw new Error(`selfhosted statFile: unexpected result ${result.$case}`);
+    }
+    return { exists: result.fsStat.exists };
+  }
+}
+
+/** Runs commands on the machine and keeps the ones that outlive their call. @internal */
+class SelfhostedCommands extends SelfhostedFiles {
+  /** Attach only to operations adopted by this exact live session. Output and
+   * terminal settlement are durable control work, never model observation. */
+  async refreshOwnedCommand(commandId: string): Promise<boolean> {
+    const read = this.ownedCommandReaders.get(commandId);
+    if (!read) return false;
+    let pending = this.commandRefreshes.get(commandId);
+    if (!pending) {
+      pending = read();
+      this.commandRefreshes.set(commandId, pending);
+    }
+    try {
+      await pending;
+    } finally {
+      if (this.commandRefreshes.get(commandId) === pending) this.commandRefreshes.delete(commandId);
+    }
+    return true;
+  }
+
+  /** The effective clamped exec process deadline (ms). 0 means no process
+   *  deadline; positive configured values are clamped to the wire-safe range.
+   *  Public so adapters that project a
+   *  structured command receipt can report the exact deadline the agent enforces
+   *  instead of repeating (and potentially drifting from) this normalization. */
+  get effectiveExecDeadlineMs(): number {
+    // Production always threads the setting explicitly (default 0). Preserve the
+    // short control timeout only for structural/test callers that omit the newer
+    // exec field entirely, so those callers remain safely bounded.
+    const configured = Math.trunc(this.execTimeoutMs ?? this.timeoutMs);
+    if (configured <= 0) return 0;
+    return Math.min(configured, SELFHOSTED_MAX_EXEC_TIMEOUT_MS);
   }
 
   private async prepareSecretExec(
@@ -2226,545 +2763,19 @@ export class SelfhostedSession {
     }
     return completed;
   }
+}
 
+/**
+ * A live selfhosted session — the structural `SandboxSessionLike` surface over a
+ * `ControlRpc`. Mirrors Modal's session shape so Channel-A and viewer surfaces
+ * consume it unchanged.
+ */
+export class SelfhostedSession extends SelfhostedCommands {
   /** SDK shell capability never calls this (gated on `supportsPty()` which is
    *  false), but the surface advertises it. Selfhosted exec has no interactive PTY
    *  session over the structured RPC, so a stdin write is unsupported. */
   supportsPty(): boolean {
     return false;
-  }
-
-  /** SDK filesystem capability `view_image`: read the image bytes off the machine
-   *  and wrap them in the tool-output image shape (magic-byte sniff + path fallback,
-   *  mirroring the SDK's `imageOutputFromBytes`). */
-  async viewImage(args: { path: string; runAs?: string }): Promise<SelfhostedImageOutput> {
-    const bytes = await this.readFile({
-      path: args.path,
-      ...(args.runAs ? { runAs: args.runAs } : {}),
-    });
-    const mediaType = sniffImageMediaType(bytes, args.path);
-    if (!mediaType) {
-      throw new Error(`selfhosted view_image: unsupported image format for ${args.path}`);
-    }
-    return {
-      type: "image",
-      image: { data: new Uint8Array(bytes), mediaType },
-    };
-  }
-
-  /** SDK skills/filesystem `pathExists`: whether a path exists on the machine. */
-  async pathExists(path: string, runAs?: string): Promise<boolean> {
-    const { exists } = await this.statFile({ path, ...(runAs ? { runAs } : {}) });
-    return exists;
-  }
-
-  /** SDK skills `listDir`: list a directory as `{name, path, type}[]`. Like the
-   *  other providers, an entry's `path` is absolute when the listed path was and
-   *  workspace-relative otherwise, so it can be passed straight back to
-   *  `readFile`/`listDir`; the machine reports it relative to the listed
-   *  directory, which is only the bare name. */
-  async listDir(args: {
-    path: string;
-    runAs?: string;
-  }): Promise<Array<{ name: string; path: string; type: "file" | "dir" | "other" }>> {
-    const result = await this.listFiles({
-      path: args.path,
-      ...(args.runAs ? { runAs: args.runAs } : {}),
-    });
-    const directory = resolveConnectedMachinePath(this.workspaceRoot, args.path);
-    const windows = isWindowsConnectedMachinePath(this.workspaceRoot);
-    const base = isConnectedMachineAbsolutePath(args.path)
-      ? directory
-      : (relativeConnectedMachinePath(this.workspaceRoot, directory) ?? directory);
-    // Join literally: a POSIX name may contain a backslash or other bytes the
-    // path normalizers reject, and the machine never reports `.` or `..`.
-    const entryPath = (reported: string) => {
-      const relative = windows ? reported.replaceAll("\\", "/") : reported;
-      if (windows ? isConnectedMachineAbsolutePath(relative) : relative.startsWith("/")) {
-        return relative;
-      }
-      if (!base) return relative;
-      return `${base.endsWith("/") ? base : `${base}/`}${relative}`;
-    };
-    return result.fsList.entries.map((entry) => ({
-      name: entry.name,
-      path: entryPath(entry.path),
-      type:
-        entry.kind === FsEntryKind.FS_ENTRY_KIND_DIRECTORY
-          ? ("dir" as const)
-          : entry.kind === FsEntryKind.FS_ENTRY_KIND_FILE
-            ? ("file" as const)
-            : ("other" as const),
-    }));
-  }
-
-  /** SDK manifest-delta `materializeEntry`: a NO-OP for selfhosted. Source
-   *  materialization (cloning repos / staging files into the box) is how cloud
-   *  providers prepare a fresh box; a bring-your-own machine already owns its
-   *  filesystem and is prepared by the agent itself, so there is nothing to stage.
-   *  Present (not absent) so the SDK's provided-session manifest apply path — which
-   *  requires `applyManifest()` OR `materializeEntry()` when the agent declares
-   *  entries — is satisfied without error. A session swapped from a managed
-   *  sandbox can still present managed-only manifest entries here; they remain
-   *  intentionally unstaged on the user-owned machine. */
-  async materializeEntry(_args: { path: string; entry: unknown; runAs?: string }): Promise<void> {
-    // There is deliberately no provider write for BYO compute, but the model's
-    // materialization operation must still fail closed when a cached personal
-    // route lost its exact-attempt authority.
-    await this.admitOperation(false);
-    return;
-  }
-
-  /** SDK filesystem capability `createEditor`: the apply_patch host. Applies V4A
-   *  diffs over the NATS fs ops (read → applyDiff → write). `applyDiff` is the SDK's
-   *  own parser, injected by the runtime barrel (the leaf cannot import it). */
-  createEditor(runAs?: string): SelfhostedEditor {
-    const applyDiff = injectedApplyDiff;
-    if (!applyDiff) {
-      throw new Error(
-        "selfhosted createEditor: applyDiff not injected (the runtime barrel must call setSelfhostedApplyDiff before an agent turn binds the filesystem capability)",
-      );
-    }
-    const pathExists = (path: string): Promise<boolean> => this.pathExists(path, runAs);
-    const readText = async (path: string): Promise<string> =>
-      decoder.decode(await this.readFile({ path, ...(runAs ? { runAs } : {}) }));
-    // Direct writes carry the user only to a runner that honors it; older
-    // runners keep their existing behavior.
-    // A session that requires run-as always sends the user, so writeFile refuses
-    // it on a runner without run-as instead of writing as the runner's account.
-    const directWriteUser = async (): Promise<{ runAs?: string }> =>
-      runAs && (this.runAsRequired || (await this.admitOperation(false)).runAsSupported)
-        ? { runAs }
-        : {};
-    const writeText = async (
-      path: string,
-      content: string,
-      base?: string | (() => Promise<string | undefined>),
-    ): Promise<((source: string, sourceBase: string) => Promise<void>) | undefined> => {
-      const bytes = encoder.encode(content);
-      // Atomic publication and exact base checks matter for small edits too:
-      // a direct fsWrite can be interrupted after truncating the destination.
-      // Preserve legacy small moves into write-only destinations: their lazy
-      // base reader would introduce a new destination-read requirement.
-      if (bytes.byteLength <= SELFHOSTED_FILE_CHUNK_BYTES && typeof base === "function") {
-        await this.writeFile({ path, content, createParents: true, ...(await directWriteUser()) });
-        return;
-      }
-      const initial = await this.admitOperation(false);
-      if (!this.supportsFileTransfer(initial)) {
-        // Preserve small legacy writes. writeFile preflights an old transactional
-        // agent's missing machine scope; agents with no transactional support
-        // retain their existing single-message transport budget.
-        await this.writeFile({ path, content, createParents: true, ...(await directWriteUser()) });
-        return;
-      }
-      if (runAs && !initial.runAsSupported) {
-        throw new SelfhostedControlError({
-          code: ErrorCode.ERROR_CODE_UNSUPPORTED,
-          message:
-            "Transactional file editing does not support runAs impersonation; no file was written.",
-          reason: null,
-          retryable: false,
-        });
-      }
-      const requestTransfer = this.fileTransferRequest(initial);
-      const resolvedBase = typeof base === "function" ? await base() : base;
-      const transferStartedAt = Date.now();
-      try {
-        const result = await transferEditorFile({
-          path: resolveConnectedMachinePath(this.workspaceRoot, path),
-          content: bytes,
-          ...(resolvedBase === undefined ? {} : { baseContent: encoder.encode(resolvedBase) }),
-          runAs: runAs ?? "",
-          request: requestTransfer,
-        });
-        // Unlike physical request observations, this is a verified file outcome.
-        this.emitOp({
-          op: "fsWrite",
-          outcome: "ok",
-          healed: result.recovered,
-          retries: 0,
-          durationMs: Date.now() - transferStartedAt,
-          machineId: this.agentId,
-        });
-      } catch (error) {
-        this.emitOp({
-          op: "fsWrite",
-          outcome: "failed",
-          healed: false,
-          retries: 0,
-          durationMs: Date.now() - transferStartedAt,
-          machineId: this.agentId,
-        });
-        throw error;
-      }
-      return async (source, sourceBase) => {
-        // A move is verified destination replacement followed by source cleanup,
-        // not an atomic rename. Never retarget cleanup after a runner change.
-        // The source check and deletion are not CAS against unrelated writers.
-        try {
-          const sourcePath = resolveConnectedMachinePath(this.workspaceRoot, source);
-          const sourceBytes: Uint8Array[] = [];
-          let offset = 0;
-          let total = Infinity;
-          while (offset < total) {
-            const reply = await requestTransfer(crypto.randomUUID(), {
-              $case: "fsRead",
-              fsRead: {
-                path: sourcePath,
-                offset: String(offset),
-                length: String(SELFHOSTED_FILE_CHUNK_BYTES),
-                runAs: runAs ?? "",
-              },
-            });
-            if (reply.error) throw agentErrorToControlError(reply.error);
-            if (reply.result?.$case !== "fsRead")
-              throw new Error("Source verification response missing");
-            const part = reply.result.fsRead;
-            total = safeWireSize(part.totalSize, "source file size");
-            if (!part.content.length && offset < total)
-              throw new Error("Source verification was incomplete");
-            sourceBytes.push(part.content);
-            offset += part.content.length;
-          }
-          const actual = new Uint8Array(offset);
-          let cursor = 0;
-          for (const chunk of sourceBytes) {
-            actual.set(chunk, cursor);
-            cursor += chunk.length;
-          }
-          if (fileContentDigest(actual) !== fileContentDigest(encoder.encode(sourceBase)))
-            throw new Error("Source changed before move cleanup");
-          const reply = await requestTransfer(crypto.randomUUID(), {
-            $case: "fsRemove",
-            fsRemove: { path: sourcePath, recursive: false, runAs: runAs ?? "" },
-          });
-          if (reply.error) throw agentErrorToControlError(reply.error);
-          if (reply.result?.$case !== "fsRemove")
-            throw new Error("Source cleanup response missing");
-        } catch (cause) {
-          throw new Error(
-            "The destination edit was verified, but source cleanup was not verified. The move was not replayed; inspect both paths.",
-            { cause },
-          );
-        }
-      };
-    };
-    const deletePath = async (path: string): Promise<void> => {
-      const result = await this.call({
-        $case: "fsRemove",
-        fsRemove: {
-          path: resolveConnectedMachinePath(this.workspaceRoot, path),
-          recursive: true,
-          runAs: runAs ?? "",
-        },
-      });
-      if (result.$case !== "fsRemove") {
-        throw new Error(`selfhosted deleteFile: unexpected result ${result.$case}`);
-      }
-    };
-    return {
-      async createFile(operation) {
-        if (await pathExists(operation.path)) {
-          throw new Error(`selfhosted createFile: file already exists: ${operation.path}`);
-        }
-        await writeText(operation.path, applyDiff("", operation.diff, "create"));
-        return {};
-      },
-      async updateFile(operation) {
-        const current = await readText(operation.path);
-        const next = applyDiff(current, operation.diff);
-        const destination = operation.moveTo ?? operation.path;
-        const destinationBase =
-          destination === operation.path
-            ? current
-            : async () =>
-                (await pathExists(destination)) ? await readText(destination) : undefined;
-        const cleanup = await writeText(destination, next, destinationBase);
-        if (operation.moveTo && destination !== operation.path) {
-          if (cleanup) await cleanup(operation.path, current);
-          else await deletePath(operation.path);
-        }
-        return {};
-      },
-      async deleteFile(operation) {
-        await deletePath(operation.path);
-        return {};
-      },
-    };
-  }
-
-  /** Channel-A `readFile`: read a file off the machine (binary-safe). */
-  async readFile(args: { path: string; runAs?: string; maxBytes?: number }): Promise<Uint8Array> {
-    const path = resolveConnectedMachinePath(this.workspaceRoot, args.path);
-    const requestedBytes = args.maxBytes ?? Number.POSITIVE_INFINITY;
-    const chunks: Uint8Array[] = [];
-    let offset = 0;
-    let totalSize = Number.POSITIVE_INFINITY;
-
-    while (offset < requestedBytes && offset < totalSize) {
-      const remaining = Math.min(requestedBytes - offset, SELFHOSTED_FS_READ_CHUNK_BYTES);
-      const result = await this.call({
-        $case: "fsRead",
-        fsRead: {
-          path,
-          offset: String(offset),
-          length: String(remaining),
-          runAs: args.runAs ?? "",
-        },
-      });
-      if (result.$case !== "fsRead") {
-        throw new Error(`selfhosted readFile: unexpected result ${result.$case}`);
-      }
-      totalSize = safeWireSize(result.fsRead.totalSize, "selfhosted file size");
-      if (result.fsRead.content.byteLength === 0) break;
-      chunks.push(result.fsRead.content);
-      offset += result.fsRead.content.byteLength;
-    }
-
-    const content = new Uint8Array(offset);
-    let cursor = 0;
-    for (const chunk of chunks) {
-      content.set(chunk, cursor);
-      cursor += chunk.byteLength;
-    }
-    return content;
-  }
-
-  private fileTransferRequest(initial: Awaited<ReturnType<SelfhostedSession["admitOperation"]>>) {
-    return async (
-      requestId: string,
-      op: NonNullable<ControlRequest["op"]>,
-    ): Promise<ControlResponse> => {
-      const startedAt = Date.now();
-      try {
-        const current = await this.admitOperation(false);
-        // The same machine's agent on a new connection (it restarted, or a
-        // compute box's agent reconnected through its host): this request was
-        // not sent. Typed as that replacement, as a request the transport
-        // finds replaced is, so sandbox setup retries it as agent liveness.
-        if (
-          this.supportsFileTransfer(current) &&
-          current.controlWorkspaceId === initial.controlWorkspaceId &&
-          current.connectionInstanceId !== initial.connectionInstanceId
-        ) {
-          throw agentErrorToControlError(connectionReplacedAgentError(true), requestId);
-        }
-        if (
-          !this.supportsFileTransfer(current) ||
-          current.subject !== initial.subject ||
-          current.connectionInstanceId !== initial.connectionInstanceId
-        ) {
-          throw new Error(
-            "The authorized machine connection changed during the file transfer; the operation was not replayed.",
-          );
-        }
-        // The exact admission this request is dispatched with decides run-as:
-        // a transfer that asks for a user is refused, never sent without it.
-        if (requestedRunAs(op) !== "" && !current.runAsSupported) {
-          throw runAsUnsupportedError(writesFiles(op));
-        }
-        const connectionCurrent = this.connectionCurrentFor(current);
-        const response = await this.controlRpc.request(
-          current.subject,
-          {
-            requestId,
-            epoch: this.epoch,
-            op,
-            resourcePolicy: undefined,
-          },
-          { timeoutMs: this.timeoutMs, ...(connectionCurrent ? { connectionCurrent } : {}) },
-        );
-        if (response.requestId !== requestId)
-          throw new Error("The machine returned a mismatched file-transfer response identity.");
-        const error = response.error
-          ? agentErrorToControlError(response.error, requestId)
-          : undefined;
-        this.emitOp({
-          op: op.$case,
-          outcome: error || !response.result ? "failed" : "ok",
-          healed: false,
-          retries: 0,
-          durationMs: Date.now() - startedAt,
-          machineId: this.agentId,
-          ...(error
-            ? { code: error.code, reason: error.reason, faultClass: selfhostedFaultClass(error) }
-            : {}),
-        });
-        return response;
-      } catch (error) {
-        this.emitOp({
-          op: op.$case,
-          outcome: "failed",
-          healed: false,
-          retries: 0,
-          durationMs: Date.now() - startedAt,
-          machineId: this.agentId,
-          ...(error instanceof SelfhostedControlError
-            ? { code: error.code, reason: error.reason, faultClass: selfhostedFaultClass(error) }
-            : {}),
-        });
-        throw error;
-      }
-    };
-  }
-
-  private supportsFileTransfer(
-    admission: Awaited<ReturnType<SelfhostedSession["admitOperation"]>>,
-  ): boolean {
-    return (
-      admission.transactionalFsWriteSupported &&
-      (this.epoch !== 0 || admission.transactionalFsWriteMachineSupported)
-    );
-  }
-
-  /** Write a file onto the machine (the fs surface the descriptor advertises). */
-  async writeFile(args: {
-    path: string;
-    content: string | Uint8Array;
-    createParents?: boolean;
-    append?: boolean;
-    runAs?: string;
-  }): Promise<number> {
-    const content = typeof args.content === "string" ? encoder.encode(args.content) : args.content;
-    const runAs = args.runAs ?? "";
-    // One admission decides run-as support and carries the write: a reconnect
-    // between a separate check and the dispatch could otherwise reach a runner
-    // that never advertised run-as.
-    const initial = await this.admitOperation(false);
-    if (runAs && !initial.runAsSupported) throw runAsUnsupportedError(true);
-    if (content.byteLength > SELFHOSTED_FILE_CHUNK_BYTES && !args.append) {
-      if (initial.transactionalFsWriteSupported && !this.supportsFileTransfer(initial)) {
-        throw new SelfhostedControlError({
-          code: ErrorCode.ERROR_CODE_UNSUPPORTED,
-          message:
-            "This Connected Machine's agent requires a session route epoch for transactional writes. Machine-addressed writes are limited to 262144 bytes (256 KiB) until the agent is updated; no file was written.",
-          reason: null,
-          retryable: false,
-        });
-      }
-      if (initial.transactionalFsWriteSupported) {
-        const asUser = runAs ? { runAs } : {};
-        const baseContent = (await this.pathExists(args.path, runAs || undefined))
-          ? await this.readFile({ path: args.path, ...asUser })
-          : undefined;
-        await transferEditorFile({
-          path: resolveConnectedMachinePath(this.workspaceRoot, args.path),
-          content,
-          ...(baseContent === undefined ? {} : { baseContent }),
-          createParents: args.createParents ?? true,
-          runAs,
-          request: this.fileTransferRequest(initial),
-        });
-        return content.byteLength;
-      }
-    }
-    const result = await this.call(
-      {
-        $case: "fsWrite",
-        fsWrite: {
-          path: resolveConnectedMachinePath(this.workspaceRoot, args.path),
-          content,
-          createParents: args.createParents ?? true,
-          append: args.append ?? false,
-          mode: 0,
-          runAs,
-        },
-      },
-      this.timeoutMs,
-      initial,
-    );
-    if (result.$case !== "fsWrite") {
-      throw new Error(`selfhosted writeFile: unexpected result ${result.$case}`);
-    }
-    return Number(result.fsWrite.bytesWritten);
-  }
-
-  /** Stage one bounded controller-owned authority file outside the workspace.
-   * The exact private path is deliberately narrower than the ordinary fs
-   * surface, and the explicit wire mode keeps the file private even when the
-   * Connected Machine agent was launched under a permissive umask. */
-  async writePlacementPrivate(args: {
-    path: string;
-    content: string | Uint8Array;
-    createParents?: boolean;
-    runAs?: string;
-  }): Promise<number> {
-    const path = selfhostedPlacementPrivatePath(args.path);
-    const content = typeof args.content === "string" ? encoder.encode(args.content) : args.content;
-    if (content.byteLength > SELFHOSTED_PLACEMENT_PRIVATE_FILE_MAX_BYTES) {
-      throw new TypeError("selfhosted placement-private content is invalid");
-    }
-    const result = await this.call({
-      $case: "fsWrite",
-      fsWrite: {
-        path,
-        content,
-        createParents: args.createParents ?? true,
-        append: false,
-        mode: 0o600,
-        // Controller-owned authority stays the agent's.
-        runAs: "",
-      },
-    });
-    if (result.$case !== "fsWrite") {
-      throw new Error(`selfhosted writePlacementPrivate: unexpected result ${result.$case}`);
-    }
-    return Number(result.fsWrite.bytesWritten);
-  }
-
-  /** Idempotently remove only an Opengeni placement-private authority file.
-   * This uses the filesystem control op rather than exec, so cleanup still
-   * runs when the consuming command fails before a child process starts. */
-  async deletePlacementPrivate(path: string, _runAs?: string): Promise<void> {
-    const privatePath = selfhostedPlacementPrivatePath(path);
-    try {
-      const result = await this.call({
-        $case: "fsRemove",
-        fsRemove: { path: privatePath, recursive: false, runAs: "" },
-      });
-      if (result.$case !== "fsRemove") {
-        throw new Error(`selfhosted deletePlacementPrivate: unexpected result ${result.$case}`);
-      }
-    } catch (error) {
-      if (error instanceof SelfhostedControlError && error.osNotFound) return;
-      throw error;
-    }
-  }
-
-  /** List a directory on the machine. */
-  async listFiles(args: {
-    path: string;
-    recursive?: boolean;
-    runAs?: string;
-  }): Promise<NonNullable<ControlResponse["result"]> & { $case: "fsList" }> {
-    const result = await this.call({
-      $case: "fsList",
-      fsList: {
-        path: resolveConnectedMachinePath(this.workspaceRoot, args.path),
-        recursive: args.recursive ?? false,
-        runAs: args.runAs ?? "",
-      },
-    });
-    if (result.$case !== "fsList") {
-      throw new Error(`selfhosted listFiles: unexpected result ${result.$case}`);
-    }
-    return result;
-  }
-
-  /** Stat a path on the machine. */
-  async statFile(args: { path: string; runAs?: string }): Promise<{ exists: boolean }> {
-    const result = await this.call({
-      $case: "fsStat",
-      fsStat: {
-        path: resolveConnectedMachinePath(this.workspaceRoot, args.path),
-        runAs: args.runAs ?? "",
-      },
-    });
-    if (result.$case !== "fsStat") {
-      throw new Error(`selfhosted statFile: unexpected result ${result.$case}`);
-    }
-    return { exists: result.fsStat.exists };
   }
 
   /** Ensure the loopback browser controller sidecar owned by this connected
