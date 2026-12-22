@@ -39,13 +39,6 @@ import { resumeStoredWork } from "./stream-attempt/stored-work";
 import { TurnStream, type TurnStreamAttemptDeps } from "./stream-attempt/turn-stream";
 import { isCoreSourceLifecycleError } from "./subscription-core-capacity";
 
-export {
-  attachPendingUpdatesBeforePreparingModelInput,
-  HISTORY_STARTUP_PHASE_VISIBLE_AFTER_MS,
-  prepareHistoryWithStartupPhase,
-} from "./stream-attempt/model-input";
-export type { TurnStreamAttemptDeps } from "./stream-attempt/turn-stream";
-
 // The SDK errors its stream instead of returning the batch if one function
 // throws. Drain only this response's finalized peers through the same event,
 // redaction and fenced receipt path. Only a successful drain rethrows the
@@ -255,8 +248,8 @@ async function runStreamAttempt(
   }
   assertAgentStreamNotCancelled(eventing.stream.cancelled);
   await recordAggregateUsage(modelStream);
-  const settlePendingApprovalsResult = await settlePendingApprovals(modelStream);
-  if (settlePendingApprovalsResult) return settlePendingApprovalsResult;
+  const pausedResult = await settlePendingApprovals(modelStream);
+  if (pausedResult) return pausedResult;
 
   if (run.steerHandover) {
     return await handOverToSteer(modelStream);
@@ -284,8 +277,8 @@ export async function runTurnStreamAttempt(
 
   const run = new TurnStream(deps);
 
-  const resumeStoredWorkResult = await resumeStoredWork(run);
-  if (resumeStoredWorkResult) return resumeStoredWorkResult;
+  const resumedResult = await resumeStoredWork(run);
+  if (resumedResult) return resumedResult;
   // Preparation may have spent the last allowance on a completed summary.
   // Neither the title sidecar nor ordinary inference may dispatch afterward.
   await revalidateModelCallAdmission(run);
@@ -344,8 +337,8 @@ export async function runTurnStreamAttempt(
         }
         return result;
       } catch (attemptError) {
-        const recoverByCompactingResult = await recoverByCompacting(run, attemptError);
-        if (recoverByCompactingResult) return recoverByCompactingResult;
+        const compactionResult = await recoverByCompacting(run, attemptError);
+        if (compactionResult) return compactionResult;
         retriedAfterCompaction = true;
       }
     }

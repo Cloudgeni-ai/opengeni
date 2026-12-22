@@ -28,7 +28,7 @@ import {
   claudeCoreRequestPreparer,
   claudeSubscriptionProviderIds,
 } from "../claude-core";
-import type { TurnStreamAttemptDeps } from "../stream-attempt";
+import type { TurnStreamAttemptDeps } from "../stream-attempt/turn-stream";
 import { type XaiCoreRequestAuthorization, xaiCoreTitleCustody } from "../xai-core";
 import { sessionTitleCodexRequestContext } from "./codex";
 import { sessionTitleXaiRequestContext } from "./xai";

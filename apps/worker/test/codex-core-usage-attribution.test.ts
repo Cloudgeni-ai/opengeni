@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { moduleSource } from "@opengeni/testing/module-source";
 import { readFileSync } from "node:fs";
 import { RunRawModelStreamEvent } from "@openai/agents-core";
 import * as opengeniDb from "@opengeni/db";
@@ -181,7 +182,10 @@ test("the streamed, aggregate, compaction and title paths pass the core connecti
   // Whitespace-normalized, so the formatter's line wrapping does not matter.
   const source = (path: string) =>
     readFileSync(new URL(path, import.meta.url), "utf8").replace(/\s+/g, " ");
-  const stream = source("../src/activities/agent-turn/stream-attempt.ts");
+  const stream = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt").replace(
+    /\s+/g,
+    " ",
+  );
   const compaction = source("../src/activities/agent-turn/compaction-prep.ts");
   const wiring =
     "subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null";

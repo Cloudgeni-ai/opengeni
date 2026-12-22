@@ -185,7 +185,7 @@ import { startGitCredentialRenewalLoop } from "../src/activities/git-credential-
 import {
   attachPendingUpdatesBeforePreparingModelInput,
   prepareHistoryWithStartupPhase,
-} from "../src/activities/agent-turn/stream-attempt";
+} from "../src/activities/agent-turn/stream-attempt/model-input";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 import { moduleSource } from "@opengeni/testing/module-source";
 // Fake databases have no per-task usage limit state.
@@ -198,9 +198,7 @@ describe("approval RunState materialization boundary", () => {
     const source = ["run", "provider-requests", "sandbox-file-delivery"]
       .map((name) => moduleSource(`apps/worker/src/activities/agent-turn/${name}`))
       .join("\n");
-    const streamSource = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const streamSource = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
 
     expect(source).not.toContain("getLatestRunStateResumeMetadata(");
     expect(source).not.toMatch(/\bgetLatestRunState\s*\(/);
@@ -209,9 +207,7 @@ describe("approval RunState materialization boundary", () => {
   });
 
   test("requires_action pause flushes paired history and attaches the open suffix", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
     expect(source).toContain("attachOpenSuffixToPendingToolCalls");
     expect(source).toContain("OPEN_SUFFIX_RUN_STATE_BLOB");
     expect(source).toContain("historySink.reconcileConversationTruth({ requireDurable: true })");
@@ -219,9 +215,7 @@ describe("approval RunState materialization boundary", () => {
   });
 
   test("resume attaches blocked machine input after the open suffix and before model input", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const suffixAt = source.indexOf(
       "const openSuffixResume = await settleOpenSuffixResumeIfNeeded",
     );
@@ -350,9 +344,7 @@ describe("conversation history startup phase", () => {
   });
 
   test("the first model input of a turn loads through the history phase", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const firstPreparation = source.indexOf(
       "await attachPendingUpdatesBeforePreparingModelInput({",
     );
@@ -1411,9 +1403,14 @@ describe("turn exact-content boundaries", () => {
   });
 
   test("mandatory history barriers precede completion and terminal failure emits no completion", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    // In the order one stream runs them: the stream, its pause, its completion.
+    const source = (
+      await Promise.all(
+        ["stream-attempt", "stream-attempt/open-waits", "stream-attempt/completion"].map((name) =>
+          Bun.file(new URL(`../src/activities/agent-turn/${name}.ts`, import.meta.url)).text(),
+        ),
+      )
+    ).join("\n");
     const streamCompletionAuthority = source.indexOf(
       "await assertSuccessfulAgentStreamCompletion({",
     );
@@ -1425,7 +1422,7 @@ describe("turn exact-content boundaries", () => {
     expect(streamFailureCatch).toBeGreaterThan(-1);
     expect(source.slice(streamFailureCatch, closedStreamAdmission)).not.toContain("await ");
     const streamFailurePublication = source.indexOf(
-      "await eventing.publish!([",
+      "await reportStreamFailure(modelStream, error);",
       closedStreamAdmission,
     );
     expect(closedStreamAdmission).toBeGreaterThan(-1);
@@ -1447,12 +1444,19 @@ describe("turn exact-content boundaries", () => {
       "assertAgentStreamNotCancelled(eventing.stream.cancelled);",
       postCompactionRecovery,
     );
+    const pause = source.indexOf(
+      "await settlePendingApprovals(modelStream);",
+      cancelledStreamGuard,
+    );
+    const completion = source.indexOf("return await completeTurn(modelStream);", pause);
+    expect(pause).toBeGreaterThan(cancelledStreamGuard);
+    expect(completion).toBeGreaterThan(pause);
     const interruptionPath = source.indexOf(
-      "if (eventing.stream.interruptions.length > 0 || programmaticPending.length > 0)",
+      "if (eventing.stream!.interruptions.length > 0 || programmaticPending.length > 0)",
       cancelledStreamGuard,
     );
     const completionPath = source.indexOf(
-      "requireAgentStreamFinalOutput(eventing.stream.finalOutput, inputWaitYielded)",
+      "requireAgentStreamFinalOutput(eventing.stream!.finalOutput, inputWaitYielded)",
       interruptionPath,
     );
     const mandatoryBarrier = source.indexOf(
@@ -1466,11 +1470,11 @@ describe("turn exact-content boundaries", () => {
     expect(postCompactionRecovery).toBeGreaterThan(drainedWaitReceipts);
     expect(source).toContain("eventing.preparedTools?.inputWaitYield?.yielded === true");
     expect(source).toContain(
-      "options.requireTerminalModelResponse &&\n      !eventing.preparedTools?.inputWaitYield?.yielded &&",
+      "options.requireTerminalModelResponse &&\n    !eventing.preparedTools?.inputWaitYield?.yielded &&",
     );
     // Receipt acceptance exempts a handoff but never asserts a yielded final.
     expect(source).toContain(
-      "requireAgentStreamFinalOutput(eventing.stream.finalOutput, inputWaitYielded)",
+      "requireAgentStreamFinalOutput(eventing.stream!.finalOutput, inputWaitYielded)",
     );
     expect(cancelledStreamGuard).toBeGreaterThan(postCompactionRecovery);
     expect(interruptionPath).toBeGreaterThan(cancelledStreamGuard);
@@ -3818,28 +3822,30 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("durably starts model preparation before native runStream and binds generic dispatch to fetch", async () => {
-    const source = await Bun.file(
+    const source = moduleSource(
+      "apps/worker/src/activities/agent-turn/stream-attempt/model-request",
+    );
+    const streamSource = await Bun.file(
       new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
     ).text();
-    const runStreamOnceAt = source.indexOf("const runStreamOnce = async");
+    const runStreamOnceAt = source.indexOf("export async function runStreamOnce(");
     const modelPreparationStartedAt = source.indexOf(
       'type: "turn.startup.phase.started"',
       runStreamOnceAt,
     );
     const runtimeRunStreamAt = source.indexOf("return await runtime.runStream(", runStreamOnceAt);
-    const codexLeaseAssertionAt = source.indexOf("leases.codex.assertUsable()", runStreamOnceAt);
-    const providerInvocationAt = source.indexOf(
-      "eventing.stream = await withProviderRequestContext(runStreamOnce)",
-      runStreamOnceAt,
+    const codexLeaseAssertionAt = streamSource.indexOf("leases.codex.assertUsable()");
+    const providerInvocationAt = streamSource.indexOf(
+      "eventing.stream = await withProviderRequestContext(() => runStreamOnce(modelStream))",
     );
     const genericWireHookAt = source.indexOf(
-      "onModelTransportStarted: recordFallbackProviderDispatchAtWire",
+      "onModelTransportStarted: () => recordFallbackProviderDispatchAtWire(modelStream)",
       runtimeRunStreamAt,
     );
 
     expect(runStreamOnceAt).toBeGreaterThan(-1);
     expect(modelPreparationStartedAt).toBeGreaterThan(runStreamOnceAt);
-    expect(codexLeaseAssertionAt).toBeGreaterThan(runStreamOnceAt);
+    expect(codexLeaseAssertionAt).toBeGreaterThan(-1);
     expect(codexLeaseAssertionAt).toBeLessThan(providerInvocationAt);
     expect(runtimeRunStreamAt).toBeGreaterThan(modelPreparationStartedAt);
     expect(genericWireHookAt).toBeGreaterThan(runtimeRunStreamAt);
@@ -4020,9 +4026,9 @@ describe("lazy sandbox provisioner single-flight", () => {
     const credentialSource = await Bun.file(
       new URL("../src/activities/agent-turn/run-credentials.ts", import.meta.url),
     ).text();
-    const streamSource = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const streamSource = moduleSource(
+      "apps/worker/src/activities/agent-turn/stream-attempt/model-input",
+    );
     const establishSource = await Bun.file(
       new URL("../src/activities/agent-turn/sandbox-establish.ts", import.meta.url),
     ).text();
@@ -4184,9 +4190,7 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("resuming journaled work starts deferred preparation before joining it", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const resume = source.slice(source.indexOf("const codemodeOperations = await"));
     expect(resume).toMatch(
       /async \(\) => \{\s*eventing\.preparedTools\?\.startDeferredPreparation\?\.\(\);\s*await eventing\.toolPreparationReady;/,

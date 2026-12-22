@@ -29,7 +29,7 @@ import { recordProviderRecoveryOutcome } from "../provider-recovery-metrics";
 import { subscriptionCoreTurnOf } from "../turn-context";
 import {
   fallbackProviderCompletionEvents,
-  publishFallbackProviderEvents,
+  settleFallbackProviderCompletion,
 } from "./fallback-provider";
 import {
   type CollectedResponseItems,
@@ -231,20 +231,7 @@ export async function settleModelResponse(
       phase: "response_usage",
       durationSeconds: (responseUsageSettledAt - responseSettlementStartedAt) / 1_000,
     });
-    if (
-      !modelStream.providerPublishesNativeRequestEvents &&
-      modelStream.fallbackProviderRequestLifecycleStartedAt !== null
-    ) {
-      // Usage-bearing responses already committed completion with their
-      // response checkpoint. Providers omitting usage retain an audit.
-      if (!responseResult.usageReported)
-        await publishFallbackProviderEvents(
-          modelStream,
-          fallbackProviderCompletionEvents(modelStream, settledEvent),
-        );
-      modelStream.fallbackProviderRequestLifecycleStartedAt = null;
-      attempt.providerRecoveryCount = 0;
-    }
+    await settleFallbackProviderCompletion(modelStream, settledEvent, responseResult);
     if (attempt.providerRecoveryObservation) {
       recordProviderRecoveryOutcome(observability, {
         route: attempt.modelMetricRoute,

@@ -187,3 +187,25 @@ export async function settleFallbackProviderFirstByte(modelStream: StreamAttempt
     },
   ]);
 }
+
+/** Closes the request's audit once its response is recorded, and ends the recovery it was part of. */
+export async function settleFallbackProviderCompletion(
+  modelStream: StreamAttempt,
+  event: Parameters<typeof sdkResponseHasMeaningfulOutput>[0],
+  responseResult: { usageReported: boolean },
+): Promise<void> {
+  if (
+    modelStream.providerPublishesNativeRequestEvents ||
+    modelStream.fallbackProviderRequestLifecycleStartedAt === null
+  )
+    return;
+  // Usage-bearing responses already committed completion with their
+  // response checkpoint. Providers omitting usage retain an audit.
+  if (!responseResult.usageReported)
+    await publishFallbackProviderEvents(
+      modelStream,
+      fallbackProviderCompletionEvents(modelStream, event),
+    );
+  modelStream.fallbackProviderRequestLifecycleStartedAt = null;
+  modelStream.run.deps.attempt.providerRecoveryCount = 0;
+}
