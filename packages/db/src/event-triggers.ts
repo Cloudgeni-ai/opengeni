@@ -961,7 +961,7 @@ export async function recordEventDeliveryInTransaction(
       .returning({ id: schema.inboundEvents.id });
     if (row) inserted.push({ id: row.id, event });
   }
-  const matched = await queueMatchingEvents(tx, input, deliveryRow.id, inserted, settleMs);
+  const matched = await queueMatchingEvents(tx, input, deliveryRow.id, inserted);
   if (input.billingOrigin === "api" && matched.length > 0) {
     // Rows lock in id order, so concurrent deliveries can't deadlock here.
     await tx.execute(
@@ -980,6 +980,9 @@ export async function recordEventDeliveryInTransaction(
     .where(eq(schema.eventDeliveries.id, deliveryRow.id))
     .returning();
   await touchEventSourceLastDelivery(tx, input.workspaceId, input.sourceId);
+  // Last, so the automations' settings rows stay locked against a
+  // dispatcher's claim only from here to the commit.
+  await moveEventDispatchDue(tx, input.workspaceId, matched, settleMs);
   return {
     delivery: mapDelivery(
       updated ?? deliveryRow,
@@ -1116,7 +1119,6 @@ async function queueMatchingEvents(
   input: RecordEventDeliveryInput,
   deliveryId: string,
   events: Array<{ id: string; event: StoredEventInput }>,
-  settleMs: number,
 ): Promise<string[]> {
   if (events.length === 0) return [];
   const triggers = await rawRows<{
@@ -1252,9 +1254,7 @@ async function queueMatchingEvents(
     })),
   );
   await tx.insert(schema.scheduledTaskEventInbox).values(rows).onConflictDoNothing();
-  const taskIds = [...queued.keys()];
-  await moveEventDispatchDue(tx, input.workspaceId, taskIds, settleMs);
-  return taskIds;
+  return [...queued.keys()];
 }
 
 /**
