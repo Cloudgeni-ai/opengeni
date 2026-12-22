@@ -245,6 +245,7 @@ import { LazyPart } from "./lazy-part";
 import { MessageAttachments } from "./message-attachments";
 import { LoadFailureNotice } from "./load-failure-notice";
 import { AuthNeededRow, type AuthNeededRecoveryHandler } from "./auth-needed-row";
+import type { MarkdownInteractiveBlock } from "./markdown";
 
 const TimelineAnnotationSelection = lazy(() => import("./timeline-annotation-selection"));
 const TimelineAnnotationMarkers = lazy(() => import("./timeline-annotation-markers"));
@@ -734,69 +735,60 @@ function cssEscapeAttribute(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
-/**
- * The session timeline: chat messages with streaming deltas, collapsed
- * activity clusters (reasoning, tool calls, sandbox work), spawned-worker
- * cards, goal markers, and status transitions. Owns stick-to-bottom scrolling
- * with a "jump to latest" affordance when the reader scrolls back.
- */
-export function MessageTimeline({
-  resolveLink,
-  artifactScope,
+/** The items to show, grouped, with a search match marked and newer pages requested. */
+function useTimelineSource({
   renderInteractiveBlock,
-  userMessageDisclosureLabels,
   searchTarget,
-  focusSequence,
   events,
   items,
-  status: _status,
   pause,
-  renderMessageActions,
-  renderMessageSender,
   renderMessageText,
-  onOpenSession,
-  resolveSessionTitle,
-  onMemoryClick,
-  onReconnect,
-  renderAuthNeeded,
-  renderAllowanceExhausted,
-  allowanceExhaustedLabels,
   shouldRenderAuthNeeded,
-  resolveProviderLogo,
-  toolRegistry = defaultToolRegistry,
-  loadRetainedScreenshot,
-  loadRetainedArtifact,
-  loadVideoArtifactPlayback,
-  computeLabel = null,
-  genieLoading,
   turnSummary,
-  agentSignals: agentSignalsProp,
-  autoFollow = true,
-  followOwnSend = true,
-  showMessageRepositories = false,
-  onAnnotate,
-  questionNavMinViewportHeight = 0,
-  floatingControls = false,
-  draftAnnotations,
-  onDraftAnnotationSelect,
-  hasOlder = false,
-  loadingOlder = false,
-  onLoadOlder,
-  onJumpToStart,
-  loadingOldest = false,
-  hasNewer = false,
-  loadingNewer = false,
+  loadingNewer,
   onLoadNewer,
-  onJumpToLatest,
-  trailingState,
   presentedFailureEventIds,
-  emptyState,
-  className,
-}: MessageTimelineProps) {
-  const t = useOpenGeniText();
-  const showPurchasePrompts = useShowPurchasePrompts();
-  const formatError = useErrorMessage();
-  const agentSignals = resolveAgentSignals(agentSignalsProp).turnDetail;
+  t,
+  showPurchasePrompts,
+  formatError,
+  agentSignals,
+}: {
+  renderInteractiveBlock: ((block: MarkdownInteractiveBlock) => ReactNode) | undefined;
+  searchTarget: TimelineSearchTarget | null | undefined;
+  events: SessionEvent[] | undefined;
+  items: TimelineItem[] | undefined;
+  pause: TimelineLivePause | null | undefined;
+  renderMessageText:
+    | ((
+        text: string,
+        item: AgentMessageItem | UserMessageItem,
+        context: { searchTarget: TimelineSearchTarget | null },
+      ) => ReactNode)
+    | undefined;
+  shouldRenderAuthNeeded: ((item: AuthNeededItem) => boolean) | undefined;
+  turnSummary:
+    | Readonly<{
+        rolling?: boolean;
+        facets?: TurnSummaryFacetConfiguration;
+        renderLiveMark?:
+          | ((
+              state: Readonly<{
+                kind: "paused" | "waiting" | "working";
+                waitingOn?: "you" | undefined;
+              }>,
+            ) => ReactNode)
+          | undefined;
+      }>
+    | undefined;
+  loadingNewer: boolean;
+  onLoadNewer: (() => unknown) | undefined;
+  presentedFailureEventIds: readonly string[] | undefined;
+  t: OpenGeniText;
+  showPurchasePrompts: boolean;
+  formatError: (error: unknown, defaultMessage?: string | undefined) => string;
+  agentSignals: boolean;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const resolvedItems = useMemo(() => {
     const builtItems = items ?? buildTimeline(t, events ?? [], { showPurchasePrompts });
     // A person who never sees the agent's work reads an automation run as
@@ -960,7 +952,55 @@ export function MessageTimeline({
     }
     return sources;
   }, [resolvedItems]);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  return {
+    scrollRef,
+    resolvedItems,
+    latestAgentMessageId,
+    searchItem,
+    searchRevealKey,
+    searchTargetRef,
+    renderSearchableMessageText,
+    sourceItems,
+    olderBoundaryKey,
+    newerBoundaryKey,
+    newerRetryButtonRef,
+    newerRetryPending,
+    newerFailure,
+    requestNewer,
+    previousSourceIdsRef,
+    previousSourceBoundaryRef,
+    readingAnchorRef,
+    settlementRef,
+    settlementAnimationRef,
+    stopSettlement,
+    olderPageBudgetRef,
+    olderDemand,
+    setOlderDemand,
+    readableTurns,
+    projectedGroups,
+    annotationSources,
+  };
+}
+
+type TimelineSource = ReturnType<typeof useTimelineSource>;
+
+/** Where the reader is: pinned to the newest message or reading further up. */
+function useReadingState({
+  source,
+  autoFollow,
+  questionNavMinViewportHeight,
+  floatingControls,
+  hasNewer,
+}: {
+  source: TimelineSource;
+  autoFollow: boolean;
+  questionNavMinViewportHeight: number;
+  floatingControls: boolean;
+  hasNewer: boolean;
+}) {
+  const { scrollRef, resolvedItems, projectedGroups } = source;
+
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const bottomSentinelRef = useRef<HTMLDivElement | null>(null);
   const previousBulkFirstKeyRef = useRef<string | null | undefined>(undefined);
@@ -1103,183 +1143,302 @@ export function MessageTimeline({
   // Room below the last row at the true end, read by the stable fold callback.
   const endRoomRef = useRef(END_ROOM_PX);
   endRoomRef.current = END_ROOM_PX + (floatingControls ? FLOATING_ROOM_PX : 0);
-  const reportLiveFold = useCallback((workId: string, open: boolean) => {
-    const current = openLiveFoldsRef.current;
-    if (current.has(workId) === open) return;
-    const next = new Set(current);
-    if (open) next.add(workId);
-    else next.delete(workId);
-    openLiveFoldsRef.current = next;
-    liveFoldMotionRef.current?.finish();
-    const scroller = scrollRef.current;
-    const rows = (liveNoteIdsByWorkRef.current.get(workId) ?? []).flatMap((id) => {
-      const row = scroller?.querySelector<HTMLElement>(
-        `[data-og-live-note-id="${cssEscapeAttribute(id)}"]`,
-      );
-      return row ? [row] : [];
-    });
-    if (!scroller || rows.length === 0) {
-      setOpenLiveFolds(next);
-      return;
-    }
-    const header = scroller.querySelector<HTMLElement>(
-      `[data-og-work-id="${cssEscapeAttribute(workId)}"] [data-og-work-header="outer"]`,
-    );
-    const viewTop = scroller.getBoundingClientRect().top;
-    const headerTop = header?.getBoundingClientRect().top;
-    if (
-      !open &&
-      header &&
-      headerTop !== undefined &&
-      (headerTop < viewTop || headerTop > viewTop + scroller.clientHeight)
-    ) {
-      // Closed from the row's sticky header after reading down the list: the
-      // row is no longer where the reader is. Like any big collapse, land on
-      // it in one step — the notes return above and the closed row rests at
-      // the bottom edge — rather than animating content the reader can't see.
-      setOpenLiveFolds(next);
-      requestFrame(() =>
-        requestFrame(() => {
-          const row = header.closest<HTMLElement>("[data-og-timeline-group-anchor]");
-          if (!row?.isConnected) return;
-          const box = row.getBoundingClientRect();
-          const top = scroller.getBoundingClientRect().top;
-          const bottom = top + scroller.clientHeight;
-          // + the room below the last row, as at the true end.
-          if (box.bottom > bottom || box.top < top)
-            writeScrollTopRef.current(
-              scroller,
-              scroller.scrollTop + box.bottom - bottom + endRoomRef.current,
-            );
-          scheduleQuestionNavRef.current();
-        }),
-      );
-      return;
-    }
-    // Opening a live row near the bottom drops its one-line preview while its
-    // list grows from nothing; closing shrinks the list before the notes have
-    // grown back. For that moment the page is shorter than where the reader
-    // is, so the browser would clamp the scroll and everything would drop.
-    // This runs before that frame paints: keep the reader's position and lend
-    // one screen of space at the bottom (the shortfall keeps changing through
-    // the commit) until the content has grown back into it.
-    const readerTop = lastScrollTopRef.current;
-    const reserve = readerTop > 0.5 ? scroller.clientHeight : 0;
-    const loan = {};
-    if (reserve > 0) {
-      liveFoldReserveRef.current = loan;
-      scroller.style.paddingBottom = `calc(1.5rem + ${reserve}px)`;
-      if (Math.abs(scroller.scrollTop - readerTop) > 0.5)
-        writeScrollTopRef.current(scroller, readerTop);
-    }
-    const releaseReserve = (deadline: number) => {
-      // Only this motion's loan; a newer toggle may have replaced it.
-      if (reserve === 0 || liveFoldReserveRef.current !== loan) return;
-      const needed = scroller.scrollTop + scroller.clientHeight - (scroller.scrollHeight - reserve);
-      if (needed > 0.5 && performance.now() < deadline && scroller.isConnected) {
-        requestFrame(() => releaseReserve(deadline));
+
+  return {
+    topSentinelRef,
+    bottomSentinelRef,
+    previousBulkFirstKeyRef,
+    pinned,
+    setPinned,
+    allGroups,
+    releaseProgress,
+    setCanSkipTipCatchup,
+    canSkipTipCatchupRef,
+    bulkActive,
+    setBulkActive,
+    olderPrefetchArmedRef,
+    olderPrefetchArmed,
+    setOlderPrefetchArmed,
+    olderLoadAttemptRef,
+    underfillSettledAttempt,
+    setUnderfillSettledAttempt,
+    underfillRetryReadyRef,
+    resizeFollowRafRef,
+    questionNavFrameRef,
+    questionNav,
+    setQuestionNav,
+    questionNavMinViewportRef,
+    scheduleQuestionNavRef,
+    setAwayFromTip,
+    jumpPillShown,
+    firstGroupKey,
+    opensWithOwnSend,
+    revealed,
+    setRevealed,
+    pinnedRef,
+    hasNewerRef,
+    wantPinRef,
+    pendingJumpToStartRef,
+    jumpToStartSeqRef,
+    previousFirstItemIdRef,
+    previousScrollHeightRef,
+    lastScrollTopRef,
+    lastMaxScrollRef,
+    lastScrollHeightRef,
+    lastClientHeightRef,
+    readerIntentArmRef,
+    readerIntentStartRef,
+    programmaticScrollRef,
+    disclosureKeepsUnpinnedRef,
+    disclosureToggleRef,
+    tipGapBeforeCommitRef,
+    pendingReaderLeaveRef,
+    leaveFallbackRafRef,
+    foldMemoryRef,
+    openLiveFolds,
+    setOpenLiveFolds,
+    openLiveFoldsRef,
+    liveNoteIdsByWorkRef,
+    liveFoldMotionRef,
+    liveFoldReserveRef,
+    writeScrollTopRef,
+    endRoomRef,
+  };
+}
+
+type ReadingState = ReturnType<typeof useReadingState>;
+
+/** Folding the notes and steps of a turn while it is still running. */
+function useLiveFolds({
+  source,
+  reading,
+  hasOlder,
+  loadingOlder,
+  onLoadOlder,
+}: {
+  source: TimelineSource;
+  reading: ReadingState;
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: OlderHistoryLoader | undefined;
+}) {
+  const { scrollRef, resolvedItems } = source;
+  const {
+    previousBulkFirstKeyRef,
+    allGroups,
+    setCanSkipTipCatchup,
+    canSkipTipCatchupRef,
+    bulkActive,
+    olderLoadAttemptRef,
+    underfillSettledAttempt,
+    underfillRetryReadyRef,
+    scheduleQuestionNavRef,
+    firstGroupKey,
+    lastScrollTopRef,
+    foldMemoryRef,
+    openLiveFolds,
+    setOpenLiveFolds,
+    openLiveFoldsRef,
+    liveNoteIdsByWorkRef,
+    liveFoldMotionRef,
+    liveFoldReserveRef,
+    writeScrollTopRef,
+    endRoomRef,
+  } = reading;
+
+  const reportLiveFold = useCallback(
+    (workId: string, open: boolean) => {
+      const current = openLiveFoldsRef.current;
+      if (current.has(workId) === open) return;
+      const next = new Set(current);
+      if (open) next.add(workId);
+      else next.delete(workId);
+      openLiveFoldsRef.current = next;
+      liveFoldMotionRef.current?.finish();
+      const scroller = scrollRef.current;
+      const rows = (liveNoteIdsByWorkRef.current.get(workId) ?? []).flatMap((id) => {
+        const row = scroller?.querySelector<HTMLElement>(
+          `[data-og-live-note-id="${cssEscapeAttribute(id)}"]`,
+        );
+        return row ? [row] : [];
+      });
+      if (!scroller || rows.length === 0) {
+        setOpenLiveFolds(next);
         return;
       }
-      liveFoldReserveRef.current = null;
-      scroller.style.removeProperty("padding-bottom");
-    };
-    // The notes fold into (or out of) the work row in one short motion. The
-    // row glides to where it should rest: opening, into the first note's place
-    // (or the top edge, when that note was above view) so its list starts just
-    // beneath; closing, down below its returning notes but never past the
-    // bottom edge. When everything is in view that is exactly what happens on
-    // its own; otherwise the scroll is written in the same frame as the
-    // heights, so it cannot lag. Native scroll anchoring is suspended for the
-    // motion; inline styles pin the current look across the state commit, end
-    // exactly at the classes' resting geometry, and are then removed.
-    const workRow = header?.closest<HTMLElement>("[data-og-timeline-group-anchor]") ?? null;
-    const rowStart = workRow?.getBoundingClientRect().top;
-    const viewBottom = viewTop + scroller.clientHeight;
-    let landing =
-      open && rowStart !== undefined
-        ? Math.max(rows[0]!.getBoundingClientRect().top, viewTop)
-        : null;
-    const heights = rows.map((row) => (open ? row.offsetHeight : 0));
-    const apply = (progress: number) => {
-      const shown = open ? 1 - progress : progress;
-      rows.forEach((note, index) => {
-        // The list gap travels inside the row as padding (margin cancels it),
-        // so a shrinking row never overlaps the one above it mid-motion.
-        note.style.marginTop = `${-LIVE_NOTE_GAP_PX}px`;
-        note.style.paddingTop = `${LIVE_NOTE_GAP_PX * shown}px`;
-        note.style.height = `${(heights[index]! + LIVE_NOTE_GAP_PX) * shown}px`;
-        note.style.opacity = String(shown);
-      });
-      if (workRow && rowStart !== undefined && landing !== null) {
-        const drift =
-          workRow.getBoundingClientRect().top - (rowStart + (landing - rowStart) * progress);
-        if (Math.abs(drift) > 0.5) writeScrollTopRef.current(scroller, scroller.scrollTop + drift);
+      const header = scroller.querySelector<HTMLElement>(
+        `[data-og-work-id="${cssEscapeAttribute(workId)}"] [data-og-work-header="outer"]`,
+      );
+      const viewTop = scroller.getBoundingClientRect().top;
+      const headerTop = header?.getBoundingClientRect().top;
+      if (
+        !open &&
+        header &&
+        headerTop !== undefined &&
+        (headerTop < viewTop || headerTop > viewTop + scroller.clientHeight)
+      ) {
+        // Closed from the row's sticky header after reading down the list: the
+        // row is no longer where the reader is. Like any big collapse, land on
+        // it in one step — the notes return above and the closed row rests at
+        // the bottom edge — rather than animating content the reader can't see.
+        setOpenLiveFolds(next);
+        requestFrame(() =>
+          requestFrame(() => {
+            const row = header.closest<HTMLElement>("[data-og-timeline-group-anchor]");
+            if (!row?.isConnected) return;
+            const box = row.getBoundingClientRect();
+            const top = scroller.getBoundingClientRect().top;
+            const bottom = top + scroller.clientHeight;
+            // + the room below the last row, as at the true end.
+            if (box.bottom > bottom || box.top < top)
+              writeScrollTopRef.current(
+                scroller,
+                scroller.scrollTop + box.bottom - bottom + endRoomRef.current,
+              );
+            scheduleQuestionNavRef.current();
+          }),
+        );
+        return;
       }
-    };
-    for (const row of rows) {
-      row.style.boxSizing = "border-box";
-      row.style.overflow = "hidden";
-      row.style.overflowAnchor = "none";
-    }
-    scroller.style.overflowAnchor = "none";
-    apply(0);
-    const fold: { frame: number | null; finish: () => void } = {
-      frame: null,
-      finish: () => {
-        if (fold.frame != null) cancelFrame(fold.frame);
-        for (const row of rows) {
-          for (const property of [
-            "height",
-            "margin-top",
-            "padding-top",
-            "opacity",
-            "overflow",
-            "overflow-anchor",
-            "box-sizing",
-          ])
-            row.style.removeProperty(property);
-        }
-        scroller.style.removeProperty("overflow-anchor");
-        releaseReserve(performance.now() + LIVE_NOTE_RESERVE_MS);
-        // The row may now be pinned to the top without any scroll: re-place
-        // the up arrow (it sits below a pinned work header).
-        scheduleQuestionNavRef.current();
-        if (liveFoldMotionRef.current === fold) liveFoldMotionRef.current = null;
-      },
-    };
-    liveFoldMotionRef.current = fold;
-    const duration = prefersReducedMotion() ? 0 : LIVE_NOTE_FOLD_MS;
-    let began: number | null = null;
-    const step = (now: number) => {
-      fold.frame = null;
-      if (!rows.every((row) => row.isConnected)) return fold.finish();
-      if (!open && began === null) {
-        // Unfolding: the natural heights are known only once the folded
-        // class is gone; the inline styles still hold them at zero.
-        rows.forEach((note, index) => (heights[index] = note.scrollHeight));
-        if (workRow && rowStart !== undefined) {
-          const returning = heights.reduce((sum, height) => sum + height + LIVE_NOTE_GAP_PX, 0);
-          // The closed row is its header plus one preview line (its list is
-          // still collapsing now, so the row's own height is not final yet).
-          const closedRow = 2 * (header?.getBoundingClientRect().height ?? 0);
-          const lowest = viewBottom - closedRow - endRoomRef.current;
-          landing = Math.min(rowStart + returning, Math.max(lowest, rowStart));
-        }
+      // Opening a live row near the bottom drops its one-line preview while its
+      // list grows from nothing; closing shrinks the list before the notes have
+      // grown back. For that moment the page is shorter than where the reader
+      // is, so the browser would clamp the scroll and everything would drop.
+      // This runs before that frame paints: keep the reader's position and lend
+      // one screen of space at the bottom (the shortfall keeps changing through
+      // the commit) until the content has grown back into it.
+      const readerTop = lastScrollTopRef.current;
+      const reserve = readerTop > 0.5 ? scroller.clientHeight : 0;
+      const loan = {};
+      if (reserve > 0) {
+        liveFoldReserveRef.current = loan;
+        scroller.style.paddingBottom = `calc(1.5rem + ${reserve}px)`;
+        if (Math.abs(scroller.scrollTop - readerTop) > 0.5)
+          writeScrollTopRef.current(scroller, readerTop);
       }
-      began ??= now;
-      const linear = duration === 0 ? 1 : Math.min(1, (now - began) / duration);
-      apply(1 - (1 - linear) ** 3);
-      if (linear < 1) fold.frame = requestFrame(step);
-      else fold.finish();
-    };
-    fold.frame = requestFrame(step);
-    setOpenLiveFolds(next);
-  }, []);
+      const releaseReserve = (deadline: number) => {
+        // Only this motion's loan; a newer toggle may have replaced it.
+        if (reserve === 0 || liveFoldReserveRef.current !== loan) return;
+        const needed =
+          scroller.scrollTop + scroller.clientHeight - (scroller.scrollHeight - reserve);
+        if (needed > 0.5 && performance.now() < deadline && scroller.isConnected) {
+          requestFrame(() => releaseReserve(deadline));
+          return;
+        }
+        liveFoldReserveRef.current = null;
+        scroller.style.removeProperty("padding-bottom");
+      };
+      // The notes fold into (or out of) the work row in one short motion. The
+      // row glides to where it should rest: opening, into the first note's place
+      // (or the top edge, when that note was above view) so its list starts just
+      // beneath; closing, down below its returning notes but never past the
+      // bottom edge. When everything is in view that is exactly what happens on
+      // its own; otherwise the scroll is written in the same frame as the
+      // heights, so it cannot lag. Native scroll anchoring is suspended for the
+      // motion; inline styles pin the current look across the state commit, end
+      // exactly at the classes' resting geometry, and are then removed.
+      const workRow = header?.closest<HTMLElement>("[data-og-timeline-group-anchor]") ?? null;
+      const rowStart = workRow?.getBoundingClientRect().top;
+      const viewBottom = viewTop + scroller.clientHeight;
+      let landing =
+        open && rowStart !== undefined
+          ? Math.max(rows[0]!.getBoundingClientRect().top, viewTop)
+          : null;
+      const heights = rows.map((row) => (open ? row.offsetHeight : 0));
+      const apply = (progress: number) => {
+        const shown = open ? 1 - progress : progress;
+        rows.forEach((note, index) => {
+          // The list gap travels inside the row as padding (margin cancels it),
+          // so a shrinking row never overlaps the one above it mid-motion.
+          note.style.marginTop = `${-LIVE_NOTE_GAP_PX}px`;
+          note.style.paddingTop = `${LIVE_NOTE_GAP_PX * shown}px`;
+          note.style.height = `${(heights[index]! + LIVE_NOTE_GAP_PX) * shown}px`;
+          note.style.opacity = String(shown);
+        });
+        if (workRow && rowStart !== undefined && landing !== null) {
+          const drift =
+            workRow.getBoundingClientRect().top - (rowStart + (landing - rowStart) * progress);
+          if (Math.abs(drift) > 0.5)
+            writeScrollTopRef.current(scroller, scroller.scrollTop + drift);
+        }
+      };
+      for (const row of rows) {
+        row.style.boxSizing = "border-box";
+        row.style.overflow = "hidden";
+        row.style.overflowAnchor = "none";
+      }
+      scroller.style.overflowAnchor = "none";
+      apply(0);
+      const fold: { frame: number | null; finish: () => void } = {
+        frame: null,
+        finish: () => {
+          if (fold.frame != null) cancelFrame(fold.frame);
+          for (const row of rows) {
+            for (const property of [
+              "height",
+              "margin-top",
+              "padding-top",
+              "opacity",
+              "overflow",
+              "overflow-anchor",
+              "box-sizing",
+            ])
+              row.style.removeProperty(property);
+          }
+          scroller.style.removeProperty("overflow-anchor");
+          releaseReserve(performance.now() + LIVE_NOTE_RESERVE_MS);
+          // The row may now be pinned to the top without any scroll: re-place
+          // the up arrow (it sits below a pinned work header).
+          scheduleQuestionNavRef.current();
+          if (liveFoldMotionRef.current === fold) liveFoldMotionRef.current = null;
+        },
+      };
+      liveFoldMotionRef.current = fold;
+      const duration = prefersReducedMotion() ? 0 : LIVE_NOTE_FOLD_MS;
+      let began: number | null = null;
+      const step = (now: number) => {
+        fold.frame = null;
+        if (!rows.every((row) => row.isConnected)) return fold.finish();
+        if (!open && began === null) {
+          // Unfolding: the natural heights are known only once the folded
+          // class is gone; the inline styles still hold them at zero.
+          rows.forEach((note, index) => (heights[index] = note.scrollHeight));
+          if (workRow && rowStart !== undefined) {
+            const returning = heights.reduce((sum, height) => sum + height + LIVE_NOTE_GAP_PX, 0);
+            // The closed row is its header plus one preview line (its list is
+            // still collapsing now, so the row's own height is not final yet).
+            const closedRow = 2 * (header?.getBoundingClientRect().height ?? 0);
+            const lowest = viewBottom - closedRow - endRoomRef.current;
+            landing = Math.min(rowStart + returning, Math.max(lowest, rowStart));
+          }
+        }
+        began ??= now;
+        const linear = duration === 0 ? 1 : Math.min(1, (now - began) / duration);
+        apply(1 - (1 - linear) ** 3);
+        if (linear < 1) fold.frame = requestFrame(step);
+        else fold.finish();
+      };
+      fold.frame = requestFrame(step);
+      setOpenLiveFolds(next);
+    },
+    [
+      openLiveFoldsRef,
+      liveFoldMotionRef,
+      scrollRef,
+      liveNoteIdsByWorkRef,
+      setOpenLiveFolds,
+      writeScrollTopRef,
+      endRoomRef,
+      scheduleQuestionNavRef,
+      lastScrollTopRef,
+      liveFoldReserveRef,
+    ],
+  );
   useEffect(
     () => () => {
       liveFoldMotionRef.current?.finish();
     },
-    [],
+    [liveFoldMotionRef],
   );
   const userMessageDisclosureMemoryRef = useRef<Map<string, boolean>>(new Map());
   const seenActivityIdsRef = useRef<Set<string>>(new Set());
@@ -1318,7 +1477,7 @@ export function MessageTimeline({
   }, [groups, openLiveFolds]);
   useLayoutEffect(() => {
     liveNoteIdsByWorkRef.current = liveNoteIdsByWork;
-  }, [liveNoteIdsByWork]);
+  }, [liveNoteIdsByWork, liveNoteIdsByWorkRef]);
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(resolvedItems), [resolvedItems]);
   const skillTitles = useMemo(() => knownSkillTitles(resolvedItems), [resolvedItems]);
   // By value, so a new timeline with the same unloaded turns re-renders no rows.
@@ -1331,12 +1490,73 @@ export function MessageTimeline({
     [unloadedStepTurnsKey],
   );
 
-  const applyCanSkipTipCatchup = useCallback((value: boolean) => {
-    if (canSkipTipCatchupRef.current !== value) {
-      canSkipTipCatchupRef.current = value;
-      setCanSkipTipCatchup(value);
-    }
-  }, []);
+  const applyCanSkipTipCatchup = useCallback(
+    (value: boolean) => {
+      if (canSkipTipCatchupRef.current !== value) {
+        canSkipTipCatchupRef.current = value;
+        setCanSkipTipCatchup(value);
+      }
+    },
+    [canSkipTipCatchupRef, setCanSkipTipCatchup],
+  );
+
+  return {
+    reportLiveFold,
+    userMessageDisclosureMemoryRef,
+    seenActivityIdsRef,
+    firstItemGroupKeyRef,
+    firstItemGroupOffsetTopRef,
+    firstItemContentTopRef,
+    firstItemId,
+    underfillRetryReady,
+    bulkRender,
+    groups,
+    liveNoteFolds,
+    turnsWithOutput,
+    skillTitles,
+    unloadedStepTurns,
+    applyCanSkipTipCatchup,
+  };
+}
+
+type LiveFolds = ReturnType<typeof useLiveFolds>;
+
+/** Pinning to the newest message, and letting go when the reader scrolls away. */
+function useTimelinePin({
+  source,
+  reading,
+  folds,
+  autoFollow,
+}: {
+  source: TimelineSource;
+  reading: ReadingState;
+  folds: LiveFolds;
+  autoFollow: boolean;
+}) {
+  const { scrollRef, stopSettlement, olderPageBudgetRef, setOlderDemand, readableTurns } = source;
+  const {
+    setPinned,
+    olderPrefetchArmedRef,
+    setOlderPrefetchArmed,
+    olderLoadAttemptRef,
+    revealed,
+    pinnedRef,
+    hasNewerRef,
+    wantPinRef,
+    lastScrollTopRef,
+    lastMaxScrollRef,
+    lastScrollHeightRef,
+    lastClientHeightRef,
+    readerIntentArmRef,
+    readerIntentStartRef,
+    programmaticScrollRef,
+    disclosureKeepsUnpinnedRef,
+    disclosureToggleRef,
+    pendingReaderLeaveRef,
+    leaveFallbackRafRef,
+    writeScrollTopRef,
+  } = reading;
+  const { applyCanSkipTipCatchup } = folds;
 
   // The ONLY writer of the pinned flag. Ref and state move together, so
   // behavior (refs read by rAF callbacks) and rendering (the anchor class,
@@ -1351,17 +1571,20 @@ export function MessageTimeline({
         applyCanSkipTipCatchup(false);
       }
     },
-    [applyCanSkipTipCatchup],
+    [applyCanSkipTipCatchup, pinnedRef, setPinned],
   );
 
-  const rearmOlderPrefetchAfterLeavingTop = useCallback((node: HTMLElement) => {
-    if (node.scrollTop > OLDER_PREFETCH_MARGIN_PX) {
-      const state = olderLoadAttemptRef.current?.[1];
-      if (state === 2 || state === 3) {
-        olderLoadAttemptRef.current = null;
+  const rearmOlderPrefetchAfterLeavingTop = useCallback(
+    (node: HTMLElement) => {
+      if (node.scrollTop > OLDER_PREFETCH_MARGIN_PX) {
+        const state = olderLoadAttemptRef.current?.[1];
+        if (state === 2 || state === 3) {
+          olderLoadAttemptRef.current = null;
+        }
       }
-    }
-  }, []);
+    },
+    [olderLoadAttemptRef],
+  );
 
   const revealedRef = useRef(revealed);
   revealedRef.current = revealed;
@@ -1371,31 +1594,37 @@ export function MessageTimeline({
   const followFrameRef = useRef<number | null>(null);
   const contentShrinkBaselineRef = useRef<TipFollowContentShrinkBaseline | null>(null);
 
-  const syncScrollBaseline = useCallback((node: HTMLElement) => {
-    lastScrollTopRef.current = node.scrollTop;
-    lastMaxScrollRef.current = maxScrollOf(node);
-    lastScrollHeightRef.current = node.scrollHeight;
-    lastClientHeightRef.current = node.clientHeight;
-  }, []);
+  const syncScrollBaseline = useCallback(
+    (node: HTMLElement) => {
+      lastScrollTopRef.current = node.scrollTop;
+      lastMaxScrollRef.current = maxScrollOf(node);
+      lastScrollHeightRef.current = node.scrollHeight;
+      lastClientHeightRef.current = node.clientHeight;
+    },
+    [lastScrollTopRef, lastMaxScrollRef, lastScrollHeightRef, lastClientHeightRef],
+  );
 
-  const writeScrollTop = useCallback((node: HTMLElement, top: number) => {
-    const next = Math.max(0, top);
-    const before = node.scrollTop;
-    if (before === next) {
-      return;
-    }
-    // Unpinned camera/anchor writes invalidate return intent. A pinned
-    // pointer gesture still needs its cumulative leave budget across writes.
-    if (!pinnedRef.current || !readerIntentArmRef.current) readerIntentStartRef.current = null;
-    programmaticScrollRef.current += 1;
-    node.scrollTop = next;
-    if (node.scrollTop === before) {
-      // The engine floored a sub-device-pixel write to a no-op: no scroll echo
-      // will ever fire. Counting it would leak the echo count and silently eat
-      // a later REAL reader scroll as programmatic.
-      programmaticScrollRef.current -= 1;
-    }
-  }, []);
+  const writeScrollTop = useCallback(
+    (node: HTMLElement, top: number) => {
+      const next = Math.max(0, top);
+      const before = node.scrollTop;
+      if (before === next) {
+        return;
+      }
+      // Unpinned camera/anchor writes invalidate return intent. A pinned
+      // pointer gesture still needs its cumulative leave budget across writes.
+      if (!pinnedRef.current || !readerIntentArmRef.current) readerIntentStartRef.current = null;
+      programmaticScrollRef.current += 1;
+      node.scrollTop = next;
+      if (node.scrollTop === before) {
+        // The engine floored a sub-device-pixel write to a no-op: no scroll echo
+        // will ever fire. Counting it would leak the echo count and silently eat
+        // a later REAL reader scroll as programmatic.
+        programmaticScrollRef.current -= 1;
+      }
+    },
+    [pinnedRef, readerIntentArmRef, readerIntentStartRef, programmaticScrollRef],
+  );
   writeScrollTopRef.current = writeScrollTop;
 
   const cancelLeaveFallback = useCallback(() => {
@@ -1403,17 +1632,17 @@ export function MessageTimeline({
       cancelFrame(leaveFallbackRafRef.current);
       leaveFallbackRafRef.current = null;
     }
-  }, []);
+  }, [leaveFallbackRafRef]);
 
   const clearPendingReaderLeave = useCallback(() => {
     pendingReaderLeaveRef.current = false;
     cancelLeaveFallback();
-  }, [cancelLeaveFallback]);
+  }, [cancelLeaveFallback, pendingReaderLeaveRef]);
 
   const clearReaderIntent = useCallback(() => {
     readerIntentArmRef.current = false;
     readerIntentStartRef.current = null;
-  }, []);
+  }, [readerIntentArmRef, readerIntentStartRef]);
 
   const stopFollow = useCallback(() => {
     contentShrinkBaselineRef.current = null;
@@ -1440,7 +1669,18 @@ export function MessageTimeline({
       olderPrefetchArmedRef.current = true;
       setOlderPrefetchArmed(true);
     }
-  }, [autoFollow, applyPinned, clearPendingReaderLeave, clearReaderIntent, stopFollow]);
+  }, [
+    autoFollow,
+    applyPinned,
+    clearPendingReaderLeave,
+    clearReaderIntent,
+    stopFollow,
+    pinnedRef,
+    hasNewerRef,
+    wantPinRef,
+    olderPrefetchArmedRef,
+    setOlderPrefetchArmed,
+  ]);
 
   useEffect(() => {
     if (!readableTurns) return;
@@ -1462,7 +1702,14 @@ export function MessageTimeline({
     };
     node.ownerDocument.addEventListener("selectionchange", onSelection);
     return () => node.ownerDocument.removeEventListener("selectionchange", onSelection);
-  }, [readableTurns, releasePinFromReader, stopSettlement]);
+  }, [
+    readableTurns,
+    releasePinFromReader,
+    stopSettlement,
+    scrollRef,
+    disclosureKeepsUnpinnedRef,
+    disclosureToggleRef,
+  ]);
 
   /**
    * Settled away from the tip while the camera is idle — Vimium / unfocused
@@ -1486,7 +1733,15 @@ export function MessageTimeline({
       releasePinFromReader();
       rearmOlderPrefetchAfterLeavingTop(node);
     },
-    [autoFollow, clearPendingReaderLeave, rearmOlderPrefetchAfterLeavingTop, releasePinFromReader],
+    [
+      autoFollow,
+      clearPendingReaderLeave,
+      rearmOlderPrefetchAfterLeavingTop,
+      releasePinFromReader,
+      pinnedRef,
+      hasNewerRef,
+      programmaticScrollRef,
+    ],
   );
 
   const scheduleLeaveFallback = useCallback(() => {
@@ -1502,7 +1757,7 @@ export function MessageTimeline({
         releasePinAfterScrollSettled(current);
       }
     });
-  }, [cancelLeaveFallback, releasePinAfterScrollSettled]);
+  }, [cancelLeaveFallback, releasePinAfterScrollSettled, leaveFallbackRafRef, scrollRef]);
 
   const requestEarlierFromReader = () => {
     // Upward navigation replaces any earlier downward gesture, even when
@@ -1519,6 +1774,107 @@ export function MessageTimeline({
     }
   };
   const touchPositionRef = useRef<{ x: number; y: number } | null>(null);
+
+  return {
+    applyPinned,
+    rearmOlderPrefetchAfterLeavingTop,
+    revealedRef,
+    followRef,
+    followFrameRef,
+    contentShrinkBaselineRef,
+    syncScrollBaseline,
+    writeScrollTop,
+    cancelLeaveFallback,
+    clearPendingReaderLeave,
+    clearReaderIntent,
+    stopFollow,
+    releasePinFromReader,
+    releasePinAfterScrollSettled,
+    scheduleLeaveFallback,
+    requestEarlierFromReader,
+    touchPositionRef,
+  };
+}
+
+type TimelinePin = ReturnType<typeof useTimelinePin>;
+
+/** Wheel, touch and keys, and opening a long message without losing the place. */
+function useReaderInput({
+  source,
+  reading,
+  folds,
+  pin,
+  userMessageDisclosureLabels,
+  searchTarget,
+  renderMessageActions,
+  onOpenSession,
+  onMemoryClick,
+  onReconnect,
+  renderAuthNeeded,
+  resolveProviderLogo,
+  toolRegistry,
+  loadRetainedScreenshot,
+  loadRetainedArtifact,
+  loadVideoArtifactPlayback,
+  genieLoading,
+  turnSummary,
+  autoFollow,
+}: {
+  source: TimelineSource;
+  reading: ReadingState;
+  folds: LiveFolds;
+  pin: TimelinePin;
+  userMessageDisclosureLabels: UserMessageDisclosureLabels | undefined;
+  searchTarget: TimelineSearchTarget | null | undefined;
+  renderMessageActions: ((item: AgentMessageItem | UserMessageItem) => ReactNode) | undefined;
+  onOpenSession: ((sessionId: string) => void) | undefined;
+  onMemoryClick: ((memoryId: string) => void) | undefined;
+  onReconnect: AuthNeededRecoveryHandler | undefined;
+  renderAuthNeeded: ((item: AuthNeededItem) => ReactNode) | undefined;
+  resolveProviderLogo: ((providerDomain: string) => string | null | undefined) | undefined;
+  toolRegistry: ToolRegistry;
+  loadRetainedScreenshot: RetainedScreenshotLoader | undefined;
+  loadRetainedArtifact: RetainedArtifactLoader | undefined;
+  loadVideoArtifactPlayback: VideoArtifactPlaybackLoader | undefined;
+  genieLoading: GenieLoadingOptions | undefined;
+  turnSummary:
+    | Readonly<{
+        rolling?: boolean;
+        facets?: TurnSummaryFacetConfiguration;
+        renderLiveMark?:
+          | ((
+              state: Readonly<{
+                kind: "paused" | "waiting" | "working";
+                waitingOn?: "you" | undefined;
+              }>,
+            ) => ReactNode)
+          | undefined;
+      }>
+    | undefined;
+  autoFollow: boolean;
+}) {
+  const { scrollRef, resolvedItems, searchItem, renderSearchableMessageText, stopSettlement } =
+    source;
+  const {
+    setRevealed,
+    pinnedRef,
+    hasNewerRef,
+    readerIntentArmRef,
+    readerIntentStartRef,
+    programmaticScrollRef,
+    disclosureKeepsUnpinnedRef,
+  } = reading;
+  const { userMessageDisclosureMemoryRef, applyCanSkipTipCatchup } = folds;
+  const {
+    applyPinned,
+    followRef,
+    syncScrollBaseline,
+    writeScrollTop,
+    cancelLeaveFallback,
+    clearReaderIntent,
+    stopFollow,
+    requestEarlierFromReader,
+  } = pin;
 
   const onWheel = (event: {
     deltaY: number;
@@ -1636,6 +1992,7 @@ export function MessageTimeline({
       stopFollow,
       syncScrollBaseline,
       writeScrollTop,
+      followRef,
     ],
   );
 
@@ -1687,7 +2044,17 @@ export function MessageTimeline({
         syncScrollBaseline(current);
       };
     },
-    [applyPinned, autoFollow, snapToBottom, syncScrollBaseline, writeScrollTop],
+    [
+      applyPinned,
+      autoFollow,
+      snapToBottom,
+      syncScrollBaseline,
+      writeScrollTop,
+      scrollRef,
+      pinnedRef,
+      hasNewerRef,
+      disclosureKeepsUnpinnedRef,
+    ],
   );
 
   const userMessageDisclosureContext = useMemo<UserMessageDisclosureContextValue>(
@@ -1703,6 +2070,7 @@ export function MessageTimeline({
       beginUserMessageDisclosureChange,
       userMessageDisclosureLabels?.showMore,
       userMessageDisclosureLabels?.showLess,
+      userMessageDisclosureMemoryRef,
     ],
   );
   const timelineGroupEntryContext = useMemo<TimelineGroupEntryContext>(
@@ -1746,7 +2114,7 @@ export function MessageTimeline({
     applyPinned(false);
     stopFollow();
     setRevealed(true);
-  }, [applyPinned, stopFollow]);
+  }, [applyPinned, stopFollow, setRevealed]);
   useTimelineSearchNavigation(
     scrollRef,
     searchItem?.id,
@@ -1754,6 +2122,73 @@ export function MessageTimeline({
     releaseSearchPin,
     resolvedItems,
   );
+
+  return { onWheel, onPointerDown, onKeyDown, snapToBottom, timelineGroupEntryContext };
+}
+
+type ReaderInput = ReturnType<typeof useReaderInput>;
+
+/** Following new messages down, and returning to the newest one. */
+function useTimelineFollow({
+  source,
+  reading,
+  folds,
+  pin,
+  input,
+  focusSequence,
+  autoFollow,
+  followOwnSend,
+  hasOlder,
+  loadingOlder,
+  onLoadOlder,
+  hasNewer,
+  onJumpToLatest,
+}: {
+  source: TimelineSource;
+  reading: ReadingState;
+  folds: LiveFolds;
+  pin: TimelinePin;
+  input: ReaderInput;
+  focusSequence: number | null | undefined;
+  autoFollow: boolean;
+  followOwnSend: boolean;
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: OlderHistoryLoader | undefined;
+  hasNewer: boolean;
+  onJumpToLatest: (() => void | Promise<void>) | undefined;
+}) {
+  const { scrollRef, resolvedItems, olderBoundaryKey, readableTurns } = source;
+  const {
+    olderLoadAttemptRef,
+    setUnderfillSettledAttempt,
+    questionNavFrameRef,
+    setQuestionNav,
+    questionNavMinViewportRef,
+    scheduleQuestionNavRef,
+    setRevealed,
+    pinnedRef,
+    hasNewerRef,
+    wantPinRef,
+    lastScrollTopRef,
+    lastScrollHeightRef,
+    disclosureKeepsUnpinnedRef,
+    pendingReaderLeaveRef,
+  } = reading;
+  const { groups, applyCanSkipTipCatchup } = folds;
+  const {
+    applyPinned,
+    revealedRef,
+    followRef,
+    followFrameRef,
+    contentShrinkBaselineRef,
+    syncScrollBaseline,
+    writeScrollTop,
+    cancelLeaveFallback,
+    stopFollow,
+    releasePinFromReader,
+  } = pin;
+  const { snapToBottom } = input;
 
   const requestOlderIfUnderfilled = useCallback(
     (node: HTMLElement, retry?: OlderLoadAttempt) => {
@@ -1806,7 +2241,15 @@ export function MessageTimeline({
       // boundary commits; promise settlement alone cannot prove progress.
       invokeOlderLoad(onLoadOlder, noProgress, attempt, !retry);
     },
-    [hasOlder, loadingOlder, olderBoundaryKey, onLoadOlder],
+    [
+      hasOlder,
+      loadingOlder,
+      olderBoundaryKey,
+      onLoadOlder,
+      olderLoadAttemptRef,
+      setUnderfillSettledAttempt,
+      scrollRef,
+    ],
   );
   const scheduleQuestionNav = useCallback(() => {
     if (!readableTurns || questionNavFrameRef.current != null) {
@@ -1824,7 +2267,7 @@ export function MessageTimeline({
       const next = node && roomy ? readQuestionNav(node) : null;
       setQuestionNav((current) => (sameQuestionNav(current, next) ? current : next));
     });
-  }, [readableTurns]);
+  }, [readableTurns, questionNavFrameRef, scrollRef, questionNavMinViewportRef, setQuestionNav]);
   scheduleQuestionNavRef.current = scheduleQuestionNav;
   useEffect(
     () => () => {
@@ -1833,7 +2276,7 @@ export function MessageTimeline({
         questionNavFrameRef.current = null;
       }
     },
-    [],
+    [questionNavFrameRef],
   );
   const jumpToQuestion = (key: string) => {
     const node = scrollRef.current;
@@ -2001,7 +2444,23 @@ export function MessageTimeline({
         followFrameRef.current = null;
       }
     },
-    [applyCanSkipTipCatchup, cancelLeaveFallback, stopFollow, syncScrollBaseline, writeScrollTop],
+    [
+      applyCanSkipTipCatchup,
+      cancelLeaveFallback,
+      stopFollow,
+      syncScrollBaseline,
+      writeScrollTop,
+      pinnedRef,
+      hasNewerRef,
+      pendingReaderLeaveRef,
+      followRef,
+      lastScrollHeightRef,
+      contentShrinkBaselineRef,
+      lastScrollTopRef,
+      followFrameRef,
+      scrollRef,
+      revealedRef,
+    ],
   );
   driveFollowRef.current = driveFollow;
 
@@ -2062,7 +2521,16 @@ export function MessageTimeline({
       applyPinned(true);
       snapToBottom(node);
     }
-  }, [applyPinned, hasNewer, onJumpToLatest, snapToBottom]);
+  }, [
+    applyPinned,
+    hasNewer,
+    onJumpToLatest,
+    snapToBottom,
+    scrollRef,
+    disclosureKeepsUnpinnedRef,
+    wantPinRef,
+    hasNewerRef,
+  ]);
 
   // When the host opts in (the default), a new local send takes the reader back
   // to the live conversation. Track the keys even when disabled so changing the
@@ -2082,6 +2550,122 @@ export function MessageTimeline({
     ownSendKeysRef.current = keys;
     if (sent && autoFollow && followOwnSend) returnToTip();
   }, [autoFollow, followOwnSend, resolvedItems, returnToTip]);
+
+  return {
+    requestOlderIfUnderfilled,
+    scheduleQuestionNav,
+    jumpToQuestion,
+    driveFollow,
+    returnToTip,
+  };
+}
+
+type TimelineFollow = ReturnType<typeof useTimelineFollow>;
+
+/** Keeping the reader's place when content above or below changes height. */
+function useTimelineLayout({
+  source,
+  reading,
+  folds,
+  pin,
+  input,
+  follow,
+  autoFollow,
+  hasOlder,
+  loadingOlder,
+  onLoadOlder,
+  hasNewer,
+  loadingNewer,
+  onLoadNewer,
+}: {
+  source: TimelineSource;
+  reading: ReadingState;
+  folds: LiveFolds;
+  pin: TimelinePin;
+  input: ReaderInput;
+  follow: TimelineFollow;
+  autoFollow: boolean;
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: OlderHistoryLoader | undefined;
+  hasNewer: boolean;
+  loadingNewer: boolean;
+  onLoadNewer: (() => unknown) | undefined;
+}) {
+  const {
+    scrollRef,
+    searchTargetRef,
+    sourceItems,
+    olderBoundaryKey,
+    requestNewer,
+    previousSourceIdsRef,
+    previousSourceBoundaryRef,
+    readingAnchorRef,
+    settlementRef,
+    settlementAnimationRef,
+    olderPageBudgetRef,
+    olderDemand,
+    setOlderDemand,
+    readableTurns,
+  } = source;
+  const {
+    topSentinelRef,
+    bottomSentinelRef,
+    previousBulkFirstKeyRef,
+    allGroups,
+    setBulkActive,
+    olderPrefetchArmedRef,
+    olderPrefetchArmed,
+    setOlderPrefetchArmed,
+    olderLoadAttemptRef,
+    setUnderfillSettledAttempt,
+    resizeFollowRafRef,
+    questionNavMinViewportRef,
+    scheduleQuestionNavRef,
+    setAwayFromTip,
+    firstGroupKey,
+    opensWithOwnSend,
+    revealed,
+    setRevealed,
+    pinnedRef,
+    hasNewerRef,
+    wantPinRef,
+    pendingJumpToStartRef,
+    previousFirstItemIdRef,
+    previousScrollHeightRef,
+    lastScrollTopRef,
+    lastMaxScrollRef,
+    lastScrollHeightRef,
+    lastClientHeightRef,
+    disclosureKeepsUnpinnedRef,
+    disclosureToggleRef,
+    tipGapBeforeCommitRef,
+    pendingReaderLeaveRef,
+    foldMemoryRef,
+  } = reading;
+  const {
+    userMessageDisclosureMemoryRef,
+    seenActivityIdsRef,
+    firstItemGroupKeyRef,
+    firstItemGroupOffsetTopRef,
+    firstItemContentTopRef,
+    firstItemId,
+    bulkRender,
+    groups,
+  } = folds;
+  const {
+    applyPinned,
+    rearmOlderPrefetchAfterLeavingTop,
+    revealedRef,
+    contentShrinkBaselineRef,
+    syncScrollBaseline,
+    writeScrollTop,
+    clearPendingReaderLeave,
+    clearReaderIntent,
+    stopFollow,
+  } = pin;
+  const { snapToBottom } = input;
+  const { requestOlderIfUnderfilled, scheduleQuestionNav, driveFollow } = follow;
 
   // The single post-commit scroll authority. Runs after EVERY commit (no dep
   // list): any commit may change content height, and the decision is cheap.
@@ -2401,7 +2985,17 @@ export function MessageTimeline({
         cancelFrame(frame2);
       }
     };
-  }, [revealed, allGroups.length, autoFollow, snapToBottom, opensWithOwnSend]);
+  }, [
+    revealed,
+    allGroups.length,
+    autoFollow,
+    snapToBottom,
+    opensWithOwnSend,
+    scrollRef,
+    pinnedRef,
+    hasNewerRef,
+    setRevealed,
+  ]);
 
   // A cleared timeline (stream identity change) re-arms the reveal + prefetch
   // gate and returns to bottom-follow for the next session's first paint.
@@ -2434,7 +3028,31 @@ export function MessageTimeline({
     contentShrinkBaselineRef.current = null;
     seenActivityIdsRef.current.clear();
     applyPinned(true);
-  }, [allGroups.length, revealed, applyPinned, clearReaderIntent]);
+  }, [
+    allGroups.length,
+    revealed,
+    applyPinned,
+    clearReaderIntent,
+    setRevealed,
+    olderPrefetchArmedRef,
+    setOlderPrefetchArmed,
+    wantPinRef,
+    pendingJumpToStartRef,
+    previousFirstItemIdRef,
+    previousScrollHeightRef,
+    lastScrollTopRef,
+    lastMaxScrollRef,
+    lastScrollHeightRef,
+    lastClientHeightRef,
+    firstItemGroupKeyRef,
+    firstItemGroupOffsetTopRef,
+    firstItemContentTopRef,
+    foldMemoryRef,
+    userMessageDisclosureMemoryRef,
+    disclosureKeepsUnpinnedRef,
+    contentShrinkBaselineRef,
+    seenActivityIdsRef,
+  ]);
 
   // Parent commits cover the initial/history-loading cases. Disclosure state
   // changes are child-local, so the ResizeObserver below owns dynamic collapse
@@ -2456,7 +3074,7 @@ export function MessageTimeline({
     setBulkActive(true);
     const frame = requestFrame(() => setBulkActive(false));
     return () => cancelFrame(frame);
-  }, [bulkRender, firstGroupKey]);
+  }, [bulkRender, firstGroupKey, previousBulkFirstKeyRef, setBulkActive]);
 
   // Prefetch older history only after the reader scrolls up from the tip.
   // Once armed, the sentinel trips early so backfill is usually rendered
@@ -2534,6 +3152,10 @@ export function MessageTimeline({
     olderDemand,
     onLoadOlder,
     requestOlderIfUnderfilled,
+    scrollRef,
+    topSentinelRef,
+    olderLoadAttemptRef,
+    setUnderfillSettledAttempt,
   ]);
 
   // History view: page forward when the reader nears the bottom of the current
@@ -2563,7 +3185,15 @@ export function MessageTimeline({
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [hasNewer, loadingNewer, onLoadNewer, requestNewer, firstGroupKey]);
+  }, [
+    hasNewer,
+    loadingNewer,
+    onLoadNewer,
+    requestNewer,
+    firstGroupKey,
+    scrollRef,
+    bottomSentinelRef,
+  ]);
 
   // Late layout that React commits cannot see (images decoding, fonts, code
   // blocks) grows content without a commit. While pinned, soft-follow the tip;
@@ -2611,7 +3241,19 @@ export function MessageTimeline({
         resizeFollowRafRef.current = null;
       }
     };
-  }, [autoFollow, driveFollow, requestOlderIfUnderfilled, snapToBottom]);
+  }, [
+    autoFollow,
+    driveFollow,
+    requestOlderIfUnderfilled,
+    snapToBottom,
+    scrollRef,
+    resizeFollowRafRef,
+    questionNavMinViewportRef,
+    scheduleQuestionNavRef,
+    pinnedRef,
+    hasNewerRef,
+    revealedRef,
+  ]);
 
   // Entering a non-tip history window: drop any live pin so the page bottom
   // cannot re-stick follow across loadNewer. Leaving it (the tip window
@@ -2641,7 +3283,17 @@ export function MessageTimeline({
     if (autoFollow && !pinnedRef.current && isNearBottom(node)) {
       applyPinned(true);
     }
-  }, [hasNewer, autoFollow, applyPinned, snapToBottom, stopFollow]);
+  }, [
+    hasNewer,
+    autoFollow,
+    applyPinned,
+    snapToBottom,
+    stopFollow,
+    searchTargetRef,
+    scrollRef,
+    wantPinRef,
+    pinnedRef,
+  ]);
 
   // After the scroll authority above has settled each commit, record whether
   // the reader is away from the tip (content can land below an unpinned
@@ -2651,6 +3303,53 @@ export function MessageTimeline({
     const node = scrollRef.current;
     if (node && !pinnedRef.current) setAwayFromTip(!isNearBottom(node));
   });
+}
+
+/** What a scroll means: reading, leaving the newest message or asking for earlier history. */
+function useTimelineScroll({
+  source,
+  reading,
+  pin,
+  follow,
+  autoFollow,
+  hasNewer,
+}: {
+  source: TimelineSource;
+  reading: ReadingState;
+  pin: TimelinePin;
+  follow: TimelineFollow;
+  autoFollow: boolean;
+  hasNewer: boolean;
+}) {
+  const { scrollRef } = source;
+  const {
+    olderPrefetchArmedRef,
+    setOlderPrefetchArmed,
+    setAwayFromTip,
+    pinnedRef,
+    wantPinRef,
+    lastScrollTopRef,
+    lastMaxScrollRef,
+    readerIntentArmRef,
+    readerIntentStartRef,
+    programmaticScrollRef,
+    disclosureKeepsUnpinnedRef,
+    pendingReaderLeaveRef,
+  } = reading;
+  const {
+    applyPinned,
+    rearmOlderPrefetchAfterLeavingTop,
+    followRef,
+    syncScrollBaseline,
+    cancelLeaveFallback,
+    clearPendingReaderLeave,
+    clearReaderIntent,
+    stopFollow,
+    releasePinAfterScrollSettled,
+    scheduleLeaveFallback,
+    requestEarlierFromReader,
+  } = pin;
+  const { scheduleQuestionNav, driveFollow } = follow;
 
   // Pinned: layout/camera recover tip debt; wheel/keys/pointer-arm unpin
   // immediately; extension jumps settle via scrollend (or one-rAF fallback).
@@ -2869,6 +3568,134 @@ export function MessageTimeline({
     node.addEventListener("scrollend", onScrollEnd);
     return () => node.removeEventListener("scrollend", onScrollEnd);
   });
+
+  return { onScroll };
+}
+
+type TimelineScroll = ReturnType<typeof useTimelineScroll>;
+
+/** The timeline itself. */
+function MessageTimelineView({
+  source,
+  reading,
+  folds,
+  pin,
+  input,
+  follow,
+  scroll,
+  resolveLink,
+  artifactScope,
+  renderMessageSender,
+  onOpenSession,
+  resolveSessionTitle,
+  renderAllowanceExhausted,
+  allowanceExhaustedLabels,
+  resolveProviderLogo,
+  computeLabel,
+  autoFollow,
+  showMessageRepositories,
+  onAnnotate,
+  floatingControls,
+  draftAnnotations,
+  onDraftAnnotationSelect,
+  hasOlder,
+  loadingOlder,
+  onJumpToStart,
+  loadingOldest,
+  hasNewer,
+  loadingNewer,
+  trailingState,
+  emptyState,
+  className,
+  t,
+  agentSignals,
+}: {
+  source: TimelineSource;
+  reading: ReadingState;
+  folds: LiveFolds;
+  pin: TimelinePin;
+  input: ReaderInput;
+  follow: TimelineFollow;
+  scroll: TimelineScroll;
+  resolveLink: OpenGeniLinkResolver | undefined;
+  artifactScope: ArtifactLinkScope | undefined;
+  renderMessageSender: RenderMessageSender | undefined;
+  onOpenSession: ((sessionId: string) => void) | undefined;
+  resolveSessionTitle: ResolveSessionTitle | undefined;
+  renderAllowanceExhausted: RenderAllowanceExhausted | undefined;
+  allowanceExhaustedLabels: Partial<AllowanceLabels> | undefined;
+  resolveProviderLogo: ((providerDomain: string) => string | null | undefined) | undefined;
+  computeLabel: string | null;
+  autoFollow: boolean;
+  showMessageRepositories: boolean;
+  onAnnotate: ((annotation: DraftTimelineAnnotation) => void) | undefined;
+  floatingControls: boolean;
+  draftAnnotations: readonly DraftTimelineAnnotation[] | undefined;
+  onDraftAnnotationSelect: ((id: string) => void) | undefined;
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  onJumpToStart: (() => void | Promise<void>) | undefined;
+  loadingOldest: boolean;
+  hasNewer: boolean;
+  loadingNewer: boolean;
+  trailingState: ReactNode;
+  emptyState: ReactNode;
+  className: string | undefined;
+  t: OpenGeniText;
+  agentSignals: boolean;
+}) {
+  const {
+    scrollRef,
+    resolvedItems,
+    latestAgentMessageId,
+    searchItem,
+    searchRevealKey,
+    newerBoundaryKey,
+    newerRetryButtonRef,
+    newerRetryPending,
+    newerFailure,
+    requestNewer,
+    readingAnchorRef,
+    settlementRef,
+    stopSettlement,
+    readableTurns,
+    annotationSources,
+  } = source;
+  const {
+    topSentinelRef,
+    bottomSentinelRef,
+    pinned,
+    releaseProgress,
+    olderPrefetchArmed,
+    underfillSettledAttempt,
+    underfillRetryReadyRef,
+    questionNav,
+    jumpPillShown,
+    revealed,
+    pinnedRef,
+    pendingJumpToStartRef,
+    jumpToStartSeqRef,
+    disclosureKeepsUnpinnedRef,
+    disclosureToggleRef,
+    tipGapBeforeCommitRef,
+    pendingReaderLeaveRef,
+    foldMemoryRef,
+  } = reading;
+  const {
+    reportLiveFold,
+    seenActivityIdsRef,
+    underfillRetryReady,
+    bulkRender,
+    groups,
+    liveNoteFolds,
+    turnsWithOutput,
+    skillTitles,
+    unloadedStepTurns,
+  } = folds;
+  const { applyPinned, revealedRef, releasePinFromReader, touchPositionRef } = pin;
+  const { onWheel, onPointerDown, onKeyDown, timelineGroupEntryContext } = input;
+  const { requestOlderIfUnderfilled, jumpToQuestion, returnToTip } = follow;
+  const { onScroll } = scroll;
 
   const questionNavButton = questionNav ? (
     <motion.button
@@ -3356,6 +4183,186 @@ export function MessageTimeline({
         </AgentIdentityProvider>
       </MessageSenderContext.Provider>
     </OpenGeniLinkProvider>
+  );
+}
+
+/**
+ * The session timeline: chat messages with streaming deltas, collapsed
+ * activity clusters (reasoning, tool calls, sandbox work), spawned-worker
+ * cards, goal markers, and status transitions. Owns stick-to-bottom scrolling
+ * with a "jump to latest" affordance when the reader scrolls back.
+ */
+export function MessageTimeline({
+  resolveLink,
+  artifactScope,
+  renderInteractiveBlock,
+  userMessageDisclosureLabels,
+  searchTarget,
+  focusSequence,
+  events,
+  items,
+  status: _status,
+  pause,
+  renderMessageActions,
+  renderMessageSender,
+  renderMessageText,
+  onOpenSession,
+  resolveSessionTitle,
+  onMemoryClick,
+  onReconnect,
+  renderAuthNeeded,
+  renderAllowanceExhausted,
+  allowanceExhaustedLabels,
+  shouldRenderAuthNeeded,
+  resolveProviderLogo,
+  toolRegistry = defaultToolRegistry,
+  loadRetainedScreenshot,
+  loadRetainedArtifact,
+  loadVideoArtifactPlayback,
+  computeLabel = null,
+  genieLoading,
+  turnSummary,
+  agentSignals: agentSignalsProp,
+  autoFollow = true,
+  followOwnSend = true,
+  showMessageRepositories = false,
+  onAnnotate,
+  questionNavMinViewportHeight = 0,
+  floatingControls = false,
+  draftAnnotations,
+  onDraftAnnotationSelect,
+  hasOlder = false,
+  loadingOlder = false,
+  onLoadOlder,
+  onJumpToStart,
+  loadingOldest = false,
+  hasNewer = false,
+  loadingNewer = false,
+  onLoadNewer,
+  onJumpToLatest,
+  trailingState,
+  presentedFailureEventIds,
+  emptyState,
+  className,
+}: MessageTimelineProps) {
+  const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const formatError = useErrorMessage();
+  const agentSignals = resolveAgentSignals(agentSignalsProp).turnDetail;
+  const source = useTimelineSource({
+    renderInteractiveBlock,
+    searchTarget,
+    events,
+    items,
+    pause,
+    renderMessageText,
+    shouldRenderAuthNeeded,
+    turnSummary,
+    loadingNewer,
+    onLoadNewer,
+    presentedFailureEventIds,
+    t,
+    showPurchasePrompts,
+    formatError,
+    agentSignals,
+  });
+  const reading = useReadingState({
+    source,
+    autoFollow,
+    questionNavMinViewportHeight,
+    floatingControls,
+    hasNewer,
+  });
+  const folds = useLiveFolds({ source, reading, hasOlder, loadingOlder, onLoadOlder });
+  const pin = useTimelinePin({ source, reading, folds, autoFollow });
+  const input = useReaderInput({
+    source,
+    reading,
+    folds,
+    pin,
+    userMessageDisclosureLabels,
+    searchTarget,
+    renderMessageActions,
+    onOpenSession,
+    onMemoryClick,
+    onReconnect,
+    renderAuthNeeded,
+    resolveProviderLogo,
+    toolRegistry,
+    loadRetainedScreenshot,
+    loadRetainedArtifact,
+    loadVideoArtifactPlayback,
+    genieLoading,
+    turnSummary,
+    autoFollow,
+  });
+  const follow = useTimelineFollow({
+    source,
+    reading,
+    folds,
+    pin,
+    input,
+    focusSequence,
+    autoFollow,
+    followOwnSend,
+    hasOlder,
+    loadingOlder,
+    onLoadOlder,
+    hasNewer,
+    onJumpToLatest,
+  });
+  useTimelineLayout({
+    source,
+    reading,
+    folds,
+    pin,
+    input,
+    follow,
+    autoFollow,
+    hasOlder,
+    loadingOlder,
+    onLoadOlder,
+    hasNewer,
+    loadingNewer,
+    onLoadNewer,
+  });
+  const scroll = useTimelineScroll({ source, reading, pin, follow, autoFollow, hasNewer });
+  return (
+    <MessageTimelineView
+      source={source}
+      reading={reading}
+      folds={folds}
+      pin={pin}
+      input={input}
+      follow={follow}
+      scroll={scroll}
+      resolveLink={resolveLink}
+      artifactScope={artifactScope}
+      renderMessageSender={renderMessageSender}
+      onOpenSession={onOpenSession}
+      resolveSessionTitle={resolveSessionTitle}
+      renderAllowanceExhausted={renderAllowanceExhausted}
+      allowanceExhaustedLabels={allowanceExhaustedLabels}
+      resolveProviderLogo={resolveProviderLogo}
+      computeLabel={computeLabel}
+      autoFollow={autoFollow}
+      showMessageRepositories={showMessageRepositories}
+      onAnnotate={onAnnotate}
+      floatingControls={floatingControls}
+      draftAnnotations={draftAnnotations}
+      onDraftAnnotationSelect={onDraftAnnotationSelect}
+      hasOlder={hasOlder}
+      loadingOlder={loadingOlder}
+      onJumpToStart={onJumpToStart}
+      loadingOldest={loadingOldest}
+      hasNewer={hasNewer}
+      loadingNewer={loadingNewer}
+      trailingState={trailingState}
+      emptyState={emptyState}
+      className={className}
+      t={t}
+      agentSignals={agentSignals}
+    />
   );
 }
 

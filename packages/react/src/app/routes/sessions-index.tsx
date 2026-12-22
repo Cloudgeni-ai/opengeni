@@ -286,6 +286,7 @@ import {
 import { composerAgentModelStep } from "../lib/composer-agent-model";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 import { PANE_TITLE_CLASS, PaneTitleHeader } from "../components/rail/pane-title-header";
+import type { AppContextValue } from "../app-context";
 
 const useCommitSynchronousEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
@@ -324,26 +325,16 @@ export function SessionsIndexRoute({
   );
 }
 
-function SessionsIndexRouteContent({
+/** The workspace's tools, models, projects and agents a new chat can start from. */
+function useNewChatContext({
   workspaceId,
   launch,
+  context,
 }: {
   workspaceId: string;
   launch: ComposerLaunchSearch;
+  context: AppContextValue;
 }) {
-  const uiEvents = useUiEventTarget("window");
-  const context = useAppContext();
-  const api = useAppApi();
-  const page = usePage();
-  // The macOS window bar names the page; the hero keeps its greeting.
-  useWindowBarTitle("New session");
-  const starters = useSessionUiFeature("starters");
-  const hostStarters = useAppHost().starters;
-  const addCredits = useSessionUiFeature("addCredits");
-  const showPurchasePrompts = useShowPurchasePrompts();
-  // Without the chat list, the new-chat page shows no other chats either: no
-  // recent chats and no project picker that files the chat among them.
-  const chatList = useSessionUiFeature("chatList");
   const connectionAccounts = useConnectionAccounts(
     context.client,
     {
@@ -461,6 +452,79 @@ function SessionsIndexRouteContent({
         agentCapabilities: requestFromDraft(next, agentAvailability),
       })),
   };
+
+  return {
+    connectionAccounts,
+    repositoryCatalogRefresh,
+    githubAppConnect,
+    workspace,
+    defaultFirstPartyMcpTools,
+    defaultSandboxBackend,
+    firstPartyToolOptions,
+    navigate,
+    modelCatalog,
+    channelsQuery,
+    launchChannelId,
+    selectedChannelId,
+    selectedChannelIdRef,
+    setSelectedProjectChannelId,
+    selectionHistory,
+    setSelectionHistory,
+    projectProvenancePresent,
+    setProjectProvenancePresent,
+    remoteDraftHydratedRef,
+    previousLaunchChannelIdRef,
+    launchProjectIntentRef,
+    recentChannelId,
+    projectDialogOpen,
+    setProjectDialogOpen,
+    projectNameDraft,
+    setProjectNameDraft,
+    projectAudienceDraft,
+    setProjectAudienceDraft,
+    resetSessionView,
+    message,
+    setMessage,
+    launchAgentId,
+    workspaceAgents,
+    creditTopupOpen,
+    setCreditTopupOpen,
+    recentChatsShown,
+    setRecentChatsShown,
+    draft,
+    setDraft,
+    personalWorkspace,
+    capabilitiesOpenRequest,
+    setCapabilitiesOpenRequest,
+    agentAvailability,
+    composerAgentCapabilities,
+  };
+}
+
+type NewChatContext = ReturnType<typeof useNewChatContext>;
+
+/** Where a new chat runs and which rigs, machines and secrets it may use. */
+function useNewChatResources({
+  setup,
+  workspaceId,
+  context,
+}: {
+  setup: NewChatContext;
+  workspaceId: string;
+  context: AppContextValue;
+}) {
+  const {
+    workspace,
+    defaultSandboxBackend,
+    selectedChannelId,
+    selectionHistory,
+    draft,
+    setDraft,
+    personalWorkspace,
+    agentAvailability,
+    composerAgentCapabilities,
+  } = setup;
+
   // The simplified interface has no capability choice: a new chat always gets
   // the workspace's capabilities, so a choice made in the full console is dropped.
   const { simplified: simplifiedInterface } = useSimplifiedInterface();
@@ -471,7 +535,7 @@ function SessionsIndexRouteContent({
       const { agentCapabilities: _dropped, ...rest } = current;
       return rest;
     });
-  }, [simplifiedInterface, draftHasOwnCapabilities]);
+  }, [simplifiedInterface, draftHasOwnCapabilities, setDraft]);
   // "+" > Secrets: which vaults this chat may use. Shown only while its agent
   // can use secrets (the workspace default or this chat's own capabilities).
   const draftSecretsOn =
@@ -541,7 +605,7 @@ function SessionsIndexRouteContent({
           current.visibility === "private" ? { ...current, visibility: "workspace" } : current,
         );
       });
-  }, [context.client, personalWorkspace, workspaceId]);
+  }, [context.client, personalWorkspace, workspaceId, setDraft]);
   const createVisibility = newSessionCreateVisibility(
     personalWorkspace,
     draft.visibility,
@@ -606,6 +670,7 @@ function SessionsIndexRouteContent({
     rigs.error,
     rigs.loading,
     selectableRigIdsKey,
+    setDraft,
   ]);
   const [fleetPollMs, setFleetPollMs] = useState<number | undefined>(undefined);
   const fleet = useWorkspaceMachines({ pollIntervalMs: fleetPollMs });
@@ -684,6 +749,91 @@ function SessionsIndexRouteContent({
     },
   );
   const [toolSelectionExplicit, setToolSelectionExplicit] = useState(false);
+
+  return {
+    simplifiedInterface,
+    draftSecretsOn,
+    canListSecrets,
+    draftVaults,
+    draftVaultPolicy,
+    draftVaultRows,
+    fixedResourceCatalogEnabled,
+    rigs,
+    tenancyCapabilities,
+    savedDraftStatus,
+    setSavedDraftStatus,
+    audienceSettled,
+    setAudienceSettled,
+    visibilityChosenRef,
+    createVisibility,
+    canCreatePrivateChat,
+    projectAudienceOffered,
+    personalResourceEligibilitySettled,
+    selectableRigs,
+    fixedResourceSelection,
+    fixedResourceCatalogError,
+    fleet,
+    machines,
+    runsOnChoices,
+    selectedMachine,
+    personalMachineSelected,
+    selectedPersonalResourceNames,
+    personalResourceCatalogRefreshPending,
+    personalResourceAttachment,
+    refreshPersonalResourceCatalogs,
+    recoverPersonalResourceAttachment,
+    toolSelectionExplicit,
+    setToolSelectionExplicit,
+  };
+}
+
+type NewChatResources = ReturnType<typeof useNewChatResources>;
+
+/** The connectors, project, audience and agent chosen for the new chat. */
+function useNewChatChoices({
+  setup,
+  placement,
+  workspaceId,
+  context,
+}: {
+  setup: NewChatContext;
+  placement: NewChatResources;
+  workspaceId: string;
+  context: AppContextValue;
+}) {
+  const {
+    connectionAccounts,
+    defaultSandboxBackend,
+    channelsQuery,
+    launchChannelId,
+    selectedChannelId,
+    selectedChannelIdRef,
+    setSelectedProjectChannelId,
+    selectionHistory,
+    setProjectProvenancePresent,
+    remoteDraftHydratedRef,
+    previousLaunchChannelIdRef,
+    launchProjectIntentRef,
+    recentChannelId,
+    setProjectDialogOpen,
+    projectNameDraft,
+    setProjectNameDraft,
+    projectAudienceDraft,
+    setProjectAudienceDraft,
+    resetSessionView,
+    launchAgentId,
+    draft,
+    setDraft,
+  } = setup;
+  const {
+    tenancyCapabilities,
+    savedDraftStatus,
+    canCreatePrivateChat,
+    projectAudienceOffered,
+    toolSelectionExplicit,
+    setToolSelectionExplicit,
+  } = placement;
+
   // Whether the person chose the composer's model policy. False follows the
   // server-resolved new-chat default; undefined means an older server that
   // does not report the marker, so none is sent back.
@@ -833,6 +983,9 @@ function SessionsIndexRouteContent({
     projectAudienceOffered,
     projectNameDraft,
     selectProject,
+    setProjectDialogOpen,
+    setProjectNameDraft,
+    setProjectAudienceDraft,
   ]);
 
   // An Only me project holds only Only me chats, so choosing one makes the new
@@ -847,7 +1000,7 @@ function SessionsIndexRouteContent({
       setDraft((current) =>
         current.visibility === visibility ? current : { ...current, visibility },
       ),
-    [],
+    [setDraft],
   );
   useOnlyMeProjectAudience({
     projectOnlyMe: selectedProjectOnlyMe,
@@ -886,6 +1039,103 @@ function SessionsIndexRouteContent({
       visibility: draft.visibility,
     }),
   );
+
+  return {
+    modelProvided,
+    setModelProvided,
+    connectorCustomizing,
+    setConnectorCustomizing,
+    connectorExclusions,
+    setConnectorExclusions,
+    followWorkspaceConnectors,
+    changeConnectorSelection,
+    submitting,
+    setSubmitting,
+    pendingFirstMessage,
+    setPendingFirstMessage,
+    usageLimitCapability,
+    usageLimitDraft,
+    setUsageLimitDraft,
+    usageLimitSendBlocked,
+    setUsageLimitSendBlocked,
+    createCreditRefusal,
+    setCreateCreditRefusal,
+    createFailure,
+    setCreateFailure,
+    createdSessionAuthority,
+    setCreatedSessionAuthority,
+    composerRegionRef,
+    createComposerFocusGen,
+    setCreateComposerFocusGen,
+    selectProject,
+    setExplicitComputeDraft,
+    createProject,
+    selectedProjectOnlyMe,
+    composerAgent,
+    pasteUploadsReady,
+  };
+}
+
+type NewChatChoices = ReturnType<typeof useNewChatChoices>;
+
+/** Keeping the unsent message and choices, here and on the person's other devices. */
+function useNewChatDraft({
+  setup,
+  placement,
+  choices,
+  workspaceId,
+  uiEvents,
+  context,
+}: {
+  setup: NewChatContext;
+  placement: NewChatResources;
+  choices: NewChatChoices;
+  workspaceId: string;
+  uiEvents: EventTarget;
+  context: AppContextValue;
+}) {
+  const {
+    workspace,
+    defaultFirstPartyMcpTools,
+    defaultSandboxBackend,
+    selectedChannelId,
+    setSelectedProjectChannelId,
+    setSelectionHistory,
+    projectProvenancePresent,
+    setProjectProvenancePresent,
+    remoteDraftHydratedRef,
+    launchProjectIntentRef,
+    recentChannelId,
+    message,
+    setMessage,
+    draft,
+    setDraft,
+  } = setup;
+  const {
+    tenancyCapabilities,
+    setSavedDraftStatus,
+    audienceSettled,
+    setAudienceSettled,
+    createVisibility,
+    fleet,
+    selectedMachine,
+    toolSelectionExplicit,
+    setToolSelectionExplicit,
+  } = placement;
+  const {
+    modelProvided,
+    setModelProvided,
+    connectorCustomizing,
+    setConnectorCustomizing,
+    connectorExclusions,
+    setConnectorExclusions,
+    submitting,
+    setCreateComposerFocusGen,
+    selectProject,
+    composerAgent,
+    pasteUploadsReady,
+  } = choices;
+
   const attachments = useDraftAttachments(
     workspaceId,
     draft.visibility === "private" ? "personal" : "workspace",
@@ -917,7 +1167,15 @@ function SessionsIndexRouteContent({
     };
     uiEvents.addEventListener(FOCUS_CREATE_COMPOSER_EVENT, onRequest);
     return () => uiEvents.removeEventListener(FOCUS_CREATE_COMPOSER_EVENT, onRequest);
-  }, [recentChannelId, selectProject, uiEvents]);
+  }, [
+    recentChannelId,
+    selectProject,
+    uiEvents,
+    launchProjectIntentRef,
+    remoteDraftHydratedRef,
+    setProjectProvenancePresent,
+    setCreateComposerFocusGen,
+  ]);
 
   const computeReady =
     isSessionDraftComputeReady(draft) &&
@@ -1108,6 +1366,17 @@ function SessionsIndexRouteContent({
       setSelectedProjectChannelId,
       workspaceDefaultToolIdsForHydration,
       workspace?.settings,
+      setMessage,
+      launchProjectIntentRef,
+      remoteDraftHydratedRef,
+      setSelectionHistory,
+      setProjectProvenancePresent,
+      setDraft,
+      setAudienceSettled,
+      setModelProvided,
+      setConnectorCustomizing,
+      setToolSelectionExplicit,
+      setConnectorExclusions,
     ],
   );
   const newSessionDraft = useNewSessionDraft({
@@ -1135,7 +1404,7 @@ function SessionsIndexRouteContent({
           failed: savedDraftFailed,
         }),
       ),
-    [newSessionDraft.loading, audienceSettled, savedDraftFailed],
+    [newSessionDraft.loading, audienceSettled, savedDraftFailed, setSavedDraftStatus],
   );
   useEffect(() => {
     if (newSessionDraft.loading || !context.workspaceMcpCatalogReady || toolSelectionExplicit)
@@ -1156,6 +1425,73 @@ function SessionsIndexRouteContent({
     connectorExclusions,
     toolSelectionExplicit,
   ]);
+
+  return {
+    attachments,
+    composerAttachments,
+    newSessionAgent,
+    computeReady,
+    persistedToolPolicy,
+    persistedValue,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
+    newSessionDraft,
+  };
+}
+
+type NewChatDraft = ReturnType<typeof useNewChatDraft>;
+
+/** Whether the chat can start, and what to say when it cannot. */
+function useNewChatReadiness({
+  setup,
+  placement,
+  choices,
+  draftState,
+  workspaceId,
+  context,
+  showPurchasePrompts,
+}: {
+  setup: NewChatContext;
+  placement: NewChatResources;
+  choices: NewChatChoices;
+  draftState: NewChatDraft;
+  workspaceId: string;
+  context: AppContextValue;
+  showPurchasePrompts: boolean;
+}) {
+  const { connectionAccounts, workspace, modelCatalog, message, draft, personalWorkspace } = setup;
+  const {
+    fixedResourceCatalogEnabled,
+    rigs,
+    tenancyCapabilities,
+    personalResourceEligibilitySettled,
+    fixedResourceSelection,
+    fleet,
+    personalResourceCatalogRefreshPending,
+  } = placement;
+  const {
+    modelProvided,
+    setModelProvided,
+    submitting,
+    createCreditRefusal,
+    setCreateCreditRefusal,
+    createFailure,
+    setCreateFailure,
+    createdSessionAuthority,
+    composerRegionRef,
+    createComposerFocusGen,
+    composerAgent,
+  } = choices;
+  const {
+    attachments,
+    computeReady,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
+    newSessionDraft,
+  } = draftState;
+
   const busy = context.busy || submitting;
   const privateCreateUnavailable =
     (personalWorkspace && tenancyCapabilities === null) ||
@@ -1312,6 +1648,7 @@ function SessionsIndexRouteContent({
     setLatencyMode,
     setModel,
     setReasoningEffort,
+    setModelProvided,
   ]);
   // A chat started with an agent that has its own model or reasoning level
   // shows them until the person chooses another; leaving the agent returns
@@ -1425,7 +1762,118 @@ function SessionsIndexRouteContent({
     const textarea = composerRegionRef.current?.querySelector("textarea");
     if (!textarea || textarea.disabled) return;
     textarea.focus();
-  }, [createComposerFocusGen, newSessionDraft.loading]);
+  }, [createComposerFocusGen, newSessionDraft.loading, composerRegionRef]);
+
+  return {
+    busy,
+    selectedPolicyRow,
+    ownSubscriptionNotice,
+    ownSubscriptionNoticeView,
+    starterSet,
+    wording,
+    refusedCreate,
+    creditGap,
+    noteCreditRefusal,
+    createFailureMessage,
+    noteCreateFailure,
+    chooseCoveredModel,
+    newSessionPolicyValid,
+    newSessionPolicyError,
+    codexConnected,
+    sendState,
+    sendBlocker,
+    voiceSendBlocker,
+    startBlocker,
+    voiceSelection,
+  };
+}
+
+type NewChatReadiness = ReturnType<typeof useNewChatReadiness>;
+
+/** Creating the chat and sending its first message. */
+function useNewChatSubmit({
+  setup,
+  placement,
+  choices,
+  draftState,
+  readiness,
+  workspaceId,
+  launch,
+  context,
+  api,
+  page,
+  showPurchasePrompts,
+}: {
+  setup: NewChatContext;
+  placement: NewChatResources;
+  choices: NewChatChoices;
+  draftState: NewChatDraft;
+  readiness: NewChatReadiness;
+  workspaceId: string;
+  launch: ComposerLaunchSearch;
+  context: AppContextValue;
+  api: Readonly<{
+    apiBaseUrl: string;
+    request: <T>(path: string, init?: RequestInit | undefined) => Promise<T>;
+    requestResponse: (path: string, init?: RequestInit | undefined) => Promise<Response>;
+    voiceRealtimeClient: <
+      C extends { beginSessionRealtime: (...args: never[]) => Promise<unknown> },
+    >(
+      client: C,
+      sessionHref: () => string,
+    ) => C;
+  }>;
+  page: Readonly<{
+    href: () => string;
+    origin: () => string;
+    readQuery: () => URLSearchParams;
+    replaceQuery: (
+      query: URLSearchParams,
+      options?: { keepHistoryState?: boolean } | undefined,
+    ) => void;
+    assign: (url: string, options?: { replace?: boolean } | undefined) => void;
+    opensBeside: boolean;
+    open: (url: string) => void;
+    openTab: () => Window | null;
+  }>;
+  showPurchasePrompts: boolean;
+}) {
+  const {
+    connectionAccounts,
+    defaultFirstPartyMcpTools,
+    defaultSandboxBackend,
+    navigate,
+    selectedChannelId,
+    message,
+    setMessage,
+    draft,
+    setDraft,
+    personalWorkspace,
+  } = setup;
+  const {
+    tenancyCapabilities,
+    visibilityChosenRef,
+    personalMachineSelected,
+    personalResourceAttachment,
+    recoverPersonalResourceAttachment,
+  } = placement;
+  const {
+    setConnectorExclusions,
+    setSubmitting,
+    setPendingFirstMessage,
+    usageLimitCapability,
+    usageLimitDraft,
+    setUsageLimitDraft,
+    setUsageLimitSendBlocked,
+    setCreateCreditRefusal,
+    setCreateFailure,
+    createdSessionAuthority,
+    setCreatedSessionAuthority,
+  } = choices;
+  const { attachments, newSessionAgent, persistedToolPolicy, persistedValue, newSessionDraft } =
+    draftState;
+  const { busy, noteCreditRefusal, noteCreateFailure, sendState, startBlocker, voiceSelection } =
+    readiness;
 
   const submitNewSession = useLatestCallback(
     async (
@@ -1837,6 +2285,58 @@ function SessionsIndexRouteContent({
     },
   );
 
+  return { submitNewSession };
+}
+
+type NewChatSubmit = ReturnType<typeof useNewChatSubmit>;
+
+/** Starting from a link or an agent, and the composer. */
+function useNewChatLaunch({
+  setup,
+  choices,
+  draftState,
+  readiness,
+  submission,
+  workspaceId,
+  launch,
+  context,
+  page,
+}: {
+  setup: NewChatContext;
+  choices: NewChatChoices;
+  draftState: NewChatDraft;
+  readiness: NewChatReadiness;
+  submission: NewChatSubmit;
+  workspaceId: string;
+  launch: ComposerLaunchSearch;
+  context: AppContextValue;
+  page: Readonly<{
+    href: () => string;
+    origin: () => string;
+    readQuery: () => URLSearchParams;
+    replaceQuery: (
+      query: URLSearchParams,
+      options?: { keepHistoryState?: boolean } | undefined,
+    ) => void;
+    assign: (url: string, options?: { replace?: boolean } | undefined) => void;
+    opensBeside: boolean;
+    open: (url: string) => void;
+    openTab: () => Window | null;
+  }>;
+}) {
+  const { connectionAccounts, navigate, message, setMessage } = setup;
+  const { setModelProvided, submitting, createdSessionAuthority } = choices;
+  const {
+    attachments,
+    computeReady,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
+    newSessionDraft,
+  } = draftState;
+  const { busy, newSessionPolicyValid, sendBlocker, voiceSendBlocker } = readiness;
+  const { submitNewSession } = submission;
+
   // ?continueSessionId= (an archived chat's "Continue in a new chat") starts
   // the composer with a link to that chat once the saved draft has loaded,
   // ahead of anything the person already typed, then leaves the URL.
@@ -1863,7 +2363,7 @@ function SessionsIndexRouteContent({
       },
       replace: true,
     });
-  }, [launchContinueSessionId, navigate, newSessionDraft.loading, page, workspaceId]);
+  }, [launchContinueSessionId, navigate, newSessionDraft.loading, page, workspaceId, setMessage]);
   // The agent chip: `?agent=<id>` for an agent, nothing for Opengeni itself.
   const selectComposerAgent = useCallback(
     (agentId: string | null) => {
@@ -1955,6 +2455,7 @@ function SessionsIndexRouteContent({
     submitNewSession,
     voiceSendBlocker,
     workspaceId,
+    setModelProvided,
   ]);
 
   // The session does not exist yet, so this surface cannot use `useComposer`
@@ -2059,6 +2560,77 @@ function SessionsIndexRouteContent({
         }
       : null;
   });
+
+  return { selectComposerAgent, launchSkillCapabilityId, createComposer };
+}
+
+type NewChatLaunch = ReturnType<typeof useNewChatLaunch>;
+
+/** The setup rows and suggestions around the composer. */
+function useNewChatParts({
+  setup,
+  placement,
+  choices,
+  draftState,
+  readiness,
+  launchLink,
+  workspaceId,
+  context,
+  starters,
+  hostStarters,
+  addCredits,
+  showPurchasePrompts,
+}: {
+  setup: NewChatContext;
+  placement: NewChatResources;
+  choices: NewChatChoices;
+  draftState: NewChatDraft;
+  readiness: NewChatReadiness;
+  launchLink: NewChatLaunch;
+  workspaceId: string;
+  context: AppContextValue;
+  starters: boolean;
+  hostStarters:
+    | readonly Readonly<{
+        id: string;
+        title: string;
+        description?: string | undefined;
+        prompt: string;
+        icon?: ReactNode;
+      }>[]
+    | undefined;
+  addCredits: boolean;
+  showPurchasePrompts: boolean;
+}) {
+  const {
+    connectionAccounts,
+    workspace,
+    navigate,
+    workspaceAgents,
+    setCreditTopupOpen,
+    draft,
+    setDraft,
+    personalWorkspace,
+  } = setup;
+  const {
+    simplifiedInterface,
+    tenancyCapabilities,
+    setAudienceSettled,
+    visibilityChosenRef,
+    canCreatePrivateChat,
+    fleet,
+    runsOnChoices,
+  } = placement;
+  const {
+    pendingFirstMessage,
+    selectProject,
+    setExplicitComputeDraft,
+    selectedProjectOnlyMe,
+    composerAgent,
+  } = choices;
+  const { attachments, newSessionDraft } = draftState;
+  const { busy, selectedPolicyRow, creditGap } = readiness;
+  const { selectComposerAgent, createComposer } = launchLink;
 
   // A transient outage is covered by the updating notice instead.
   const accountsFailure = connectionAccounts.error !== null && !connectionAccounts.unavailable;
@@ -2209,6 +2781,168 @@ function SessionsIndexRouteContent({
     suggested: suggestedAgents,
     cardsLoaded: AgentSuggestions !== null,
   });
+
+  return {
+    accountsFailure,
+    canTopUpCredits,
+    noUsableCredit,
+    openCreditTopup,
+    setupDisabled,
+    runsOnSetup,
+    changeVisibility,
+    visibilitySetup,
+    agentChip,
+    pendingFirstMessageView,
+    AgentSuggestionsCards,
+    agentSuggestions,
+    holdHeading,
+  };
+}
+
+type NewChatParts = ReturnType<typeof useNewChatParts>;
+
+/** The start page itself. */
+function NewChatView({
+  setup,
+  placement,
+  choices,
+  draftState,
+  readiness,
+  submission,
+  launchLink,
+  parts,
+  workspaceId,
+  context,
+  starters,
+  hostStarters,
+  chatList,
+}: {
+  setup: NewChatContext;
+  placement: NewChatResources;
+  choices: NewChatChoices;
+  draftState: NewChatDraft;
+  readiness: NewChatReadiness;
+  submission: NewChatSubmit;
+  launchLink: NewChatLaunch;
+  parts: NewChatParts;
+  workspaceId: string;
+  context: AppContextValue;
+  starters: boolean;
+  hostStarters:
+    | readonly Readonly<{
+        id: string;
+        title: string;
+        description?: string | undefined;
+        prompt: string;
+        icon?: ReactNode;
+      }>[]
+    | undefined;
+  chatList: boolean;
+}) {
+  const {
+    connectionAccounts,
+    repositoryCatalogRefresh,
+    githubAppConnect,
+    workspace,
+    defaultSandboxBackend,
+    firstPartyToolOptions,
+    navigate,
+    modelCatalog,
+    channelsQuery,
+    selectedChannelId,
+    selectionHistory,
+    projectDialogOpen,
+    setProjectDialogOpen,
+    projectNameDraft,
+    setProjectNameDraft,
+    projectAudienceDraft,
+    setProjectAudienceDraft,
+    setMessage,
+    creditTopupOpen,
+    setCreditTopupOpen,
+    recentChatsShown,
+    setRecentChatsShown,
+    draft,
+    setDraft,
+    personalWorkspace,
+    capabilitiesOpenRequest,
+    setCapabilitiesOpenRequest,
+    composerAgentCapabilities,
+  } = setup;
+  const {
+    simplifiedInterface,
+    draftSecretsOn,
+    canListSecrets,
+    draftVaults,
+    draftVaultPolicy,
+    draftVaultRows,
+    createVisibility,
+    canCreatePrivateChat,
+    projectAudienceOffered,
+    selectableRigs,
+    fixedResourceCatalogError,
+    fleet,
+    machines,
+    runsOnChoices,
+    personalMachineSelected,
+    selectedPersonalResourceNames,
+    personalResourceCatalogRefreshPending,
+    refreshPersonalResourceCatalogs,
+  } = placement;
+  const {
+    setModelProvided,
+    connectorCustomizing,
+    setConnectorCustomizing,
+    followWorkspaceConnectors,
+    changeConnectorSelection,
+    submitting,
+    usageLimitCapability,
+    usageLimitDraft,
+    setUsageLimitDraft,
+    usageLimitSendBlocked,
+    setCreateCreditRefusal,
+    setCreateFailure,
+    composerRegionRef,
+    selectProject,
+    setExplicitComputeDraft,
+    createProject,
+    composerAgent,
+  } = choices;
+  const { attachments, composerAttachments, newSessionDraft } = draftState;
+  const {
+    busy,
+    selectedPolicyRow,
+    ownSubscriptionNotice,
+    ownSubscriptionNoticeView,
+    starterSet,
+    wording,
+    refusedCreate,
+    creditGap,
+    createFailureMessage,
+    chooseCoveredModel,
+    newSessionPolicyError,
+    codexConnected,
+    sendBlocker,
+    voiceSendBlocker,
+    voiceSelection,
+  } = readiness;
+  const { submitNewSession } = submission;
+  const { launchSkillCapabilityId, createComposer } = launchLink;
+  const {
+    accountsFailure,
+    canTopUpCredits,
+    noUsableCredit,
+    openCreditTopup,
+    setupDisabled,
+    runsOnSetup,
+    changeVisibility,
+    visibilitySetup,
+    agentChip,
+    pendingFirstMessageView,
+    AgentSuggestionsCards,
+    agentSuggestions,
+    holdHeading,
+  } = parts;
 
   // The canvas parent is overflow-hidden, so this route owns its scrolling —
   // without it the page clips (recent sessions were unreachable below the fold).
@@ -2740,6 +3474,96 @@ function SessionsIndexRouteContent({
     </PaneTitleHeader>,
     // One route-level lightbox for whichever view shows.
     pendingFirstMessageView ?? newChatForm,
+  );
+}
+
+function SessionsIndexRouteContent({
+  workspaceId,
+  launch,
+}: {
+  workspaceId: string;
+  launch: ComposerLaunchSearch;
+}) {
+  const uiEvents = useUiEventTarget("window");
+  const context = useAppContext();
+  const api = useAppApi();
+  const page = usePage();
+  // The macOS window bar names the page; the hero keeps its greeting.
+  useWindowBarTitle("New session");
+  const starters = useSessionUiFeature("starters");
+  const hostStarters = useAppHost().starters;
+  const addCredits = useSessionUiFeature("addCredits");
+  const showPurchasePrompts = useShowPurchasePrompts();
+  // Without the chat list, the new-chat page shows no other chats either: no
+  // recent chats and no project picker that files the chat among them.
+  const chatList = useSessionUiFeature("chatList");
+  const setup = useNewChatContext({ workspaceId, launch, context });
+  const placement = useNewChatResources({ setup, workspaceId, context });
+  const choices = useNewChatChoices({ setup, placement, workspaceId, context });
+  const draftState = useNewChatDraft({ setup, placement, choices, workspaceId, uiEvents, context });
+  const readiness = useNewChatReadiness({
+    setup,
+    placement,
+    choices,
+    draftState,
+    workspaceId,
+    context,
+    showPurchasePrompts,
+  });
+  const submission = useNewChatSubmit({
+    setup,
+    placement,
+    choices,
+    draftState,
+    readiness,
+    workspaceId,
+    launch,
+    context,
+    api,
+    page,
+    showPurchasePrompts,
+  });
+  const launchLink = useNewChatLaunch({
+    setup,
+    choices,
+    draftState,
+    readiness,
+    submission,
+    workspaceId,
+    launch,
+    context,
+    page,
+  });
+  const parts = useNewChatParts({
+    setup,
+    placement,
+    choices,
+    draftState,
+    readiness,
+    launchLink,
+    workspaceId,
+    context,
+    starters,
+    hostStarters,
+    addCredits,
+    showPurchasePrompts,
+  });
+  return (
+    <NewChatView
+      setup={setup}
+      placement={placement}
+      choices={choices}
+      draftState={draftState}
+      readiness={readiness}
+      submission={submission}
+      launchLink={launchLink}
+      parts={parts}
+      workspaceId={workspaceId}
+      context={context}
+      starters={starters}
+      hostStarters={hostStarters}
+      chatList={chatList}
+    />
   );
 }
 

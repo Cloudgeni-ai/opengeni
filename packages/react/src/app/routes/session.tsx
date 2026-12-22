@@ -448,6 +448,18 @@ import { sessionHasPendingWake, withLineageAutomationFacts } from "../../session
 import { pendingConnectionCard } from "../../timeline/pending-connection-card";
 import { authNeededPresentation } from "../../auth-needed-presentation";
 import { AuthNeededRow } from "../../components/auth-needed-row";
+import type { ChatSession } from "@opengeni/sdk";
+import type { NavigateFunction } from "../lib/navigation";
+import type { Dispatch } from "react";
+import type { SetStateAction } from "react";
+import type { RefObject } from "react";
+import type { WorkspaceModelCatalogState } from "../lib/use-workspace-model-catalog";
+import type { OpenGeniLinkResolver } from "../../components/open-geni-links";
+import type { ChatClient } from "@opengeni/sdk";
+import type { RetainedScreenshotLoader } from "../../timeline/registry";
+import type { RetainedArtifactLoader } from "../../timeline/registry";
+import type { VideoArtifactPlaybackLoader } from "../../timeline/registry";
+import type { InteractiveAnswerStore } from "../../interactive-answer-model";
 
 /** The dock tab for the chat's pull request. */
 const PULL_REQUEST_TAB = "pull-request";
@@ -577,94 +589,27 @@ const LazySessionRouteAuxiliary = lazy(
 // loads with the page it warms (see session-open-prefetch).
 export { prefetchLatestSessionWindow } from "../../hooks/use-session-events";
 
-export function SessionRoute({
+/** The open session: its events, its queue and its newest state. */
+function useRouteSession({
   workspaceId,
   sessionId,
-  launch = EMPTY_COMPOSER_LAUNCH,
-  realtimeAutostartModel,
-  searchTarget = EMPTY_SEARCH_TARGET,
-  placement = "page",
-  followOwnSend,
   onEvent,
-  messageContext,
-  creationHandoff: givenCreationHandoff,
-  initialDraft,
-  onNewSession,
-  onRealtimeAutostartConsumed,
-  onSessionChange,
-  eventFeed,
+  givenCreationHandoff,
+  context,
+  routed,
+  navigate,
 }: {
   workspaceId: string;
   sessionId: string;
-  launch?: ComposerLaunchSearch | undefined;
-  realtimeAutostartModel?: SessionRealtimeModel | undefined;
-  searchTarget?: SessionSearchRoute | undefined;
-  /**
-   * `panel`: this chat sits beside another view (the Site view) in a narrow
-   * panel, so it uses narrower gutters and is not remembered as the last
-   * session route. Whatever else differs is the host's: it turns off the
-   * session panel with `SessionUiFeaturesOff` and passes the callbacks below.
-   */
-  placement?: SessionRoutePlacement | undefined;
-  /** Return to the latest message on the viewer's own send. Defaults to true. */
-  followOwnSend?: boolean | undefined;
-  /** Each event newer than the loaded history, in order. */
-  onEvent?: ((event: SessionEvent) => void) | undefined;
-  /** The host view's per-message model context, read at send time. */
-  messageContext?: (() => string | undefined) | undefined;
-  /** A conversation the host view just created, shown at once with its first prompt. */
-  creationHandoff?: SessionCreationHandoff | null | undefined;
-  /** What the person typed in the host view's new-chat composer while it was created. */
-  initialDraft?: InitialComposerDraft | undefined;
-  /** Start a new chat; defaults to the new-chat page. */
-  onNewSession?: (() => void) | undefined;
-  /** The voice call a new chat asked for has started; defaults to dropping it from the address. */
-  onRealtimeAutostartConsumed?: (() => void) | undefined;
-  /**
-   * With `placement="panel"`: receives this chat's session as the route reads
-   * it (the page's chat state otherwise), so a side pane can name its chat.
-   */
-  onSessionChange?: AppContextValue["setSession"] | undefined;
-  /**
-   * With `placement="panel"`: where this chat's events go (its own store
-   * otherwise), so a side pane's header can follow them too.
-   */
-  eventFeed?: SessionEventFeedStore | undefined;
+  onEvent: ((event: SessionEvent) => void) | undefined;
+  givenCreationHandoff:
+    | Readonly<{ session: ChatSession; clientEventId: string }>
+    | null
+    | undefined;
+  context: AppContextValue;
+  routed: boolean;
+  navigate: NavigateFunction;
 }) {
-  const uiEvents = useUiEventTarget("document");
-  const showPurchasePrompts = useShowPurchasePrompts();
-  const dockEnabled = useSessionUiFeature("dock");
-  useReadSessionInbox(sessionId);
-  const context = useAppContext();
-  const routed = placement === "page";
-  const rail = useRail();
-  const navigate = useNavigate();
-  const page = usePage();
-  const consumeRealtimeAutostart = useCallback(() => {
-    if (onRealtimeAutostartConsumed) {
-      onRealtimeAutostartConsumed();
-      return;
-    }
-    void navigate({
-      to: "/workspaces/$workspaceId/sessions/$sessionId",
-      params: { workspaceId, sessionId },
-      search: {},
-      replace: true,
-    });
-  }, [navigate, onRealtimeAutostartConsumed, sessionId, workspaceId]);
-  // The session-search origin only labels the navigation that opened the find
-  // bar. Drop it once the bar closes so a reload or shared link starts plain.
-  const hasSearchOrigin = searchTarget.searchOrigin === "session-search";
-  const consumeSearchOrigin = useCallback(() => {
-    if (!hasSearchOrigin) return;
-    void navigate({
-      to: "/workspaces/$workspaceId/sessions/$sessionId",
-      params: { workspaceId, sessionId },
-      search: ({ searchOrigin: _searchOrigin, ...rest }) => rest,
-      replace: true,
-    });
-  }, [hasSearchOrigin, navigate, sessionId, workspaceId]);
-
   // Session record + live event log via @opengeni/react. Fresh opens load a
   // bounded tail, then stream live events with resume-by-sequence.
   const {
@@ -802,6 +747,68 @@ export function SessionRoute({
         : null,
     [activeTurnId, queue.effectiveControl, sessionSeed, sessionStatus, sessionStatusSequence],
   );
+
+  return {
+    events,
+    eventTimeline,
+    connectionState,
+    initialLoading,
+    initialHistoryReady,
+    hasOlder,
+    loadingOlder,
+    loadOlder,
+    hasNewer,
+    loadingNewer,
+    loadNewer,
+    loadingOldest,
+    loadOldest,
+    jumpToLatest,
+    jumpToSequence,
+    streamError,
+    streamServiceUpdating,
+    dockHistoryReady,
+    fetchedSession,
+    loadError,
+    sessionReadRevision,
+    sessionOwnReadRevision,
+    sessionReadGeneration,
+    refreshSession,
+    leavingRestoredSession,
+    pendingCreationHandoff,
+    queue,
+    goal,
+    humanInput,
+    sessionSeed,
+    session,
+  };
+}
+
+type RouteSession = ReturnType<typeof useRouteSession>;
+
+/** What the timeline shows, and restoring an archived chat. */
+function useRouteTimeline({
+  openSession,
+  workspaceId,
+  sessionId,
+  showPurchasePrompts,
+  context,
+}: {
+  openSession: RouteSession;
+  workspaceId: string;
+  sessionId: string;
+  showPurchasePrompts: boolean;
+  context: AppContextValue;
+}) {
+  const {
+    events,
+    eventTimeline,
+    initialLoading,
+    initialHistoryReady,
+    refreshSession,
+    pendingCreationHandoff,
+    session,
+  } = openSession;
+
   // Background-tab cue: mark the title when this open session settles for the user.
   useBackgroundAttentionTitle(sessionId, session?.status ?? null);
   // Dispatch retries update their durable ledger without timeline events. Read
@@ -951,6 +958,48 @@ export function SessionRoute({
         : null,
     [events, session, creditExhausted],
   );
+
+  return {
+    restoreArchived,
+    clearView,
+    opened,
+    hasObservedHistory,
+    timeline,
+    approvals,
+    creditExhausted,
+    creditRefusal,
+    failure,
+  };
+}
+
+/** Telling the server and the rail which messages the person has seen. */
+function useRouteAttention({
+  openSession,
+  workspaceId,
+  sessionId,
+  placement,
+  onSessionChange,
+  eventFeed,
+  context,
+}: {
+  openSession: RouteSession;
+  workspaceId: string;
+  sessionId: string;
+  placement: SessionRoutePlacement;
+  onSessionChange: Dispatch<SetStateAction<ChatSession | null>> | undefined;
+  eventFeed: SessionEventFeedStore | undefined;
+  context: AppContextValue;
+}) {
+  const {
+    events,
+    connectionState,
+    streamError,
+    fetchedSession,
+    loadError,
+    sessionReadRevision,
+    sessionReadGeneration,
+    session,
+  } = openSession;
 
   // Keep the workspace header (title, status badge, connection pill) in sync.
   // A chat in a panel beside another view (the Site view) isn't the page's
@@ -1197,6 +1246,40 @@ export function SessionRoute({
   // the original tool call was settled as an error and is never replayed. Strip
   // the params and tell the user to start a new turn.
   const oauthReturnHandled = useRef(false);
+
+  return { oauthReturnHandled };
+}
+
+type RouteAttention = ReturnType<typeof useRouteAttention>;
+
+/** Reconnecting an account from a chat, and returning from a provider's sign-in page. */
+function useRouteConnections({
+  attention,
+  workspaceId,
+  sessionId,
+  context,
+  page,
+}: {
+  attention: RouteAttention;
+  workspaceId: string;
+  sessionId: string;
+  context: AppContextValue;
+  page: Readonly<{
+    href: () => string;
+    origin: () => string;
+    readQuery: () => URLSearchParams;
+    replaceQuery: (
+      query: URLSearchParams,
+      options?: { keepHistoryState?: boolean } | undefined,
+    ) => void;
+    assign: (url: string, options?: { replace?: boolean } | undefined) => void;
+    opensBeside: boolean;
+    open: (url: string) => void;
+    openTab: () => Window | null;
+  }>;
+}) {
+  const { oauthReturnHandled } = attention;
+
   const capabilityClient = context.client;
   const capabilityCatalog = context.workspaceCapabilityCatalog;
   const capabilityCatalogReady = context.workspaceMcpCatalogReady;
@@ -1256,6 +1339,7 @@ export function SessionRoute({
     refreshCapabilityCatalog,
     workspaceId,
     sessionId,
+    oauthReturnHandled,
   ]);
 
   const nativeReturnHandled = useRef(false);
@@ -1693,6 +1777,33 @@ export function SessionRoute({
     [stepUpConnection],
   );
 
+  return {
+    reconnectTransport,
+    reconnectRequest,
+    setReconnectRequest,
+    reconnectCardConnections,
+    connectGitHubApp,
+    onReconnect,
+    allowAccessForApproval,
+  };
+}
+
+/** The side panel: sub-chats, files and settings opened from the chat. */
+function useRouteDock({
+  openSession,
+  workspaceId,
+  sessionId,
+  uiEvents,
+  context,
+}: {
+  openSession: RouteSession;
+  workspaceId: string;
+  sessionId: string;
+  uiEvents: EventTarget;
+  context: AppContextValue;
+}) {
+  const { events } = openSession;
+
   // The workspace shell already needs the capability catalog for session tool
   // policy. Reuse that authoritative read for timeline logos instead of
   // downloading the same large catalog again from the session route.
@@ -1797,6 +1908,186 @@ export function SessionRoute({
     },
     [setInspectorOpen],
   );
+
+  return {
+    logos,
+    lineage,
+    agentNodes,
+    descendantRefreshSignal,
+    resolveSessionTitle,
+    sandboxFileRequest,
+    agentSettingsRequest,
+    openAgentSettings,
+    openUsageLimit,
+    openSandboxFile,
+  };
+}
+
+export function SessionRoute({
+  workspaceId,
+  sessionId,
+  launch = EMPTY_COMPOSER_LAUNCH,
+  realtimeAutostartModel,
+  searchTarget = EMPTY_SEARCH_TARGET,
+  placement = "page",
+  followOwnSend,
+  onEvent,
+  messageContext,
+  creationHandoff: givenCreationHandoff,
+  initialDraft,
+  onNewSession,
+  onRealtimeAutostartConsumed,
+  onSessionChange,
+  eventFeed,
+}: {
+  workspaceId: string;
+  sessionId: string;
+  launch?: ComposerLaunchSearch | undefined;
+  realtimeAutostartModel?: SessionRealtimeModel | undefined;
+  searchTarget?: SessionSearchRoute | undefined;
+  /**
+   * `panel`: this chat sits beside another view (the Site view) in a narrow
+   * panel, so it uses narrower gutters and is not remembered as the last
+   * session route. Whatever else differs is the host's: it turns off the
+   * session panel with `SessionUiFeaturesOff` and passes the callbacks below.
+   */
+  placement?: SessionRoutePlacement | undefined;
+  /** Return to the latest message on the viewer's own send. Defaults to true. */
+  followOwnSend?: boolean | undefined;
+  /** Each event newer than the loaded history, in order. */
+  onEvent?: ((event: SessionEvent) => void) | undefined;
+  /** The host view's per-message model context, read at send time. */
+  messageContext?: (() => string | undefined) | undefined;
+  /** A conversation the host view just created, shown at once with its first prompt. */
+  creationHandoff?: SessionCreationHandoff | null | undefined;
+  /** What the person typed in the host view's new-chat composer while it was created. */
+  initialDraft?: InitialComposerDraft | undefined;
+  /** Start a new chat; defaults to the new-chat page. */
+  onNewSession?: (() => void) | undefined;
+  /** The voice call a new chat asked for has started; defaults to dropping it from the address. */
+  onRealtimeAutostartConsumed?: (() => void) | undefined;
+  /**
+   * With `placement="panel"`: receives this chat's session as the route reads
+   * it (the page's chat state otherwise), so a side pane can name its chat.
+   */
+  onSessionChange?: AppContextValue["setSession"] | undefined;
+  /**
+   * With `placement="panel"`: where this chat's events go (its own store
+   * otherwise), so a side pane's header can follow them too.
+   */
+  eventFeed?: SessionEventFeedStore | undefined;
+}) {
+  const uiEvents = useUiEventTarget("document");
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const dockEnabled = useSessionUiFeature("dock");
+  useReadSessionInbox(sessionId);
+  const context = useAppContext();
+  const routed = placement === "page";
+  const rail = useRail();
+  const navigate = useNavigate();
+  const page = usePage();
+  const consumeRealtimeAutostart = useCallback(() => {
+    if (onRealtimeAutostartConsumed) {
+      onRealtimeAutostartConsumed();
+      return;
+    }
+    void navigate({
+      to: "/workspaces/$workspaceId/sessions/$sessionId",
+      params: { workspaceId, sessionId },
+      search: {},
+      replace: true,
+    });
+  }, [navigate, onRealtimeAutostartConsumed, sessionId, workspaceId]);
+  // The session-search origin only labels the navigation that opened the find
+  // bar. Drop it once the bar closes so a reload or shared link starts plain.
+  const hasSearchOrigin = searchTarget.searchOrigin === "session-search";
+  const consumeSearchOrigin = useCallback(() => {
+    if (!hasSearchOrigin) return;
+    void navigate({
+      to: "/workspaces/$workspaceId/sessions/$sessionId",
+      params: { workspaceId, sessionId },
+      search: ({ searchOrigin: _searchOrigin, ...rest }) => rest,
+      replace: true,
+    });
+  }, [hasSearchOrigin, navigate, sessionId, workspaceId]);
+  const openSession = useRouteSession({
+    workspaceId,
+    sessionId,
+    onEvent,
+    givenCreationHandoff,
+    context,
+    routed,
+    navigate,
+  });
+  const {
+    events,
+    connectionState,
+    initialLoading,
+    hasOlder,
+    loadingOlder,
+    loadOlder,
+    hasNewer,
+    loadingNewer,
+    loadNewer,
+    loadingOldest,
+    loadOldest,
+    jumpToLatest,
+    jumpToSequence,
+    streamError,
+    streamServiceUpdating,
+    dockHistoryReady,
+    fetchedSession,
+    loadError,
+    sessionOwnReadRevision,
+    refreshSession,
+    leavingRestoredSession,
+    queue,
+    goal,
+    humanInput,
+    sessionSeed,
+    session,
+  } = openSession;
+  const {
+    restoreArchived,
+    clearView,
+    opened,
+    hasObservedHistory,
+    timeline,
+    approvals,
+    creditExhausted,
+    creditRefusal,
+    failure,
+  } = useRouteTimeline({ openSession, workspaceId, sessionId, showPurchasePrompts, context });
+  const attention = useRouteAttention({
+    openSession,
+    workspaceId,
+    sessionId,
+    placement,
+    onSessionChange,
+    eventFeed,
+    context,
+  });
+  const {
+    reconnectTransport,
+    reconnectRequest,
+    setReconnectRequest,
+    reconnectCardConnections,
+    connectGitHubApp,
+    onReconnect,
+    allowAccessForApproval,
+  } = useRouteConnections({ attention, workspaceId, sessionId, context, page });
+  const {
+    logos,
+    lineage,
+    agentNodes,
+    descendantRefreshSignal,
+    resolveSessionTitle,
+    sandboxFileRequest,
+    agentSettingsRequest,
+    openAgentSettings,
+    openUsageLimit,
+    openSandboxFile,
+  } = useRouteDock({ openSession, workspaceId, sessionId, uiEvents, context });
 
   // Keep the same pending canvas through detail and the first history read.
   // A freshly sent creation handoff already has visible conversation truth.
@@ -2758,7 +3049,7 @@ function approvalDecisionKey(approval: PendingApproval): string {
   return `${approval.id}\u0000${approval.elicitation?.round ?? ""}`;
 }
 
-function SessionChatPane(props: {
+type SessionChatPaneProps = {
   session: Session;
   /** A narrow panel beside another view gets narrower gutters. */
   placement: SessionRoutePlacement;
@@ -2853,71 +3144,37 @@ function SessionChatPane(props: {
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
   /** The stream's reconnects are answered with the maintenance marker. */
   serviceUpdating: boolean;
+};
+
+/** Finding text in the open chat, and jumping to a search result. */
+function usePaneSearch({
+  props,
+  findEvents,
+  paneWindow,
+  findKeyEvents,
+  portalContainer,
+  panelRoot,
+  momentSequence,
+  loadedMoment,
+  onJumpToSequence,
+  historyLoading,
+  historyReady,
+}: {
+  props: SessionChatPaneProps;
+  findEvents: EventTarget;
+  paneWindow: EventTarget;
+  findKeyEvents: PaneEventTarget | (Window & typeof globalThis);
+  portalContainer: Element | DocumentFragment | null;
+  panelRoot: HTMLDivElement | null;
+  momentSequence: number | undefined;
+  loadedMoment: RefObject<number | null>;
+  onJumpToSequence: (
+    sequence: number,
+    options?: { signal?: AbortSignal } | undefined,
+  ) => Promise<boolean>;
+  historyLoading: boolean;
+  historyReady: boolean;
 }) {
-  const chatPaneNavigate = useNavigate();
-  const showMessageRepositories = useMessageRepositoriesShown();
-  const findEvents = useUiEventTarget("document");
-  // Beside another chat, the page's key events reach this chat only while
-  // it is the pane the person works in (lib/ui-events.tsx).
-  const paneWindow = useUiEventTarget("window");
-  const findKeyEvents = paneWindow instanceof PaneEventTarget ? paneWindow : window;
-  const portalContainer = usePortalContainer();
-  // A chat in a panel beside another view takes the find shortcut only while
-  // focus is inside it, so the view (or the browser) keeps its own find.
-  const [panelRoot, setPanelRoot] = useState<HTMLDivElement | null>(null);
-  const context = useAppContext();
-  const api = useAppApi();
-  const page = usePage();
-  const navigate = useNavigate();
-  // `session:` chat links in agent text open the chat here; ⌘/Ctrl-click opens its page.
-  const openSession = useCallback(
-    (workspaceId: string, sessionId: string) =>
-      void navigate({
-        to: "/workspaces/$workspaceId/sessions/$sessionId",
-        params: { workspaceId, sessionId },
-      }),
-    [navigate],
-  );
-  // `meeting:` links open the meeting page in this workspace the same way.
-  const openMeeting = useCallback(
-    (workspaceId: string, recordingId: string) =>
-      void navigate({
-        to: "/workspaces/$workspaceId/meetings/$recordingId",
-        params: { workspaceId, recordingId },
-      }),
-    [navigate],
-  );
-  const resolveLink = useWorkspaceAppLinkResolver(
-    props.session.workspaceId,
-    openSession,
-    openMeeting,
-  );
-  const hostMessageContext = useHostMessageContext();
-  // A chat in a workbench pane is laid out as on its own page, so every pane
-  // reads the same; a narrow panel beside another view gets narrower gutters.
-  const workbenchPane = usePaneChrome() !== null;
-  const narrowPanel = props.placement === "panel" && !workbenchPane;
-  const gutter = narrowPanel ? "px-3" : "px-4 sm:px-6";
-  // On a phone the jump buttons and the goal and Activity chips float over the
-  // conversation instead of taking rows above the composer.
-  const phoneTouch = usePhoneTouchLayout();
-  // A conversation too short for them (a phone held sideways with the keyboard
-  // and a panel open) keeps the chips in the row, clear of a pinned work row.
-  const [timelineBoxRef, statusRowRef, shortOfRoom] = useShortOfRoom(
-    FLOATING_CONTROLS_MIN_VIEWPORT_PX,
-    phoneTouch,
-  );
-  // Live voice starts only from the current build: a tab opened before a
-  // deploy reloads onto it once and resumes voice via `?realtime=`.
-  const realtimeClient = useMemo(
-    () => api.voiceRealtimeClient(context.client, () => page.href()),
-    [api, context.client, page],
-  );
-  // Opened on a moment (an inbox item, a notification): when it is older than
-  // the loaded tail, load the window around it; the timeline then lands on it.
-  const momentSequence = props.searchTarget.find ? undefined : props.searchTarget.at;
-  const loadedMoment = useRef<number | null>(null);
-  const { onJumpToSequence, initialLoading: historyLoading, historyReady } = props;
   const firstLoadedSequence = props.events[0]?.sequence;
   useEffect(() => {
     if (
@@ -2931,7 +3188,14 @@ function SessionChatPane(props: {
     if (firstLoadedSequence !== undefined && firstLoadedSequence > momentSequence) {
       void onJumpToSequence(momentSequence);
     }
-  }, [momentSequence, historyLoading, historyReady, firstLoadedSequence, onJumpToSequence]);
+  }, [
+    momentSequence,
+    historyLoading,
+    historyReady,
+    firstLoadedSequence,
+    onJumpToSequence,
+    loadedMoment,
+  ]);
   const [findOpen, setFindOpen] = useState(!!props.searchTarget.find);
   const [findMounted, setFindMounted] = useState(!!props.searchTarget.find);
   const [findFocusRevision, setFindFocusRevision] = useState(0);
@@ -2995,136 +3259,31 @@ function SessionChatPane(props: {
       : { scope: portalContainer ?? findKeyEvents, hears: findHears },
     openFind,
   );
-  const fundingRevision = useMemo(() => {
-    for (let index = props.events.length - 1; index >= 0; index -= 1) {
-      const event = props.events[index]!;
-      if (event.type === "agent.model.usage") return event.sequence;
-    }
-    return 0;
-  }, [props.events]);
-  const modelCatalog = useWorkspaceModelCatalog(
-    props.session.workspaceId,
-    `${props.session.id}:${props.session.status}:${fundingRevision}`,
-  );
-  const fleet = useWorkspaceMachines({
-    sessionId: props.session.id,
-    pollIntervalMs: MACHINES_SESSION_POLL_MS,
-  });
-  const computeLabel = sessionComputeLabel(t, fleet.machines);
-  const loadRetainedScreenshot = useMemo(
-    () =>
-      createSessionRetainedScreenshotLoader(
-        context.client,
-        props.session.workspaceId,
-        props.session.id,
-      ),
-    [context.client, props.session.id, props.session.workspaceId],
-  );
-  const loadRetainedArtifact = useMemo(
-    () => createWorkspaceRetainedArtifactLoader(context.client, props.session.workspaceId),
-    [context.client, props.session.workspaceId],
-  );
-  const loadVideoArtifactPlayback = useMemo(
-    () => createWorkspaceRetainedVideoLoader(context.client, props.session.workspaceId),
-    [context.client, props.session.workspaceId],
-  );
-  // Archived (moving to or in long-term storage): readable, not continuable.
-  const readOnlyArchive = sessionReadOnlyArchive(props.session);
-  // Archiving a chat cancels its running work, so an archived chat often has
-  // the `cancelled` status too: it still reads as archived, never cancelled.
-  const cancelled = readOnlyArchive === null && isTerminalSessionStatus(props.session.status);
-  const terminal = cancelled || readOnlyArchive !== null;
-  const answerStore = useMemo(() => browserInteractiveAnswerStore(), []);
-  const composerRegionRef = useRef<HTMLDivElement | null>(null);
-  const [composerFocusSignal, setComposerFocusSignal] = useState(0);
-  const focusEvents = useUiEventTarget("window");
-  const [modelPickerSession, setModelPickerSession] = useState<string | null>(null);
-  const { simplified: simplifiedInterface } = useSimplifiedInterface();
-  // The API's authoritative "model is not available" refusal for this session,
-  // which also covers connection-owned models the catalog cannot judge.
-  const [refusedModel, setRefusedModel] = useState<{ sessionId: string; model: string } | null>(
-    null,
-  );
-  // The API's credit refusal of a Send: no remaining credit pays for that model.
-  // It stays above the composer until a message is accepted or it is dismissed.
-  const [creditRefusal, setCreditRefusal] = useState<CreditRefusalRecord<{
-    sessionId: string;
-  }> | null>(null);
-  useEffect(() => {
-    const onFocusRequest = (event: Event) => {
-      const detail = (event as CustomEvent<SessionComposerFocusIntent>).detail;
-      if (
-        detail?.workspaceId === props.session.workspaceId &&
-        detail.sessionId === props.session.id
-      ) {
-        setComposerFocusSignal(detail.nonce);
-      }
-    };
-    focusEvents.addEventListener(FOCUS_SESSION_COMPOSER_EVENT, onFocusRequest);
-    return () => focusEvents.removeEventListener(FOCUS_SESSION_COMPOSER_EVENT, onFocusRequest);
-  }, [focusEvents, props.session.id, props.session.workspaceId]);
-  // Opening a chat (a sidebar click, ⌘K, Control+Tab, a link or a reload)
-  // puts the cursor in its composer, since typing is what comes next. Without
-  // an explicit intent, only the first effect run for a chat may do this, and
-  // only while nothing else has focus.
-  const loadFocusSessionRef = useRef<string | null>(null);
-  // The wait outlives effect re-runs (status, approvals) but not the chat.
-  const composerFocusWaitRef = useRef<{ sessionId: string; cancel: () => void } | null>(null);
-  useEffect(
-    () => () => {
-      composerFocusWaitRef.current?.cancel();
-      composerFocusWaitRef.current = null;
-    },
-    [],
-  );
-  useEffect(() => {
-    if (
-      composerFocusWaitRef.current &&
-      composerFocusWaitRef.current.sessionId !== props.session.id
-    ) {
-      composerFocusWaitRef.current.cancel();
-      composerFocusWaitRef.current = null;
-    }
-    const intent = consumeSessionComposerFocusIntent(
-      focusEvents,
-      props.session.workspaceId,
-      props.session.id,
-    );
-    const firstRunForChat = loadFocusSessionRef.current !== props.session.id;
-    loadFocusSessionRef.current = props.session.id;
-    const source = intent?.source ?? (firstRunForChat ? "load" : null);
-    if (!source) return;
-    if (
-      !sessionComposerFocusIntentIsEligible({
-        viewportWidth: globalThis.innerWidth,
-        coarsePointer: globalThis.matchMedia?.("(pointer: coarse)").matches ?? false,
-        terminal,
-        requiresAction: props.session.status === "requires_action",
-        pendingHumanInput: props.humanInput.requests.length > 0,
-        pendingApproval: props.approvals.length > 0,
-      })
-    ) {
-      return;
-    }
-    composerFocusWaitRef.current?.cancel();
-    composerFocusWaitRef.current = {
-      sessionId: props.session.id,
-      cancel: focusSessionComposerWhenReady({
-        textarea: () => composerRegionRef.current?.querySelector("textarea"),
-        sessionId: props.session.id,
-        source,
-      }),
-    };
-  }, [
-    composerFocusSignal,
-    focusEvents,
-    props.approvals.length,
-    props.humanInput.requests.length,
-    props.session.id,
-    props.session.status,
-    props.session.workspaceId,
-    terminal,
-  ]);
+
+  return {
+    findOpen,
+    findMounted,
+    findFocusRevision,
+    activeSearchTarget,
+    setActiveSearchTarget,
+    closeFind,
+  };
+}
+
+type PaneSearch = ReturnType<typeof usePaneSearch>;
+
+/** Sub-chats that need the person, tool reviews and the approvals waiting in this chat. */
+function usePaneApprovals({
+  props,
+  context,
+  timelineBoxRef,
+  modelCatalog,
+}: {
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+  timelineBoxRef: (node: HTMLElement | null) => void;
+  modelCatalog: WorkspaceModelCatalogState;
+}) {
   const agentsSignal = useMemo(() => sessionAgentsSignal(t, props.agentNodes), [props.agentNodes]);
   // Sub-sessions resuming from an approval decided on their card here: kept
   // in the list so the pause's other approvals stay decidable meanwhile.
@@ -3415,6 +3574,42 @@ function SessionChatPane(props: {
       namedApprovalId,
     ],
   );
+
+  return {
+    agentsSignal,
+    onSubSessionResumingChange,
+    waitingSubSessions,
+    sessionInterventions,
+    ownInterventions,
+    codexConnected,
+    voiceActive,
+    onVoiceActiveChange,
+    callLive,
+    onCallLiveChange,
+    selectedApprovalId,
+    setSelectedApprovalId,
+    reviewDetails,
+    setReviewDetails,
+    loadToolReview,
+    loadRecordedToolReview,
+    viewToolReviewDetails,
+    loadToolReviewDetails,
+    decideApproval,
+    timelineRef,
+    needsYou,
+  };
+}
+
+type PaneApprovals = ReturnType<typeof usePaneApprovals>;
+
+/** Files, repositories, tools and the machine a message is sent with. */
+function usePaneTools({
+  props,
+  context,
+}: {
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+}) {
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.
   const attachments = useFileAttachments({
@@ -3567,6 +3762,75 @@ function SessionChatPane(props: {
     await reloadSessionAfterSetup();
     await refreshConnectionAccounts();
   }, [reloadSessionAfterSetup, refreshConnectionAccounts]);
+
+  return {
+    attachments,
+    composerAttachments,
+    repositories,
+    firstPartyToolOptions,
+    selectableSessionMcpServers,
+    selectableToolIds,
+    durableToolSelection,
+    setDurableToolSelection,
+    durableToolsSnapshot,
+    setDurableToolsSnapshot,
+    durableToolsSaveInFlight,
+    durableToolsHydrated,
+    setDurableToolsHydrated,
+    durableToolsSessionId,
+    durableToolsSaving,
+    setDurableToolsSaving,
+    durableToolsError,
+    setDurableToolsError,
+    connectorCustomizingOverride,
+    setConnectorCustomizingOverride,
+    runsOn,
+    machineAccess,
+    sharedChat,
+    showMachineAccess,
+    connectionAccounts,
+    chatSendContext,
+    readChatSendContext,
+    runsOnActiveMachineConsent,
+    runsOnCanMessage,
+    moveSavedMessage,
+    moveRunsOn,
+    stableSessionResources,
+    afterConnectionSetup,
+  };
+}
+
+type PaneTools = ReturnType<typeof usePaneTools>;
+
+/** Connection cards, launch options from the link and saving the chosen tools. */
+function usePaneLaunch({
+  tools,
+  props,
+  context,
+}: {
+  tools: PaneTools;
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+}) {
+  const {
+    selectableToolIds,
+    durableToolSelection,
+    setDurableToolSelection,
+    durableToolsSnapshot,
+    setDurableToolsSnapshot,
+    durableToolsSaveInFlight,
+    setDurableToolsHydrated,
+    durableToolsSessionId,
+    durableToolsSaving,
+    setDurableToolsSaving,
+    setDurableToolsError,
+    connectorCustomizingOverride,
+    setConnectorCustomizingOverride,
+    readChatSendContext,
+    stableSessionResources,
+    afterConnectionSetup,
+  } = tools;
+
   const renderAuthNeeded = useCallback(
     (item: AuthNeededItem) => {
       const recommendation = item.setupRequest
@@ -3653,6 +3917,11 @@ function SessionChatPane(props: {
     durableToolsSaving,
     durableToolsSnapshot,
     props.session,
+    durableToolsSessionId,
+    setDurableToolsSnapshot,
+    setDurableToolsHydrated,
+    setConnectorCustomizingOverride,
+    setDurableToolSelection,
   ]);
   const connectorCustomizing =
     connectorCustomizingOverride ?? sessionConnectorPolicyIsCustomized(durableToolsSnapshot);
@@ -3725,6 +3994,13 @@ function SessionChatPane(props: {
       props.session.id,
       props.session.workspaceId,
       selectableToolIds,
+      durableToolsSaveInFlight,
+      setDurableToolSelection,
+      setDurableToolsSaving,
+      setDurableToolsError,
+      durableToolsSessionId,
+      setDurableToolsSnapshot,
+      setConnectorCustomizingOverride,
     ],
   );
   const saveDurableToolPolicy = useCallback(
@@ -3749,6 +4025,57 @@ function SessionChatPane(props: {
       durableToolSelection,
     ],
   );
+
+  return {
+    renderAuthNeeded,
+    launchModel,
+    launchEffort,
+    launchLatency,
+    launchRealtime,
+    launchKey,
+    appliedLaunchKeyRef,
+    connectorCustomizing,
+    applyDurableToolPolicy,
+    saveDurableToolPolicy,
+  };
+}
+
+type PaneLaunch = ReturnType<typeof usePaneLaunch>;
+
+/** The composer and what may hold a message back. */
+function usePaneSending({
+  tools,
+  props,
+  context,
+  hostMessageContext,
+  modelCatalog,
+  terminal,
+  setModelPickerSession,
+  setRefusedModel,
+  setCreditRefusal,
+}: {
+  tools: PaneTools;
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+  hostMessageContext: (() => string | undefined) | undefined;
+  modelCatalog: WorkspaceModelCatalogState;
+  terminal: boolean;
+  setModelPickerSession: Dispatch<SetStateAction<string | null>>;
+  setRefusedModel: Dispatch<SetStateAction<{ sessionId: string; model: string } | null>>;
+  setCreditRefusal: Dispatch<SetStateAction<CreditRefusalRecord<{ sessionId: string }> | null>>;
+}) {
+  const {
+    attachments,
+    repositories,
+    durableToolsSaveInFlight,
+    durableToolsHydrated,
+    durableToolsSaving,
+    machineAccess,
+    connectionAccounts,
+    chatSendContext,
+    runsOnActiveMachineConsent,
+  } = tools;
+
   // Send's guard; whether the model choice can run is worked out below from
   // the composer's own policy (see useSessionSendGate).
   const sendGate = useSessionSendGate();
@@ -3988,6 +4315,71 @@ function SessionChatPane(props: {
         : {}),
     },
   };
+
+  return {
+    sendGate,
+    workspace,
+    loadSkillReview,
+    personalAttachment,
+    sendState,
+    composerSendBlocker,
+    workspaceAccountId,
+    showPurchasePrompts,
+    canBuyCredits,
+    composer,
+    composerView,
+    queuedRecall,
+  };
+}
+
+type PaneSending = ReturnType<typeof usePaneSending>;
+
+/** The model, effort and speed in use, and what to say when they are unavailable. */
+function usePaneModelChoice({
+  tools,
+  sending,
+  props,
+  context,
+  page,
+  gutter,
+  modelCatalog,
+  terminal,
+  refusedModel,
+}: {
+  tools: PaneTools;
+  sending: PaneSending;
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+  page: Readonly<{
+    href: () => string;
+    origin: () => string;
+    readQuery: () => URLSearchParams;
+    replaceQuery: (
+      query: URLSearchParams,
+      options?: { keepHistoryState?: boolean } | undefined,
+    ) => void;
+    assign: (url: string, options?: { replace?: boolean } | undefined) => void;
+    opensBeside: boolean;
+    open: (url: string) => void;
+    openTab: () => Window | null;
+  }>;
+  gutter: string;
+  modelCatalog: WorkspaceModelCatalogState;
+  terminal: boolean;
+  refusedModel: { sessionId: string; model: string } | null;
+}) {
+  const { readChatSendContext } = tools;
+  const {
+    sendGate,
+    sendState,
+    composerSendBlocker,
+    workspaceAccountId,
+    showPurchasePrompts,
+    canBuyCredits,
+    composer,
+    composerView,
+  } = sending;
+
   const composerPolicy = composer.policy;
   const [retryOperation, setRetryOperation] = useState<FailedSessionRetryInput | null>(null);
   const pendingRetryInput =
@@ -4257,6 +4649,84 @@ function SessionChatPane(props: {
         : sendBlocker === "policy" && selectedPolicyRow?.selectable !== true
           ? "model_unavailable"
           : sendBlocker;
+
+  return {
+    composerPolicy,
+    pendingRetryInput,
+    failureTurnId,
+    retryHasRetainedTurn,
+    retryFailedSession,
+    composerDraftLoading,
+    setComposerModel,
+    setComposerReasoningEffort,
+    setComposerLatencyMode,
+    hasComposerPolicy,
+    modelPickerDisabled,
+    canChooseRecoveryModel,
+    stopRefusal,
+    bannerFailureIds,
+    creditGap,
+    failureFallback,
+    model,
+    reasoningEffort,
+    latencyMode,
+    selectedPolicyRow,
+    chooseCoveredModel,
+    canControlSession,
+    renderCardRequired,
+    cardContinue,
+    composerPolicyError,
+    composerDelivery,
+    unavailableModelNotice,
+    visibleSendBlocker,
+  };
+}
+
+type PaneModelChoice = ReturnType<typeof usePaneModelChoice>;
+
+/** Sends shown at once, and the usage limit that refused one. */
+function usePaneDelivery({
+  tools,
+  launchSetup,
+  sending,
+  modelChoice,
+  props,
+  context,
+  navigate,
+  terminal,
+}: {
+  tools: PaneTools;
+  launchSetup: PaneLaunch;
+  sending: PaneSending;
+  modelChoice: PaneModelChoice;
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+  navigate: NavigateFunction;
+  terminal: boolean;
+}) {
+  const { repositories, connectionAccounts } = tools;
+  const {
+    launchModel,
+    launchEffort,
+    launchLatency,
+    launchRealtime,
+    launchKey,
+    appliedLaunchKeyRef,
+  } = launchSetup;
+  const { composer } = sending;
+  const {
+    composerDraftLoading,
+    setComposerModel,
+    setComposerReasoningEffort,
+    setComposerLatencyMode,
+    hasComposerPolicy,
+    modelPickerDisabled,
+    model,
+    chooseCoveredModel,
+    canControlSession,
+    visibleSendBlocker,
+  } = modelChoice;
+
   const sendBlockerNotice = composerSendBlockerNotice(visibleSendBlocker) ? (
     <ComposerSendBlockerNotice
       blocker={visibleSendBlocker}
@@ -4317,6 +4787,7 @@ function SessionChatPane(props: {
     setComposerLatencyMode,
     setComposerModel,
     setComposerReasoningEffort,
+    appliedLaunchKeyRef,
   ]);
   const acceptedClientEventIds = useMemo(
     () =>
@@ -4472,6 +4943,63 @@ function SessionChatPane(props: {
         : null,
     [props.hasNewer, props.session.status, timelineWithStartup],
   );
+
+  return {
+    sendBlockerNotice,
+    acceptedClientEventIds,
+    optimisticMessages,
+    failedOptimisticMessageCount,
+    usageLimitTreeActive,
+    usageLimitNotice,
+    timelineStopping,
+    repositoryPickerProps,
+    admissionControl,
+    admissionRefreshRequired,
+    timelineWithStartup,
+    pinnedConnectionCard,
+  };
+}
+
+type PaneDelivery = ReturnType<typeof usePaneDelivery>;
+
+/** Waiting for a usage limit, continuing after it and switching account or model. */
+function usePaneUsage({
+  tools,
+  sending,
+  modelChoice,
+  delivery,
+  props,
+  context,
+  readOnlyArchive,
+  terminal,
+  setModelPickerSession,
+}: {
+  tools: PaneTools;
+  sending: PaneSending;
+  modelChoice: PaneModelChoice;
+  delivery: PaneDelivery;
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+  readOnlyArchive: {
+    state: "archived" | "archiving";
+    archivedAt: string | null;
+    restoring?: true | undefined;
+  } | null;
+  terminal: boolean;
+  setModelPickerSession: Dispatch<SetStateAction<string | null>>;
+}) {
+  const { connectionAccounts, readChatSendContext } = tools;
+  const { workspace, composer } = sending;
+  const {
+    retryHasRetainedTurn,
+    retryFailedSession,
+    model,
+    reasoningEffort,
+    latencyMode,
+    selectedPolicyRow,
+  } = modelChoice;
+  const { admissionControl, timelineWithStartup, pinnedConnectionCard } = delivery;
+
   const timelineItems = useMemo(
     () =>
       pinnedConnectionCard
@@ -4795,6 +5323,35 @@ function SessionChatPane(props: {
       }}
     />
   ) : null;
+
+  return {
+    timelineItems,
+    timelineEmptyStateCopy,
+    workspacePermissions,
+    usageModelSwitch,
+    codexUsageChoice,
+    codexUsageNotice,
+    pinnedAccountWaitNotice,
+    ownAccountWaitNotice,
+    modelSwitchHeadsUp,
+    ownLoginsHeadsUp,
+  };
+}
+
+type PaneUsage = ReturnType<typeof usePaneUsage>;
+
+/** What each message in the timeline offers: fork, rating, images, links and artifacts. */
+function usePaneMessageRendering({
+  usage,
+  props,
+  context,
+}: {
+  usage: PaneUsage;
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+}) {
+  const { workspacePermissions } = usage;
+
   // The chat's Secrets row: hidden when its agent can't use secrets.
   const sessionSecrets = useSessionSecrets(props.session.id, {
     enabled: workspacePermissions.includes("secrets:list"),
@@ -4979,6 +5536,82 @@ function SessionChatPane(props: {
       renderImage,
     ],
   );
+
+  return {
+    sessionSecrets,
+    secretsView,
+    renderMessageSender,
+    commandContext,
+    forkEventId,
+    setForkEventId,
+    renderMessageActions,
+    renderMessageText,
+  };
+}
+
+type PaneMessageRendering = ReturnType<typeof usePaneMessageRendering>;
+
+/** Notices above the composer: credit, a refused machine, a failed turn and its recovery. */
+function usePaneNotices({
+  approvals,
+  tools,
+  sending,
+  modelChoice,
+  delivery,
+  usage,
+  props,
+  context,
+  phoneTouch,
+  modelCatalog,
+  readOnlyArchive,
+  terminal,
+  creditRefusal,
+  setCreditRefusal,
+}: {
+  approvals: PaneApprovals;
+  tools: PaneTools;
+  sending: PaneSending;
+  modelChoice: PaneModelChoice;
+  delivery: PaneDelivery;
+  usage: PaneUsage;
+  props: SessionChatPaneProps;
+  context: AppContextValue;
+  phoneTouch: boolean;
+  modelCatalog: WorkspaceModelCatalogState;
+  readOnlyArchive: {
+    state: "archived" | "archiving";
+    archivedAt: string | null;
+    restoring?: true | undefined;
+  } | null;
+  terminal: boolean;
+  creditRefusal: CreditRefusalRecord<{ sessionId: string }> | null;
+  setCreditRefusal: Dispatch<SetStateAction<CreditRefusalRecord<{ sessionId: string }> | null>>;
+}) {
+  const { reviewDetails, setReviewDetails, loadToolReviewDetails } = approvals;
+  const { runsOn, readChatSendContext, runsOnActiveMachineConsent, runsOnCanMessage } = tools;
+  const { composerSendBlocker, workspaceAccountId, canBuyCredits, composer } = sending;
+  const {
+    composerPolicy,
+    pendingRetryInput,
+    failureTurnId,
+    retryHasRetainedTurn,
+    retryFailedSession,
+    hasComposerPolicy,
+    modelPickerDisabled,
+    canChooseRecoveryModel,
+    stopRefusal,
+    creditGap,
+    failureFallback,
+    chooseCoveredModel,
+  } = modelChoice;
+  const {
+    acceptedClientEventIds,
+    optimisticMessages,
+    failedOptimisticMessageCount,
+    admissionControl,
+    timelineWithStartup,
+  } = delivery;
+  const { workspacePermissions, codexUsageChoice } = usage;
 
   const [creditTopupOpen, setCreditTopupOpen] = useState(false);
   const openCreditTopup = canBuyCredits ? () => setCreditTopupOpen(true) : undefined;
@@ -5226,6 +5859,215 @@ function SessionChatPane(props: {
       />
     </div>
   ) : null;
+
+  return {
+    creditTopupPrompt,
+    sendAgentSetupChange,
+    failureRecovery,
+    creditRefusalNotice,
+    modelRecoveryNotice,
+    reviewDetailPane,
+  };
+}
+
+type PaneNotices = ReturnType<typeof usePaneNotices>;
+
+/** The chat itself. */
+function SessionChatPaneView({
+  search,
+  approvals,
+  tools,
+  launchSetup,
+  sending,
+  modelChoice,
+  delivery,
+  usage,
+  rendering,
+  notices,
+  props,
+  chatPaneNavigate,
+  showMessageRepositories,
+  setPanelRoot,
+  context,
+  navigate,
+  resolveLink,
+  narrowPanel,
+  gutter,
+  phoneTouch,
+  statusRowRef,
+  shortOfRoom,
+  realtimeClient,
+  momentSequence,
+  modelCatalog,
+  computeLabel,
+  loadRetainedScreenshot,
+  loadRetainedArtifact,
+  loadVideoArtifactPlayback,
+  readOnlyArchive,
+  cancelled,
+  terminal,
+  answerStore,
+  composerRegionRef,
+  modelPickerSession,
+  setModelPickerSession,
+  simplifiedInterface,
+}: {
+  search: PaneSearch;
+  approvals: PaneApprovals;
+  tools: PaneTools;
+  launchSetup: PaneLaunch;
+  sending: PaneSending;
+  modelChoice: PaneModelChoice;
+  delivery: PaneDelivery;
+  usage: PaneUsage;
+  rendering: PaneMessageRendering;
+  notices: PaneNotices;
+  props: SessionChatPaneProps;
+  chatPaneNavigate: NavigateFunction;
+  showMessageRepositories: boolean;
+  setPanelRoot: Dispatch<SetStateAction<HTMLDivElement | null>>;
+  context: AppContextValue;
+  navigate: NavigateFunction;
+  resolveLink: OpenGeniLinkResolver;
+  narrowPanel: boolean;
+  gutter: string;
+  phoneTouch: boolean;
+  statusRowRef: (node: HTMLElement | null) => void;
+  shortOfRoom: boolean;
+  realtimeClient: ChatClient;
+  momentSequence: number | undefined;
+  modelCatalog: WorkspaceModelCatalogState;
+  computeLabel: string;
+  loadRetainedScreenshot: RetainedScreenshotLoader;
+  loadRetainedArtifact: RetainedArtifactLoader;
+  loadVideoArtifactPlayback: VideoArtifactPlaybackLoader;
+  readOnlyArchive: {
+    state: "archived" | "archiving";
+    archivedAt: string | null;
+    restoring?: true | undefined;
+  } | null;
+  cancelled: boolean;
+  terminal: boolean;
+  answerStore: InteractiveAnswerStore | undefined;
+  composerRegionRef: RefObject<HTMLDivElement | null>;
+  modelPickerSession: string | null;
+  setModelPickerSession: Dispatch<SetStateAction<string | null>>;
+  simplifiedInterface: boolean;
+}) {
+  const {
+    findOpen,
+    findMounted,
+    findFocusRevision,
+    activeSearchTarget,
+    setActiveSearchTarget,
+    closeFind,
+  } = search;
+  const {
+    agentsSignal,
+    onSubSessionResumingChange,
+    waitingSubSessions,
+    sessionInterventions,
+    ownInterventions,
+    codexConnected,
+    voiceActive,
+    onVoiceActiveChange,
+    callLive,
+    onCallLiveChange,
+    selectedApprovalId,
+    setSelectedApprovalId,
+    reviewDetails,
+    loadToolReview,
+    loadRecordedToolReview,
+    viewToolReviewDetails,
+    decideApproval,
+    timelineRef,
+    needsYou,
+  } = approvals;
+  const {
+    attachments,
+    composerAttachments,
+    repositories,
+    firstPartyToolOptions,
+    selectableSessionMcpServers,
+    durableToolSelection,
+    durableToolsSnapshot,
+    durableToolsHydrated,
+    durableToolsSaving,
+    durableToolsError,
+    setConnectorCustomizingOverride,
+    runsOn,
+    machineAccess,
+    sharedChat,
+    showMachineAccess,
+    connectionAccounts,
+    moveSavedMessage,
+    moveRunsOn,
+  } = tools;
+  const { renderAuthNeeded, connectorCustomizing, applyDurableToolPolicy, saveDurableToolPolicy } =
+    launchSetup;
+  const {
+    loadSkillReview,
+    personalAttachment,
+    showPurchasePrompts,
+    canBuyCredits,
+    composer,
+    queuedRecall,
+  } = sending;
+  const {
+    pendingRetryInput,
+    hasComposerPolicy,
+    modelPickerDisabled,
+    stopRefusal,
+    bannerFailureIds,
+    creditGap,
+    model,
+    reasoningEffort,
+    latencyMode,
+    renderCardRequired,
+    cardContinue,
+    composerPolicyError,
+    composerDelivery,
+    unavailableModelNotice,
+  } = modelChoice;
+  const {
+    sendBlockerNotice,
+    usageLimitTreeActive,
+    usageLimitNotice,
+    timelineStopping,
+    repositoryPickerProps,
+    admissionControl,
+    admissionRefreshRequired,
+    pinnedConnectionCard,
+  } = delivery;
+  const {
+    timelineItems,
+    timelineEmptyStateCopy,
+    workspacePermissions,
+    usageModelSwitch,
+    codexUsageNotice,
+    pinnedAccountWaitNotice,
+    ownAccountWaitNotice,
+    modelSwitchHeadsUp,
+    ownLoginsHeadsUp,
+  } = usage;
+  const {
+    sessionSecrets,
+    secretsView,
+    renderMessageSender,
+    commandContext,
+    forkEventId,
+    setForkEventId,
+    renderMessageActions,
+    renderMessageText,
+  } = rendering;
+  const {
+    creditTopupPrompt,
+    sendAgentSetupChange,
+    failureRecovery,
+    creditRefusalNotice,
+    modelRecoveryNotice,
+    reviewDetailPane,
+  } = notices;
 
   return createElement(
     Fragment,
@@ -6030,6 +6872,320 @@ function SessionChatPane(props: {
         </ChatViewportFileDropTarget>,
       ),
     ),
+  );
+}
+
+function SessionChatPane(props: SessionChatPaneProps) {
+  const chatPaneNavigate = useNavigate();
+  const showMessageRepositories = useMessageRepositoriesShown();
+  const findEvents = useUiEventTarget("document");
+  // Beside another chat, the page's key events reach this chat only while
+  // it is the pane the person works in (lib/ui-events.tsx).
+  const paneWindow = useUiEventTarget("window");
+  const findKeyEvents = paneWindow instanceof PaneEventTarget ? paneWindow : window;
+  const portalContainer = usePortalContainer();
+  // A chat in a panel beside another view takes the find shortcut only while
+  // focus is inside it, so the view (or the browser) keeps its own find.
+  const [panelRoot, setPanelRoot] = useState<HTMLDivElement | null>(null);
+  const context = useAppContext();
+  const api = useAppApi();
+  const page = usePage();
+  const navigate = useNavigate();
+  // `session:` chat links in agent text open the chat here; ⌘/Ctrl-click opens its page.
+  const openSession = useCallback(
+    (workspaceId: string, sessionId: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/sessions/$sessionId",
+        params: { workspaceId, sessionId },
+      }),
+    [navigate],
+  );
+  // `meeting:` links open the meeting page in this workspace the same way.
+  const openMeeting = useCallback(
+    (workspaceId: string, recordingId: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/meetings/$recordingId",
+        params: { workspaceId, recordingId },
+      }),
+    [navigate],
+  );
+  const resolveLink = useWorkspaceAppLinkResolver(
+    props.session.workspaceId,
+    openSession,
+    openMeeting,
+  );
+  const hostMessageContext = useHostMessageContext();
+  // A chat in a workbench pane is laid out as on its own page, so every pane
+  // reads the same; a narrow panel beside another view gets narrower gutters.
+  const workbenchPane = usePaneChrome() !== null;
+  const narrowPanel = props.placement === "panel" && !workbenchPane;
+  const gutter = narrowPanel ? "px-3" : "px-4 sm:px-6";
+  // On a phone the jump buttons and the goal and Activity chips float over the
+  // conversation instead of taking rows above the composer.
+  const phoneTouch = usePhoneTouchLayout();
+  // A conversation too short for them (a phone held sideways with the keyboard
+  // and a panel open) keeps the chips in the row, clear of a pinned work row.
+  const [timelineBoxRef, statusRowRef, shortOfRoom] = useShortOfRoom(
+    FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+    phoneTouch,
+  );
+  // Live voice starts only from the current build: a tab opened before a
+  // deploy reloads onto it once and resumes voice via `?realtime=`.
+  const realtimeClient = useMemo(
+    () => api.voiceRealtimeClient(context.client, () => page.href()),
+    [api, context.client, page],
+  );
+  // Opened on a moment (an inbox item, a notification): when it is older than
+  // the loaded tail, load the window around it; the timeline then lands on it.
+  const momentSequence = props.searchTarget.find ? undefined : props.searchTarget.at;
+  const loadedMoment = useRef<number | null>(null);
+  const { onJumpToSequence, initialLoading: historyLoading, historyReady } = props;
+  const search = usePaneSearch({
+    props,
+    findEvents,
+    paneWindow,
+    findKeyEvents,
+    portalContainer,
+    panelRoot,
+    momentSequence,
+    loadedMoment,
+    onJumpToSequence,
+    historyLoading,
+    historyReady,
+  });
+  const fundingRevision = useMemo(() => {
+    for (let index = props.events.length - 1; index >= 0; index -= 1) {
+      const event = props.events[index]!;
+      if (event.type === "agent.model.usage") return event.sequence;
+    }
+    return 0;
+  }, [props.events]);
+  const modelCatalog = useWorkspaceModelCatalog(
+    props.session.workspaceId,
+    `${props.session.id}:${props.session.status}:${fundingRevision}`,
+  );
+  const fleet = useWorkspaceMachines({
+    sessionId: props.session.id,
+    pollIntervalMs: MACHINES_SESSION_POLL_MS,
+  });
+  const computeLabel = sessionComputeLabel(t, fleet.machines);
+  const loadRetainedScreenshot = useMemo(
+    () =>
+      createSessionRetainedScreenshotLoader(
+        context.client,
+        props.session.workspaceId,
+        props.session.id,
+      ),
+    [context.client, props.session.id, props.session.workspaceId],
+  );
+  const loadRetainedArtifact = useMemo(
+    () => createWorkspaceRetainedArtifactLoader(context.client, props.session.workspaceId),
+    [context.client, props.session.workspaceId],
+  );
+  const loadVideoArtifactPlayback = useMemo(
+    () => createWorkspaceRetainedVideoLoader(context.client, props.session.workspaceId),
+    [context.client, props.session.workspaceId],
+  );
+  // Archived (moving to or in long-term storage): readable, not continuable.
+  const readOnlyArchive = sessionReadOnlyArchive(props.session);
+  // Archiving a chat cancels its running work, so an archived chat often has
+  // the `cancelled` status too: it still reads as archived, never cancelled.
+  const cancelled = readOnlyArchive === null && isTerminalSessionStatus(props.session.status);
+  const terminal = cancelled || readOnlyArchive !== null;
+  const answerStore = useMemo(() => browserInteractiveAnswerStore(), []);
+  const composerRegionRef = useRef<HTMLDivElement | null>(null);
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0);
+  const focusEvents = useUiEventTarget("window");
+  const [modelPickerSession, setModelPickerSession] = useState<string | null>(null);
+  const { simplified: simplifiedInterface } = useSimplifiedInterface();
+  // The API's authoritative "model is not available" refusal for this session,
+  // which also covers connection-owned models the catalog cannot judge.
+  const [refusedModel, setRefusedModel] = useState<{ sessionId: string; model: string } | null>(
+    null,
+  );
+  // The API's credit refusal of a Send: no remaining credit pays for that model.
+  // It stays above the composer until a message is accepted or it is dismissed.
+  const [creditRefusal, setCreditRefusal] = useState<CreditRefusalRecord<{
+    sessionId: string;
+  }> | null>(null);
+  useEffect(() => {
+    const onFocusRequest = (event: Event) => {
+      const detail = (event as CustomEvent<SessionComposerFocusIntent>).detail;
+      if (
+        detail?.workspaceId === props.session.workspaceId &&
+        detail.sessionId === props.session.id
+      ) {
+        setComposerFocusSignal(detail.nonce);
+      }
+    };
+    focusEvents.addEventListener(FOCUS_SESSION_COMPOSER_EVENT, onFocusRequest);
+    return () => focusEvents.removeEventListener(FOCUS_SESSION_COMPOSER_EVENT, onFocusRequest);
+  }, [focusEvents, props.session.id, props.session.workspaceId]);
+  // Opening a chat (a sidebar click, ⌘K, Control+Tab, a link or a reload)
+  // puts the cursor in its composer, since typing is what comes next. Without
+  // an explicit intent, only the first effect run for a chat may do this, and
+  // only while nothing else has focus.
+  const loadFocusSessionRef = useRef<string | null>(null);
+  // The wait outlives effect re-runs (status, approvals) but not the chat.
+  const composerFocusWaitRef = useRef<{ sessionId: string; cancel: () => void } | null>(null);
+  useEffect(
+    () => () => {
+      composerFocusWaitRef.current?.cancel();
+      composerFocusWaitRef.current = null;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (
+      composerFocusWaitRef.current &&
+      composerFocusWaitRef.current.sessionId !== props.session.id
+    ) {
+      composerFocusWaitRef.current.cancel();
+      composerFocusWaitRef.current = null;
+    }
+    const intent = consumeSessionComposerFocusIntent(
+      focusEvents,
+      props.session.workspaceId,
+      props.session.id,
+    );
+    const firstRunForChat = loadFocusSessionRef.current !== props.session.id;
+    loadFocusSessionRef.current = props.session.id;
+    const source = intent?.source ?? (firstRunForChat ? "load" : null);
+    if (!source) return;
+    if (
+      !sessionComposerFocusIntentIsEligible({
+        viewportWidth: globalThis.innerWidth,
+        coarsePointer: globalThis.matchMedia?.("(pointer: coarse)").matches ?? false,
+        terminal,
+        requiresAction: props.session.status === "requires_action",
+        pendingHumanInput: props.humanInput.requests.length > 0,
+        pendingApproval: props.approvals.length > 0,
+      })
+    ) {
+      return;
+    }
+    composerFocusWaitRef.current?.cancel();
+    composerFocusWaitRef.current = {
+      sessionId: props.session.id,
+      cancel: focusSessionComposerWhenReady({
+        textarea: () => composerRegionRef.current?.querySelector("textarea"),
+        sessionId: props.session.id,
+        source,
+      }),
+    };
+  }, [
+    composerFocusSignal,
+    focusEvents,
+    props.approvals.length,
+    props.humanInput.requests.length,
+    props.session.id,
+    props.session.status,
+    props.session.workspaceId,
+    terminal,
+  ]);
+  const approvals = usePaneApprovals({ props, context, timelineBoxRef, modelCatalog });
+  const tools = usePaneTools({ props, context });
+  const launchSetup = usePaneLaunch({ tools, props, context });
+  const sending = usePaneSending({
+    tools,
+    props,
+    context,
+    hostMessageContext,
+    modelCatalog,
+    terminal,
+    setModelPickerSession,
+    setRefusedModel,
+    setCreditRefusal,
+  });
+  const modelChoice = usePaneModelChoice({
+    tools,
+    sending,
+    props,
+    context,
+    page,
+    gutter,
+    modelCatalog,
+    terminal,
+    refusedModel,
+  });
+  const delivery = usePaneDelivery({
+    tools,
+    launchSetup,
+    sending,
+    modelChoice,
+    props,
+    context,
+    navigate,
+    terminal,
+  });
+  const usage = usePaneUsage({
+    tools,
+    sending,
+    modelChoice,
+    delivery,
+    props,
+    context,
+    readOnlyArchive,
+    terminal,
+    setModelPickerSession,
+  });
+  const rendering = usePaneMessageRendering({ usage, props, context });
+  const notices = usePaneNotices({
+    approvals,
+    tools,
+    sending,
+    modelChoice,
+    delivery,
+    usage,
+    props,
+    context,
+    phoneTouch,
+    modelCatalog,
+    readOnlyArchive,
+    terminal,
+    creditRefusal,
+    setCreditRefusal,
+  });
+  return (
+    <SessionChatPaneView
+      search={search}
+      approvals={approvals}
+      tools={tools}
+      launchSetup={launchSetup}
+      sending={sending}
+      modelChoice={modelChoice}
+      delivery={delivery}
+      usage={usage}
+      rendering={rendering}
+      notices={notices}
+      props={props}
+      chatPaneNavigate={chatPaneNavigate}
+      showMessageRepositories={showMessageRepositories}
+      setPanelRoot={setPanelRoot}
+      context={context}
+      navigate={navigate}
+      resolveLink={resolveLink}
+      narrowPanel={narrowPanel}
+      gutter={gutter}
+      phoneTouch={phoneTouch}
+      statusRowRef={statusRowRef}
+      shortOfRoom={shortOfRoom}
+      realtimeClient={realtimeClient}
+      momentSequence={momentSequence}
+      modelCatalog={modelCatalog}
+      computeLabel={computeLabel}
+      loadRetainedScreenshot={loadRetainedScreenshot}
+      loadRetainedArtifact={loadRetainedArtifact}
+      loadVideoArtifactPlayback={loadVideoArtifactPlayback}
+      readOnlyArchive={readOnlyArchive}
+      cancelled={cancelled}
+      terminal={terminal}
+      answerStore={answerStore}
+      composerRegionRef={composerRegionRef}
+      modelPickerSession={modelPickerSession}
+      setModelPickerSession={setModelPickerSession}
+      simplifiedInterface={simplifiedInterface}
+    />
   );
 }
 

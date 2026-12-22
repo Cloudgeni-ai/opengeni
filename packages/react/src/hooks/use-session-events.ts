@@ -192,25 +192,20 @@ const EMPTY_EVENT_WINDOW: BrowserSessionEventWindow = {
   truncated: false,
 };
 
-/**
- * Live-stream a session's event log with replay-by-sequence, reconnect, and
- * batched React updates. Fresh loads default to a bounded tail window; pass
- * `replay: "full"` or a nonzero `after` for the previous full replay path.
- */
-export function useSessionEvents(
-  sessionId: string | null | undefined,
-  options: UseSessionEventsOptions = {},
-): UseSessionEventsResult {
-  const t = useOpenGeniText();
-  const showPurchasePrompts = useShowPurchasePrompts();
-  const { client, workspaceId, reconcileSession } = useEmbeddedSession(options);
-  const enabled = options.enabled ?? true;
-  const pageLive = usePageLiveActivity();
-  const streamEnabled = enabled && pageLive;
-  const after = options.after ?? 0;
-  const replay = options.replay ?? "windowed";
-  const fullReplay = replay === "full" || after !== 0;
-  const streamKey = `${workspaceId}\u0000${sessionId ?? ""}\u0000${after}\u0000${fullReplay ? "full" : "windowed"}`;
+/** The loaded window of events, and where the stream and each page of history got to. */
+function useEventFields({
+  client,
+  enabled,
+  after,
+  fullReplay,
+  streamKey,
+}: {
+  client: EmbeddedSessionClientLike<ChatClient>;
+  enabled: boolean;
+  after: number;
+  fullReplay: boolean;
+  streamKey: string;
+}) {
   // Bind callbacks to this read lifetime, including a return to a previous
   // identity. Publish during render so old callbacks are fenced before passive
   // cleanup can advance the navigation generation.
@@ -344,10 +339,153 @@ export function useSessionEvents(
     surfaced: boolean;
   } | null>(null);
 
-  const commitStepStores = useCallback((next: TurnStepStores) => {
-    stepStoresRef.current = next;
-    setStepStores(next);
-  }, []);
+  return {
+    navigationIdentityRef,
+    ownsNavigation,
+    eventWindow,
+    setEventWindow,
+    questionEvidence,
+    setQuestionEvidence,
+    connectionState,
+    setConnectionState,
+    streamMaintenance,
+    setStreamMaintenance,
+    error,
+    setError,
+    newerError,
+    setNewerError,
+    hasOlder,
+    setHasOlder,
+    hasNewer,
+    setHasNewer,
+    sessionStatusProjection,
+    setSessionStatusProjection,
+    initialLoading,
+    setInitialLoading,
+    initialHistoryReady,
+    setInitialHistoryReady,
+    loadingOlder,
+    setLoadingOlder,
+    loadingNewer,
+    setLoadingNewer,
+    loadingOldest,
+    setLoadingOldest,
+    loadingLatest,
+    setLoadingLatest,
+    loadingTarget,
+    setLoadingTarget,
+    loadingTargetRef,
+    streamEpoch,
+    setStreamEpoch,
+    viewMode,
+    setViewMode,
+    lastSequenceRef,
+    streamResumeSequenceRef,
+    skippedStepsThroughRef,
+    oldestSequenceRef,
+    newestSequenceRef,
+    hasOlderRef,
+    hasNewerRef,
+    loadingOlderRef,
+    loadingNewerRef,
+    loadingOldestRef,
+    loadingLatestRef,
+    viewModeRef,
+    initialWindowLoadedRef,
+    openedStreamKeyRef,
+    reconcileAfterPageResumeRef,
+    streamAbortRef,
+    streamKeyRef,
+    generationRef,
+    navigationGenerationRef,
+    eventWindowRef,
+    sessionStatusRef,
+    stateStreamKey,
+    setStateStreamKey,
+    historyFilter,
+    stepStores,
+    setStepStores,
+    stepStoresRef,
+    turnlessSteps,
+    setTurnlessSteps,
+    turnlessStepsRef,
+    renderedTurnlessRef,
+    liveThroughRef,
+    stepGenerationRef,
+    stepRequestRef,
+    retainedTurnsRef,
+    turnStepHandlesRef,
+    presentedCallIdsRef,
+    presentedScanRef,
+    startupRef,
+    presentedOutputs,
+    setPresentedOutputs,
+    presentedRequestedRef,
+    presentedFailuresRef,
+    presentedPass,
+    setPresentedPass,
+    rejoinPendingRef,
+    streamTransientStreakRef,
+  };
+}
+
+type EventFields = ReturnType<typeof useEventFields>;
+
+/** The steps inside a turn: following live ones and loading finished ones when they are opened. */
+function useTurnSteps({
+  fields,
+  sessionId,
+  client,
+  workspaceId,
+  enabled,
+  after,
+  fullReplay,
+}: {
+  fields: EventFields;
+  sessionId: string | null | undefined;
+  client: EmbeddedSessionClientLike<ChatClient>;
+  workspaceId: string;
+  enabled: boolean;
+  after: number;
+  fullReplay: boolean;
+}) {
+  const {
+    ownsNavigation,
+    setQuestionEvidence,
+    setNewerError,
+    setLoadingOlder,
+    setLoadingNewer,
+    setLoadingOldest,
+    setLoadingTarget,
+    loadingTargetRef,
+    loadingOlderRef,
+    loadingNewerRef,
+    loadingOldestRef,
+    navigationGenerationRef,
+    eventWindowRef,
+    setStepStores,
+    stepStoresRef,
+    setTurnlessSteps,
+    turnlessStepsRef,
+    renderedTurnlessRef,
+    stepGenerationRef,
+    stepRequestRef,
+    retainedTurnsRef,
+    turnStepHandlesRef,
+    presentedCallIdsRef,
+    presentedScanRef,
+    startupRef,
+    setPresentedOutputs,
+    presentedRequestedRef,
+  } = fields;
+
+  const commitStepStores = useCallback(
+    (next: TurnStepStores) => {
+      stepStoresRef.current = next;
+      setStepStores(next);
+    },
+    [stepStoresRef, setStepStores],
+  );
 
   /**
    * Keep the steps that are still whole for a new `window`: only turns in it,
@@ -396,28 +534,31 @@ export function useSessionEvents(
         return kept ?? current;
       });
     },
-    [commitStepStores],
+    [commitStepStores, stepStoresRef, presentedRequestedRef, setPresentedOutputs],
   );
 
-  const presentedCallIds = useCallback((event: SessionEvent): ReadonlySet<string> => {
-    const ids = presentedCallIdsRef.current;
-    if (event.type === "agent.toolCall.created") {
-      notePresentedCalls([event], ids);
-    } else if (event.type === "agent.toolCall.output") {
-      const payload = event.payload as Record<string, unknown> | null;
-      const windowEvents = eventWindowRef.current.events;
-      if (
-        typeof payload?.id === "string" &&
-        !ids.has(payload.id) &&
-        presentedScanRef.current !== windowEvents
-      ) {
-        // Presented calls loaded with history: scan once per window.
-        presentedScanRef.current = windowEvents;
-        notePresentedCalls(windowEvents, ids);
+  const presentedCallIds = useCallback(
+    (event: SessionEvent): ReadonlySet<string> => {
+      const ids = presentedCallIdsRef.current;
+      if (event.type === "agent.toolCall.created") {
+        notePresentedCalls([event], ids);
+      } else if (event.type === "agent.toolCall.output") {
+        const payload = event.payload as Record<string, unknown> | null;
+        const windowEvents = eventWindowRef.current.events;
+        if (
+          typeof payload?.id === "string" &&
+          !ids.has(payload.id) &&
+          presentedScanRef.current !== windowEvents
+        ) {
+          // Presented calls loaded with history: scan once per window.
+          presentedScanRef.current = windowEvents;
+          notePresentedCalls(windowEvents, ids);
+        }
       }
-    }
-    return ids;
-  }, []);
+      return ids;
+    },
+    [presentedCallIdsRef, eventWindowRef, presentedScanRef],
+  );
 
   /** The turns whose live model request rows are still conversation. */
   const startupTurns = useCallback((): StartupTurns => {
@@ -430,7 +571,7 @@ export function useSessionEvents(
       startupRef.current = state;
     }
     return startupRef.current;
-  }, []);
+  }, [eventWindowRef, startupRef]);
 
   const appendLiveSteps = useCallback(
     (steps: readonly SessionEvent[]) => {
@@ -475,7 +616,17 @@ export function useSessionEvents(
       }
       commitStepStores(boundStepStores(next, retainedTurnsRef.current));
     },
-    [commitStepStores, workspaceId, sessionId],
+    [
+      commitStepStores,
+      workspaceId,
+      sessionId,
+      turnlessStepsRef,
+      renderedTurnlessRef,
+      setTurnlessSteps,
+      eventWindowRef,
+      stepStoresRef,
+      retainedTurnsRef,
+    ],
   );
 
   /**
@@ -605,7 +756,19 @@ export function useSessionEvents(
         },
       );
     },
-    [client, workspaceId, sessionId, fullReplay, ownsNavigation, commitStepStores],
+    [
+      client,
+      workspaceId,
+      sessionId,
+      fullReplay,
+      ownsNavigation,
+      commitStepStores,
+      stepStoresRef,
+      eventWindowRef,
+      stepGenerationRef,
+      stepRequestRef,
+      retainedTurnsRef,
+    ],
   );
   const loadTurnStepsRef = useRef(loadTurnSteps);
   useEffect(() => {
@@ -613,28 +776,31 @@ export function useSessionEvents(
   }, [loadTurnSteps]);
 
   /** Stable per-turn handles, so an open turn's loader effects run once. */
-  const turnStepHandle = useCallback((turnId: string) => {
-    let handle = turnStepHandlesRef.current.get(turnId);
-    if (!handle) {
-      const retained = retainedTurnsRef.current;
-      handle = {
-        load: () => loadTurnStepsRef.current(turnId),
-        retain: () => {
-          retained.set(turnId, (retained.get(turnId) ?? 0) + 1);
-          let released = false;
-          return () => {
-            if (released) return;
-            released = true;
-            const count = (retained.get(turnId) ?? 1) - 1;
-            if (count > 0) retained.set(turnId, count);
-            else retained.delete(turnId);
-          };
-        },
-      };
-      turnStepHandlesRef.current.set(turnId, handle);
-    }
-    return handle;
-  }, []);
+  const turnStepHandle = useCallback(
+    (turnId: string) => {
+      let handle = turnStepHandlesRef.current.get(turnId);
+      if (!handle) {
+        const retained = retainedTurnsRef.current;
+        handle = {
+          load: () => loadTurnStepsRef.current(turnId),
+          retain: () => {
+            retained.set(turnId, (retained.get(turnId) ?? 0) + 1);
+            let released = false;
+            return () => {
+              if (released) return;
+              released = true;
+              const count = (retained.get(turnId) ?? 1) - 1;
+              if (count > 0) retained.set(turnId, count);
+              else retained.delete(turnId);
+            };
+          },
+        };
+        turnStepHandlesRef.current.set(turnId, handle);
+      }
+      return handle;
+    },
+    [turnStepHandlesRef, retainedTurnsRef],
+  );
 
   // Navigation belongs to the session/client lifetime, not the transport: an
   // SSE reconnect must never cancel an in-flight history page.
@@ -653,7 +819,130 @@ export function useSessionEvents(
     return () => {
       navigationGenerationRef.current += 1;
     };
-  }, [client, workspaceId, sessionId, after, enabled, fullReplay]);
+  }, [
+    client,
+    workspaceId,
+    sessionId,
+    after,
+    enabled,
+    fullReplay,
+    navigationGenerationRef,
+    setNewerError,
+    loadingOlderRef,
+    loadingNewerRef,
+    loadingOldestRef,
+    loadingTargetRef,
+    setQuestionEvidence,
+    setLoadingTarget,
+    setLoadingOlder,
+    setLoadingNewer,
+    setLoadingOldest,
+  ]);
+
+  return {
+    pruneStepStores,
+    presentedCallIds,
+    startupTurns,
+    appendLiveSteps,
+    loadTurnStepsRef,
+    turnStepHandle,
+  };
+}
+
+type TurnSteps = ReturnType<typeof useTurnSteps>;
+
+/** Opening the live stream, catching up and reconnecting. */
+function useEventStream({
+  fields,
+  stepIndex,
+  sessionId,
+  t,
+  client,
+  workspaceId,
+  reconcileSession,
+  enabled,
+  pageLive,
+  streamEnabled,
+  after,
+  fullReplay,
+  streamKey,
+}: {
+  fields: EventFields;
+  stepIndex: TurnSteps;
+  sessionId: string | null | undefined;
+  t: OpenGeniText;
+  client: EmbeddedSessionClientLike<ChatClient>;
+  workspaceId: string;
+  reconcileSession: (
+    sessionId: string,
+    options?: { initialOpen?: boolean | undefined } | undefined,
+  ) => Promise<void>;
+  enabled: boolean;
+  pageLive: boolean;
+  streamEnabled: boolean;
+  after: number;
+  fullReplay: boolean;
+  streamKey: string;
+}) {
+  const {
+    navigationIdentityRef,
+    setEventWindow,
+    setConnectionState,
+    setStreamMaintenance,
+    setError,
+    setHasOlder,
+    setHasNewer,
+    setSessionStatusProjection,
+    setInitialLoading,
+    setInitialHistoryReady,
+    setLoadingOlder,
+    setLoadingNewer,
+    setLoadingOldest,
+    setLoadingLatest,
+    streamEpoch,
+    setStreamEpoch,
+    viewMode,
+    setViewMode,
+    lastSequenceRef,
+    streamResumeSequenceRef,
+    skippedStepsThroughRef,
+    oldestSequenceRef,
+    newestSequenceRef,
+    hasOlderRef,
+    hasNewerRef,
+    loadingOlderRef,
+    loadingNewerRef,
+    loadingOldestRef,
+    loadingLatestRef,
+    viewModeRef,
+    initialWindowLoadedRef,
+    openedStreamKeyRef,
+    reconcileAfterPageResumeRef,
+    streamAbortRef,
+    streamKeyRef,
+    generationRef,
+    navigationGenerationRef,
+    eventWindowRef,
+    sessionStatusRef,
+    setStateStreamKey,
+    setStepStores,
+    stepStoresRef,
+    setTurnlessSteps,
+    turnlessStepsRef,
+    liveThroughRef,
+    stepGenerationRef,
+    turnStepHandlesRef,
+    presentedCallIdsRef,
+    presentedScanRef,
+    startupRef,
+    setPresentedOutputs,
+    presentedRequestedRef,
+    presentedFailuresRef,
+    rejoinPendingRef,
+    streamTransientStreakRef,
+  } = fields;
+  const { pruneStepStores, presentedCallIds, startupTurns, appendLiveSteps, loadTurnStepsRef } =
+    stepIndex;
 
   useEffect(() => {
     // Reset the accumulated log only when the stream identity changes —
@@ -1367,6 +1656,60 @@ export function useSessionEvents(
     appendLiveSteps,
     presentedCallIds,
     startupTurns,
+    streamKeyRef,
+    setStateStreamKey,
+    eventWindowRef,
+    setEventWindow,
+    setError,
+    setHasOlder,
+    setHasNewer,
+    sessionStatusRef,
+    setSessionStatusProjection,
+    setLoadingOlder,
+    setLoadingNewer,
+    setLoadingOldest,
+    setLoadingLatest,
+    setInitialLoading,
+    setInitialHistoryReady,
+    lastSequenceRef,
+    streamResumeSequenceRef,
+    liveThroughRef,
+    skippedStepsThroughRef,
+    oldestSequenceRef,
+    newestSequenceRef,
+    hasOlderRef,
+    hasNewerRef,
+    loadingOlderRef,
+    loadingNewerRef,
+    loadingOldestRef,
+    loadingLatestRef,
+    viewModeRef,
+    setViewMode,
+    initialWindowLoadedRef,
+    reconcileAfterPageResumeRef,
+    rejoinPendingRef,
+    streamTransientStreakRef,
+    stepGenerationRef,
+    stepStoresRef,
+    setStepStores,
+    turnlessStepsRef,
+    setTurnlessSteps,
+    turnStepHandlesRef,
+    presentedCallIdsRef,
+    presentedScanRef,
+    startupRef,
+    presentedRequestedRef,
+    presentedFailuresRef,
+    setPresentedOutputs,
+    generationRef,
+    setConnectionState,
+    navigationIdentityRef,
+    streamAbortRef,
+    loadTurnStepsRef,
+    navigationGenerationRef,
+    openedStreamKeyRef,
+    setStreamMaintenance,
+    setStreamEpoch,
   ]);
 
   // A sleep, frozen tab or lost network usually killed the stream without the
@@ -1383,14 +1726,89 @@ export function useSessionEvents(
       }
       setStreamEpoch((epoch) => epoch + 1);
     });
-  }, [sessionId, streamEnabled, fullReplay]);
+  }, [
+    sessionId,
+    streamEnabled,
+    fullReplay,
+    streamAbortRef,
+    viewModeRef,
+    initialWindowLoadedRef,
+    reconcileAfterPageResumeRef,
+    setStreamEpoch,
+  ]);
+}
 
-  const navigationBusy = (): boolean =>
-    loadingTargetRef.current ||
-    loadingOlderRef.current ||
-    loadingNewerRef.current ||
-    loadingOldestRef.current ||
-    loadingLatestRef.current;
+/** Loading earlier and later history, and jumping to one event. */
+function useEventPaging({
+  fields,
+  stepIndex,
+  sessionId,
+  t,
+  client,
+  workspaceId,
+  after,
+  streamKey,
+}: {
+  fields: EventFields;
+  stepIndex: TurnSteps;
+  sessionId: string | null | undefined;
+  t: OpenGeniText;
+  client: EmbeddedSessionClientLike<ChatClient>;
+  workspaceId: string;
+  after: number;
+  streamKey: string;
+}) {
+  const {
+    ownsNavigation,
+    setEventWindow,
+    setQuestionEvidence,
+    setError,
+    setNewerError,
+    setHasOlder,
+    setHasNewer,
+    setSessionStatusProjection,
+    setInitialLoading,
+    setInitialHistoryReady,
+    setLoadingOlder,
+    setLoadingNewer,
+    setLoadingOldest,
+    setLoadingLatest,
+    setLoadingTarget,
+    loadingTargetRef,
+    setStreamEpoch,
+    setViewMode,
+    lastSequenceRef,
+    streamResumeSequenceRef,
+    skippedStepsThroughRef,
+    oldestSequenceRef,
+    newestSequenceRef,
+    hasOlderRef,
+    hasNewerRef,
+    loadingOlderRef,
+    loadingNewerRef,
+    loadingOldestRef,
+    loadingLatestRef,
+    viewModeRef,
+    initialWindowLoadedRef,
+    streamAbortRef,
+    generationRef,
+    navigationGenerationRef,
+    eventWindowRef,
+    sessionStatusRef,
+    historyFilter,
+    rejoinPendingRef,
+  } = fields;
+  const { pruneStepStores, loadTurnStepsRef } = stepIndex;
+
+  const navigationBusy = useCallback(
+    (): boolean =>
+      loadingTargetRef.current ||
+      loadingOlderRef.current ||
+      loadingNewerRef.current ||
+      loadingOldestRef.current ||
+      loadingLatestRef.current,
+    [loadingTargetRef, loadingOlderRef, loadingNewerRef, loadingOldestRef, loadingLatestRef],
+  );
 
   const loadOlder = useCallback(
     (): OlderHistoryLoadReceipt =>
@@ -1545,7 +1963,36 @@ export function useSessionEvents(
           }
         }
       }),
-    [client, workspaceId, sessionId, ownsNavigation, t, historyFilter, pruneStepStores],
+    [
+      navigationBusy,
+      client,
+      workspaceId,
+      sessionId,
+      ownsNavigation,
+      t,
+      historyFilter,
+      pruneStepStores,
+      hasOlderRef,
+      oldestSequenceRef,
+      setHasOlder,
+      navigationGenerationRef,
+      loadingOlderRef,
+      setLoadingOlder,
+      eventWindowRef,
+      sessionStatusRef,
+      viewModeRef,
+      streamAbortRef,
+      skippedStepsThroughRef,
+      loadTurnStepsRef,
+      newestSequenceRef,
+      streamResumeSequenceRef,
+      lastSequenceRef,
+      hasNewerRef,
+      setSessionStatusProjection,
+      setEventWindow,
+      setHasNewer,
+      setViewMode,
+    ],
   );
 
   const loadOldest = useCallback(async (): Promise<boolean> => {
@@ -1624,7 +2071,39 @@ export function useSessionEvents(
         setLoadingOldest(false);
       }
     }
-  }, [client, workspaceId, sessionId, ownsNavigation, t, historyFilter, pruneStepStores]);
+  }, [
+    navigationBusy,
+    client,
+    workspaceId,
+    sessionId,
+    ownsNavigation,
+    t,
+    historyFilter,
+    pruneStepStores,
+    hasOlderRef,
+    navigationGenerationRef,
+    setQuestionEvidence,
+    loadingOldestRef,
+    setLoadingOldest,
+    setHasOlder,
+    streamAbortRef,
+    sessionStatusRef,
+    eventWindowRef,
+    skippedStepsThroughRef,
+    oldestSequenceRef,
+    newestSequenceRef,
+    lastSequenceRef,
+    hasNewerRef,
+    initialWindowLoadedRef,
+    setInitialHistoryReady,
+    setError,
+    viewModeRef,
+    setNewerError,
+    setSessionStatusProjection,
+    setEventWindow,
+    setHasNewer,
+    setViewMode,
+  ]);
 
   const loadNewer = useCallback(async (): Promise<boolean> => {
     if (!ownsNavigation() || !sessionId || navigationBusy() || !hasNewerRef.current) {
@@ -1746,7 +2225,36 @@ export function useSessionEvents(
         setLoadingNewer(false);
       }
     }
-  }, [client, workspaceId, sessionId, ownsNavigation, t, historyFilter, pruneStepStores]);
+  }, [
+    navigationBusy,
+    client,
+    workspaceId,
+    sessionId,
+    ownsNavigation,
+    t,
+    historyFilter,
+    pruneStepStores,
+    hasNewerRef,
+    newestSequenceRef,
+    setHasNewer,
+    navigationGenerationRef,
+    loadingNewerRef,
+    setLoadingNewer,
+    setNewerError,
+    streamResumeSequenceRef,
+    rejoinPendingRef,
+    viewModeRef,
+    setViewMode,
+    setStreamEpoch,
+    eventWindowRef,
+    sessionStatusRef,
+    oldestSequenceRef,
+    hasOlderRef,
+    lastSequenceRef,
+    setSessionStatusProjection,
+    setEventWindow,
+    setHasOlder,
+  ]);
 
   const jumpToSequence = useCallback(
     async (sequence: number, navigationOptions?: { signal?: AbortSignal }): Promise<boolean> => {
@@ -1847,7 +2355,45 @@ export function useSessionEvents(
         }
       }
     },
-    [client, workspaceId, sessionId, ownsNavigation, historyFilter, pruneStepStores],
+    [
+      client,
+      workspaceId,
+      sessionId,
+      ownsNavigation,
+      historyFilter,
+      pruneStepStores,
+      navigationGenerationRef,
+      setQuestionEvidence,
+      viewModeRef,
+      streamAbortRef,
+      generationRef,
+      setViewMode,
+      loadingOlderRef,
+      loadingNewerRef,
+      loadingOldestRef,
+      setLoadingOlder,
+      setLoadingNewer,
+      setLoadingOldest,
+      loadingTargetRef,
+      setLoadingTarget,
+      sessionStatusRef,
+      eventWindowRef,
+      oldestSequenceRef,
+      newestSequenceRef,
+      lastSequenceRef,
+      hasOlderRef,
+      hasNewerRef,
+      initialWindowLoadedRef,
+      setInitialHistoryReady,
+      setError,
+      setEventWindow,
+      setHasOlder,
+      setHasNewer,
+      setInitialLoading,
+      setNewerError,
+      setSessionStatusProjection,
+      setStreamEpoch,
+    ],
   );
 
   const jumpToLatestQuestion = useCallback(
@@ -1886,7 +2432,18 @@ export function useSessionEvents(
         throw reason;
       }
     },
-    [client, workspaceId, sessionId, streamKey, ownsNavigation, jumpToSequence, t],
+    [
+      client,
+      workspaceId,
+      sessionId,
+      streamKey,
+      ownsNavigation,
+      jumpToSequence,
+      t,
+      navigationGenerationRef,
+      eventWindowRef,
+      setQuestionEvidence,
+    ],
   );
 
   const jumpToLatest = useCallback(async (): Promise<void> => {
@@ -1937,7 +2494,117 @@ export function useSessionEvents(
         setLoadingLatest(false);
       }
     }
-  }, [after, sessionId, ownsNavigation]);
+  }, [
+    navigationBusy,
+    after,
+    sessionId,
+    ownsNavigation,
+    loadingTargetRef,
+    navigationGenerationRef,
+    setLoadingTarget,
+    setQuestionEvidence,
+    loadingLatestRef,
+    setLoadingLatest,
+    setNewerError,
+    setError,
+    streamAbortRef,
+    hasNewerRef,
+    hasOlderRef,
+    newestSequenceRef,
+    oldestSequenceRef,
+    eventWindowRef,
+    initialWindowLoadedRef,
+    streamResumeSequenceRef,
+    viewModeRef,
+    setHasNewer,
+    setHasOlder,
+    setEventWindow,
+    setInitialLoading,
+    setViewMode,
+    setStreamEpoch,
+  ]);
+
+  return { loadOlder, loadOldest, loadNewer, jumpToSequence, jumpToLatestQuestion, jumpToLatest };
+}
+
+/**
+ * Live-stream a session's event log with replay-by-sequence, reconnect, and
+ * batched React updates. Fresh loads default to a bounded tail window; pass
+ * `replay: "full"` or a nonzero `after` for the previous full replay path.
+ */
+export function useSessionEvents(
+  sessionId: string | null | undefined,
+  options: UseSessionEventsOptions = {},
+): UseSessionEventsResult {
+  const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const { client, workspaceId, reconcileSession } = useEmbeddedSession(options);
+  const enabled = options.enabled ?? true;
+  const pageLive = usePageLiveActivity();
+  const streamEnabled = enabled && pageLive;
+  const after = options.after ?? 0;
+  const replay = options.replay ?? "windowed";
+  const fullReplay = replay === "full" || after !== 0;
+  const streamKey = `${workspaceId}\u0000${sessionId ?? ""}\u0000${after}\u0000${fullReplay ? "full" : "windowed"}`;
+  const fields = useEventFields({ client, enabled, after, fullReplay, streamKey });
+  const {
+    ownsNavigation,
+    eventWindow,
+    questionEvidence,
+    connectionState,
+    streamMaintenance,
+    error,
+    newerError,
+    hasOlder,
+    hasNewer,
+    sessionStatusProjection,
+    initialLoading,
+    initialHistoryReady,
+    loadingOlder,
+    loadingNewer,
+    loadingOldest,
+    loadingLatest,
+    loadingTarget,
+    viewMode,
+    lastSequenceRef,
+    sessionStatusRef,
+    stateStreamKey,
+    stepStores,
+    turnlessSteps,
+    presentedOutputs,
+    setPresentedOutputs,
+    presentedRequestedRef,
+    presentedFailuresRef,
+    presentedPass,
+    setPresentedPass,
+  } = fields;
+  const stepIndex = useTurnSteps({
+    fields,
+    sessionId,
+    client,
+    workspaceId,
+    enabled,
+    after,
+    fullReplay,
+  });
+  const { turnStepHandle } = stepIndex;
+  useEventStream({
+    fields,
+    stepIndex,
+    sessionId,
+    t,
+    client,
+    workspaceId,
+    reconcileSession,
+    enabled,
+    pageLive,
+    streamEnabled,
+    after,
+    fullReplay,
+    streamKey,
+  });
+  const { loadOlder, loadOldest, loadNewer, jumpToSequence, jumpToLatestQuestion, jumpToLatest } =
+    useEventPaging({ fields, stepIndex, sessionId, t, client, workspaceId, after, streamKey });
 
   const identityMatches = stateStreamKey === streamKey;
   const freshTail =
@@ -2152,6 +2819,10 @@ export function useSessionEvents(
     client,
     workspaceId,
     ownsNavigation,
+    presentedRequestedRef,
+    setPresentedOutputs,
+    setPresentedPass,
+    presentedFailuresRef,
   ]);
 
   return {

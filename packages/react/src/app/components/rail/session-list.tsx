@@ -320,6 +320,18 @@ import {
   SESSION_WORKSPACE_DRAG_TYPE,
   useOpenToSideAction,
 } from "../../lib/workbench";
+import type { RailContextValue } from "./rail-context";
+import type { AppContextValue } from "../../app-context";
+import type { WorkspaceSessionListEvent } from "@opengeni/sdk";
+import type { WorkspaceControlEvent } from "@opengeni/sdk";
+import type { Dispatch } from "react";
+import type { SetStateAction } from "react";
+import type { SessionListDirtyScopes } from "../../lib/session-list-dirty-scopes";
+import type { RefObject } from "react";
+import type { RailSession } from "../../lib/session-list-entry";
+import type { ChatSession } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
+import type { NavigateFunction } from "../../lib/navigation";
 
 /** True when the browser should own navigation (new tab / window / modified click). */
 function isModifiedNavigationClick(
@@ -446,43 +458,23 @@ function findSessionTreeNode(
   return null;
 }
 
-export function SessionList() {
-  const windowEvents = useUiEventTarget("window");
-  const rail = useRail();
-  const context = useAppContext();
-  const { workspaceSessionListEvent, workspaceControlEvent } = useOpenGeni();
-  const listHintsAvailable =
-    workspaceSessionListEvent?.workspaceId === rail.workspaceId &&
-    workspaceSessionListEvent.available;
-  const [dirtyScopes, setDirtyScopes] = useState(emptySessionListDirtyScopes);
-  const knownListSessions = useRef<ReadonlyMap<string, Session>>(new Map());
-  useEffect(() => setDirtyScopes(emptySessionListDirtyScopes()), [rail.workspaceId]);
-  const sessionClient = context.client;
-  const setContextSession = context.setSession;
-  const navigate = useNavigate();
-  const activeSessionId = useRouterState({
-    select: (state): string | null => railRouteSelection(state.location).sessionId,
-  });
-  // The Site view marks its Site row, or the conversation open beside it.
-  const activeSiteId = useRouterState({
-    select: (state): string | null => railRouteSelection(state.location).siteId,
-  });
-  const [documentForeground, setDocumentForeground] = useState(() =>
-    Boolean(document.visibilityState === "visible" && document.hasFocus()),
-  );
-  useEffect(() => {
-    const reconcileDocumentForeground = () => {
-      setDocumentForeground(document.visibilityState === "visible" && document.hasFocus());
-    };
-    window.addEventListener("focus", reconcileDocumentForeground);
-    window.addEventListener("blur", reconcileDocumentForeground);
-    document.addEventListener("visibilitychange", reconcileDocumentForeground);
-    return () => {
-      window.removeEventListener("focus", reconcileDocumentForeground);
-      window.removeEventListener("blur", reconcileDocumentForeground);
-      document.removeEventListener("visibilitychange", reconcileDocumentForeground);
-    };
-  }, []);
+/** An expanded group whose rows may fill spare height, and what its next page needs. */ type RailFillTarget =
+  SessionGroupFillCandidate & {
+    group: SessionPaginationGroup | null;
+    loading: boolean;
+    visibleSessionIds: string[];
+  };
+
+/** The search box, and how the list is grouped, sorted and filtered. */
+function useRailBrowsing({
+  windowEvents,
+  rail,
+  context,
+}: {
+  windowEvents: EventTarget;
+  rail: RailContextValue;
+  context: AppContextValue;
+}) {
   // Poll so running sessions surface and move to the top without a manual
   // refresh; the previous index relied on a one-shot load.
   const [searchDraft, setSearchDraft] = useState("");
@@ -559,6 +551,69 @@ export function SessionList() {
     setSearchDraft(value);
   }, []);
 
+  return {
+    openSearchDialog,
+    searchShortcut,
+    search,
+    browsePreferenceStorageId,
+    browsePreferences,
+    browseGroupBy,
+    browseSortBy,
+    browseStatusPreference,
+    mineOnly,
+    showEmptyGroups,
+    needsYouOnly,
+    browseStatus,
+    updateBrowsePreferences,
+    hierarchyMode,
+    shellSlots,
+    appsPlacement,
+    appRowsPending,
+    appRows,
+    appsSection,
+    sidebarApps,
+    channelMode,
+    clearBrowseControls,
+    updateSearchDraft,
+  };
+}
+
+type RailBrowsing = ReturnType<typeof useRailBrowsing>;
+
+/** The first page of chats, pinned chats and projects, with what refreshes them. */
+function useRailPages({
+  browsing,
+  rail,
+  context,
+  workspaceSessionListEvent,
+  workspaceControlEvent,
+  listHintsAvailable,
+  setDirtyScopes,
+  knownListSessions,
+}: {
+  browsing: RailBrowsing;
+  rail: RailContextValue;
+  context: AppContextValue;
+  workspaceSessionListEvent: WorkspaceSessionListEvent | null | undefined;
+  workspaceControlEvent: WorkspaceControlEvent | null;
+  listHintsAvailable: boolean;
+  setDirtyScopes: Dispatch<SetStateAction<SessionListDirtyScopes>>;
+  knownListSessions: RefObject<ReadonlyMap<string, RailSession>>;
+}) {
+  const {
+    search,
+    browseGroupBy,
+    browseSortBy,
+    browseStatusPreference,
+    mineOnly,
+    needsYouOnly,
+    browseStatus,
+    hierarchyMode,
+    appRows,
+    channelMode,
+  } = browsing;
+
+  const [archivedSiteIds, setArchivedSiteIds] = useState<ReadonlySet<string>>(() => new Set());
   const rootPage = useWorkspaceSessions({
     projection: "summary",
     // Project windows are fetched independently. Keep discovery to one display
@@ -665,7 +720,7 @@ export function SessionList() {
         ...(sessionIds === null ? [refreshChannels()] : []),
       ]);
     },
-    [refresh, refreshGlobalPins, refreshChannels],
+    [refresh, refreshGlobalPins, refreshChannels, setDirtyScopes, knownListSessions],
   );
   // Opening a Site moves its row: only the grouped root page carries Site rows.
   const refreshSiteRows = useCallback(
@@ -698,7 +753,7 @@ export function SessionList() {
         ? null
         : [...sessionIds, ...siteSessionIds.filter((id) => knownListSessions.current.has(id))],
     );
-  }, [workspaceSessionListEvent, rail.workspaceId, refreshSessionPages]);
+  }, [workspaceSessionListEvent, rail.workspaceId, refreshSessionPages, knownListSessions]);
   useEffect(() => {
     if (workspaceControlEvent) void refreshSessionPages();
   }, [workspaceControlEvent, refreshSessionPages]);
@@ -719,6 +774,76 @@ export function SessionList() {
       ),
     ].join("\n"),
   );
+
+  return {
+    archivedSiteIds,
+    setArchivedSiteIds,
+    rootPage,
+    globalPinPage,
+    channelsQuery,
+    refreshChannels,
+    channels,
+    requestCreateChannel,
+    updateProject,
+    removeProject,
+    reorderProjects,
+    channelDialogOpen,
+    setChannelDialogOpen,
+    channelNameDraft,
+    setChannelNameDraft,
+    channelAudienceDraft,
+    setChannelAudienceDraft,
+    canMakeOnlyMeProject,
+    projectPendingEdit,
+    setProjectPendingEdit,
+    projectPendingDelete,
+    setProjectPendingDelete,
+    projectPendingShare,
+    setProjectPendingShare,
+    sessionPendingDelete,
+    setSessionPendingDelete,
+    draggedProjectId,
+    setDraggedProjectId,
+    dragOverProjectId,
+    setDragOverProjectId,
+    sessions,
+    nextCursor,
+    loading,
+    error,
+    rootReadRevision,
+    rootReadGeneration,
+    refresh,
+    globalPinned,
+    globalPinsLoading,
+    globalPinsError,
+    globalPinsReadGeneration,
+    refreshGlobalPins,
+    pinned,
+    pinnedTruncated,
+    refreshSessionPages,
+    paginationKey,
+  };
+}
+
+type RailPages = ReturnType<typeof useRailPages>;
+
+/** How many rows each group shows and the extra pages loaded for it. */
+function useGroupWindows({
+  browsing,
+  pages,
+  rail,
+  context,
+  activeSessionId,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  rail: RailContextValue;
+  context: AppContextValue;
+  activeSessionId: string | null;
+}) {
+  const { search, browseStatus } = browsing;
+  const { sessions, rootReadRevision, rootReadGeneration, paginationKey } = pages;
+
   const paginationIdentity = useRef({ key: paginationKey, generation: 0 });
   paginationIdentity.current = advanceSessionPageIdentity(
     paginationIdentity.current,
@@ -898,6 +1023,78 @@ export function SessionList() {
     pinAnnouncementSequence.current += 1;
     setAnnouncement(pinLiveAnnouncement(message, pinAnnouncementSequence.current));
   }, []);
+
+  return {
+    paginationIdentity,
+    pageGeneration,
+    groupWindowMemoryId,
+    restoredGroupWindows,
+    setGroupWindows,
+    setGroupFill,
+    fillCountForGroup,
+    setArchiveWindowReductions,
+    archiveFillFreeze,
+    fillHolds,
+    archiveReduction,
+    baseCountForGroup,
+    visibleCountForGroup,
+    visibleNodesForGroup,
+    setArchiveFolder,
+    archiveExpanded,
+    groupContinuations,
+    setGroupContinuations,
+    groupContinuationsRef,
+    activeGroupContinuations,
+    setArchiveOverrides,
+    archiveMembershipEvidence,
+    archiveReadEvidence,
+    extraSessions,
+    authoritativeExtraSessionEvidence,
+    deletedRootIds,
+    groupLoadAttempts,
+    groupLoadingRef,
+    groupRefreshing,
+    groupLoadingGenerations,
+    setGroupLoadingGenerations,
+    announcement,
+    setAnnouncement,
+    announcePinResult,
+  };
+}
+
+type GroupWindows = ReturnType<typeof useGroupWindows>;
+
+/** Changes shown at once, before the server's list confirms them. */
+function useRailOverrides({
+  browsing,
+  pages,
+  windows,
+  rail,
+  context,
+  listHintsAvailable,
+  dirtyScopes,
+  setContextSession,
+  activeSessionId,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  rail: RailContextValue;
+  context: AppContextValue;
+  listHintsAvailable: boolean;
+  dirtyScopes: SessionListDirtyScopes;
+  setContextSession: Dispatch<SetStateAction<ChatSession | null>>;
+  activeSessionId: string | null;
+}) {
+  const { browseSortBy, mineOnly, needsYouOnly, browseStatus, hierarchyMode } = browsing;
+  const { setArchivedSiteIds, rootPage, refreshSessionPages } = pages;
+  const { pageGeneration, setArchiveWindowReductions, archiveFillFreeze } = windows;
+
+  const fillTargetsRef = useRef<RailFillTarget[]>([]);
+  // Only a route transition or keyboard navigation may reveal a row. Polls and
+  // pagination replace `flat` too, so a derived focus index is not itself
+  // permission to move this scroll container.
+  const rowRevealIntent = useRef<string | null>(activeSessionId);
   const [childPages, setChildPages] = useState<ReadonlyMap<string, ChildPageState>>(
     () => new Map(),
   );
@@ -925,7 +1122,6 @@ export function SessionList() {
   const [sitePinOverrides, setSitePinOverrides] = useState<
     ReadonlyMap<string, { pinned: boolean; pinnedAt: string | null; operation: number }>
   >(() => new Map());
-  const [archivedSiteIds, setArchivedSiteIds] = useState<ReadonlySet<string>>(() => new Set());
   // Site rows moved to another project, keyed by Site and source project,
   // shown at once while the move is in flight; the next read confirms it.
   const [siteMoveOverrides, setSiteMoveOverrides] = useState<
@@ -947,7 +1143,7 @@ export function SessionList() {
       }
       return next ?? current;
     });
-  }, [rootPage.siteGroups]);
+  }, [rootPage.siteGroups, setArchivedSiteIds]);
   const [pinOverrides, setPinOverrides] = useState<ReadonlyMap<string, PinOverride>>(
     () => new Map(),
   );
@@ -1025,7 +1221,7 @@ export function SessionList() {
         return { generation: pageGeneration, counts };
       });
     },
-    [pageGeneration],
+    [pageGeneration, archiveFillFreeze, setArchiveWindowReductions],
   );
   const archiving = useRef(new Set<string>());
   useEffect(
@@ -1094,6 +1290,114 @@ export function SessionList() {
     () => [...childPages.values()].flatMap((page) => page.sessions),
     [childPages],
   );
+
+  return {
+    fillTargetsRef,
+    rowRevealIntent,
+    childPages,
+    setChildPages,
+    childPagesRef,
+    childLoadEpoch,
+    childRequestSequence,
+    branchSummaryKeys,
+    scheduledRunsHeads,
+    activeBranchHydration,
+    sitePinOverrides,
+    setSitePinOverrides,
+    siteMoveOverrides,
+    setSiteMoveOverrides,
+    siteArchivesInFlight,
+    pinOverrides,
+    setPinOverrides,
+    channelMoveOverrides,
+    setChannelMoveOverrides,
+    acceptedChannelReadRevision,
+    archiveTransitions,
+    setArchiveTransitions,
+    attentionOverrides,
+    setAttentionOverrides,
+    localDeliveryAttention,
+    preserveArchiveWindow,
+    archiving,
+    moveRequestOwner,
+    pinOperation,
+    focusRestoreOperation,
+    pinning,
+    listRef,
+    appsListRef,
+    pendingSessionFocus,
+    focusRestoreRevision,
+    setFocusRestoreRevision,
+    channelMoveProbes,
+    rootChannelProjectionOwner,
+    continuationChannelProjectionOwner,
+    branchChannelProjectionOwner,
+    pinsChannelProjectionOwner,
+    lineageChannelProjectionOwner,
+    moveChannelProjectionOwner,
+    activeLineage,
+    refreshLineage,
+    lineageChannelAuthoritySessions,
+    loadedChildren,
+  };
+}
+
+type RailOverrides = ReturnType<typeof useRailOverrides>;
+
+/** One list of chats from every page and change, with the newest state of each. */
+function useRailSessions({
+  browsing,
+  pages,
+  windows,
+  overrides,
+  rail,
+  context,
+  activeSessionId,
+  documentForeground,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  overrides: RailOverrides;
+  rail: RailContextValue;
+  context: AppContextValue;
+  activeSessionId: string | null;
+  documentForeground: boolean;
+}) {
+  const { browseStatus, hierarchyMode } = browsing;
+  const {
+    sessions,
+    rootReadRevision,
+    rootReadGeneration,
+    globalPinned,
+    globalPinsReadGeneration,
+    pinned,
+  } = pages;
+  const {
+    pageGeneration,
+    setGroupContinuations,
+    archiveMembershipEvidence,
+    archiveReadEvidence,
+    extraSessions,
+    authoritativeExtraSessionEvidence,
+  } = windows;
+  const {
+    childPages,
+    pinOverrides,
+    channelMoveOverrides,
+    acceptedChannelReadRevision,
+    attentionOverrides,
+    rootChannelProjectionOwner,
+    continuationChannelProjectionOwner,
+    branchChannelProjectionOwner,
+    pinsChannelProjectionOwner,
+    lineageChannelProjectionOwner,
+    moveChannelProjectionOwner,
+    activeLineage,
+    lineageChannelAuthoritySessions,
+    loadedChildren,
+  } = overrides;
+
   const loadedChildChannelEvidence = useMemo(
     () => [...childPages.values()].flatMap(authoritativeSessionBranchChannels),
     [childPages],
@@ -1179,7 +1483,13 @@ export function SessionList() {
       }
       return changed ? next : current;
     });
-  }, [context.session, pageGeneration, rootReadGeneration, rootReadRevision]);
+  }, [
+    context.session,
+    pageGeneration,
+    rootReadGeneration,
+    rootReadRevision,
+    setGroupContinuations,
+  ]);
   useLayoutEffect(() => {
     const owner = rootChannelProjectionOwner.current;
     context.sessionChannelProjectionAuthority.replace(
@@ -1189,7 +1499,12 @@ export function SessionList() {
       rootReadGeneration,
     );
     return () => context.sessionChannelProjectionAuthority.clear(owner);
-  }, [context.sessionChannelProjectionAuthority, rootChannelAuthoritySessions, rootReadGeneration]);
+  }, [
+    context.sessionChannelProjectionAuthority,
+    rootChannelAuthoritySessions,
+    rootReadGeneration,
+    rootChannelProjectionOwner,
+  ]);
   useLayoutEffect(() => {
     const owner = continuationChannelProjectionOwner.current;
     context.sessionChannelProjectionAuthority.replaceOwner(
@@ -1197,12 +1512,20 @@ export function SessionList() {
       authoritativeExtraSessionEvidence,
     );
     return () => context.sessionChannelProjectionAuthority.clear(owner);
-  }, [authoritativeExtraSessionEvidence, context.sessionChannelProjectionAuthority]);
+  }, [
+    authoritativeExtraSessionEvidence,
+    context.sessionChannelProjectionAuthority,
+    continuationChannelProjectionOwner,
+  ]);
   useLayoutEffect(() => {
     const owner = branchChannelProjectionOwner.current;
     context.sessionChannelProjectionAuthority.replaceOwner(owner, loadedChildChannelEvidence);
     return () => context.sessionChannelProjectionAuthority.clear(owner);
-  }, [context.sessionChannelProjectionAuthority, loadedChildChannelEvidence]);
+  }, [
+    context.sessionChannelProjectionAuthority,
+    loadedChildChannelEvidence,
+    branchChannelProjectionOwner,
+  ]);
   useLayoutEffect(() => {
     const owner = pinsChannelProjectionOwner.current;
     context.sessionChannelProjectionAuthority.replace(
@@ -1217,6 +1540,7 @@ export function SessionList() {
     globalPinned,
     globalPinsReadGeneration,
     hierarchyMode,
+    pinsChannelProjectionOwner,
   ]);
   useLayoutEffect(() => {
     const owner = lineageChannelProjectionOwner.current;
@@ -1232,6 +1556,7 @@ export function SessionList() {
     context.sessionChannelProjectionAuthority,
     hierarchyMode,
     lineageChannelAuthoritySessions,
+    lineageChannelProjectionOwner,
   ]);
   useLayoutEffect(() => {
     const owner = moveChannelProjectionOwner.current;
@@ -1245,7 +1570,12 @@ export function SessionList() {
       1,
     );
     return () => context.sessionChannelProjectionAuthority.clear(owner);
-  }, [channelMoveOverrides, context.sessionChannelProjectionAuthority, rail.workspaceId]);
+  }, [
+    channelMoveOverrides,
+    context.sessionChannelProjectionAuthority,
+    rail.workspaceId,
+    moveChannelProjectionOwner,
+  ]);
   const serverSessions = useMemo(() => {
     const source = new Map(listedSessions.map((session) => [session.id, session]));
     // Search is intentionally flat. Normal navigation starts with real roots,
@@ -1345,6 +1675,85 @@ export function SessionList() {
     serverSessions,
     browseStatus,
   ]);
+
+  return { channelAuthoritySessions, serverSessions, allSessions };
+}
+
+type RailSessions = ReturnType<typeof useRailSessions>;
+
+/** Chats arranged into pinned rows, apps, projects and date groups. */
+function useRailTree({
+  browsing,
+  pages,
+  windows,
+  overrides,
+  merged,
+  rail,
+  context,
+  knownListSessions,
+  sessionClient,
+  setContextSession,
+  activeSessionId,
+  activeSiteId,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  overrides: RailOverrides;
+  merged: RailSessions;
+  rail: RailContextValue;
+  context: AppContextValue;
+  knownListSessions: RefObject<ReadonlyMap<string, RailSession>>;
+  sessionClient: ChatClient;
+  setContextSession: Dispatch<SetStateAction<ChatSession | null>>;
+  activeSessionId: string | null;
+  activeSiteId: string | null;
+}) {
+  const {
+    browsePreferences,
+    browseGroupBy,
+    browseSortBy,
+    showEmptyGroups,
+    needsYouOnly,
+    browseStatus,
+    hierarchyMode,
+    appRows,
+    appsSection,
+    sidebarApps,
+    channelMode,
+  } = browsing;
+  const {
+    archivedSiteIds,
+    rootPage,
+    globalPinPage,
+    channels,
+    sessions,
+    globalPinned,
+    globalPinsLoading,
+    globalPinsError,
+  } = pages;
+  const {
+    pageGeneration,
+    visibleNodesForGroup,
+    groupContinuations,
+    activeGroupContinuations,
+    groupLoadingGenerations,
+  } = windows;
+  const {
+    setChildPages,
+    childLoadEpoch,
+    sitePinOverrides,
+    siteMoveOverrides,
+    channelMoveOverrides,
+    setChannelMoveOverrides,
+    archiveTransitions,
+    setAttentionOverrides,
+    pendingSessionFocus,
+    channelMoveProbes,
+    loadedChildren,
+  } = overrides;
+  const { channelAuthoritySessions, serverSessions, allSessions } = merged;
+
   // A spawned row archives its workstream, so its row reads the root's state.
   const workstreamRoots = useMemo(
     () =>
@@ -1435,7 +1844,14 @@ export function SessionList() {
       });
       return promise;
     },
-    [context.sessionChannelProjectionAuthority, rail.workspaceId, sessionClient, setContextSession],
+    [
+      context.sessionChannelProjectionAuthority,
+      rail.workspaceId,
+      sessionClient,
+      setContextSession,
+      channelMoveProbes,
+      setChannelMoveOverrides,
+    ],
   );
 
   // Matching causally authoritative list/page evidence confirms the optimistic
@@ -1463,13 +1879,18 @@ export function SessionList() {
       }
       void verifySessionChannelMove(sessionId, override.operation);
     }
-  }, [channelMoveOverrides, channelAuthoritySessions, verifySessionChannelMove]);
+  }, [
+    channelMoveOverrides,
+    channelAuthoritySessions,
+    verifySessionChannelMove,
+    setChannelMoveOverrides,
+  ]);
 
   useEffect(() => {
     channelMoveProbes.current.clear();
     pendingSessionFocus.current = null;
     setChannelMoveOverrides(new Map());
-  }, [rail.workspaceId]);
+  }, [rail.workspaceId, channelMoveProbes, pendingSessionFocus, setChannelMoveOverrides]);
   const branchParentsById = useRef<ReadonlyMap<string, Session>>(new Map());
   branchParentsById.current = new Map(allSessions.map((session) => [session.id, session]));
   knownListSessions.current = branchParentsById.current;
@@ -1486,7 +1907,7 @@ export function SessionList() {
         return next;
       });
     });
-  }, [rail.workspaceId]);
+  }, [rail.workspaceId, setAttentionOverrides]);
   const creatorSessions = useMemo(() => {
     if (!hierarchyMode) return allSessions;
     const loadedIds = new Set(allSessions.map((session) => session.id));
@@ -1653,6 +2074,8 @@ export function SessionList() {
     globalPinsLoading,
     loadedChildren,
     rail.workspaceId,
+    childLoadEpoch,
+    setChildPages,
   ]);
   const openSessionId = context.session?.id;
   const openSessionWorkspaceId = context.session?.workspaceId;
@@ -1736,11 +2159,6 @@ export function SessionList() {
     rail.workspaceId,
     setContextSession,
   ]);
-
-  // Only a route transition or keyboard navigation may reveal a row. Polls and
-  // pagination replace `flat` too, so a derived focus index is not itself
-  // permission to move this scroll container.
-  const rowRevealIntent = useRef<string | null>(activeSessionId);
 
   // Search results are deliberately flat because a partial match set is not a
   // tree. Normal and custom-grouped browsing carry true roots, lazily loaded
@@ -1953,6 +2371,74 @@ export function SessionList() {
       pageGeneration,
     ],
   );
+
+  return {
+    workstreamRoots,
+    workstreamRootsRef,
+    verifySessionChannelMove,
+    branchParentsById,
+    paginationBrowseFilter,
+    browseControlsActive,
+    needsYouCount,
+    projectTotals,
+    browseSessions,
+    archivedNodes,
+    siteGroups,
+    railSections,
+    forest,
+    visibleForest,
+    pinnedNodes,
+    openSiteId,
+    setAppsShowAll,
+    appsSectionNodes,
+    pinnedChatNodes,
+    projectPaginationGroups,
+    channelSections,
+  };
+}
+
+type RailTree = ReturnType<typeof useRailTree>;
+
+/** Creating, changing, sharing and ordering projects. */
+function useRailProjectActions({
+  browsing,
+  pages,
+  overrides,
+  tree,
+  context,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  overrides: RailOverrides;
+  tree: RailTree;
+  context: AppContextValue;
+}) {
+  const { browsePreferenceStorageId } = browsing;
+  const {
+    channels,
+    requestCreateChannel,
+    updateProject,
+    removeProject,
+    reorderProjects,
+    setChannelDialogOpen,
+    channelNameDraft,
+    setChannelNameDraft,
+    channelAudienceDraft,
+    setChannelAudienceDraft,
+    canMakeOnlyMeProject,
+    projectPendingDelete,
+    projectPendingShare,
+    refreshSessionPages,
+  } = pages;
+  const {
+    setChannelMoveOverrides,
+    moveRequestOwner,
+    focusRestoreOperation,
+    pendingSessionFocus,
+    setFocusRestoreRevision,
+  } = overrides;
+  const { verifySessionChannelMove } = tree;
+
   // Sections open by default. The ones this person collapsed are remembered
   // per workspace on this device, so they stay collapsed after a reload while
   // new or newly loaded sections still open.
@@ -1983,7 +2469,15 @@ export function SessionList() {
     } else {
       toast.error("Couldn't create the project. The name may already be in use.");
     }
-  }, [canMakeOnlyMeProject, channelAudienceDraft, channelNameDraft, requestCreateChannel]);
+  }, [
+    canMakeOnlyMeProject,
+    channelAudienceDraft,
+    channelNameDraft,
+    requestCreateChannel,
+    setChannelDialogOpen,
+    setChannelNameDraft,
+    setChannelAudienceDraft,
+  ]);
   const onMoveToChannel = useCallback(
     async (
       session: Session,
@@ -2084,7 +2578,18 @@ export function SessionList() {
         }
       }
     },
-    [channels, context, refreshSessionPages, setCollapsedChannelSections, verifySessionChannelMove],
+    [
+      channels,
+      context,
+      refreshSessionPages,
+      setCollapsedChannelSections,
+      verifySessionChannelMove,
+      moveRequestOwner,
+      focusRestoreOperation,
+      pendingSessionFocus,
+      setChannelMoveOverrides,
+      setFocusRestoreRevision,
+    ],
   );
   const saveProjectProfile = useCallback(
     async (project: Channel, change: UpdateChannelRequest): Promise<boolean> => {
@@ -2156,6 +2661,64 @@ export function SessionList() {
     },
     [channels, reorderProjects],
   );
+
+  return {
+    collapsedChannelSections,
+    setCollapsedChannelSections,
+    toggleChannelSection,
+    submitCreateChannel,
+    onMoveToChannel,
+    saveProjectProfile,
+    onToggleProjectPin,
+    onDeleteProject,
+    onShareProject,
+    onReorderProjects,
+  };
+}
+
+type RailProjectActions = ReturnType<typeof useRailProjectActions>;
+
+/** Archiving, moving, pinning and deleting a row. */
+function useRailRowActions({
+  browsing,
+  pages,
+  windows,
+  overrides,
+  tree,
+  projectActions,
+  rail,
+  context,
+  navigate,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  overrides: RailOverrides;
+  tree: RailTree;
+  projectActions: RailProjectActions;
+  rail: RailContextValue;
+  context: AppContextValue;
+  navigate: NavigateFunction;
+}) {
+  const { appsSection, sidebarApps } = browsing;
+  const { setArchivedSiteIds, sessionPendingDelete, refreshSessionPages } = pages;
+  const { setGroupContinuations, setArchiveOverrides, deletedRootIds, announcePinResult } = windows;
+  const {
+    fillTargetsRef,
+    setSitePinOverrides,
+    setSiteMoveOverrides,
+    siteArchivesInFlight,
+    setArchiveTransitions,
+    preserveArchiveWindow,
+    archiving,
+    focusRestoreOperation,
+    listRef,
+    pendingSessionFocus,
+    setFocusRestoreRevision,
+  } = overrides;
+  const { workstreamRootsRef, archivedNodes, siteGroups, railSections } = tree;
+  const { setCollapsedChannelSections } = projectActions;
+
   const onUpdateAttention = useCallback<UpdateAttentionFn>(
     async (session, update) => {
       try {
@@ -2284,7 +2847,20 @@ export function SessionList() {
         });
       }
     },
-    [context, rail.workspaceId, refreshSessionPages, preserveArchiveWindow],
+    [
+      context,
+      rail.workspaceId,
+      refreshSessionPages,
+      preserveArchiveWindow,
+      workstreamRootsRef,
+      fillTargetsRef,
+      archiving,
+      focusRestoreOperation,
+      pendingSessionFocus,
+      setArchiveTransitions,
+      setArchiveOverrides,
+      setFocusRestoreRevision,
+    ],
   );
   // Site rows pin and archive for this person only, like sessions: a pin
   // moves the row to Pinned and archive only hides it from this sidebar.
@@ -2330,7 +2906,7 @@ export function SessionList() {
         });
       }
     },
-    [announcePinResult, context, rail.workspaceId, refreshSessionPages],
+    [announcePinResult, context, rail.workspaceId, refreshSessionPages, setSitePinOverrides],
   );
   const onArchiveSite = useCallback(
     async function archiveSite(origin: SessionSiteOrigin, archived: boolean) {
@@ -2412,7 +2988,14 @@ export function SessionList() {
         else inFlight.delete(origin.siteId);
       }
     },
-    [context, rail.workspaceId, refreshSessionPages],
+    [
+      context,
+      rail.workspaceId,
+      refreshSessionPages,
+      listRef,
+      setArchivedSiteIds,
+      siteArchivesInFlight,
+    ],
   );
   // Moving a Site row is shared, like moving a chat: its conversations in that
   // project move with it, and the Site itself when the row is its own project's.
@@ -2458,7 +3041,13 @@ export function SessionList() {
         });
       }
     },
-    [context, rail.workspaceId, refreshSessionPages, setCollapsedChannelSections],
+    [
+      context,
+      rail.workspaceId,
+      refreshSessionPages,
+      setCollapsedChannelSections,
+      setSiteMoveOverrides,
+    ],
   );
   const siteRowActions = useMemo<SiteRowActions | null>(
     () =>
@@ -2581,7 +3170,16 @@ export function SessionList() {
       });
       return false;
     }
-  }, [context, navigate, rail.workspaceId, refreshSessionPages, sessionPendingDelete]);
+  }, [
+    context,
+    navigate,
+    rail.workspaceId,
+    refreshSessionPages,
+    sessionPendingDelete,
+    deletedRootIds,
+    setArchiveOverrides,
+    setGroupContinuations,
+  ]);
   const nodesById = useMemo(() => {
     const result = new Map<string, SessionTreeNode>();
     const visit = (node: SessionTreeNode): void => {
@@ -2603,6 +3201,54 @@ export function SessionList() {
     }
     return result;
   }, [archivedNodes, railSections.complete, railSections.ordinary]);
+
+  return { onUpdateAttention, onArchive, siteRowActions, onDeleteSession, nodesById };
+}
+
+type RailRowActions = ReturnType<typeof useRailRowActions>;
+
+/** Which chats are open in the tree, and loading what is under them. */
+function useRailBranches({
+  browsing,
+  pages,
+  overrides,
+  merged,
+  tree,
+  rowActions,
+  rail,
+  context,
+  listHintsAvailable,
+  dirtyScopes,
+  activeSessionId,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  overrides: RailOverrides;
+  merged: RailSessions;
+  tree: RailTree;
+  rowActions: RailRowActions;
+  rail: RailContextValue;
+  context: AppContextValue;
+  listHintsAvailable: boolean;
+  dirtyScopes: SessionListDirtyScopes;
+  activeSessionId: string | null;
+}) {
+  const { search, browseSortBy, mineOnly, needsYouOnly, browseStatus, hierarchyMode, appRows } =
+    browsing;
+  const { rootReadRevision } = pages;
+  const {
+    childPages,
+    setChildPages,
+    childPagesRef,
+    childLoadEpoch,
+    childRequestSequence,
+    branchSummaryKeys,
+    scheduledRunsHeads,
+    activeBranchHydration,
+  } = overrides;
+  const { allSessions } = merged;
+  const { branchParentsById, openSiteId } = tree;
+  const { nodesById } = rowActions;
 
   // Manual state is separate from the small derived active-path expansion.
   // Polls can therefore never reopen a branch the user explicitly collapsed.
@@ -2668,7 +3314,7 @@ export function SessionList() {
         ...(rootSiteConversations === "include" ? { siteConversations: "include" as const } : {}),
       };
     },
-    [needsYouOnly, mineOnly, search, rootSiteConversations],
+    [needsYouOnly, mineOnly, search, rootSiteConversations, scheduledRunsHeads],
   );
   const loadChildPage = useCallback(
     async (
@@ -2770,6 +3416,12 @@ export function SessionList() {
       needsYouOnly,
       mineOnly,
       scheduledRunsReadFilters,
+      childLoadEpoch,
+      branchSummaryKeys,
+      branchParentsById,
+      childRequestSequence,
+      setChildPages,
+      childPagesRef,
     ],
   );
   // The active route supplies exact child + ancestor detail even before the
@@ -2792,7 +3444,14 @@ export function SessionList() {
       preserve: [active],
       feedbackVisible: false,
     });
-  }, [context.session, hierarchyMode, loadChildPage]);
+  }, [
+    context.session,
+    hierarchyMode,
+    loadChildPage,
+    activeBranchHydration,
+    childPagesRef,
+    setChildPages,
+  ]);
 
   // Deep active routes auto-expand their ancestor path. Load every missing
   // parent page on that path, not just the active session's immediate siblings,
@@ -2864,7 +3523,16 @@ export function SessionList() {
         return next;
       });
     }
-  }, [allSessions, childPages, context.session, expanded, loadChildPage, branchReadRevision]);
+  }, [
+    allSessions,
+    childPages,
+    context.session,
+    expanded,
+    loadChildPage,
+    branchReadRevision,
+    branchSummaryKeys,
+    setChildPages,
+  ]);
   // A loaded Site row follows its complete server summary: a new or newly
   // active conversation reloads an open Site and marks a closed one stale.
   const siteRowSummaryKeys = useRef(new Map<string, string>());
@@ -2904,7 +3572,7 @@ export function SessionList() {
       }
       return next;
     });
-  }, [childPages, expanded, loadChildPage, nodesById, browseSortBy]);
+  }, [childPages, expanded, loadChildPage, nodesById, browseSortBy, setChildPages]);
   // A loaded runs branch follows its automation row: a new run, a changed
   // count or other filters reload an open row's older runs (the row stays
   // open when a new run takes its place) and mark a closed one stale.
@@ -2974,7 +3642,15 @@ export function SessionList() {
       }
       return next;
     });
-  }, [childPages, expanded, loadChildPage, nodesById, scheduledRunsReadFilters]);
+  }, [
+    childPages,
+    expanded,
+    loadChildPage,
+    nodesById,
+    scheduledRunsReadFilters,
+    scheduledRunsHeads,
+    setChildPages,
+  ]);
   const toggleExpand = useCallback(
     (sessionId: string) => {
       const opening = !expanded.has(sessionId);
@@ -3046,6 +3722,64 @@ export function SessionList() {
     siteRouteExpansion.current = openSiteId;
     for (const row of rows) if (!expanded.has(row.session.id)) toggleExpand(row.session.id);
   }, [activeSessionId, expanded, hierarchyMode, nodesById, openSiteId, toggleExpand]);
+
+  return { runsRevealed, scheduledRunsReveal, expanded, loadChildPage, toggleExpand };
+}
+
+type RailBranches = ReturnType<typeof useRailBranches>;
+
+/** The rows in the order they appear, and pinning them. */
+function useRailRows({
+  browsing,
+  pages,
+  windows,
+  overrides,
+  merged,
+  tree,
+  projectActions,
+  branches,
+  rail,
+  context,
+  activeSessionId,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  overrides: RailOverrides;
+  merged: RailSessions;
+  tree: RailTree;
+  projectActions: RailProjectActions;
+  branches: RailBranches;
+  rail: RailContextValue;
+  context: AppContextValue;
+  activeSessionId: string | null;
+}) {
+  const { mineOnly, needsYouOnly, browseStatus, hierarchyMode, channelMode } = browsing;
+  const { rootPage, sessions, pinned, refreshSessionPages } = pages;
+  const { visibleNodesForGroup, archiveExpanded, announcePinResult } = windows;
+  const {
+    setPinOverrides,
+    pinOperation,
+    focusRestoreOperation,
+    pinning,
+    listRef,
+    appsListRef,
+    pendingSessionFocus,
+    focusRestoreRevision,
+    setFocusRestoreRevision,
+  } = overrides;
+  const { allSessions } = merged;
+  const {
+    archivedNodes,
+    visibleForest,
+    pinnedNodes,
+    appsSectionNodes,
+    pinnedChatNodes,
+    channelSections,
+  } = tree;
+  const { collapsedChannelSections } = projectActions;
+  const { runsRevealed, expanded } = branches;
+
   const visibleRows = useMemo(() => {
     const seen = new Set<string>();
     // Channel mode replaces the ordinary recency forest with channel sections;
@@ -3242,7 +3976,7 @@ export function SessionList() {
       if (frame !== null) window.cancelAnimationFrame(frame);
       if (timeout !== null) clearTimeout(timeout);
     };
-  }, [flat, focusRestoreRevision]);
+  }, [flat, focusRestoreRevision, pendingSessionFocus, listRef, appsListRef]);
 
   const onPin = useCallback<PinFn>(
     async (target, nextPinned, restoreFocusTo = "row") => {
@@ -3314,8 +4048,99 @@ export function SessionList() {
         });
       }
     },
-    [announcePinResult, context, refreshSessionPages],
+    [
+      announcePinResult,
+      context,
+      refreshSessionPages,
+      pinning,
+      pinOperation,
+      focusRestoreOperation,
+      pendingSessionFocus,
+      setPinOverrides,
+      setFocusRestoreRevision,
+    ],
   );
+
+  return { flat, pinnedJumpNumbers, pinnedParentTitles, onPin };
+}
+
+type RailRows = ReturnType<typeof useRailRows>;
+
+/** Loading more of a group and what its "show more" row says. */
+function useGroupPagination({
+  browsing,
+  pages,
+  windows,
+  overrides,
+  merged,
+  tree,
+  branches,
+  rail,
+  context,
+  listHintsAvailable,
+  dirtyScopes,
+  documentForeground,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  overrides: RailOverrides;
+  merged: RailSessions;
+  tree: RailTree;
+  branches: RailBranches;
+  rail: RailContextValue;
+  context: AppContextValue;
+  listHintsAvailable: boolean;
+  dirtyScopes: SessionListDirtyScopes;
+  documentForeground: boolean;
+}) {
+  const {
+    search,
+    browseGroupBy,
+    browseSortBy,
+    mineOnly,
+    showEmptyGroups,
+    needsYouOnly,
+    browseStatus,
+    hierarchyMode,
+    channelMode,
+  } = browsing;
+  const {
+    channelsQuery,
+    refreshChannels,
+    nextCursor,
+    error,
+    rootReadRevision,
+    refresh,
+    globalPinsError,
+    refreshGlobalPins,
+  } = pages;
+  const {
+    paginationIdentity,
+    pageGeneration,
+    groupWindowMemoryId,
+    restoredGroupWindows,
+    setGroupWindows,
+    fillCountForGroup,
+    setArchiveWindowReductions,
+    fillHolds,
+    baseCountForGroup,
+    visibleCountForGroup,
+    groupContinuations,
+    setGroupContinuations,
+    groupContinuationsRef,
+    deletedRootIds,
+    groupLoadAttempts,
+    groupLoadingRef,
+    groupRefreshing,
+    groupLoadingGenerations,
+    setGroupLoadingGenerations,
+    setAnnouncement,
+  } = windows;
+  const { childPages, activeLineage, refreshLineage } = overrides;
+  const { allSessions } = merged;
+  const { paginationBrowseFilter, forest, projectPaginationGroups, channelSections } = tree;
+  const { loadChildPage } = branches;
 
   const loadedSessionsRef = useRef<readonly Session[]>([]);
   const loadedGroupWindows = useRef(
@@ -3683,6 +4508,15 @@ export function SessionList() {
       search,
       browseSortBy,
       browseStatus,
+      groupContinuationsRef,
+      groupLoadingRef,
+      groupRefreshing,
+      groupLoadAttempts,
+      setGroupLoadingGenerations,
+      paginationIdentity,
+      deletedRootIds,
+      setGroupContinuations,
+      setAnnouncement,
     ],
   );
 
@@ -3697,7 +4531,15 @@ export function SessionList() {
         void loadMoreInGroup(group);
       }
     }
-  }, [browseStatus, channelMode, loadMoreInGroup, pageGeneration, projectPaginationGroups, search]);
+  }, [
+    browseStatus,
+    channelMode,
+    loadMoreInGroup,
+    pageGeneration,
+    projectPaginationGroups,
+    search,
+    groupContinuationsRef,
+  ]);
 
   // A workspace-wide discovery page may contain only one row for a creator.
   // Hydrate each discovered creator independently before offering disclosure.
@@ -3719,7 +4561,15 @@ export function SessionList() {
       if (continuation.nextCursor === undefined && !continuation.failed)
         void loadMoreInGroup(group);
     }
-  }, [browseGroupBy, browseStatus, forest.grouped, loadMoreInGroup, pageGeneration, search]);
+  }, [
+    browseGroupBy,
+    browseStatus,
+    forest.grouped,
+    loadMoreInGroup,
+    pageGeneration,
+    search,
+    groupContinuationsRef,
+  ]);
 
   useEffect(() => {
     if (browseStatus === "active" || search) return;
@@ -3730,7 +4580,7 @@ export function SessionList() {
     if (continuation.nextCursor === undefined && !continuation.failed) {
       void loadMoreInGroup(ARCHIVED_SESSION_GROUP);
     }
-  }, [browseStatus, loadMoreInGroup, pageGeneration, search]);
+  }, [browseStatus, loadMoreInGroup, pageGeneration, search, groupContinuationsRef]);
 
   const refreshGroupWindow = useRef(loadMoreInGroup);
   refreshGroupWindow.current = loadMoreInGroup;
@@ -3759,6 +4609,7 @@ export function SessionList() {
     dirtyScopes,
     groupContinuations,
     groupLoadingGenerations,
+    groupLoadingRef,
   ]);
 
   // Successful scopes stay idle. A failed read remains dirty and retries on
@@ -3975,6 +4826,66 @@ export function SessionList() {
     channelSections.some((section) => section.channelId === null)
       ? channelSections
       : [...channelSections, { key: "default", channelId: null, name: "Default", sessions: [] }];
+
+  return {
+    loadMoreInGroup,
+    groupPageState,
+    paginationForGroup,
+    paginationGroupForBucket,
+    matchingResultsPagination,
+    renderedChannelSections,
+  };
+}
+
+type GroupPagination = ReturnType<typeof useGroupPagination>;
+
+/** Loading enough rows to fill the visible list. */
+function useViewportFill({
+  browsing,
+  pages,
+  windows,
+  overrides,
+  tree,
+  projectActions,
+  pagination,
+  rail,
+  activeSessionId,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  overrides: RailOverrides;
+  tree: RailTree;
+  projectActions: RailProjectActions;
+  pagination: GroupPagination;
+  rail: RailContextValue;
+  activeSessionId: string | null;
+}) {
+  const { search, browseGroupBy, showEmptyGroups, browseStatus, appRowsPending, channelMode } =
+    browsing;
+  const { nextCursor, refreshSessionPages } = pages;
+  const {
+    pageGeneration,
+    setGroupFill,
+    fillCountForGroup,
+    archiveFillFreeze,
+    fillHolds,
+    archiveReduction,
+    baseCountForGroup,
+    visibleCountForGroup,
+    archiveExpanded,
+  } = windows;
+  const { fillTargetsRef, listRef, appsListRef } = overrides;
+  const { paginationBrowseFilter, archivedNodes, forest, appsSectionNodes } = tree;
+  const { collapsedChannelSections } = projectActions;
+  const {
+    loadMoreInGroup,
+    groupPageState,
+    paginationForGroup,
+    paginationGroupForBucket,
+    renderedChannelSections,
+  } = pagination;
+
   const renderedGroupedBuckets =
     browseGroupBy === "creator" || browseGroupBy === "none" || browseGroupBy === "project"
       ? forest.grouped
@@ -4018,11 +4929,7 @@ export function SessionList() {
 
   // Expanded, windowed groups in rendered (top-down) order. Spare rail height
   // fills these before any "Show more" control is needed.
-  const fillTargets: (SessionGroupFillCandidate & {
-    group: SessionPaginationGroup | null;
-    loading: boolean;
-    visibleSessionIds: string[];
-  })[] = [];
+  const fillTargets: RailFillTarget[] = [];
   const addFillTarget = (
     key: string,
     nodes: readonly SessionTreeNode[],
@@ -4084,7 +4991,6 @@ export function SessionList() {
       addFillTarget("archived", archivedNodes, ARCHIVED_SESSION_GROUP, null, true);
     }
   }
-  const fillTargetsRef = useRef(fillTargets);
   fillTargetsRef.current = fillTargets;
   const fillGenerationRef = useRef(pageGeneration);
   fillGenerationRef.current = pageGeneration;
@@ -4135,7 +5041,7 @@ export function SessionList() {
         ? current
         : { generation, counts: next };
     });
-  }, []);
+  }, [listRef, archiveFillFreeze, appsListRef, setGroupFill, fillHolds, fillTargetsRef]);
   useEffect(() => {
     const list = listRef.current;
     const viewport = list?.closest<HTMLElement>("[data-rail-scroll-viewport]");
@@ -4157,7 +5063,7 @@ export function SessionList() {
       observer.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [measureFill]);
+  }, [measureFill, listRef]);
   // The Apps section resizes on Show more and when an app opens.
   const appsSectionShown =
     appsSectionNodes !== null && appsSectionNodes.shown.length > 0 && !appRowsPending;
@@ -4177,7 +5083,7 @@ export function SessionList() {
       observer.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [appsSectionShown, measureFill]);
+  }, [appsSectionShown, measureFill, appsListRef]);
   const fillSignature = fillTargets
     .map(
       (target) =>
@@ -4211,7 +5117,7 @@ export function SessionList() {
       const deepScan = restored && target.loaded < target.base;
       void loadMoreInGroup(target.group, false, visible - target.loaded, false, deepScan);
     }
-  }, [fillCountForGroup, fillSignature, loadMoreInGroup, pageGeneration]);
+  }, [fillCountForGroup, fillSignature, loadMoreInGroup, pageGeneration, fillTargetsRef]);
 
   // The discovery cursor is workspace-wide, so it cannot prove that any
   // individual project contains older rows. Keep its control outside projects.
@@ -4260,6 +5166,47 @@ export function SessionList() {
     };
   }, [refreshSessionPages]);
 
+  return {
+    renderedGroupedBuckets,
+    ungroupedBucket,
+    ungroupedPagination,
+    ungroupedShowLess,
+    appsSectionShown,
+    workspacePagination,
+    activePagination,
+    creatorDiscoveryPagination,
+  };
+}
+
+type ViewportFill = ReturnType<typeof useViewportFill>;
+
+/** Keyboard focus and scrolling to the open chat. */
+function useRailFocus({
+  browsing,
+  pages,
+  windows,
+  overrides,
+  tree,
+  rows,
+  rail,
+  activeSessionId,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  overrides: RailOverrides;
+  tree: RailTree;
+  rows: RailRows;
+  rail: RailContextValue;
+  activeSessionId: string | null;
+}) {
+  const { search, browseStatus, hierarchyMode } = browsing;
+  const { rootPage, loading } = pages;
+  const { setAnnouncement } = windows;
+  const { rowRevealIntent, listRef, appsListRef, pendingSessionFocus } = overrides;
+  const { browseControlsActive, browseSessions } = tree;
+  const { flat } = rows;
+
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
   const rowFocusIntent = useRef<string | null>(null);
   const focusIndex = useMemo(() => {
@@ -4288,7 +5235,7 @@ export function SessionList() {
       }
       return flat[0]?.id ?? null;
     });
-  }, [activeSessionId, flat]);
+  }, [activeSessionId, flat, rowRevealIntent]);
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -4368,13 +5315,13 @@ export function SessionList() {
     } else {
       consumeSessionRowRevealIntent(root, rowRevealIntent);
     }
-  }, [flat, focusIndex]);
+  }, [flat, focusIndex, listRef, appsListRef, rowRevealIntent, pendingSessionFocus]);
 
   useEffect(() => {
     if (loading || (!search && !browseControlsActive)) return;
     const count = sessionBrowseResultCount(browseSessions, hierarchyMode);
     setAnnouncement(`${count} matching session${count === 1 ? "" : "s"}.`);
-  }, [browseControlsActive, browseSessions, hierarchyMode, loading, search]);
+  }, [browseControlsActive, browseSessions, hierarchyMode, loading, search, setAnnouncement]);
 
   const siteGroupsTruncatedNote =
     hierarchyMode && browseStatus !== "archived" && rootPage.siteGroupsTruncated ? (
@@ -4393,6 +5340,149 @@ export function SessionList() {
   // Apps in a section of their own: a peer of Sessions, below it, with the
   // same header. It shows only when it lists apps.
   const appsSectionId = useId();
+
+  return { setFocusedSessionId, focusIndex, onKeyDown, siteGroupsTruncatedNote, appsSectionId };
+}
+
+type RailFocus = ReturnType<typeof useRailFocus>;
+
+/** The list itself. */
+function SessionListView({
+  browsing,
+  pages,
+  windows,
+  overrides,
+  merged,
+  tree,
+  projectActions,
+  rowActions,
+  branches,
+  rows,
+  pagination,
+  fill,
+  focus,
+  rail,
+  context,
+  navigate,
+  activeSessionId,
+}: {
+  browsing: RailBrowsing;
+  pages: RailPages;
+  windows: GroupWindows;
+  overrides: RailOverrides;
+  merged: RailSessions;
+  tree: RailTree;
+  projectActions: RailProjectActions;
+  rowActions: RailRowActions;
+  branches: RailBranches;
+  rows: RailRows;
+  pagination: GroupPagination;
+  fill: ViewportFill;
+  focus: RailFocus;
+  rail: RailContextValue;
+  context: AppContextValue;
+  navigate: NavigateFunction;
+  activeSessionId: string | null;
+}) {
+  const {
+    openSearchDialog,
+    searchShortcut,
+    search,
+    browseGroupBy,
+    browseSortBy,
+    browseStatusPreference,
+    mineOnly,
+    showEmptyGroups,
+    needsYouOnly,
+    browseStatus,
+    updateBrowsePreferences,
+    hierarchyMode,
+    shellSlots,
+    appsPlacement,
+    appRowsPending,
+    appsSection,
+    channelMode,
+    clearBrowseControls,
+    updateSearchDraft,
+  } = browsing;
+  const {
+    channelsQuery,
+    channels,
+    channelDialogOpen,
+    setChannelDialogOpen,
+    channelNameDraft,
+    setChannelNameDraft,
+    channelAudienceDraft,
+    setChannelAudienceDraft,
+    canMakeOnlyMeProject,
+    projectPendingEdit,
+    setProjectPendingEdit,
+    projectPendingDelete,
+    setProjectPendingDelete,
+    projectPendingShare,
+    setProjectPendingShare,
+    sessionPendingDelete,
+    setSessionPendingDelete,
+    draggedProjectId,
+    setDraggedProjectId,
+    dragOverProjectId,
+    setDragOverProjectId,
+    nextCursor,
+    loading,
+    error,
+    refresh,
+    pinnedTruncated,
+  } = pages;
+  const { pageGeneration, visibleNodesForGroup, setArchiveFolder, archiveExpanded, announcement } =
+    windows;
+  const { rowRevealIntent, childPages, localDeliveryAttention, listRef, appsListRef } = overrides;
+  const { allSessions } = merged;
+  const {
+    workstreamRoots,
+    browseControlsActive,
+    needsYouCount,
+    projectTotals,
+    browseSessions,
+    archivedNodes,
+    forest,
+    visibleForest,
+    pinnedNodes,
+    setAppsShowAll,
+    appsSectionNodes,
+  } = tree;
+  const {
+    collapsedChannelSections,
+    toggleChannelSection,
+    submitCreateChannel,
+    onMoveToChannel,
+    saveProjectProfile,
+    onToggleProjectPin,
+    onDeleteProject,
+    onShareProject,
+    onReorderProjects,
+  } = projectActions;
+  const { onUpdateAttention, onArchive, siteRowActions, onDeleteSession } = rowActions;
+  const { scheduledRunsReveal, expanded, loadChildPage, toggleExpand } = branches;
+  const { flat, pinnedJumpNumbers, pinnedParentTitles, onPin } = rows;
+  const {
+    paginationForGroup,
+    paginationGroupForBucket,
+    matchingResultsPagination,
+    renderedChannelSections,
+  } = pagination;
+  const {
+    renderedGroupedBuckets,
+    ungroupedBucket,
+    ungroupedPagination,
+    ungroupedShowLess,
+    appsSectionShown,
+    workspacePagination,
+    activePagination,
+    creatorDiscoveryPagination,
+  } = fill;
+  const { setFocusedSessionId, focusIndex, onKeyDown, siteGroupsTruncatedNote, appsSectionId } =
+    focus;
+
   const appsGroupProps = {
     localDeliveryAttention,
     flat,
@@ -4971,6 +6061,186 @@ export function SessionList() {
         </div>
       </WorkstreamRowContexts>
     </SiteRowActionsContext.Provider>
+  );
+}
+
+export function SessionList() {
+  const windowEvents = useUiEventTarget("window");
+  const rail = useRail();
+  const context = useAppContext();
+  const { workspaceSessionListEvent, workspaceControlEvent } = useOpenGeni();
+  const listHintsAvailable =
+    workspaceSessionListEvent?.workspaceId === rail.workspaceId &&
+    workspaceSessionListEvent.available;
+  const [dirtyScopes, setDirtyScopes] = useState(emptySessionListDirtyScopes);
+  const knownListSessions = useRef<ReadonlyMap<string, Session>>(new Map());
+  useEffect(() => setDirtyScopes(emptySessionListDirtyScopes()), [rail.workspaceId]);
+  const sessionClient = context.client;
+  const setContextSession = context.setSession;
+  const navigate = useNavigate();
+  const activeSessionId = useRouterState({
+    select: (state): string | null => railRouteSelection(state.location).sessionId,
+  });
+  // The Site view marks its Site row, or the conversation open beside it.
+  const activeSiteId = useRouterState({
+    select: (state): string | null => railRouteSelection(state.location).siteId,
+  });
+  const [documentForeground, setDocumentForeground] = useState(() =>
+    Boolean(document.visibilityState === "visible" && document.hasFocus()),
+  );
+  useEffect(() => {
+    const reconcileDocumentForeground = () => {
+      setDocumentForeground(document.visibilityState === "visible" && document.hasFocus());
+    };
+    window.addEventListener("focus", reconcileDocumentForeground);
+    window.addEventListener("blur", reconcileDocumentForeground);
+    document.addEventListener("visibilitychange", reconcileDocumentForeground);
+    return () => {
+      window.removeEventListener("focus", reconcileDocumentForeground);
+      window.removeEventListener("blur", reconcileDocumentForeground);
+      document.removeEventListener("visibilitychange", reconcileDocumentForeground);
+    };
+  }, []);
+  const browsing = useRailBrowsing({ windowEvents, rail, context });
+  const pages = useRailPages({
+    browsing,
+    rail,
+    context,
+    workspaceSessionListEvent,
+    workspaceControlEvent,
+    listHintsAvailable,
+    setDirtyScopes,
+    knownListSessions,
+  });
+  const windows = useGroupWindows({ browsing, pages, rail, context, activeSessionId });
+  const overrides = useRailOverrides({
+    browsing,
+    pages,
+    windows,
+    rail,
+    context,
+    listHintsAvailable,
+    dirtyScopes,
+    setContextSession,
+    activeSessionId,
+  });
+  const merged = useRailSessions({
+    browsing,
+    pages,
+    windows,
+    overrides,
+    rail,
+    context,
+    activeSessionId,
+    documentForeground,
+  });
+  const tree = useRailTree({
+    browsing,
+    pages,
+    windows,
+    overrides,
+    merged,
+    rail,
+    context,
+    knownListSessions,
+    sessionClient,
+    setContextSession,
+    activeSessionId,
+    activeSiteId,
+  });
+  const projectActions = useRailProjectActions({ browsing, pages, overrides, tree, context });
+  const rowActions = useRailRowActions({
+    browsing,
+    pages,
+    windows,
+    overrides,
+    tree,
+    projectActions,
+    rail,
+    context,
+    navigate,
+  });
+  const branches = useRailBranches({
+    browsing,
+    pages,
+    overrides,
+    merged,
+    tree,
+    rowActions,
+    rail,
+    context,
+    listHintsAvailable,
+    dirtyScopes,
+    activeSessionId,
+  });
+  const rows = useRailRows({
+    browsing,
+    pages,
+    windows,
+    overrides,
+    merged,
+    tree,
+    projectActions,
+    branches,
+    rail,
+    context,
+    activeSessionId,
+  });
+  const pagination = useGroupPagination({
+    browsing,
+    pages,
+    windows,
+    overrides,
+    merged,
+    tree,
+    branches,
+    rail,
+    context,
+    listHintsAvailable,
+    dirtyScopes,
+    documentForeground,
+  });
+  const fill = useViewportFill({
+    browsing,
+    pages,
+    windows,
+    overrides,
+    tree,
+    projectActions,
+    pagination,
+    rail,
+    activeSessionId,
+  });
+  const focus = useRailFocus({
+    browsing,
+    pages,
+    windows,
+    overrides,
+    tree,
+    rows,
+    rail,
+    activeSessionId,
+  });
+  return (
+    <SessionListView
+      browsing={browsing}
+      pages={pages}
+      windows={windows}
+      overrides={overrides}
+      merged={merged}
+      tree={tree}
+      projectActions={projectActions}
+      rowActions={rowActions}
+      branches={branches}
+      rows={rows}
+      pagination={pagination}
+      fill={fill}
+      focus={focus}
+      rail={rail}
+      context={context}
+      navigate={navigate}
+      activeSessionId={activeSessionId}
+    />
   );
 }
 

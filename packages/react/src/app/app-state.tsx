@@ -186,6 +186,7 @@ import type {
 import { errorMessage } from "@opengeni/contracts/values";
 import { rememberRouteRecoveryNotice } from "./lib/route-recovery-notice";
 import { useForgetListSearchesOnSubjectChange } from "./lib/list-search";
+import type { RefObject } from "react";
 
 /**
  * The least time between two "who is signed in?" checks caused by a refused
@@ -419,33 +420,74 @@ export function createSlackLinkPrepareController<Request>(value: PendingSlackLin
   };
 }
 
-export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions) {
-  const messageContext = useHostMessageContext();
-  const embedded = useEmbedded();
-  const hostMessageContext = useRef(messageContext);
-  hostMessageContext.current = messageContext;
-  const messageContextTools = useHostMessageContextTools();
-  const hostMessageContextTools = useRef(messageContextTools);
-  hostMessageContextTools.current = messageContextTools;
-  const {
-    captureProductEvent,
-    checkDeploymentRevision,
-    clearStoredAccessKey,
-    configureManagedActorEpoch,
-    createOpenGeniClient,
-    fetchAuthSession,
-    fetchClientConfig,
-    getStoredAccessKey,
-    setStoredAccessKey,
-    signInEmail,
-    signOutManaged,
-    signUpEmail,
-    startManagedSocialSignIn,
-    signInPasskey,
-    signUpPasskey,
-    slackLink,
-    subscribeSignInLost,
-  } = host;
+/** What the app remembers between renders: the person, workspaces, repositories, tools and requests in flight. */
+function useAppStateFields({
+  host,
+  getStoredAccessKey,
+  slackLink,
+}: {
+  host: Readonly<{
+    authority: "app" | "host";
+    createOpenGeniClient: (beginSharedRead?: (() => number) | undefined) => ChatClient;
+    fetchClientConfig: (
+      signal?: AbortSignal | undefined,
+      workspaceId?: string | undefined,
+    ) => Promise<ClientConfig>;
+    captureProductEvent: (
+      name: AnalyticsEventName,
+      properties?: AnalyticsProperties | undefined,
+    ) => void;
+    checkDeploymentRevision?: ((signal: AbortSignal) => Promise<void>) | undefined;
+    fetchAuthSession: () => Promise<AuthSession | null>;
+    signInEmail: (input: {
+      email: string;
+      password: string;
+      rememberMe?: boolean;
+      signupChallengeToken?: string;
+    }) => Promise<unknown>;
+    signUpEmail: (input: {
+      name: string;
+      email: string;
+      password: string;
+      signupChallengeToken?: string;
+      setupCode?: string;
+    }) => Promise<unknown>;
+    signOutManaged: () => Promise<unknown>;
+    startManagedSocialSignIn: (
+      provider: "apple" | "github" | "google" | "microsoft",
+      signupChallengeToken?: string | undefined,
+    ) => Promise<void>;
+    signInPasskey?: () => Promise<unknown>;
+    signUpPasskey?: (input: { name: string; signupChallengeToken?: string }) => Promise<unknown>;
+    subscribeSignInLost?:
+      | ((listener: (reason?: "forbidden" | "signed_out" | undefined) => void) => () => void)
+      | undefined;
+    configureManagedActorEpoch: (epoch: string | null) => void;
+    getStoredAccessKey: () => string | null;
+    setStoredAccessKey: (value: string) => void;
+    clearStoredAccessKey: () => void;
+    slackLink: {
+      workspaceId: () => string | null;
+      phase: () => SlackLinkPreparePhase;
+      prepare: (
+        requestedWorkspaceId: string,
+        exchange: (token: string) => Promise<SlackUserLinkAccessRequest>,
+      ) => Promise<SlackUserLinkAccessRequest | null>;
+      clear: () => void;
+    };
+    initialInvalidSlackLinkQueryWorkspaceId: string | null;
+  }>;
+  getStoredAccessKey: () => string | null;
+  slackLink: {
+    workspaceId: () => string | null;
+    phase: () => SlackLinkPreparePhase;
+    prepare: (
+      requestedWorkspaceId: string,
+      exchange: (token: string) => Promise<SlackUserLinkAccessRequest>,
+    ) => Promise<SlackUserLinkAccessRequest | null>;
+    clear: () => void;
+  };
+}) {
   const [session, setSessionState] = useState<Session | null>(null);
   const [sessionChannelProjectionAuthority] = useState(
     () => new SessionChannelProjectionAuthority(),
@@ -597,11 +639,6 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const refreshGitHubRef = useRef<AppContextValue["refreshGitHub"]>(async () => {});
   const refreshPersonalGitHubRef = useRef<AppContextValue["refreshPersonalGitHub"]>(async () => {});
   const personalGitHubReconnectToast = useRef<PersonalGitHubReconnectToast>({ shownFor: null });
-  // The toast reconnects the exact connection it was shown for.
-  const reconnectPersonalGitHubFromToast = useLatestCallback(
-    (workspaceId: string, connectionId: string) =>
-      void beginPersonalGitHubOAuth(workspaceId, true, connectionId),
-  );
   useEffect(
     () => () => {
       githubQuietRetry.current.reset();
@@ -627,6 +664,237 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const [hasAccessKey, setHasAccessKey] = useState(() => getStoredAccessKey() !== null);
   const [accessKeyDraft, setAccessKeyDraft] = useState("");
   const [accessKeyVersion, setAccessKeyVersion] = useState(0);
+
+  return {
+    session,
+    setSessionState,
+    sessionChannelProjectionAuthority,
+    sessionCreationHandoff,
+    setSessionCreationHandoff,
+    clientConfig,
+    setClientConfig,
+    clientConfigRead,
+    workspaceConfig,
+    setWorkspaceConfig,
+    workspaceConfigVersion,
+    setWorkspaceConfigVersion,
+    configError,
+    setConfigError,
+    configRequestVersion,
+    setConfigRequestVersion,
+    authSession,
+    setAuthSession,
+    managedAuthBootstrapComplete,
+    setManagedAuthBootstrapComplete,
+    accessContext,
+    setAccessContext,
+    accessContextRef,
+    workspaces,
+    setWorkspaces,
+    workspaceChanges,
+    changeWorkspaces,
+    managedSelfContext,
+    setManagedSelfContext,
+    slackLinkContinuationWorkspaceId,
+    setSlackLinkContinuationWorkspaceId,
+    slackLinkLinkedWorkspaceId,
+    setSlackLinkLinkedWorkspaceId,
+    invalidSlackLinkQueryWorkspaceId,
+    setInvalidSlackLinkQueryWorkspaceId,
+    accessLoading,
+    setAccessLoading,
+    accessError,
+    setAccessError,
+    creditRequired,
+    setCreditRequired,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
+    model,
+    reasoningEffort,
+    latencyMode,
+    inspectorOpen,
+    setInspectorOpen,
+    inspectorHint,
+    setInspectorHint,
+    connectionState,
+    setConnectionState,
+    sessionEventFeedStore,
+    manualRepos,
+    setManualRepos,
+    manualReposOpen,
+    setManualReposOpen,
+    nextRepoId,
+    setNextRepoId,
+    selectedRepoIds,
+    setSelectedRepoIds,
+    selectedRepoRefs,
+    setSelectedRepoRefs,
+    githubRepos,
+    setGithubRepos,
+    githubStatus,
+    setGithubStatus,
+    githubStatusFailed,
+    setGithubStatusFailed,
+    githubCatalogReady,
+    setGithubCatalogReady,
+    personalGitHubStatus,
+    setPersonalGitHubStatus,
+    personalGitHubRepositories,
+    setPersonalGitHubRepositories,
+    personalGitHubSelection,
+    setPersonalGitHubSelection,
+    personalGitHubCatalogReady,
+    setPersonalGitHubCatalogReady,
+    personalGitHubBusy,
+    setPersonalGitHubBusy,
+    selectedPersonalGitHubRepoIds,
+    setSelectedPersonalGitHubRepoIds,
+    selectedPersonalGitHubRepoRefs,
+    setSelectedPersonalGitHubRepoRefs,
+    setPersonalGitHubAuthorityCache,
+    personalGitHubAuthority,
+    githubOrg,
+    setGithubOrg,
+    workspaceMcpServers,
+    setWorkspaceMcpServers,
+    workspaceCapabilityCatalog,
+    setWorkspaceCapabilityCatalog,
+    workspaceMemberIntegrationSetup,
+    setWorkspaceMemberIntegrationSetup,
+    workspaceMcpCatalogReady,
+    setWorkspaceMcpCatalogReady,
+    workspaceMcpCatalogLoadedSuccessfully,
+    setWorkspaceMcpCatalogLoadedSuccessfully,
+    selectedCapabilityToolIds,
+    setSelectedCapabilityToolIds,
+    workspaceStateOwnerId,
+    setWorkspaceStateOwnerId,
+    workspaceTransitionIdentity,
+    principalTransitionIdentity,
+    workspaceOperationSequence,
+    activeCreateOperation,
+    githubManifestOperationSequence,
+    activeGitHubManifestOperation,
+    githubDisconnectOperationSequence,
+    activeGitHubDisconnectOperation,
+    authPrincipalIdRef,
+    accessPrincipalIdRef,
+    managedSelfContextIdentityRef,
+    startPrincipalRefresh,
+    seenCapabilityToolIds,
+    githubRefreshId,
+    personalGitHubRefreshId,
+    githubQuietRetry,
+    personalGitHubQuietRetry,
+    refreshGitHubRef,
+    refreshPersonalGitHubRef,
+    personalGitHubReconnectToast,
+    mcpRefreshId,
+    mcpCatalogRequests,
+    pendingCreateAttempt,
+    appliedWorkspaceSessionDefaultsKey,
+    appliedWorkspaceToolDefaultsKey,
+    busy,
+    setBusy,
+    repoBusy,
+    setRepoBusy,
+    githubAppBusy,
+    setGithubAppBusy,
+    hasAccessKey,
+    setHasAccessKey,
+    accessKeyDraft,
+    setAccessKeyDraft,
+    accessKeyVersion,
+    setAccessKeyVersion,
+  };
+}
+
+type AppStateFields = ReturnType<typeof useAppStateFields>;
+
+/** Which sign-in this deployment asks for, whether it is done, and the client that uses it. */
+function useAppAuth({
+  fields,
+  host,
+  configureManagedActorEpoch,
+  createOpenGeniClient,
+  signInPasskey,
+  signUpPasskey,
+}: {
+  fields: AppStateFields;
+  host: Readonly<{
+    authority: "app" | "host";
+    createOpenGeniClient: (beginSharedRead?: (() => number) | undefined) => ChatClient;
+    fetchClientConfig: (
+      signal?: AbortSignal | undefined,
+      workspaceId?: string | undefined,
+    ) => Promise<ClientConfig>;
+    captureProductEvent: (
+      name: AnalyticsEventName,
+      properties?: AnalyticsProperties | undefined,
+    ) => void;
+    checkDeploymentRevision?: ((signal: AbortSignal) => Promise<void>) | undefined;
+    fetchAuthSession: () => Promise<AuthSession | null>;
+    signInEmail: (input: {
+      email: string;
+      password: string;
+      rememberMe?: boolean;
+      signupChallengeToken?: string;
+    }) => Promise<unknown>;
+    signUpEmail: (input: {
+      name: string;
+      email: string;
+      password: string;
+      signupChallengeToken?: string;
+      setupCode?: string;
+    }) => Promise<unknown>;
+    signOutManaged: () => Promise<unknown>;
+    startManagedSocialSignIn: (
+      provider: "apple" | "github" | "google" | "microsoft",
+      signupChallengeToken?: string | undefined,
+    ) => Promise<void>;
+    signInPasskey?: () => Promise<unknown>;
+    signUpPasskey?: (input: { name: string; signupChallengeToken?: string }) => Promise<unknown>;
+    subscribeSignInLost?:
+      | ((listener: (reason?: "forbidden" | "signed_out" | undefined) => void) => () => void)
+      | undefined;
+    configureManagedActorEpoch: (epoch: string | null) => void;
+    getStoredAccessKey: () => string | null;
+    setStoredAccessKey: (value: string) => void;
+    clearStoredAccessKey: () => void;
+    slackLink: {
+      workspaceId: () => string | null;
+      phase: () => SlackLinkPreparePhase;
+      prepare: (
+        requestedWorkspaceId: string,
+        exchange: (token: string) => Promise<SlackUserLinkAccessRequest>,
+      ) => Promise<SlackUserLinkAccessRequest | null>;
+      clear: () => void;
+    };
+    initialInvalidSlackLinkQueryWorkspaceId: string | null;
+  }>;
+  configureManagedActorEpoch: (epoch: string | null) => void;
+  createOpenGeniClient: (beginSharedRead?: (() => number) | undefined) => ChatClient;
+  signInPasskey: (() => Promise<unknown>) | undefined;
+  signUpPasskey:
+    | ((input: { name: string; signupChallengeToken?: string }) => Promise<unknown>)
+    | undefined;
+}) {
+  const {
+    setSessionState,
+    sessionChannelProjectionAuthority,
+    clientConfig,
+    clientConfigRead,
+    authSession,
+    managedAuthBootstrapComplete,
+    accessContext,
+    workspaces,
+    invalidSlackLinkQueryWorkspaceId,
+    setInvalidSlackLinkQueryWorkspaceId,
+    hasAccessKey,
+    accessKeyVersion,
+  } = fields;
+
   const keyAuthRequired =
     host.authority === "app" &&
     (clientConfig?.auth.mode === "deploymentKey" || clientConfig?.auth.mode === "configuredToken");
@@ -684,7 +952,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     ) {
       setInvalidSlackLinkQueryWorkspaceId(null);
     }
-  }, [invalidSlackLinkQueryWorkspaceId, pathname]);
+  }, [invalidSlackLinkQueryWorkspaceId, pathname, setInvalidSlackLinkQueryWorkspaceId]);
   // The @opengeni/sdk client behind every console API call and hook. Auth
   // headers are read per request; a new identity per key version makes the
   // hooks re-fetch and the event streams reconnect with the new credentials.
@@ -705,23 +973,132 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   // later. Only a read started after this client was created is taken, briefly.
   useEffect(() => {
     if (clientConfig) rememberClientConfigRead(client, clientConfig, clientConfigRead.current);
-  }, [client, clientConfig]);
-  const setSession = useCallback<Dispatch<SetStateAction<Session | null>>>((value) => {
-    setSessionState((current) => {
-      const next =
-        typeof value === "function"
-          ? (value as (previous: Session | null) => Session | null)(current)
-          : value;
-      return sameSessionForContext(current, next) ? current : next;
-    });
-  }, []);
+  }, [client, clientConfig, clientConfigRead]);
+  const setSession = useCallback<Dispatch<SetStateAction<Session | null>>>(
+    (value) => {
+      setSessionState((current) => {
+        const next =
+          typeof value === "function"
+            ? (value as (previous: Session | null) => Session | null)(current)
+            : value;
+        return sameSessionForContext(current, next) ? current : next;
+      });
+    },
+    [setSessionState],
+  );
+
+  return {
+    keyAuthRequired,
+    managedAuthRequired,
+    browserAccountsConfigured,
+    browserAccountsEnabled,
+    managedEmailVerificationRequired,
+    managedSocialProviders,
+    managedPasskeySignIn,
+    managedPasskeySignUp,
+    managedNewSignupsEnabled,
+    authReady,
+    defaultWorkspaceId,
+    navigate,
+    hostPage,
+    pathname,
+    client,
+    setSession,
+  };
+}
+
+type AppAuth = ReturnType<typeof useAppAuth>;
+
+/** Clearing what belongs to the previous workspace or person. */
+function useWorkspaceReset({
+  fields,
+  auth,
+  fetchClientConfig,
+  slackLink,
+}: {
+  fields: AppStateFields;
+  auth: AppAuth;
+  fetchClientConfig: (
+    signal?: AbortSignal | undefined,
+    workspaceId?: string | undefined,
+  ) => Promise<ClientConfig>;
+  slackLink: {
+    workspaceId: () => string | null;
+    phase: () => SlackLinkPreparePhase;
+    prepare: (
+      requestedWorkspaceId: string,
+      exchange: (token: string) => Promise<SlackUserLinkAccessRequest>,
+    ) => Promise<SlackUserLinkAccessRequest | null>;
+    clear: () => void;
+  };
+}) {
+  const {
+    sessionChannelProjectionAuthority,
+    setSessionCreationHandoff,
+    clientConfig,
+    setWorkspaceConfig,
+    workspaceConfigVersion,
+    setWorkspaceConfigVersion,
+    accessContext,
+    setManagedSelfContext,
+    setSlackLinkContinuationWorkspaceId,
+    setSlackLinkLinkedWorkspaceId,
+    setInspectorOpen,
+    setConnectionState,
+    sessionEventFeedStore,
+    setManualRepos,
+    setManualReposOpen,
+    setNextRepoId,
+    setSelectedRepoIds,
+    setSelectedRepoRefs,
+    setGithubRepos,
+    setGithubStatus,
+    setGithubStatusFailed,
+    setGithubCatalogReady,
+    setPersonalGitHubStatus,
+    setPersonalGitHubRepositories,
+    setPersonalGitHubSelection,
+    setPersonalGitHubCatalogReady,
+    setPersonalGitHubBusy,
+    setSelectedPersonalGitHubRepoIds,
+    setSelectedPersonalGitHubRepoRefs,
+    setPersonalGitHubAuthorityCache,
+    setGithubOrg,
+    setWorkspaceMcpServers,
+    setWorkspaceCapabilityCatalog,
+    setWorkspaceMemberIntegrationSetup,
+    setWorkspaceMcpCatalogReady,
+    setWorkspaceMcpCatalogLoadedSuccessfully,
+    setSelectedCapabilityToolIds,
+    workspaceStateOwnerId,
+    setWorkspaceStateOwnerId,
+    workspaceTransitionIdentity,
+    principalTransitionIdentity,
+    activeCreateOperation,
+    activeGitHubManifestOperation,
+    activeGitHubDisconnectOperation,
+    authPrincipalIdRef,
+    accessPrincipalIdRef,
+    managedSelfContextIdentityRef,
+    seenCapabilityToolIds,
+    githubRefreshId,
+    personalGitHubRefreshId,
+    mcpRefreshId,
+    pendingCreateAttempt,
+    appliedWorkspaceToolDefaultsKey,
+    setBusy,
+    setRepoBusy,
+    setGithubAppBusy,
+    accessKeyVersion,
+  } = fields;
+  const { authReady, setSession } = auth;
 
   const resetSessionView = useCallback(() => {
     setSession(null);
     setSessionCreationHandoff(null);
     setConnectionState("idle");
     sessionEventFeedStore.set(null);
-  }, [sessionEventFeedStore, setSession]);
+  }, [sessionEventFeedStore, setSession, setSessionCreationHandoff, setConnectionState]);
 
   const resetWorkspaceIntegrations = useCallback(() => {
     setGithubStatus(null);
@@ -738,7 +1115,22 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     setWorkspaceMemberIntegrationSetup(undefined);
     setWorkspaceMcpCatalogReady(false);
     setWorkspaceMcpCatalogLoadedSuccessfully(false);
-  }, []);
+  }, [
+    setGithubStatus,
+    setGithubStatusFailed,
+    setGithubRepos,
+    setGithubCatalogReady,
+    setPersonalGitHubStatus,
+    setPersonalGitHubRepositories,
+    setPersonalGitHubSelection,
+    setPersonalGitHubCatalogReady,
+    setPersonalGitHubAuthorityCache,
+    setWorkspaceMcpServers,
+    setWorkspaceCapabilityCatalog,
+    setWorkspaceMemberIntegrationSetup,
+    setWorkspaceMcpCatalogReady,
+    setWorkspaceMcpCatalogLoadedSuccessfully,
+  ]);
 
   const resetWorkspaceState = useCallback(
     (workspaceId: string | null, force: boolean) => {
@@ -787,7 +1179,37 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       setWorkspaceConfig(undefined);
       setWorkspaceStateOwnerId(workspaceId);
     },
-    [resetSessionView, resetWorkspaceIntegrations, sessionChannelProjectionAuthority],
+    [
+      resetSessionView,
+      resetWorkspaceIntegrations,
+      sessionChannelProjectionAuthority,
+      workspaceTransitionIdentity,
+      activeCreateOperation,
+      activeGitHubManifestOperation,
+      activeGitHubDisconnectOperation,
+      githubRefreshId,
+      personalGitHubRefreshId,
+      mcpRefreshId,
+      pendingCreateAttempt,
+      setInspectorOpen,
+      setManualRepos,
+      setManualReposOpen,
+      setNextRepoId,
+      setSelectedRepoIds,
+      setSelectedRepoRefs,
+      setSelectedPersonalGitHubRepoIds,
+      setSelectedPersonalGitHubRepoRefs,
+      setSelectedCapabilityToolIds,
+      seenCapabilityToolIds,
+      appliedWorkspaceToolDefaultsKey,
+      setGithubOrg,
+      setBusy,
+      setRepoBusy,
+      setGithubAppBusy,
+      setPersonalGitHubBusy,
+      setWorkspaceConfig,
+      setWorkspaceStateOwnerId,
+    ],
   );
 
   const prepareWorkspaceTransition = useCallback(
@@ -800,13 +1222,13 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       const accepted = workspaceTransitionIdentity.current;
       return ownsWorkspaceTransition(accepted, accepted, workspaceId) ? accepted : null;
     },
-    [],
+    [workspaceTransitionIdentity],
   );
 
   const ownsWorkspaceInvocation = useCallback(
     (workspaceId: string, accepted: WorkspaceTransitionIdentity): boolean =>
       ownsWorkspaceTransition(workspaceTransitionIdentity.current, accepted, workspaceId),
-    [],
+    [workspaceTransitionIdentity],
   );
 
   const clientConfigurationReady = clientConfig !== null;
@@ -834,10 +1256,11 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     accessKeyVersion,
     captureWorkspaceInvocation,
     ownsWorkspaceInvocation,
+    setWorkspaceConfig,
   ]);
   const refreshWorkspaceConfig = useCallback(
     () => setWorkspaceConfigVersion((version) => version + 1),
-    [],
+    [setWorkspaceConfigVersion],
   );
 
   const invalidatePrincipalWorkspaceState = useCallback(
@@ -856,8 +1279,87 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       }
       resetWorkspaceState(null, true);
     },
-    [resetWorkspaceState, slackLink],
+    [
+      resetWorkspaceState,
+      slackLink,
+      principalTransitionIdentity,
+      authPrincipalIdRef,
+      accessPrincipalIdRef,
+      managedSelfContextIdentityRef,
+      setManagedSelfContext,
+      setSlackLinkContinuationWorkspaceId,
+      setSlackLinkLinkedWorkspaceId,
+    ],
   );
+
+  return {
+    resetSessionView,
+    resetWorkspaceIntegrations,
+    prepareWorkspaceTransition,
+    captureWorkspaceInvocation,
+    ownsWorkspaceInvocation,
+    refreshWorkspaceConfig,
+    invalidatePrincipalWorkspaceState,
+  };
+}
+
+type WorkspaceReset = ReturnType<typeof useWorkspaceReset>;
+
+/** Loading the configuration, the person's access and the workspace's repositories and tools. */
+function useAppBootstrap({
+  fields,
+  auth,
+  reset,
+  appStateOptions,
+  checkDeploymentRevision,
+  fetchAuthSession,
+  fetchClientConfig,
+  subscribeSignInLost,
+}: {
+  fields: AppStateFields;
+  auth: AppAuth;
+  reset: WorkspaceReset;
+  appStateOptions: Readonly<{ bootstrapSuspended: boolean }>;
+  checkDeploymentRevision: ((signal: AbortSignal) => Promise<void>) | undefined;
+  fetchAuthSession: () => Promise<AuthSession | null>;
+  fetchClientConfig: (
+    signal?: AbortSignal | undefined,
+    workspaceId?: string | undefined,
+  ) => Promise<ClientConfig>;
+  subscribeSignInLost:
+    | ((listener: (reason?: "forbidden" | "signed_out" | undefined) => void) => () => void)
+    | undefined;
+}) {
+  const {
+    clientConfig,
+    setClientConfig,
+    clientConfigRead,
+    setConfigError,
+    configRequestVersion,
+    authSession,
+    setAuthSession,
+    setManagedAuthBootstrapComplete,
+    accessContext,
+    setAccessContext,
+    workspaces,
+    setWorkspaces,
+    workspaceChanges,
+    setManagedSelfContext,
+    setAccessLoading,
+    setAccessError,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
+    principalTransitionIdentity,
+    authPrincipalIdRef,
+    accessPrincipalIdRef,
+    managedSelfContextIdentityRef,
+    appliedWorkspaceSessionDefaultsKey,
+    accessKeyVersion,
+  } = fields;
+  const { managedAuthRequired, browserAccountsConfigured, authReady, hostPage, pathname, client } =
+    auth;
+  const { invalidatePrincipalWorkspaceState } = reset;
 
   useEffect(() => {
     if (appStateOptions.bootstrapSuspended) return;
@@ -929,6 +1431,12 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     configRequestVersion,
     fetchClientConfig,
     appStateOptions.bootstrapSuspended,
+    setConfigError,
+    clientConfigRead,
+    setClientConfig,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
   ]);
 
   useEffect(() => {
@@ -1002,7 +1510,17 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       cancelled = true;
       controller.abort();
     };
-  }, [clientConfig, fetchAuthSession, managedAuthRequired, invalidatePrincipalWorkspaceState]);
+  }, [
+    clientConfig,
+    fetchAuthSession,
+    managedAuthRequired,
+    invalidatePrincipalWorkspaceState,
+    setManagedAuthBootstrapComplete,
+    authPrincipalIdRef,
+    setAuthSession,
+    principalTransitionIdentity,
+    setConfigError,
+  ]);
 
   // A request refused because the sign-in is gone (it expired, was revoked,
   // or its cookie lapsed) means every other background read fails the same
@@ -1091,6 +1609,9 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     invalidatePrincipalWorkspaceState,
     browserAccountsConfigured,
     hostPage,
+    principalTransitionIdentity,
+    authPrincipalIdRef,
+    setAuthSession,
   ]);
 
   useEffect(() => {
@@ -1227,6 +1748,14 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     managedAuthRequired,
     invalidatePrincipalWorkspaceState,
     workspaceChanges,
+    setAccessContext,
+    setWorkspaces,
+    managedSelfContextIdentityRef,
+    setManagedSelfContext,
+    setAccessLoading,
+    setAccessError,
+    principalTransitionIdentity,
+    accessPrincipalIdRef,
   ]);
 
   // The workspace URL remains authoritative. This browser-local preference is
@@ -1270,7 +1799,41 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     setModel(nextModel);
     setReasoningEffort(nextEffort);
     setLatencyMode("standard");
-  }, [clientConfig, pathname, workspaces]);
+  }, [
+    clientConfig,
+    pathname,
+    workspaces,
+    appliedWorkspaceSessionDefaultsKey,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
+  ]);
+}
+
+/** Repositories and tools offered for a new chat, with the workspace's defaults applied. */
+function useWorkspaceTools({ fields, auth }: { fields: AppStateFields; auth: AppAuth }) {
+  const {
+    clientConfig,
+    workspaces,
+    manualRepos,
+    setManualRepos,
+    selectedRepoIds,
+    setSelectedRepoIds,
+    selectedRepoRefs,
+    setSelectedRepoRefs,
+    githubRepos,
+    githubCatalogReady,
+    personalGitHubRepositories,
+    personalGitHubSelection,
+    selectedPersonalGitHubRepoIds,
+    selectedPersonalGitHubRepoRefs,
+    workspaceMcpServers,
+    setSelectedCapabilityToolIds,
+    principalTransitionIdentity,
+    seenCapabilityToolIds,
+    appliedWorkspaceToolDefaultsKey,
+  } = fields;
+  const { pathname } = auth;
 
   const repositoryGroups = useMemo(() => groupRepositories(githubRepos), [githubRepos]);
   const toolMcpServers = useMemo(
@@ -1362,6 +1925,38 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     seenIds: seenCapabilityToolIds,
     setSelected: setSelectedCapabilityToolIds,
   });
+
+  return {
+    repositoryGroups,
+    toolMcpServers,
+    routedWorkspace,
+    workspaceDefaultToolIds,
+    currentResources,
+    repositoryValidationError,
+  };
+}
+
+type WorkspaceTools = ReturnType<typeof useWorkspaceTools>;
+
+/** Changing workspaces and the chats in them. */
+function useWorkspaceActions({
+  fields,
+  auth,
+  reset,
+  captureProductEvent,
+}: {
+  fields: AppStateFields;
+  auth: AppAuth;
+  reset: WorkspaceReset;
+  captureProductEvent: (
+    name: AnalyticsEventName,
+    properties?: AnalyticsProperties | undefined,
+  ) => void;
+}) {
+  const { session, setAccessContext, workspaces, changeWorkspaces, workspaceTransitionIdentity } =
+    fields;
+  const { client, setSession } = auth;
+  const { captureWorkspaceInvocation, ownsWorkspaceInvocation } = reset;
 
   // Workspace create/rename keep the cached `workspaces` list and the access
   // context (the create grants the caller an owner grant) in sync.
@@ -1719,6 +2314,58 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     return true;
   }
 
+  return {
+    createWorkspace,
+    renameWorkspace,
+    setWorkspaceInferenceControl,
+    refreshWorkspace,
+    updateWorkspaceSettings,
+    setWorkspaceDefaultRig,
+    updateSessionTitle,
+    updateSessionProfile,
+    updateSessionPin,
+    deleteWorkspace,
+  };
+}
+
+/** The GitHub app's repositories and the person's own GitHub account. */
+function useGitHubAccount({ fields, auth }: { fields: AppStateFields; auth: AppAuth }) {
+  const {
+    accessContextRef,
+    setSelectedRepoIds,
+    githubRepos,
+    setGithubRepos,
+    setGithubStatus,
+    setGithubStatusFailed,
+    setGithubCatalogReady,
+    personalGitHubStatus,
+    setPersonalGitHubStatus,
+    setPersonalGitHubRepositories,
+    personalGitHubSelection,
+    setPersonalGitHubSelection,
+    setPersonalGitHubCatalogReady,
+    setPersonalGitHubBusy,
+    selectedPersonalGitHubRepoIds,
+    setSelectedPersonalGitHubRepoIds,
+    setSelectedPersonalGitHubRepoRefs,
+    setPersonalGitHubAuthorityCache,
+    workspaceTransitionIdentity,
+    githubRefreshId,
+    personalGitHubRefreshId,
+    githubQuietRetry,
+    personalGitHubQuietRetry,
+    refreshGitHubRef,
+    refreshPersonalGitHubRef,
+    personalGitHubReconnectToast,
+    setRepoBusy,
+  } = fields;
+  const { hostPage, client } = auth;
+
+  // The toast reconnects the exact connection it was shown for.
+  const reconnectPersonalGitHubFromToast = useLatestCallback(
+    (workspaceId: string, connectionId: string) =>
+      void beginPersonalGitHubOAuth(workspaceId, true, connectionId),
+  );
   const refreshGitHub = useCallback(
     async (workspaceId: string, signal?: AbortSignal, options?: GitHubRefreshOptions) => {
       const acceptedTransition = workspaceTransitionIdentity.current;
@@ -1810,12 +2457,24 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         }
       }
     },
-    [client],
+    [
+      client,
+      workspaceTransitionIdentity,
+      githubRefreshId,
+      githubQuietRetry,
+      accessContextRef,
+      setGithubStatus,
+      setGithubStatusFailed,
+      setGithubRepos,
+      setGithubCatalogReady,
+      setRepoBusy,
+      refreshGitHubRef,
+    ],
   );
 
   useInsertionEffect(() => {
     refreshGitHubRef.current = refreshGitHub;
-  }, [refreshGitHub]);
+  }, [refreshGitHub, refreshGitHubRef]);
 
   const refreshPersonalGitHub = useCallback(
     async (
@@ -1979,12 +2638,29 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         if (ownsRefresh()) setPersonalGitHubBusy(false);
       }
     },
-    [client, reconnectPersonalGitHubFromToast],
+    [
+      client,
+      reconnectPersonalGitHubFromToast,
+      workspaceTransitionIdentity,
+      personalGitHubRefreshId,
+      personalGitHubQuietRetry,
+      accessContextRef,
+      setPersonalGitHubStatus,
+      setPersonalGitHubRepositories,
+      setPersonalGitHubSelection,
+      setPersonalGitHubAuthorityCache,
+      setSelectedPersonalGitHubRepoIds,
+      setSelectedPersonalGitHubRepoRefs,
+      setPersonalGitHubCatalogReady,
+      setPersonalGitHubBusy,
+      personalGitHubReconnectToast,
+      refreshPersonalGitHubRef,
+    ],
   );
 
   useInsertionEffect(() => {
     refreshPersonalGitHubRef.current = refreshPersonalGitHub;
-  }, [refreshPersonalGitHub]);
+  }, [refreshPersonalGitHub, refreshPersonalGitHubRef]);
 
   async function beginPersonalGitHubOAuth(
     workspaceId: string,
@@ -2142,6 +2818,67 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     }));
   }
 
+  return {
+    refreshGitHub,
+    refreshPersonalGitHub,
+    beginPersonalGitHubOAuth,
+    disconnectPersonalGitHub,
+    searchPersonalGitHubRepositories,
+    savePersonalGitHubRepositories,
+    ensurePersonalGitHubAuthority,
+    togglePersonalGitHubRepository,
+  };
+}
+
+type GitHubAccount = ReturnType<typeof useGitHubAccount>;
+
+/** Loading the workspace's tools and starting a chat with them. */
+function useSessionStart({
+  fields,
+  auth,
+  workspaceTools,
+  hostMessageContext,
+  hostMessageContextTools,
+  captureProductEvent,
+}: {
+  fields: AppStateFields;
+  auth: AppAuth;
+  workspaceTools: WorkspaceTools;
+  hostMessageContext: RefObject<(() => string | undefined) | undefined>;
+  hostMessageContextTools: RefObject<(() => string[] | undefined) | undefined>;
+  captureProductEvent: (
+    name: AnalyticsEventName,
+    properties?: AnalyticsProperties | undefined,
+  ) => void;
+}) {
+  const {
+    setSessionCreationHandoff,
+    workspaces,
+    setCreditRequired,
+    model,
+    reasoningEffort,
+    latencyMode,
+    setConnectionState,
+    personalGitHubAuthority,
+    setWorkspaceMcpServers,
+    setWorkspaceCapabilityCatalog,
+    setWorkspaceMemberIntegrationSetup,
+    workspaceMcpCatalogReady,
+    setWorkspaceMcpCatalogReady,
+    setWorkspaceMcpCatalogLoadedSuccessfully,
+    selectedCapabilityToolIds,
+    workspaceTransitionIdentity,
+    workspaceOperationSequence,
+    activeCreateOperation,
+    mcpRefreshId,
+    mcpCatalogRequests,
+    pendingCreateAttempt,
+    setBusy,
+    accessKeyVersion,
+  } = fields;
+  const { client, setSession } = auth;
+  const { workspaceDefaultToolIds, currentResources, repositoryValidationError } = workspaceTools;
+
   const refreshWorkspaceMcpServers = useCallback(
     async (
       workspaceId: string,
@@ -2193,7 +2930,17 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         throw error;
       }
     },
-    [accessKeyVersion, client],
+    [
+      accessKeyVersion,
+      client,
+      mcpRefreshId,
+      setWorkspaceMcpCatalogLoadedSuccessfully,
+      mcpCatalogRequests,
+      setWorkspaceMcpServers,
+      setWorkspaceCapabilityCatalog,
+      setWorkspaceMemberIntegrationSetup,
+      setWorkspaceMcpCatalogReady,
+    ],
   );
 
   async function startSession(
@@ -2375,6 +3122,50 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       }
     }
   }
+
+  return { refreshWorkspaceMcpServers, startSession };
+}
+
+/** Installing and removing the GitHub app, and choosing repositories. */
+function useRepositoryActions({
+  fields,
+  auth,
+  reset,
+  githubAccount,
+  embedded,
+}: {
+  fields: AppStateFields;
+  auth: AppAuth;
+  reset: WorkspaceReset;
+  githubAccount: GitHubAccount;
+  embedded: boolean;
+}) {
+  const {
+    setManualRepos,
+    setManualReposOpen,
+    nextRepoId,
+    setNextRepoId,
+    selectedRepoIds,
+    setSelectedRepoIds,
+    selectedRepoRefs,
+    setSelectedRepoRefs,
+    githubRepos,
+    setGithubRepos,
+    githubStatus,
+    setGithubStatus,
+    personalGitHubRepositories,
+    setSelectedPersonalGitHubRepoIds,
+    githubOrg,
+    workspaceTransitionIdentity,
+    githubManifestOperationSequence,
+    activeGitHubManifestOperation,
+    githubDisconnectOperationSequence,
+    activeGitHubDisconnectOperation,
+    setGithubAppBusy,
+  } = fields;
+  const { client } = auth;
+  const { captureWorkspaceInvocation } = reset;
+  const { refreshGitHub } = githubAccount;
 
   async function startGitHubAppManifestFlow(workspaceId: string) {
     const acceptedTransition = captureWorkspaceInvocation(workspaceId);
@@ -2580,6 +3371,103 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     setNextRepoId((value) => value + 1);
     setManualReposOpen(true);
   }
+
+  return {
+    startGitHubAppManifestFlow,
+    disconnectGitHubInstallation,
+    toggleGitHubRepository,
+    addManualRepository,
+  };
+}
+
+type RepositoryActions = ReturnType<typeof useRepositoryActions>;
+
+/** Signing in and out, and switching to another person or organization. */
+function useSignInActions({
+  fields,
+  auth,
+  reset,
+  repositoryActions,
+  captureProductEvent,
+  clearStoredAccessKey,
+  configureManagedActorEpoch,
+  fetchAuthSession,
+  setStoredAccessKey,
+  signInEmail,
+  signOutManaged,
+  signUpEmail,
+  startManagedSocialSignIn,
+  signInPasskey,
+  signUpPasskey,
+  slackLink,
+}: {
+  fields: AppStateFields;
+  auth: AppAuth;
+  reset: WorkspaceReset;
+  repositoryActions: RepositoryActions;
+  captureProductEvent: (
+    name: AnalyticsEventName,
+    properties?: AnalyticsProperties | undefined,
+  ) => void;
+  clearStoredAccessKey: () => void;
+  configureManagedActorEpoch: (epoch: string | null) => void;
+  fetchAuthSession: () => Promise<AuthSession | null>;
+  setStoredAccessKey: (value: string) => void;
+  signInEmail: (input: {
+    email: string;
+    password: string;
+    rememberMe?: boolean;
+    signupChallengeToken?: string;
+  }) => Promise<unknown>;
+  signOutManaged: () => Promise<unknown>;
+  signUpEmail: (input: {
+    name: string;
+    email: string;
+    password: string;
+    signupChallengeToken?: string;
+    setupCode?: string;
+  }) => Promise<unknown>;
+  startManagedSocialSignIn: (
+    provider: "apple" | "github" | "google" | "microsoft",
+    signupChallengeToken?: string | undefined,
+  ) => Promise<void>;
+  signInPasskey: (() => Promise<unknown>) | undefined;
+  signUpPasskey:
+    | ((input: { name: string; signupChallengeToken?: string }) => Promise<unknown>)
+    | undefined;
+  slackLink: {
+    workspaceId: () => string | null;
+    phase: () => SlackLinkPreparePhase;
+    prepare: (
+      requestedWorkspaceId: string,
+      exchange: (token: string) => Promise<SlackUserLinkAccessRequest>,
+    ) => Promise<SlackUserLinkAccessRequest | null>;
+    clear: () => void;
+  };
+}) {
+  const {
+    clientConfig,
+    authSession,
+    setAuthSession,
+    setAccessContext,
+    setWorkspaces,
+    workspaceChanges,
+    setManagedSelfContext,
+    setAccessError,
+    principalTransitionIdentity,
+    authPrincipalIdRef,
+    accessPrincipalIdRef,
+    managedSelfContextIdentityRef,
+    startPrincipalRefresh,
+    setHasAccessKey,
+    accessKeyDraft,
+    setAccessKeyDraft,
+    accessKeyVersion,
+    setAccessKeyVersion,
+  } = fields;
+  const { managedEmailVerificationRequired, authReady, navigate, client, setSession } = auth;
+  const { invalidatePrincipalWorkspaceState } = reset;
+  const { addManualRepository } = repositoryActions;
 
   function saveAccessKey() {
     const key = accessKeyDraft.trim();
@@ -2842,7 +3730,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const contextHandleBrowserActorTransition = useLatestCallback(handleBrowserActorTransition);
   const revalidatePrincipalAccess = useCallback(
     () => setAccessKeyVersion((version) => version + 1),
-    [],
+    [setAccessKeyVersion],
   );
   // Onboarding may finish somewhere other than home (developer setup opens
   // its workspace's new chat); go there while access revalidates, so the app
@@ -2928,6 +3816,242 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     setManagedSelfContext(nextManagedSelfContext);
     return true;
   }
+
+  return {
+    saveAccessKey,
+    handleManagedAuth,
+    handleManagedSessionSetSignup,
+    handleManagedSocialAuth,
+    handleManagedPasskeyAuth,
+    contextAddManualRepository,
+    contextForgetAccessKey,
+    contextHandleManagedSignOut,
+    contextHandleBrowserActorTransition,
+    revalidatePrincipalAccess,
+    completeOrganizationOnboarding,
+    refreshPrincipalAccess,
+  };
+}
+
+export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions) {
+  const messageContext = useHostMessageContext();
+  const embedded = useEmbedded();
+  const hostMessageContext = useRef(messageContext);
+  hostMessageContext.current = messageContext;
+  const messageContextTools = useHostMessageContextTools();
+  const hostMessageContextTools = useRef(messageContextTools);
+  hostMessageContextTools.current = messageContextTools;
+  const {
+    captureProductEvent,
+    checkDeploymentRevision,
+    clearStoredAccessKey,
+    configureManagedActorEpoch,
+    createOpenGeniClient,
+    fetchAuthSession,
+    fetchClientConfig,
+    getStoredAccessKey,
+    setStoredAccessKey,
+    signInEmail,
+    signOutManaged,
+    signUpEmail,
+    startManagedSocialSignIn,
+    signInPasskey,
+    signUpPasskey,
+    slackLink,
+    subscribeSignInLost,
+  } = host;
+  const fields = useAppStateFields({ host, getStoredAccessKey, slackLink });
+  const {
+    session,
+    sessionChannelProjectionAuthority,
+    sessionCreationHandoff,
+    clientConfig,
+    workspaceConfig,
+    configError,
+    setConfigError,
+    setConfigRequestVersion,
+    authSession,
+    accessContext,
+    workspaces,
+    managedSelfContext,
+    slackLinkContinuationWorkspaceId,
+    setSlackLinkContinuationWorkspaceId,
+    slackLinkLinkedWorkspaceId,
+    setSlackLinkLinkedWorkspaceId,
+    invalidSlackLinkQueryWorkspaceId,
+    accessLoading,
+    accessError,
+    creditRequired,
+    setCreditRequired,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
+    model,
+    reasoningEffort,
+    latencyMode,
+    inspectorOpen,
+    setInspectorOpen,
+    inspectorHint,
+    setInspectorHint,
+    connectionState,
+    setConnectionState,
+    sessionEventFeedStore,
+    manualRepos,
+    setManualRepos,
+    manualReposOpen,
+    setManualReposOpen,
+    selectedRepoIds,
+    setSelectedRepoIds,
+    selectedRepoRefs,
+    setSelectedRepoRefs,
+    githubRepos,
+    githubStatus,
+    githubStatusFailed,
+    githubCatalogReady,
+    personalGitHubStatus,
+    personalGitHubRepositories,
+    personalGitHubSelection,
+    personalGitHubCatalogReady,
+    personalGitHubBusy,
+    selectedPersonalGitHubRepoIds,
+    setSelectedPersonalGitHubRepoIds,
+    selectedPersonalGitHubRepoRefs,
+    setSelectedPersonalGitHubRepoRefs,
+    personalGitHubAuthority,
+    githubOrg,
+    setGithubOrg,
+    workspaceCapabilityCatalog,
+    workspaceMemberIntegrationSetup,
+    workspaceMcpCatalogReady,
+    workspaceMcpCatalogLoadedSuccessfully,
+    selectedCapabilityToolIds,
+    setSelectedCapabilityToolIds,
+    workspaceStateOwnerId,
+    pendingCreateAttempt,
+    busy,
+    repoBusy,
+    githubAppBusy,
+    hasAccessKey,
+    accessKeyDraft,
+    setAccessKeyDraft,
+    accessKeyVersion,
+    setAccessKeyVersion,
+  } = fields;
+  const auth = useAppAuth({
+    fields,
+    host,
+    configureManagedActorEpoch,
+    createOpenGeniClient,
+    signInPasskey,
+    signUpPasskey,
+  });
+  const {
+    keyAuthRequired,
+    managedAuthRequired,
+    browserAccountsConfigured,
+    browserAccountsEnabled,
+    managedEmailVerificationRequired,
+    managedSocialProviders,
+    managedPasskeySignIn,
+    managedPasskeySignUp,
+    managedNewSignupsEnabled,
+    defaultWorkspaceId,
+    client,
+    setSession,
+  } = auth;
+  const reset = useWorkspaceReset({ fields, auth, fetchClientConfig, slackLink });
+  const {
+    resetSessionView,
+    resetWorkspaceIntegrations,
+    prepareWorkspaceTransition,
+    captureWorkspaceInvocation,
+    ownsWorkspaceInvocation,
+    refreshWorkspaceConfig,
+  } = reset;
+  useAppBootstrap({
+    fields,
+    auth,
+    reset,
+    appStateOptions,
+    checkDeploymentRevision,
+    fetchAuthSession,
+    fetchClientConfig,
+    subscribeSignInLost,
+  });
+  const workspaceTools = useWorkspaceTools({ fields, auth });
+  const {
+    repositoryGroups,
+    toolMcpServers,
+    routedWorkspace,
+    workspaceDefaultToolIds,
+    currentResources,
+    repositoryValidationError,
+  } = workspaceTools;
+  const {
+    createWorkspace,
+    renameWorkspace,
+    setWorkspaceInferenceControl,
+    refreshWorkspace,
+    updateWorkspaceSettings,
+    setWorkspaceDefaultRig,
+    updateSessionTitle,
+    updateSessionProfile,
+    updateSessionPin,
+    deleteWorkspace,
+  } = useWorkspaceActions({ fields, auth, reset, captureProductEvent });
+  const githubAccount = useGitHubAccount({ fields, auth });
+  const {
+    refreshGitHub,
+    refreshPersonalGitHub,
+    beginPersonalGitHubOAuth,
+    disconnectPersonalGitHub,
+    searchPersonalGitHubRepositories,
+    savePersonalGitHubRepositories,
+    ensurePersonalGitHubAuthority,
+    togglePersonalGitHubRepository,
+  } = githubAccount;
+  const { refreshWorkspaceMcpServers, startSession } = useSessionStart({
+    fields,
+    auth,
+    workspaceTools,
+    hostMessageContext,
+    hostMessageContextTools,
+    captureProductEvent,
+  });
+  const repositoryActions = useRepositoryActions({ fields, auth, reset, githubAccount, embedded });
+  const { startGitHubAppManifestFlow, disconnectGitHubInstallation, toggleGitHubRepository } =
+    repositoryActions;
+  const {
+    saveAccessKey,
+    handleManagedAuth,
+    handleManagedSessionSetSignup,
+    handleManagedSocialAuth,
+    handleManagedPasskeyAuth,
+    contextAddManualRepository,
+    contextForgetAccessKey,
+    contextHandleManagedSignOut,
+    contextHandleBrowserActorTransition,
+    revalidatePrincipalAccess,
+    completeOrganizationOnboarding,
+    refreshPrincipalAccess,
+  } = useSignInActions({
+    fields,
+    auth,
+    reset,
+    repositoryActions,
+    captureProductEvent,
+    clearStoredAccessKey,
+    configureManagedActorEpoch,
+    fetchAuthSession,
+    setStoredAccessKey,
+    signInEmail,
+    signOutManaged,
+    signUpEmail,
+    startManagedSocialSignIn,
+    signInPasskey,
+    signUpPasskey,
+    slackLink,
+  });
   const contextRefreshPrincipalAccess = useLatestCallback(refreshPrincipalAccess);
   const contextCreateWorkspace = useLatestCallback(createWorkspace);
   const contextRenameWorkspace = useLatestCallback(renameWorkspace);
@@ -2970,14 +4094,14 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     slackLink.clear();
     setSlackLinkContinuationWorkspaceId(null);
     setSlackLinkLinkedWorkspaceId(null);
-  }, [slackLink]);
+  }, [slackLink, setSlackLinkContinuationWorkspaceId, setSlackLinkLinkedWorkspaceId]);
   const completeSlackLinkContinuation = useCallback(
     (workspaceId: string) => {
       slackLink.clear();
       setSlackLinkContinuationWorkspaceId(null);
       setSlackLinkLinkedWorkspaceId(workspaceId);
     },
-    [slackLink],
+    [slackLink, setSlackLinkContinuationWorkspaceId, setSlackLinkLinkedWorkspaceId],
   );
 
   const appContext = useMemo<AppContextValue | null>(() => {
@@ -3183,6 +4307,20 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     workspaceMemberIntegrationSetup,
     workspaceStateOwnerId,
     workspaces,
+    setModel,
+    setReasoningEffort,
+    setLatencyMode,
+    setInspectorOpen,
+    setInspectorHint,
+    setConnectionState,
+    setManualRepos,
+    setManualReposOpen,
+    setSelectedRepoIds,
+    setSelectedRepoRefs,
+    setSelectedPersonalGitHubRepoIds,
+    setSelectedPersonalGitHubRepoRefs,
+    setGithubOrg,
+    setSelectedCapabilityToolIds,
   ]);
 
   return {

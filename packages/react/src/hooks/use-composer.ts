@@ -41,6 +41,8 @@ import { useSessionEventTrigger, type SessionEventFeedOptions } from "./internal
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import type { StoredFileClientLike, StoredFileSource } from "../stored-file-preview";
+import type { EmbeddedSessionClientLike } from "../client";
+import type { WorkspaceDraftsChangedEvent } from "@opengeni/sdk";
 
 export type ComposerPolicy = {
   model: string;
@@ -1313,43 +1315,28 @@ function reconcileOptimisticSendFromEvents(
   };
 }
 
-/**
- * Draft + send + Pause/Resume state for the chat composer — the only
- * human-to-agent input surface. The draft survives a failed send (nothing is
- * more hostile than losing a typed message); each send carries a generated
- * `clientEventId` so retries stay idempotent server-side.
- */
-export function useComposer(
-  sessionId: string | null | undefined,
-  options: UseComposerOptions = {},
-): ComposerControllerState {
-  const t = useOpenGeniText();
-  const showPurchasePrompts = useShowPurchasePrompts();
-  const { client, workspaceId, registerSessionReconciler, workspaceDraftsEvent } =
-    useEmbeddedSession(options);
-  const formatError = useErrorMessage();
-  const persistence = options.draftPersistence ?? "durable";
-  const durableDrafts = persistence === "durable";
-  const localDraft = persistence === "local";
-  if (persistence === "disabled" && !options.initialPolicy) {
-    throw new Error("useComposer requires initialPolicy when draft persistence is disabled");
-  }
-  const targetKey = `${workspaceId}\u0000${sessionId ?? ""}\u0000${persistence}`;
-  const pendingOperationKey = localDraft
-    ? null
-    : pendingComposerOperationKey(workspaceId, sessionId);
-  const initialPendingOperation = restorePendingComposerOperation(pendingOperationKey);
-  const initialOptimisticSends = restoreOptimisticSendOperations(
-    t,
-    pendingOperationKey,
-    options.canBuyCredits ?? true,
-    showPurchasePrompts,
-    options.offlineSendQueue === true,
-  );
-  const initialShadow =
-    initialPendingOperation?.newerShadow ??
-    initialOptimisticSends.at(-1)?.newerShadow ??
-    initialComposerShadow(options.initialDraft);
+/** What the composer holds between renders: the text, the draft it is saved to, sends in flight and the session's control state. */
+function useComposerFields({
+  sessionId,
+  options,
+  t,
+  persistence,
+  durableDrafts,
+  targetKey,
+  initialPendingOperation,
+  initialOptimisticSends,
+  initialShadow,
+}: {
+  sessionId: string | null | undefined;
+  options: UseComposerOptions;
+  t: OpenGeniText;
+  persistence: string;
+  durableDrafts: boolean;
+  targetKey: string;
+  initialPendingOperation: PendingComposerOperation | null;
+  initialOptimisticSends: OptimisticSendOperation[];
+  initialShadow: ComposerDraftShadow | undefined;
+}) {
   const [value, setValue] = useState(() => initialShadow?.text ?? "");
   const [annotations, setAnnotations] = useState<DraftTimelineAnnotation[]>(
     () => initialShadow?.annotations ?? [],
@@ -1487,6 +1474,110 @@ export function useComposer(
     basis: number;
     owner: { targetKey: string; generation: number };
   } | null>(null);
+
+  return {
+    value,
+    setValue,
+    annotations,
+    setAnnotations,
+    annotationReviewTargetId,
+    setAnnotationReviewTargetId,
+    stateTargetKey,
+    setStateTargetKey,
+    sending,
+    setSending,
+    optimisticSends,
+    setOptimisticSends,
+    steering,
+    setSteering,
+    pausing,
+    setPausing,
+    stopping,
+    setStopping,
+    stopConfirmation,
+    setStopConfirmation,
+    stopConfirmationReasonRef,
+    acceptedControl,
+    setAcceptedControl,
+    resuming,
+    setResuming,
+    error,
+    setError,
+    draftReadError,
+    setDraftReadError,
+    draftHydrationRetrying,
+    setDraftHydrationRetrying,
+    draft,
+    setDraft,
+    draftLoading,
+    setDraftLoading,
+    draftSaving,
+    setDraftSaving,
+    draftConflict,
+    setDraftConflict,
+    policy,
+    setPolicy,
+    restoredResources,
+    setRestoredResources,
+    pendingOperationRef,
+    optimisticSendsRef,
+    optimisticProcessorBusyRef,
+    serviceWaitRef,
+    serviceRetryTimerRef,
+    connectionBackAtRef,
+    processOptimisticSendsRef,
+    serviceWaiting,
+    setServiceWaiting,
+    autosaveRetry,
+    setAutosaveRetry,
+    optimisticCallbackIdsRef,
+    steeringSettlementEventsRef,
+    steeringRef,
+    steeringOccurredAtRef,
+    pendingClientEventId,
+    valueRef,
+    dictationIdsRef,
+    annotationsRef,
+    policyRef,
+    policyPickedRef,
+    policyPicked,
+    setPolicyPicked,
+    draftRef,
+    restoredResourcesRef,
+    localEditRevision,
+    targetGeneration,
+    draftReadGeneration,
+    draftReadInFlightRef,
+    draftRereadPendingRef,
+    draftReadAbortRef,
+    draftReadRefusedRef,
+    draftReadRetryRef,
+    lastSavedSignature,
+    sendBasisRef,
+    saveChain,
+    savePickPromptlyRef,
+    unsavedDraftRef,
+    settledWritesRef,
+    draftFencedSendRef,
+    draftWriteUnconfirmedRef,
+    unkeptSendRef,
+  };
+}
+
+type ComposerFields = ReturnType<typeof useComposerFields>;
+
+/** The latest options, readable from callbacks that outlive a render. */
+function useComposerSettings({
+  fields,
+  options,
+  targetKey,
+}: {
+  fields: ComposerFields;
+  options: UseComposerOptions;
+  targetKey: string;
+}) {
+  const { steering, steeringRef } = fields;
+
   // Read through refs: hosts pass these inline, so they are new on every
   // render. Callbacks and effects built on them must not change (or run
   // again) with each render; a draft read in such an effect re-rendered the
@@ -1507,7 +1598,7 @@ export function useComposer(
   reviseRefusedAccountsRef.current = options.reviseRefusedAccounts;
   useLayoutEffect(() => {
     steeringRef.current = steering;
-  }, [steering]);
+  }, [steering, steeringRef]);
   // Read through a ref so a new extras closure (created every render by
   // callers passing inline functions) does not invalidate `send`.
   const sendExtrasRef = useRef(options.sendExtras);
@@ -1545,6 +1636,133 @@ export function useComposer(
   const disposedRef = useRef(false);
   // Aborts what this mount still waits for when it unmounts.
   const disposeAbortRef = useRef<AbortController | null>(null);
+
+  return {
+    onSent,
+    onSubmitted,
+    onDeliveryErrorRef,
+    reviseRefusedAccountsRef,
+    sendExtrasRef,
+    prepareContextRef,
+    dispatchingContext,
+    preparationOwner,
+    restoreHostAttachmentRef,
+    sendDestinationRef,
+    busySend,
+    busySendRef,
+    steerOrSendUnsupportedRef,
+    singleSend,
+    sendBlockedRef,
+    canBuyCreditsRef,
+    offlineSendQueue,
+    offlineSendQueueRef,
+    disposedRef,
+    disposeAbortRef,
+  };
+}
+
+type ComposerSettings = ReturnType<typeof useComposerSettings>;
+
+/** Loading the saved draft, following changes from elsewhere and applying them to the text. */
+function useDraftLoading({
+  fields,
+  settings,
+  sessionId,
+  options,
+  t,
+  showPurchasePrompts,
+  client,
+  workspaceId,
+  registerSessionReconciler,
+  workspaceDraftsEvent,
+  persistence,
+  durableDrafts,
+  localDraft,
+  targetKey,
+  pendingOperationKey,
+}: {
+  fields: ComposerFields;
+  settings: ComposerSettings;
+  sessionId: string | null | undefined;
+  options: UseComposerOptions;
+  t: OpenGeniText;
+  showPurchasePrompts: boolean;
+  client: EmbeddedSessionClientLike<ChatClient>;
+  workspaceId: string;
+  registerSessionReconciler: (
+    sessionId: string,
+    key: string,
+    reconcile: () => Promise<void>,
+  ) => () => void;
+  workspaceDraftsEvent: WorkspaceDraftsChangedEvent | null | undefined;
+  persistence: string;
+  durableDrafts: boolean;
+  localDraft: boolean;
+  targetKey: string;
+  pendingOperationKey: string | null;
+}) {
+  const {
+    value,
+    setValue,
+    annotations,
+    setAnnotations,
+    setAnnotationReviewTargetId,
+    setStateTargetKey,
+    setSending,
+    setOptimisticSends,
+    steering,
+    setSteering,
+    setPausing,
+    setStopConfirmation,
+    acceptedControl,
+    setAcceptedControl,
+    setResuming,
+    setError,
+    setDraftReadError,
+    setDraftHydrationRetrying,
+    setDraft,
+    setDraftLoading,
+    setDraftSaving,
+    setDraftConflict,
+    setPolicy,
+    restoredResources,
+    setRestoredResources,
+    pendingOperationRef,
+    optimisticSendsRef,
+    optimisticProcessorBusyRef,
+    serviceWaitRef,
+    serviceRetryTimerRef,
+    setServiceWaiting,
+    optimisticCallbackIdsRef,
+    steeringSettlementEventsRef,
+    steeringRef,
+    pendingClientEventId,
+    valueRef,
+    annotationsRef,
+    policyRef,
+    policyPickedRef,
+    setPolicyPicked,
+    draftRef,
+    restoredResourcesRef,
+    localEditRevision,
+    targetGeneration,
+    draftReadGeneration,
+    draftReadInFlightRef,
+    draftRereadPendingRef,
+    draftReadAbortRef,
+    draftReadRefusedRef,
+    draftReadRetryRef,
+    lastSavedSignature,
+    sendBasisRef,
+    saveChain,
+    savePickPromptlyRef,
+    unsavedDraftRef,
+    settledWritesRef,
+    draftWriteUnconfirmedRef,
+  } = fields;
+  const { sendExtrasRef, canBuyCreditsRef, offlineSendQueueRef, disposedRef, disposeAbortRef } =
+    settings;
+
   useEffect(() => {
     disposedRef.current = false;
     const dispose = new AbortController();
@@ -1553,7 +1771,7 @@ export function useComposer(
       disposedRef.current = true;
       dispose.abort();
     };
-  }, []);
+  }, [disposedRef, disposeAbortRef]);
   // The storage this mount reads and writes its unsent messages in. A host
   // that swaps storage per signed-in account (React Native) can install the
   // next account's before this mount's last request settles; nothing this
@@ -1604,7 +1822,7 @@ export function useComposer(
       }
       throw new ComposerStateError(t("interactiveAnswer.sendFailed"));
     },
-    [ownsStorage, pendingOperationKey, storageOwner, t],
+    [ownsStorage, pendingOperationKey, storageOwner, t, disposedRef, targetGeneration],
   );
   const showPurchasePromptsRef = useRef(showPurchasePrompts);
   showPurchasePromptsRef.current = showPurchasePrompts;
@@ -1707,6 +1925,57 @@ export function useComposer(
     sessionId,
     targetKey,
     t,
+    unsavedDraftRef,
+    settledWritesRef,
+    saveChain,
+    draftReadRetryRef,
+    draftReadAbortRef,
+    draftReadRefusedRef,
+    targetGeneration,
+    setStopConfirmation,
+    draftReadGeneration,
+    pendingOperationRef,
+    canBuyCreditsRef,
+    offlineSendQueueRef,
+    optimisticSendsRef,
+    optimisticProcessorBusyRef,
+    serviceWaitRef,
+    serviceRetryTimerRef,
+    setServiceWaiting,
+    optimisticCallbackIdsRef,
+    steeringSettlementEventsRef,
+    pendingClientEventId,
+    localEditRevision,
+    valueRef,
+    annotationsRef,
+    policyRef,
+    policyPickedRef,
+    setPolicyPicked,
+    draftRef,
+    sendBasisRef,
+    draftWriteUnconfirmedRef,
+    restoredResourcesRef,
+    lastSavedSignature,
+    savePickPromptlyRef,
+    setStateTargetKey,
+    setValue,
+    setAnnotations,
+    setPolicy,
+    setAnnotationReviewTargetId,
+    setSending,
+    setOptimisticSends,
+    setSteering,
+    setPausing,
+    setAcceptedControl,
+    setResuming,
+    setError,
+    setDraftReadError,
+    setDraftHydrationRetrying,
+    setDraft,
+    setDraftLoading,
+    setDraftSaving,
+    setDraftConflict,
+    setRestoredResources,
   ]);
   // The local draft follows the conversation's current model settings until
   // the viewer picks an override. It need not read an owner's server draft.
@@ -1716,7 +1985,7 @@ export function useComposer(
     if (next ? samePolicy(policyRef.current, next) : policyRef.current === null) return;
     policyRef.current = next;
     setPolicy(next);
-  }, [localDraft, options.initialPolicy, targetKey]);
+  }, [localDraft, options.initialPolicy, targetKey, policyPickedRef, policyRef, setPolicy]);
   useEffect(
     () => () => {
       saveLeftDraft(unsavedDraftRef, settledWritesRef.current, saveChain.current);
@@ -1732,7 +2001,18 @@ export function useComposer(
       draftReadAbortRef.current?.abort();
       draftReadAbortRef.current = null;
     },
-    [],
+    [
+      unsavedDraftRef,
+      settledWritesRef,
+      saveChain,
+      draftReadRetryRef,
+      serviceRetryTimerRef,
+      targetGeneration,
+      draftReadGeneration,
+      draftReadInFlightRef,
+      draftRereadPendingRef,
+      draftReadAbortRef,
+    ],
   );
 
   const setOptimisticDraftShadow = useCallback(
@@ -1753,7 +2033,7 @@ export function useComposer(
       rememberOptimisticSendOperations(pendingOperationKey, next);
       setOptimisticSends(next);
     },
-    [ownsStorage, pendingOperationKey],
+    [ownsStorage, pendingOperationKey, optimisticSendsRef, disposedRef, setOptimisticSends],
   );
 
   const applyDraft = useCallback(
@@ -1839,7 +2119,30 @@ export function useComposer(
       });
       setDraftConflict(null);
     },
-    [durableDrafts, pendingOperationKey, setOptimisticDraftShadow, targetKey],
+    [
+      durableDrafts,
+      pendingOperationKey,
+      setOptimisticDraftShadow,
+      targetKey,
+      localEditRevision,
+      valueRef,
+      annotationsRef,
+      policyRef,
+      restoredResourcesRef,
+      draftRef,
+      sendBasisRef,
+      lastSavedSignature,
+      setDraft,
+      setValue,
+      setAnnotations,
+      setPolicy,
+      setRestoredResources,
+      pendingOperationRef,
+      sendExtrasRef,
+      setDraftConflict,
+      policyPickedRef,
+      setPolicyPicked,
+    ],
   );
 
   /**
@@ -1870,7 +2173,16 @@ export function useComposer(
         resolveSendExtras(sendExtrasRef.current).resources ?? [],
       ),
     );
-  }, []);
+  }, [
+    draftRef,
+    policyRef,
+    valueRef,
+    restoredResourcesRef,
+    annotationsRef,
+    lastSavedSignature,
+    policyPickedRef,
+    sendExtrasRef,
+  ]);
 
   const loadDraft = useCallback(
     async (replaceLocal: boolean): Promise<void> => {
@@ -2131,7 +2443,44 @@ export function useComposer(
         }
       }
     },
-    [client, durableDrafts, keepNewerDraftAfterSend, sessionId, targetKey, workspaceId, t],
+    [
+      client,
+      durableDrafts,
+      keepNewerDraftAfterSend,
+      sessionId,
+      targetKey,
+      workspaceId,
+      t,
+      setDraftLoading,
+      setDraftReadError,
+      setDraftHydrationRetrying,
+      draftReadRetryRef,
+      draftReadInFlightRef,
+      draftRereadPendingRef,
+      targetGeneration,
+      draftReadGeneration,
+      draftReadAbortRef,
+      localEditRevision,
+      draftRef,
+      policyRef,
+      valueRef,
+      restoredResourcesRef,
+      annotationsRef,
+      policyPickedRef,
+      sendExtrasRef,
+      lastSavedSignature,
+      draftReadRefusedRef,
+      setPolicyPicked,
+      setPolicy,
+      setDraft,
+      setDraftConflict,
+      pendingOperationRef,
+      optimisticSendsRef,
+      sendBasisRef,
+      setValue,
+      setRestoredResources,
+      setAnnotations,
+    ],
   );
 
   useEffect(() => {
@@ -2140,7 +2489,7 @@ export function useComposer(
       return;
     }
     void loadDraft(false);
-  }, [durableDrafts, loadDraft, sessionId]);
+  }, [durableDrafts, loadDraft, sessionId, setDraftLoading]);
   // This person's draft here changed on another of their devices. Read it
   // again: a composer that isn't being typed in shows it, one being typed in
   // keeps its text and saves on top of it (see `loadDraft`).
@@ -2212,7 +2561,15 @@ export function useComposer(
         triggerEventId: accepted.id,
       };
     });
-  }, [client, sessionId, targetKey, workspaceId]);
+  }, [
+    client,
+    sessionId,
+    targetKey,
+    workspaceId,
+    steeringRef,
+    setSteering,
+    steeringSettlementEventsRef,
+  ]);
   useSessionEventTrigger(
     client,
     workspaceId,
@@ -2244,7 +2601,7 @@ export function useComposer(
     if (!steeringSettledByEvents(steering, observed)) return;
     steeringSettlementEventsRef.current = [];
     setSteering(null);
-  }, [options.events, steering]);
+  }, [options.events, steering, steeringSettlementEventsRef, setSteering]);
 
   useEffect(() => {
     if (!acceptedControl) return;
@@ -2253,7 +2610,7 @@ export function useComposer(
       return;
     }
     setAcceptedControl((current) => (current === acceptedControl ? null : current));
-  }, [acceptedControl, options.effectiveControl]);
+  }, [acceptedControl, options.effectiveControl, setAcceptedControl]);
   // The accepted receipt is newer than the authoritative control only until
   // that control catches up; derive it per render so a caught-up snapshot wins
   // in the same frame instead of after the clearing effect.
@@ -2279,7 +2636,84 @@ export function useComposer(
       pickedPolicy(policyPickedRef, policyRef),
       resolveSendExtras(sendExtrasRef.current).resources ?? [],
     );
-  }, [annotations, durableDrafts, restoredResources, targetKey, value]);
+  }, [
+    annotations,
+    durableDrafts,
+    restoredResources,
+    targetKey,
+    value,
+    draftRef,
+    policyRef,
+    policyPickedRef,
+    sendExtrasRef,
+  ]);
+
+  return {
+    ownsStorage,
+    confirmContext,
+    showPurchasePromptsRef,
+    effectiveControlRef,
+    liveExtrasVersion,
+    targetKeyRef,
+    setOptimisticDraftShadow,
+    applyDraft,
+    keepNewerDraftAfterSend,
+    loadDraft,
+    pendingAcceptedControl,
+    currentDraftPayload,
+  };
+}
+
+type DraftLoading = ReturnType<typeof useDraftLoading>;
+
+/** Writing the draft, and settling it with the sends that consume it. */
+function useDraftSaving({
+  fields,
+  settings,
+  loading,
+  sessionId,
+  client,
+  workspaceId,
+  durableDrafts,
+  targetKey,
+}: {
+  fields: ComposerFields;
+  settings: ComposerSettings;
+  loading: DraftLoading;
+  sessionId: string | null | undefined;
+  client: EmbeddedSessionClientLike<ChatClient>;
+  workspaceId: string;
+  durableDrafts: boolean;
+  targetKey: string;
+}) {
+  const {
+    sending,
+    setError,
+    setDraft,
+    draftLoading,
+    setDraftSaving,
+    draftConflict,
+    setDraftConflict,
+    setPolicy,
+    valueRef,
+    annotationsRef,
+    policyRef,
+    policyPickedRef,
+    setPolicyPicked,
+    draftRef,
+    restoredResourcesRef,
+    targetGeneration,
+    lastSavedSignature,
+    sendBasisRef,
+    saveChain,
+    unsavedDraftRef,
+    settledWritesRef,
+    draftFencedSendRef,
+    draftWriteUnconfirmedRef,
+    unkeptSendRef,
+  } = fields;
+  const { sendExtrasRef } = settings;
+  const { targetKeyRef, applyDraft, keepNewerDraftAfterSend, currentDraftPayload } = loading;
 
   const adoptDraftBase = useCallback(
     // `written` is false for a draft this page neither saved nor shows.
@@ -2307,7 +2741,20 @@ export function useComposer(
       setDraftConflict(null);
       setError(null);
     },
-    [targetKey],
+    [
+      targetKey,
+      targetKeyRef,
+      draftRef,
+      sendBasisRef,
+      setDraft,
+      policyRef,
+      policyPickedRef,
+      setPolicyPicked,
+      setPolicy,
+      lastSavedSignature,
+      setDraftConflict,
+      setError,
+    ],
   );
 
   /**
@@ -2334,7 +2781,16 @@ export function useComposer(
         applyDraft(next);
       }, 0);
     },
-    [adoptDraftBase, applyDraft, targetKey],
+    [
+      adoptDraftBase,
+      applyDraft,
+      targetKey,
+      targetKeyRef,
+      draftRef,
+      valueRef,
+      restoredResourcesRef,
+      annotationsRef,
+    ],
   );
 
   /**
@@ -2357,7 +2813,7 @@ export function useComposer(
     );
     await previous.catch(() => undefined);
     return release;
-  }, []);
+  }, [saveChain]);
 
   /**
    * Save the draft now. The caller holds the draft slot.
@@ -2464,7 +2920,24 @@ export function useComposer(
         if (owned()) setDraftSaving(false);
       }
     },
-    [adoptDraftBase, client, durableDrafts, sessionId, workspaceId],
+    [
+      adoptDraftBase,
+      client,
+      durableDrafts,
+      sessionId,
+      workspaceId,
+      targetKeyRef,
+      targetGeneration,
+      draftRef,
+      unsavedDraftRef,
+      lastSavedSignature,
+      setDraftConflict,
+      setError,
+      setDraftSaving,
+      draftWriteUnconfirmedRef,
+      settledWritesRef,
+      setDraft,
+    ],
   );
 
   /**
@@ -2518,7 +2991,16 @@ export function useComposer(
       if (basis.behind) keepNewerDraftAfterSend();
       return { revision: basis.revision, saved, blocked: null };
     },
-    [keepNewerDraftAfterSend, saveDraftInSlot],
+    [
+      keepNewerDraftAfterSend,
+      saveDraftInSlot,
+      draftFencedSendRef,
+      draftWriteUnconfirmedRef,
+      draftRef,
+      sendBasisRef,
+      setError,
+      setDraftConflict,
+    ],
   );
 
   /**
@@ -2587,7 +3069,20 @@ export function useComposer(
         if (owned()) keepNewerDraftAfterSend();
       }
     },
-    [adoptDraftBase, client, durableDrafts, keepNewerDraftAfterSend, sessionId, workspaceId],
+    [
+      adoptDraftBase,
+      client,
+      durableDrafts,
+      keepNewerDraftAfterSend,
+      sessionId,
+      workspaceId,
+      targetKeyRef,
+      targetGeneration,
+      unkeptSendRef,
+      draftRef,
+      settledWritesRef,
+      draftWriteUnconfirmedRef,
+    ],
   );
   /**
    * The person removed a message that was not delivered. If the draft still
@@ -2645,7 +3140,26 @@ export function useComposer(
         release();
       }
     },
-    [acquireDraftSlot, adoptDraftBase, client, durableDrafts, sessionId, targetKey, workspaceId],
+    [
+      acquireDraftSlot,
+      adoptDraftBase,
+      client,
+      durableDrafts,
+      sessionId,
+      targetKey,
+      workspaceId,
+      targetGeneration,
+      targetKeyRef,
+      unkeptSendRef,
+      draftRef,
+      policyRef,
+      valueRef,
+      restoredResourcesRef,
+      annotationsRef,
+      policyPickedRef,
+      sendExtrasRef,
+      settledWritesRef,
+    ],
   );
   // A kept-send write that got no answer goes out again once the browser is
   // back online or the page wakes, under the same revision fence.
@@ -2674,7 +3188,7 @@ export function useComposer(
       document.removeEventListener("visibilitychange", retry);
       window.removeEventListener("pageshow", retry);
     };
-  }, [acquireDraftSlot, durableDrafts, keepUndeliveredSendInDraft, sessionId]);
+  }, [acquireDraftSlot, durableDrafts, keepUndeliveredSendInDraft, sessionId, unkeptSendRef]);
 
   /**
    * Submit a durable send at `first.revision`. A server older than "Send
@@ -2702,7 +3216,7 @@ export function useComposer(
         return await submit(next.revision);
       }
     },
-    [resolveSendDraftRevision],
+    [resolveSendDraftRevision, draftFencedSendRef],
   );
 
   const persistPayload = useCallback(
@@ -2721,7 +3235,15 @@ export function useComposer(
         release();
       }
     },
-    [acquireDraftSlot, durableDrafts, saveDraftInSlot, sessionId, targetKey],
+    [
+      acquireDraftSlot,
+      durableDrafts,
+      saveDraftInSlot,
+      sessionId,
+      targetKey,
+      targetGeneration,
+      targetKeyRef,
+    ],
   );
 
   const flushDraft = useCallback(async (): Promise<void> => {
@@ -2729,7 +3251,127 @@ export function useComposer(
     const payload = currentDraftPayload();
     if (!payload || draftSignature(payload) === lastSavedSignature.current) return;
     await persistPayload(payload);
-  }, [currentDraftPayload, draftConflict, draftLoading, persistPayload, sending]);
+  }, [
+    currentDraftPayload,
+    draftConflict,
+    draftLoading,
+    persistPayload,
+    sending,
+    lastSavedSignature,
+  ]);
+
+  return {
+    followAcceptedDraft,
+    acquireDraftSlot,
+    resolveSendDraftRevision,
+    keepUndeliveredSendInDraft,
+    forgetRemovedSendDraft,
+    submitDurableSend,
+    persistPayload,
+    flushDraft,
+  };
+}
+
+type DraftSaving = ReturnType<typeof useDraftSaving>;
+
+/** Sends shown at once and delivered in the background, with their retries. */
+function useOptimisticSends({
+  fields,
+  settings,
+  loading,
+  saving,
+  sessionId,
+  options,
+  t,
+  client,
+  workspaceId,
+  formatError,
+  durableDrafts,
+  targetKey,
+  pendingOperationKey,
+}: {
+  fields: ComposerFields;
+  settings: ComposerSettings;
+  loading: DraftLoading;
+  saving: DraftSaving;
+  sessionId: string | null | undefined;
+  options: UseComposerOptions;
+  t: OpenGeniText;
+  client: EmbeddedSessionClientLike<ChatClient>;
+  workspaceId: string;
+  formatError: (error: unknown, defaultMessage?: string | undefined) => string;
+  durableDrafts: boolean;
+  targetKey: string;
+  pendingOperationKey: string | null;
+}) {
+  const {
+    sending,
+    optimisticSends,
+    setOptimisticSends,
+    error,
+    setError,
+    draftReadError,
+    draft,
+    draftLoading,
+    draftConflict,
+    policy,
+    pendingOperationRef,
+    optimisticSendsRef,
+    optimisticProcessorBusyRef,
+    serviceWaitRef,
+    serviceRetryTimerRef,
+    connectionBackAtRef,
+    processOptimisticSendsRef,
+    setServiceWaiting,
+    autosaveRetry,
+    setAutosaveRetry,
+    optimisticCallbackIdsRef,
+    valueRef,
+    annotationsRef,
+    policyRef,
+    policyPickedRef,
+    policyPicked,
+    draftRef,
+    restoredResourcesRef,
+    targetGeneration,
+    draftReadRefusedRef,
+    draftReadRetryRef,
+    lastSavedSignature,
+    sendBasisRef,
+    savePickPromptlyRef,
+    unsavedDraftRef,
+  } = fields;
+  const {
+    onSent,
+    onDeliveryErrorRef,
+    reviseRefusedAccountsRef,
+    sendExtrasRef,
+    steerOrSendUnsupportedRef,
+    canBuyCreditsRef,
+    offlineSendQueue,
+    offlineSendQueueRef,
+    disposedRef,
+    disposeAbortRef,
+  } = settings;
+  const {
+    ownsStorage,
+    confirmContext,
+    showPurchasePromptsRef,
+    liveExtrasVersion,
+    targetKeyRef,
+    setOptimisticDraftShadow,
+    keepNewerDraftAfterSend,
+    loadDraft,
+    currentDraftPayload,
+  } = loading;
+  const {
+    followAcceptedDraft,
+    acquireDraftSlot,
+    resolveSendDraftRevision,
+    keepUndeliveredSendInDraft,
+    submitDurableSend,
+    persistPayload,
+  } = saving;
 
   const replaceOptimisticSends = useCallback(
     (
@@ -2742,7 +3384,7 @@ export function useComposer(
       setOptimisticSends(next);
       return next;
     },
-    [ownsStorage, pendingOperationKey],
+    [ownsStorage, pendingOperationKey, disposedRef, optimisticSendsRef, setOptimisticSends],
   );
 
   const markOptimisticAccepted = useCallback(
@@ -2755,7 +3397,7 @@ export function useComposer(
         current.filter((candidate) => candidate.clientEventId !== operation.clientEventId),
       );
     },
-    [onSent, replaceOptimisticSends],
+    [onSent, replaceOptimisticSends, optimisticCallbackIdsRef],
   );
 
   useEffect(() => {
@@ -2805,6 +3447,8 @@ export function useComposer(
     onSent,
     options.events,
     replaceOptimisticSends,
+    optimisticSendsRef,
+    optimisticCallbackIdsRef,
   ]);
 
   const processOptimisticSends = useCallback((): void => {
@@ -3404,6 +4048,28 @@ export function useComposer(
     targetKey,
     workspaceId,
     t,
+    optimisticProcessorBusyRef,
+    disposedRef,
+    optimisticSendsRef,
+    offlineSendQueueRef,
+    draftRef,
+    draftReadRefusedRef,
+    canBuyCreditsRef,
+    showPurchasePromptsRef,
+    onDeliveryErrorRef,
+    serviceWaitRef,
+    serviceRetryTimerRef,
+    processOptimisticSendsRef,
+    targetGeneration,
+    connectionBackAtRef,
+    setServiceWaiting,
+    targetKeyRef,
+    disposeAbortRef,
+    optimisticCallbackIdsRef,
+    sendBasisRef,
+    steerOrSendUnsupportedRef,
+    reviseRefusedAccountsRef,
+    setOptimisticSends,
   ]);
 
   processOptimisticSendsRef.current = processOptimisticSends;
@@ -3413,11 +4079,11 @@ export function useComposer(
   // A send waiting for the chat's draft goes once the draft has loaded.
   useEffect(() => {
     if (draft) processOptimisticSendsRef.current();
-  }, [draft]);
+  }, [draft, processOptimisticSendsRef]);
   // ...or fails once reading that draft is refused for good.
   useEffect(() => {
     if (draftReadError) processOptimisticSendsRef.current();
-  }, [draftReadError]);
+  }, [draftReadError, processOptimisticSendsRef]);
   // Under the offline queue, a send waiting for a connection tries again at
   // once when the device says it is online or the app comes back to the
   // front, instead of waiting out its backoff.
@@ -3455,7 +4121,18 @@ export function useComposer(
       window.removeEventListener("pageshow", nudge);
       document.removeEventListener("visibilitychange", nudge);
     };
-  }, [durableDrafts, loadDraft, offlineSendQueue, sessionId]);
+  }, [
+    durableDrafts,
+    loadDraft,
+    offlineSendQueue,
+    sessionId,
+    connectionBackAtRef,
+    draftRef,
+    draftReadRetryRef,
+    serviceWaitRef,
+    serviceRetryTimerRef,
+    processOptimisticSendsRef,
+  ]);
   // A held send can also leave "sending" without its retry (the event stream
   // confirms it, or the person removes it): drop the hold so the updating
   // line clears with it.
@@ -3470,7 +4147,7 @@ export function useComposer(
       }
     }
     setServiceWaiting(serviceWaitingState(serviceWaitRef.current));
-  }, [optimisticSends]);
+  }, [optimisticSends, serviceWaitRef, setServiceWaiting]);
 
   // Private durable autosave. A newer local edit is never replaced by an older
   // response; saves serialize and each reads the latest acknowledged revision.
@@ -3574,6 +4251,18 @@ export function useComposer(
     sending,
     sessionId,
     workspaceId,
+    savePickPromptlyRef,
+    unsavedDraftRef,
+    pendingOperationRef,
+    valueRef,
+    restoredResourcesRef,
+    sendExtrasRef,
+    annotationsRef,
+    policyPickedRef,
+    policyRef,
+    optimisticSendsRef,
+    draftRef,
+    lastSavedSignature,
   ]);
 
   // An update or brief outage left a draft save error on the composer. Check
@@ -3610,7 +4299,119 @@ export function useComposer(
       cancelled = true;
       clearInterval(timer);
     };
-  }, [client, durableDrafts, error, sessionId, targetKey, workspaceId]);
+  }, [
+    client,
+    durableDrafts,
+    error,
+    sessionId,
+    targetKey,
+    workspaceId,
+    targetKeyRef,
+    setError,
+    setAutosaveRetry,
+  ]);
+
+  return { replaceOptimisticSends, processOptimisticSends };
+}
+
+type OptimisticSends = ReturnType<typeof useOptimisticSends>;
+
+/** Sending, steering and queueing a message. */
+function useComposerSend({
+  fields,
+  settings,
+  loading,
+  saving,
+  queue,
+  sessionId,
+  t,
+  client,
+  workspaceId,
+  formatError,
+  durableDrafts,
+  localDraft,
+  targetKey,
+  pendingOperationKey,
+}: {
+  fields: ComposerFields;
+  settings: ComposerSettings;
+  loading: DraftLoading;
+  saving: DraftSaving;
+  queue: OptimisticSends;
+  sessionId: string | null | undefined;
+  t: OpenGeniText;
+  client: EmbeddedSessionClientLike<ChatClient>;
+  workspaceId: string;
+  formatError: (error: unknown, defaultMessage?: string | undefined) => string;
+  durableDrafts: boolean;
+  localDraft: boolean;
+  targetKey: string;
+  pendingOperationKey: string | null;
+}) {
+  const {
+    setValue,
+    setAnnotations,
+    setAnnotationReviewTargetId,
+    sending,
+    setSending,
+    setSteering,
+    setError,
+    setRestoredResources,
+    pendingOperationRef,
+    optimisticSendsRef,
+    serviceWaitRef,
+    processOptimisticSendsRef,
+    steeringRef,
+    steeringOccurredAtRef,
+    pendingClientEventId,
+    valueRef,
+    dictationIdsRef,
+    annotationsRef,
+    policyRef,
+    policyPickedRef,
+    draftRef,
+    restoredResourcesRef,
+    localEditRevision,
+    targetGeneration,
+    draftReadRefusedRef,
+  } = fields;
+  const {
+    onSent,
+    onSubmitted,
+    onDeliveryErrorRef,
+    reviseRefusedAccountsRef,
+    sendExtrasRef,
+    prepareContextRef,
+    dispatchingContext,
+    preparationOwner,
+    sendDestinationRef,
+    busySend,
+    busySendRef,
+    steerOrSendUnsupportedRef,
+    singleSend,
+    sendBlockedRef,
+    canBuyCreditsRef,
+    offlineSendQueueRef,
+    disposedRef,
+  } = settings;
+  const {
+    ownsStorage,
+    confirmContext,
+    showPurchasePromptsRef,
+    effectiveControlRef,
+    targetKeyRef,
+    loadDraft,
+    currentDraftPayload,
+  } = loading;
+  const {
+    followAcceptedDraft,
+    acquireDraftSlot,
+    resolveSendDraftRevision,
+    keepUndeliveredSendInDraft,
+    forgetRemovedSendDraft,
+    submitDurableSend,
+  } = saving;
+  const { replaceOptimisticSends, processOptimisticSends } = queue;
 
   const dispatch = useCallback(
     async (
@@ -4315,6 +5116,40 @@ export function useComposer(
       workspaceId,
       loadDraft,
       t,
+      targetGeneration,
+      pendingOperationRef,
+      dispatchingContext,
+      pendingClientEventId,
+      valueRef,
+      annotationsRef,
+      restoredResourcesRef,
+      policyRef,
+      sendExtrasRef,
+      sendBlockedRef,
+      targetKeyRef,
+      setRestoredResources,
+      setAnnotations,
+      setAnnotationReviewTargetId,
+      setValue,
+      localEditRevision,
+      steerOrSendUnsupportedRef,
+      steeringOccurredAtRef,
+      canBuyCreditsRef,
+      showPurchasePromptsRef,
+      offlineSendQueueRef,
+      reviseRefusedAccountsRef,
+      prepareContextRef,
+      effectiveControlRef,
+      policyPickedRef,
+      dictationIdsRef,
+      draftRef,
+      steeringRef,
+      setSteering,
+      setSending,
+      setError,
+      preparationOwner,
+      disposedRef,
+      onDeliveryErrorRef,
     ],
   );
 
@@ -4449,6 +5284,31 @@ export function useComposer(
       sessionId,
       targetKey,
       t,
+      pendingOperationRef,
+      valueRef,
+      annotationsRef,
+      policyRef,
+      sendExtrasRef,
+      restoredResourcesRef,
+      sendBlockedRef,
+      targetKeyRef,
+      effectiveControlRef,
+      policyPickedRef,
+      dictationIdsRef,
+      optimisticSendsRef,
+      prepareContextRef,
+      steerOrSendUnsupportedRef,
+      sendDestinationRef,
+      offlineSendQueueRef,
+      localEditRevision,
+      setValue,
+      setAnnotations,
+      setAnnotationReviewTargetId,
+      setRestoredResources,
+      preparationOwner,
+      disposedRef,
+      processOptimisticSendsRef,
+      setError,
     ],
   );
   const steer = useCallback(
@@ -4462,7 +5322,7 @@ export function useComposer(
   const takesBusyPath = useCallback(
     (): boolean =>
       effectiveControlRef.current?.state !== "paused" && sendDestinationRef.current?.() === "queue",
-    [],
+    [effectiveControlRef, sendDestinationRef],
   );
   const send = useCallback(
     async (explicit?: string, sendOptions?: ComposerSendOptions): Promise<boolean> => {
@@ -4488,7 +5348,7 @@ export function useComposer(
       }
       return await sendToQueue(explicit, busySendRef.current === "steer", sendOptions);
     },
-    [dispatch, sendToQueue, takesBusyPath],
+    [dispatch, sendToQueue, takesBusyPath, busySendRef, pendingOperationRef, optimisticSendsRef],
   );
   const queueSend = useCallback(
     async (explicit?: string, sendOptions?: ComposerSendOptions): Promise<boolean> =>
@@ -4500,7 +5360,7 @@ export function useComposer(
       busySendRef.current === "steer"
         ? await sendToQueue(explicit, false, sendOptions)
         : await steer(explicit, sendOptions),
-    [sendToQueue, steer],
+    [sendToQueue, steer, busySendRef],
   );
   const alternateSend: ComposerBusySend | null =
     !singleSend && takesBusyPath() ? (busySend === "steer" ? "queue" : "steer") : null;
@@ -4573,7 +5433,20 @@ export function useComposer(
       }
       queueMicrotask(processOptimisticSends);
     },
-    [dispatch, durableDrafts, loadDraft, processOptimisticSends, replaceOptimisticSends],
+    [
+      dispatch,
+      durableDrafts,
+      loadDraft,
+      processOptimisticSends,
+      replaceOptimisticSends,
+      sendBlockedRef,
+      steeringRef,
+      sendExtrasRef,
+      effectiveControlRef,
+      offlineSendQueueRef,
+      draftReadRefusedRef,
+      draftRef,
+    ],
   );
 
   const removeOptimisticMessage = useCallback(
@@ -4613,8 +5486,74 @@ export function useComposer(
         void forgetRemovedSendDraft(removed.draftPayload);
       }
     },
-    [forgetRemovedSendDraft, pendingOperationKey, replaceOptimisticSends],
+    [
+      forgetRemovedSendDraft,
+      pendingOperationKey,
+      replaceOptimisticSends,
+      steeringRef,
+      pendingOperationRef,
+      pendingClientEventId,
+      setSteering,
+      setError,
+      optimisticSendsRef,
+      offlineSendQueueRef,
+      serviceWaitRef,
+    ],
   );
+
+  return {
+    steer,
+    takesBusyPath,
+    send,
+    queueSend,
+    sendAlternate,
+    alternateSend,
+    retryOptimisticMessage,
+    removeOptimisticMessage,
+  };
+}
+
+/** Pausing, stopping and resuming the session. */
+function useSessionControls({
+  fields,
+  settings,
+  loading,
+  saving,
+  sessionId,
+  options,
+  client,
+  workspaceId,
+  targetKey,
+}: {
+  fields: ComposerFields;
+  settings: ComposerSettings;
+  loading: DraftLoading;
+  saving: DraftSaving;
+  sessionId: string | null | undefined;
+  options: UseComposerOptions;
+  client: EmbeddedSessionClientLike<ChatClient>;
+  workspaceId: string;
+  targetKey: string;
+}) {
+  const {
+    annotations,
+    pausing,
+    setPausing,
+    stopping,
+    setStopping,
+    setStopConfirmation,
+    stopConfirmationReasonRef,
+    setAcceptedControl,
+    resuming,
+    setResuming,
+    setError,
+    restoredResources,
+    pendingOperationRef,
+    targetGeneration,
+  } = fields;
+  const { sendExtrasRef } = settings;
+  const { effectiveControlRef, targetKeyRef } = loading;
+  const { flushDraft } = saving;
 
   // A send is possible with non-empty text OR with ≥1 attached resource (a
   // file-only message). Resources ride in `sendExtras`, so we resolve them here
@@ -4670,7 +5609,19 @@ export function useComposer(
         }
       }
     },
-    [client, workspaceId, sessionId, pausing, targetKey],
+    [
+      client,
+      workspaceId,
+      sessionId,
+      pausing,
+      targetKey,
+      targetGeneration,
+      targetKeyRef,
+      setPausing,
+      setError,
+      effectiveControlRef,
+      setAcceptedControl,
+    ],
   );
 
   const runStop = useCallback(
@@ -4736,7 +5687,21 @@ export function useComposer(
         }
       }
     },
-    [client, workspaceId, sessionId, stopping, targetKey, flushDraft],
+    [
+      client,
+      workspaceId,
+      sessionId,
+      stopping,
+      targetKey,
+      flushDraft,
+      targetGeneration,
+      targetKeyRef,
+      setStopping,
+      setError,
+      setStopConfirmation,
+      setAcceptedControl,
+      stopConfirmationReasonRef,
+    ],
   );
   const confirmStopBeyondReply = options.confirmStopBeyondReply === true;
   const stop = useCallback(
@@ -4745,9 +5710,12 @@ export function useComposer(
   );
   const confirmStop = useCallback(
     async () => await runStop(stopConfirmationReasonRef.current, false),
-    [runStop],
+    [runStop, stopConfirmationReasonRef],
   );
-  const cancelStopConfirmation = useCallback(() => setStopConfirmation(null), []);
+  const cancelStopConfirmation = useCallback(
+    () => setStopConfirmation(null),
+    [setStopConfirmation],
+  );
 
   const resume = useCallback(
     async (reason?: string): Promise<void> => {
@@ -4790,7 +5758,19 @@ export function useComposer(
         }
       }
     },
-    [client, workspaceId, sessionId, resuming, targetKey],
+    [
+      client,
+      workspaceId,
+      sessionId,
+      resuming,
+      targetKey,
+      targetGeneration,
+      targetKeyRef,
+      setResuming,
+      setError,
+      effectiveControlRef,
+      setAcceptedControl,
+    ],
   );
 
   const resumeScope = useCallback(
@@ -4865,8 +5845,68 @@ export function useComposer(
         }
       }
     },
-    [client, resuming, sessionId, targetKey, workspaceId],
+    [
+      client,
+      resuming,
+      sessionId,
+      targetKey,
+      workspaceId,
+      targetGeneration,
+      targetKeyRef,
+      setResuming,
+      setError,
+      effectiveControlRef,
+      setAcceptedControl,
+    ],
   );
+
+  return {
+    hasReadyResources,
+    hasPendingOperation,
+    annotationsComplete,
+    pause,
+    stop,
+    confirmStop,
+    cancelStopConfirmation,
+    resume,
+    resumeScope,
+  };
+}
+
+/** Editing the text, its annotations and the model choice. */
+function useComposerEditing({
+  fields,
+  settings,
+  loading,
+  targetKey,
+  pendingOperationKey,
+}: {
+  fields: ComposerFields;
+  settings: ComposerSettings;
+  loading: DraftLoading;
+  targetKey: string;
+  pendingOperationKey: string | null;
+}) {
+  const {
+    setValue,
+    setAnnotations,
+    setAnnotationReviewTargetId,
+    setPolicy,
+    setRestoredResources,
+    pendingOperationRef,
+    valueRef,
+    dictationIdsRef,
+    annotationsRef,
+    policyRef,
+    policyPickedRef,
+    setPolicyPicked,
+    draftRef,
+    restoredResourcesRef,
+    localEditRevision,
+    savePickPromptlyRef,
+  } = fields;
+  const { sendExtrasRef } = settings;
+  const { targetKeyRef, setOptimisticDraftShadow } = loading;
 
   const updateValue = useCallback(
     (next: string) => {
@@ -4899,7 +5939,22 @@ export function useComposer(
       });
       setValue(next);
     },
-    [pendingOperationKey, setOptimisticDraftShadow, targetKey],
+    [
+      pendingOperationKey,
+      setOptimisticDraftShadow,
+      targetKey,
+      targetKeyRef,
+      localEditRevision,
+      valueRef,
+      dictationIdsRef,
+      pendingOperationRef,
+      restoredResourcesRef,
+      sendExtrasRef,
+      annotationsRef,
+      policyPickedRef,
+      policyRef,
+      setValue,
+    ],
   );
 
   const updateAnnotations = useCallback(
@@ -4932,7 +5987,22 @@ export function useComposer(
       setAnnotations(next);
       setAnnotationReviewTargetId(reviewTargetId);
     },
-    [pendingOperationKey, setOptimisticDraftShadow, targetKey],
+    [
+      pendingOperationKey,
+      setOptimisticDraftShadow,
+      targetKey,
+      targetKeyRef,
+      localEditRevision,
+      annotationsRef,
+      pendingOperationRef,
+      valueRef,
+      restoredResourcesRef,
+      sendExtrasRef,
+      policyPickedRef,
+      policyRef,
+      setAnnotations,
+      setAnnotationReviewTargetId,
+    ],
   );
 
   const addAnnotation = useCallback(
@@ -4940,7 +6010,7 @@ export function useComposer(
       const next = [...annotationsRef.current, annotation];
       updateAnnotations(next, annotation.id);
     },
-    [updateAnnotations],
+    [updateAnnotations, annotationsRef],
   );
 
   const updateAnnotation = useCallback(
@@ -4951,33 +6021,36 @@ export function useComposer(
         ),
       );
     },
-    [updateAnnotations],
+    [updateAnnotations, annotationsRef],
   );
 
   const removeAnnotation = useCallback(
     (id: string) => {
       updateAnnotations(annotationsRef.current.filter((annotation) => annotation.id !== id));
     },
-    [updateAnnotations],
+    [updateAnnotations, annotationsRef],
   );
 
   const clearAnnotationReviewTarget = useCallback(() => {
     setAnnotationReviewTargetId(null);
-  }, []);
+  }, [setAnnotationReviewTargetId]);
 
-  const requestAnnotationReview = useCallback((id?: string) => {
-    const current = annotationsRef.current;
-    if (current.length === 0) {
-      setAnnotationReviewTargetId(null);
-      return;
-    }
-    if (id && current.some((annotation) => annotation.id === id)) {
-      setAnnotationReviewTargetId(id);
-      return;
-    }
-    const incomplete = current.find((annotation) => annotation.note.trim().length === 0);
-    setAnnotationReviewTargetId(incomplete?.id ?? current[0]!.id);
-  }, []);
+  const requestAnnotationReview = useCallback(
+    (id?: string) => {
+      const current = annotationsRef.current;
+      if (current.length === 0) {
+        setAnnotationReviewTargetId(null);
+        return;
+      }
+      if (id && current.some((annotation) => annotation.id === id)) {
+        setAnnotationReviewTargetId(id);
+        return;
+      }
+      const incomplete = current.find((annotation) => annotation.note.trim().length === 0);
+      setAnnotationReviewTargetId(incomplete?.id ?? current[0]!.id);
+    },
+    [annotationsRef, setAnnotationReviewTargetId],
+  );
 
   const updatePolicy = useCallback(
     (next: ComposerPolicy): void => {
@@ -5004,7 +6077,23 @@ export function useComposer(
       setOptimisticDraftShadow(shadow);
       setPolicy(next);
     },
-    [pendingOperationKey, setOptimisticDraftShadow, targetKey],
+    [
+      pendingOperationKey,
+      setOptimisticDraftShadow,
+      targetKey,
+      targetKeyRef,
+      localEditRevision,
+      policyRef,
+      policyPickedRef,
+      savePickPromptlyRef,
+      setPolicyPicked,
+      valueRef,
+      restoredResourcesRef,
+      sendExtrasRef,
+      annotationsRef,
+      pendingOperationRef,
+      setPolicy,
+    ],
   );
 
   const updateModel = useCallback(
@@ -5012,7 +6101,7 @@ export function useComposer(
       const current = policyRef.current;
       if (current) updatePolicy({ ...current, model });
     },
-    [updatePolicy],
+    [updatePolicy, policyRef],
   );
 
   const updateReasoningEffort = useCallback(
@@ -5020,7 +6109,7 @@ export function useComposer(
       const current = policyRef.current;
       if (current) updatePolicy({ ...current, reasoningEffort });
     },
-    [updatePolicy],
+    [updatePolicy, policyRef],
   );
 
   const updateLatencyMode = useCallback(
@@ -5028,7 +6117,7 @@ export function useComposer(
       const current = policyRef.current;
       if (current) updatePolicy({ ...current, latencyMode });
     },
-    [updatePolicy],
+    [updatePolicy, policyRef],
   );
 
   const removeRestoredResource = useCallback(
@@ -5055,7 +6144,21 @@ export function useComposer(
       });
       setRestoredResources(next);
     },
-    [pendingOperationKey, setOptimisticDraftShadow, targetKey],
+    [
+      pendingOperationKey,
+      setOptimisticDraftShadow,
+      targetKey,
+      targetKeyRef,
+      localEditRevision,
+      restoredResourcesRef,
+      pendingOperationRef,
+      valueRef,
+      sendExtrasRef,
+      annotationsRef,
+      policyPickedRef,
+      policyRef,
+      setRestoredResources,
+    ],
   );
 
   const hasDraftContent = useCallback((): boolean => {
@@ -5068,7 +6171,239 @@ export function useComposer(
       hasHostDraftContent(extras) ||
       (current?.sourceTurnId !== null && current?.sourceTurnId !== undefined)
     );
-  }, []);
+  }, [draftRef, sendExtrasRef, valueRef, annotationsRef, restoredResourcesRef]);
+
+  return {
+    updateValue,
+    addAnnotation,
+    updateAnnotation,
+    removeAnnotation,
+    clearAnnotationReviewTarget,
+    requestAnnotationReview,
+    updateModel,
+    updateReasoningEffort,
+    updateLatencyMode,
+    removeRestoredResource,
+    hasDraftContent,
+  };
+}
+
+/**
+ * Draft + send + Pause/Resume state for the chat composer — the only
+ * human-to-agent input surface. The draft survives a failed send (nothing is
+ * more hostile than losing a typed message); each send carries a generated
+ * `clientEventId` so retries stay idempotent server-side.
+ */
+export function useComposer(
+  sessionId: string | null | undefined,
+  options: UseComposerOptions = {},
+): ComposerControllerState {
+  const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const { client, workspaceId, registerSessionReconciler, workspaceDraftsEvent } =
+    useEmbeddedSession(options);
+  const formatError = useErrorMessage();
+  const persistence = options.draftPersistence ?? "durable";
+  const durableDrafts = persistence === "durable";
+  const localDraft = persistence === "local";
+  if (persistence === "disabled" && !options.initialPolicy) {
+    throw new Error("useComposer requires initialPolicy when draft persistence is disabled");
+  }
+  const targetKey = `${workspaceId}\u0000${sessionId ?? ""}\u0000${persistence}`;
+  const pendingOperationKey = localDraft
+    ? null
+    : pendingComposerOperationKey(workspaceId, sessionId);
+  const initialPendingOperation = restorePendingComposerOperation(pendingOperationKey);
+  const initialOptimisticSends = restoreOptimisticSendOperations(
+    t,
+    pendingOperationKey,
+    options.canBuyCredits ?? true,
+    showPurchasePrompts,
+    options.offlineSendQueue === true,
+  );
+  const initialShadow =
+    initialPendingOperation?.newerShadow ??
+    initialOptimisticSends.at(-1)?.newerShadow ??
+    initialComposerShadow(options.initialDraft);
+  const fields = useComposerFields({
+    sessionId,
+    options,
+    t,
+    persistence,
+    durableDrafts,
+    targetKey,
+    initialPendingOperation,
+    initialOptimisticSends,
+    initialShadow,
+  });
+  const {
+    value,
+    setValue,
+    annotations,
+    setAnnotations,
+    annotationReviewTargetId,
+    stateTargetKey,
+    sending,
+    optimisticSends,
+    steering,
+    pausing,
+    stopping,
+    stopConfirmation,
+    resuming,
+    error,
+    setError,
+    draftReadError,
+    setDraftReadError,
+    draftHydrationRetrying,
+    draft,
+    setDraft,
+    draftLoading,
+    draftSaving,
+    draftConflict,
+    setDraftConflict,
+    policy,
+    restoredResources,
+    setRestoredResources,
+    pendingOperationRef,
+    optimisticSendsRef,
+    serviceWaitRef,
+    serviceWaiting,
+    steeringOccurredAtRef,
+    valueRef,
+    dictationIdsRef,
+    annotationsRef,
+    policyRef,
+    policyPickedRef,
+    policyPicked,
+    draftRef,
+    restoredResourcesRef,
+    localEditRevision,
+    targetGeneration,
+  } = fields;
+  const settings = useComposerSettings({ fields, options, targetKey });
+  const {
+    sendExtrasRef,
+    restoreHostAttachmentRef,
+    busySend,
+    singleSend,
+    sendBlockedRef,
+    offlineSendQueue,
+    offlineSendQueueRef,
+    disposedRef,
+  } = settings;
+  const loading = useDraftLoading({
+    fields,
+    settings,
+    sessionId,
+    options,
+    t,
+    showPurchasePrompts,
+    client,
+    workspaceId,
+    registerSessionReconciler,
+    workspaceDraftsEvent,
+    persistence,
+    durableDrafts,
+    localDraft,
+    targetKey,
+    pendingOperationKey,
+  });
+  const {
+    ownsStorage,
+    effectiveControlRef,
+    targetKeyRef,
+    setOptimisticDraftShadow,
+    applyDraft,
+    loadDraft,
+    pendingAcceptedControl,
+    currentDraftPayload,
+  } = loading;
+  const saving = useDraftSaving({
+    fields,
+    settings,
+    loading,
+    sessionId,
+    client,
+    workspaceId,
+    durableDrafts,
+    targetKey,
+  });
+  const { persistPayload, flushDraft } = saving;
+  const queue = useOptimisticSends({
+    fields,
+    settings,
+    loading,
+    saving,
+    sessionId,
+    options,
+    t,
+    client,
+    workspaceId,
+    formatError,
+    durableDrafts,
+    targetKey,
+    pendingOperationKey,
+  });
+  const { replaceOptimisticSends } = queue;
+  const {
+    steer,
+    takesBusyPath,
+    send,
+    queueSend,
+    sendAlternate,
+    alternateSend,
+    retryOptimisticMessage,
+    removeOptimisticMessage,
+  } = useComposerSend({
+    fields,
+    settings,
+    loading,
+    saving,
+    queue,
+    sessionId,
+    t,
+    client,
+    workspaceId,
+    formatError,
+    durableDrafts,
+    localDraft,
+    targetKey,
+    pendingOperationKey,
+  });
+  const {
+    hasReadyResources,
+    hasPendingOperation,
+    annotationsComplete,
+    pause,
+    stop,
+    confirmStop,
+    cancelStopConfirmation,
+    resume,
+    resumeScope,
+  } = useSessionControls({
+    fields,
+    settings,
+    loading,
+    saving,
+    sessionId,
+    options,
+    client,
+    workspaceId,
+    targetKey,
+  });
+  const {
+    updateValue,
+    addAnnotation,
+    updateAnnotation,
+    removeAnnotation,
+    clearAnnotationReviewTarget,
+    requestAnnotationReview,
+    updateModel,
+    updateReasoningEffort,
+    updateLatencyMode,
+    removeRestoredResource,
+    hasDraftContent,
+  } = useComposerEditing({ fields, settings, loading, targetKey, pendingOperationKey });
 
   const restoreOptimisticMessage = useCallback(
     (clientEventId: string): void => {
@@ -5150,6 +6485,24 @@ export function useComposer(
       replaceOptimisticSends,
       setOptimisticDraftShadow,
       targetKey,
+      targetKeyRef,
+      pendingOperationRef,
+      optimisticSendsRef,
+      disposedRef,
+      sendBlockedRef,
+      localEditRevision,
+      restoreHostAttachmentRef,
+      sendExtrasRef,
+      valueRef,
+      restoredResourcesRef,
+      annotationsRef,
+      setValue,
+      setRestoredResources,
+      setAnnotations,
+      setError,
+      policyPickedRef,
+      policyRef,
+      offlineSendQueueRef,
     ],
   );
 
@@ -5199,6 +6552,12 @@ export function useComposer(
       sessionId,
       targetKey,
       workspaceId,
+      targetGeneration,
+      targetKeyRef,
+      setError,
+      draftRef,
+      setDraft,
+      setDraftConflict,
     ],
   );
 
@@ -5272,7 +6631,7 @@ export function useComposer(
     setError(null);
     setDraftReadError(null);
     setDraftConflict(null);
-  }, [targetKey]);
+  }, [targetKey, targetKeyRef, setError, setDraftReadError, setDraftConflict]);
   // `valueRef` is the synchronous composer authority. React state exists to
   // schedule renders, but a concurrent autosave settlement can render the
   // previous state lane after a newer input event has already updated the ref.
@@ -5293,7 +6652,7 @@ export function useComposer(
       if (ids.includes(recordingId) || ids.length >= COMPOSER_DICTATIONS_MAX) return;
       dictationIdsRef.current = [...ids, recordingId];
     },
-    [targetKey],
+    [targetKey, targetKeyRef, dictationIdsRef],
   );
 
   return {
