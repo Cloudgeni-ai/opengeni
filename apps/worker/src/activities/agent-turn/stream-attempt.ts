@@ -576,6 +576,13 @@ async function* completedPeersBeforeFailure(
   throw error;
 }
 
+function initializedTurnId(attempt: TurnStreamAttemptDeps["attempt"]): string {
+  if (!attempt.turnId) {
+    throw new Error("Turn id was not initialized");
+  }
+  return attempt.turnId;
+}
+
 export async function runTurnStreamAttempt(
   deps: TurnStreamAttemptDeps,
 ): Promise<RunAgentTurnResult> {
@@ -665,10 +672,7 @@ export async function runTurnStreamAttempt(
   // Build one attempt from canonical history. The provider adapter creates
   // only the temporary wire view required by this turn's selected API;
   // subscription identity never edits or filters durable history.
-  const activeTurnId = attempt.turnId;
-  if (!activeTurnId) {
-    throw new Error("Turn id was not initialized");
-  }
+  const activeTurnId = initializedTurnId(attempt);
   // Agent-requested human handoffs open in the worker, never through the API
   // intervention route, so they are counted at their durable boundary: the
   // pause or re-freeze that recorded them. A refused request opened nothing.
@@ -1620,7 +1624,10 @@ export async function runTurnStreamAttempt(
             compactionHandover = error;
           },
           ...(modelRouteFallback
-            ? { modelRouteFallback: modelRouteFallback.fallback, onModelRoute }
+            ? {
+                modelRouteFallback: modelRouteFallback.fallback,
+                onModelRoute: (route: ModelRoute) => onModelRoute(route),
+              }
             : {}),
           beforeModelRequest: (point) => {
             streamTiming.onModelRequestEntry(point);
@@ -3788,7 +3795,7 @@ export async function runTurnStreamAttempt(
           calls,
           readTarget: eventing.interactionRequestTargetReader,
         }),
-      recorded: observeOpenedInteractionRequests,
+      recorded: (calls) => observeOpenedInteractionRequests(calls),
     },
   });
   if (openSuffixResume.action === "cancelled") {
@@ -3806,7 +3813,7 @@ export async function runTurnStreamAttempt(
       prepareModelInput: () =>
         prepareHistoryWithStartupPhase({
           publish: eventing.publish!,
-          prepare: prepareRunAttemptInput,
+          prepare: () => prepareRunAttemptInput(),
         }),
     }))
   ) {
@@ -3924,7 +3931,7 @@ export async function runTurnStreamAttempt(
     } else {
       parallelSessionTitle = startParallelSessionTitleGeneration({
         signal: runtimeCancellationSignal,
-        onFinish: persistParallelSessionTitle,
+        onFinish: (generated) => persistParallelSessionTitle(generated),
         generate: async (signal) => {
           const generateOn = (titleModel: typeof resolvedModel, modelName: string) =>
             runtime.generateSessionTitle!(
