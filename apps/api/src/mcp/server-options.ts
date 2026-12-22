@@ -7,6 +7,8 @@ export type McpServerOptions = {
   // Origin of the HTTP request that reached the MCP route. Browser-oriented
   // tools use it only when no configured public base URL is available.
   requestOrigin?: string | null;
+  /** Aborted once this process starts shutting down; ends held command waits. */
+  drain?: AbortSignal | undefined;
   /** @deprecated Ignored compatibility input since Knowledge replaced agent Memory. */
   workspaceMemoryEnabled?: boolean | undefined;
   /** @deprecated Ignored compatibility input since Knowledge replaced agent Memory. */

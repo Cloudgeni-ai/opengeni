@@ -1,11 +1,12 @@
 import { ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/antigravity-subscription/constants";
 import { CODEX_MODEL_ID_PREFIX } from "@opengeni/codex/constants";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
-import { z } from "zod";
-import { BEDROCK_MODEL_ID_PREFIX } from "../bedrock";
+import { BEDROCK_MODEL_ID_PREFIX, bedrockModelsRevision } from "../bedrock";
 import { configuredModelPricingSchedules } from "../billing/pricing-schedules";
 import { splitCsv, uniqueValues } from "../settings/env-values";
+import { copyPlainData, memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
+import { derivedFromSettings } from "../settings-derived";
 import {
   GPT63_ASTRA_SLUG,
   builtinContextLimitsForModel,
@@ -20,9 +21,8 @@ import {
   productLabelForModelId,
 } from "./builtin-models";
 import type { CredentialSourceV1 } from "./capabilities";
-import { CodexCatalogModelSchema } from "./catalog-document";
 import type { ConfiguredModel, ResolvedModelProvider } from "./configured-model";
-import { configuredProviders } from "./configured-providers";
+import { configuredProviders, parseCodexCatalogModels } from "./configured-providers";
 import { configuredRegistryProviders } from "./configured-registry";
 import { resolvedExecutionLimits } from "./context-limits";
 import type { ConfiguredModelCostClass } from "./cost-classes";
@@ -120,13 +120,14 @@ function assertUniqueModelIdentities(models: ConfiguredModel[]): void {
  * default false), with the default model moved first. An id declared by two
  * providers is an error (assertUniqueModelIdentities), never a silent choice.
  */
-export function configuredModels(
-  settings: Settings,
-  source: NodeJS.ProcessEnv = process.env,
-): ConfiguredModel[] {
+export const configuredModels: (settings: Settings) => readonly ConfiguredModel[] =
+  derivedFromSettings(deriveConfiguredModels, bedrockModelsRevision);
+
+/** Builds the catalog anew; `configuredModels` shares one result per settings. */
+export function deriveConfiguredModels(settings: Settings): ConfiguredModel[] {
   const builtinId = builtinProviderId(settings);
   const builtinLabel = builtinProviderLabel(settings);
-  const providers = configuredProviders(settings, source);
+  const providers = configuredProviders(settings);
   const providerById = new Map(providers.map((provider) => [provider.id, provider]));
   const pricingSchedules = configuredModelPricingSchedules(settings);
   // The built-in (OpenAI/Azure) provider must NEVER claim a registry-namespaced
@@ -340,9 +341,7 @@ export function configuredAllowedModels(settings: Settings): string[] {
 export function isModelAvailableForNewSelection(settings: Settings, modelId: string): boolean {
   if (!modelId.startsWith(CODEX_MODEL_ID_PREFIX) || settings.resolvedCodexModelsJson === undefined)
     return true;
-  const models = z
-    .array(CodexCatalogModelSchema)
-    .parse(JSON.parse(settings.resolvedCodexModelsJson));
+  const models = memoizedSettingsJson(parseCodexCatalogModels, settings.resolvedCodexModelsJson);
   // A redirected id is an alias of its successor, so it follows that model.
   const model =
     models.find((candidate) => candidate.id === modelId) ??
@@ -360,7 +359,7 @@ export function resolveModelProvider(
   settings: Settings,
   modelId: string,
 ): { provider: ResolvedModelProvider; model: ConfiguredModel } | undefined {
-  // Canonical ids take precedence over aliases within one freshly built catalog.
+  // Canonical ids take precedence over aliases.
   const models = configuredModels(settings);
   const model =
     models.find((candidate) => candidate.id === modelId) ??
@@ -374,5 +373,6 @@ export function resolveModelProvider(
   if (!provider) {
     return undefined;
   }
-  return { provider, model };
+  // The catalog is shared; the caller gets a model of its own.
+  return { provider, model: copyPlainData(model, new Map(), false) as ConfiguredModel };
 }

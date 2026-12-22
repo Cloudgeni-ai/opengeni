@@ -28,6 +28,7 @@ import {
   XAI_SUBSCRIPTION_PROXY_BASE_URL,
 } from "@opengeni/xai-subscription";
 import { z } from "zod";
+import { memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
 import { usableDeploymentSecret } from "../settings/secret-values";
 import {
@@ -117,6 +118,10 @@ export function configuredProviders(
   return [builtin, ...registry];
 }
 
+export function parseCodexCatalogModels(raw: string): z.infer<typeof CodexCatalogModelSchema>[] {
+  return z.array(CodexCatalogModelSchema).parse(JSON.parse(raw));
+}
+
 /**
  * Pure catalog overlay for a workspace whose existing Codex connection seam
  * reports ready. This describes product/provider identity only; it does not
@@ -126,9 +131,7 @@ export function configuredProviders(
 /** Exact upstream slugs of the active Codex catalog (or the built-in fallback list). */
 export function codexUpstreamModelSlugs(settings: Settings): string[] {
   if (settings.resolvedCodexModelsJson === undefined) return [...CODEX_FALLBACK_MODEL_SLUGS];
-  return z
-    .array(CodexCatalogModelSchema)
-    .parse(JSON.parse(settings.resolvedCodexModelsJson))
+  return memoizedSettingsJson(parseCodexCatalogModels, settings.resolvedCodexModelsJson)
     .filter((model) => !model.retired)
     .map((model) => model.upstreamModelId);
 }
@@ -141,9 +144,7 @@ export function withCodexCatalogProvider(settings: Settings): Settings {
   const catalogModels =
     settings.resolvedCodexModelsJson === undefined
       ? undefined
-      : z
-          .array(CodexCatalogModelSchema)
-          .parse(JSON.parse(settings.resolvedCodexModelsJson))
+      : memoizedSettingsJson(parseCodexCatalogModels, settings.resolvedCodexModelsJson)
           .filter((model) => !model.retired)
           .map(({ retired: _retired, ...model }) => model);
   if (catalogModels?.length === 0) return settings;

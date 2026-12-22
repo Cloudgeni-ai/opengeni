@@ -1,10 +1,16 @@
+import { bedrockModelsRevision } from "../bedrock";
 import { configuredRegistryProviders } from "../models/configured-registry";
 import { configuredModelDefinitions } from "../models/live-definitions";
 import type { InternalRegistryProvider } from "../models/provider-registry-schema";
 import { normalizeModelPricingSchedule } from "../models/registry-normalization";
 import { splitCsv, uniqueValues } from "../settings/env-values";
 import type { Settings } from "../settings/schema";
-import { type ModelPricingScheduleV1, parseModelPricingJson } from "./pricing-schemas";
+import { derivedFromSettings } from "../settings-derived";
+import {
+  type ModelPricingScheduleV1,
+  type ModelPricingSchedules,
+  parseModelPricingJson,
+} from "./pricing-schemas";
 import { defaultModelPricing } from "./reviewed-pricing";
 
 export function registryModelsById(
@@ -23,7 +29,10 @@ export function registryModelsById(
  * OPENGENI_MODEL_PRICING_JSON. Explicit entries may be legacy flat prices or a
  * complete schedule, and always replace the lower-precedence schedule.
  */
-export function configuredModelPricingSchedules(
+export const configuredModelPricingSchedules: (settings: Settings) => ModelPricingSchedules =
+  derivedFromSettings(deriveConfiguredModelPricingSchedules, bedrockModelsRevision);
+
+function deriveConfiguredModelPricingSchedules(
   settings: Settings,
 ): Record<string, ModelPricingScheduleV1> {
   const defaults = Object.fromEntries(

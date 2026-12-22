@@ -1,6 +1,6 @@
 import type { Settings } from "../settings/schema";
 import { withClaudeConnectionCatalog } from "./claude-connections";
-import { configuredModels } from "./configured-models";
+import { configuredModels, deriveConfiguredModels } from "./configured-models";
 import { collectingLiveDefinitionProblems, configuredModelDefinitions } from "./live-definitions";
 import {
   CLAUDE_MODEL_DEFINITION_KEY_PREFIX,
@@ -26,11 +26,11 @@ import {
  * connection may add that model later). Catalog upserts and boot refuse a
  * catalog with any.
  */
-export function modelDefinitionProblems(
-  settings: Settings,
-  source: NodeJS.ProcessEnv = process.env,
-): string[] {
-  const { problems } = collectingLiveDefinitionProblems(() => configuredModels(settings, source));
+export function modelDefinitionProblems(settings: Settings): string[] {
+  const { problems } = collectingLiveDefinitionProblems(() =>
+    // Not the shared catalog: only building it reports what it leaves out.
+    deriveConfiguredModels(settings),
+  );
   for (const key of Object.keys(configuredModelDefinitions(settings))) {
     if (!key.startsWith(CLAUDE_MODEL_DEFINITION_KEY_PREFIX)) continue;
     const upstreamModelId = key.slice(CLAUDE_MODEL_DEFINITION_KEY_PREFIX.length);
@@ -158,7 +158,8 @@ function catalogRouteDefinitionProblems(
     },
   ]);
   const { result: added, problems } = collectingLiveDefinitionProblems(() =>
-    configuredModels(candidate)
+    // Built here for the same reason as in modelDefinitionProblems.
+    deriveConfiguredModels(candidate)
       .map((configured) => configured.id)
       .filter((id) => !existing.has(id)),
   );

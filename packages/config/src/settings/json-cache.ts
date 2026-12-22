@@ -46,7 +46,11 @@ const NOT_PLAIN_DATA: unique symbol = Symbol("not plain data");
  * instance, accessor, function, symbol, sparse array); a value that passed
  * the check once and was never handed out is copied without it.
  */
-function copyPlainData(value: unknown, copies: Map<object, unknown>, check: boolean): unknown {
+export function copyPlainData(
+  value: unknown,
+  copies: Map<object, unknown>,
+  check: boolean,
+): unknown {
   if (typeof value === "function" || typeof value === "symbol") return NOT_PLAIN_DATA;
   if (typeof value !== "object" || value === null) return value;
   const known = copies.get(value);

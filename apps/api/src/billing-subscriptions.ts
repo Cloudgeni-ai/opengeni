@@ -107,6 +107,9 @@ export function subscriptionWebhookEvent(event: Stripe.Event): boolean {
   ].includes(event.type);
 }
 
+/** The catalog's optional lookup of an older price: short, and never retried. */
+export const LEGACY_PRICE_LOOKUP = { timeout: 3_000, maxNetworkRetries: 0 } as const;
+
 export class StripeSubscriptions {
   constructor(
     private readonly stripe: Stripe,
@@ -123,12 +126,46 @@ export class StripeSubscriptions {
   async catalog(accountId: string): Promise<BillingSubscriptionCatalog> {
     this.requireEnabled();
     const catalog = await this.store.catalog();
-    return await this.store.locked(accountId, async (tx) => ({
+    const { plan, state } = await this.store.locked(accountId, async (tx) => ({
+      plan: await tx.balance(),
+      state: await tx.state(),
+    }));
+    const subscribed = await this.legacySubscribedPrice(catalog.plans, state);
+    return {
       accountId,
       revision: catalog.revision,
-      plans: catalog.plans.map((plan) => ({ ...plan, selfService: selfServicePlan(plan) })),
-      plan: await tx.balance(),
-    }));
+      plans: catalog.plans.map((entry) => ({ ...entry, selfService: selfServicePlan(entry) })),
+      plan,
+      ...(subscribed === null ? {} : { subscribedMonthlyPriceMicros: subscribed }),
+    };
+  }
+
+  /**
+   * After a price change, existing subscribers stay on a legacy price, so the
+   * plan's current price is not what they pay. Stripe is asked only when the
+   * organization's plan has legacy prices; a failed read shows the plan price.
+   */
+  private async legacySubscribedPrice(
+    plans: SubscriptionPlan[],
+    state: { plan_key: string; stripe_subscription_id: string | null } | null,
+  ): Promise<number | null> {
+    const subscriptionId = state?.stripe_subscription_id;
+    const legacy = plans.find((entry) => entry.key === state?.plan_key)?.legacyStripePriceIds;
+    if (!subscriptionId || !legacy?.length) return null;
+    try {
+      // Optional: a slow Stripe shows the plan price promptly instead of
+      // holding the whole catalog for the client's long timeout and retries.
+      const subscription = await this.stripe.subscriptions.retrieve(
+        subscriptionId,
+        {},
+        LEGACY_PRICE_LOOKUP,
+      );
+      const item = subscription.items.data.length === 1 ? subscription.items.data[0] : undefined;
+      if (!item || !legacy.includes(item.price.id) || item.price.unit_amount === null) return null;
+      return item.price.unit_amount * 10_000;
+    } catch {
+      return null;
+    }
   }
 
   private async paidPlan(key: string) {

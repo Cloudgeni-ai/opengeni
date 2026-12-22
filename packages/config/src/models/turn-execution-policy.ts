@@ -16,10 +16,9 @@ import {
   sameModelId,
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
-import { z } from "zod";
+import { memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
 import { canonicalJson } from "./canonical-json";
-import { CodexCatalogModelSchema } from "./catalog-document";
 import type { ConfiguredModel, ResolvedModelProvider } from "./configured-model";
 import {
   canonicalizeConfiguredModelId,
@@ -28,6 +27,7 @@ import {
 } from "./configured-models";
 import {
   configuredProviders,
+  parseCodexCatalogModels,
   withAntigravitySubscriptionCatalogProvider,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
@@ -101,7 +101,7 @@ export function settingsForAcceptedSubscriptionTurn(
   const models =
     settings.resolvedCodexModelsJson === undefined
       ? []
-      : z.array(CodexCatalogModelSchema).parse(JSON.parse(settings.resolvedCodexModelsJson));
+      : memoizedSettingsJson(parseCodexCatalogModels, settings.resolvedCodexModelsJson);
   const retained = models.find((model) => model.id === parsed.productModelId && model.retired);
   if (!retained) {
     assertTurnExecutionPolicyMatchesConfigV1(settings, parsed, expected);

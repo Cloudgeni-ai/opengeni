@@ -79,7 +79,6 @@ import {
   fileOwnerContextForAgent,
   inProcessFileOwnerContext,
 } from "./file-owner";
-import { assertSessionIsNotImported } from "@opengeni/db";
 import { CODEX_MODEL_ID_PREFIX, isCodexBilledModel } from "@opengeni/codex";
 import {
   currentSiteSessionOrigin,
@@ -308,6 +307,7 @@ import { prepareExternalLinkTurnAdmission } from "../application/external-link-w
 import { externalContinuationCommitAuthorizer } from "../application/external-continuation";
 
 import { recordWorkspaceUsage, requireLimit } from "../billing/limits";
+import { admitPromptModel, requireActiveCustomModelAtCommit } from "./prompt-model-admission";
 import {
   applyInitialSessionUsageLimit,
   requireSessionUsageLimitAllows,
@@ -338,7 +338,6 @@ import {
   isWorkspaceCustomModelId,
   lockActiveCustomModelForAdmission,
   resolveWorkspaceCatalogSettings,
-  workspaceCustomModelReference,
   type WorkspaceCustomModelReference,
 } from "../model-catalog";
 import {
@@ -2191,7 +2190,7 @@ export function assertConfiguredModel(settings: Settings, model: string | null |
 
 /** These routes need the exact turn's frozen personal authority, not a
  * workspace-level prediction made before the message transaction. */
-function requiresAcceptedSubscriptionFunding(model: string): boolean {
+export function requiresAcceptedSubscriptionFunding(model: string): boolean {
   return model.startsWith(CODEX_MODEL_ID_PREFIX) || model.startsWith("antigravity/");
 }
 
@@ -2581,30 +2580,13 @@ export async function postUserMessageTurn(
               mcpCredentialUpdates: input.mcpCredentialUpdates ?? [],
               ...(freshWorkspaceCustomModel
                 ? {
-                    beforeFreshPromptCommit: async (
-                      tx: Database,
-                      { claudeProviderAccountAuthoritySnapshot, claudeAcceptedSource },
-                    ): Promise<void> => {
-                      const reference = workspaceCustomModelReference(
-                        settings,
-                        freshWorkspaceCustomModel,
-                      );
-                      if (!reference) {
-                        throw new Error("workspace custom model reference disappeared");
-                      }
-                      const active = await lockActiveCustomModelForAdmission(tx, {
+                    beforeFreshPromptCommit: (tx: Database, authority) =>
+                      requireActiveCustomModelAtCommit(tx, settings, {
                         accountId,
                         workspaceId,
-                        reference,
-                        claudeAuthority: {
-                          authoritySnapshot: claudeProviderAccountAuthoritySnapshot,
-                          ...(claudeAcceptedSource ? { acceptedSource: claudeAcceptedSource } : {}),
-                        },
-                      });
-                      if (!active) {
-                        throw modelUnavailableHttpException(freshWorkspaceCustomModel);
-                      }
-                    },
+                        model: freshWorkspaceCustomModel,
+                        authority,
+                      }),
                   }
                 : {}),
               controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
@@ -2785,7 +2767,7 @@ export function resolveSessionCreateScope(input: {
   return resolved;
 }
 
-async function resolveWorkspaceModelBoundarySettings(
+export async function resolveWorkspaceModelBoundarySettings(
   deps: Pick<ApiRouteDeps, "db" | "settings" | "catalogSourceSettings">,
   grant: AccessGrant,
   workspaceId: string,
@@ -5321,51 +5303,19 @@ async function acceptSessionUserMessageInFileScope(
     // turn's effective model (a follow-up turn inherits the session's model). A
     // pure read with no side effects.
     const existingSession = await requireSession(db, workspaceId, sessionId);
-    assertSessionIsNotImported(existingSession);
-    // a reached task usage limit refuses a fresh Send/Steer here,
-    // after exact replays returned above and before any queue/interrupt write.
-    await requireSessionUsageLimitAllows(
-      db,
-      { accountId: grant.accountId, workspaceId, sessionId, runtime: true },
-      { sink: deps.observability, boundary: deliveryIsSend(delivery) ? "send" : "steer" },
-    );
-    const settings = await resolveWorkspaceModelBoundarySettings(
-      deps,
+    // Exact replays returned above; no queue or interrupt write has happened.
+    const promptModel = await admitPromptModel(deps, {
       grant,
+      authorization: input.authorization,
       workspaceId,
-      [input.model ?? existingSession.model],
-      existingSession.model,
-    );
-    if (settings !== deps.settings) {
-      deps = {
-        ...deps,
-        catalogSourceSettings: deps.catalogSourceSettings ?? deps.settings,
-        settings,
-      };
-    }
-    const requestedModel = canonicalConfiguredModel(settings, input.model ?? null) ?? null;
-    const effectiveModel =
-      canonicalConfiguredModel(settings, requestedModel ?? existingSession.model) ?? null;
-    if (effectiveModel === null) {
-      throw new Error("effective follow-up model unexpectedly resolved to null");
-    }
-    await assertWorkspaceModelPolicyAllows(db, settings, workspaceId, requestedModel);
+      session: existingSession,
+      picked: input,
+      billingOrigin,
+      boundary: deliveryIsSend(delivery) ? "send" : "steer",
+    });
+    const { settings, turnExecutionPolicy } = promptModel;
+    deps = promptModel.deps;
     const sessionReasoningEffort = existingSession.reasoningEffort;
-    const effectiveReasoningEffort = input.reasoningEffort ?? sessionReasoningEffort;
-    const sessionLatencyMode = existingSession.latencyMode;
-    const effectiveLatencyMode = input.latencyMode ?? sessionLatencyMode;
-    const turnExecutionPolicy = withDeveloperSetupCredentialRestriction(
-      resolveTurnExecutionPolicyV1(settings, {
-        modelId: effectiveModel,
-        requestedModelId: input.model ?? null,
-        modelSource: input.model == null ? "session" : "explicit",
-        reasoningEffort: effectiveReasoningEffort,
-        reasoningSource: input.reasoningEffort == null ? "session" : "explicit",
-        latencyMode: effectiveLatencyMode,
-        latencyModeSource: input.latencyMode == null ? "session" : "explicit",
-      }),
-      { grant, authorization: input.authorization, trustedMetadata: [existingSession.metadata] },
-    );
     if (composerDraftResources) {
       const acceptedResources = new Set(requestedResources.map((resource) => stableJson(resource)));
       const unacceptedDraftResource = composerDraftResources.find(
@@ -5439,17 +5389,8 @@ async function acceptSessionUserMessageInFileScope(
         }
       }
     }
-    if (!requiresAcceptedSubscriptionFunding(effectiveModel)) {
-      await requireLimit(deps, {
-        accountId: grant.accountId,
-        workspaceId,
-        initiatingHumanSubjectId: initiatingHumanForAllowance(frozenAdmissionInitiator),
-        action: "agent_run:create",
-        quantity: 1,
-        model: effectiveModel,
-        billingOrigin,
-      });
-    }
+    const initiatingHumanSubjectId = initiatingHumanForAllowance(frozenAdmissionInitiator);
+    await promptModel.requireFunding(initiatingHumanSubjectId);
     if (requestedResources.some((resource) => resource.kind === "file") && !objectStorage) {
       throw new HTTPException(503, {
         message: "object storage is not configured",
@@ -5668,20 +5609,11 @@ async function acceptSessionUserMessageInFileScope(
           });
         // The prompt transaction has frozen the exact authority at this
         // point. A refusal rolls back both prompt and receipt atomically.
-        if (requiresAcceptedSubscriptionFunding(effectiveModel))
-          await requireLimit(
-            { ...deps, db: tx },
-            {
-              accountId: grant.accountId,
-              workspaceId,
-              initiatingHumanSubjectId: initiatingHumanForAllowance(frozenAdmissionInitiator),
-              action: "agent_run:create",
-              quantity: 1,
-              model: effectiveModel,
-              billingOrigin,
-              acceptedTurn: { sessionId, turnId },
-            },
-          );
+        await promptModel.requireAcceptedFunding(
+          tx,
+          { sessionId, turnId },
+          initiatingHumanSubjectId,
+        );
       },
       ...(input.personalResourceAttachment
         ? { personalResourceAttachment: input.personalResourceAttachment }

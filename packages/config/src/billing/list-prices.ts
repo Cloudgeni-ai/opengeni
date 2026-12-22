@@ -1,4 +1,5 @@
 import { type ConnectedModelAzureDeployment, directModelConnectionSpec } from "@opengeni/contracts";
+import { bedrockModelsRevision } from "../bedrock";
 import { DEFAULT_OPENROUTER_MODEL_ID } from "../defaults";
 import { builtinProviderId, isDirectOpenAiApiBaseUrl } from "../models/builtin-models";
 import type { ConfiguredModel, ResolvedModelProvider } from "../models/configured-model";
@@ -30,6 +31,7 @@ import type {
 import { normalizeModelPricingSchedule } from "../models/registry-normalization";
 import { OPENGENI_GATEWAY_MODELS } from "../models/reviewed-gateway-models";
 import type { Settings } from "../settings/schema";
+import { derivedFromSettings } from "../settings-derived";
 import {
   azureDeploymentPriceBps,
   connectedAzureDeploymentType,
@@ -44,6 +46,7 @@ import { configuredModelPricingSchedules, registryModelsById } from "./pricing-s
 import {
   type ModelPricing,
   type ModelPricingScheduleV1,
+  type ModelPricingSchedules,
   parseModelPricingJson,
 } from "./pricing-schemas";
 import {
@@ -59,10 +62,13 @@ import { servedModelPricingSchedules, withAzureDeploymentPricing } from "./serve
  * an accepted turn's frozen execution-definition hash or payer classification.
  * Inline registry and explicit product-ID prices always win over projections.
  */
-export function configuredModelListPricingSchedules(
+export const configuredModelListPricingSchedules: (settings: Settings) => ModelPricingSchedules =
+  derivedFromSettings(deriveConfiguredModelListPricingSchedules, bedrockModelsRevision);
+
+function deriveConfiguredModelListPricingSchedules(
   settings: Settings,
 ): Record<string, ModelPricingScheduleV1> {
-  const prices = configuredModelPricingSchedules(settings);
+  const prices = { ...configuredModelPricingSchedules(settings) };
   const configured = Object.fromEntries(
     Object.entries(parseModelPricingJson(settings.modelPricingJson)).map(([model, pricing]) => [
       model,

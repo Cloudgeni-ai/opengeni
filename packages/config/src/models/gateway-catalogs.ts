@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ModelPricingScheduleV1 } from "../billing/pricing-schemas";
+import { memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
 import { GatewayCatalogModel, OpenRouterCatalogModel, OpperCatalogModel } from "./catalog-document";
 import type { ConfiguredModel } from "./configured-model";
@@ -62,9 +63,13 @@ function defaultGatewayCatalogModels(): GatewayCatalogModel[] {
   ].map((model) => GatewayCatalogModel.parse(model));
 }
 
+function parseGatewayCatalogModels(raw: string): GatewayCatalogModel[] {
+  return z.array(GatewayCatalogModel).parse(JSON.parse(raw));
+}
+
 export function configuredGatewayCatalogModels(settings: Settings): GatewayCatalogModel[] {
   if (settings.resolvedGatewayModelsJson !== undefined) {
-    return z.array(GatewayCatalogModel).parse(JSON.parse(settings.resolvedGatewayModelsJson));
+    return memoizedSettingsJson(parseGatewayCatalogModels, settings.resolvedGatewayModelsJson);
   }
   const override = codeModeManagedModels(settings).gatewayModels;
   if (override) return override.map((model) => GatewayCatalogModel.parse(model));
@@ -84,9 +89,16 @@ export function configuredGatewayOrganizationProductModelIds(settings: Settings)
   return [];
 }
 
+function parseOpenRouterCatalogModels(raw: string): OpenRouterCatalogModel[] {
+  return z.array(OpenRouterCatalogModel).parse(JSON.parse(raw));
+}
+
 export function configuredOpenRouterCatalogModels(settings: Settings): OpenRouterCatalogModel[] {
   if (settings.resolvedOpenRouterModelsJson !== undefined) {
-    return z.array(OpenRouterCatalogModel).parse(JSON.parse(settings.resolvedOpenRouterModelsJson));
+    return memoizedSettingsJson(
+      parseOpenRouterCatalogModels,
+      settings.resolvedOpenRouterModelsJson,
+    );
   }
   const override = codeModeManagedModels(settings).openrouterModels;
   if (override) return override.map((model) => OpenRouterCatalogModel.parse(model));
@@ -116,6 +128,10 @@ export function configuredOpenRouterOrganizationProductModelIds(settings: Settin
   return [];
 }
 
+function parseOpperCatalogModels(raw: string): OpperCatalogModel[] {
+  return z.array(OpperCatalogModel).parse(JSON.parse(raw));
+}
+
 /**
  * Deployment Opper membership. A resolved database catalog document is the
  * sole authority in database mode; OPENGENI_MANAGED_MODELS_JSON `opperModels`
@@ -124,7 +140,7 @@ export function configuredOpenRouterOrganizationProductModelIds(settings: Settin
  */
 export function configuredOpperCatalogModels(settings: Settings): OpperCatalogModel[] {
   if (settings.resolvedOpperModelsJson !== undefined) {
-    return z.array(OpperCatalogModel).parse(JSON.parse(settings.resolvedOpperModelsJson));
+    return memoizedSettingsJson(parseOpperCatalogModels, settings.resolvedOpperModelsJson);
   }
   const override = codeModeManagedModels(settings).opperModels;
   if (override) return override.map((model) => OpperCatalogModel.parse(model));

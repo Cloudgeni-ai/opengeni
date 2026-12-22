@@ -1,7 +1,9 @@
+import { bedrockModelsRevision } from "../bedrock";
 import type { ConfiguredModel } from "../models/configured-model";
 import { configuredModels } from "../models/configured-models";
 import { configuredProviders } from "../models/configured-providers";
 import type { Settings } from "../settings/schema";
+import { derivedFromSettings } from "../settings-derived";
 import {
   type AzureCatalogueBasis,
   azureDeploymentPriceBps,
@@ -9,7 +11,11 @@ import {
   scaledModelPricingSchedule,
 } from "./azure-pricing";
 import { configuredModelPricingSchedules, registryModelsById } from "./pricing-schedules";
-import { type ModelPricingScheduleV1, parseModelPricingJson } from "./pricing-schemas";
+import {
+  type ModelPricingScheduleV1,
+  type ModelPricingSchedules,
+  parseModelPricingJson,
+} from "./pricing-schemas";
 import { defaultModelPricing } from "./reviewed-pricing";
 
 /**
@@ -27,7 +33,7 @@ import { defaultModelPricing } from "./reviewed-pricing";
  */
 export function withAzureDeploymentPricing(
   settings: Settings,
-  schedules: Record<string, ModelPricingScheduleV1>,
+  schedules: ModelPricingSchedules,
   catalogueBasis: (model: ConfiguredModel) => AzureCatalogueBasis | null,
 ): Record<string, ModelPricingScheduleV1> {
   const azureProviders = new Set(
@@ -35,7 +41,7 @@ export function withAzureDeploymentPricing(
       .filter((provider) => provider.wireProfile === "azure-openai")
       .map((provider) => provider.id),
   );
-  if (azureProviders.size === 0) return schedules;
+  if (azureProviders.size === 0) return { ...schedules };
   const served = { ...schedules };
   for (const model of configuredModels(settings)) {
     if (!azureProviders.has(model.providerId)) continue;
@@ -58,7 +64,10 @@ export function withAzureDeploymentPricing(
  * `azureDeploymentPriceBps`). `configuredModelPricingSchedules` stays the
  * catalogue/definition view.
  */
-export function servedModelPricingSchedules(
+export const servedModelPricingSchedules: (settings: Settings) => ModelPricingSchedules =
+  derivedFromSettings(deriveServedModelPricingSchedules, bedrockModelsRevision);
+
+function deriveServedModelPricingSchedules(
   settings: Settings,
 ): Record<string, ModelPricingScheduleV1> {
   const schedules = configuredModelPricingSchedules(settings);

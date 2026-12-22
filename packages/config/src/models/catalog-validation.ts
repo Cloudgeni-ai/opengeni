@@ -1,5 +1,4 @@
 import { ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/antigravity-subscription/constants";
-import { z } from "zod";
 import {
   BEDROCK_CHAT_PROVIDER_ID,
   BEDROCK_MODEL_ID_PREFIX,
@@ -9,12 +8,13 @@ import {
 } from "../bedrock";
 import { servedModelPricingSchedules } from "../billing/served-pricing";
 import { splitCsv } from "../settings/env-values";
+import { memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
 import { builtinProviderId } from "./builtin-models";
-import { CodexCatalogModelSchema } from "./catalog-document";
 import type { ConfiguredModel } from "./configured-model";
 import { canonicalizeConfiguredModelId, configuredModels } from "./configured-models";
 import { opperCredentialProblem } from "./connection-roles";
+import { parseCodexCatalogModels } from "./configured-providers";
 import { configuredModelCostPolicy, configuredModelNotes } from "./cost-policy";
 import { modelDefinitionProblems } from "./definition-problems";
 import {
@@ -49,7 +49,7 @@ export function validateModelCatalogSettings(
      */
     refuseInvalidModelDefinitions?: boolean;
   } = {},
-): ConfiguredModel[] {
+): readonly ConfiguredModel[] {
   const costPolicy = configuredModelCostPolicy(settings);
   const notes = configuredModelNotes(settings);
   const registryProviders = parseModelProvidersJson(settings.modelProvidersJson);
@@ -142,7 +142,7 @@ export function validateModelCatalogSettings(
   // Materialize the normalized catalog at boot so canonical product ids,
   // aliases, definition digests, and capability/pricing normalization are
   // validated even when managed billing is disabled.
-  const models = configuredModels(settings, source);
+  const models = configuredModels(settings);
   // Reading skips an invalid live definition with a warning (the compiled
   // one stays). A catalog write that carries one is refused, and so is
   // OPENGENI_MANAGED_MODELS_JSON in code mode: the operator wrote it for
@@ -157,7 +157,7 @@ export function validateModelCatalogSettings(
       ),
     );
   if (refuseInvalidModelDefinitions && definedLive) {
-    const definitionProblems = modelDefinitionProblems(settings, source);
+    const definitionProblems = modelDefinitionProblems(settings);
     if (definitionProblems.length > 0)
       throw new Error(`Invalid live model definitions: ${definitionProblems.join("; ")}`);
   }
@@ -176,7 +176,7 @@ export function validateModelCatalogSettings(
     }
   }
   const defaultCatalogModels =
-    defaultCatalogSettings === settings ? models : configuredModels(defaultCatalogSettings, source);
+    defaultCatalogSettings === settings ? models : configuredModels(defaultCatalogSettings);
   if (models.length === 0 && defaultCatalogModels.length === 0) {
     throw new Error("The resolved model catalog contains no executable models");
   }
@@ -216,9 +216,10 @@ export function validateModelCatalogSettings(
   );
   const noteProductIds = new Set(models.map((model) => model.id));
   if (settings.resolvedCodexModelsJson !== undefined) {
-    for (const model of z
-      .array(CodexCatalogModelSchema)
-      .parse(JSON.parse(settings.resolvedCodexModelsJson))) {
+    for (const model of memoizedSettingsJson(
+      parseCodexCatalogModels,
+      settings.resolvedCodexModelsJson,
+    )) {
       noteProductIds.add(model.id);
     }
   }

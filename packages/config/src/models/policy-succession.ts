@@ -14,8 +14,8 @@ import {
   XAI_SUBSCRIPTION_PROVIDER_ID,
 } from "@opengeni/xai-subscription";
 import { createHash } from "node:crypto";
-import { z } from "zod";
 import { creditBillingActive } from "../billing/credits";
+import { memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
 import {
   GPT63_ASTRA_PREDECESSOR,
@@ -24,10 +24,9 @@ import {
   isBuiltinDirectOpenAi,
 } from "./builtin-models";
 import { canonicalJson } from "./canonical-json";
-import { CodexCatalogModelSchema } from "./catalog-document";
 import type { ConfiguredModel } from "./configured-model";
 import { canonicalizeConfiguredModelId, configuredModels } from "./configured-models";
-import { withCodexCatalogProvider } from "./configured-providers";
+import { parseCodexCatalogModels, withCodexCatalogProvider } from "./configured-providers";
 import { configuredRegistryProviders } from "./configured-registry";
 import { configuredModelCostPolicy } from "./cost-policy";
 import {
@@ -214,10 +213,10 @@ function policyPredecessorGraph(settings: Settings): PolicyPredecessorGraph {
  */
 function policySuccessionSettings(settings: Settings): Settings {
   if (settings.resolvedCodexModelsJson === undefined) return withCodexCatalogProvider(settings);
-  const codexModels = z
-    .array(CodexCatalogModelSchema)
-    .parse(JSON.parse(settings.resolvedCodexModelsJson))
-    .map((model) => ({ ...model, retired: false }));
+  const codexModels = memoizedSettingsJson(
+    parseCodexCatalogModels,
+    settings.resolvedCodexModelsJson,
+  ).map((model) => ({ ...model, retired: false }));
   return withCodexCatalogProvider({
     ...settings,
     modelProvidersJson: JSON.stringify(

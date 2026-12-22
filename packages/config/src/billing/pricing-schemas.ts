@@ -85,3 +85,6 @@ function parseModelPricingJsonOnce(
   }
   return out;
 }
+
+/** Prices by model id, shared by every caller of the same settings. */
+export type ModelPricingSchedules = Readonly<Record<string, ModelPricingScheduleV1>>;
