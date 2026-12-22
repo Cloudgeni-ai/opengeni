@@ -6,6 +6,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskAgentConfig,
 } from "@opengeni/contracts";
+import { moduleSource } from "@opengeni/testing/module-source";
 import { defaultSessionMcpServerIds, resolveSessionToolPolicy } from "@opengeni/core";
 import {
   evaluateIncidentTelemetryPreflight,
@@ -382,9 +383,7 @@ describe("incident telemetry dispatch preflight", () => {
     const dbSource = await Bun.file(
       new URL("../../../packages/db/src/capabilities/mcp-servers.ts", import.meta.url),
     ).text();
-    const integrationSource = await Bun.file(
-      new URL("../../../packages/db/src/capability-integrations.ts", import.meta.url),
-    ).text();
+    const integrationSource = moduleSource("packages/db/src/capability-integrations");
     const preflight = dispatchSource.indexOf("incidentTelemetryPreflightDeclaration(");
     expect(preflight).toBeGreaterThan(0);
     for (const downstream of [

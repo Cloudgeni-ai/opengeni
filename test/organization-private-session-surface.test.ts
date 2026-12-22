@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { moduleSource } from "../packages/testing/src/module-source";
 
 const repo = join(import.meta.dir, "..");
 
@@ -27,7 +28,7 @@ describe("organization private-session product surface", () => {
   });
 
   test("registers exact capability-only database posture and provisioning", async () => {
-    const posture = await readFile(join(repo, "packages/db/src/runtime-posture.ts"), "utf8");
+    const posture = moduleSource("packages/db/src/runtime-posture");
     for (const table of [
       "organization_private_session_setting_events",
       "organization_private_session_settings",
