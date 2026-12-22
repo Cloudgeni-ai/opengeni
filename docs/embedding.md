@@ -442,8 +442,8 @@ The Excel add-in (`apps/web/office`) is the reference `companion` host.
 `SessionApp` calls the Opengeni API directly, so it needs a credential with the
 person's own workspace permissions. `OpenGeniChat` and the session proxy
 (`createSessionProxyHandler`) stay the path for products that must not hand the
-browser a credential; the proxy serves only the conversation routes, so it
-renders the conversation components above.
+browser a credential: the proxy forwards the routes of one fixed workspace, for
+the conversation components above, `SessionListPanel` below and your own calls.
 
 Embedded defaults keep Opengeni's own product choices out of the host's
 product. The Opengeni web app renders its session UI from the same
@@ -490,6 +490,10 @@ import "@opengeni/react/compiled.css";
   from the button in an empty list and after the open chat is deleted. The list
   has no other new-chat button, so your page keeps its own.
 - `sessionHref` gives rows a real address and adds "Copy link".
+- When another person signs in on the same page, create a new client, or remount
+  `OpenGeniProvider` with their id as its `key`. The conversation and the list
+  hold what they have read for as long as `client` and `workspaceId` stay the
+  same, and can't see that your proxy now answers for someone else.
 - The panel fills its container and scrolls. Menus and dialogs open in a layer
   on `document.body`, so a drawer doesn't clip them.
 
@@ -503,7 +507,8 @@ with its own list must forward query strings unchanged (the client rejects a
 page that ignored its filters) and keep the response headers in
 `OPENGENI_BROWSER_RESPONSE_HEADERS`. A refused route never breaks the rest of
 the list. Refused actions stay in the menus, say that they failed and change
-nothing.
+nothing. A `401`, `403` or `404` counts as refused; the list asks again after any
+other failure.
 
 | Route | For | Without it |
 | --- | --- | --- |

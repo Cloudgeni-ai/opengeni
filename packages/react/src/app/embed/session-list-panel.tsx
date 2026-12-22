@@ -16,7 +16,7 @@ import { usePolledValue } from "../../hooks/internal";
 import { useOpenGeni } from "../../session-context";
 import { StandaloneOverlayRoot } from "../../ui/portal-container";
 import { TooltipProvider } from "../../ui/tooltip";
-import { AppContext, type AppContextValue } from "../app-context";
+import { AppContext, useAppContext, type AppContextValue } from "../app-context";
 import { RailProvider } from "../components/rail/rail-context";
 import { SessionList, SessionListSkeleton } from "../components/rail/session-list";
 import { SessionShellSlotsContext } from "../components/rail/session-shell-slots";
@@ -35,6 +35,7 @@ import {
   mergeSessionDetailReadProjection,
   SessionChannelProjectionAuthority,
 } from "../lib/session-pins";
+import { useSessionReadReceipt } from "../lib/session-read-receipt";
 import { requestSessionSearch } from "../lib/session-search-route";
 import { SessionUiFeaturesProvider } from "../lib/session-ui-features";
 import { createSessionUpdates } from "../lib/session-updates";
@@ -74,7 +75,7 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
 const HOST_ORIGIN = "http://embed.invalid";
 const SLOTS = { appsPlacement: "hidden" } as const;
 
-/** Until the page's access is known, or where the host doesn't answer it: nobody, with no grants. */
+/** While the page's access is unknown, or where the host refuses it: nobody, with no grants. */
 const NO_ACCESS: AccessContext = {
   mode: "configured",
   subjectId: "embedded",
@@ -83,6 +84,8 @@ const NO_ACCESS: AccessContext = {
   defaultAccountId: null,
   defaultWorkspaceId: null,
 };
+
+const VIEWER_RETRY_MS = 2_000;
 
 /** What the list, its menus and its search read of the app's state. */
 type ListContext = Pick<
@@ -113,22 +116,38 @@ function sessionIdIn(pathname: string): string | null {
   return match ? decodeURIComponent(match[1]!) : null;
 }
 
-/** Who is looking and at which workspace; undefined until both settle, defaults where refused. */
+/** The page's proxy or the API said no; anything else may work a moment later. */
+function isRefusal(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
+/**
+ * Who is looking and at which workspace; undefined until both answered once. The
+ * list shows what it can without them, and asks again unless it was refused.
+ */
 function useViewer(client: ChatClient, workspaceId: string) {
   const [viewer, setViewer] = useState<{ access: AccessContext; workspaces: Workspace[] }>();
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      client.getAccessContext().catch(() => NO_ACCESS),
-      client.getWorkspace(workspaceId).then(
-        (workspace) => [workspace],
-        () => [],
-      ),
-    ]).then(([access, workspaces]) => {
-      if (active) setViewer({ access, workspaces });
-    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async (delay: number) => {
+      const [access, workspace] = await Promise.allSettled([
+        client.getAccessContext(),
+        client.getWorkspace(workspaceId),
+      ]);
+      if (!active) return;
+      setViewer({
+        access: access.status === "fulfilled" ? access.value : NO_ACCESS,
+        workspaces: workspace.status === "fulfilled" ? [workspace.value] : [],
+      });
+      if ([access, workspace].some((read) => read.status === "rejected" && !isRefusal(read.reason)))
+        timer = setTimeout(() => void load(Math.min(delay * 2, 60_000)), delay);
+    };
+    void load(VIEWER_RETRY_MS);
     return () => {
       active = false;
+      clearTimeout(timer);
     };
   }, [client, workspaceId]);
   return viewer;
@@ -170,8 +189,13 @@ function useOpenSession(
   return [session?.id === sessionId ? session : null, setSession] as const;
 }
 
-/** The open chat is read while the page is in front, as on the app's own chat page. */
-function useReadOpenSession(client: ChatClient, session: ChatSession | null) {
+/**
+ * The open chat is read while the page is in front, as on the app's own chat
+ * page. Mounted per opened chat, so opening it again reads it again.
+ */
+function ReadOpenSession(props: { session: ChatSession | null }) {
+  const { session } = props;
+  const { client, captureWorkspaceInvocation, ownsWorkspaceInvocation } = useAppContext();
   const [foreground, setForeground] = useState(false);
   useEffect(() => {
     const read = () => setForeground(document.visibilityState === "visible" && document.hasFocus());
@@ -185,30 +209,32 @@ function useReadOpenSession(client: ChatClient, session: ChatSession | null) {
       document.removeEventListener("visibilitychange", read);
     };
   }, []);
-  // One receipt per chat and event, so "Mark as unread" on the open chat stays.
-  const acknowledged = useRef<string | null>(null);
+  const frontier = session ? sessionReadProjectionKey(session.id, session.lastSequence) : null;
+  // What the person already saw as read here stays theirs to mark as unread.
+  const [seen, setSeen] = useState<string | null>(null);
   useEffect(() => {
-    if (
-      !session ||
-      !shouldAcknowledgeActiveSession({
-        activeSessionId: session.id,
-        workspaceId: session.workspaceId,
+    if (foreground && session && !session.unread) setSeen(frontier);
+  }, [foreground, frontier, session]);
+  useSessionReadReceipt({
+    client,
+    workspaceId: session?.workspaceId ?? "",
+    sessionId: session?.id ?? null,
+    frontier,
+    throughSequence: session?.lastSequence ?? 0,
+    eligible:
+      seen !== frontier &&
+      shouldAcknowledgeActiveSession({
+        activeSessionId: session?.id ?? null,
+        workspaceId: session?.workspaceId ?? "",
         session,
         documentVisible: foreground,
         windowFocused: foreground,
-      })
-    )
-      return;
-    const key = sessionReadProjectionKey(session.id, session.lastSequence);
-    if (acknowledged.current === key) return;
-    acknowledged.current = key;
-    void client
-      .updateSessionAttention(session.workspaceId, session.id, {
-        unread: false,
-        acknowledgedThroughSequence: session.lastSequence,
-      })
-      .then(notifySessionAttentionChanged, () => undefined);
-  }, [client, foreground, session]);
+      }),
+    captureWorkspaceInvocation,
+    ownsWorkspaceInvocation,
+    onRead: notifySessionAttentionChanged,
+  });
+  return null;
 }
 
 function PanelRoot(props: {
@@ -258,7 +284,6 @@ function PanelList(props: {
   const viewer = useViewer(client, workspaceId);
   const [authority] = useState(() => new SessionChannelProjectionAuthority());
   const [session, setSession] = useOpenSession(client, workspaceId, sessionId, authority);
-  useReadOpenSession(client, session);
   // The list's search button opens the app's command menu; here, chat search.
   useEffect(() => {
     const open = () => requestSessionSearch(events, workspaceId);
@@ -274,13 +299,19 @@ function PanelList(props: {
       invocation.active = false;
     };
   }, [invocation]);
+  const requests = useMemo(
+    () => ({
+      captureWorkspaceInvocation: () => invocation,
+      ownsWorkspaceInvocation: () => invocation.active,
+    }),
+    [invocation],
+  );
   const context = useMemo<ListContext>(() => {
     const base = {
       client: client as AppContextValue["client"],
       session,
       setSession,
-      captureWorkspaceInvocation: () => invocation,
-      ownsWorkspaceInvocation: () => invocation.active,
+      ...requests,
     };
     return {
       ...base,
@@ -293,10 +324,11 @@ function PanelList(props: {
       resetSessionView: () => undefined,
       sessionChannelProjectionAuthority: authority,
     };
-  }, [authority, client, invocation, session, setSession, viewer]);
+  }, [authority, client, requests, session, setSession, viewer]);
   if (!viewer) return <SessionListSkeleton />;
   return (
     <AppContext.Provider value={context as AppContextValue}>
+      {sessionId ? <ReadOpenSession key={sessionId} session={session} /> : null}
       <SessionShellSlotsContext.Provider value={SLOTS}>
         <RailProvider workspaceId={workspaceId}>
           <SessionList />
@@ -377,7 +409,8 @@ function newSessionRequest(location: NavigationLocation): { channelId?: string |
 /**
  * The standard Opengeni chat list: search, projects, pins, unread and running
  * state, rename, archive. Render it under the page's `<OpenGeniProvider>`,
- * beside your own conversation.
+ * beside your own conversation. It shows one person's chats: for another person,
+ * give the provider a new `client`, or remount the provider with a `key`.
  */
 export function SessionListPanel(props: SessionListPanelProps) {
   const context = useOpenGeni();

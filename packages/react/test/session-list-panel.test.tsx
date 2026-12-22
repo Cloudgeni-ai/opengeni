@@ -220,6 +220,49 @@ describe("the open chat", () => {
     expect(receipts()).toHaveLength(3);
   });
 
+  test("is read again when it is opened again, and stays unread when marked so", async () => {
+    const api = createSessionListApi();
+    const receipts = () =>
+      api.bodies.filter((entry) => entry.route.endsWith("/attention") && !entry.body.unread);
+    const panel = await mountPanel(api, { sessionId: LIST_CHATS.open });
+    expect(receipts()).toHaveLength(1);
+    for (const away of [null, LIST_CHATS.old]) {
+      const before = receipts().length;
+      await panel.rerender({ sessionId: away });
+      await pressInRowMenu("Double charge on an order", "Mark as unread");
+      expect(label(LIST_CHATS.open)).toContain("unread");
+      await panel.rerender({ sessionId: LIST_CHATS.open });
+      expect(receipts()).toHaveLength(before + 1);
+      expect(label(LIST_CHATS.open)).not.toContain("unread");
+    }
+    // Opened as read, so no receipt came first: marking it unread still holds.
+    await panel.rerender({ sessionId: LIST_CHATS.old });
+    const before = receipts().length;
+    await pressInRowMenu("Return policy in plain words", "Mark as unread");
+    await settle(30);
+    expect(api.chat(LIST_CHATS.old)!.unread).toBe(true);
+    expect(receipts()).toHaveLength(before);
+  });
+
+  test("a failed receipt is sent once more, then again when the page is back in front", async () => {
+    let failing = true;
+    const api = createSessionListApi({
+      fail: (request) => failing && request.endsWith("/attention"),
+    });
+    const sent = () => api.requests.filter((entry) => entry.endsWith("/attention")).length;
+    await mountPanel(api, { sessionId: LIST_CHATS.open });
+    expect(sent()).toBe(2);
+    expect(api.chat(LIST_CHATS.open)!.unread).toBe(true);
+    failing = false;
+    inFront = false;
+    await actRun(() => window.dispatchEvent(new Event("blur")));
+    inFront = true;
+    await actRun(() => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(sent()).toBe(3);
+    expect(api.chat(LIST_CHATS.open)!.unread).toBe(false);
+  });
+
   test("stays unread behind another window", async () => {
     inFront = false;
     const api = createSessionListApi();
@@ -396,6 +439,25 @@ describe("a proxy that allows fewer routes", () => {
     expect(label(LIST_CHATS.colleague)).not.toContain("Jonas Lind");
     expect(document.querySelector('[aria-label="New website"]')).toBeNull();
     expect(row(LIST_CHATS.project)).not.toBeNull();
+  });
+
+  test("a failed look at who is asking is repeated; a refused one is not", async () => {
+    let failing = true;
+    const access = "GET /v1/access/me";
+    const api = createSessionListApi({ fail: (request) => failing && request === access });
+    await mountPanel(api);
+    expect(row(LIST_CHATS.old)).not.toBeNull();
+    expect(rowMenu(LIST_CHATS.old)).not.toContain("Archive");
+    failing = false;
+    await settle(100);
+    expect(rowMenu(LIST_CHATS.old)).toContain("Archive");
+    await view!.unmount();
+
+    const refused = createSessionListApi({ refuse: (request) => request === access });
+    await mountPanel(refused);
+    await settle(100);
+    expect(refused.requests.filter((request) => request === access)).toHaveLength(1);
+    expect(rowMenu(LIST_CHATS.old)).not.toContain("Archive");
   });
 
   test.each(["/session-message-search", "/message-preview", "/events"])(

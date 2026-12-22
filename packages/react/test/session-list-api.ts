@@ -182,10 +182,11 @@ const MEMBERS = [
 
 export type SessionListApi = ReturnType<typeof createSessionListApi>;
 
-/** `refuse` answers matching `METHOD /path` requests with 403, as a narrow host proxy would. */
+/** `refuse` answers matching `METHOD /path` requests with 403, as a narrow host proxy would; `fail` with a 500. */
 export function createSessionListApi(
   options: {
     refuse?: (request: string) => boolean;
+    fail?: (request: string) => boolean;
     empty?: boolean;
     events?: (sessionId: string) => SessionEvent[];
   } = {},
@@ -383,6 +384,7 @@ export function createSessionListApi(
         headers: { "content-type": "application/json" },
       });
     if (options.refuse?.(request)) return json({ error: "Forbidden", code: "FORBIDDEN" }, 403);
+    if (options.fail?.(request)) return json({ error: "Failed", code: "INTERNAL_ERROR" }, 500);
     if (request === "GET /v1/workspaces/:workspace/live-events/stream") {
       let open: ReadableStreamDefaultController<Uint8Array>;
       const stream = new ReadableStream<Uint8Array>({
