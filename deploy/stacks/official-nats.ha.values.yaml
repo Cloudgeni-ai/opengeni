@@ -33,7 +33,8 @@
 #    are watched, not leafnode or gateway links.
 #  - OPENGENI_NATS_CLUSTER_SIZE=3 on the API and workers (app chart value
 #    config.OPENGENI_NATS_CLUSTER_SIZE: "3"), so every process notices a
-#    missing route, including one that starts while it is missing.
+#    missing route, including one that starts while it is missing. Roll it
+#    out before step 1; an unclustered server ignores it.
 #
 # Turn it on in two steps (docs/deployment.md, "Clustered NATS"): first with
 # --set config.cluster.replicas=1, which restarts the one server once, as in

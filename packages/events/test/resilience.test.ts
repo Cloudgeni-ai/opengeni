@@ -516,7 +516,7 @@ describe("a cluster route change recovers like a reconnect", () => {
     expect(fixture.causes).toEqual([]);
   });
 
-  test("a configured cluster size catches up from the start and ignores a passing extra server", async () => {
+  test("a configured cluster size catches up from the start and never gives up", async () => {
     const THREE = ["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222"];
     const partitions = (fixture: { causes: string[] }) =>
       fixture.causes.filter((cause) => cause === "partition").length;
@@ -544,16 +544,18 @@ describe("a cluster route change recovers like a reconnect", () => {
     );
     await lasting.bus.close();
 
-    // A fourth server seen briefly (old and new pod during a replacement)
-    // doesn't make a healthy three-server cluster look partitioned.
-    const sized = await routeBus(
-      { cluster: "opengeni", connect_urls: [...THREE, "10.0.0.4:4222"] },
+    // Servers advertising two addresses each: the most seen still counts, so
+    // a configured size can't hide a lost server.
+    const doubled = await routeBus(
+      {
+        cluster: "opengeni",
+        connect_urls: [...THREE, "[fd00::1]:4222", "[fd00::2]:4222", "[fd00::3]:4222"],
+      },
       { partitionMs: 10, clusterSize: 3 },
     );
-    await sized.advertise(THREE);
-    await Bun.sleep(80);
-    expect(partitions(sized)).toBe(0);
-    await sized.bus.close();
+    await doubled.advertise(["10.0.0.1:4222", "10.0.0.2:4222", "[fd00::1]:4222", "[fd00::2]:4222"]);
+    await waitFor(() => partitions(doubled) >= 2);
+    await doubled.bus.close();
   });
 
   test("a reconnect to a server still missing peers keeps catching up", async () => {

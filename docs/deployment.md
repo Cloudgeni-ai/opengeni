@@ -4925,15 +4925,16 @@ backing off while a route keeps flapping), and once more after a reconnect,
 when the servers have exchanged subscriptions. Each API process runs at most 8
 catch-up reads at once, so the wave leaves database connections for requests.
 While the connected server advertises fewer servers than
-`OPENGENI_NATS_CLUSTER_SIZE`, the process catches up until they return: every
-15 to 30 seconds at first, then less often, down to every 2 to 4 minutes. Set
-`OPENGENI_NATS_CLUSTER_SIZE=3` on the API and workers with the overlay (for
-example `config.OPENGENI_NATS_CLUSTER_SIZE: "3"` in the app chart). Without
-it a process compares with the most servers it has seen, so one that starts or
-reconnects while a route is down doesn't notice, and after 40 catch-ups (one
-to two hours) it takes the missing servers as removed. The overlay has each
-server advertise one address, its pod IP, so the count is of servers even on
-dual-stack nodes.
+`OPENGENI_NATS_CLUSTER_SIZE` (or than it has seen it advertise), the process
+catches up until they return: every 15 to 30 seconds at first, then less
+often, down to every 2 to 4 minutes. Set `OPENGENI_NATS_CLUSTER_SIZE=3` on the
+API and workers with the overlay (for example
+`config.OPENGENI_NATS_CLUSTER_SIZE: "3"` in the app chart), in an app rollout
+before step 1 below: it has no effect on an unclustered server. Without it a
+process that starts or reconnects while a route is down doesn't notice, and
+servers missing below the most seen are taken as removed after 40 catch-ups
+(one to two hours). The overlay has each server advertise one address, its
+pod IP, so the count is of servers even on dual-stack nodes.
 Leafnode and gateway links are not watched; only routes within one cluster
 are.
 
