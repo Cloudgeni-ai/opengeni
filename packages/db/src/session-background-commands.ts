@@ -21,6 +21,7 @@ import {
 import type { Database, SessionActivityDatabase } from "./database";
 import { withRlsContext, withSessionActivityRlsContext } from "./database";
 import * as schema from "./schema";
+import { anyOf } from "./sql-arrays";
 import { lockSessionEventWriteRows } from "./session-control";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import { commandOutputClientEventIdPrefix } from "./session-command-output";
@@ -623,7 +624,7 @@ export async function backgroundCommandActivityForSessions(
         .where(
           and(
             eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
-            inArray(schema.sessionBackgroundCommands.sessionId, input.sessionIds),
+            anyOf(schema.sessionBackgroundCommands.sessionId, input.sessionIds),
             inArray(schema.sessionBackgroundCommands.state, ["running", "stopping"]),
             visibleBackgroundCommand,
           ),

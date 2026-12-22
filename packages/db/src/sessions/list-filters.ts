@@ -237,14 +237,15 @@ export function sessionFilters(
         : sql`${schema.sessions.siteAccessRootId} is null`,
     );
   }
-  // A chat is archived for everyone, and its sub-chats with it.
-  const archivedRoot = sql`exists (
-    select 1
+  // A chat is archived for everyone, and its sub-chats with it. A scalar read
+  // looks the root up by key for each chat; as EXISTS, a plan for the average
+  // workspace reread all of a large one's archived chats for each.
+  const archivedRoot = sql`coalesce((
+    select ${sessionArchivedSql(sql`archive_root`)}
     from ${schema.sessions} archive_root
     where archive_root.workspace_id = ${schema.sessions.workspaceId}
       and archive_root.id = ${schema.sessions.rootSessionId}
-      and ${sessionArchivedSql(sql`archive_root`)}
-  )`;
+  ), false)`;
   const archiveStatus = options.archiveStatus ?? (options.archivedOnly ? "archived" : "active");
   if (archiveStatus !== "all") {
     filters.push(archiveStatus === "archived" ? archivedRoot : sql`not (${archivedRoot})`);
