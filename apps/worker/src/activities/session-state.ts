@@ -282,6 +282,7 @@ export function createSessionStateActivities(
             : {}),
           reason: input.preClaimFailure.reason,
           sqlState: input.preClaimFailure.sqlState ?? null,
+          ...(input.preClaimFailure.turnIds ? { turnIds: input.preClaimFailure.turnIds } : {}),
         });
         await publishDurableSessionEventsFn(
           bus,

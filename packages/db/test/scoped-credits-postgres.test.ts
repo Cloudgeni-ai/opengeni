@@ -6,10 +6,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { CreditPromotionPolicy } from "@opengeni/config";
 import { sql } from "drizzle-orm";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 import {
   applyCreditDebitAfterUse,
   applyCreditLedgerEntry,

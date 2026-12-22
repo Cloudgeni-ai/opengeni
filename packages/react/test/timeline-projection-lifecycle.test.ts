@@ -768,6 +768,63 @@ describe("projection lifecycle audit regressions", () => {
     expect(items.filter((item) => item.kind === "agent-message")).toHaveLength(1);
     expect(items.some((item) => item.kind === "turn-end" && item.turnId === "steer-1")).toBe(false);
   });
+  test("a refused Steer a newer one read keeps its place and gets no turn of its own", () => {
+    const items = buildTimeline(englishText, [
+      event(1, "user.message", { text: "Refused", routing: "accepted_for_steering" }, "refused"),
+      event(2, "session.status.changed", { status: "requires_action", code: "admission_blocked" }),
+      event(3, "user.message", { text: "Newest", routing: "accepted_for_steering" }, "newest"),
+      event(
+        4,
+        "turn.superseded",
+        { reason: "steer", targetTurnId: "newest", beforeAttempt: true },
+        "refused",
+      ),
+      event(5, "turn.started", {}, "newest"),
+      event(
+        6,
+        "agent.message.completed",
+        { messageId: "answer", phase: "final_answer", text: "Done." },
+        "newest",
+      ),
+      event(7, "turn.completed", {}, "newest"),
+    ]);
+    expect(
+      items.flatMap((item) =>
+        item.kind === "user-message" || item.kind === "agent-message" ? [item.text] : [],
+      ),
+    ).toEqual(["Refused", "Newest", "Done."]);
+    expect(items.some((item) => item.kind === "turn-end" && item.turnId === "refused")).toBe(false);
+  });
+  test.each([
+    // A Steer is drawn in the chat when it is sent, and stays there.
+    { routing: "accepted_for_steering", shown: ["Withdrawn", "Newest"] },
+    // An ordinary queued message is only drawn once a turn reads it.
+    { routing: "queued", shown: ["Newest"] },
+  ])("a withdrawn message ($routing) shows no run, answer or interruption", (row) => {
+    const items = buildTimeline(englishText, [
+      event(1, "user.message", { text: "Withdrawn", routing: row.routing }, "left"),
+      event(
+        2,
+        "turn.queued",
+        { turnId: "left", triggerEventId: "lifecycle-1", routing: row.routing },
+        "left",
+      ),
+      event(3, "user.message", { text: "Newest", routing: "accepted_for_steering" }, "newest"),
+      event(
+        4,
+        "session.queue.changed",
+        { operation: "delete", queueVersion: 2, turnId: "left", reason: "authority_changed" },
+        "left",
+      ),
+      event(5, "turn.started", {}, "newest"),
+      event(6, "turn.completed", {}, "newest"),
+    ]);
+    expect(items.map((item) => (item.kind === "user-message" ? item.text : item.kind))).toEqual([
+      ...row.shown,
+      "turn-end",
+    ]);
+    expect(items.at(-1)).toMatchObject({ kind: "turn-end", turnId: "newest" });
+  });
   test("a partial history retains a real handover's cut-off text without its start", () => {
     const items = buildTimeline(englishText, [
       event(10, "turn.superseded", {

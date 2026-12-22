@@ -15,7 +15,8 @@ import {
   sessionAttemptPendingWritersSql,
   sessionQuiescenceCandidateAttemptIdsSql,
 } from "../session-attempt-writers";
-import { SessionControlInvariantError, evaluateSessionControl } from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { evaluateSessionControl } from "../session-control/effective-control";
 import {
   type SessionInputHold,
   sessionInputHoldTx,

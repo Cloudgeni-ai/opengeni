@@ -126,6 +126,23 @@ const config = defineConfig({
               priority: 22,
             },
             {
+              // Console pages read which pane has focus, but not the chat
+              // actions entry-aware grouping can fold the same helper into.
+              name: "pane-targets",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]pane-(?:targets|scoped-store)\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
+              // The meeting recorder mounts at startup and entry-aware
+              // grouping can fold the icon button in with it, so sign-in loads
+              // a button it never draws. Keep the button and its tooltip apart.
+              name: "icon-button",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/](?:icon-button|tooltip)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
               // The chat route lists the workspace's machines. Settings,
               // schedules and the chat beside a Site read the same hooks, so
               // entry-aware grouping can fold them in with the meeting
@@ -445,7 +462,7 @@ const config = defineConfig({
               // The before-paint scrollbar entry is eager too; its shared probe
               // remains in the higher-priority ui-runtime group.
               name: "startup-sdk-runtime",
-              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:errors|types|retained-artifacts|interaction|model-display)\.tsx?|packages[\\/]contracts[\\/]src[\\/](?:browser-storage|model-display)\.tsx?|packages[\\/]react[\\/]src[\\/](?:scrollbars|lib[\\/]scrollbars)\.tsx?|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:signup-attribution|analytics-observer|integration-connect-return|secrets-route|composer-launch)\.tsx?|vite[\\/]preload-helper\.js)$/,
+              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:errors|types|retained-artifacts|interaction(?:[\\/][a-z-]+)?|model-display)\.tsx?|packages[\\/]contracts[\\/]src[\\/](?:browser-storage|model-display)\.tsx?|packages[\\/]react[\\/]src[\\/](?:scrollbars|lib[\\/]scrollbars)\.tsx?|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:signup-attribution|analytics-observer|integration-connect-return|secrets-route|composer-launch)\.tsx?|vite[\\/]preload-helper\.js)$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -677,7 +694,7 @@ const config = defineConfig({
               // merging it shares a chunk with the lazy action registry, which
               // a direct chat load then downloads for nothing.
               name: "recording-client",
-              test: /packages[\\/]sdk[\\/]src[\\/](?:recording-live|recording-owner|recordings)\.tsx?$/,
+              test: /packages[\\/]sdk[\\/]src[\\/](?:recording-live|recording-owner|recordings(?:[\\/][a-z-]+)?)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 20,
             },
@@ -738,6 +755,16 @@ const config = defineConfig({
               // page would load it and, through it, the menu primitives.
               name: "dropdown-menu",
               test: /packages[\\/]react[\\/]src[\\/]ui[\\/]dropdown-menu\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The shortcut key caps read the chord table, which shares a
+              // chunk with the command actions. Left to entry-aware merging
+              // they can join a chunk every settings page loads, and Members
+              // or Usage then downloads those actions for nothing.
+              name: "keycaps",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]command-menu[\\/]keycaps\.tsx$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -950,7 +977,7 @@ const config = defineConfig({
               // session graph. Keep these editor-only contracts behind the
               // editable-artifact routes that consume them.
               name: "editable-artifact-contracts",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:document-artifact-(?:commands|query)|presentation-artifact-(?:commands|query)|spreadsheet-artifact-(?:commands|date|query)|editable-artifact-(?:binary|causal-frontier|codec-registry|committed-transaction|live|serialized-commit|versions)|editable-artifacts)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:document-artifact-(?:commands|query)|presentation-artifact-(?:commands(?:[\\/][a-z-]+)?|query)|spreadsheet-artifact-(?:commands|date|query)|editable-artifact-(?:binary|causal-frontier|codec-registry|committed-transaction|live|serialized-commit|versions)|editable-artifacts)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -980,12 +1007,32 @@ const config = defineConfig({
               priority: 5,
             },
             {
+              // The contracts index re-exports its domain modules, whose
+              // schemas read each other while loading. Keep them in one chunk:
+              // split by route, they land in chunks that import each other and
+              // some schemas run before the ones they read. The small
+              // vocabularies beside them would otherwise be a request each.
+              name: "contracts-index",
+              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
+              // Site manifests, tool catalogs and key presets are small leaves
+              // that several lazy routes read at module load. Merged into one
+              // route's chunk, they make the other routes import that route.
+              name: "site-manifest-contracts",
+              test: /packages[\\/]contracts[\\/]src[\\/](?:site-data|site-sql|artifacts|tool-catalog|api-key-presets)\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
               // The contracts index builds its session and scheduled-task
               // schemas from these at load time. Entry-aware merging can fold
               // them into a chunk with SDK read helpers that import the index,
               // a cycle in which the index may read them before they exist.
               name: "agent-config-contracts",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:agent-config|reasoning-effort|vaults)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:agent-config[\\/][a-z-]+|reasoning-effort|vaults)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },

@@ -1472,7 +1472,7 @@ describe("orchestrator fault-injection selection", () => {
       "packages/core/src/workflow-activity-options.ts",
       // Names an orchestrator table.
       "packages/db/src/orchestrator-jobs.ts",
-      "packages/db/src/provision-roles.ts",
+      "packages/db/src/provision-roles/job-queue.ts",
       "packages/db/src/scheduled-task-fire-state.ts",
       // A migration selected by what it touches, not its name.
       "packages/db/drizzle/1894_scheduled_task_fire_state.sql",

@@ -10,7 +10,7 @@ import {
   withWorkspaceRls,
 } from "../database";
 import { assertReadThroughFilesHiddenFromEarlierReleases } from "../file-read-authority";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { mapFile } from "./files";
 
 export type RetainedScreenshotArtifactStatus =

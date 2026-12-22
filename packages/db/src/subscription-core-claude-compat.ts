@@ -23,10 +23,8 @@ import {
   type SubscriptionCoreConnectResult,
   type SubscriptionCoreConnectScope,
 } from "./subscription-core/connections";
-import {
-  SUBSCRIPTION_CORE_CLAUDE,
-  type SubscriptionCoreClaudeCredential,
-} from "./subscription-core-claude-adapter";
+import { SUBSCRIPTION_CORE_CLAUDE } from "./subscription-core-claude-adapter";
+import { type SubscriptionCoreClaudeCredential } from "./subscription-core-claude-quota";
 import { projectSubscriptionCoreClaudeUsage } from "./subscription-core-claude-usage";
 
 export type SubscriptionCoreClaudeScope = "workspace" | "user" | "organization";

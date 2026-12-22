@@ -388,6 +388,7 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
         reason?: unknown;
         retryPolicy?: unknown;
         errorClass?: unknown;
+        turnIds?: unknown;
       }
     | undefined;
   if (
@@ -419,6 +420,9 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
       reason: detail.reason,
       sqlState: detail.sqlState,
       retryPolicy: "explicit_recheck",
+      ...(Array.isArray(detail.turnIds) && detail.turnIds.every((id) => typeof id === "string")
+        ? { turnIds: detail.turnIds }
+        : {}),
     };
   }
   if (disposition !== "retryable" && disposition !== "permanent") return undefined;

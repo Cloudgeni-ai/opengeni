@@ -10,7 +10,7 @@ import {
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture/maintenance-probes";
 
 // Contract: the billing-origin migration runs after main's 1115 creator lock
 // on every database that already applied it (the migrator applies pending

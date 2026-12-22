@@ -3,13 +3,17 @@ import { join } from "node:path";
 import {
   ACTIVITY_REVISION_SEED_ROUTINE,
   evaluateRuntimeDatabasePosture,
+} from "../src/runtime-posture/contract";
+import {
   inspectRuntimeDatabasePosture,
-  MAINTENANCE_PROBE_OWNER_ROUTINES,
   RuntimeDatabasePostureError,
+} from "../src/runtime-posture/inspection";
+import { MAINTENANCE_PROBE_OWNER_ROUTINES } from "../src/runtime-posture/maintenance-probes";
+import {
   type RuntimeDatabasePosture,
   type RuntimeDatabasePostureOptions,
   type RuntimeRoutinePosture,
-} from "../src/runtime-posture";
+} from "../src/runtime-posture/types";
 
 const migrationsDirectory = join(import.meta.dir, "../drizzle");
 const createTablePattern =

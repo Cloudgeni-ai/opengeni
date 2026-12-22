@@ -32,6 +32,7 @@ import {
   waitForSessionInputWithEvent,
   initializeSessionStartAtomically,
   listOutstandingSessionSystemUpdates,
+  listSessionEntriesForSubject,
   listSessionEvents,
   markSessionSystemUpdateOutboxDeliveredInTransaction,
   markSessionWorkflowWakeDelivered,
@@ -2682,7 +2683,24 @@ describe("a sub-agent's question goes to the agent that started it first", () =>
     const stats = await withWorkspaceRls(client.db, grant.workspaceId, (scoped) =>
       sessionTreeStatsForSessions(scoped, grant.workspaceId, [rootId]),
     );
-    return Number(stats.get(rootId)?.attentionDescendants ?? 0);
+    const waiting = Number(stats.get(rootId)?.attentionDescendants ?? 0);
+    // The rail counts the tree once, whether or not this person pinned it.
+    for (const pinned of [true, false]) {
+      await shared.admin`
+        insert into session_pins(account_id, workspace_id, subject_id, session_id, pinned, pinned_at)
+        values (${grant.accountId}, ${grant.workspaceId}, ${grant.subjectId}, ${rootId}::uuid,
+          ${pinned}, ${pinned ? new Date() : null})
+        on conflict (workspace_id, subject_id, session_id)
+          do update set pinned = excluded.pinned, pinned_at = excluded.pinned_at`;
+      const page = await listSessionEntriesForSubject(client.db, grant.workspaceId, {
+        subjectId: grant.subjectId,
+        parentSessionId: null,
+        includeTotals: true,
+        limit: 1,
+      });
+      expect(page.totals?.needsYouCount).toBe(Math.min(waiting, 1));
+    }
+    return waiting;
   }
 
   test("an agent-started worker's question reaches its agent, and the person only after that agent's turn ends without an answer", async () => {
