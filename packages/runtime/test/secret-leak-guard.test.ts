@@ -73,7 +73,7 @@ describe("ledger and matching", () => {
     expect(parseSecretLedger(new SecretLedgerKey("other-secret"), text)).toEqual([]);
   });
 
-  test("diff output maps a match to its file, line and commit", () => {
+  test("diff output maps a match to its file, line and commit", async () => {
     const entries = secretLedgerEntriesFor(key, [resolved("{{secret:Token}}", TOKEN)]);
     const commit = "a".repeat(40);
     const output = [
@@ -95,7 +95,7 @@ describe("ledger and matching", () => {
       "@@ -9,0 +10 @@",
       `+X=${TOKEN}`,
     ].join("\n");
-    expect(readGitLeakScan(output, key, entries)).toEqual([
+    expect(await readGitLeakScan(output, key, entries)).toEqual([
       {
         repository: "/work/repo",
         commit: null,
@@ -129,7 +129,7 @@ describe("ledger and matching", () => {
     expect(parseSecretLedger(one, text)[0]!.hash).toBeLessThan(65_536);
   });
 
-  test("after a server secret rotation, lines written under the retired key are still read", () => {
+  test("after a server secret rotation, lines written under the retired key are still read", async () => {
     const reference = "{{secret:Token}}";
     const retiredKey = secretLedgerKeyFor("retired-server-secret").scoped("workspace-1");
     const written = secretLedgerFile(
@@ -148,11 +148,11 @@ describe("ledger and matching", () => {
     ].join("\n");
     // Without the retired secret the guard can't read the old line at all.
     const currentOnly = secretLedgerKeyFor("current-server-secret").scoped("workspace-1");
-    expect(readGitLeakScan(output, currentOnly, [])).toEqual([]);
+    expect(await readGitLeakScan(output, currentOnly, [])).toEqual([]);
     const rotating = secretLedgerKeyFor(["current-server-secret", "retired-server-secret"]).scoped(
       "workspace-1",
     );
-    expect(readGitLeakScan(output, rotating, [])).toEqual([
+    expect(await readGitLeakScan(output, rotating, [])).toEqual([
       { repository: "/work/repo", commit: null, path: "app.env", line: 1, reference },
     ]);
     // New lines are written under the current key only.
