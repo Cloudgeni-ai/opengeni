@@ -5,7 +5,10 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { sql } from "drizzle-orm";
 import { createApp, passCachedReadinessCheck } from "../src/app";
-import { databaseCatalogSettings, withDatabaseModelCatalog } from "./fixtures/database-model-catalog";
+import {
+  databaseCatalogSettings,
+  withDatabaseModelCatalog,
+} from "./fixtures/database-model-catalog";
 
 // Incident inc-prod-api-readiness-20261222: a webhook burst held every
 // connection of each API replica's shared pool, the readiness probe queued

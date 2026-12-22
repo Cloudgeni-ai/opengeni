@@ -1496,10 +1496,10 @@ describe("concurrent deliveries to one source", () => {
     );
     await claimHolds;
     const delivery = deliver(space, source.id, [event("during", { subject: "deploy-2" })]);
-    let settled = false;
-    void delivery.finally(() => (settled = true));
+    const delivered = { settled: false };
+    void delivery.finally(() => (delivered.settled = true));
     // The delivery reaches the settings row and waits for the claim.
-    for (let waited = 0; waited < 2_000 && !settled; waited += 50) {
+    for (let waited = 0; waited < 2_000 && !delivered.settled; waited += 50) {
       const [waiting] = await shared!.admin<{ count: number }[]>`
         select count(*)::int as count from pg_stat_activity
         where datname = current_database() and wait_event_type = 'Lock'`;
