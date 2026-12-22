@@ -1515,6 +1515,70 @@ describe("concurrent deliveries to one source", () => {
     expect(new Date(due!).getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
   });
 
+  test("an API-funded delivery and a claim lock an automation's rows in the same order", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("first")]);
+    // A claim locks the settings row, then its occurrence's foreign key locks
+    // the task row (as claimEventTriggerDispatch does).
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const claimHolds = new Promise<void>((resolve) => (locked = resolve));
+    const claim = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.transaction(async (tx) => {
+        await tx.execute(
+          sql`select task_id from scheduled_task_event_settings
+            where task_id = ${automation.id} for update`,
+        );
+        locked();
+        await released;
+        await tx.execute(
+          sql`select id from scheduled_tasks where id = ${automation.id} for key share`,
+        );
+      }),
+    );
+    await claimHolds;
+    // The first API-funded delivery also marks the automation as API use.
+    const delivery = recordEventDelivery(client.db, {
+      accountId: space.accountId,
+      workspaceId: space.workspaceId,
+      sourceId: source.id,
+      status: "accepted",
+      reason: null,
+      dedupeKey: `test:${crypto.randomUUID()}`,
+      body: null,
+      bodyBytes: 2,
+      bodySha256: createHash("sha256").update("{}").digest("hex"),
+      headers: {},
+      events: [event("during", { subject: "deploy-2" })],
+      match,
+      settleMs: 0,
+      billingOrigin: "api",
+    });
+    const delivered = { settled: false };
+    void delivery.finally(() => (delivered.settled = true)).catch(() => {});
+    for (let waited = 0; waited < 2_000 && !delivered.settled; waited += 50) {
+      const [waiting] = await shared!.admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      if (waiting!.count > 0) break;
+      await Bun.sleep(50);
+    }
+    release();
+    // Neither side is chosen as a deadlock victim.
+    const [claimed, recorded] = await Promise.allSettled([claim, delivery]);
+    expect(claimed.status).toBe("fulfilled");
+    expect(recorded.status).toBe("fulfilled");
+    const [origin] = await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      rawRows<{ billing_origin: string | null }>(
+        scoped,
+        sql`select billing_origin from scheduled_tasks where id = ${automation.id}::uuid`,
+      ),
+    );
+    expect(origin?.billing_origin).toBe("api");
+  });
+
   test("an earlier due time still moves the automation's due time forward", async () => {
     const space = await workspace();
     const { source, automation } = await armed(space);
