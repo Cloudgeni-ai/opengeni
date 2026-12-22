@@ -871,3 +871,20 @@ physical Git or API operation revalidates the live connection, grant, and
 repository selection before use. Revocation, reconnect generation changes, or
 repository removal therefore stop later calls even when an older task snapshot
 still exists.
+
+When work that no person's message started (an agent's message or Steer, for
+example) runs in a chat with personal repositories and brings no fitting Your
+GitHub of its own, it keeps what the same person gave with their latest message
+in that chat. If they left it out there, it runs without it: nothing older is
+brought back. Scheduled runs keep exactly what their schedule was given.
+
+- The latest message is the newest one they sent, from any surface and as a Send
+  or a Steer, also while it still waits in the queue. Automatic work and messages
+  an agent passed on for them don't count.
+- A message they deleted before it ran doesn't count. One that ended without
+  running for another reason (taken back for an edit or by a Stop, deleted by
+  someone else) is still the latest, but gives no access. A message sent again
+  after an edit counts as sent then.
+- The text a voice call leaves when it ends carries the access from the start of
+  the call. It keeps that access only when their message before it gave it too,
+  or when there is none.

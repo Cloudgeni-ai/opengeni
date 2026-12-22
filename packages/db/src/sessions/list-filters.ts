@@ -128,7 +128,7 @@ export function sessionMineSql(subjectId: string): SQL {
 }
 
 /** Exact partial-index predicate for a prompt a person sent directly. */
-function sessionTurnHumanPromptSql(turn: SQL): SQL {
+export function sessionTurnHumanPromptSql(turn: SQL): SQL {
   return sql`${turn}.initiator_kind = 'subject'
         and ${turn}.source in ('user', 'api')
         and ${turn}.surface is distinct from 'agent'`;

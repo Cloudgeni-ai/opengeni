@@ -62,6 +62,7 @@ import {
 } from "../earlier-messages";
 import { durableUserHistoryItem } from "../history";
 import { sessionInputWaitStateTx } from "../input-wait-state";
+import { sessionTurnHumanPromptSql } from "../list-filters";
 import { sessionMcpServerMetadataForSessions } from "../mcp-servers";
 import { mapSessionWithoutSkills } from "../session-rows";
 import {
@@ -561,6 +562,82 @@ async function resolveCausalHuman({
   return { initiatingHumanSubjectId, causalHumanTurnId, continuedConnectionAccountIntent };
 }
 
+/**
+ * The delegations of the person's latest own message in this chat, as a list
+ * of one, or an empty list when it gives none. Only that message counts: if
+ * they sent it without Your GitHub, nothing older is brought back.
+ *
+ * "Latest" is by when it was sent. `position` is a place in the queue, so a
+ * message sent after a machine turn can have a lower one. A message the person
+ * deleted before it ran does not count. One that ended without running for any
+ * other reason (withdrawn for an edit or by a Stop, sender without access)
+ * still counts as the latest, but gives nothing. The text a voice call leaves
+ * when it ends is written by the server with the access from the call's start,
+ * so it keeps that access only when the message before it gave it as well.
+ */
+async function latestOwnMessageDelegations({
+  tx,
+  workspaceId,
+  sessionId,
+  subjectId,
+}: {
+  tx: ClaimScope["tx"];
+  workspaceId: string;
+  sessionId: string;
+  subjectId: string;
+}): Promise<McpPersonalConnectionDelegation[][]> {
+  const turns = schema.sessionTurns;
+  const callEnd = sql<boolean>`(${turns.metadata} ? 'realtimeTailFlush')`;
+  // At most two rows: the newest message and the newest call end. Reads only
+  // this person's messages here, by session_turns_human_prompt_subject_idx.
+  const newest = await tx
+    .selectDistinctOn([callEnd], {
+      id: turns.id,
+      callEnd,
+      status: turns.status,
+      startedAt: turns.startedAt,
+      createdAt: turns.createdAt,
+      delegations: turns.personalConnectionDelegations,
+    })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        eq(turns.sessionId, sessionId),
+        sessionTurnHumanPromptSql(sql`${turns}`),
+        eq(turns.initiatorSubjectId, subjectId),
+        sql`(${turns.status} = 'cancelled' and ${turns.cancelReason} = 'human_delete'
+          and ${turns.cancelledBy} = ${subjectId} and ${turns.startedAt} is null) is not true`,
+      ),
+    )
+    .orderBy(callEnd, desc(turns.createdAt), desc(turns.id));
+  const given = (row: (typeof newest)[number]): McpPersonalConnectionDelegation[] => {
+    if (!row.startedAt && ["cancelled", "withdrawn_for_edit"].includes(row.status)) return [];
+    // One unreadable old snapshot must not stop this turn starting.
+    try {
+      return parsedPersonalConnectionDelegations(
+        row.delegations,
+        `session_turns:${workspaceId}:${sessionId}:own-github`,
+      );
+    } catch {
+      console.warn(`[session-claim] skipped unreadable Your GitHub snapshot on turn ${row.id}`);
+      return [];
+    }
+  };
+  const message = newest.find((row) => !row.callEnd);
+  const call = newest.find((row) => row.callEnd);
+  if (!call || (message && message.createdAt >= call.createdAt)) {
+    return message ? [given(message)] : [];
+  }
+  const messageGaveGitHub =
+    !message ||
+    given(message).some(
+      (delegation) =>
+        delegation.connectionType === "github_personal" && delegation.ownerSubjectId === subjectId,
+    );
+  return messageGaveGitHub ? [given(call)] : [];
+}
+
 /** Keeps the access to this chat's repositories that the same person gave in their latest message. */
 async function loadOwnGitHubDelegation({
   tx,
@@ -595,37 +672,11 @@ async function loadOwnGitHubDelegation({
           ? initiatingHumanSubjectId
           : null));
   if (ownGitHubSubjectId) {
-    // Only the person's latest own message counts: if they sent it
-    // without Your GitHub, nothing older is brought back.
-    const recent = await tx
-      .select({
-        id: schema.sessionTurns.id,
-        delegations: schema.sessionTurns.personalConnectionDelegations,
-      })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          eq(schema.sessionTurns.sessionId, sessionId),
-          eq(schema.sessionTurns.initiatorKind, "subject"),
-          eq(schema.sessionTurns.initiatingHumanSubjectId, ownGitHubSubjectId),
-        ),
-      )
-      .orderBy(desc(schema.sessionTurns.position))
-      .limit(1);
-    const history = recent.flatMap((row) => {
-      // One unreadable old snapshot must not stop this turn starting.
-      try {
-        return [
-          parsedPersonalConnectionDelegations(
-            row.delegations,
-            `session_turns:${workspaceId}:${sessionId}:own-github`,
-          ),
-        ];
-      } catch {
-        console.warn(`[session-claim] skipped unreadable Your GitHub snapshot on turn ${row.id}`);
-        return [];
-      }
+    const history = await latestOwnMessageDelegations({
+      tx,
+      workspaceId,
+      sessionId,
+      subjectId: ownGitHubSubjectId,
     });
     const own = ownPersonalGitHubDelegation(history, ownGitHubSubjectId, session.resources);
     if (own)
