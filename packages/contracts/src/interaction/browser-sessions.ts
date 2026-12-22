@@ -23,7 +23,7 @@ import {
   boundedOpaqueId,
   boundedUrl,
   opaqueGeneration,
-  sha256Hex,
+  sha256HexText,
 } from "./primitives";
 
 export const BrowserSessionCapabilities = /* @__PURE__ */ defineSchema(() =>
@@ -502,7 +502,7 @@ export const BrowserWorkingCopyAdoption = /* @__PURE__ */ defineSchema(() =>
       operationId: primitives.uuid,
       browserSessionId: primitives.uuid,
       controllerGeneration: opaqueGeneration,
-      manifestDigest: sha256Hex,
+      manifestDigest: sha256HexText,
       phase: z.enum([
         "intent",
         "copied",
@@ -542,7 +542,7 @@ export const BrowserWorkingCopyInspection = /* @__PURE__ */ defineSchema(() =>
       /** Exact digest of the bytes an adoption would take; pass it to adopt. */
       manifest: z
         .object({
-          digest: sha256Hex,
+          digest: sha256HexText,
           entries: primitives.nonnegativeInteger,
           bytes: primitives.nonnegativeInteger,
           /** Controller-owned derived entries left out of the copy (journal
@@ -563,7 +563,7 @@ export const BrowserWorkingCopyInspection = /* @__PURE__ */ defineSchema(() =>
           authorityMatches: primitives.boolean,
           launchedFromCheckpoint: primitives.boolean,
           adoption: z
-            .object({ operationId: primitives.uuid, manifestDigest: sha256Hex })
+            .object({ operationId: primitives.uuid, manifestDigest: sha256HexText })
             .strict()
             .nullable(),
         })
@@ -589,7 +589,7 @@ export const BrowserWorkingCopyAdoptionRequest = /* @__PURE__ */ defineSchema(()
     .object({
       operationId: primitives.uuid,
       /** The manifest digest from an inspection of the exact bytes to adopt. */
-      manifestDigest: sha256Hex,
+      manifestDigest: sha256HexText,
     })
     .strict(),
 );

@@ -940,7 +940,7 @@ by `@opengeni/sdk/model-display`) and `@opengeni/react`'s `ModelName`/`ModelMark
 the one source; the console's `packages/react/src/app/components/model-identity.tsx` adds the
 logo tile and payer hint. The picker merges org- and workspace-connected copies.
 
-Agent configuration: `packages/contracts/src/agent-config.ts`; null configs stay legacy
+Agent configuration: `packages/contracts/src/agent-config/`; null configs stay legacy
 ([design](design/agent-configuration.md)).
 
 ### 3.8 A Connected Machine is first-class primary compute

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
-import { AgentConfigRequest } from "../agent-config";
+import { AgentConfigRequest } from "../agent-config/config";
 import { BundledSkillSelection } from "../bundled-skills";
 import { McpConnectionAccountSelections } from "../connections/mcp-accounts";
 import { defineSchema } from "../define-schema";

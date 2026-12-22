@@ -1,7 +1,7 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
 import { defineSchema } from "../define-schema";
-import { InteractionPlacement, boundedOpaqueId, sha256Hex } from "./primitives";
+import { InteractionPlacement, boundedOpaqueId, sha256HexText } from "./primitives";
 
 export const BrowserIdentityStatus = /* @__PURE__ */ defineSchema(() =>
   z.enum(["active", "archived"]),
@@ -96,7 +96,7 @@ export const BrowserRevisionComponent = /* @__PURE__ */ defineSchema(() =>
       id: primitives.uuid,
       kind: BrowserRevisionComponentKind,
       format: boundedOpaqueId,
-      artifactDigest: sha256Hex,
+      artifactDigest: sha256HexText,
       sizeBytes: primitives.positiveInteger.max(Number.MAX_SAFE_INTEGER),
       materialization: BrowserRevisionMaterialization,
     })
@@ -115,7 +115,7 @@ export const BrowserRevision = /* @__PURE__ */ defineSchema(() =>
       parentRevisionId: primitives.nullableUuid,
       ordinal: primitives.positiveInteger.max(Number.MAX_SAFE_INTEGER),
       sourceBrowserSessionId: primitives.uuid,
-      manifestDigest: sha256Hex,
+      manifestDigest: sha256HexText,
       components: z.array(BrowserRevisionComponent).min(1).max(16),
       createdBySubjectId: z.string().min(1).max(1_024),
       createdAt: primitives.string.datetime({ offset: true }),

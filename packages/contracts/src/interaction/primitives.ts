@@ -81,7 +81,7 @@ export const canonicalWebOrigin = /* @__PURE__ */ defineSchema(() =>
     ),
 );
 
-export const sha256Hex = /* @__PURE__ */ defineSchema(() =>
+export const sha256HexText = /* @__PURE__ */ defineSchema(() =>
   primitives.string.regex(/^[0-9a-f]{64}$/u),
 );
 

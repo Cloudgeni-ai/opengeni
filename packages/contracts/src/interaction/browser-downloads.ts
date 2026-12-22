@@ -5,7 +5,7 @@ import {
   boundedHttpUrl,
   boundedOpaqueId,
   opaqueGeneration,
-  sha256Hex,
+  sha256HexText,
   workspaceRelativeFilePath,
 } from "./primitives";
 
@@ -33,7 +33,7 @@ export const BrowserDownload = /* @__PURE__ */ defineSchema(() =>
       status: BrowserDownloadStatus,
       receivedBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
       totalBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER).nullable(),
-      sha256: sha256Hex.nullable(),
+      sha256: sha256HexText.nullable(),
       version: primitives.positiveInteger.max(Number.MAX_SAFE_INTEGER),
       startedAt: primitives.string.datetime({ offset: true }),
       settledAt: primitives.string.datetime({ offset: true }).nullable(),
@@ -261,7 +261,7 @@ export const BrowserDownloadExportReceipt = /* @__PURE__ */ defineSchema(() =>
       operationId: primitives.uuid,
       downloadId: primitives.uuid,
       sizeBytes: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
-      sha256: sha256Hex,
+      sha256: sha256HexText,
       replayed: primitives.boolean,
     })
     .strict(),
@@ -302,7 +302,7 @@ export const BrowserWorkspaceFileAuthority = /* @__PURE__ */ defineSchema(() =>
         message: "safe filename must be one portable path segment",
       }),
       sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-      sha256: sha256Hex.nullable(),
+      sha256: sha256HexText.nullable(),
       download: z
         .object({
           url: boundedHttpUrl,

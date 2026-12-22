@@ -4,7 +4,7 @@ import { defineSchema } from "../define-schema";
 import {
   boundedHttpUrl,
   boundedOpaqueId,
-  sha256Hex,
+  sha256HexText,
   workspaceRelativeFilePath,
 } from "./primitives";
 
@@ -24,7 +24,7 @@ export const BrowserRecordingSummary = /* @__PURE__ */ defineSchema(() =>
       bundle: z
         .object({
           sizeBytes: primitives.positiveInteger.max(Number.MAX_SAFE_INTEGER),
-          sha256: sha256Hex,
+          sha256: sha256HexText,
         })
         .strict()
         .nullable(),
@@ -65,7 +65,7 @@ export const BrowserRecordingExportReceipt = /* @__PURE__ */ defineSchema(() =>
     .object({
       recordingId: primitives.uuid,
       sizeBytes: primitives.positiveInteger.max(Number.MAX_SAFE_INTEGER),
-      sha256: sha256Hex,
+      sha256: sha256HexText,
     })
     .strict(),
 );
@@ -102,7 +102,7 @@ export const BrowserRecordingUploadStatus = /* @__PURE__ */ defineSchema(() =>
       recordingId: z.string().uuid(),
       state: z.enum(["uploading", "uploaded"]),
       sizeBytes: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-      sha256: sha256Hex,
+      sha256: sha256HexText,
     })
     .strict(),
 );

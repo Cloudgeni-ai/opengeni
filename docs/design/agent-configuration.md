@@ -5,7 +5,7 @@ enforcement, and what changed from the original proposal.
 
 ### Implemented turn-time boundary (M3)
 
-`resolveAgentToolFamilies` in `packages/contracts/src/agent-config.ts` is the
+`resolveAgentToolFamilies` in `packages/contracts/src/agent-config/` is the
 shared gate for configured sessions. Worker preparation filters Skill tools,
 model listing, first-party selections and built-in files/docs servers; runtime
 construction filters human input, hosted search and image/video tools. SuperGrok
@@ -201,7 +201,7 @@ Rules:
    names a setup tool only when the agent has it.
 2. **Selectable capabilities** (each owns its tools and, where it has one, its
    prompt module). The single source of truth is the registry in
-   `packages/contracts/src/agent-config.ts`; a test maps every first-party tool.
+   `packages/contracts/src/agent-config/`; a test maps every first-party tool.
 
 | Capability | Tools | In `"none"` |
 | --- | --- | --- |

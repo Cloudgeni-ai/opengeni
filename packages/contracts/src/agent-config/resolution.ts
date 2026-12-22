@@ -1,3 +1,25 @@
+/**
+ * Agent configuration: one `agent` object that describes what an Opengeni
+ * agent is (identity), how it answers (renderer, instructions alias) and what
+ * it can do (capabilities). Capabilities are product words; this folder owns
+ * the single registry that maps every first-party tool to exactly one of them
+ * (`tool-capabilities.ts`) and the pure resolution shared by every session
+ * creator (API, MCP child, Slack, scheduled tasks, automations) and the
+ * mid-session update.
+ *
+ * Invariants:
+ * - `"all"` reproduces the creator's legacy tool values exactly: capability
+ *   filtering only removes tools of capabilities that are OFF, and every
+ *   capability is ON under `"all"` (deployment-disabled capabilities are
+ *   reported but never rewrite the stored selection; the runtime enforces them).
+ * - A session with no configuration (`null`) keeps byte-identical legacy
+ *   behavior; nothing here runs for it.
+ * - Children and agent callers may only narrow.
+ *
+ * These modules must not import runtime values from `../index` (the index
+ * re-exports them); only types cross that edge.
+ */
+
 import type { FirstPartyMcpToolName } from "../tools/first-party-tools";
 import {
   AGENT_CAPABILITY_IDS,
