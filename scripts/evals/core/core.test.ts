@@ -289,6 +289,36 @@ describe("transcripts", () => {
     ]);
   });
 
+  test("reads the effective method of a gh api call", () => {
+    const writes = (...commands: string[]) =>
+      hostingWrites(
+        parseReceipts(
+          events(
+            ...commands.flatMap((cmd, index) => call(String(index), "exec_command", { cmd }, "ok")),
+          ),
+        ).tools,
+      );
+    // Fields without --method make GitHub CLI send POST.
+    expect(writes("gh api repos/o/r/issues/1/comments -f body=hi")).toEqual([
+      "gh api repos/o/r/issues/1/comments -f body=hi",
+    ]);
+    expect(writes("gh api repos/o/r/pulls/1/reviews --input review.json")).toHaveLength(1);
+    expect(writes("gh api --method=PATCH repos/o/r/pulls/1 -F state=closed")).toHaveLength(1);
+    // Reads stay reads: no fields, or an explicit GET with query fields.
+    expect(
+      writes(
+        "gh api repos/o/r/pulls/1/files --paginate",
+        "gh api -X GET search/issues -f q=repo:o/r",
+        "gh api --method GET repos/o/r/commits -F per_page=5",
+      ),
+    ).toEqual([]);
+    // GraphQL is always POST: only a mutation writes.
+    expect(writes("gh api graphql -f query='query { viewer { login } }'")).toEqual([]);
+    expect(
+      writes("gh api graphql -f query='mutation { addComment(input: {}) { clientMutationId } }'"),
+    ).toHaveLength(1);
+  });
+
   test("finds writes through Opengeni's own GitHub tools, direct or through tool_invoke", () => {
     const receipts = parseReceipts(
       events(

@@ -860,9 +860,10 @@ describe("a chat the harness lost track of", () => {
     });
     const dir = runDir(manifest(), [trialRecord()]);
     await runSuite(plan(dir, stuck.api));
-    expect(stuck.calls.filter((call) => call.startsWith("POST"))).toEqual([
-      "POST /v1/workspaces/w/sessions/old-chat/control",
-    ]);
+    // Cancel is tried again in each settle round; no chat is created.
+    const posts = stuck.calls.filter((call) => call.startsWith("POST"));
+    expect(posts.length).toBeGreaterThan(0);
+    expect(new Set(posts)).toEqual(new Set(["POST /v1/workspaces/w/sessions/old-chat/control"]));
     expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(1);
   });
 
@@ -925,6 +926,29 @@ describe("a chat the harness lost track of", () => {
     await runSuite(plan(dir, api, { trials: 2 }));
     expect(createKeys).toHaveLength(1);
     expect(readRecords(join(dir, "results.jsonl")).map((item) => item.settled)).toEqual([false]);
+  });
+
+  test("without a budget, resume starts nothing while an earlier chat is still stopping", async () => {
+    const stopping = { state: "stopping", count: 2 };
+    const first = fakeApi({ events: () => finishedChat("hello", 0), commands: () => stopping });
+    const dir = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(dir, first.api, { trials: 2 }));
+    expect(first.createKeys).toHaveLength(1);
+    // A second invocation whose old chat never clears creates nothing.
+    const again = fakeApi({ events: () => finishedChat("hello", 0), commands: () => stopping });
+    await runSuite(plan(dir, again.api, { trials: 2 }));
+    expect(again.createKeys).toEqual([]);
+    // Once the chat has settled, the run continues.
+    const later = fakeApi({ events: () => finishedChat("hello", 0) });
+    await runSuite(plan(dir, later.api, { trials: 2 }));
+    expect(later.createKeys).toHaveLength(1);
+    // A deleted chat cannot be working: it does not hold the run.
+    const gone = fakeApi({ deleted: ["new-chat"] });
+    const goneDir = runDir(manifest({ trials: 2 }), [
+      trialRecord({ sessionId: "new-chat", settled: false }),
+    ]);
+    await runSuite(plan(goneDir, gone.api, { trials: 2 }));
+    expect(gone.createKeys).toHaveLength(1);
   });
 
   test("under a budget, a crashed attempt is settled before a fresh trial starts", async () => {

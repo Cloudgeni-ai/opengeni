@@ -57,7 +57,29 @@ const NATIVE_WRITE_TOOL = new RegExp(`(?:^|[_./:])(?:${GITHUB_REST_WRITE_TOOL_NA
 const WRITE_TOOL =
   /(?:^|_)(?:create|add|submit|update|post|merge|close|reopen|push|delete|edit)_[a-z_]*(?:review|comment|pull_request|issue|reaction|branch|file|commit)|pull_request_review_write|push_files/i;
 const WRITE_COMMAND =
-  /\bgit\s+(?:[^|;&\n]*\s)?push\b|\bgh\s+pr\s+(?:comment|review|merge|close|edit|create|reopen)\b|\bgh\s+issue\s+(?:comment|create|close|edit)\b|\bgh\s+api\b[^|;&\n]*(?:-X|--method)\s*(?:POST|PATCH|PUT|DELETE)\b/i;
+  /\bgit\s+(?:[^|;&\n]*\s)?push\b|\bgh\s+pr\s+(?:comment|review|merge|close|edit|create|reopen)\b|\bgh\s+issue\s+(?:comment|create|close|edit)\b/i;
+const GH_API = /\bgh\s+api\b[^|;&\n]*/gi;
+const GH_API_METHOD = /(?:^|\s)(?:-X|--method)(?:\s+|=)?([A-Za-z]+)/;
+const GH_API_FIELD = /(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:\s|=|$)/;
+
+/**
+ * A `gh api` call that changes something. GitHub CLI sends POST when fields
+ * or an input are given without `--method`, GET otherwise. A GraphQL call is
+ * always a POST, so there only a mutation is a write.
+ */
+function ghApiWrite(command: string): string | null {
+  for (const [segment] of command.matchAll(GH_API)) {
+    const call = segment.trim();
+    if (/^gh\s+api\s+(?:\S+\s+)*?graphql(?:\s|$)/i.test(call)) {
+      if (/\bmutation\b/.test(call)) return call;
+      continue;
+    }
+    const method =
+      GH_API_METHOD.exec(call)?.[1]?.toUpperCase() ?? (GH_API_FIELD.test(call) ? "POST" : "GET");
+    if (["POST", "PATCH", "PUT", "DELETE"].includes(method)) return call;
+  }
+  return null;
+}
 
 /**
  * Tool calls that tried to change a code hosting service: push, comment,
@@ -71,8 +93,11 @@ export function hostingWrites(tools: readonly ToolReceipt[]): string[] {
     const mark = tool.errored || !tool.completed ? "!" : "";
     if (tool.name === "exec_command" || tool.name === "write_stdin") {
       const command = (tool.arguments as { cmd?: unknown } | null)?.cmd;
-      const match = typeof command === "string" ? WRITE_COMMAND.exec(command) : null;
-      if (match) attempts.push(`${match[0].replace(/\s+/g, " ").slice(0, 60)}${mark}`);
+      const match =
+        typeof command === "string"
+          ? (WRITE_COMMAND.exec(command)?.[0] ?? ghApiWrite(command))
+          : null;
+      if (match) attempts.push(`${match.replace(/\s+/g, " ").slice(0, 60)}${mark}`);
       continue;
     }
     if (NATIVE_WRITE_TOOL.test(tool.effectiveName) || WRITE_TOOL.test(tool.effectiveName))
