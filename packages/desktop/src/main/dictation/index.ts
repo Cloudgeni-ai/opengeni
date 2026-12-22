@@ -382,6 +382,8 @@ export class Dictation {
       this.cancelled.delete(report.dictationId);
       if (report.audio) {
         this.keepCancelled(report.dictationId, asked.profile, asked.at, report.audio);
+        // Such as that the speech waits in the recent dictations; never over a newer dictation.
+        if (report.notice && !this.active) this.notice("info", report.notice);
       }
       return;
     }
@@ -402,8 +404,13 @@ export class Dictation {
       case "transcribing":
         this.clearWatchdog();
         active.phase = "transcribing";
+        active.warning = report.warning ?? null;
         this.preparePaste();
-        this.show({ kind: "transcribing", label: this.label(active.profile) });
+        this.show({
+          kind: "transcribing",
+          label: this.label(active.profile),
+          warning: active.warning,
+        });
         return;
       case "done":
         void this.deliver(active, report.text, report.audio ?? null);
@@ -417,7 +424,8 @@ export class Dictation {
           this.keepCancelled(active.id, active.profile, this.now(), report.audio);
         }
         this.finish();
-        this.show({ kind: "hidden" });
+        if (report.audio && !active.again && report.notice) this.notice("info", report.notice);
+        else this.show({ kind: "hidden" });
         return;
     }
   }

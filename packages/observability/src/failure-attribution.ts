@@ -12,20 +12,50 @@ export type FailureOrigin =
   | "customer_plan"
   | "customer_tool_server";
 
+/**
+ * `provider_stream_failed`: the provider started answering (HTTP success)
+ * and then ended its stream with an error nothing more specific classified.
+ * On a provider the customer connects and pays for (their endpoint, key or
+ * subscription) that is their provider failing; on a deployment-paid
+ * provider it stays ours (the `customerManaged` check comes first). The
+ * worker records no such code when the provider itself labels the error a
+ * rejected request, which can be our request's shape (as REQUEST_SHAPE_STATUSES).
+ * `model_unavailable`: the chat's model is no longer in the catalog. A model
+ * of a connection the customer owns (their key, endpoint or provider
+ * account) left with that connection; a catalog model we retired or removed
+ * stays ours (see isConnectionOwnedModelId).
+ */
 const CUSTOMER_PROVIDER_CODES = new Set([
   "provider_quota_exhausted",
   "provider_rate_limited",
   "provider_billing_error",
   "codex_usage_limit_reached",
   "codex_plan_entitlement",
+  "provider_stream_failed",
+  "model_unavailable",
 ]);
 /**
  * The organization's own plan refused a sandbox: no paid plan or credit, a
  * card still to verify, or a Free plan's daily box time spent. The turn fails
  * with the person-facing reason whoever pays for the model. Shared unpaid
  * capacity (`sandbox_capacity_unpaid_busy`) stays platform: that is our fleet.
+ * Turn admission refusals belong to the organization the same way: its
+ * account, plan, credits or monthly limits, or a connected subscription used
+ * for API work.
  */
-const CUSTOMER_PLAN_CODES = new Set(["sandbox_compute_unavailable", "sandbox_card_required"]);
+const CUSTOMER_PLAN_CODES = new Set([
+  "sandbox_compute_unavailable",
+  "sandbox_card_required",
+  "subscription_api_unavailable",
+  "account_denied",
+  "insufficient_credits",
+  "api_credits_required",
+  "subscription_plan_required",
+  "byok_paid_credit_required",
+  "byok_upgrade_required",
+  "monthly_agent_run_limit",
+  "monthly_token_limit",
+]);
 const CUSTOMER_CAPACITY_REASONS = new Set([
   "no_eligible_capacity",
   "pinned_account_disabled",
@@ -168,4 +198,16 @@ export function isCustomerManagedMetricProvider(provider: string): boolean {
 /** An OpenAI-compatible connection whose endpoint URL the customer supplied. */
 export function isCustomerEndpointMetricProvider(provider: string): boolean {
   return /^(organization|workspace)-compatible-.+$/.test(provider);
+}
+
+/**
+ * A product model id that names a connection the customer owns: its provider
+ * segment (before the first `/`) is a customer-managed provider id, as for
+ * `workspace-openrouter/…` or a direct `workspace-openai-<id>/…`. Subscription
+ * catalogs (`codex/…`, `claude/…`) and deployment models are ours.
+ */
+export function isConnectionOwnedModelId(modelId: string | null | undefined): boolean {
+  if (typeof modelId !== "string") return false;
+  const slash = modelId.indexOf("/");
+  return slash > 0 && isCustomerManagedMetricProvider(modelId.slice(0, slash));
 }

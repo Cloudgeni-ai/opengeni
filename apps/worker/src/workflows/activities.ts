@@ -7,6 +7,7 @@ import {
 } from "@temporalio/workflow";
 import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
+import { parseTurnFailureDetail, type TurnFailureDetail } from "../turn-failure-detail";
 
 type WorkflowControlActivities = Pick<
   typeof activities,
@@ -154,16 +155,42 @@ const DIAGNOSABLE_TURN_FAILURE_TYPES = new Set([
 ]);
 
 export function workflowFailureMessage(error: unknown): string {
-  if (
-    error instanceof ActivityFailure &&
-    error.activityType === "runAgentTurn" &&
-    error.cause instanceof ApplicationFailure &&
-    DIAGNOSABLE_TURN_FAILURE_TYPES.has(error.cause.type ?? "")
-  ) {
-    return error.cause.message;
-  }
+  const diagnosable = diagnosableTurnFailure(error);
+  if (diagnosable) return diagnosable.message;
   if (error instanceof Error) {
     return error.message;
   }
   return String(error);
+}
+
+/**
+ * What `failSessionAttempt` records on `turn.failed` for a turn activity
+ * failure: the message as {@link workflowFailureMessage}, and for a
+ * diagnosable failure the code and origin its turn worker attached. A worker
+ * that predates them sends none, and the record stays uncoded as before.
+ */
+export function workflowTurnFailure(error: unknown): {
+  error: string;
+  failureCode?: string;
+  failureOrigin?: TurnFailureDetail["failureOrigin"];
+} {
+  const diagnosable = diagnosableTurnFailure(error);
+  if (!diagnosable) return { error: workflowFailureMessage(error) };
+  const detail = parseTurnFailureDetail(
+    Array.isArray(diagnosable.details) ? diagnosable.details[0] : undefined,
+  );
+  return {
+    error: diagnosable.message,
+    ...(detail.code ? { failureCode: detail.code } : {}),
+    ...(detail.code && detail.failureOrigin ? { failureOrigin: detail.failureOrigin } : {}),
+  };
+}
+
+function diagnosableTurnFailure(error: unknown): ApplicationFailure | null {
+  return error instanceof ActivityFailure &&
+    error.activityType === "runAgentTurn" &&
+    error.cause instanceof ApplicationFailure &&
+    DIAGNOSABLE_TURN_FAILURE_TYPES.has(error.cause.type ?? "")
+    ? error.cause
+    : null;
 }

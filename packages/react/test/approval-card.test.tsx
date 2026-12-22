@@ -65,6 +65,16 @@ const root = () => mounted!.container;
 const buttons = () => [...root().querySelectorAll("button")];
 const buttonNamed = (label: string) => buttons().find((button) => button.textContent === label);
 const noDecision = () => undefined;
+const reviewFields = [
+  ...Array.from({ length: 6 }, (_, index) => ({
+    path: `/tag${index}`,
+    label: `Tag ${index}`,
+    preview: `Value ${index}`,
+    truncated: false,
+  })),
+  { path: "/key", label: "Key", preview: "private value", protected: true, truncated: false },
+  { path: "/notify", label: "Notify", preview: "Email the owner", truncated: false },
+];
 
 function precedes(first: Element | null, second: Element | null): boolean {
   expect(first).not.toBeNull();
@@ -73,6 +83,58 @@ function precedes(first: Element | null, second: Element | null): boolean {
 }
 
 describe("the standard approval card", () => {
+  for (const detailsAvailable of [false, true]) {
+    test(`without a details handler all supplied fields stay on the card (detailsAvailable: ${detailsAvailable})`, async () => {
+      const sent: string[] = [];
+      mounted = await renderComponent(
+        createElement(ApprovalSurface, {
+          approvals: [item("a")],
+          loadReview: async () =>
+            hostReview("a", {
+              fields: reviewFields,
+              detailsAvailable,
+              moreFields: detailsAvailable ? 1 : 0,
+            }),
+          onApprove: (approval: PendingApproval) => {
+            sent.push(approval.id);
+          },
+          onReject: noDecision,
+        }),
+      );
+      await settle();
+      const fields = root().querySelectorAll("[data-og-review-field]");
+      expect(fields).toHaveLength(8);
+      expect(fields[6]?.textContent).toContain("Hidden");
+      expect(fields[7]?.textContent).toContain("Email the owner");
+      expect(root().textContent).not.toContain("private value");
+      expect(root().textContent).not.toContain("in details");
+      expect(/1\smore value/.test(root().textContent ?? "")).toBe(detailsAvailable);
+      expect(buttonNamed("Details")).toBeUndefined();
+      await act(async () => buttonNamed("Archive")!.click());
+      expect(sent).toEqual(["a"]);
+    });
+  }
+
+  test("the six-field summary still opens the full details when available", async () => {
+    const opened: string[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [item("a")],
+        loadReview: async () => hostReview("a", { fields: reviewFields, detailsAvailable: true }),
+        onViewDetails: (review: ToolActionReview) => {
+          opened.push(review.id);
+        },
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    expect(root().querySelectorAll("[data-og-review-field]")).toHaveLength(6);
+    expect(root().textContent).toMatch(/2\smore values in details/);
+    await act(async () => buttonNamed("Details")!.click());
+    expect(opened).toEqual(["a"]);
+  });
+
   test("reads top to bottom: status, heading, records, consequence, values", async () => {
     mounted = await renderComponent(
       createElement(ApprovalSurface, {

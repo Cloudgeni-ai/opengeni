@@ -735,14 +735,14 @@ describe("BrowserSupervisor", () => {
         ]);
         expect(first.browserSessionId).toBe(second.browserSessionId);
         expect(factoryCalls).toBe(1);
-        expect(
+        await expect(
           supervisor.createSession({
             ...session,
             controllerGeneration: "controller-stale",
             headed: false,
           }),
         ).rejects.toMatchObject({ code: "controller_stale" });
-        expect(supervisor.createSession({ ...session, headed: true })).rejects.toMatchObject({
+        await expect(supervisor.createSession({ ...session, headed: true })).rejects.toMatchObject({
           code: "operation_conflict",
         });
       },
@@ -4082,6 +4082,80 @@ describe("same-working-directory controller restart", () => {
         ]);
       } finally {
         await third.close();
+      }
+    });
+  });
+
+  test("a browser that ended together with its controller explains its blank tab at the next launch", async () => {
+    // The crash fixture's controller exited without stopping anything, as when
+    // the sandbox it ran in is discarded; its browser is gone too.
+    await withWorkingCrashFixture(async ({ options, rootDirectory }) => {
+      const oldTab = `target-${options.browserSessionId}-1`;
+      const { state, open } = await relaunchFixture(rootDirectory, () => 1_000_000);
+      state.processState = "exited";
+      // The relaunched browser's own tab IDs differ from the lost one's.
+      state.drivers = 1;
+      const supervisor = await open();
+      try {
+        await supervisor.createSession({ ...options, recoverExistingWorkingDirectory: true });
+        const [replacement] = await supervisor.listTargets(options);
+        expect(replacement!.id).not.toBe(oldTab);
+        // A blank tab never matches a reopened one, so it is explained as replaced.
+        expect(state.noted).toEqual([
+          {
+            instance: 2,
+            relaunched: {
+              reason: "browser_lost",
+              tabs: [{ targetId: oldTab, replacementId: null }],
+              restoredTargetIds: [replacement!.id],
+            },
+          },
+        ]);
+      } finally {
+        await supervisor.close();
+      }
+    });
+  });
+
+  test("a browser that ended together with its controller reopens its pages under their IDs", async () => {
+    await withWorkingCrashFixture(async ({ options, rootDirectory }) => {
+      const { state, open } = await relaunchFixture(rootDirectory, () => 1_000_000);
+      const first = await open();
+      const second = await open();
+      try {
+        await first.createSession({ ...options, recoverExistingWorkingDirectory: true });
+        const [oldTab] = await first.listTargets(options);
+        expect(oldTab!.url).toBe(RELAUNCH_FIXTURE_URL);
+        const sessionDirectory = join(rootDirectory, "sessions", options.browserSessionId);
+        expect(
+          JSON.parse(await readFile(join(sessionDirectory, "live-browser-tabs.json"), "utf8")),
+        ).toEqual({
+          version: 1,
+          tabs: [
+            { targetId: oldTab!.id, urlHash: tabUrlHash(RELAUNCH_FIXTURE_URL), selected: true },
+          ],
+        });
+        // The sandbox is discarded: browser and controller end at once and
+        // nothing records a stop. The first controller is never used again.
+        state.processState = "exited";
+        await second.createSession({ ...options, recoverExistingWorkingDirectory: true });
+        const [replacement] = await second.listTargets(options);
+        expect(state.noted).toEqual([
+          {
+            instance: 2,
+            relaunched: {
+              reason: "browser_lost",
+              tabs: [{ targetId: oldTab!.id, replacementId: replacement!.id }],
+              restoredTargetIds: [replacement!.id],
+            },
+          },
+        ]);
+        // The new browser's record replaces the old one.
+        expect(
+          JSON.parse(await readFile(join(sessionDirectory, "live-browser-tabs.json"), "utf8")),
+        ).toMatchObject({ version: 1, tabs: [{ selected: true }] });
+      } finally {
+        await second.close();
       }
     });
   });

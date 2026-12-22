@@ -118,7 +118,7 @@ console.log(members.length); // WorkspaceMember[]
 | `afterForward`            | Sees Opengeni's answer to every forwarded request first, to record what your product keeps beside it; return a `Response` to answer instead, or nothing to pass the answer on                                                                                                  |
 | `toolServer`              | Attaches your MCP endpoint to each chat with a short-lived per-user token                                                                                                                                                                                                      |
 | `modelSelection`          | Defaults to `true`: the browser may choose model, reasoning, and latency. `false` removes those choices. Stock UIs show the model picker only when you pass `true` explicitly; the component's `modelPicker` prop overrides this either way                                    |
-| `textChoices`             | With `createSession`, replaces `modelSelection` on a dedicated text-only relay. The server supplies public choices and projects replies, live events and history. Use `createTextChoiceFetch` from `@opengeni/sdk/browser` on the client.                                      |
+| `textChoices`             | Replaces `modelSelection` on a dedicated chat relay. The server supplies public choices and projects replies, live events and history. Use `createTextChoiceFetch` from `@opengeni/sdk/browser` on the client.                                                                 |
 | `visitorUploads`          | `true` lets anonymous visitors (`visitor: true` from `resolve`) upload files                                                                                                                                                                                                   |
 | `editableLiveUrl`         | Overrides the editor's live socket URL the client config reports                                                                                                                                                                                                               |
 | `interactionViewerOrigin` | Exact origin of the same-origin browser/computer viewer and proxy. Must also be listed in the API deployment's `OPENGENI_INTERACTION_VIEWER_ORIGINS`. See [Live browser and desktop viewers](/integrate/proxy-from-any-backend#live-browser-and-desktop-viewers).              |
@@ -128,12 +128,26 @@ console.log(members.length); // WorkspaceMember[]
 
 ### Public choices for a text conversation
 
-Use `textChoices` with `createSession` on a separate mount. Supply `catalog`,
+Use `textChoices` with `createSession` on a separate mount, or set
+`textChoices.existingSessionsOnly: true` when your product creates chats
+elsewhere. Supply `catalog`,
 `resolve` and `identify` on the server to list public choices, authorize a
 selection and recover the original choice for a saved chat, turn or draft.
 Keep historical mappings and retry receipts in your product. Use the same
 base URL for the client and `createTextChoiceFetch`. Don't mount an
 unrestricted proxy beside it for the same readers.
+
+For a speed option, give `createTextChoiceFetch` a `speedChoices` entry such as
+`{ levelId: "thorough", choiceId: "rush", speed: "ultrafast" }`. List both
+IDs in the catalog. The picker groups them; only one public ID crosses the wire.
+Retire an option with `available: false` and keep its mapping for retries.
+
+On the server, import `textChoiceFeatures` from `@opengeni/sdk/text-choice-features`.
+Set `textChoices.features` to `textChoiceFeatures("machines", "artifacts")`
+for the machine picker and retained files. Other options are `fileReads`,
+`sharing` (existing sessions only), `browserViewer`, `connections` and `apps`.
+App tool calls require `appTools.identities` and `appTools.project` to explicitly
+choose public tool definitions and result data. App content is not redacted.
 
 `admissionCodes` lets the product name safe refusal codes. `approvalServerIds`
 selects the approval controls to expose. Optional `toolPresentation` checks

@@ -1,5 +1,79 @@
 # @opengeni/example-chat-quickstart
 
+## 0.0.138
+
+### Patch Changes
+
+- @opengeni/sdk@6.61.1
+
+## 0.0.137
+
+### Patch Changes
+
+- Updated dependencies [b6c33b5]
+- Updated dependencies [6058c5a]
+- Updated dependencies [e0a076c]
+- Updated dependencies [9409a8e]
+- Updated dependencies [c82720a]
+  - @opengeni/sdk@6.61.0
+
+## 0.0.136
+
+### Patch Changes
+
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [7686dd4]
+  - @opengeni/sdk@6.60.0
+
+## 0.0.135
+
+### Patch Changes
+
+- @opengeni/sdk@6.59.1
+
+## 0.0.134
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/sdk@6.59.0
+
+## 0.0.133
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [9719678]
+- Updated dependencies [6ff4131]
+  - @opengeni/sdk@6.58.0
+
+## 0.0.132
+
+### Patch Changes
+
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8f2b2bb]
+- Updated dependencies [944b52e]
+- Updated dependencies [c019bfa]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [3535671]
+- Updated dependencies [88dcf8c]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [408194d]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [4e641c5]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f051e3b]
+  - @opengeni/sdk@6.57.0
+
 ## 0.0.131
 
 ### Patch Changes

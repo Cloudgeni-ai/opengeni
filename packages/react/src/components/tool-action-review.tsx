@@ -1,6 +1,7 @@
 import {
   ArrowLeftIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   CircleAlertIcon,
   CircleSlashIcon,
@@ -17,6 +18,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -152,6 +154,110 @@ export function ApprovalStackChromeProvider({
 }
 
 /**
+ * Only the bounded approval stack scrolls. Watch the contents too: expanding
+ * a value can change the scroll range without resizing the viewport.
+ *
+ * Each edge with more to read says so outside the scrolling area, so nothing
+ * covers or fades the review's own text and controls, and the cue shows even
+ * where the edge falls on a gap or scrollbars are hidden: a line under the
+ * title while some of the review is above, and a line with "More below" before
+ * the buttons while some is below. While the review scrolls, both keep their
+ * room at either end, so reaching the top or the end moves nothing.
+ *
+ * The cues take their room from the review, so whether it scrolls is decided
+ * against the room it would have without them. Otherwise a review that fits
+ * only without them would keep scrolling, and keep them, once they showed.
+ */
+function ReviewScroller({
+  children,
+  className,
+  titleId,
+}: {
+  children: ReactNode;
+  className: string;
+  titleId: string | undefined;
+}) {
+  const t = useOpenGeniText();
+  const ref = useRef<HTMLDivElement>(null);
+  const aboveRef = useRef<HTMLDivElement>(null);
+  const belowRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ scrolls: false, above: false, below: false });
+  useLayoutEffect(() => {
+    const body = ref.current!;
+    const measure = () => {
+      const overflow = body.scrollHeight - body.clientHeight;
+      const cues =
+        (aboveRef.current?.getBoundingClientRect().height ?? 0) +
+        (belowRef.current?.getBoundingClientRect().height ?? 0);
+      const scrolls = overflow - cues > 1;
+      const above = scrolls && body.scrollTop > 1;
+      const below = scrolls && overflow - body.scrollTop > 1;
+      setEdges((prev) =>
+        prev.scrolls === scrolls && prev.above === above && prev.below === below
+          ? prev
+          : { scrolls, above, below },
+      );
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(body);
+    observer?.observe(body.firstElementChild!);
+    body.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      observer?.disconnect();
+      body.removeEventListener("scroll", measure);
+    };
+  }, []);
+  const scrollable = edges.scrolls;
+  return (
+    <>
+      {scrollable ? (
+        <div
+          ref={aboveRef}
+          aria-hidden="true"
+          data-og-review-edge="above"
+          data-og-more={edges.above ? "" : undefined}
+          className={cn("h-px shrink-0", edges.above ? "bg-og-border" : "bg-transparent")}
+        />
+      ) : null}
+      <div className="og-review-scroll-frame flex min-h-0 min-w-0 flex-col">
+        <div
+          ref={ref}
+          data-og-review-body=""
+          className={cn(
+            "min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-hidden",
+            className,
+          )}
+          role={scrollable ? "group" : undefined}
+          aria-labelledby={scrollable ? titleId : undefined}
+          tabIndex={scrollable ? 0 : undefined}
+          style={{ scrollPaddingBlock: "min(24px, 25%)" }}
+        >
+          <div>{children}</div>
+        </div>
+      </div>
+      {scrollable ? (
+        // What is below is read in place by assistive technology; the cue is visual.
+        <div
+          ref={belowRef}
+          aria-hidden="true"
+          data-og-review-edge="below"
+          data-og-more={edges.below ? "" : undefined}
+          className={cn(
+            "flex min-w-0 shrink-0 items-center gap-1 border-t pt-2 text-og-xs leading-5 text-og-fg-muted",
+            decisionCardPad,
+            edges.below ? "border-og-border" : "invisible border-transparent",
+          )}
+        >
+          <span className="min-w-0 truncate">{t("humanInputModel.moreBelow")}</span>
+          <ChevronDownIcon className="size-3.5 shrink-0" />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/**
  * Card chrome shared by the review, its loading state and its load failure:
  * a quiet status line, the action as the heading, the facts, then the
  * buttons. Only the facts give up height when the card must fit its room.
@@ -203,6 +309,7 @@ export function ToolReviewFrame({
         className={cn(
           "flex min-w-0 flex-col",
           fit && "shrink-0",
+          fit && children && "pb-3",
           bare ? "pb-1" : cn(decisionCardPad, "pt-3.5", !children && !hasFooter && "pb-4"),
         )}
       >
@@ -249,11 +356,14 @@ export function ToolReviewFrame({
           {title}
         </h3>
       </header>
-      {children ? (
+      {children && fit ? (
+        <ReviewScroller titleId={titleId} className={cn(decisionCardPad, !hasFooter && "pb-4")}>
+          {children}
+        </ReviewScroller>
+      ) : children ? (
         <div
           className={cn(
             "min-w-0",
-            fit && "min-h-0 overflow-y-auto overscroll-contain",
             bare ? "pt-2" : cn(decisionCardPad, "pt-3", !hasFooter && "pb-4"),
           )}
           data-og-review-body=""
@@ -339,8 +449,9 @@ function ReviewFacts({
 }) {
   const t = useOpenGeniText();
   const canOpen = Boolean(onViewDetails && review.detailsAvailable);
-  const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } =
-    reviewFacts(review);
+  const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } = reviewFacts(
+    canOpen ? review : { ...review, detailsAvailable: false },
+  );
   // A decided action says what became of it; a waiting one what approving does.
   const statusNote = showStatusDetail
     ? review.status === "blocked"
@@ -487,8 +598,8 @@ function ReviewFacts({
         <p className="m-0 text-og-xs text-og-fg-muted">
           {hiddenFields === 1
             ? t("toolActionReview.n1MoreValue")
-            : t("toolActionReview.hiddenfieldsMoreValues", { hiddenFields })}{" "}
-          {t("toolActionReview.inDetails")}
+            : t("toolActionReview.hiddenfieldsMoreValues", { hiddenFields })}
+          {canOpen ? ` ${t("toolActionReview.inDetails")}` : null}
         </p>
       ) : null}
     </div>
@@ -712,11 +823,19 @@ export function ToolActionReviewCard({
         ) : undefined
       }
     >
-      {actionable && !canApprove ? (
+      {/* Why only Decline is offered, from what the review states. Offering
+          just Decline says nothing about the action's age. `approvedBy` names
+          the account owner; a host's own plain reason (no `reasonCode`, shown
+          beside Decline) stands alone. A coded policy reason says why the
+          action asks first, not why it can't be approved, so it gets the
+          neutral line, as does a review with no reason. */}
+      {actionable &&
+      !canApprove &&
+      (review.approvedBy === "account_owner" || review.reasonCode || !reason) ? (
         <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
           {review.approvedBy === "account_owner"
             ? ACCOUNT_OWNER_TEXT(t, review.accountOwnerLabel)
-            : UNRECOVERABLE_TEXT(t)}
+            : t("toolActionReview.declineOnly")}
         </p>
       ) : null}
       {actionable && canApprove && review.approvedBy === "you" ? (
@@ -731,7 +850,7 @@ export function ToolActionReviewCard({
       ) : null}
       <ReviewFacts
         review={review}
-        onViewDetails={onViewDetails}
+        onViewDetails={loading ? undefined : onViewDetails}
         showStatusDetail={review.status !== "pending"}
       />
       {actionable && notice ? (

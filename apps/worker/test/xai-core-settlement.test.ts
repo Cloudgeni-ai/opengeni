@@ -215,9 +215,9 @@ function coreRuntime(options: {
   spy(db, "subscriptionCoreRequests").mockReturnValue({
     isSubscriptionCoreSourceDisconnected: async () => options.disconnected ?? false,
   } as never);
-  // The scoped legacy settlement (Claude's, the only one left) must never
-  // run for a SuperGrok turn.
-  const legacy = [spy(db, "armClaudeCapacityWait"), spy(db, "reconcileClaudeCapacityWait")];
+  // The scoped legacy settlement (Claude's) is retired: the db package no
+  // longer exports it, so a SuperGrok turn cannot reach it.
+  const legacy = ["armClaudeCapacityWait", "reconcileClaudeCapacityWait"];
   return { apply, count, touch, settlementProviders, legacy };
 }
 
@@ -295,7 +295,7 @@ describe("SuperGrok refusal settlement on the core", () => {
     expect(counters.some((counter) => counter.name.startsWith("opengeni_codex_failover"))).toBe(
       false,
     );
-    for (const legacy of runtime.legacy) expect(legacy).not.toHaveBeenCalled();
+    for (const name of runtime.legacy) expect(name in db, name).toBe(false);
   });
 
   test("an unsettled title does not fence SuperGrok refusal failover", async () => {

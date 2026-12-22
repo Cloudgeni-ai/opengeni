@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync, execFile, type ChildProcess } from "node:child_process";
-import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { promisify } from "node:util";
@@ -15,6 +15,13 @@ import {
   RoutingSandboxSession,
   serializeEstablishedSandboxEnvelope,
 } from "@opengeni/runtime";
+import {
+  WORKSPACE_TRANSFER_RECEIPT_MARKER,
+  workspaceDestinationPathSha256,
+  workspaceTransferDirectory,
+  type WorkspaceTransferReceipt,
+} from "@opengeni/runtime/sandbox";
+import { createConnectedCommandOutputCapture } from "@opengeni/db/session-command-output";
 import { sessionAttemptPendingWritersSql } from "../../../packages/db/src/session-attempt-writers";
 import type { SandboxProviderCommand } from "@opengeni/contracts";
 import {
@@ -35,6 +42,8 @@ import {
   getActiveSessionHistoryItems,
   registerPendingSessionToolCall,
   readWorkspaceArchiveCapturePreflight,
+  recordInternalConnectedMachineOperation,
+  settleConnectedMachineSessionBackgroundCommand,
   peekSessionWork,
   recoverSessionDispatch,
   reconcileSessionAttemptQuiescence,
@@ -88,12 +97,15 @@ import {
   probeRetainedProcessAtProvider,
   stopRetainedProcessGroup,
   stopRetainedProcessBeforeRead,
+  settleConnectedWorkspaceTransfer,
+  sweepWorkspaceTransferJobs,
   RETAINED_PROCESS_GROUP_TERM_GRACE_MS,
   RETAINED_PROCESS_BINDING_QUARANTINE_AFTER_ATTEMPTS,
   RETAINED_PROCESS_BINDING_QUARANTINE_RETRY_MS,
   RETAINED_PROCESS_STOP_SETTLE_WAIT_MS,
   type HistoricalModalSandboxLifecycleProbeFn,
   type RetainedProcessProbeFn,
+  type WorkspaceTransferSettler,
 } from "../src/activities/sandbox-lease";
 import {
   recordExpiredDrainingSandboxLeaseGauges,
@@ -419,7 +431,11 @@ async function promoteTurnProcess(
 }
 
 async function promoteDirectProcess(
-  input: { releaseOwner?: boolean } = {},
+  input: {
+    releaseOwner?: boolean;
+    purpose?: "workspace_transfer";
+    transferPartialPath?: string;
+  } = {},
 ): Promise<ProcessFixture> {
   const ids = await freshWorkspace();
   const session = await createSession(db, {
@@ -467,6 +483,8 @@ async function promoteDirectProcess(
     admittedWorkspaceGeneration: admission.workspaceGeneration,
     operation,
     providerBinding: MODAL_PROVIDER_BINDING,
+    ...(input.purpose ? { purpose: input.purpose } : {}),
+    ...(input.transferPartialPath ? { transferPartialPath: input.transferPartialPath } : {}),
     owner: {
       kind: "direct",
       requestId,
@@ -2945,6 +2963,360 @@ describe("retained-process terminal-owner reconciliation", () => {
       claimTtlMs: 300_000,
     });
     expect(closedClaims.some((claim) => claim.process.id === fixture.process.id)).toBe(true);
+  }, 60_000);
+
+  test("an API-direct transfer job outlives its request and the holder TTL, then settles on its exit or loss", async () => {
+    if (!available) return;
+    const proofs: RetainedProcessProviderProof[] = [
+      { outcome: "exited", exitCode: 0, reason: "provider_exit_banner" },
+      { outcome: "lost", exitCode: null, reason: "provider_session_lost_banner" },
+    ];
+    for (const proof of proofs) {
+      // A workspace file transfer job: direct-owned, not a model-visible
+      // background command. The request that started it has ended.
+      const fixture = await promoteDirectProcess();
+      expect((await durableProcess(fixture)).ownerActorKind).toBe("direct");
+      // Nobody polls for ten minutes, far past the request holder TTL.
+      await admin`
+        update sandbox_lease_holders
+        set last_heartbeat_at = now() - interval '10 minutes',
+          created_at = now() - interval '10 minutes'
+        where lease_id = ${fixture.leaseId}`;
+      await admin`
+        update sandbox_retained_processes set reconcile_after = now()
+        where id = ${fixture.process.id}`;
+      await runReaper(async () => ({ status: "deferred", reason: "provider_running" }));
+      // Its process holder keeps the box while it runs.
+      expect(await settlementProjection(fixture)).toMatchObject({
+        processState: "active",
+        processHolders: 1,
+        refcount: 1,
+        liveness: "warm",
+      });
+
+      await admin`
+        update sandbox_retained_processes set reconcile_after = now()
+        where id = ${fixture.process.id}`;
+      await runReaper(async () => ({ status: "proved", proof }));
+      expect(await settlementProjection(fixture)).toMatchObject({
+        processState: proof.outcome,
+        processHolders: 0,
+        refcount: 0,
+        liveness: "draining",
+      });
+    }
+  }, 120_000);
+
+  test("only a workspace transfer job's probe is given the settler for its box's finished jobs", async () => {
+    if (!available) return;
+    const partial = `/workspace/downloads/.opengeni-download-${crypto.randomUUID()}.tmp`;
+    const transfer = await promoteDirectProcess({
+      purpose: "workspace_transfer",
+      transferPartialPath: partial,
+    });
+    const plain = await promoteDirectProcess({ transferPartialPath: partial });
+    expect((await durableProcess(transfer)).purpose).toBe("workspace_transfer");
+    // An import job's custody keeps the partial file it writes, so a settle
+    // after its box lost the job can remove it; nothing else records one.
+    expect((await durableProcess(transfer)).transferPartialPath).toBe(partial);
+    expect((await durableProcess(plain)).purpose ?? null).toBeNull();
+    expect((await durableProcess(plain)).transferPartialPath ?? null).toBeNull();
+    await admin`
+      update sandbox_retained_processes set reconcile_after = now()
+      where id in (${transfer.process.id}, ${plain.process.id})`;
+    const settlers = new Map<string, WorkspaceTransferSettler | undefined>();
+    const settled: string[][] = [];
+    await runReaper(async (...args) => {
+      const [, , process] = args;
+      const settler = args[8];
+      settlers.set(process.id, settler);
+      // What the in-box sweep hands it: a receipt of an import that is no
+      // browser download save, which it leaves for a request to read.
+      if (settler)
+        settled.push(
+          await settler([
+            {
+              kind: "import",
+              operationId: crypto.randomUUID(),
+              outcome: "created",
+              destinationPathSha256: workspaceDestinationPathSha256("downloads/file.bin"),
+              sizeBytes: 3,
+              sha256: "c".repeat(64),
+            },
+          ]),
+        );
+      return {
+        status: "proved",
+        proof: { outcome: "exited", exitCode: 0, reason: "provider_exit_banner" },
+      };
+    });
+    expect(typeof settlers.get(transfer.process.id)).toBe("function");
+    expect(settlers.has(plain.process.id)).toBeTrue();
+    expect(settlers.get(plain.process.id)).toBeUndefined();
+    expect(settled).toEqual([[]]);
+    expect(await settlementProjection(transfer)).toMatchObject({ processState: "exited" });
+  }, 60_000);
+
+  test("a transfer job's proved end on a live box runs the sweep through the real probe", async () => {
+    if (!available) throw new Error("PostgreSQL required for transfer sweep regression");
+    type LocalSession = {
+      state: { workspaceRootPath: string };
+      execCommand(args: Record<string, unknown>): Promise<string>;
+      close(): Promise<void>;
+    };
+    const localClient = createSandboxClientForBackend("local", SETTINGS) as unknown as {
+      create(manifest: Manifest): Promise<LocalSession>;
+    };
+    const box = await localClient.create(
+      new Manifest({ environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" } }),
+    );
+    const operationId = crypto.randomUUID();
+    const dir = workspaceTransferDirectory("import", operationId);
+    try {
+      const root = box.state.workspaceRootPath;
+      const started = await box.execCommand({ cmd: "sleep 1", yieldTimeMs: 200 });
+      const handle = Number(/Process running with session ID (\d+)/.exec(started)?.[1]);
+      const resumeState = await serializeEstablishedSandboxEnvelope({
+        client: localClient,
+        session: box,
+        sessionState: box.state,
+        instanceId: root,
+        backendId: "unix_local",
+      } as never);
+      const fixture = await promoteTurnProcess({
+        providerSessionId: handle,
+        backgroundCommand: "sleep 1",
+        box: { backend: "local", resumeBackendId: "unix_local", instanceId: root, resumeState },
+      });
+      const lease = await readLease(db, fixture.workspaceId, fixture.groupId);
+      if (!lease) throw new Error("Expected lease");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        `${dir}/receipt`,
+        `import\t${operationId}\treplaced\t5\t${"e".repeat(64)}\t${workspaceDestinationPathSha256("downloads/out.bin")}`,
+      );
+      writeFileSync(`${dir}/status`, "0");
+      // The settled process's own import, lost with its job directory (the
+      // box's private directory went away): its partial file is removed.
+      const lostOperation = crypto.randomUUID();
+      const partial = join(root, `.opengeni-download-${lostOperation}.tmp`);
+      writeFileSync(partial, "partial bytes");
+      await Bun.sleep(1_500);
+      const handed: WorkspaceTransferReceipt[] = [];
+      const settler: WorkspaceTransferSettler = async (receipts) => {
+        handed.push(...receipts.filter((receipt) => receipt.operationId === operationId));
+        return [operationId];
+      };
+      const retained = {
+        ...(await durableProcess(fixture)),
+        purpose: "workspace_transfer" as const,
+        transferPartialPath: partial,
+      };
+      // Another purpose never sweeps.
+      const observed = await probeRetainedProcessAtProvider(
+        SETTINGS,
+        lease,
+        { ...retained, purpose: null },
+        "observe",
+        async () => {},
+        undefined,
+        undefined,
+        null,
+        settler,
+      );
+      expect(observed).toMatchObject({ status: "proved", proof: { outcome: "exited" } });
+      expect(handed).toEqual([]);
+      expect(existsSync(dir)).toBeTrue();
+      expect(existsSync(partial)).toBeTrue();
+      expect(
+        await probeRetainedProcessAtProvider(
+          SETTINGS,
+          lease,
+          retained,
+          "observe",
+          async () => {},
+          undefined,
+          undefined,
+          null,
+          settler,
+        ),
+      ).toMatchObject({ status: "proved", proof: { outcome: "exited" } });
+      expect(handed).toEqual([
+        {
+          kind: "import",
+          operationId,
+          outcome: "replaced",
+          destinationPathSha256: workspaceDestinationPathSha256("downloads/out.bin"),
+          sizeBytes: 5,
+          sha256: "e".repeat(64),
+        },
+      ]);
+      expect(existsSync(dir)).toBeFalse();
+      expect(existsSync(partial)).toBeFalse();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await box.close();
+    }
+  }, 60_000);
+
+  test("a Connected Machine transfer job's settled end hands its whole receipt lines to the settler", async () => {
+    if (!available) return;
+    const ids = await freshWorkspace();
+    const session = await createSession(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      initialMessage: "connected transfer",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const machine = {
+      controlWorkspaceId: ids.workspaceId,
+      enrollmentId: crypto.randomUUID(),
+      connectionInstanceId: crypto.randomUUID(),
+    };
+    const operationId = crypto.randomUUID();
+    const opId = crypto.randomUUID();
+    const recorded = await recordInternalConnectedMachineOperation(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sessionId: session.id,
+      commandId: crypto.randomUUID(),
+      ...machine,
+      opId,
+      command: "exec bash run.sh",
+      purpose: "workspace_transfer",
+    });
+    const claim = {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sessionId: session.id,
+      commandId: recorded.id,
+    };
+    // A destination near the longest a path may be (4096 characters): the
+    // receipt names it by its digest, so the line stays small and whole in
+    // the command's kept output tail (4096 characters), even after other
+    // output filled most of it.
+    const destinationPath = `${"c d".repeat(60)}/`.repeat(22) + "x".repeat(30) + ".bin";
+    expect(destinationPath.length).toBeGreaterThan(4_000);
+    expect(destinationPath.length).toBeLessThanOrEqual(4_096);
+    const line = `${WORKSPACE_TRANSFER_RECEIPT_MARKER}\timport\t${operationId}\tcreated\t9\t${"a".repeat(64)}\t${workspaceDestinationPathSha256(destinationPath)}`;
+    expect(line.length).toBeLessThan(400);
+    // The receipt line arrives in two frames; a cut one is never a receipt.
+    await createConnectedCommandOutputCapture(db, { ...ids, sessionId: session.id })(recorded.id, [
+      {
+        sequence: "1",
+        stream: "stdout",
+        chunk: `${"-".repeat(3_500)}\nlaunched\tstarted\n${line.slice(0, 40)}`,
+      },
+    ]);
+    await settleConnectedMachineSessionBackgroundCommand(db, {
+      ...claim,
+      ...machine,
+      opId,
+      outcome: "exited",
+      exitCode: 0,
+      reason: "op_exit",
+    });
+    const observability = createObservability(SETTINGS, { component: "worker-transfer-test" });
+    const handed: WorkspaceTransferReceipt[][] = [];
+    const settler: WorkspaceTransferSettler = async (receipts) => {
+      handed.push(receipts);
+      return [];
+    };
+    await settleConnectedWorkspaceTransfer(db, observability, claim, settler);
+    expect(handed).toEqual([]);
+    await createConnectedCommandOutputCapture(db, { ...ids, sessionId: session.id })(recorded.id, [
+      { sequence: "2", stream: "stdout", chunk: `${line.slice(40)}\n` },
+    ]);
+    await settleConnectedWorkspaceTransfer(db, observability, claim, settler);
+    expect(handed).toEqual([
+      [
+        {
+          kind: "import",
+          operationId,
+          outcome: "created",
+          destinationPathSha256: workspaceDestinationPathSha256(destinationPath),
+          sizeBytes: 9,
+          sha256: "a".repeat(64),
+        },
+      ],
+    ]);
+    // Through the real settler, a receipt no save owns is left alone.
+    await settleConnectedWorkspaceTransfer(db, observability, claim);
+  }, 60_000);
+
+  test("the in-box sweep settles finished jobs' receipts and removes only the settled jobs", async () => {
+    const sandboxClient = createSandboxClientForBackend("local", SETTINGS) as unknown as {
+      create: (manifest?: unknown) => Promise<{
+        execCommand: (args: {
+          cmd: string;
+          tty?: boolean;
+          yieldTimeMs?: number;
+          maxOutputTokens?: number;
+        }) => Promise<unknown>;
+        close?: () => Promise<void>;
+      }>;
+    };
+    const session = await sandboxClient.create({});
+    const ids = [crypto.randomUUID(), crypto.randomUUID()];
+    const dirs = ids.map((id) => workspaceTransferDirectory("import", id));
+    try {
+      for (const [index, dir] of dirs.entries()) {
+        mkdirSync(dir, { recursive: true });
+        // A finished import: its result recorded last, after its receipt.
+        writeFileSync(
+          `${dir}/receipt`,
+          `import\t${ids[index]}\tcreated\t${index + 1}\t${"d".repeat(64)}\t${workspaceDestinationPathSha256(`downloads/a b ${index}.bin`)}`,
+        );
+        writeFileSync(`${dir}/status`, "0");
+      }
+      const seen: WorkspaceTransferReceipt[][] = [];
+      const result = await sweepWorkspaceTransferJobs(session, async (receipts) => {
+        seen.push(receipts);
+        // Only the first belongs to a save.
+        return [ids[0]!];
+      });
+      // In the box's directory order; compared in the order of `ids`.
+      const mine = (receipts: WorkspaceTransferReceipt[]) =>
+        receipts
+          .filter((receipt) => ids.includes(receipt.operationId))
+          .sort((a, b) => ids.indexOf(a.operationId) - ids.indexOf(b.operationId));
+      expect(mine(seen[0] ?? [])).toEqual(
+        ids.map((operationId, index) => ({
+          kind: "import",
+          operationId,
+          outcome: "created",
+          destinationPathSha256: workspaceDestinationPathSha256(`downloads/a b ${index}.bin`),
+          sizeBytes: index + 1,
+          sha256: "d".repeat(64),
+        })),
+      );
+      expect(mine(result.receipts)).toHaveLength(2);
+      expect(result.removed).toEqual([ids[0]!]);
+      expect(existsSync(dirs[0]!)).toBeFalse();
+      // The one no save owns stays for the request that reads it.
+      expect(existsSync(`${dirs[1]!}/receipt`)).toBeTrue();
+
+      // A settler that fails leaves every job in place for the next try.
+      const failing = await sweepWorkspaceTransferJobs(session, async () => {
+        throw new Error("database unavailable");
+      });
+      expect(mine(failing.receipts)).toHaveLength(1);
+      expect(failing.removed).toEqual([]);
+      expect(existsSync(`${dirs[1]!}/receipt`)).toBeTrue();
+      // A box without an exec surface is left alone.
+      expect(await sweepWorkspaceTransferJobs({}, async () => [ids[1]!])).toEqual({
+        receipts: [],
+        removed: [],
+      });
+    } finally {
+      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+      await session.close?.();
+    }
   }, 60_000);
 
   test("restricted app TEMP shadows cannot influence privileged claims or inventories", async () => {

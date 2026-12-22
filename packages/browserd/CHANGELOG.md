@@ -1,5 +1,160 @@
 # @opengeni/browserd
 
+## 0.7.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.61.1
+- @opengeni/interaction@6.61.1
+
+## 0.7.0
+
+### Minor Changes
+
+- 6058c5a: Desktop control runs on CUA Driver 0.81.1 on macOS, Linux and Windows. The worker is built from upstream `cua-driver-rs-v0.81.1` merged with the fork's own changes, the SDK is `@trycua/cua-driver` 0.81.1, and the three platform tool catalogs are regenerated from that worker. A Linux host missing `libXtst.so.6`, which the 0.81 SDK now needs, is told to install `libxtst6`.
+
+  A file or folder in the column view of a macOS Open or Save panel (or Finder) can now be selected without opening it: its name offers `select` when its nearest listed ancestor is the column's list, and the driver selects it through that list only for a click on the item, reporting it done only when the list's selected children show it. After a press that failed, only the pressed item itself can be selected, never the row around a button, and when the nearest list refuses an item nothing further up is selected instead. macOS window listings keep floating panels (inspectors, palettes) beside normal windows and modal panels, and a press whose window closes counts as done only when the press reached the app.
+
+  The screen-sharing indicator macOS attaches to a captured app's window is no longer a computer target or the front window; native `list_windows` calls still return it.
+
+  CUA can confirm a written value by the field reading it back while reporting that the app did not take it (`committed: "not_committed"`) or that nothing else shows it did (`"unproven"`, as for every value written into web content). A `set_value` CUA reports so now ends with its outcome unknown and an error saying the app did not keep the value, or that nothing shows it did, with the reading taken after it (of the window it opened, if any), so its receipt keeps that for good: a retried or replayed batch, a lost reply or a restarted controller never reads such a write as done and runs on to submit it. A batch run as one operation sends each action that sets a value before the next action, pausing without reading the window (so later steps keep their tokens), and stops at the first such write: that action's outcome is unknown, the actions before it completed and none after it ran, whether a press, another fill or nothing follows. When it is the batch's last action, the reading after the batch is checked first, so a field that does not show the value says so. Typed text CUA reports so still completes, since many fields take typed text only when the edit ends with Tab or Return: the computer action receipt has an optional `valueCommit` for it (returned to callers that pass `receiptValueCommit=1`), and the model is told to check what the app shows before typing it again.
+
+### Patch Changes
+
+- Updated dependencies [b6c33b5]
+- Updated dependencies [c979328]
+- Updated dependencies [e78588c]
+- Updated dependencies [2b3ea24]
+- Updated dependencies [6058c5a]
+- Updated dependencies [e0a076c]
+  - @opengeni/contracts@6.61.0
+  - @opengeni/interaction@6.61.0
+
+## 0.6.0
+
+### Minor Changes
+
+- 7686dd4: Files move in and out of browsers and file storage without Opengeni size caps. Only the limits of the systems underneath remain: disk space, the storage backend's largest object, and Chrome's one-megabyte native messaging message.
+
+  - Uploading into the person's own Chrome without the extension's file access has no 32 MiB limit. Bytes still go in chunks that fit Chrome's message limit, and the page now decodes them into one reused buffer and keeps the file as Blobs, so page memory stays flat however large the file is. The extension popup shows a "File uploads" section with a button to the extension's settings page when file access is off, since direct access is faster.
+  - Browser downloads have no 5 GiB per file and 10 GiB per session limits. A download that would fill the disk, or that Chrome stops for lack of space, fails with `download_disk_full`.
+  - Staging workspace files into a browser for upload has no 5 GB total and no fixed 18-minute limit. A transfer now fails only when it stops moving for two minutes, and the client joins it in bounded waits for as long as it moves. Staged files are deleted once the page that received them is gone. Saving a browser download to storage works the same way.
+  - An upload action's deadline follows the size of its files instead of always allowing the controller's 20-minute maximum.
+  - Sandbox file transfers (publishing a sandbox file, importing a file into a sandbox) run as jobs inside the sandbox that a repeated request joins, so no single API request is held open for a multi-gigabyte transfer. A job is an internal retained command of the sandbox: it keeps the sandbox in use while it runs, is never shown as a background command, and an abandoned one is stopped by the existing idle command containment. `POST .../artifacts/publish?respondAsync=true` answers 202 with `type: "sandbox_file_upload"` progress until the receipt is ready; the browser download save route answers 202 with state `importing`, and the recording save route with state `saving`, while they wait on such a job. The SDK follows all three.
+  - The `browser_download_save` tool no longer blocks for the whole transfer. Each step asks the route to wait only as long as the time left allows (the new `waitMs` query with `respondAsync=true`, at most 90 seconds, and the SDK option of the same name), so the call provably returns by its bound. After about 150 seconds it returns the save's progress with a message to call again with the same arguments, which joins the running save, as `sandbox_file_publish` does. The save route accepts `joinRunning=true` (with `respondAsync=true`) to follow a running save of the same request under another operation id, and the SDK's new `saveBrowserDownloadStep` makes one such bounded step.
+  - File storage takes files beyond one PUT's limit. `createUpload` plans S3 multipart uploads or Azure Blob blocks above a threshold (1 GiB by default) and `completeUpload` finishes them on the server; GCS keeps one signed PUT up to its 5 TiB maximum. Each upload records whether it was planned in parts, so a single-PUT upload makes no extra storage calls. Planning the same upload again reuses its part upload and signs every part again; parts already sent stay, and a part sent again replaces the earlier copy. Server-side streams use parts only above the backend's single-PUT limit, with fixed buffers, so their memory does not grow with size.
+  - `POST /v1/files/uploads` accepts `multipart: true` and returns `parts` for large files. Clients that do not send `multipart` get one PUT as before, and a 413 that says to send parts when a file is larger than one PUT. The SDK's `uploadFile` sends parts four at a time and resends a failed part after a randomized, growing pause.
+  - Browser download saves and sandbox file publishing upload in parts when the browser controller says it can send them; older controllers keep one PUT up to the backend's single-PUT limit. The upload reaper aborts the parts of an expired upload and deletes the object even if the abort fails.
+  - On AWS, the runtime role also needs `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`; the Terraform module grants them, and docs/deployment.md lists them for self-managed buckets.
+
+  Changes that API consumers must handle:
+
+  - The browser download failure code `download_quota_exceeded` is renamed `download_disk_full`, since the only remaining reason is a full disk. Clients that match on the old code must match the new one.
+  - `GET /v1/config` reports `fileUploads.maxSizeBytes` as the storage backend's largest object (5 TiB on S3-compatible storage and GCS, about 190 TiB on Azure Blob) instead of 5 GB. Files above the backend's single-PUT limit (5 GB on S3, 5000 MiB on Azure) must be uploaded with `multipart: true`.
+  - `browser_download_save` may now return a progress result (optional `state`, `operationId`, `downloadId`, optional `transferredBytes` and `sizeBytes`, and `message`) instead of the receipt; Code Mode and other tool callers that read `destinationPath` or `fileId` must check for `state` first.
+
+  During a rolling deploy, while replicas of the old and new versions both serve. The old version has no transfer jobs: it publishes a sandbox file and imports a browser download synchronously inside one request.
+
+  - Old replicas publish sandbox files with one PUT up to 5 GB and refuse larger files. A publish that lands on an old replica uploads the whole file again from the start under the same object key; the result is the same bytes.
+  - An upload planned in parts by a new replica cannot be completed by an old one; the next request on a new replica completes it.
+  - The old save route ignores `waitMs` and `joinRunning`. It imports synchronously, holding the request for the whole import, so a `browser_download_save` step that lands on an old replica can outlast the tool's bound, and a step that follows a running save under a new operation id starts a fresh save there instead of joining it.
+  - The old import writes its own temporary file (`.opengeni-download-<operation>-<frame>.tmp`) and commits it from the API, while a new replica's job writes `.opengeni-download-<operation>.tmp` and commits inside the job. If both run for the same save, the destination checks let only one write the file, and the other fails as if something else had created the destination.
+  - Old replicas and workers do not read the new `purpose` column. On Connected Machines and compute sandboxes they may list an internal transfer job as a background command, and an old worker may report its end like one and wake the session. Old workers also do not run a settled job's cleanup, so its job directory and any partial import file stay until a new replica's next launch or settle on that sandbox removes them.
+  - Migration 2075 adds `purpose` to retained processes and background commands, `internal_output_tail` to background commands, `transfer_partial_path` to retained processes, and the upload plan columns; old replicas ignore them.
+
+### Patch Changes
+
+- 23ab07f: On macOS, computer use can now pick a file in a standard Open or Save panel without opening it or sending keystrokes. A list's rows that report whether they are selected (table and outline rows, list items, cells and icon-view icons) offer `select`, and so does a file dialog's file or folder name in such a row; it selects the row in the background, as a click would, and the driver confirms the selection. A selected row now shows as `selected`. An element that offers a press is still pressed, and a column-view item, whose list reports no selection to set, is not offered `select`.
+
+  Three results now say more when a window is read only in part or cannot be pictured, as large file dialogs often are:
+
+  - A click or key press the app did not confirm, on a window whose reading stopped early, says when what could be read of the window is the same as before, as it already did for a whole reading. Before, it read as a plain completed action.
+  - An element named by role, label or text that is not in a reading that stopped early is refused with a note that the element may be beyond where the reading stopped.
+  - When no usable picture of a window can be taken, the refusal includes the screen capture's own short reason (for example that its image does not fit the window's size), without file paths.
+
+- 3759579: A connected computer running an agent older than 0.1.173 that cannot read one window (on Windows, every minimized window) no longer reaches the caller as "The workspace is temporarily unavailable — retry". Those agents send a fixed, non-retryable sentence for it as a 503, which every 5xx became; a model then read the same window again and again. The API now recognizes exactly that sentence and answers with a definite 409 in its own words: the window could not be read, even when tried again a moment later, and if it is minimized it has to be shown on screen before it can be read. The agent's text is not passed on, and every other failure, including real outages, keeps its mapping.
+
+  The Windows refusal of a picture of a minimized or hidden window no longer suggests a "bring_to_front desktop tool"; it says the window has to be shown on screen again, for example by the person from the taskbar.
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/interaction@6.60.0
+
+## 0.5.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.1
+- @opengeni/interaction@6.59.1
+
+## 0.5.0
+
+### Minor Changes
+
+- 95fbc4a: Browser diagnostics can now list a tab's finished requests, successful ones included. Ask `browser_debug` (or the diagnostics endpoint) for the new kind `request` to get the tab's page loads, fetch and XHR calls, each with its method, URL and HTTP status, in the order they ended. A request whose response arrived keeps its status even when the page stopped reading the body. Images, fonts, styles, scripts and the browser's own icon fetches are left out, and a failed one is still reported as a failed request. Requests are kept apart from errors and downloads (up to 500 per tab), so a busy page cannot push those out, and they are never returned unless asked for, so existing diagnostics read exactly as before.
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/interaction@6.59.0
+
+## 0.4.87
+
+### Patch Changes
+
+- fce8cbc: A managed browser that ends together with its controller (for example when the sandbox it runs in is stopped or discarded, or both processes are killed) now explains its tabs at the next launch, as a browser stopped by its controller already did. browserd used to record a browser's tabs only when it stopped the browser itself, after the idle release time or at a controller shutdown, so after an unclean end the relaunched browser had nothing to match against: pages it reopened got new IDs, and an old tab ID got only "target does not exist; list the current targets". browserd now keeps a record of the running browser's tabs in the session directory, updated whenever they change and holding only a hash of each page's URL. The first launch after an unclean end reads it: a reopened page keeps its earlier ID, and an old ID that no reopened tab took over says the browser's process ended unexpectedly and was relaunched, and that this tab was replaced. A blank tab is never matched, so its old ID always gets that explanation.
+- 6ff4131: Uploads to S3-compatible storage (including Cloudflare R2) now keep the signed `x-amz-meta-sha256` header that the server returns in `requiredHeaders`. Since presigned S3 PUTs sign the file's sha256 as that header, browserd refused such a grant as carrying an unknown header, so saving a browser download to the workspace failed, and the SDK's upload result dropped the header, so a client following it sent a PUT that storage rejected as not matching its signature. browserd now accepts the header and checks that its value is the download's expected digest, as it already did for the Google Cloud Storage and Azure names, and the SDK passes it through.
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/interaction@6.58.0
+
+## 0.4.86
+
+### Patch Changes
+
+- 81afc87: Clicks on controls built with components that emulate slots without a shadow root (Stencil's scoped components, for example a design system's tabs) are no longer refused as "covered by tab at its center". Such libraries define `parentNode` on each relocated child to answer with the component's host, so the click's hit test walked from the label straight to the host and missed the button the label is drawn in. Every flat-tree walk in the page-side helpers (hit tests, cover descriptions, nested-control and decoration checks, scroll position and scroll-container lookup) now reads parents, slots and shadow hosts through the DOM's own getters, which a page cannot override on a node.
+- f410240: Chats of different workspaces that use one computer no longer get in each other's way.
+
+  - Foreground input on a person's desktop (Windows and macOS) now takes one lease per desktop, held from bringing the window forward until the foreground is given back. Each workspace's controller runs in its own process, and before this only calls within one process waited for each other. Two chats typing into one Windows desktop could front each other's windows in between, so keystrokes meant for one window reached the other. The lease is a named mutex on Windows and a file lock on macOS, so the operating system frees it if its holder exits. Reads, background input and isolated Linux desktops stay parallel.
+  - A Chrome tab that controllers of two workspaces both use keeps its debugger attachment until the last of them releases it. The extension has one attachment per tab, and before this either controller's release ended it for both. The agent, which relays every controller's requests, now records each controller's hold, and releases a tab for a controller that ended without releasing it. A dialog on a tab another controller still debugs is not hidden for a moment, since Chrome would keep it open.
+
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [944b52e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [d4f4399]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [7a5d1be]
+  - @opengeni/contracts@6.57.0
+  - @opengeni/interaction@6.57.0
+
 ## 0.4.85
 
 ### Patch Changes

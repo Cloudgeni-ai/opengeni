@@ -1532,7 +1532,11 @@ export function ReplaceKeyDialog({
       setEndpoint(state.endpoint ?? "");
     }
   }, [open, state.endpoint, reset]);
-  const endpointBlocked = Boolean(config.endpointField?.validate(endpoint));
+  // A pasted Foundry or Cognitive Services address, or a Target URI, is read
+  // as the resource's endpoint, as when connecting.
+  const readEndpoint = config.endpointField?.read?.(endpoint)?.endpoint ?? null;
+  const endpointToSave = readEndpoint ?? endpoint.trim();
+  const endpointBlocked = Boolean(config.endpointField?.validate(endpointToSave));
   const choosing = credential.choices.length > 1;
   return (
     <FormDialog
@@ -1567,7 +1571,7 @@ export function ReplaceKeyDialog({
       submitDisabled={!credential.ready || endpointBlocked}
       onSubmit={async () =>
         await state.saveKey(credential.key, {
-          ...(config.endpointField ? { endpoint: endpoint.trim() } : {}),
+          ...(config.endpointField ? { endpoint: endpointToSave } : {}),
           ...(credential.authentication ? { authentication: credential.authentication } : {}),
         })
       }
@@ -1579,6 +1583,11 @@ export function ReplaceKeyDialog({
             field={config.endpointField}
             value={endpoint}
             onChange={setEndpoint}
+            reading={
+              readEndpoint && readEndpoint !== endpoint.trim().replace(/\/+$/, "")
+                ? readEndpoint
+                : null
+            }
           />
         ) : null}
         <CredentialFields

@@ -20,7 +20,9 @@ To run the code itself on a schedule, save a shared sync whose `tool` is
 arguments (no paging), `recordsPath: "response"`, `key: "runId"` and
 `removeMissing: true`; it stores the latest answer (`body` as text), and a 4xx
 or 5xx answer fails the run. Its `env.viewer` is the sync's owner; keep the
-code safe to run twice.
+code safe to run twice. When the code has tools or vault secrets, its target
+must be for members: its first run makes one never set members-only, and one
+set to app is refused (change it with `app_data_set_audience`).
 
 ## Who can run it
 
@@ -145,8 +147,9 @@ back if they fail.
    Code with both `tools` and `egress` hosts also needs such an admin.
 
 To edit existing code, `artifacts_get_source` returns the version's `server`
-files as download URLs, with its `toolResults`. App packages don't carry server code yet: after
-installing one, publish the code again.
+files as download URLs, with its `toolResults`. App packages carry the code
+(`references/app-packages.md`); where it can't be published, the install
+says why in `notInstalled`.
 
 ## Check it
 

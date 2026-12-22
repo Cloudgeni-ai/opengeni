@@ -2,7 +2,7 @@
 # and the app server runner on open-source workerd, supervised by
 # apps/site-gateway/runtime/supervisor.ts. One image; APP_RUNTIME_MODE picks
 # the role. Hosted Opengeni runs the gateway on Cloudflare and never uses it.
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 
 # Bun trusts roots compiled into its own binary, apart from the OS store.
 # Distrust the compromised emSign roots there, as the other images do (see

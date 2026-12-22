@@ -4294,9 +4294,13 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     };
     const shapes: Shape[] = [
       ...[320, 375, 390].flatMap((width) =>
-        ["Site parent", longParent].map(
-          (parent): Shape => ({ width, parent, title: "Site child", site: true, back: "icon" }),
-        ),
+        ["Site parent", longParent].map((parent): Shape => ({
+          width,
+          parent,
+          title: "Site child",
+          site: true,
+          back: "icon",
+        })),
       ),
       // A title shorter than the icon's floor: the Site link goes to "…".
       // (A title this short is itself a tap target narrower than 44px, in

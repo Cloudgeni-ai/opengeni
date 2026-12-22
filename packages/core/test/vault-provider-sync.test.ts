@@ -706,15 +706,12 @@ describe("syncProviderVault", () => {
   });
 
   test("a vault missing from a multi-page vault listing without a snapshot is not reported removed", async () => {
-    const vaults = Array.from(
-      { length: 150 },
-      (_, index): ProviderVault => ({
-        externalVaultId: `vault-${index}`,
-        name: `Vault ${index}`,
-        contentVersion: "1",
-        itemCount: 0,
-      }),
-    );
+    const vaults = Array.from({ length: 150 }, (_, index): ProviderVault => ({
+      externalVaultId: `vault-${index}`,
+      name: `Vault ${index}`,
+      contentVersion: "1",
+      itemCount: 0,
+    }));
     const fake = createFakeVaultProvider();
     for (const [snapshot, code] of [
       [null, "provider_inventory_incomplete"],

@@ -112,6 +112,22 @@ import {
   TurnSandboxCommandCancelledError,
 } from "./turn-tool-cancellation";
 import { SelfhostedControlError } from "./selfhosted/control-rpc";
+import {
+  WORKSPACE_TRANSFER_ROOT,
+  meteredBytesExpression,
+  meteredCopyStage,
+  parseWorkspaceTransferMeta,
+  parseWorkspaceTransferPoll,
+  type WorkspaceTransferState,
+  workspaceTransferDirectory,
+  workspaceTransferFrame,
+  workspaceTransferJobScript,
+  workspaceTransferLaunchSteps,
+  workspaceTransferPollScript,
+  workspaceTransferRemoveScript,
+  workspaceImportReceiptLine,
+  FILE_FINGERPRINT_FUNCTION,
+} from "./workspace-transfer-job";
 
 export {
   isExecSessionLostBanner,
@@ -127,6 +143,9 @@ export type ChannelAExecResult = {
   stderr?: string;
   exitCode?: number | null;
   sessionId?: number;
+  /** A Connected Machine or compute exec that yielded into durable custody
+   * (a session background command, or an internal job's record). */
+  backgroundCommandId?: string;
   wallTimeSeconds?: number;
 };
 export type ChannelAExecArgs = {
@@ -150,6 +169,16 @@ export type ChannelASession = ProviderCommandSession & {
   /** Commit a provider output page only after durable capture succeeds. */
   acknowledgeCommandOutput?(result: string): Promise<void>;
   exec?(args: ChannelAExecArgs): Promise<ChannelAExecResult>;
+  /** Internal only. Start a job that outlives its request (a workspace file
+   * transfer) as a retained process that is not a model-visible background
+   * command. Routing sessions retain it under its own process holder, and
+   * Connected Machine and compute sessions under internal custody; the
+   * reconciler settles either. Only a raw managed provider session lacks it,
+   * and its native exec yields by itself. */
+  execRetainedJob?(
+    args: ChannelAExecArgs,
+    options?: WorkspaceTransferJobOptions,
+  ): Promise<ChannelAExecResult>;
   /** Internal control-plane read. Routing sessions can bypass mutation
    * admission without leaking private marker fields into provider arguments. */
   execReadOnly?(
@@ -189,7 +218,7 @@ export type ChannelASession = ProviderCommandSession & {
    * exact-byte import, and cleanup on that backend under one mutation fence. */
   importWorkspaceFileOnResolvedBackend?(
     input: ChannelARoutedWorkspaceImportRequest,
-  ): Promise<WorkspaceFileImportReceipt>;
+  ): Promise<WorkspaceFileImportReceipt | WorkspaceTransferRunning>;
   /** Routing-only composite for one logical attachment envelope. Every exact
    * import stays on one resolved backend under one mutation settlement. */
   importWorkspaceFilesOnResolvedBackend?(
@@ -276,6 +305,13 @@ export type WorkspaceFileDigest = {
   sha256: string;
 };
 
+/** A digest still being read (with the bytes read so far, and the file's size
+ * once known), or the finished digest with the file's fingerprint (size,
+ * inode, modification and change time) from when it was read. */
+export type WorkspaceFileDigestStep =
+  | { state: "running"; transferredBytes: number; sizeBytes: number | null }
+  | { state: "completed"; digest: WorkspaceFileDigest & { fingerprint: string } };
+
 /** How a file operation resolves its path. `workspace` (the default) keeps the
  * service's own path scope. `shell` resolves a path the way the session's shell
  * does, absolute as given and relative from the workspace root, and reaches it
@@ -291,11 +327,24 @@ export type WorkspaceFileExportRequest = {
   path: string;
   sizeBytes: number;
   sha256: string;
-  upload: {
-    url: string;
-    requiredHeaders: Readonly<Record<string, string>>;
-    expiresAt: string;
-  };
+  /** One signed PUT, or signed parts covering the file in order (an object
+   * larger than one PUT accepts, or one a failed part can resume). */
+  upload:
+    | {
+        url: string;
+        requiredHeaders: Readonly<Record<string, string>>;
+        expiresAt: string;
+      }
+    | {
+        parts: readonly {
+          partNumber: number;
+          offset: number;
+          sizeBytes: number;
+          url: string;
+          requiredHeaders: Readonly<Record<string, string>>;
+        }[];
+        expiresAt: string;
+      };
 };
 
 export type ChannelARoutedWorkspaceImportRequest = {
@@ -303,7 +352,44 @@ export type ChannelARoutedWorkspaceImportRequest = {
   workspaceRoot: string;
   revision: number;
   runAs?: string;
+} & WorkspaceFileImportOptions;
+
+/** How a caller follows an import. See
+ * {@link SandboxChannelAService.beginWorkspaceFileImport}. */
+export type WorkspaceFileImportOptions = {
+  /** Return `running` once this passes instead of waiting for the end. */
+  waitMs?: number;
+  /** Keep the finished job (its receipt) after reading it, until the caller
+   * has recorded the result and calls `finishWorkspaceFileImport`. */
+  keepResult?: boolean;
+  /** Whether the caller already recorded this import's result (for example
+   * from the job's receipt, by the reconciler), checked when its job is
+   * gone, before the destination is checked again. */
+  alreadySaved?: () => Promise<boolean>;
 };
+
+/** A file transfer that is still moving, with the bytes moved so far. */
+export type WorkspaceTransferRunning = {
+  state: "running";
+  transferredBytes: number;
+  sizeBytes: number;
+};
+
+/** What the custody of a workspace transfer job records about it. */
+export type WorkspaceTransferJobOptions = {
+  /** An import's partial file in the workspace (an absolute path in the
+   * box). Losing the box's private directory loses the job's own record of
+   * it, so the reconciler that settles the job removes it from this one. */
+  transferPartialPath?: string;
+};
+
+export type WorkspaceFileImportStep =
+  | { state: "completed"; receipt: WorkspaceFileImportReceipt }
+  | WorkspaceTransferRunning;
+
+export type WorkspaceFileExportStep =
+  | { state: "completed"; digest: WorkspaceFileDigest }
+  | WorkspaceTransferRunning;
 
 export type ChannelARoutedWorkspaceImportBatchRequest = {
   requests: readonly WorkspaceFileImportRequest[];
@@ -349,6 +435,16 @@ export class ChannelAUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ChannelAUnavailableError";
+  }
+}
+/** A file transfer job is gone (`absent`) or was lost: its sandbox restarted
+ * or its process ended before it finished. A caller that joined a running
+ * job checks whether another request already made the result durable before
+ * it reports this, since only then is it certain that nothing was saved. */
+export class WorkspaceTransferGoneError extends ChannelAUnavailableError {
+  constructor(readonly found: "absent" | "lost") {
+    super(WORKSPACE_TRANSFER_LOST_MESSAGE);
+    this.name = "WorkspaceTransferGoneError";
   }
 }
 export class ChannelAConflictError extends Error {
@@ -414,6 +510,15 @@ export type SandboxChannelAServiceOptions = {
    * its hard deadline. Called before a step whose own bound is longer, such
    * as a large file transfer. */
   extendDeadline?: (minimumRemainingMs: number) => void;
+  /** A workspace file transfer that moves less than a byte a second for this
+   * long fails as stalled. Defaults to two minutes; there is no total limit. */
+  transferStallSeconds?: number;
+  /** How long a transfer tries to reach storage before it gives up (tests
+   * shorten it). Defaults to {@link WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS}. */
+  transferConnectSeconds?: number;
+  /** How long starting a transfer job waits before the job carries on in the
+   * background. Defaults to ten seconds; tests shorten it. */
+  transferLaunchYieldMs?: number;
   // Canonical filesystem root advertised by the selected target. Relative paths
   // resolve beneath it; already-canonical absolute paths stay byte-for-byte paths
   // after validation against the operation's path scope.
@@ -459,8 +564,34 @@ export const CODE_SEARCH_RG_MAX_BYTES = 64 * 1024 * 1024;
 // Providers retain about 1 MiB per output stream. Like Git capture, compressed
 // ripgrep output travels as 512 KiB chunks (~683 KiB base64) with room to spare.
 const CODE_SEARCH_RG_CHUNK_BYTES = 512 * 1024;
-/** The in-box command bound of one workspace file import. */
-const WORKSPACE_IMPORT_YIELD_MS = 20 * 60_000;
+/** How long starting a transfer job waits before the job carries on as a
+ * retained background process. Longer than the launch's check of a lost
+ * earlier job (one heartbeat), so the launch has printed whether it started
+ * or joined a job by then; a small transfer may finish at once. Every caller
+ * waits longer than this for a transfer anyway. */
+const WORKSPACE_TRANSFER_LAUNCH_YIELD_MS = 10_000;
+/** How long one check of a running transfer waits in the box for its end. */
+const WORKSPACE_TRANSFER_POLL_SECONDS = 15;
+/** What a transfer that moved nothing for `stallSeconds` (the configured
+ * stall time) and was ended reports. */
+export function workspaceTransferStalledMessage(stallSeconds: number): string {
+  const minutes = stallSeconds / 60;
+  const span = Number.isInteger(minutes)
+    ? `${minutes} minute${minutes === 1 ? "" : "s"}`
+    : `${stallSeconds} second${stallSeconds === 1 ? "" : "s"}`;
+  return `The file transfer in the sandbox moved no data for ${span} and was ended; nothing was saved. Try again.`;
+}
+/** How long the sandbox tries to reach storage before a file transfer gives
+ * up (curl's connect timeout). */
+export const WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS = 30;
+/** The failure of a transfer whose sandbox never reached storage. */
+export function workspaceTransferUnreachableMessage(
+  connectSeconds: number = WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS,
+): string {
+  return `The sandbox could not reach storage within ${connectSeconds} second${connectSeconds === 1 ? "" : "s"}, so the file transfer was ended; nothing was saved. Try again.`;
+}
+export const WORKSPACE_TRANSFER_LOST_MESSAGE =
+  "The file transfer in the sandbox stopped before it finished, because the sandbox restarted or the transfer's process ended; nothing was saved. Try again.";
 /** Time a direct request keeps after a file transfer's own limit, for its
  * verification and cleanup. */
 export const WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS = 2 * 60_000;
@@ -718,6 +849,17 @@ const PORTABLE_SHA256_FILE_FUNCTION = [
   "  return 127",
   "}",
 ].join("\n");
+// The same hash of standard input, read as it is (never reopened by path: a
+// FIFO reopened after its writer finished would wait for another writer). The
+// tool is chosen before reading, since input read once cannot be read again.
+const PORTABLE_SHA256_STDIN_FUNCTION = [
+  "opengeni_sha256_stdin() {",
+  '  if command -v sha256sum >/dev/null 2>&1; then digest=$(sha256sum 2>/dev/null) || return 1; printf "%s\\n" "$digest" | awk \'{print $1}\'; return; fi',
+  '  if command -v shasum >/dev/null 2>&1; then digest=$(shasum -a 256 2>/dev/null) || return 1; printf "%s\\n" "$digest" | awk \'{print $1}\'; return; fi',
+  '  if command -v openssl >/dev/null 2>&1; then digest=$(openssl dgst -sha256 2>/dev/null) || return 1; printf "%s\\n" "$digest" | sed \'s/^.*= //\'; return; fi',
+  "  return 127",
+  "}",
+].join("\n");
 // Descriptor confinement does not discover descriptor paths. That would require
 // `lsof` on stock macOS, where it can block for many seconds on network-backed
 // filesystems. Instead, every command opens the descriptor first, resolves the
@@ -811,6 +953,12 @@ export class SandboxChannelAService {
   private readonly signal: AbortSignal | undefined;
   private readonly abandonSignal: AbortSignal | undefined;
   private readonly extendDeadline: ((minimumRemainingMs: number) => void) | undefined;
+  private readonly transferStallSeconds: number;
+  private readonly transferConnectSeconds: number;
+  private get transferTiming(): WorkspaceTransferTiming {
+    return { stallSeconds: this.transferStallSeconds, connectSeconds: this.transferConnectSeconds };
+  }
+  private readonly transferLaunchYieldMs: number;
   private readonly workspaceRoot: string;
   private readonly providerPathMode: "canonical" | "workspace-relative";
   private readonly fileReadScope: "workspace" | "machine";
@@ -825,6 +973,24 @@ export class SandboxChannelAService {
     this.signal = opts.signal;
     this.abandonSignal = opts.abandonSignal;
     this.extendDeadline = opts.extendDeadline;
+    this.transferStallSeconds =
+      opts.transferStallSeconds !== undefined &&
+      Number.isSafeInteger(opts.transferStallSeconds) &&
+      opts.transferStallSeconds > 0
+        ? opts.transferStallSeconds
+        : WORKSPACE_TRANSFER_STALL_SECONDS;
+    this.transferConnectSeconds =
+      opts.transferConnectSeconds !== undefined &&
+      Number.isSafeInteger(opts.transferConnectSeconds) &&
+      opts.transferConnectSeconds > 0
+        ? opts.transferConnectSeconds
+        : WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS;
+    this.transferLaunchYieldMs =
+      opts.transferLaunchYieldMs !== undefined &&
+      Number.isSafeInteger(opts.transferLaunchYieldMs) &&
+      opts.transferLaunchYieldMs > 0
+        ? opts.transferLaunchYieldMs
+        : WORKSPACE_TRANSFER_LAUNCH_YIELD_MS;
     const workspaceRoot = opts.workspaceRoot ?? "";
     this.workspaceRoot = isConnectedMachineAbsolutePath(workspaceRoot)
       ? resolveConnectedMachinePath(workspaceRoot, undefined)
@@ -936,6 +1102,47 @@ export class SandboxChannelAService {
       exitCode: result.exitCode ?? null,
       ...(typeof result.sessionId === "number" ? { sessionId: result.sessionId } : {}),
       wallTimeSeconds: result.wallTimeSeconds ?? 0,
+    };
+  }
+
+  /** Start a workspace transfer job's launch script. The script prints its
+   * launch marker and then becomes the job, which keeps running after the
+   * launch yields; a small transfer may finish before that. */
+  private async launchWorkspaceTransferJob(
+    script: string,
+    options?: WorkspaceTransferJobOptions,
+  ): Promise<{
+    stdout: string;
+    exitCode: number | null;
+    running: boolean;
+  }> {
+    const args = {
+      cmd: internalBashCommand(script),
+      yieldTimeMs: this.transferLaunchYieldMs,
+      maxOutputTokens: 2_048,
+    };
+    if (this.session.execRetainedJob) {
+      const result = await this.session.execRetainedJob(
+        this.runAs ? { ...args, runAs: this.runAs } : args,
+        options,
+      );
+      return {
+        stdout: result.stdout ?? result.output ?? "",
+        exitCode: result.exitCode ?? null,
+        running:
+          typeof result.sessionId === "number" || typeof result.backgroundCommandId === "string",
+      };
+    }
+    // Only a raw managed provider session (a direct local, Docker or Modal
+    // session, as the worker uses for connector imports when routing is off)
+    // gets here: every Connected Machine and compute session has
+    // execRetainedJob, which refuses rather than block. A managed native
+    // exec yields after yieldTimeMs with its provider session id.
+    const result = await this.run(args);
+    return {
+      stdout: result.stdout,
+      exitCode: result.exitCode,
+      running: typeof result.sessionId === "number",
     };
   }
 
@@ -1904,11 +2111,7 @@ export class SandboxChannelAService {
     if (req.mayReplaceExisting && !req.overwrite) {
       throw new ChannelAValidationError("workspace import replacement authority is invalid");
     }
-    if (
-      !Number.isSafeInteger(req.sizeBytes) ||
-      req.sizeBytes < 0 ||
-      req.sizeBytes > 5_000_000_000
-    ) {
+    if (!Number.isSafeInteger(req.sizeBytes) || req.sizeBytes < 0) {
       throw new ChannelAValidationError("workspace import size is invalid");
     }
     const expectedSha256 = workspaceImportSha256(req.sha256);
@@ -1963,57 +2166,223 @@ export class SandboxChannelAService {
     };
   }
 
-  /** Size and SHA-256 of one regular workspace file, computed on the box. The
-   * resolved file must stay inside the workspace root. */
-  async digestWorkspaceFile(
-    value: string,
-    options: SandboxFilePathOptions = {},
-  ): Promise<WorkspaceFileDigest> {
+  /**
+   * Size and SHA-256 of one regular workspace file, computed where the file
+   * lives, by a job keyed by `transferKey` (see workspace-transfer-job): a
+   * call that finds it running joins it, and with `waitMs` this returns
+   * `running` (with the bytes read so far) once that time passes. The digest
+   * carries the file's `fingerprint` (size, inode, modification and change
+   * time) from when it was read, and the read fails when the file changed
+   * while it was read, so an upload can later prove it sends exactly the
+   * bytes that were hashed without reading the file a third time. A finished
+   * digest stays until {@link finishWorkspaceFileExport}; one whose file has
+   * changed since is read again.
+   */
+  async beginWorkspaceFileDigest(
+    req: { transferKey: string; path: string },
+    options: SandboxFilePathOptions & { waitMs?: number } = {},
+  ): Promise<WorkspaceFileDigestStep> {
     const shell = options.pathScope === "shell";
-    const path = shell ? this.shellFilePath(value) : assertSafeRelPath(value, this.workspaceRoot);
-    const frame = crypto.randomUUID().replaceAll("-", "");
+    const path = shell
+      ? this.shellFilePath(req.path)
+      : assertSafeRelPath(req.path, this.workspaceRoot);
+    let dir: string;
+    try {
+      dir = workspaceTransferDirectory("digest", req.transferKey);
+    } catch {
+      throw new ChannelAValidationError("workspace digest transfer key is invalid");
+    }
+    const frame = workspaceTransferFrame(req.transferKey);
     const markers = workspaceFileMarkers("DIGEST", frame);
-    const script = [
-      "set +e",
+    const launchedMarker = `__OPENGENI_WORKSPACE_DIGEST_${frame}_LAUNCHED__`;
+    const progress = meteredBytesExpression('"$dir/meter"');
+    const waitDeadline = options.waitMs === undefined ? undefined : Date.now() + options.waitMs;
+    const resolve = [
       PORTABLE_REALPATH_EXISTING_FUNCTION,
-      PORTABLE_SHA256_FILE_FUNCTION,
+      FILE_FINGERPRINT_FUNCTION,
       ...this.workspaceFileScript(path, markers, shell),
-      `bytes=$(wc -c <"$target" | tr -d ' \\n') || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
-      `digest=$(opengeni_sha256_file "$target") || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
-      `printf '%s\\t%s\\t%s' ${shellQuote(markers.ok)} "$bytes" "$digest"`,
-    ].join("; ");
-    const result = await this.runReadOnly({ cmd: internalBashCommand(script) });
-    if (result.sessionId !== undefined) {
-      throw new ChannelAUnavailableError("Workspace file digest did not settle; retry it.");
+    ];
+    const follow = async () =>
+      await this.followWorkspaceTransfer({
+        dir,
+        frame,
+        progress,
+        ...(waitDeadline !== undefined ? { waitMs: Math.max(0, waitDeadline - Date.now()) } : {}),
+      });
+    const read = (stdout: string): (WorkspaceFileDigest & { fingerprint: string }) | null => {
+      const prefix = `${markers.ok}\t`;
+      const index = stdout.indexOf(prefix);
+      if (index < 0) return null;
+      const line = stdout.slice(index + prefix.length).split("\n")[0] ?? "";
+      const [bytes, digest, ...fingerprint] = line.split("\t");
+      const sizeBytes = Number(bytes);
+      if (
+        !Number.isSafeInteger(sizeBytes) ||
+        sizeBytes < 0 ||
+        !digest ||
+        !/^[0-9a-f]{64}$/u.test(digest) ||
+        fingerprint.join("\t").trim() === ""
+      )
+        return null;
+      return { path, sizeBytes, sha256: digest, fingerprint: fingerprint.join("\t").trim() };
+    };
+
+    for (let attempt = 0; ; attempt += 1) {
+      let followed = await follow().catch((error: unknown) => {
+        // Nothing reads this file yet: start reading it.
+        if (error instanceof WorkspaceTransferGoneError) return null;
+        throw error;
+      });
+      if (followed === null) {
+        const jobBody = [
+          ...resolve,
+          PORTABLE_SHA256_FILE_FUNCTION,
+          `before=$(opengeni_fingerprint "$target") || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
+          // Its size, for a joining request's progress.
+          'printf %s "${before%% *}" >"$dir/meta"',
+          // Read once, through a meter, so a joining request sees how far it got.
+          `digest=$( ${meteredCopyStage('"$dir/meter"')} <"$target" | opengeni_sha256_file /dev/stdin ) || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
+          `after=$(opengeni_fingerprint "$target") || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
+          `test "$before" = "$after" || { printf %s ${shellQuote(markers.integrity)}; exit 74; }`,
+          `printf '%s\\t%s\\t%s\\t%s\\n' ${shellQuote(markers.ok)} "\${before%% *}" "$digest" "$before"`,
+        ].join("; ");
+        const launch = [
+          "set +e",
+          "umask 077",
+          'staged=""',
+          `dir=${shellQuote(dir)}`,
+          ...workspaceTransferLaunchSteps({
+            launchedMarker,
+            unavailableMarker: markers.unavailable,
+            jobScript: workspaceTransferJobScript(dir, jobBody),
+            withConfig: false,
+          }),
+        ].join("; ");
+        const launched = await this.launchWorkspaceTransferJob(launch);
+        if (!launched.running && !launched.stdout.includes(`${launchedMarker}\t`)) {
+          throw new ChannelAUnavailableError("Workspace file digest is temporarily unavailable.");
+        }
+        followed = await follow();
+      }
+      if (followed.kind === "running") {
+        const size = Number(followed.meta);
+        return {
+          state: "running",
+          transferredBytes: followed.transferredBytes,
+          sizeBytes: followed.meta && Number.isSafeInteger(size) && size >= 0 ? size : null,
+        };
+      }
+      throwWorkspaceFileMarkerError(followed, markers, path, "read");
+      const digest = followed.exitCode === 0 ? read(followed.stdout) : null;
+      if (!digest) {
+        await this.removeWorkspaceTransfer(dir);
+        throw new ChannelAUnavailableError("Workspace file digest is temporarily unavailable.");
+      }
+      // A digest kept from an earlier call is used only while the file is
+      // still exactly the one it read (a quick check of its metadata).
+      if ((await this.workspaceFileFingerprint(path, markers, shell)) === digest.fingerprint) {
+        return { state: "completed", digest };
+      }
+      await this.removeWorkspaceTransfer(dir);
+      if (attempt >= 1) {
+        throw new ChannelAConflictError(
+          `file changed while it was being read: ${path}; publish it again once it stops changing`,
+        );
+      }
     }
-    throwWorkspaceFileMarkerError(result, markers, path);
-    const prefix = `${markers.ok}\t`;
-    const index = result.stdout.indexOf(prefix);
-    const [bytes, digest] = (index < 0 ? "" : result.stdout.slice(index + prefix.length))
-      .trim()
-      .split("\t");
-    const sizeBytes = Number(bytes);
-    if (
-      result.exitCode !== 0 ||
-      !Number.isSafeInteger(sizeBytes) ||
-      sizeBytes < 0 ||
-      !digest ||
-      !/^[0-9a-f]{64}$/u.test(digest)
-    ) {
-      throw new ChannelAUnavailableError("Workspace file digest is temporarily unavailable.");
-    }
-    return { path, sizeBytes, sha256: digest };
   }
 
-  /** Upload one exact workspace file to a signed PUT URL from the box. Like an
-   * import, the signed URL and headers are staged outside the workspace and
-   * never enter argv, environment, stdout or events. The file is verified
-   * against the expected size and digest before and after the upload, so a
-   * file changed mid-upload is reported instead of published. */
+  /** The current fingerprint (size, inode, modification and change time) of
+   * the regular file at the resolved `path`: a quick metadata check, no read. */
+  private async workspaceFileFingerprint(
+    path: string,
+    markers: WorkspaceFileMarkers,
+    shell: boolean,
+  ): Promise<string | null> {
+    const check = await this.runReadOnly({
+      cmd: internalBashCommand(
+        [
+          "set +e",
+          PORTABLE_REALPATH_EXISTING_FUNCTION,
+          FILE_FINGERPRINT_FUNCTION,
+          ...this.workspaceFileScript(path, markers, shell),
+          `printf '%s\\t%s\\n' ${shellQuote(markers.ok)} "$(opengeni_fingerprint "$target")"`,
+        ].join("; "),
+      ),
+      yieldTimeMs: 30_000,
+      maxOutputTokens: 2_048,
+    });
+    throwWorkspaceFileMarkerError(check, markers, path, "read");
+    if (check.exitCode !== 0) return null;
+    return check.stdout.split(`${markers.ok}\t`)[1]?.split("\n")[0]?.trim() || null;
+  }
+
+  /** Size, SHA-256 and fingerprint of one regular workspace file, read to the
+   * end however long it takes, keeping nothing in the box afterwards. See
+   * {@link beginWorkspaceFileDigest}. */
+  async digestWorkspaceFile(
+    path: string,
+    options: SandboxFilePathOptions = {},
+  ): Promise<WorkspaceFileDigest & { fingerprint: string }> {
+    const transferKey = crypto.randomUUID();
+    try {
+      const step = await this.beginWorkspaceFileDigest({ transferKey, path }, options);
+      if (step.state !== "completed") {
+        throw new ChannelAUnavailableError("Workspace file digest did not finish.");
+      }
+      return step.digest;
+    } finally {
+      await this.finishWorkspaceFileExport(transferKey).catch(() => undefined);
+    }
+  }
+
+  /** Upload one exact workspace file and wait for it, however long it takes,
+   * then remove its finished job. See {@link beginWorkspaceFileExport}. */
   async exportWorkspaceFile(
-    req: WorkspaceFileExportRequest,
+    req: WorkspaceFileExportRequest & { transferKey?: string; fingerprint: string },
     options: SandboxFilePathOptions = {},
   ): Promise<WorkspaceFileDigest> {
+    const { upload, transferKey = crypto.randomUUID(), ...file } = req;
+    const step = await this.beginWorkspaceFileExport(
+      { ...file, transferKey, upload: async () => upload },
+      options,
+    );
+    if (step.state !== "completed") {
+      throw new ChannelAUnavailableError("Workspace file upload did not finish.");
+    }
+    await this.finishWorkspaceFileExport(transferKey);
+    return step.digest;
+  }
+
+  /**
+   * Upload one exact workspace file to signed PUT URLs from the box. Like an
+   * import, the signed URLs and headers are staged outside the workspace and
+   * never enter argv, environment, stdout or events. The upload reads the
+   * file once: it is checked against the `fingerprint` of the digest before
+   * and after the upload, so a file changed since it was hashed, or during
+   * the upload, is reported instead of published.
+   *
+   * The upload runs in the box as a job keyed by `transferKey` (see
+   * workspace-transfer-job). `upload` is asked for the signed target only
+   * when a new job starts; a call that finds the job running joins it, and one
+   * that finds it finished reads its result. With `waitMs`, this returns
+   * `running` (with the bytes sent so far) once that time passes; without it,
+   * it waits for the end. A finished upload stays recorded in the box until
+   * the caller has made it durable and calls
+   * {@link finishWorkspaceFileExport}, so every request that joins it in the
+   * meantime reads the same result.
+   */
+  async beginWorkspaceFileExport(
+    req: {
+      transferKey: string;
+      path: string;
+      sizeBytes: number;
+      sha256: string;
+      fingerprint: string;
+      upload: () => Promise<WorkspaceFileExportRequest["upload"]>;
+    },
+    options: SandboxFilePathOptions & { waitMs?: number } = {},
+  ): Promise<WorkspaceFileExportStep> {
     const shell = options.pathScope === "shell";
     const path = shell
       ? this.shellFilePath(req.path)
@@ -2022,50 +2391,294 @@ export class SandboxChannelAService {
       throw new ChannelAValidationError("workspace export size is invalid");
     }
     const expectedSha256 = workspaceImportSha256(req.sha256);
-    const config = workspaceExportCurlConfig(req.upload, req.sizeBytes);
-    const transferId = crypto.randomUUID();
-    const configPath = `/tmp/opengeni-private/workspace-exports/${transferId}.curl`;
-    const frame = transferId.replaceAll("-", "");
-    const markers = workspaceFileMarkers("EXPORT", frame);
-    const verify = (when: string) =>
-      `bytes=$(wc -c <"$target" | tr -d ' \\n') && digest=$(opengeni_sha256_file "$target") || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }; if test "$bytes" != ${shellQuote(String(req.sizeBytes))} || test "$digest" != ${shellQuote(expectedSha256)}; then printf '%s\\t%s' ${shellQuote(markers.integrity)} ${when}; exit 74; fi`;
-    const script = [
-      "set +e",
-      "umask 077",
-      PORTABLE_REALPATH_EXISTING_FUNCTION,
-      PORTABLE_SHA256_FILE_FUNCTION,
-      `config=${shellQuote(configPath)}`,
-      `trap 'rm -f "$config"' EXIT`,
-      ...this.workspaceFileScript(path, markers, shell),
-      verify("before"),
-      `curl --config "$config" --upload-file "$target" >/dev/null 2>&1 || { printf %s ${shellQuote(markers.unavailable)}; exit 73; }`,
-      verify("after"),
-      `printf %s ${shellQuote(markers.ok)}`,
-    ].join("; ");
-    let result: SynchronousCommandResult;
-    let unsettled = false;
-    try {
-      // The upload's own limit can exceed a direct request's deadline.
-      this.extendDeadline?.(
-        (config.maxTimeSeconds + 60) * 1_000 + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
-      );
-      await this.writePlacementPrivate(configPath, config.content);
-      result = await this.runSynchronous({
-        cmd: internalBashCommand(script),
-        yieldTimeMs: (config.maxTimeSeconds + 60) * 1_000,
-        maxOutputTokens: 2_048,
-      });
-    } catch (error) {
-      unsettled = isNonReplayableCommandFault(error);
-      throw error;
-    } finally {
-      if (!unsettled) await this.session.deletePlacementPrivate?.(configPath, this.runAs);
+    const fingerprint = req.fingerprint.trim();
+    if (!fingerprint || fingerprint.length > 256 || /[\n\r]/u.test(fingerprint)) {
+      throw new ChannelAValidationError("workspace export fingerprint is invalid");
     }
-    throwWorkspaceFileMarkerError(result, markers, path);
-    if (result.exitCode !== 0 || !result.stdout.includes(markers.ok)) {
+    let dir: string;
+    try {
+      dir = workspaceTransferDirectory("export", req.transferKey);
+    } catch {
+      throw new ChannelAValidationError("workspace export transfer key is invalid");
+    }
+    const frame = workspaceTransferFrame(req.transferKey);
+    const markers = workspaceFileMarkers("EXPORT", frame);
+    const launchedMarker = `__OPENGENI_WORKSPACE_EXPORT_${frame}_LAUNCHED__`;
+    const stalledMarker = `__OPENGENI_WORKSPACE_EXPORT_${frame}_STALLED__`;
+    const unreachableMarker = `__OPENGENI_WORKSPACE_EXPORT_${frame}_UNREACHABLE__`;
+    const progress = workspaceExportProgress;
+    const waitDeadline = options.waitMs === undefined ? undefined : Date.now() + options.waitMs;
+    const follow = async () =>
+      await this.followWorkspaceTransfer({
+        dir,
+        frame,
+        progress,
+        ...(waitDeadline !== undefined ? { waitMs: Math.max(0, waitDeadline - Date.now()) } : {}),
+      });
+
+    // A job for this upload that runs or has finished is joined; only a new
+    // job asks for a signed target. A job for other contents of the same file
+    // is not this upload.
+    const found = await this.inspectWorkspaceExport(dir, frame, progress);
+    let join =
+      found.state.kind === "running" ||
+      found.state.kind === "starting" ||
+      found.state.kind === "done";
+    if (
+      join &&
+      found.meta &&
+      (found.meta.sizeBytes !== req.sizeBytes || found.meta.sha256 !== expectedSha256)
+    ) {
+      if (found.state.kind !== "done") {
+        throw new ChannelAConflictError(
+          `an earlier version of ${path} is still uploading; publish it again once that upload ends`,
+        );
+      }
+      await this.removeWorkspaceTransfer(dir);
+      join = false;
+    }
+    let followed: Awaited<ReturnType<typeof follow>>;
+    if (join) {
+      followed = await follow();
+    } else {
+      const upload = await req.upload();
+      const config =
+        "parts" in upload
+          ? workspaceExportPartsConfig(upload, req.sizeBytes, this.transferTiming)
+          : workspaceExportCurlConfig(upload, upload.expiresAt, this.transferTiming);
+      // The file must still be exactly the one that was hashed, before and
+      // after it is sent; its metadata proves that without reading it again.
+      // Metadata alone misses a change that keeps it (a write through a
+      // memory mapping, or a filesystem with coarse timestamps), so the bytes
+      // actually sent are hashed as they stream out and must be the bytes
+      // that were hashed: each part's first attempt feeds one whole-file
+      // hash, and a retried part must send exactly what its first attempt
+      // sent. Nothing reads the file an extra time for it.
+      const unchanged = (when: string) =>
+        `now=$(opengeni_fingerprint "$target") || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }; if test "$now" != ${shellQuote(fingerprint)}; then printf '%s\\t%s' ${shellQuote(markers.integrity)} ${when}; exit 74; fi`;
+      const changedWhileSent = `{ printf '%s\\t%s' ${shellQuote(markers.integrity)} sent; exit 74; }`;
+      const hashUnavailable = `{ printf %s ${shellQuote(markers.unavailable)}; exit 73; }`;
+      const sentFail = `if test "$sent" != 0; then if test "$sent" = 28; then ${workspaceTransferTimeoutSteps({ stalledMarker, unreachableMarker })}; fi; printf %s ${shellQuote(markers.unavailable)}; exit 73; fi`;
+      const hasher = (fifo: string, out: string) =>
+        `( opengeni_sha256_stdin <"$dir/${fifo}" >"$dir/${out}" 2>/dev/null ) &`;
+      const sendRange = `tail -c +$((offset + 1)) "$target" | head -c "$length"`;
+      const partCurl = `curl --config "$part_config" -H "Transfer-Encoding:" -H "Content-Length: $length" --upload-file - -o /dev/null ${CURL_TIMING_OUTPUT}`;
+      const jobBody = [
+        PORTABLE_REALPATH_EXISTING_FUNCTION,
+        FILE_FINGERPRINT_FUNCTION,
+        PORTABLE_SHA256_STDIN_FUNCTION,
+        ...this.workspaceFileScript(path, markers, shell),
+        // Whether a hasher's output is a whole sha256 (64 hex digits).
+        `opengeni_hash_ok() { case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac; test \${#1} = 64; }`,
+        unchanged("before"),
+        `opengeni_sha256_stdin </dev/null >/dev/null 2>&1 || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
+        `rm -f "$dir/whole.fifo" "$dir/part.fifo"; mkfifo "$dir/whole.fifo" "$dir/part.fifo" || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
+        `${hasher("whole.fifo", "whole.sha")} whole_hasher=$!`,
+        ...("parts" in upload
+          ? [
+              // Each part is its byte range of the file, read in place and
+              // sent with its exact length (never chunked), tried three times
+              // with a growing, jittered pause. Its first attempt also feeds
+              // the whole-file hash, all of it even when the attempt fails
+              // midway; a retry is hashed on its own.
+              'part_config="$dir/part.curl"',
+              "done_bytes=0",
+              'exec 5>"$dir/whole.fifo"',
+              `while read -r _ number offset length; do awk -v n="$number" '$1 == "#part" { current = $2; next } current == n' "$config" >"$part_config" || exit 73; ${hasher("part.fifo", "part.sha")} part_hasher=$!; ${sendRange} | tee "$dir/part.fifo" "$dir/whole.fifo" | ${meteredCopyStage('"$dir/meter"')} | { ${partCurl}; c=$?; cat >/dev/null; exit $c; }; sent=$?; wait "$part_hasher"; first=$(cat "$dir/part.sha" 2>/dev/null); opengeni_hash_ok "$first" || ${hashUnavailable}; attempt=1; until test "$sent" = 0; do if test "$attempt" -ge 3; then ${sentFail}; fi; sleep $((attempt * 2 + RANDOM % (attempt * 2 + 1))); attempt=$((attempt + 1)); rm -f "$dir/meter"; ${hasher("part.fifo", "part.sha")} part_hasher=$!; ${sendRange} | tee "$dir/part.fifo" | ${meteredCopyStage('"$dir/meter"')} | ${partCurl}; sent=$?; wait "$part_hasher"; if test "$sent" = 0; then again=$(cat "$dir/part.sha" 2>/dev/null); opengeni_hash_ok "$again" || ${hashUnavailable}; test "$again" = "$first" || ${changedWhileSent}; fi; done; rm -f "$dir/meter"; done_bytes=$((done_bytes + length)); printf %s "$done_bytes" >"$dir/done"; done < <(grep '^#part ' "$config")`,
+              'rm -f "$part_config"',
+              "exec 5>&-",
+            ]
+          : [
+              `${meteredCopyStage('"$dir/meter"')} <"$target" | tee "$dir/whole.fifo" | curl --config "$config" -H "Transfer-Encoding:" -H ${shellQuote(`Content-Length: ${req.sizeBytes}`)} --upload-file - -o /dev/null ${CURL_TIMING_OUTPUT}; sent=$?`,
+              sentFail,
+            ]),
+        'wait "$whole_hasher"',
+        // A hash that was never written whole (the hasher failed, or the
+        // private directory is full) says nothing about the file.
+        'whole=$(cat "$dir/whole.sha" 2>/dev/null)',
+        `opengeni_hash_ok "$whole" || ${hashUnavailable}`,
+        `test "$whole" = ${shellQuote(expectedSha256)} || ${changedWhileSent}`,
+        unchanged("after"),
+        `printf %s ${shellQuote(markers.ok)}`,
+      ].join("; ");
+      const staged = `${WORKSPACE_TRANSFER_ROOT}/staged-${crypto.randomUUID()}.curl`;
+      const launch = [
+        "set +e",
+        "umask 077",
+        `staged=${shellQuote(staged)}`,
+        `dir=${shellQuote(dir)}`,
+        ...workspaceTransferLaunchSteps({
+          launchedMarker,
+          unavailableMarker: markers.unavailable,
+          jobScript: workspaceTransferJobScript(dir, jobBody),
+          // What it uploads, so a later request can join it without hashing
+          // the file again.
+          claimFiles: [
+            `printf '%s %s %s' ${shellQuote(String(req.sizeBytes))} ${shellQuote(expectedSha256)} ${shellQuote(fingerprint)} >"$dir/meta"`,
+          ],
+        }),
+      ].join("; ");
+      let launched: Awaited<ReturnType<SandboxChannelAService["launchWorkspaceTransferJob"]>>;
+      let unsettled = false;
+      let stillLaunching = false;
+      try {
+        await this.writePlacementPrivate(staged, config);
+        launched = await this.launchWorkspaceTransferJob(launch);
+        stillLaunching = launched.running;
+      } catch (error) {
+        unsettled = isNonReplayableCommandFault(error);
+        throw error;
+      } finally {
+        // A launch that ended moved or removed the staged authority, and one
+        // that never ran left it. One still running (replacing a lost job,
+        // say) moves it itself; removing it now would take it from under it.
+        if (!unsettled && !stillLaunching) {
+          await this.session.deletePlacementPrivate?.(staged, this.runAs);
+        }
+      }
+      // A launch still running became the job (or, on a very slow box, is
+      // about to start or join it); a poll reports it as starting until then.
+      if (!launched.running && !launched.stdout.includes(`${launchedMarker}\t`)) {
+        throw new ChannelAUnavailableError("Workspace file upload is temporarily unavailable.");
+      }
+      followed = await follow();
+    }
+    if (followed.kind === "running") {
+      return {
+        state: "running",
+        transferredBytes: Math.min(followed.transferredBytes, req.sizeBytes),
+        sizeBytes: req.sizeBytes,
+      };
+    }
+    throwWorkspaceFileMarkerError(followed, markers, path, "upload");
+    if (followed.stdout.includes(unreachableMarker) || followed.exitCode === 76) {
+      throw new ChannelAUnavailableError(
+        workspaceTransferUnreachableMessage(this.transferConnectSeconds),
+      );
+    }
+    if (followed.stdout.includes(stalledMarker) || followed.exitCode === 75) {
+      throw new ChannelAUnavailableError(
+        workspaceTransferStalledMessage(this.transferStallSeconds),
+      );
+    }
+    if (followed.exitCode !== 0 || !followed.stdout.includes(markers.ok)) {
       throw new ChannelAUnavailableError("Workspace file upload is temporarily unavailable.");
     }
-    return { path, sizeBytes: req.sizeBytes, sha256: expectedSha256 };
+    return {
+      state: "completed",
+      digest: { path, sizeBytes: req.sizeBytes, sha256: expectedSha256 },
+    };
+  }
+
+  /** Remove the finished upload job `transferKey` names, and its digest,
+   * once the caller has made the upload durable. Removing an absent job is a
+   * no-op; a job still running is stopped. */
+  async finishWorkspaceFileExport(transferKey: string): Promise<void> {
+    let exportDir: string;
+    let digestDir: string;
+    try {
+      exportDir = workspaceTransferDirectory("export", transferKey);
+      digestDir = workspaceTransferDirectory("digest", transferKey);
+    } catch {
+      throw new ChannelAValidationError("workspace export transfer key is invalid");
+    }
+    // One command for both: the finished upload and the digest it came from.
+    await this.removeWorkspaceTransfer([exportDir, digestDir]);
+  }
+
+  /**
+   * The upload job `transferKey` names, if one runs or has finished: what it
+   * uploads and how far it got. A caller that knows the key (for example one
+   * derived from the file's path) can join it with
+   * {@link beginWorkspaceFileExport} without hashing the file again.
+   * Given the file it uploads, a finished upload whose file has changed
+   * since (by its fingerprint) is removed and reported as none, so a kept
+   * result never stands for different bytes.
+   */
+  async peekWorkspaceFileExport(
+    transferKey: string,
+    file?: { path: string } & SandboxFilePathOptions,
+  ): Promise<{
+    state: "running" | "done";
+    sizeBytes: number;
+    sha256: string;
+    fingerprint: string;
+    transferredBytes: number;
+  } | null> {
+    let dir: string;
+    try {
+      dir = workspaceTransferDirectory("export", transferKey);
+    } catch {
+      throw new ChannelAValidationError("workspace export transfer key is invalid");
+    }
+    const frame = workspaceTransferFrame(transferKey);
+    const found = await this.inspectWorkspaceExport(dir, frame, workspaceExportProgress);
+    if (!found.meta) return null;
+    if (found.state.kind === "running" || found.state.kind === "starting") {
+      return {
+        state: "running",
+        ...found.meta,
+        transferredBytes:
+          found.state.kind === "running"
+            ? Math.min(found.state.transferredBytes, found.meta.sizeBytes)
+            : 0,
+      };
+    }
+    if (found.state.kind === "done") {
+      if (file) {
+        const shell = file.pathScope === "shell";
+        const path = shell
+          ? this.shellFilePath(file.path)
+          : assertSafeRelPath(file.path, this.workspaceRoot);
+        const now = await this.workspaceFileFingerprint(
+          path,
+          workspaceFileMarkers("EXPORT", frame),
+          shell,
+        ).catch(() => null);
+        if (now !== found.meta.fingerprint) {
+          await this.finishWorkspaceFileExport(transferKey);
+          return null;
+        }
+      }
+      return { state: "done", ...found.meta, transferredBytes: found.meta.sizeBytes };
+    }
+    return null;
+  }
+
+  private async inspectWorkspaceExport(
+    dir: string,
+    frame: string,
+    progress: string,
+  ): Promise<{
+    state: WorkspaceTransferState;
+    meta: { sizeBytes: number; sha256: string; fingerprint: string } | null;
+  }> {
+    const peek = await this.runReadOnly({
+      cmd: internalBashCommand(
+        workspaceTransferPollScript({ dir, frame, waitSeconds: 0, progress }),
+      ),
+      yieldTimeMs: 30_000,
+      maxOutputTokens: 2_048,
+    });
+    const state =
+      peek.sessionId === undefined && peek.exitCode === 0
+        ? parseWorkspaceTransferPoll(peek.stdout, frame)
+        : null;
+    if (!state) {
+      throw new ChannelAUnavailableError("Workspace file transfer status is unavailable.");
+    }
+    const [size, sha256, ...fingerprint] = (
+      parseWorkspaceTransferMeta(peek.stdout, frame) ?? ""
+    ).split(" ");
+    const sizeBytes = Number(size);
+    const meta =
+      Number.isSafeInteger(sizeBytes) &&
+      sizeBytes >= 0 &&
+      /^[0-9a-f]{64}$/u.test(sha256 ?? "") &&
+      fingerprint.length > 0
+        ? { sizeBytes, sha256: sha256!, fingerprint: fingerprint.join(" ") }
+        : null;
+    return { state, meta };
   }
 
   /** Shell steps that set `$target` to the resolved regular file at `path`,
@@ -2093,13 +2706,36 @@ export class SandboxChannelAService {
     ];
   }
 
-  /** Import one exact signed object into /workspace. The signed URL is staged
-   * outside the workspace and never enters argv, environment, stdout, events,
-   * or the public receipt. Exactly one routed exec crosses the workspace
-   * mutation boundary; target hashing makes response-loss retries safe. */
+  /** Import one exact signed object into /workspace and wait for it, however
+   * long the download takes. See {@link beginWorkspaceFileImport}. */
   async importWorkspaceFile(req: WorkspaceFileImportRequest): Promise<WorkspaceFileImportReceipt> {
-    // The download's own limit can exceed a direct request's deadline.
-    this.extendDeadline?.(WORKSPACE_IMPORT_YIELD_MS + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
+    const step = await this.beginWorkspaceFileImport(req);
+    if (step.state !== "completed") {
+      throw new ChannelAUnavailableError("Workspace file import did not finish.");
+    }
+    return step.receipt;
+  }
+
+  /**
+   * Import one exact signed object into /workspace. The signed URL is staged
+   * outside the workspace and never enters argv, environment, stdout, events,
+   * or the public receipt. The download runs in the box as a job keyed by the
+   * operation (see workspace-transfer-job), into a hidden file beside the
+   * destination, and is verified there. The job then puts it in place itself,
+   * with the replacement authority of the request that started it, and
+   * records a receipt of what it did as its result; every request that reads
+   * the result only reads that receipt, so two requests that both find it
+   * finished both report the same saved file, and a finished import nobody
+   * reads still leaves its file in place (the reconciler reads its receipt).
+   * With `waitMs`, this returns `running` (with the bytes received so far)
+   * once that time passes; calling again with the same operation joins the
+   * same download. Without it, it waits for the end. Target hashing makes
+   * response-loss retries safe.
+   */
+  async beginWorkspaceFileImport(
+    req: WorkspaceFileImportRequest,
+    options: WorkspaceFileImportOptions = {},
+  ): Promise<WorkspaceFileImportStep> {
     const routedImport = this.session.importWorkspaceFileOnResolvedBackend?.bind(this.session);
     // The routed composite currently returns the existing public receipt, which
     // distinguishes replay from mutation but not create from replace. Use it
@@ -2107,12 +2743,22 @@ export class SandboxChannelAService {
     // callers retain the existing per-operation path until the receipt grows an
     // internal outcome field.
     if (routedImport && !req.overwrite && !req.mayReplaceExisting) {
-      const receipt = await routedImport({
+      const result = await routedImport({
         request: req,
         workspaceRoot: this.workspaceRoot,
         revision: this.revision,
         ...(this.runAs ? { runAs: this.runAs } : {}),
+        ...(options.waitMs !== undefined ? { waitMs: options.waitMs } : {}),
+        ...(options.keepResult ? { keepResult: true } : {}),
+        ...(options.alreadySaved ? { alreadySaved: options.alreadySaved } : {}),
       });
+      if ("state" in result) {
+        if (result.state !== "running" || result.sizeBytes !== req.sizeBytes) {
+          throw new ChannelAUnavailableError("Workspace file import returned an invalid receipt.");
+        }
+        return result;
+      }
+      const receipt = result;
       const expectedRevision = this.revision + (receipt.replayed ? 0 : 1);
       if (
         receipt.destinationPath !== req.destinationPath ||
@@ -2136,10 +2782,11 @@ export class SandboxChannelAService {
           "write",
         );
       }
-      return receipt;
+      return { state: "completed", receipt };
     }
 
-    const operationId = workspaceImportOperationId(req.operationId);
+    const waitDeadline = options.waitMs === undefined ? undefined : Date.now() + options.waitMs;
+    const operationId = workspaceImportOperationId(req.operationId).toLowerCase();
     const destinationPath = assertPortableWorkspaceFilePath(req.destinationPath);
     if (typeof req.overwrite !== "boolean" || typeof req.mayReplaceExisting !== "boolean") {
       throw new ChannelAValidationError("workspace import overwrite policy is invalid");
@@ -2150,11 +2797,7 @@ export class SandboxChannelAService {
     if (req.mayReplaceExisting && !req.overwrite) {
       throw new ChannelAValidationError("workspace import replacement authority is invalid");
     }
-    if (
-      !Number.isSafeInteger(req.sizeBytes) ||
-      req.sizeBytes < 0 ||
-      req.sizeBytes > 5_000_000_000
-    ) {
+    if (!Number.isSafeInteger(req.sizeBytes) || req.sizeBytes < 0) {
       throw new ChannelAValidationError("workspace import size is invalid");
     }
     const expectedSha256 = workspaceImportSha256(req.sha256);
@@ -2166,121 +2809,391 @@ export class SandboxChannelAService {
       allowMissingParents: req.createParents === true,
       rejectFinalSymlink: true,
     });
-    const transferId = crypto.randomUUID();
-    const privateDirectory = "/tmp/opengeni-private/workspace-imports";
-    const configPath = `${privateDirectory}/${operationId}-${transferId}.curl`;
-    const config = workspaceImportCurlConfig(source.url);
-    const frame = transferId.replaceAll("-", "");
-    const okMarker = `__OPENGENI_WORKSPACE_IMPORT_${frame}_OK__`;
-    const conflictMarker = `__OPENGENI_WORKSPACE_IMPORT_${frame}_CONFLICT__`;
-    const missingMarker = `__OPENGENI_WORKSPACE_IMPORT_${frame}_MISSING_PARENT__`;
-    const escapeMarker = `__OPENGENI_WORKSPACE_IMPORT_${frame}_ESCAPE__`;
-    const unavailableMarker = `__OPENGENI_WORKSPACE_IMPORT_${frame}_UNAVAILABLE__`;
-    const integrityMarker = `__OPENGENI_WORKSPACE_IMPORT_${frame}_INTEGRITY__`;
+    const dir = workspaceTransferDirectory("import", operationId);
+    const frame = workspaceTransferFrame(operationId);
+    const marker = (name: string) => `__OPENGENI_WORKSPACE_IMPORT_${frame}_${name}__`;
+    const okMarker = marker("OK");
+    const launchedMarker = marker("LAUNCHED");
+    const conflictMarker = marker("CONFLICT");
+    const missingMarker = marker("MISSING_PARENT");
+    const escapeMarker = marker("ESCAPE");
+    const unavailableMarker = marker("UNAVAILABLE");
+    const integrityMarker = marker("INTEGRITY");
+    const stalledMarker = marker("STALLED");
+    const unreachableMarker = marker("UNREACHABLE");
+    const goneMarker = marker("GONE");
+    const appearedMarker = marker("APPEARED");
     const root = this.providerWorkspaceRoot();
-    const tempName = `.opengeni-download-${operationId}-${frame}.tmp`;
+    const tempName = `.opengeni-download-${operationId}.tmp`;
+    // Where the partial file is, for the job's custody to remove it if the
+    // job is lost together with its private directory (only an absolute
+    // destination names it outside the job).
+    const transferPartialPath = destination.startsWith("/")
+      ? `${destination.slice(0, destination.lastIndexOf("/"))}/${tempName}`
+      : undefined;
     const allowReplace = req.overwrite && req.mayReplaceExisting;
-    const script = [
-      "set +e",
-      "umask 077",
+    const sized = shellQuote(String(req.sizeBytes));
+    const fail = (markerText: string, code: number, cleanup = "") =>
+      `{ ${cleanup}printf %s ${shellQuote(markerText)}; exit ${code}; }`;
+    // Resolves `$parent_real`, the destination's confined parent, and `$target`.
+    const resolveDestination = [
       PORTABLE_REALPATH_EXISTING_FUNCTION,
-      PORTABLE_SHA256_FILE_FUNCTION,
-      `config=${shellQuote(configPath)}`,
-      `temp=${shellQuote(tempName)}`,
-      `trap 'rm -f "$config" "$temp"' EXIT`,
-      `root=$(opengeni_realpath_existing ${shellQuote(root)}) || { printf %s ${shellQuote(unavailableMarker)}; exit 70; }`,
+      `dir=${shellQuote(dir)}`,
+      `root=$(opengeni_realpath_existing ${shellQuote(root)}) || ${fail(unavailableMarker, 70)}`,
       `destination=${shellQuote(destination)}`,
       'parent=$(dirname "$destination")',
       'name=$(basename "$destination")',
       'target="./$name"',
-      ...(req.createParents
-        ? [`mkdir -p -- "$parent" || { printf %s ${shellQuote(unavailableMarker)}; exit 70; }`]
-        : []),
-      `test -d "$parent" || { printf %s ${shellQuote(missingMarker)}; exit 66; }`,
-      `test ! -L "$destination" || { printf %s ${shellQuote(escapeMarker)}; exit 68; }`,
-      `cd -P -- "$parent" || { printf %s ${shellQuote(missingMarker)}; exit 66; }`,
+      ...(req.createParents ? [`mkdir -p -- "$parent" || ${fail(unavailableMarker, 70)}`] : []),
+      `test -d "$parent" || ${fail(missingMarker, 66)}`,
+      `test ! -L "$destination" || ${fail(escapeMarker, 68)}`,
+      `cd -P -- "$parent" || ${fail(missingMarker, 66)}`,
       "parent_real=$(pwd -P)",
       `case "$parent_real" in "$root"|"\${root%/}/"*) ;; *) printf %s ${shellQuote(escapeMarker)}; exit 67 ;; esac`,
-      'opengeni_target_matches() { test -f "$target" && test ! -L "$target" || return 1; bytes=$(wc -c <"$target" | tr -d " \\n") || return 1; test "$bytes" = ' +
-        shellQuote(String(req.sizeBytes)) +
-        ' || return 1; digest=$(opengeni_sha256_file "$target") || return 1; test "$digest" = ' +
-        shellQuote(expectedSha256) +
-        "; }",
-      `existed=0; if test -e "$target" || test -L "$target"; then existed=1; if opengeni_target_matches; then printf '%s\\t%s' ${shellQuote(okMarker)} replayed; exit 0; fi; ${allowReplace ? ":" : `printf %s ${shellQuote(conflictMarker)}; exit 72`}; fi`,
-      `curl --config "$config" --output "$temp" >/dev/null 2>&1 || { printf %s ${shellQuote(unavailableMarker)}; exit 73; }`,
-      `bytes=$(wc -c <"$temp" | tr -d ' \\n') || { printf %s ${shellQuote(unavailableMarker)}; exit 70; }`,
-      `digest=$(opengeni_sha256_file "$temp") || { printf %s ${shellQuote(unavailableMarker)}; exit 70; }`,
-      `if test "$bytes" != ${shellQuote(String(req.sizeBytes))} || test "$digest" != ${shellQuote(expectedSha256)}; then printf %s ${shellQuote(integrityMarker)}; exit 74; fi`,
-      `chmod 0644 "$temp" || { printf %s ${shellQuote(unavailableMarker)}; exit 70; }`,
-      allowReplace
-        ? `mv -f "$temp" "$target" || { printf %s ${shellQuote(unavailableMarker)}; exit 70; }`
-        : `if ! ln "$temp" "$target" 2>/dev/null; then if opengeni_target_matches; then printf '%s\\t%s' ${shellQuote(okMarker)} replayed; exit 0; fi; printf %s ${shellQuote(conflictMarker)}; exit 72; fi; rm -f "$temp"`,
-      `if test "$existed" = 1; then outcome=replaced; else outcome=created; fi`,
-      `printf '%s\\t%s' ${shellQuote(okMarker)} "$outcome"`,
-    ].join("; ");
-
-    let result: SynchronousCommandResult;
-    let unsettled = false;
-    try {
-      await this.writePlacementPrivate(configPath, config);
-      result = await this.runSynchronous({
-        cmd: internalBashCommand(script),
-        yieldTimeMs: WORKSPACE_IMPORT_YIELD_MS,
-        maxOutputTokens: 2_048,
-      });
-    } catch (error) {
-      unsettled = isNonReplayableCommandFault(error);
-      throw error;
-    } finally {
-      // The same shell may still need its signed configuration. Observation
-      // loss cannot authorize removing input from an in-flight invocation.
-      if (!unsettled) await this.session.deletePlacementPrivate?.(configPath, this.runAs);
-    }
-    if (result.stdout.includes(conflictMarker) || result.exitCode === 72) {
-      throw new ChannelAConflictError(`destination differs from this download: ${destinationPath}`);
-    }
-    if (result.stdout.includes(missingMarker) || result.exitCode === 66) {
-      throw new ChannelANotFoundError(`destination parent not found: ${destinationPath}`);
-    }
-    if (result.stdout.includes(escapeMarker) || result.exitCode === 67 || result.exitCode === 68) {
-      throw new ChannelAValidationError(
-        `destination resolves outside workspace: ${destinationPath}`,
-      );
-    }
-    if (result.stdout.includes(integrityMarker) || result.exitCode === 74) {
-      throw new ChannelAUnavailableError("Workspace file source failed integrity verification.");
-    }
-    const prefix = `${okMarker}\t`;
-    const markerIndex = result.stdout.indexOf(prefix);
-    if (markerIndex < 0 || result.exitCode !== 0 || result.stdout.includes(unavailableMarker)) {
-      throw new ChannelAUnavailableError("Workspace file import is temporarily unavailable.");
-    }
-    const outcome = result.stdout.slice(markerIndex + prefix.length).trim();
-    if (outcome !== "created" && outcome !== "replaced" && outcome !== "replayed") {
-      throw new ChannelAUnavailableError("Workspace file import returned an invalid receipt.");
-    }
-    const replayed = outcome === "replayed";
-    if (!replayed) {
-      this.revision++;
-      await this.emitFsChanged(
-        [
-          {
-            path: destinationPath,
-            kind: outcome === "created" ? "created" : "modified",
-            isDir: false,
-            sizeBytes: req.sizeBytes,
-          },
-        ],
-        "write",
-      );
-    }
-    return {
+    ];
+    const receipt = workspaceImportReceiptLine({
+      operationId,
       destinationPath,
       sizeBytes: req.sizeBytes,
       sha256: expectedSha256,
-      replayed,
-      revision: this.revision,
+    });
+    // The job first checks a file already at the destination (hashing it,
+    // through a meter, only when its size matches), so a retry of an import
+    // that already finished reports it as replayed and a different file is a
+    // conflict unless it may be replaced. In `download` mode it then
+    // downloads into the hidden file beside the destination (the same
+    // filesystem, so putting it in place is a rename), verifies it and puts
+    // it in place; in `check` mode it only reports whether the destination
+    // holds the file.
+    const targetCheck = [
+      PORTABLE_SHA256_FILE_FUNCTION,
+      FILE_FINGERPRINT_FUNCTION,
+      'target=$(cat "$dir/target") || exit 70',
+      'allow=$(cat "$dir/replace" 2>/dev/null)',
+      `if test -e "$target" || test -L "$target"; then if test -f "$target" && test ! -L "$target" && test "$(opengeni_size "$target")" = ${sized}; then digest=$( ${meteredCopyStage('"$dir/meter"')} <"$target" | opengeni_sha256_file /dev/stdin ); rm -f "$dir/meter"; if test "$digest" = ${shellQuote(expectedSha256)}; then ${receipt("replayed")}; printf '%s\\t%s' ${shellQuote(okMarker)} replayed; exit 0; fi; fi; if test "$(cat "$dir/mode" 2>/dev/null)" = check; then printf %s ${shellQuote(goneMarker)}; exit 71; fi; test "$allow" = 1 || { printf %s ${shellQuote(conflictMarker)}; exit 72; }; fi`,
+      `if test "$(cat "$dir/mode" 2>/dev/null)" = check; then printf %s ${shellQuote(goneMarker)}; exit 71; fi`,
+    ];
+    const jobBody = [
+      ...targetCheck,
+      'temp=$(cat "$dir/temp") || exit 70',
+      'rm -f "$temp"',
+      // Whatever ends this job before its file is in place leaves no partial
+      // file (once in place, there is none left to remove).
+      `trap 'rm -f -- "$temp"' EXIT`,
+      `curl --config "$config" --output "$temp" ${CURL_TIMING_OUTPUT}; fetched=$?; if test "$fetched" != 0; then if test "$fetched" = 28; then ${workspaceTransferTimeoutSteps({ stalledMarker, unreachableMarker })}; fi; printf %s ${shellQuote(unavailableMarker)}; exit 73; fi`,
+      `bytes=$(wc -c <"$temp" | tr -d ' \\n') || ${fail(unavailableMarker, 70)}`,
+      `digest=$(opengeni_sha256_file "$temp") || ${fail(unavailableMarker, 70)}`,
+      `if test "$bytes" != ${sized} || test "$digest" != ${shellQuote(expectedSha256)}; then printf %s ${shellQuote(integrityMarker)}; exit 74; fi`,
+      `chmod 0644 "$temp" || ${fail(unavailableMarker, 70)}`,
+      // Put the verified download in place, with the replacement authority
+      // recorded when it started. The destination is resolved again (its
+      // parent must still be confined to the workspace), and nothing here
+      // reads the file: the job already checked what was at the destination,
+      // so a file that appeared there since is reported, never hashed.
+      ...resolveDestination,
+      `test "$temp" = "\${parent_real%/}/"${shellQuote(tempName)} || ${fail(unavailableMarker, 70)}`,
+      `test -f "$temp" && test ! -L "$temp" && test "$(opengeni_size "$temp")" = ${sized} || ${fail(integrityMarker, 74)}`,
+      `existed=0; if test -e "$target" || test -L "$target"; then existed=1; test "$allow" = 1 || ${fail(appearedMarker, 77)}; fi`,
+      `if test "$allow" = 1; then mv -f -- "$temp" "$target" || ${fail(unavailableMarker, 70)}; else ln -- "$temp" "$target" 2>/dev/null || ${fail(appearedMarker, 77)}; rm -f -- "$temp"; fi`,
+      `if test "$existed" = 1; then outcome=replaced; else outcome=created; fi`,
+      receipt('"$outcome"'),
+      `printf '%s\\t%s' ${shellQuote(okMarker)} "$outcome"`,
+    ].join("; ");
+    // The partial download, named for this operation beside the destination.
+    // A job directory lost with its sandbox's /tmp no longer records it, so
+    // its known name is removed too; a parent that resolves outside the
+    // workspace is left alone.
+    const removeTemp = [
+      'temp=$(cat "$dir/temp" 2>/dev/null); test -n "$temp" && rm -f -- "$temp"',
+      `(${[
+        PORTABLE_REALPATH_EXISTING_FUNCTION,
+        `root=$(opengeni_realpath_existing ${shellQuote(root)}) || exit 0`,
+        `cd -P -- "$(dirname ${shellQuote(destination)})" 2>/dev/null || exit 0`,
+        "here=$(pwd -P)",
+        `case "$here" in "$root"|"\${root%/}/"*) rm -f -- ${shellQuote(tempName)} ;; esac`,
+      ].join("; ")})`,
+    ].join("; ");
+    const throwPlacementError = (result: { stdout: string; exitCode: number | null }) => {
+      if (result.stdout.includes(appearedMarker) || result.exitCode === 77) {
+        throw new ChannelAConflictError(
+          `destination was created by something else while this download ran: ${destinationPath}`,
+        );
+      }
+      if (result.stdout.includes(conflictMarker) || result.exitCode === 72) {
+        throw new ChannelAConflictError(
+          `destination differs from this download: ${destinationPath}`,
+        );
+      }
+      if (result.stdout.includes(missingMarker) || result.exitCode === 66) {
+        throw new ChannelANotFoundError(`destination parent not found: ${destinationPath}`);
+      }
+      if (
+        result.stdout.includes(escapeMarker) ||
+        result.exitCode === 67 ||
+        result.exitCode === 68
+      ) {
+        throw new ChannelAValidationError(
+          `destination resolves outside workspace: ${destinationPath}`,
+        );
+      }
     };
+    const replayedReceipt = {
+      state: "completed" as const,
+      receipt: {
+        destinationPath,
+        sizeBytes: req.sizeBytes,
+        sha256: expectedSha256,
+        replayed: true,
+        revision: this.revision,
+      },
+    };
+    const progress =
+      'if test -f "$dir/meter"; then ' +
+      meteredBytesExpression('"$dir/meter"') +
+      '; else t=$(cat "$dir/temp" 2>/dev/null) && test -f "$t" && wc -c <"$t" | tr -d " \\n"; fi';
+    // Start the job for this operation (or join the one already there). In
+    // `check` mode a newly started job only checks the destination.
+    const launchJob = async (mode: "download" | "check") => {
+      const staged = `${WORKSPACE_TRANSFER_ROOT}/staged-${crypto.randomUUID()}.curl`;
+      const launch = [
+        "set +e",
+        "umask 077",
+        `staged=${shellQuote(staged)}`,
+        ...resolveDestination,
+        ...workspaceTransferLaunchSteps({
+          launchedMarker,
+          unavailableMarker,
+          // A stopped download removes its partial file itself, so one that
+          // idle containment ends leaves nothing in the workspace.
+          jobScript: workspaceTransferJobScript(dir, jobBody, {
+            onStop: 'temp=$(cat "$dir/temp" 2>/dev/null); test -n "$temp" && rm -f -- "$temp"',
+          }),
+          lostJobCleanup: removeTemp,
+          claimFiles: [
+            // The replacement authority of the request that started the
+            // download is the one its result is put in place with.
+            `printf %s ${allowReplace ? "1" : "0"} >"$dir/replace"`,
+            `printf %s ${mode} >"$dir/mode"`,
+            `printf '%s' "\${parent_real%/}/$name" >"$dir/target"`,
+            `printf '%s' "\${parent_real%/}/"${shellQuote(tempName)} >"$dir/temp"`,
+          ],
+        }),
+      ].join("; ");
+      let launched: Awaited<ReturnType<SandboxChannelAService["launchWorkspaceTransferJob"]>>;
+      let unsettled = false;
+      let stillLaunching = false;
+      try {
+        await this.writePlacementPrivate(
+          staged,
+          workspaceImportCurlConfig(source.url, this.transferTiming),
+        );
+        launched = await this.launchWorkspaceTransferJob(
+          launch,
+          mode === "download" && transferPartialPath ? { transferPartialPath } : undefined,
+        );
+        stillLaunching = launched.running;
+      } catch (error) {
+        unsettled = isNonReplayableCommandFault(error);
+        throw error;
+      } finally {
+        // A launch that ended moved or removed the staged authority; one that
+        // never ran leaves it. Observation loss cannot authorize removing it,
+        // and neither can a launch still running (replacing a lost job, say),
+        // which moves it itself; a launch lost before that leaves a staged
+        // file the next launch sweeps after an hour, long after it expired.
+        if (!unsettled && !stillLaunching) {
+          await this.session.deletePlacementPrivate?.(staged, this.runAs);
+        }
+      }
+      throwPlacementError(launched);
+      // A launch still running became the job (or, on a very slow box, is
+      // about to start or join it); a poll reports it as starting until then.
+      if (!launched.running && !launched.stdout.includes(`${launchedMarker}\t`)) {
+        throw new ChannelAUnavailableError("Workspace file import is temporarily unavailable.");
+      }
+    };
+    const follow = async () =>
+      await this.followWorkspaceTransfer({
+        dir,
+        frame,
+        progress,
+        cleanup: removeTemp,
+        ...(waitDeadline !== undefined ? { waitMs: Math.max(0, waitDeadline - Date.now()) } : {}),
+      });
+
+    await launchJob("download");
+    let followed: Awaited<ReturnType<typeof follow>>;
+    try {
+      followed = await follow();
+    } catch (error) {
+      if (!(error instanceof WorkspaceTransferGoneError)) throw error;
+      // The job is gone: it may have been lost, or it finished and its
+      // result was recorded and removed. The caller's record tells first;
+      // otherwise only the destination tells, so a job is started that only
+      // checks it.
+      if (await options.alreadySaved?.()) return replayedReceipt;
+      await launchJob("check");
+      followed = await follow();
+    }
+    if (followed.kind === "running") {
+      return {
+        state: "running",
+        transferredBytes: Math.min(followed.transferredBytes, req.sizeBytes),
+        sizeBytes: req.sizeBytes,
+      };
+    }
+    throwPlacementError(followed);
+    if (followed.stdout.includes(goneMarker) || followed.exitCode === 71) {
+      throw new WorkspaceTransferGoneError("lost");
+    }
+    if (followed.stdout.includes(unreachableMarker) || followed.exitCode === 76) {
+      throw new ChannelAUnavailableError(
+        workspaceTransferUnreachableMessage(this.transferConnectSeconds),
+      );
+    }
+    if (followed.stdout.includes(stalledMarker) || followed.exitCode === 75) {
+      throw new ChannelAUnavailableError(
+        workspaceTransferStalledMessage(this.transferStallSeconds),
+      );
+    }
+    if (followed.stdout.includes(integrityMarker) || followed.exitCode === 74) {
+      throw new ChannelAUnavailableError("Workspace file source failed integrity verification.");
+    }
+    const prefix = `${okMarker}\t`;
+    const markerIndex = followed.stdout.indexOf(prefix);
+    if (followed.exitCode !== 0 || markerIndex < 0) {
+      throw new ChannelAUnavailableError("Workspace file import is temporarily unavailable.");
+    }
+    // The job put the file in place (or found it there) and recorded what it
+    // did; every reader reports exactly that.
+    const outcome = followed.stdout
+      .slice(markerIndex + prefix.length)
+      .split("\n")[0]
+      ?.trim();
+    if (outcome !== "created" && outcome !== "replaced" && outcome !== "replayed") {
+      throw new ChannelAUnavailableError("Workspace file import returned an invalid receipt.");
+    }
+    if (!options.keepResult) await this.removeWorkspaceTransfer(dir);
+    if (outcome === "replayed") return replayedReceipt;
+    this.revision++;
+    await this.emitFsChanged(
+      [
+        {
+          path: destinationPath,
+          kind: outcome === "created" ? "created" : "modified",
+          isDir: false,
+          sizeBytes: req.sizeBytes,
+        },
+      ],
+      "write",
+    );
+    return {
+      state: "completed",
+      receipt: {
+        destinationPath,
+        sizeBytes: req.sizeBytes,
+        sha256: expectedSha256,
+        replayed: false,
+        revision: this.revision,
+      },
+    };
+  }
+
+  /** Remove the finished import job of `operationId` (see the `keepResult`
+   * option of {@link beginWorkspaceFileImport}), once its result is
+   * recorded. Removing an absent job is a no-op; one still running is
+   * stopped. */
+  async finishWorkspaceFileImport(operationId: string): Promise<void> {
+    let dir: string;
+    try {
+      dir = workspaceTransferDirectory("import", workspaceImportOperationId(operationId));
+    } catch {
+      throw new ChannelAValidationError("workspace import operation id is invalid");
+    }
+    await this.removeWorkspaceTransfer(dir);
+  }
+
+  /**
+   * Follow the transfer job in `dir` until it ends, or until `waitMs` passes
+   * (then `running`, with the job's `meta` line). A launch that has not
+   * claimed its directory yet counts as running. A job that is gone or was
+   * lost (its sandbox restarted or its process ended) ends here with a
+   * {@link WorkspaceTransferGoneError}: it is removed, with `cleanup`, so
+   * trying again starts afresh. A job that is gone may also have finished and
+   * been removed by another request after it made the result durable, so a
+   * caller that joined a running job checks that before reporting it lost. A
+   * failed job is removed here; a successful one stays until its caller has
+   * made the result durable and removes it.
+   */
+  private async followWorkspaceTransfer(input: {
+    dir: string;
+    frame: string;
+    progress: string;
+    cleanup?: string;
+    waitMs?: number;
+  }): Promise<
+    | { kind: "running"; transferredBytes: number; meta: string | null }
+    | { kind: "done"; exitCode: number; stdout: string }
+  > {
+    const deadline = input.waitMs === undefined ? Infinity : Date.now() + input.waitMs;
+    for (;;) {
+      const waitSeconds = Math.max(
+        0,
+        Math.min(WORKSPACE_TRANSFER_POLL_SECONDS, Math.floor((deadline - Date.now()) / 1_000)),
+      );
+      // A request that follows a transfer keeps going while it moves.
+      this.extendDeadline?.((waitSeconds + 60) * 1_000 + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
+      const result = await this.runReadOnly({
+        cmd: internalBashCommand(
+          workspaceTransferPollScript({
+            dir: input.dir,
+            frame: input.frame,
+            waitSeconds,
+            progress: input.progress,
+          }),
+        ),
+        yieldTimeMs: (waitSeconds + 30) * 1_000,
+        maxOutputTokens: 2_048,
+      });
+      const state =
+        result.sessionId === undefined && result.exitCode === 0
+          ? parseWorkspaceTransferPoll(result.stdout, input.frame)
+          : null;
+      if (!state) {
+        throw new ChannelAUnavailableError("Workspace file transfer status is unavailable.");
+      }
+      if (state.kind === "done") {
+        if (state.exitCode !== 0) await this.removeWorkspaceTransfer(input.dir, input.cleanup);
+        return state;
+      }
+      if (state.kind === "absent" || state.kind === "lost") {
+        await this.removeWorkspaceTransfer(input.dir, input.cleanup);
+        throw new WorkspaceTransferGoneError(state.kind);
+      }
+      if (Date.now() >= deadline) {
+        return {
+          kind: "running",
+          transferredBytes: state.kind === "running" ? state.transferredBytes : 0,
+          meta: parseWorkspaceTransferMeta(result.stdout, input.frame),
+        };
+      }
+    }
+  }
+
+  /** Stop a transfer job if it still runs and remove it, with `cleanup`. */
+  private async removeWorkspaceTransfer(
+    dir: string | readonly string[],
+    cleanup?: string,
+  ): Promise<void> {
+    try {
+      await this.runSynchronous({
+        cmd: internalBashCommand(workspaceTransferRemoveScript(dir, cleanup)),
+        maxOutputTokens: 256,
+      });
+    } catch (error) {
+      if (isNonReplayableCommandFault(error)) throw error;
+      // A job left behind is replaced by the next launch for its operation.
+    }
   }
 
   private async writePlacementPrivate(path: string, content: string): Promise<void> {
@@ -4179,7 +5092,10 @@ function workspaceImportSource(value: unknown): { url: string; expiresAt: string
   return { url: url.toString(), expiresAt: new Date(expiresAtMs).toISOString() };
 }
 
-function workspaceImportCurlConfig(url: string): string {
+/** How long a transfer may try to reach storage, and stop moving. */
+type WorkspaceTransferTiming = { stallSeconds: number; connectSeconds: number };
+
+function workspaceImportCurlConfig(url: string, timing: WorkspaceTransferTiming): string {
   const quoted = url.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
   return [
     `url = "${quoted}"`,
@@ -4189,8 +5105,10 @@ function workspaceImportCurlConfig(url: string): string {
     "show-error",
     'proto = "=http,https"',
     'proto-redir = "=http,https"',
-    "connect-timeout = 30",
-    "max-time = 900",
+    `connect-timeout = ${timing.connectSeconds}`,
+    // No total limit: a large file on a slow connection takes as long as it
+    // takes. A transfer that stops moving fails.
+    ...workspaceTransferStallCurlConfig(timing.stallSeconds),
   ].join("\n");
 }
 
@@ -4219,6 +5137,7 @@ function throwWorkspaceFileMarkerError(
   result: { stdout: string; exitCode: number | null },
   markers: WorkspaceFileMarkers,
   path: string,
+  action: "read" | "upload" = "upload",
 ): void {
   if (result.stdout.includes(markers.missing) || result.exitCode === 66) {
     throw new ChannelANotFoundError(`file not found: ${path}`);
@@ -4230,18 +5149,75 @@ function throwWorkspaceFileMarkerError(
     throw new ChannelAValidationError(`path is not a regular file: ${path}`);
   }
   if (result.stdout.includes(markers.integrity) || result.exitCode === 74) {
-    throw new ChannelAConflictError(`file changed while it was being uploaded: ${path}`);
+    throw new ChannelAConflictError(
+      workspaceFileChangedMessage(
+        path,
+        action === "read"
+          ? "reading"
+          : // The upload checks the file before, while (by hashing what it
+            // sends) and after it sends it. Only the last check proves the
+            // change happened during the upload.
+            result.stdout.includes(`${markers.integrity}\tafter`)
+            ? "uploading"
+            : "after_read",
+      ),
+    );
   }
 }
 
-/** At least 1 MB/s, at most three hours, and never less than 15 minutes. */
+/** What a transfer reports when the file changed under it. `after_read` is a
+ * change found between reading (hashing) the file and sending it. */
+export function workspaceFileChangedMessage(
+  path: string,
+  when: "reading" | "uploading" | "after_read",
+): string {
+  const phase =
+    when === "reading"
+      ? "while it was being read"
+      : when === "uploading"
+        ? "while it was being uploaded"
+        : "after it was read";
+  return `file changed ${phase}: ${path}; publish it again once it stops changing`;
+}
+
+/** Bytes an upload job has sent: the parts it finished and the one moving. */
+const workspaceExportProgress =
+  `d=$(cat "$dir/done" 2>/dev/null); m=$( ${meteredBytesExpression('"$dir/meter"')} ); ` +
+  "echo $(( ${d:-0} + ${m:-0} ))";
+
+/** curl fails a transfer that moves less than a byte a second for this long
+ * (by default two minutes); there is no total time limit. */
+export const WORKSPACE_TRANSFER_STALL_SECONDS = 120;
+
+/** Shell steps, after a curl run that wrote `-w '%{time_pretransfer}'` to
+ * `$dir/curl.w` and exited 28 (a timeout): a transfer that never began timed
+ * out reaching storage (the connect timeout), one that began stopped moving
+ * (the stall timeout). Each prints its marker and exits. */
+function workspaceTransferTimeoutSteps(input: {
+  stalledMarker: string;
+  unreachableMarker: string;
+  cleanup?: string;
+}): string {
+  const cleanup = input.cleanup ?? "";
+  return `case "$(cat "$dir/curl.w" 2>/dev/null)" in ''|*[1-9]*) ${cleanup}printf %s ${shellQuote(input.stalledMarker)}; exit 75 ;; *) ${cleanup}printf %s ${shellQuote(input.unreachableMarker)}; exit 76 ;; esac`;
+}
+
+/** curl options that record when its transfer began, for
+ * {@link workspaceTransferTimeoutSteps}. */
+const CURL_TIMING_OUTPUT = `-w '%{time_pretransfer}' >"$dir/curl.w" 2>/dev/null`;
+
+function workspaceTransferStallCurlConfig(seconds: number): string[] {
+  return ["speed-limit = 1", `speed-time = ${seconds}`];
+}
+
 function workspaceExportCurlConfig(
-  upload: WorkspaceFileExportRequest["upload"],
-  sizeBytes: number,
-): { content: string; maxTimeSeconds: number } {
-  const target = workspaceImportSource({ url: upload.url, expiresAt: upload.expiresAt });
+  target: { url: string; requiredHeaders?: Readonly<Record<string, string>> },
+  expiresAt: string,
+  timing: WorkspaceTransferTiming,
+): string {
+  const source = workspaceImportSource({ url: target.url, expiresAt });
   const quote = (value: string) => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-  const headers = Object.entries(upload.requiredHeaders ?? {}).map(([name, value]) => {
+  const headers = Object.entries(target.requiredHeaders ?? {}).map(([name, value]) => {
     if (
       !/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/u.test(name) ||
       typeof value !== "string" ||
@@ -4252,20 +5228,45 @@ function workspaceExportCurlConfig(
     }
     return `header = "${quote(`${name}: ${value}`)}"`;
   });
-  const maxTimeSeconds = Math.min(3 * 60 * 60, Math.max(900, Math.ceil(sizeBytes / 1_000_000)));
-  return {
-    content: [
-      `url = "${quote(target.url)}"`,
-      ...headers,
-      "fail",
-      "silent",
-      "show-error",
-      'proto = "=http,https"',
-      "connect-timeout = 30",
-      `max-time = ${maxTimeSeconds}`,
-    ].join("\n"),
-    maxTimeSeconds,
-  };
+  return [
+    `url = "${quote(source.url)}"`,
+    ...headers,
+    "fail",
+    "silent",
+    "show-error",
+    'proto = "=http,https"',
+    `connect-timeout = ${timing.connectSeconds}`,
+    ...workspaceTransferStallCurlConfig(timing.stallSeconds),
+  ].join("\n");
+}
+
+/** The private file a part upload reads: each part's curl configuration
+ * after a `#part <number> <offset> <length>` line. */
+function workspaceExportPartsConfig(
+  upload: Extract<WorkspaceFileExportRequest["upload"], { parts: unknown }>,
+  sizeBytes: number,
+  timing: WorkspaceTransferTiming,
+): string {
+  let next = 0;
+  const blocks = upload.parts.map((part, index) => {
+    if (
+      part.partNumber !== index + 1 ||
+      part.offset !== next ||
+      !Number.isSafeInteger(part.sizeBytes) ||
+      part.sizeBytes <= 0
+    ) {
+      throw new ChannelAValidationError("workspace export upload parts are invalid");
+    }
+    next += part.sizeBytes;
+    return [
+      `#part ${part.partNumber} ${part.offset} ${part.sizeBytes}`,
+      workspaceExportCurlConfig(part, upload.expiresAt, timing),
+    ].join("\n");
+  });
+  if (blocks.length === 0 || next !== sizeBytes) {
+    throw new ChannelAValidationError("workspace export upload parts do not cover the file");
+  }
+  return `${blocks.join("\n")}\n`;
 }
 
 function shellQuote(s: string): string {

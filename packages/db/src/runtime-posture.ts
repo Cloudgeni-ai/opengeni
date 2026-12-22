@@ -225,12 +225,10 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * so their two queues (call deltas and chat attribute changes) grow too.
  * 1982 withheld the organization-wide large compute box count and 1996
  * granted it.
- * 1991 withholds the workspace content collector and its inventory; until
- * they are granted, the session storage pass collects no shared values (this
- * release writes none).
- * 2036 withholds the workspace archive retirement definers; until they are
- * granted, the sandbox reaper's archive retirement reports itself unavailable
- * and neither records nor deletes anything (it is also off by default).
+ * 1991 withheld the workspace content collector and its inventory and 2064
+ * granted them.
+ * 2036 withheld the workspace archive retirement definers and 2081 granted
+ * them (retirement itself stays off by default).
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -246,20 +244,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-  // Register before creation: an older role provisioner grants all private
-  // functions except its own deferral list. Even ungranted definitions would
-  // break rollback if that provisioner ran again.
-  "maintain_activity_hours_v1()",
-  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
-  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
-  "workspace_content_garbage_candidates_v1(integer)",
-  "collect_workspace_content_garbage_v1(uuid, integer)",
-  "observe_sandbox_archive_objects_v1(jsonb, bigint)",
-  "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
-  "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
-  "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
-  "prune_sandbox_archive_retirements_v1(bigint, integer)",
-  "sandbox_archive_retirement_summary_v1(bigint, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -439,6 +423,7 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_chat_dims",
   ],
   "maintain_activity_hours_v1()": [
+    "opengeni_private.activity_seed",
     "opengeni_private.activity_model_hours",
     "opengeni_private.activity_usage_hours",
     "opengeni_private.activity_dirty_hours",
@@ -788,6 +773,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   "human_input_secret_target_reachable(jsonb, jsonb, text, uuid)",
   "human_input_secret_save_targets(jsonb, uuid, uuid)",
   "vault_secure_answer_matches(jsonb, vault_items)",
+  // Migration 2060: chat-origin bookkeeping inside the vault routines.
+  "vault_item_origin_after_write(vault_items, bigint, uuid, text)",
+  "vault_item_origins_used(jsonb, uuid[])",
   "wake_teams_route_for_session_event()",
   // Migration 1213: clears a new session's archive marker; triggers fire
   // without the inserting role holding EXECUTE.
@@ -812,6 +800,11 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // calls no other routine). Triggers fire without the writing role holding
   // EXECUTE.
   "fill_session_notification_origin_v1()",
+  // Migration 2077: organization instruction history and snapshot triggers
+  // (invoker triggers that call no other routine). Triggers fire without the
+  // writing role holding EXECUTE.
+  "organization_instruction_policy_reject_history_mutation_v1()",
+  "organization_instruction_policy_fill_snapshot_v1()",
   "sync_usage_maintenance_due()",
   "arm_usage_allowances_for_membership()",
   ...MAINTENANCE_PROBE_OWNER_ROUTINES,
@@ -1250,6 +1243,11 @@ export const RETIRING_FEATURE_TABLES = {
     "workspace_variable_set_variables",
     "workspace_variable_sets",
   ],
+  // Migration 2011's GitHub webhook reconciler state (attempt ids rounded
+  // past 2^53). 2023's github_webhook_redelivery_states replaced it, and no
+  // release since reads or writes it. Drop it only once a production release
+  // contains this entry and the readiness baseline pin points at it.
+  githubWebhookDeliveryStates: ["github_webhook_delivery_states"],
 } as const;
 const RETIRING_FEATURE_TABLE_NAMES: ReadonlySet<string> = new Set(
   Object.values(RETIRING_FEATURE_TABLES).flat(),
@@ -1306,6 +1304,8 @@ export const VAULT_TABLES = [
   "vault_item_name_aliases",
   "vault_name_aliases",
   "vault_passkey_leases",
+  // 2060_vault_item_chat_origins: items a chat created and may still erase.
+  "vault_item_chat_origins",
 ] as const;
 const SCOPED_COMPUTE_CAPABILITY_PREDICATE_ROUTINE = "scoped_compute_capability_active(text)";
 const SCOPED_COMPUTE_CAPABILITY_TABLE = "scoped_compute_capabilities";
@@ -2323,6 +2323,8 @@ export const FORCE_RLS_TABLES = [
   "app_package_exports",
   "app_package_installs",
   "app_package_snapshots",
+  // 2088_app_data_audience_and_server_grants: server code granted to the app's principal.
+  "app_server_grants",
   "app_server_runs",
   "app_sync_keys",
   "app_sync_queue",
@@ -2377,6 +2379,8 @@ export const FORCE_RLS_TABLES = [
   "capability_plugins",
   "capability_skill_facets",
   "capability_skill_files",
+  // 2056_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
+  "capacity_release_lines",
   "card_verification_gate_revisions",
   "channels",
   "claude_capacity_waiters",
@@ -2417,6 +2421,7 @@ export const FORCE_RLS_TABLES = [
   // 1576_credit_ledger_account_totals: per-account ledger sums its triggers keep.
   "credit_ledger_account_totals",
   "credit_ledger_entries",
+  "custom_api_oauth_apps",
   // 1871_deleted_session_usage_identity: turns of deleted sessions.
   "deleted_session_turns",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
@@ -2468,7 +2473,7 @@ export const FORCE_RLS_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
-  // 2011_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
+  // 2011_github_webhook_delivery_states: unused since 2023; retiring (RETIRING_FEATURE_TABLES).
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
@@ -2572,11 +2577,17 @@ export const FORCE_RLS_TABLES = [
   "organization_console_audit_events",
   "organization_console_roles",
   "organization_credential_providers",
+  "organization_deployment_model_list_prices",
   "organization_end_user_labels",
   "organization_end_user_profiles",
   "organization_identity_issuers",
   "organization_inference_residency",
   "organization_inference_residency_events",
+  // 2077_organization_instruction_policy: organization instructions.
+  "organization_instruction_policy_activation_events",
+  "organization_instruction_policy_heads",
+  "organization_instruction_policy_revisions",
+  "organization_instruction_policy_snapshots",
   "organization_integration_policies",
   "organization_integration_policy_operations",
   "organization_invitation_binding_events",
@@ -2895,6 +2906,8 @@ export const FORCE_RLS_TABLES = [
   "user_appearance_preferences",
   "user_model_picker_preferences",
   "vault_field_versions",
+  // 2060_vault_item_chat_origins: reached only through the vault routines.
+  "vault_item_chat_origins",
   "vault_item_fields",
   "vault_item_name_aliases",
   // 1563_vault_item_use_only: marks that an item's values are never shown again.
@@ -3037,6 +3050,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "capability_installations",
   "capability_operations",
   "capability_plugin_installations",
+  // 2056_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
+  "capacity_release_lines",
   "channels",
   "codex_apps_settings",
   "codex_capacity_waiters",
@@ -3053,6 +3068,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "connector_action_requests",
   "credential_profiles",
   "credit_ledger_entries",
+  // 2076: custom API OAuth sign-in apps per workspace and provider domain.
+  "custom_api_oauth_apps",
   "device_enrollment_requests",
   "document_bases",
   "document_chunks",
@@ -3077,7 +3094,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
-  // 2011_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
+  // 2011_github_webhook_delivery_states: unused since 2023; retiring (RETIRING_FEATURE_TABLES).
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
@@ -3125,6 +3142,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "organization_codex_rotation_settings",
   "organization_connectors",
   "organization_credential_providers",
+  // 2078: an organization's list prices for deployment-configured models.
+  "organization_deployment_model_list_prices",
   // 1510: end-user display name and email; erased when the end user is offboarded.
   "organization_end_user_profiles",
   "organization_identity_issuers",
@@ -3471,6 +3490,8 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "agent_revisions",
   // 1543_app_webhooks_and_notifications: app notifications, delivered by an owner trigger.
   "app_notifications",
+  // 2088_app_data_audience_and_server_grants: server code granted to the app's principal.
+  "app_server_grants",
   "billing_auto_top_up_mutations",
   "browser_revision_components",
   "browser_revisions",
@@ -3517,6 +3538,10 @@ export const RUNTIME_READ_INSERT_TABLES = [
   // 1377_opengeni_console: append-only Console audit log and end-user labels.
   "organization_console_audit_events",
   "organization_end_user_labels",
+  // 2077_organization_instruction_policy: immutable history and per-attempt snapshots.
+  "organization_instruction_policy_activation_events",
+  "organization_instruction_policy_revisions",
+  "organization_instruction_policy_snapshots",
   "pr_review_managed_github_authority_nonces",
   "preference_registry_preferences",
   "preference_registry_revisions",
@@ -3594,6 +3619,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",
+  // 2077_organization_instruction_policy: the active organization instructions.
+  "organization_instruction_policy_heads",
   "scheduled_task_runs",
   "scheduled_tasks",
   "session_attempt_codemode_calls",
@@ -3746,6 +3773,8 @@ export const PROTECTED_NO_DIRECT_DML_TABLES = [
   "turn_personal_resource_once_receipts",
   "turn_personal_resource_snapshots",
   "vault_field_versions",
+  // 2060_vault_item_chat_origins: reached only through the vault routines.
+  "vault_item_chat_origins",
   "vault_item_fields",
   "vault_item_name_aliases",
   "vault_items",
@@ -5492,8 +5521,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = GOOGLE_DRIVE_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = GOOGLE_DRIVE_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5553,8 +5582,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = KNOWLEDGE_SOURCE_SYNC_LOCK_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = KNOWLEDGE_SOURCE_SYNC_LOCK_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5641,8 +5670,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = GOVERNED_LEARNING_EVALUATION_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = GOVERNED_LEARNING_EVALUATION_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5669,8 +5698,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = GOVERNED_LEARNING_INSPECTION_AUTHORITY_TABLES.map(
-          (name) => tableByName.get(name)!,
+        const authorityTables = GOVERNED_LEARNING_INSPECTION_AUTHORITY_TABLES.map((name) =>
+          tableByName.get(name)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1 || routine.owner !== authorityTables[0]!.owner) {
@@ -5695,8 +5724,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = GOVERNED_LEARNING_ACTIVATION_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = GOVERNED_LEARNING_ACTIVATION_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5722,8 +5751,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = COMPANY_PROFILE_AGENT_ADMIN_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = COMPANY_PROFILE_AGENT_ADMIN_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5745,8 +5774,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = ADDITIONAL_ORGANIZATION_CREATION_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = ADDITIONAL_ORGANIZATION_CREATION_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5852,8 +5881,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = PREFERENCE_KNOWLEDGE_PROPOSAL_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = PREFERENCE_KNOWLEDGE_PROPOSAL_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {

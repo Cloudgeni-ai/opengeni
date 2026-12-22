@@ -432,7 +432,7 @@ describe("OpenGeniClient tools", () => {
       baseUrl: "https://api.example.test",
       fetch: (async () => response(catalog)) as unknown as typeof fetch,
     });
-    expect(
+    await expect(
       client.tools
         .forWorkspace(workspaceId)
         .$call(

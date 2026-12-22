@@ -21,10 +21,7 @@ const db = {} as Database;
 
 const account = crypto.randomUUID();
 const workspace = crypto.randomUUID();
-const hex = (length: number) =>
-  Array.from(crypto.getRandomValues(new Uint8Array(length / 2)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+const hex = (length: number) => crypto.getRandomValues(new Uint8Array(length / 2)).toHex();
 
 function key(group = crypto.randomUUID()): string {
   return `${SANDBOX_ARCHIVE_PREFIX}${account}/${workspace}/${group}/wa1:${String(NOW).padStart(13, "0")}:${hex(64)}.${crypto.randomUUID()}.tar`;

@@ -23,6 +23,7 @@ export {
   createSecretResolver,
   type SecretResolverOptions,
 } from "./secret-resolver";
+export { noteSecretReferencesSaved } from "./saved-references";
 export {
   resolveServiceConnectionHeaders,
   serviceConnectionCredentialReferences,

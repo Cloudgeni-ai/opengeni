@@ -222,12 +222,10 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
           text: remote.text,
           resources: [
             ...hydratedResources.filter((resource) => resource.kind === "repository"),
-            ...files.map(
-              (file): ResourceRef => ({
-                kind: "file",
-                fileId: file.id,
-              }),
-            ),
+            ...files.map((file): ResourceRef => ({
+              kind: "file",
+              fileId: file.id,
+            })),
           ],
           tools: remote.tools,
           toolsProvided: remote.toolsProvided,

@@ -582,6 +582,12 @@ put that class on their standalone roots, including portalled menus, dialogs,
 tooltips, and lightboxes. The low-specificity scope covers both the root element
 itself and its descendants, so utilities work in either shape without resetting
 the host document or globally registering Tailwind's `--tw-*` custom properties.
+The one exception is a theme or density context (`data-og-theme`,
+`data-og-density`, `.og-light`, `.og-density-compact`): it sets its inherited
+`--og-*` tokens on the element that carries it, whether or not a root is
+inside yet, so mounting or unmounting a root restyles only that root, never
+the host page around it. Everything else a context sets, such as
+`color-scheme`, applies only inside roots.
 Tailwind runtime variables are initialized per element only inside those roots,
 in Tailwind's lowest cascade layer (`properties`), so host content rendered
 inside a root keeps the values its own layered utilities set, such as a
@@ -1962,6 +1968,16 @@ A host may also return its own `ToolActionReview` (a plain title and consequence
 for a tool whose arguments are only identifiers), or `null` to keep the standard
 card for that approval. The React Native `ApprovalStrip` and
 `NativeSessionScreen` take the same `loadReview`.
+`availableActions` decides which answers the card offers. A review that offers
+only Decline (`["reject"]`) says why from what it states: with
+`approvedBy: "account_owner"` it names who may approve; otherwise a plain
+`reason` with no `reasonCode` stands alone beside Decline. A `reasonCode`, which
+every server review carries, marks a policy reason (why the action asks first,
+not why it can't be approved): the card then adds a neutral line that the
+action can't be approved here, as it does when `reason` is empty. So when you
+spread a server review to offer only Decline, drop its `reasonCode` and write
+your own `reason`. The card never guesses why, for example that the
+action is old. Approve all leaves such an action out; Decline all includes it.
 
 The card reads top to bottom: a quiet status line, the action as its heading
 (`title`), up to three named records it acts on (`samples`, with "and N more"

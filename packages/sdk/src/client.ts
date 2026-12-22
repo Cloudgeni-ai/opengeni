@@ -534,6 +534,10 @@ import type {
   WorkspaceModelAccessPolicy,
   OrganizationModelDefaults,
   UpdateOrganizationModelDefaultsRequest,
+  OrganizationInstructionPolicy,
+  OrganizationInstructionPolicyRevision,
+  SaveOrganizationInstructionPolicyRequest,
+  RollbackOrganizationInstructionPolicyRequest,
   ModelAccountSettingsOverview,
   OrganizationModelAccountSettings,
   UpdateOrganizationModelAccountSettingsRequest,
@@ -584,6 +588,9 @@ import type {
   CreateOrganizationProviderCustomModelRequest,
   DeleteOrganizationProviderCustomModelRequest,
   SetOrganizationCustomModelListPriceRequest,
+  SetOrganizationDeploymentModelListPriceRequest,
+  OrganizationDeploymentModel,
+  OrganizationDeploymentModelsResponse,
   SetWorkspaceModelKeyListPriceRequest,
   ModelPriceBasisModelsResponse,
   OrganizationCompatibleEndpoint,
@@ -690,6 +697,7 @@ import type {
   CreateDocumentBaseRequest,
   CreateFileUploadRequest,
   CreateFileUploadResponse,
+  FileUploadPart,
   CreateGitHubAppManifestRequest,
   CreateGitHubAppManifestResponse,
   CreateScheduledTaskRequest,
@@ -908,6 +916,7 @@ import type {
   FsReadResponse,
   PublishSandboxFileArtifactRequest,
   SandboxFileArtifactReceipt,
+  SandboxFileArtifactUploadProgress,
   FsWriteRequest,
   FsWriteResponse,
   FsDeleteRequest,
@@ -1637,10 +1646,9 @@ export type ChatClient<Client extends OpenGeniClient = OpenGeniClient> = Omit<
   Client,
   ChatSessionMethods | ClientCloneMethods
 > & {
-  [Method in Extract<
-    keyof Client,
-    ChatSessionMethods | ClientCloneMethods
-  >]: Client[Method] extends (...args: infer Args) => infer Result
+  [
+    Method in Extract<keyof Client, ChatSessionMethods | ClientCloneMethods>
+  ]: Client[Method] extends (...args: infer Args) => infer Result
     ? (...args: Args) => ChatResult<Result>
     : never;
 };
@@ -3873,11 +3881,18 @@ export class OpenGeniClient {
    * active goal pauses and queued messages return to the composer of whoever
    * sent them.
    * The session is not paused: nothing starts again until a new message.
+   *
+   * With `expectOnlyReply`, it stops only when all it would end is the
+   * session's own reply. If sub-sessions are working or background commands
+   * run in the session or its sub-sessions, nothing stops and it throws an
+   * `OpenGeniApiError` with status 409, code `stop_needs_confirmation` and
+   * `details.subSessionCount` / `details.backgroundCommandCount`; read them
+   * with `stopNeedsConfirmation`.
    */
   async stopSession(
     workspaceId: string,
     sessionId: string,
-    options: { reason?: string; clientEventId?: string } = {},
+    options: { reason?: string; clientEventId?: string; expectOnlyReply?: boolean } = {},
   ): Promise<SessionControlResponse> {
     // The same control route; controlSession's own signature stays unchanged.
     return await this.requestSessionCommand<SessionControlResponse>(
@@ -3887,6 +3902,7 @@ export class OpenGeniClient {
         action: "stop",
         clientEventId: options.clientEventId ?? crypto.randomUUID(),
         ...(options.reason ? { reason: options.reason } : {}),
+        ...(options.expectOnlyReply === true ? { expectOnlyReply: true } : {}),
       },
     );
   }
@@ -4648,20 +4664,29 @@ export class OpenGeniClient {
     );
   }
 
-  /** Publish one exact sandbox file into permanent workspace artifact storage. */
+  /** Publish one exact sandbox file into permanent workspace artifact storage.
+   * A large file uploads from the sandbox itself; while it is still moving,
+   * the request is repeated (following the same upload) until the receipt,
+   * or until `options.signal` aborts, which stops waiting, not the upload. */
   async publishSandboxFileArtifact(
     workspaceId: string,
     sessionId: string,
     request: PublishSandboxFileArtifactRequest,
     options: OpenGeniRequestOptions = {},
   ): Promise<SandboxFileArtifactReceipt> {
-    return await this.requestJson<SandboxFileArtifactReceipt>(
-      "POST",
-      `${sessionPath(workspaceId, sessionId)}/artifacts/publish`,
-      request,
-      {},
-      options,
-    );
+    for (;;) {
+      const response = await this.requestJson<
+        SandboxFileArtifactReceipt | SandboxFileArtifactUploadProgress
+      >(
+        "POST",
+        `${sessionPath(workspaceId, sessionId)}/artifacts/publish`,
+        request,
+        { respondAsync: "true" },
+        options,
+      );
+      if (response.type !== "sandbox_file_upload") return response;
+      await abortableReadRetryDelay(response.retryAfterMs, options.signal);
+    }
   }
 
   /** FileSystem: write a file (last-writer-wins; emits fs.changed). */
@@ -5513,6 +5538,44 @@ export class OpenGeniClient {
       }
       await abortableReadRetryDelay(response.retryAfterMs, options.signal);
     }
+  }
+
+  /** One bounded step of saving a download: the receipt once the save has
+   * finished, else its progress. The step waits up to `waitMs` in total
+   * (at most 90 seconds, the default; at most 45 seconds of it on the
+   * export from the browser). With `joinRunning`, a save of the same request
+   * still running under another operation id is followed instead of starting
+   * a second one; the result then names that operation, so the next step
+   * passes its id. */
+  async saveBrowserDownloadStep(
+    workspaceId: string,
+    browserSessionId: string,
+    downloadId: string,
+    request: BrowserDownloadSaveRequest,
+    options: OpenGeniRequestOptions & { joinRunning?: boolean; waitMs?: number } = {},
+  ): Promise<BrowserDownloadSaveResponse | BrowserDownloadSaveProgress> {
+    const { joinRunning, waitMs, ...requestOptions } = options;
+    const response = await this.requestJson<
+      BrowserDownloadSaveResponse | BrowserDownloadSaveProgress
+    >(
+      "POST",
+      `/v1/workspaces/${workspaceId}/browser-sessions/${encodeURIComponent(browserSessionId)}/downloads/${encodeURIComponent(downloadId)}/save`,
+      request,
+      {
+        respondAsync: "true",
+        ...(joinRunning ? { joinRunning: "true" } : {}),
+        ...(waitMs !== undefined ? { waitMs: String(Math.max(0, Math.round(waitMs))) } : {}),
+      },
+      requestOptions,
+    );
+    const responseDownloadId = "state" in response ? response.downloadId : response.download.id;
+    if (
+      responseDownloadId !== downloadId ||
+      (!joinRunning && response.operationId !== request.operationId)
+    ) {
+      throw new Error("Browser download save returned another operation binding");
+    }
+    return response;
   }
 
   /** Starts recording one tab of a browser session as a video. The recording
@@ -7174,6 +7237,37 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * The models this deployment configures itself, each with the price the
+   * organization gave it and whether its usage is priced (organization
+   * owners and admins).
+   */
+  async listOrganizationDeploymentModels(
+    organizationId: string,
+  ): Promise<OrganizationDeploymentModelsResponse> {
+    return await this.requestJson<OrganizationDeploymentModelsResponse>(
+      "GET",
+      `/v1/organizations/${organizationId}/deployment-models`,
+    );
+  }
+
+  /**
+   * Set what the organization's usage of a deployment model costs, while the
+   * deployment gives it no price: the catalogue model it is priced like (an
+   * Azure deployment's base model), an explicit rate, or null to clear it.
+   */
+  async setOrganizationDeploymentModelListPrice(
+    organizationId: string,
+    modelId: string,
+    request: SetOrganizationDeploymentModelListPriceRequest,
+  ): Promise<OrganizationDeploymentModel> {
+    return await this.requestJson<OrganizationDeploymentModel>(
+      "PUT",
+      `/v1/organizations/${organizationId}/deployment-models/${encodeURIComponent(modelId)}/list-price`,
+      request,
+    );
+  }
+
   /** Read the workspace's hard provider/model allowlist. */
   async getWorkspaceModelAccessPolicy(workspaceId: string): Promise<WorkspaceModelAccessPolicy> {
     return await this.requestJson<WorkspaceModelAccessPolicy>(
@@ -7372,6 +7466,54 @@ export class OpenGeniClient {
     return await this.requestJson<OrganizationModelDefaults>(
       "PATCH",
       `/v1/organizations/${organizationId}/model-defaults`,
+      request,
+    );
+  }
+
+  /** The organization instructions every agent in the organization follows (owners and admins). */
+  async getOrganizationInstructionPolicy(
+    organizationId: string,
+  ): Promise<OrganizationInstructionPolicy> {
+    return await this.requestJson<OrganizationInstructionPolicy>(
+      "GET",
+      `/v1/organizations/${organizationId}/instruction-policy`,
+    );
+  }
+
+  /** One organization instruction revision with its full text (owners and admins). */
+  async getOrganizationInstructionPolicyRevision(
+    organizationId: string,
+    revisionId: string,
+  ): Promise<OrganizationInstructionPolicyRevision> {
+    return await this.requestJson<OrganizationInstructionPolicyRevision>(
+      "GET",
+      `/v1/organizations/${organizationId}/instruction-policy/revisions/${encodeURIComponent(revisionId)}`,
+    );
+  }
+
+  /**
+   * Save and activate the organization instructions (owners and admins, never
+   * an agent). Blank text clears them; a stale `expectedActivationVersion` is 409.
+   */
+  async saveOrganizationInstructionPolicy(
+    organizationId: string,
+    request: SaveOrganizationInstructionPolicyRequest,
+  ): Promise<OrganizationInstructionPolicy> {
+    return await this.requestJson<OrganizationInstructionPolicy>(
+      "PUT",
+      `/v1/organizations/${organizationId}/instruction-policy`,
+      request,
+    );
+  }
+
+  /** Make an earlier organization instruction revision active again (owners and admins). */
+  async rollbackOrganizationInstructionPolicy(
+    organizationId: string,
+    request: RollbackOrganizationInstructionPolicyRequest,
+  ): Promise<OrganizationInstructionPolicy> {
+    return await this.requestJson<OrganizationInstructionPolicy>(
+      "POST",
+      `/v1/organizations/${organizationId}/instruction-policy/rollback`,
       request,
     );
   }
@@ -9797,8 +9939,13 @@ export class OpenGeniClient {
     };
     const payload = fileUploadPayload(input.data);
     const sizeBytes = payload.sizeBytes;
+    // Web Crypto hashes only whole buffers, so a very large file is uploaded
+    // without a digest (its size is still verified) rather than read into memory.
     const sha256 =
-      input.sha256 ?? (payload.kind === "bytes" ? await sha256ForUpload(payload.body) : undefined);
+      input.sha256 ??
+      (payload.kind === "bytes" && sizeBytes <= FILE_UPLOAD_DIGEST_MAX_BYTES
+        ? await sha256ForUpload(payload.body)
+        : undefined);
     const upload = await withTimeout(
       30_000,
       async (signal) =>
@@ -9812,6 +9959,8 @@ export class OpenGeniClient {
             ...(sha256 ? { sha256 } : {}),
             ...(input.appShot ? { appShot: input.appShot } : {}),
             ...(input.pastedText ? { pastedText: input.pastedText } : {}),
+            // Bytes the SDK holds can go in parts; a caller's source sends one PUT.
+            ...(payload.kind === "bytes" ? { multipart: true } : {}),
           },
           { signal },
         ),
@@ -9835,6 +9984,62 @@ export class OpenGeniClient {
         // Object-storage error bodies are not API errors; report the status alone.
         throw new OpenGeniApiError(sent.status, "", { mutation: true });
       }
+      return await withTimeout(
+        30_000,
+        async (signal) => await this.completeFileUpload(workspaceId, upload.uploadId, { signal }),
+      );
+    }
+    if (upload.parts && upload.parts.length > 0) {
+      // Parts go a few at a time; a failed part is sent again on its own after
+      // a randomized, growing pause. Once a part has failed for good, no
+      // further parts start.
+      const body = typeof payload.body === "string" ? new Blob([payload.body]) : payload.body;
+      const queue = [...upload.parts];
+      let failed = false;
+      const sendPart = async (part: FileUploadPart) => {
+        const partTimeoutMs =
+          input.timeoutMs ?? Math.max(120_000, Math.ceil(part.sizeBytes / (256 * 1024)) * 1_000);
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            const response = await withTimeout(
+              partTimeoutMs,
+              async (signal) =>
+                await this.fetchImpl(part.url, {
+                  method: "PUT",
+                  credentials: "omit",
+                  headers: { ...part.requiredHeaders },
+                  body: body.slice(part.offset, part.offset + part.sizeBytes),
+                  signal,
+                }),
+            );
+            if (!response.ok) throw await apiErrorFromResponse(response, { method: "PUT" });
+            return;
+          } catch (error) {
+            if (
+              failed ||
+              input.signal?.aborted ||
+              attempt >= FILE_UPLOAD_PART_ATTEMPTS ||
+              !retryablePartFailure(error)
+            ) {
+              failed = true;
+              throw error;
+            }
+            await partRetryPause(attempt, input.signal);
+            if (input.signal?.aborted || failed) throw error;
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(FILE_UPLOAD_PARTS_IN_FLIGHT, queue.length) }, async () => {
+          for (;;) {
+            // Another worker's part may have failed for good while this one sent.
+            if (failed) return;
+            const part = queue.shift();
+            if (!part) return;
+            await sendPart(part);
+          }
+        }),
+      );
       return await withTimeout(
         30_000,
         async (signal) => await this.completeFileUpload(workspaceId, upload.uploadId, { signal }),
@@ -15394,6 +15599,43 @@ function fileUploadPayload(data: FileUploadData): FileUploadPayload {
         ? body.size
         : body.byteLength;
   return { kind: "bytes", body, sizeBytes };
+}
+
+/** The largest file the SDK hashes before upload (Web Crypto needs it whole). */
+const FILE_UPLOAD_DIGEST_MAX_BYTES = 1024 ** 3;
+/** Signed parts of one upload sent at once. */
+const FILE_UPLOAD_PARTS_IN_FLIGHT = 4;
+/** Tries per part before the upload fails. */
+const FILE_UPLOAD_PART_ATTEMPTS = 3;
+/** The first pause before a part is sent again; each later pause may be twice
+ * as long, up to the maximum. Each pause is drawn at random below its bound,
+ * so parts that failed together do not all come back at once. */
+const FILE_UPLOAD_PART_RETRY_BASE_MS = 500;
+const FILE_UPLOAD_PART_RETRY_MAX_MS = 8_000;
+
+/** A part is sent again after a network failure, a timeout, or storage being
+ * busy or failing (408, 429, 5xx). Other answers (an expired or refused
+ * signature, say) would fail the same way again. */
+function retryablePartFailure(error: unknown): boolean {
+  if (!(error instanceof OpenGeniApiError)) return true;
+  return error.status === 408 || error.status === 429 || error.status >= 500;
+}
+
+async function partRetryPause(attempt: number, signal: AbortSignal | undefined): Promise<void> {
+  const boundMs = Math.min(
+    FILE_UPLOAD_PART_RETRY_MAX_MS,
+    FILE_UPLOAD_PART_RETRY_BASE_MS * 2 ** (attempt - 1),
+  );
+  const pauseMs = Math.random() * boundMs;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(done, pauseMs);
+    signal?.addEventListener("abort", done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+  });
 }
 
 async function sha256ForUpload(body: Blob | ArrayBuffer | string): Promise<string> {

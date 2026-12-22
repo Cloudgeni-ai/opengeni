@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MODEL_CONTEXT_LABEL, renderMessageSentAtForModel } from "@opengeni/contracts";
+import { isNoReplyText, NO_REPLY_SENTINEL } from "@opengeni/contracts/no-reply";
 import { and, asc, eq } from "drizzle-orm";
 
 import {
@@ -17,12 +18,14 @@ import {
   encryptEnvironmentValue,
   endSessionRealtimeInTransaction,
   ensureManagedAccessForUser,
+  evaluateSessionControl,
   getActiveSessionHistoryItems,
   getOrCreateCompanyProfileSnapshot,
   getOrCreatePreferenceRegistrySnapshot,
   getOrCreateWorkspaceInstructionPolicySnapshot,
   getOrganizationPrivateSessionSettings,
   getSessionRealtimeContinuityEntries,
+  mutateSessionControlInTransaction,
   renderSessionRealtimeTail,
   resolveCompanyBrainContextSelection,
   SESSION_REALTIME_CONTEXT_MAX_BYTES,
@@ -524,6 +527,30 @@ describe("session realtime transcript tail and continuity", () => {
     expect(rendered.includedEntryCount + rendered.omittedEntryCount).toBe(3);
   });
 
+  test("the hand-off says the voice's replies were heard and ends quietly when nothing is left", () => {
+    // The voice answers the person live. Its replies in the tail were heard
+    // already, so the agent never answers them again, and when nothing was
+    // underway and nothing is left the chat shows nothing.
+    const instruction = SESSION_REALTIME_TAIL_INSTRUCTION;
+    expect(instruction).toContain(
+      "assistant lines are what the voice assistant already said to the user aloud",
+    );
+    expect(instruction).toContain(
+      "Never repeat, restate or answer again anything the voice assistant already answered",
+    );
+    expect(instruction).toContain(
+      "If nothing was underway and nothing is left to handle, make your entire final response exactly NO_REPLY",
+    );
+    expect(isNoReplyText(NO_REPLY_SENTINEL)).toBe(true);
+    // Work in flight is never dropped or silenced by the end of a call.
+    expect(instruction).toContain(
+      "If work was already underway, continue it from the current state.",
+    );
+    expect(instruction).toContain("Never answer NO_REPLY after you did work");
+    // An "acknowledge briefly" reply is what answered the call again.
+    expect(instruction).not.toContain("acknowledge briefly");
+  });
+
   test("ending an empty realtime mode creates no backend turn", async () => {
     const value = await fixture();
     const mode = await runMode(value, []);
@@ -598,7 +625,7 @@ describe("session realtime transcript tail and continuity", () => {
     expect(facts.projections).toHaveLength(0);
   });
 
-  test("an idle tail with user speech still hands off through one Steer", async () => {
+  test("an idle tail with user speech still hands off through one turn", async () => {
     const value = await fixture();
     const mode = await runMode(value, [
       transcript("user", "Hey, what is up?"),
@@ -610,7 +637,48 @@ describe("session realtime transcript tail and continuity", () => {
     expect(facts.turns).toHaveLength(1);
   });
 
-  test("ending with transcript tail attaches the latest user message context to one canonical Steer", async () => {
+  test("hanging up after the chat was paused during the call leaves it paused", async () => {
+    const value = await fixture();
+    const mode = await runMode(
+      value,
+      [transcript("user", "Note this for later."), transcript("assistant", "Noted.")],
+      {
+        // Someone presses Stop (Pause) while the call is still open.
+        beforeEnd: async () => {
+          await transaction(value.workspaceId, (db) =>
+            mutateSessionControlInTransaction(db, {
+              accountId: value.accountId,
+              workspaceId: value.workspaceId,
+              sessionId: value.session.id,
+              actor: { type: "human", subjectId: value.subjectId },
+              operationKey: crypto.randomUUID(),
+              action: "pause",
+            }),
+          );
+        },
+      },
+    );
+    expect(mode.ended.mode.state).toBe("ended");
+    const facts = await tailHandoffFacts(value, mode.started.mode.id);
+    expect(facts.projections).toHaveLength(1);
+    expect(facts.turns).toHaveLength(1);
+    // Ending a call is not a Steer: the remaining transcript waits in the
+    // queue and the chat stays paused until someone resumes it.
+    const control = await transaction(value.workspaceId, (db) =>
+      evaluateSessionControl(db, value.workspaceId, value.session.id),
+    );
+    expect(control).toMatchObject({ state: "paused" });
+    const [turn] = await transaction(value.workspaceId, (tx) =>
+      tx
+        .select({ status: schema.sessionTurns.status, metadata: schema.sessionTurns.metadata })
+        .from(schema.sessionTurns)
+        .where(eq(schema.sessionTurns.sessionId, value.session.id)),
+    );
+    expect(turn?.status).toBe("queued");
+    expect(turn?.metadata).not.toHaveProperty("delivery");
+  });
+
+  test("ending with transcript tail attaches the latest user message context to one canonical turn", async () => {
     const value = await privateFixture();
     const userModelContext = "Current application context: organization profile revision 42.";
     const mode = await runMode(
@@ -675,10 +743,12 @@ describe("session realtime transcript tail and continuity", () => {
       // Analytics: the end-of-call handoff entered through voice.
       surface: "voice",
       metadata: {
-        delivery: "steer",
         realtimeTailFlush: { source: SESSION_REALTIME_TAIL_SOURCE },
       },
     });
+    // An idle chat: the call's remaining transcript is an ordinary Send, not
+    // a Steer (a Steer would also resume a paused chat).
+    expect(facts.turns[0]?.metadata).not.toHaveProperty("delivery");
     expect(facts.userEvent?.payload).toMatchObject({
       text: "Voice session ended. Remaining conversation context was sent to the agent.",
       modelContext: userModelContext,

@@ -3,8 +3,11 @@
 > **Retired.** The organization identity no longer reaches any prompt, its
 > editors and Agent learning row are gone from the app, and the agent tools
 > `company_profile_propose` and `company_profile_confirm` are no longer
-> offered. Standing guidance belongs in the workspace instructions
-> ([`workspace-instruction-policies.md`](workspace-instruction-policies.md));
+> offered. Standing guidance belongs in the organization instructions (short
+> rules every workspace of the organization follows, set by its owners and
+> admins) and the workspace instructions
+> ([`workspace-instruction-policies.md`](workspace-instruction-policies.md#organization-instructions));
+> long guidance belongs in an organization or workspace Skill;
 > facts belong in organization Knowledge; a distinct agent gets its own
 > identity through Agents or a session's `agent.identity`. The stored data, the
 > REST routes and the SDK methods remain (deprecated) so existing integrations

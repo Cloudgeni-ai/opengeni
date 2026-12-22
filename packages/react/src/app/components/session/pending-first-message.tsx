@@ -11,6 +11,7 @@ import type { ResourceRef } from "@opengeni/sdk";
 
 import { MessageTimeline } from "../../../session-ui";
 import type { TimelineItem } from "../../../timeline";
+import { PENDING_FIRST_MESSAGE_ID } from "../../../timeline/own-send";
 
 /**
  * What the chat's composer says before its first reply: the chat page's
@@ -29,7 +30,7 @@ export function pendingFirstMessageItems(message: PendingFirstMessage): Timeline
   return [
     {
       kind: "user-message",
-      id: "pending-first-message",
+      id: PENDING_FIRST_MESSAGE_ID,
       text: message.text,
       resources: message.resources,
       tools: [],

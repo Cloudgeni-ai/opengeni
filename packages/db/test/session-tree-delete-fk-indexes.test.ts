@@ -15,6 +15,7 @@ const COVERED = [
   "sessions_execution_context_turn_id_fkey",
   "workspace_instruction_policy_snapshots_turn_id_fkey",
   "workspace_instruction_policy_snapshots_session_id_fkey",
+  "organization_instruction_policy_snapshots_session_fk",
   "company_profile_snapshots_turn_id_fkey",
   "company_profile_snapshots_session_id_fkey",
   "preference_registry_snapshots_turn_id_fkey",

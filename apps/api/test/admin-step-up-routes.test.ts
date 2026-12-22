@@ -30,6 +30,8 @@ describe("admin step-up routes", () => {
       ["PATCH", `${ORG}/api-keys/abc`],
       ["POST", `${WS}/api-keys`],
       ["POST", `${ORG}/personal-api-keys`],
+      ["PUT", `${WS}/integrations/custom-oauth-apps/api.example.com`],
+      ["DELETE", `${WS}/integrations/custom-oauth-apps/api.example.com`],
       // Shared connections, including Gmail.
       ["POST", `${ORG}/connectors`],
       ["PATCH", `${ORG}/connectors/abc`],
@@ -39,6 +41,7 @@ describe("admin step-up routes", () => {
       ["POST", `${WS}/connections`],
       ["POST", `${WS}/connections/oauth/start`],
       ["POST", `${WS}/integrations/oauth/start`],
+      ["POST", `${WS}/integrations/custom-oauth/start`],
       ["POST", `${WS}/connect/attempts`],
       ["DELETE", `${WS}/connections/${CONNECTION_ID}`],
       // PostgreSQL reads these as the same uuid.

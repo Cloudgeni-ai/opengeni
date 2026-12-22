@@ -20,11 +20,13 @@ import {
   markSessionAttemptQuiesced,
   mutateSessionControlInTransaction,
   peekSessionWork,
+  recordInternalConnectedMachineOperation,
   requestSessionArchive,
   requestSessionCompaction,
   SessionArchiveBlockedError,
   SESSION_STOPPED_REASON,
   settleSessionAttemptInterruptions,
+  StopNeedsConfirmationError,
   stopSessionWorkstreamInTransaction,
   submitHumanPromptInTransaction,
   withWorkspaceRls,
@@ -32,6 +34,7 @@ import {
   withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
 import * as schema from "../src/schema";
+import { insertConnectedMachineSessionBackgroundCommandInTransaction } from "../src/session-background-commands";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
 /*
@@ -155,7 +158,12 @@ async function claim(grant: Grant, sessionId: string) {
   return { ...run, turn: result.action === "claimed" ? result.turn : null };
 }
 
-async function stop(grant: Grant, sessionId: string, operationKey = crypto.randomUUID()) {
+async function stop(
+  grant: Grant,
+  sessionId: string,
+  operationKey = crypto.randomUUID(),
+  options: { expectOnlyReply?: boolean } = {},
+) {
   // Runs as the person, like the API route: drafts are per person.
   return await withWorkspaceSubjectSessionActivityRls(
     client.db,
@@ -169,6 +177,7 @@ async function stop(grant: Grant, sessionId: string, operationKey = crypto.rando
           sessionId,
           actor: { type: "human", subjectId: grant.subjectId },
           operationKey,
+          ...options,
         }),
       ),
   );
@@ -564,6 +573,86 @@ describe("a person's Stop", () => {
       status: "idle",
     });
     expect((await claim(grant, child.id)).turn).toBeNull();
+  });
+
+  test("a Stop meant only for the reply stops a lone reply in one request", async () => {
+    const { grant, session } = await fixture();
+    // A sub-chat with nothing to do does not count as more than the reply.
+    await fixture(session.id, grant);
+    const run = await startRun(grant, session.id);
+    const stopped = await stop(grant, session.id, crypto.randomUUID(), {
+      expectOnlyReply: true,
+    });
+    expect(stopped.interruptionCount).toBe(1);
+    await finish(grant, session.id, run);
+    expect(await getSessionTurn(client.db, grant.workspaceId, run.turn.id)).toMatchObject({
+      status: "cancelled",
+    });
+  });
+
+  test("a Stop meant only for the reply stops nothing in a working tree and names what it would end", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: child } = await fixture(parent.id, grant);
+    const { session: goalChild } = await fixture(parent.id, grant);
+    await createSessionGoal(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: goalChild.id,
+      text: "Keep the docs current",
+      createdBy: "api",
+    });
+    const parentRun = await startRun(grant, parent.id);
+    const childRun = await startRun(grant, child.id);
+    const insertCommand = (opId: string) => shared.admin<Array<{ id: string }>>`
+      insert into session_background_commands
+        (account_id, workspace_id, session_id, provider, state, command_preview,
+         control_workspace_id, enrollment_id, connection_instance_id, op_id)
+      values
+        (${grant.accountId}, ${grant.workspaceId}, ${child.id}, 'connected_machine', 'running',
+         'sleep 600', ${grant.workspaceId}, ${crypto.randomUUID()}, 'instance-1', ${opId})
+      returning id`;
+    const [running] = await insertCommand("op-running-1");
+    await insertCommand("op-running-2");
+
+    let refused: unknown;
+    try {
+      await stop(grant, parent.id, crypto.randomUUID(), { expectOnlyReply: true });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(StopNeedsConfirmationError);
+    expect(refused).toMatchObject({
+      code: "stop_needs_confirmation",
+      // The running sub-chat and the one whose goal would continue.
+      subSessionCount: 2,
+      backgroundCommandCount: 2,
+    });
+    // Nothing was stopped: the turns still run and the command still runs.
+    expect(await getSessionTurn(client.db, grant.workspaceId, parentRun.turn.id)).toMatchObject({
+      status: "running",
+    });
+    expect(await getSessionTurn(client.db, grant.workspaceId, childRun.turn.id)).toMatchObject({
+      status: "running",
+    });
+    const [commandRow] = await shared.admin<Array<{ state: string }>>`
+      select state from session_background_commands where id = ${running!.id}`;
+    expect(commandRow?.state).toBe("running");
+    expect(await getSessionGoal(client.db, grant.workspaceId, goalChild.id)).toMatchObject({
+      status: "active",
+    });
+
+    // Confirming is an ordinary Stop: it ends the whole tree.
+    const stopped = await stop(grant, parent.id);
+    expect(stopped.interruptionCount).toBe(2);
+    expect(stopped.backgroundCommandCount).toBe(2);
+    await finish(grant, parent.id, parentRun);
+    await finish(grant, child.id, childRun);
+    expect(await getSessionTurn(client.db, grant.workspaceId, childRun.turn.id)).toMatchObject({
+      status: "cancelled",
+    });
+    expect(await getSessionGoal(client.db, grant.workspaceId, goalChild.id)).toMatchObject({
+      status: "paused",
+    });
   });
 
   test("a second Stop, or the same Stop retried, changes nothing more", async () => {
@@ -1075,6 +1164,55 @@ describe("archiving with a paused sub-chat", () => {
     const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
     expect((error as SessionArchiveBlockedError).blockers).toEqual([
       expect.objectContaining({ sessionId: child.id, reason: "paused" }),
+    ]);
+  });
+
+  test("an internal transfer job in a sub-chat is no running work, while a command it ran is", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: child } = await fixture(parent.id, grant);
+    const machine = {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.id,
+      controlWorkspaceId: grant.workspaceId,
+      enrollmentId: crypto.randomUUID(),
+      connectionInstanceId: crypto.randomUUID(),
+    };
+    // A file transfer the platform runs for itself, still running.
+    await recordInternalConnectedMachineOperation(client.db, {
+      ...machine,
+      commandId: crypto.randomUUID(),
+      opId: crypto.randomUUID(),
+      command: "exec bash /tmp/opengeni-private/workspace-transfers/import-x/run.sh",
+      purpose: "workspace_transfer",
+    });
+    const archived = await archive(grant, parent.id);
+    expect(archived?.sessionIds.sort()).toEqual([parent.id, child.id].sort());
+
+    // A command the sub-chat's agent started still asks first, as running.
+    const { grant: other, session: otherParent } = await fixture();
+    const { session: otherChild } = await fixture(otherParent.id, other);
+    await withWorkspaceSessionActivityRls(client.db, other.workspaceId, (db) =>
+      insertConnectedMachineSessionBackgroundCommandInTransaction(db, {
+        accountId: other.accountId,
+        workspaceId: other.workspaceId,
+        sessionId: otherChild.id,
+        commandId: crypto.randomUUID(),
+        controlWorkspaceId: other.workspaceId,
+        enrollmentId: crypto.randomUUID(),
+        connectionInstanceId: crypto.randomUUID(),
+        opId: crypto.randomUUID(),
+        command: "bun run watch",
+      }),
+    );
+    const error = await archive(other, otherParent.id).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SessionArchiveBlockedError);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({
+        kind: "active_sub_chat",
+        sessionId: otherChild.id,
+        reason: "running",
+      }),
     ]);
   });
 

@@ -975,9 +975,10 @@ export async function prepareBrowserSessionCreate(
             state: "prepared",
             actorSubjectId: input.actorSubjectId,
           })
-          .onConflictDoNothing({
-            target: schema.interactionOperations.operationId,
-          })
+          // The operation also has a workspace/operation unique index. Racing
+          // retries can pass the primary-key check together and collide there.
+          // Arbitrate every constraint; the scoped lookup below proves replay.
+          .onConflictDoNothing()
           .returning();
         if (!insertedOperation) {
           const existing = await loadOperation(tx, input.workspaceId, input.operationId);

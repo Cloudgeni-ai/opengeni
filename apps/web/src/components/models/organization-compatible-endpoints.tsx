@@ -1,9 +1,12 @@
 import {
+  CompatibleModelApiVersion,
   CompatibleModelBaseUrl,
   CompatibleModelName,
+  isVertexAiHost,
   REASONING_EFFORT_LEVELS,
   vertexAiEndpointOf,
   type CompatibleModelApi,
+  type CompatibleModelAuthHeader,
   type CompatibleModelReasoning,
   type ReasoningEffort,
 } from "@opengeni/contracts";
@@ -661,6 +664,34 @@ const API_FORMATS = [
   { value: "responses", label: "Responses" },
 ] as const satisfies readonly { value: CompatibleModelApi; label: string }[];
 
+const AUTH_HEADERS = [
+  { value: "authorization_bearer", label: "Bearer token" },
+  { value: "api_key_header", label: "api-key header" },
+] as const satisfies readonly { value: CompatibleModelAuthHeader; label: string }[];
+
+function AuthHeaderControl({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: CompatibleModelAuthHeader;
+  onChange: (value: CompatibleModelAuthHeader) => void;
+  disabled: boolean;
+}) {
+  const field = useField();
+  return (
+    <SegmentedControl
+      options={AUTH_HEADERS}
+      value={value}
+      onValueChange={onChange}
+      disabled={disabled}
+      aria-labelledby={field?.labelId}
+      aria-describedby={field?.describedBy}
+      className="max-w-full self-start"
+    />
+  );
+}
+
 function ApiFormatControl({
   value,
   onChange,
@@ -692,6 +723,10 @@ export type CompatibleEndpointRequest = {
   model: string;
   api: CompatibleModelApi;
   label?: string | undefined;
+  /** Omitted for the default, `Authorization: Bearer`. */
+  authHeader?: CompatibleModelAuthHeader | undefined;
+  /** The `api-version` query parameter every request carries, if the endpoint needs one. */
+  apiVersion?: string | undefined;
 };
 
 /**
@@ -746,6 +781,8 @@ export function CompatibleEndpointConnectPage({
   const [model, setModel] = useState("");
   const [api, setApi] = useState<CompatibleModelApi>("chat");
   const [label, setLabel] = useState("");
+  const [authHeader, setAuthHeader] = useState<CompatibleModelAuthHeader>("authorization_bearer");
+  const [apiVersion, setApiVersion] = useState("");
   const [checked, setChecked] = useState({ baseUrl: false, model: false });
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -753,8 +790,14 @@ export function CompatibleEndpointConnectPage({
   const connectedId = useRef<string | null>(null);
   const parsedBaseUrl = CompatibleModelBaseUrl.safeParse(baseUrl);
   const modelValid = CompatibleModelName.safeParse(model).success;
+  const apiVersionValid =
+    !apiVersion.trim() || CompatibleModelApiVersion.safeParse(apiVersion).success;
+  // Vertex AI signs in with a Google token and takes no api-version.
+  const vertex = parsedBaseUrl.success && isVertexAiHost(parsedBaseUrl.data);
   // The server decides which addresses this deployment accepts; only the shape is checked here.
-  const ready = parsedBaseUrl.success && modelValid && label.trim().length <= 60;
+  // A hidden API version (the field is not shown for Vertex AI) never blocks Connect.
+  const ready =
+    parsedBaseUrl.success && modelValid && (vertex || apiVersionValid) && label.trim().length <= 60;
   return (
     <ModelsFormPage
       connectStep
@@ -778,6 +821,8 @@ export function CompatibleEndpointConnectPage({
           model: model.trim(),
           api,
           ...(label.trim() ? { label: label.trim() } : {}),
+          ...(!vertex && authHeader !== "authorization_bearer" ? { authHeader } : {}),
+          ...(!vertex && apiVersion.trim() ? { apiVersion: apiVersion.trim() } : {}),
         };
         const signature = JSON.stringify(request);
         if (operation.current?.signature !== signature)
@@ -848,6 +893,44 @@ export function CompatibleEndpointConnectPage({
             }}
           />
         </Field>
+        {vertex ? null : (
+          <>
+            <Field
+              label="Send the key as"
+              group
+              hint="Most APIs take the key as a bearer token. Azure AI Foundry’s model inference endpoints take it as an api-key header."
+            >
+              <AuthHeaderControl value={authHeader} onChange={setAuthHeader} disabled={pending} />
+            </Field>
+            <Field
+              label="API version"
+              optional
+              hint="Only if your provider asks for an api-version query parameter, like 2024-05-01-preview. It’s added to every request."
+              error={
+                apiVersionValid
+                  ? undefined
+                  : "Use letters, digits, dots and dashes only, like 2024-05-01-preview."
+              }
+            >
+              <TextInput
+                mono
+                value={apiVersion}
+                placeholder="2024-05-01-preview"
+                maxLength={64}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-label="API version"
+                disabled={pending}
+                onChange={(event) => {
+                  setApiVersion(event.target.value);
+                  setError(null);
+                }}
+              />
+            </Field>
+          </>
+        )}
         <Field
           label="Model ID"
           hint="Copy it exactly as your provider lists it under /models. You can add more models after connecting."

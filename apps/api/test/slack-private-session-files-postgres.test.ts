@@ -95,6 +95,9 @@ function storageFixture() {
     async fileExists(file: { objectKey: string }) {
       return objects.has(file.objectKey);
     },
+    async getFileRange(file: { objectKey: string }, range: { start: number; end: number }) {
+      return objects.get(file.objectKey)?.bytes.slice(range.start, range.end + 1) ?? null;
+    },
     async createGetUrl(args: { key: string }) {
       signed.push(args.key);
       return {
@@ -467,5 +470,123 @@ describe("files produced for a private Slack session", () => {
     });
     expect(ownerMetadata.status).toBe(200);
     expect(await ownerMetadata.json()).toMatchObject({ available: true, artifactId });
+  });
+
+  test("a recording excerpt is read through its chat only, never as a file", async () => {
+    if (!available) return;
+    const f = await fixture();
+    const storage = storageFixture();
+    const app = routeApp(storage.storage);
+    // An excerpt the agent fetched from the caller's call, kept with the chat.
+    const excerptIn = async (sessionId: string) => {
+      const attempt = await claimAttempt(f, sessionId);
+      const artifactId = crypto.randomUUID();
+      const settlementKey = `api:${crypto.randomUUID()}`;
+      const bytes = Uint8Array.of(0xff, 0xf3, 0x44, 0xc4);
+      const objectKey = `workspaces/${f.workspaceId}/files/${artifactId}/retained/recording-audio.mp3`;
+      await withSessionRlsActorContext(
+        { subjectId: f.owner.subjectId, privateFileOwnerSubjectId: f.owner.subjectId },
+        async () => {
+          await prepareRetainedScreenshotArtifact(client.db, {
+            artifactId,
+            accountId: f.accountId,
+            workspaceId: f.workspaceId,
+            sessionId,
+            turnId: attempt.turnId,
+            attemptId: attempt.attemptId,
+            settlementKey,
+            toolCallId: `call-${artifactId}`,
+            toolOutputId: `output-${artifactId}`,
+            mediaType: "audio/mpeg",
+            sizeBytes: bytes.byteLength,
+            sha256: "c".repeat(64),
+            width: null,
+            height: null,
+            retentionExpiresAt: null,
+            bucket: storage.storage.bucket,
+            objectKey,
+            filename: `recording-audio-${artifactId}.mp3`,
+            followsChatVisibility: true,
+            workspaceQuotaBytes: 100 * 1024 * 1024,
+          });
+          await settleRetainedScreenshotArtifactReady(client.db, {
+            accountId: f.accountId,
+            workspaceId: f.workspaceId,
+            artifactId,
+            settlementKey,
+          });
+        },
+      );
+      storage.objects.set(objectKey, {
+        bytes,
+        head: { ContentLength: bytes.byteLength, ContentType: "audio/mpeg", Metadata: {} },
+      });
+      return {
+        artifactId,
+        sessionUrl: `http://x/v1/workspaces/${f.workspaceId}/sessions/${sessionId}/artifacts/${artifactId}`,
+      };
+    };
+    const keyAuthorization = (subjectId: string) =>
+      signDelegatedAccessToken(SECRET, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        subjectId,
+        permissions: ["files:read"],
+        principalKind: "service",
+        exp: Math.floor(Date.now() / 1000) + 3_600,
+      }).then((token) => `Bearer ${token}`);
+    const everyone = [
+      f.ownerAuthorization,
+      f.colleagueAuthorization,
+      await keyAuthorization(f.owner.subjectId),
+      await keyAuthorization(`apikey:${crypto.randomUUID()}`),
+    ];
+    // The generic file routes serve it to nobody: not the person whose
+    // call it is, not another member, not a files:read key.
+    const fileRoutesRefuse = async (artifactId: string) => {
+      for (const authorization of everyone) {
+        for (const [method, url] of [
+          ["GET", `http://x/v1/workspaces/${f.workspaceId}/files/${artifactId}`],
+          ["POST", `http://x/v1/workspaces/${f.workspaceId}/files/${artifactId}/download-url`],
+          ["GET", `http://x/v1/workspaces/${f.workspaceId}/artifacts/${artifactId}`],
+          ["GET", `http://x/v1/workspaces/${f.workspaceId}/artifacts/${artifactId}/content`],
+        ] as const) {
+          const response = await app.request(url, { method, headers: { authorization } });
+          expect(`${method} ${url}: ${response.status}`).toBe(`${method} ${url}: 404`);
+        }
+        expect(await listedFileIds(app, f.workspaceId, authorization)).not.toContain(artifactId);
+      }
+    };
+    const sessionStatus = async (url: string, authorization: string) =>
+      (await app.request(url, { headers: { authorization } })).status;
+
+    // A chat only its owner can read: the owner reads the excerpt through
+    // it; another member cannot.
+    const dm = await f.slackSession("private", "D_EXCERPT");
+    const privateExcerpt = await excerptIn(dm.session.id);
+    expect(await sessionStatus(privateExcerpt.sessionUrl, f.ownerAuthorization)).toBe(200);
+    expect(await sessionStatus(`${privateExcerpt.sessionUrl}/content`, f.ownerAuthorization)).toBe(
+      200,
+    );
+    for (const url of [privateExcerpt.sessionUrl, `${privateExcerpt.sessionUrl}/content`]) {
+      expect(await sessionStatus(url, f.colleagueAuthorization)).toBe(404);
+    }
+    await fileRoutesRefuse(privateExcerpt.artifactId);
+
+    // A shared thread: its readers hear the excerpt through it, until the
+    // thread is no longer theirs to read. Nothing else serves it to them.
+    const thread = await f.slackSession("workspace", "C_EXCERPT");
+    const sharedExcerpt = await excerptIn(thread.session.id);
+    expect(await sessionStatus(sharedExcerpt.sessionUrl, f.colleagueAuthorization)).toBe(200);
+    await fileRoutesRefuse(sharedExcerpt.artifactId);
+    await shared!.admin`
+      update slack_interactions set visibility = 'private'
+      where workspace_id = ${f.workspaceId} and id = ${thread.interaction.id}`;
+    for (const url of [sharedExcerpt.sessionUrl, `${sharedExcerpt.sessionUrl}/content`]) {
+      expect(await sessionStatus(url, f.colleagueAuthorization)).toBe(404);
+    }
+    expect(await sessionStatus(sharedExcerpt.sessionUrl, f.ownerAuthorization)).toBe(200);
+    await fileRoutesRefuse(sharedExcerpt.artifactId);
+    expect(storage.signed).toHaveLength(0);
   });
 });

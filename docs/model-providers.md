@@ -380,7 +380,15 @@ API key; pasting any address Azure shows for the resource (its
 `https://RESOURCE.openai.azure.com` endpoint, its Cognitive Services or Foundry
 endpoint, or a deployment's Target URI) is read as
 `https://RESOURCE.openai.azure.com`, and a Target URI also fills in the
-deployment name. A workspace's own keys are listed with its other accounts,
+deployment name. The API accepts the same resource endpoints
+(`AzureOpenAIEndpoint`): `https://RESOURCE.openai.azure.com`,
+`https://RESOURCE.cognitiveservices.azure.com` and
+`https://RESOURCE.services.ai.azure.com` (also with the `/openai/v1` path, or a
+Foundry project's `/api/projects/NAME` path on the Foundry host) all normalize
+to `https://RESOURCE.openai.azure.com/openai/v1`, the host Microsoft documents
+for the Azure OpenAI v1 API; the resource's deployments, keys and roles are
+the same on every host. Self-hosted Azure installs: see
+[Azure OpenAI and Azure AI Foundry](azure-foundry.md). A workspace's own keys are listed with its other accounts,
 where they can be disconnected. Both use Responses and ordinary function tools; arbitrary proxy endpoints
 are refused. Azure endpoint/deployment/API-version configuration remains available
 separately for deployment operators.
@@ -427,7 +435,9 @@ Such a connection is for any provider or
 self-run server whose API follows OpenAI's Chat Completions or Responses
 format. It has an optional name, the API's
 base URL (such as `https://api.example.com/v1`; a pasted `/chat/completions`
-or `/responses` path is trimmed), an optional API key, the model ID exactly as the
+or `/responses` path is trimmed; on an Azure AI Foundry host,
+`RESOURCE.services.ai.azure.com`, a `/models` path is kept because it is
+the inference endpoint itself), an optional API key, the model ID exactly as the
 provider lists it under `/models` (IDs such as `org/model:tag` are accepted),
 and the API format (Chat Completions by default, or Responses). Each model is
 its own connection.
@@ -441,9 +451,25 @@ endpoint, where an empty key removes it again; a workspace endpoint is
 reconnected). An organization endpoint reports `hasKey`, so its page offers
 Add key or Replace key, and Remove key.
 
+Two optional request options cover APIs that don't take OpenAI's own
+authentication, such as Azure AI Foundry's model inference endpoint
+(`https://RESOURCE.services.ai.azure.com/models`):
+
+- `authHeader`: `authorization_bearer` (the default, `Authorization: Bearer
+  <key>`) or `api_key_header` (`api-key: <key>`).
+- `apiVersion`: an `api-version` query parameter added to every request (the
+  setup check, reasoning discovery and every model call), such as
+  `2024-05-01-preview`. It is a separate field limited to letters, digits,
+  dots, dashes and underscores; the base URL itself still takes no query
+  string. It is recorded as a public request parameter of the route.
+
+Neither applies to a Vertex AI base URL, which signs in with a Google token.
+Both are chosen when connecting; to change them, reconnect. The console offers
+them as **Send the key as** and **API version** on the custom endpoint step.
+
 It is the same workspace-owned rail as OpenAI and Azure OpenAI above, with
 `credentialRole: "direct_openai_compatible"` and
-`directModelProvider: { provider: "openai_compatible", baseUrl, model, api?, label?, reasoning? }`.
+`directModelProvider: { provider: "openai_compatible", baseUrl, model, api?, label?, reasoning?, authHeader?, apiVersion? }`.
 `providerDomain` must be the base URL's host. Over the API:
 
 ```json
@@ -719,20 +745,41 @@ so the Azure connection has an `authMethod`:
   the directory (tenant) ID, application (client) ID and a client secret; the
   secret is stored in the same encrypted credential column as a key and is
   never returned.
-- `entra_deployment_identity`: the deployment's own workload identity (the
-  standard `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE`
-  or `AZURE_CLIENT_SECRET` variables, as set by AKS workload identity). It is
-  off unless the operator sets `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`;
-  only then does the console offer it and the API accept it, and the runtime
-  refuses it again at use time if the operator later turns it off. On a shared
-  deployment this lends one identity to every organization that selects it, so
-  operators enable it only where that is intended. Startup fails if it is
-  enabled without an identity.
+- `entra_deployment_identity`: the deployment's own identity. By default
+  that is its workload identity or app (the standard `AZURE_TENANT_ID`,
+  `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE` or `AZURE_CLIENT_SECRET`
+  variables, as set by AKS workload identity). With
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` it is the
+  host's Azure managed identity instead (an Azure VM, scale set or AKS node
+  pool), through the same MSAL managed-identity token source as the built-in
+  `OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity`: user-assigned when
+  `AZURE_CLIENT_ID` is set, system-assigned otherwise, with no tenant, secret
+  or token file. The two are never tried one after the other: a refused
+  managed identity fails closed. It is off unless the operator sets
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`; only then does the
+  console offer it and the API accept it, and the runtime refuses it again at
+  use time if the operator later turns it off. On a shared deployment this
+  lends one identity to every organization that selects it, so operators
+  enable it only where that is intended, and
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` (a
+  comma-separated list of resource names) limits the resources it may serve:
+  saving a connection for another resource is a 422, and the runtime refuses
+  an unlisted resource at use time, so removing a name takes effect on the
+  next request. Startup fails if it is enabled without an identity (with the
+  default `deployment_identity`), or if
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` or the
+  resource list is set without enabling it. A managed identity endpoint that
+  answers 400, 401 or 403 (no such identity on the host, such as a wrong
+  `AZURE_CLIENT_ID`) is a refusal: saving is a 422 and a run fails as
+  unavailable without transport retries; a timeout, 404 (the instance
+  metadata service answers 404 while it updates), 429 or 5xx stays
+  temporary.
 
 Tokens come from the Entra v2 token endpoint with scope
 `https://cognitiveservices.azure.com/.default` (client credentials with a
 secret, or a client assertion from the federated token file, which is re-read
-on every request). `@opengeni/network/azure-entra` caches one token per exact
+on every request), or from the host's managed identity endpoint for the same
+resource. `@opengeni/network/azure-entra` caches one token per exact
 credential per process and renews it five minutes before expiry (or at half
 the lifetime of a shorter token), so long turns, compaction and title
 generation keep working. Every request (HTTP and the Responses WebSocket
@@ -783,11 +830,23 @@ these hold, and otherwise the turn behaves as before:
   image input) with a context window at least as large.
 
 **Trigger.** Only a definitive exhaustion refusal: `provider_quota_exhausted`
-in any scope (credits, quota, monthly, daily) carried by an HTTP response
-(`classifyProviderQuotaRefusal`). Timeouts, other errors, and anything after a
-stream produced output keep today's handling, so a step that may have run is
-never sent twice. Requests carry the whole input (no `previous_response_id`),
-so another host can serve the same request.
+in any scope (credits, quota, monthly, daily) carried by an HTTP response, or
+by the provider's own terminal failure of a response that produced no output
+with a structured exhaustion code (`classifyProviderQuotaRefusal`). OpenAI, for
+example, answers a streamed request on an account without credits with HTTP
+200, `response.created` and `response.in_progress`, then `response.failed`
+with `insufficient_quota` / `credit_balance_exhausted`. Lifecycle events
+(`response_started`, the Responses `response.created`, `response.in_progress`
+and `response.queued`, an opening Chat Completions chunk with no content; see
+`stream-lifecycle.ts`) are not output: the fallback holds them and passes them
+on unchanged and in order before the first output, at the end, or before a
+failure that does not move, so the turn receives exactly the serving or
+failing route's events. A non-streamed `failed` response with no output and
+such a code is the same refusal (agent calls, compaction and titles).
+Timeouts, rate limits, other errors, quota wording without a structured code,
+and anything after a stream produced output keep today's handling, so a step
+that may have run is never sent twice. Requests carry the whole input (no
+`previous_response_id`), so another host can serve the same request.
 
 **Switch.** The same request goes to the next route inside the same model call:
 no failure, no park, nothing shown to the person. Compaction and session titles
@@ -806,11 +865,24 @@ fallback after a new grant lands. If every route is recorded as exhausted,
 the skipped routes are still tried last. The store is best effort: a database
 error is logged and never fails the call.
 
+Every call of a turn follows the same route state. While one call of the turn
+probes a route, another call of that turn (an in-process title, compaction)
+waits for the probe's outcome instead of deciding on the state from before
+it, then uses the route if it recovered or skips it if it was refused again.
+A title generated by its own workflow pins one route at admission and never
+claims a probe. When it shares the turn's fallback, admission starts at the
+first model response event, once even a first refusal has had a chance to
+switch the route. If the dispatched request ends without output, admission
+uses the route state known at that point. Other titles still start at dispatch.
+
 **Usage.** Usage is recorded and list-priced on the route that served the call:
 the model call's provider, provider API, product model id and processing
 residency are the serving route's, for the agent's requests, compaction and
-titles. Admin and console usage views show the serving route; people in chat
-see nothing.
+titles. A turn's `agent.model.request` events name the route each request was
+sent on: a request the chosen route refused shows a `started` on that route,
+then the same request's `started`, `first_byte` and terminal phase on the
+fallback route that answered it. Admin and console usage views show the
+serving route; people in chat see nothing.
 
 #### What OpenAI, Azure OpenAI and endpoint models you connect cost
 
@@ -829,7 +901,11 @@ OpenAI-compatible model keys. A model has one of:
   operator `OPENGENI_MODEL_PRICING_JSON` entry); the list responses name these
   as `priceBasisModelIds`.
 - **Its own rate** (`{ "basis": "custom", "pricing": { … } }`): input, optional
-  cached-input and output USD micros per 1M tokens. It overrides a base model.
+  cached-input, optional cache-write and output USD micros per 1M tokens
+  (`inputMicrosPerMillionTokens`, `cachedInputMicrosPerMillionTokens`,
+  `cacheWriteMicrosPerMillionTokens`, `outputMicrosPerMillionTokens`); the
+  price dialog has a field for each. Without a cached-input or cache-write
+  rate, those tokens cost the same as input. It overrides a base model.
   An operator `OPENGENI_MODEL_PRICING_JSON` entry for the model's exact
   product id still comes first.
 - **No price** (`null`). An organization OpenAI model named by its OpenAI
@@ -891,6 +967,83 @@ A new price applies to calls after it; earlier unpriced calls keep their
 unknown cost. Insights shows them as unpriced, never as $0: a spend total
 that leaves them out says how many calls in the period are not priced.
 
+#### What the deployment's own unpriced models cost
+
+A model the deployment configures itself (its built-in OpenAI or Azure
+OpenAI route, `OPENGENI_OPENAI_ALLOWED_MODELS`, or a deployment model
+registry provider) is priced by the deployment: a reviewed or built-in rate
+for its id, a registry rate, or an operator `OPENGENI_MODEL_PRICING_JSON`
+entry. A self-hosted deployment that serves Azure OpenAI by deployment name
+(for example `OPENGENI_OPENAI_ALLOWED_MODELS=reasoning-deployment` with
+`OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity`) has model ids no
+catalogue rate matches, so their usage is unpriced. Two ways to price it:
+
+- **The operator**, for every organization. For a model served by a
+  deployment model registry provider (`OPENGENI_MODEL_PROVIDERS_JSON`), give
+  the registry model a list-only price: `listPricingModelId` (a base model,
+  with `listPricingAzureDeployment` for an Azure OpenAI deployment) or its own
+  `listPricing` rate. That price is for usage estimates, spend limits and
+  Insights only: it is outside the model's definition version and never
+  prices a debit. It does not reach a built-in model named in
+  `OPENGENI_OPENAI_ALLOWED_MODELS`, which has no registry entry to carry it.
+  An `OPENGENI_MODEL_PRICING_JSON` entry keyed by the model id also prices
+  it, for example
+  `{"reasoning-deployment":{"inputMicrosPerMillionTokens":2500000,"cachedInputMicrosPerMillionTokens":250000,"outputMicrosPerMillionTokens":15000000}}`,
+  but it is more than a list price. It becomes the model's served price, so
+  it is debit authority: it charges credits for the model once the deployment
+  bills Opengeni credits (`OPENGENI_BILLING_MODE=stripe`) or manages usage
+  limits (`OPENGENI_USAGE_LIMITS_MODE=managed`). And it is part of the model's
+  definition version, so adding or changing it on a live deployment changes
+  that version, as any executable definition change does. A
+  credit-charging model needs this served price.
+- **An organization owner or admin**, for their organization: the same price
+  as a connected model (a base model, with a **deployment type** when the
+  model is served by Azure OpenAI, or their own rate), set with the price
+  button on the model's row under **Organization settings → Models → This
+  deployment's models**, or through the API:
+
+  ```text
+  GET /v1/organizations/:id/deployment-models
+  PUT /v1/organizations/:id/deployment-models/:modelId/list-price
+  ```
+
+  `GET` lists every deployment model with `listPrice`, `listPriceKnown`,
+  `azureOpenAI`, `deploymentPriced` and `version`, plus the base models
+  (`priceBasisModelIds`). `PUT` takes `{ expectedVersion, listPrice }`, where
+  `expectedVersion` is the model's `version` as listed (0 before its first
+  price) and `listPrice` is `null` to clear it; a model id with a `/` is
+  percent-encoded in the path. The console's own origin is required, and only
+  an organization owner or admin may read or write these prices. A
+  deployment that bills Opengeni credits (`OPENGENI_BILLING_MODE=stripe`, the
+  managed service) prices the models it runs itself: it hides the section and
+  answers both routes with 404.
+
+  A base-model price that names no deployment type takes the type the
+  deployment declares for that model's route (its residency), and Global
+  Standard without one. The price dialog offers this as **Use the
+  deployment's configured type**, its default, and then leaves
+  `azureDeployment` out, so reopening such a price and saving it unchanged
+  never replaces the declared type with Global Standard.
+
+An organization's price fills only what the deployment leaves unpriced: an
+operator entry, a registry rate or a catalogue rate always comes first, as
+does a served (debit) price the model has without a list rate, which keeps
+its provider-cost estimate (`deploymentPriced: true`, and a new organization
+price for such a model is refused, though an old one can still be cleared).
+A base model's rate is accepted only when it reaches that exact model: an
+Azure OpenAI model whose base model has no known Azure rate at its effective
+deployment type is refused with 422, so enter the rate yourself instead. It is used exactly like a
+connected model's list price, for usage estimates, Insights, task limits and
+allowances counting unbilled usage, and never as debit authority: a
+credit-charging deployment model still needs an operator price. It is not
+part of the model's definition version, it prices only that organization's
+usage, a new price applies to calls after it, and usage already recorded
+keeps its cost. The prices are stored per organization in
+`organization_deployment_model_list_prices` (migration 2078) and read with the
+organization's other models when a turn or model call is set up
+(`settingsWithOrganizationProviderCredentials`); the resolver is
+`configuredModelListPricingSchedules` in `@opengeni/config`.
+
 #### Organization OpenAI-compatible endpoints
 
 Organization owners/admins connect their own OpenAI-compatible endpoints from
@@ -912,7 +1065,10 @@ DELETE …/endpoints/:connectionId/models/:customModelId
 ```
 
 Connecting takes the same fields as a workspace endpoint above (base URL,
-optional key, first model ID, API format, optional name, optional `reasoning`); more
+optional key, first model ID, API format, optional name, optional `reasoning`,
+optional `authHeader` and `apiVersion`, which the endpoint listing reports
+back; they are stored in `compatible_auth_header` and `compatible_api_version`
+by migration 2080); more
 models can be added later, each with optional `reasoning`. Every model's
 [reasoning levels](#reasoning-levels) are read from the endpoint when not given
 (`null` saves none). `PUT …/reasoning` with `{ expectedVersion, reasoning }`
@@ -2852,6 +3008,47 @@ isolated client-memory comparison with
 `bun packages/network/bench/persistent-socket-memory.ts native` and `js` in
 fresh processes; the echo server runs separately.
 
+### HTTP connections to model providers
+
+Model provider HTTP calls (every built-in and organization provider, Codex and
+SuperGrok subscriptions, Anthropic Messages, Bedrock, embeddings, decision
+models, and the HTTP side of the Responses WebSocket transports) go through
+`withModelProviderConnections` / `modelProviderFetch` in `@opengeni/network`.
+On Bun it keeps one `Bun.FetchSession` per provider origin and asks for HTTP/2,
+so parallel calls share one multiplexed connection instead of one socket each.
+While an origin has had a real request in the last 15 minutes, a `HEAD /`
+without credentials is sent after 100 seconds of quiet. That is below the
+shortest idle cutoff measured on a provider (131 seconds), so the next call
+reuses the warm connection instead of paying a new TCP and TLS handshake. After
+15 quiet minutes the warm-ups stop; once no request on the origin is still
+waiting for its response, the origin is forgotten and its session closed, so a
+long-lived multi-tenant process does not keep a session for every endpoint it
+ever called. Responses that are still streaming when a session closes finish
+normally. A graceful GOAWAY from a provider (a load balancer rotating
+connections) also lets in-flight streams finish while new calls open a new
+connection.
+
+The transport only adds the session and protocol to the fetch init: bodies,
+headers, signals, streaming, retries and error responses are those of the
+caller, and process-level wrappers such as tracing still see every call. An
+origin that does not negotiate HTTP/2 refuses before any request byte is sent;
+the request is then resent unchanged over pooled HTTP/1.1 (a one-shot stream
+body goes over HTTP/1.1 directly until the origin's protocol is known), and the
+origin stays on HTTP/1.1 for 30 minutes before HTTP/2 is tried again. Plain
+`http:` URLs, `Request` objects and non-Bun runtimes pass straight through.
+Bun does not speak HTTP/2 through an egress proxy: with `HTTPS_PROXY` (or a
+`proxy` fetch option) it refuses the HTTP/2 attempt before opening the tunnel,
+so proxied origins use HTTP/1.1 through the proxy, and `NO_PROXY` origins still
+get HTTP/2.
+Workspace OpenAI-compatible endpoints keep their own DNS-pinned transport.
+`OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED=false` sends every provider call over
+pooled HTTP/1.1.
+
+One caveat of multiplexing: if the shared connection is reset while calls are
+in flight, all of them fail together with a connection error (with HTTP/1.1
+only the affected socket's call fails). Each failed call then goes through its
+client's normal retry or turn recovery, exactly as for a single reset socket.
+
 `opengeni_model_transport_*` metrics use the same bounded labels for every
 Responses provider: connection/input mode, first/later request, outcome and
 fallback reason. They include wire versus full-input bytes, provider-reported
@@ -3327,7 +3524,7 @@ accepted execution history. Connection/model allowlists still govern execution.
 
 Connecting a Claude account (an Anthropic API key, or a subscription by sign-in or
 setup token) adds the default models `CLAUDE_DEFAULT_CONNECTION_MODEL_IDS`
-(Opus 5.5, Sonnet 5.5 and Haiku 5.5) for that scope and connection kind, but only
+(Opus 5.6, Sonnet 5.6 and Haiku 5.5) for that scope and connection kind, but only
 when the scope has never had a model of that kind, active or removed. A configured
 or trimmed list is never changed, and a removed default stays removed. Migration
 `0684` adds Haiku 5.5 where Claude models of a kind were already in use and Haiku

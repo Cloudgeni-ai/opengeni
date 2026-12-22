@@ -7,7 +7,7 @@ import {
   type BrowserDownloadSaveRequest as BrowserDownloadSaveRequestValue,
   type BrowserDownloadSaveResponse as BrowserDownloadSaveResponseValue,
 } from "@opengeni/contracts";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   type Database,
   withoutSessionRlsActor,
@@ -76,6 +76,58 @@ export async function findBrowserDownloadSave(
   });
 }
 
+/**
+ * The save still running (prepared or dispatched) for the same browser
+ * session, download, destination and overwrite by the same actor, under any
+ * operation id, or null. A caller that asks to join a running save follows
+ * that operation instead of starting a second upload and import of the same
+ * download into the same path. Finished and failed saves are never joined.
+ */
+export async function findRunningBrowserDownloadSave(
+  db: Database,
+  inputValue: SaveIdentity,
+): Promise<BrowserDownloadSavePreparation | null> {
+  const input = parseIdentity(inputValue);
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const operation = await selectRunningSave(scopedDb, input);
+    if (!operation) return null;
+    return preparation(operation, { ...input, request: runningRequest(input, operation) }, true);
+  });
+}
+
+async function selectRunningSave(
+  db: Database,
+  input: SaveIdentity,
+  options: { forUpdate?: boolean } = {},
+): Promise<OperationRow | undefined> {
+  const query = db
+    .select()
+    .from(schema.interactionResourceOperations)
+    .where(
+      and(
+        eq(schema.interactionResourceOperations.workspaceId, input.workspaceId),
+        eq(schema.interactionResourceOperations.accountId, input.accountId),
+        eq(schema.interactionResourceOperations.resourceKind, "browser_download"),
+        eq(schema.interactionResourceOperations.resourceId, input.downloadId),
+        eq(schema.interactionResourceOperations.kind, "save"),
+        eq(schema.interactionResourceOperations.requestDigest, requestDigest(input)),
+        eq(schema.interactionResourceOperations.actorSubjectId, input.actorSubjectId),
+        inArray(schema.interactionResourceOperations.state, ["prepared", "dispatched"]),
+      ),
+    )
+    .orderBy(desc(schema.interactionResourceOperations.createdAt))
+    .limit(1);
+  const [operation] = options.forUpdate ? await query.for("update") : await query;
+  return operation;
+}
+
+function runningRequest(
+  input: SaveIdentity,
+  operation: OperationRow,
+): BrowserDownloadSaveRequestValue {
+  return { ...input.request, operationId: operation.operationId };
+}
+
 export async function prepareBrowserDownloadSave(
   db: Database,
   inputValue: SaveIdentity & {
@@ -91,6 +143,10 @@ export async function prepareBrowserDownloadSave(
      * controller went away: the save reuses it instead of a new upload, and
      * does not need the browser to be running. */
     retained?: { fileId: string; uploadId: string };
+    /** Follow a save of the same request that is still running under another
+     * operation id (see {@link findRunningBrowserDownloadSave}) instead of
+     * starting a second one; the result then names that operation. */
+    joinRunning?: boolean;
   },
 ): Promise<BrowserDownloadSavePreparation> {
   const input = parseIdentity(inputValue);
@@ -149,6 +205,21 @@ export async function prepareBrowserDownloadSave(
               );
           }
           return { ...replay, dispatchedNow: false };
+        }
+
+        if (inputValue.joinRunning) {
+          // Two requests that both found nothing running start one save:
+          // the second waits here and then follows the first.
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`browser-download-save-request:${input.workspaceId}:${requestDigest(input)}`}, 0))`,
+          );
+          const running = await selectRunningSave(tx, input, { forUpdate: true });
+          if (running) {
+            return {
+              ...preparation(running, { ...input, request: runningRequest(input, running) }, true),
+              dispatchedNow: false,
+            };
+          }
         }
 
         const [session] = await tx
@@ -528,6 +599,126 @@ export async function completeBrowserDownloadSave(
         if (!completed)
           throw new InteractionResourceConflictError("Save completion lost its fence");
         return response;
+      }),
+  );
+}
+
+/** What a workspace import job recorded as its result: the file it put in
+ * place (or found there already). The destination is named by the sha256 of
+ * its path ({@link browserDownloadDestinationPathSha256}), which keeps an
+ * import job's receipt the same small size for any path. */
+export type BrowserDownloadSaveImportReceipt = {
+  destinationPathSha256: string;
+  sizeBytes: number;
+  sha256: string;
+};
+
+/** The sha256 (hex) of a destination path's UTF-8 bytes, as an import job's
+ * receipt names it (the same digest as the runtime's
+ * `workspaceDestinationPathSha256`). */
+export function browserDownloadDestinationPathSha256(destinationPath: string): string {
+  return createHash("sha256").update(destinationPath, "utf8").digest("hex");
+}
+
+export type BrowserDownloadSaveImportSettlement =
+  /** The save is completed (now, or it already was). */
+  | { kind: "completed"; response: BrowserDownloadSaveResponseValue }
+  /** The receipt does not describe the save's file; it is outcome unknown. */
+  | { kind: "mismatch" }
+  /** No dispatched save owns this operation (another kind of import, or a
+   * save that already failed). Nothing was changed. */
+  | { kind: "not_a_dispatched_save" };
+
+/**
+ * Record a browser download save from the receipt of the workspace import
+ * that saved its file. Both the request that follows the import and the
+ * reconciler that settles the import's job after nobody read it use this, so
+ * the save is recorded the same way whoever reads the receipt first. It is
+ * idempotent: a save already completed returns its response.
+ */
+export async function settleBrowserDownloadSaveFromImport(
+  db: Database,
+  input: { workspaceId: string; operationId: string; receipt: BrowserDownloadSaveImportReceipt },
+): Promise<BrowserDownloadSaveImportSettlement> {
+  const workspaceId = requireUuid(input.workspaceId, "workspaceId");
+  const operationId = requireUuid(input.operationId, "operationId");
+  return await withWorkspaceRls(
+    db,
+    workspaceId,
+    async (scopedDb) =>
+      await scopedDb.transaction(async (tx) => {
+        await lockOperation(tx, operationId);
+        const [operation] = await tx
+          .select()
+          .from(schema.interactionResourceOperations)
+          .where(
+            and(
+              eq(schema.interactionResourceOperations.workspaceId, workspaceId),
+              eq(schema.interactionResourceOperations.operationId, operationId),
+            ),
+          )
+          .limit(1);
+        if (
+          !operation ||
+          operation.resourceKind !== "browser_download" ||
+          operation.kind !== "save"
+        ) {
+          return { kind: "not_a_dispatched_save" } as const;
+        }
+        const metadata = saveMetadata(operation.metadata);
+        if (operation.state === "completed") {
+          const response = BrowserDownloadSaveResponse.parse(operation.result);
+          return { kind: "completed", response: { ...response, replayed: true } } as const;
+        }
+        if (operation.state !== "dispatched") return { kind: "not_a_dispatched_save" } as const;
+        if (
+          input.receipt.destinationPathSha256 !==
+            browserDownloadDestinationPathSha256(metadata.destinationPath) ||
+          input.receipt.sizeBytes !== metadata.download.receivedBytes ||
+          input.receipt.sha256 !== metadata.download.sha256
+        ) {
+          await tx
+            .update(schema.interactionResourceOperations)
+            .set({
+              state: "outcome_unknown",
+              errorCode: "workspace_import_receipt_mismatch",
+              settledAt: sql`now()`,
+            })
+            .where(
+              and(
+                eq(schema.interactionResourceOperations.operationId, operationId),
+                eq(schema.interactionResourceOperations.workspaceId, workspaceId),
+                eq(schema.interactionResourceOperations.state, "dispatched"),
+              ),
+            );
+          return { kind: "mismatch" } as const;
+        }
+        const response = BrowserDownloadSaveResponse.parse({
+          download: metadata.download,
+          destinationPath: metadata.destinationPath,
+          fileId: metadata.fileId,
+          operationId,
+          replayed: false,
+        });
+        const [completed] = await tx
+          .update(schema.interactionResourceOperations)
+          .set({
+            state: "completed",
+            resultVersion: metadata.download.version,
+            result: response,
+            settledAt: sql`now()`,
+          })
+          .where(
+            and(
+              eq(schema.interactionResourceOperations.operationId, operationId),
+              eq(schema.interactionResourceOperations.workspaceId, workspaceId),
+              eq(schema.interactionResourceOperations.state, "dispatched"),
+            ),
+          )
+          .returning({ operationId: schema.interactionResourceOperations.operationId });
+        if (!completed)
+          throw new InteractionResourceConflictError("Save completion lost its fence");
+        return { kind: "completed", response } as const;
       }),
   );
 }

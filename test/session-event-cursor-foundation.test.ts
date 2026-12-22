@@ -55,9 +55,10 @@ describe("session event cursor foundation", () => {
     expect(turns).toBeGreaterThan(reread!);
     expect(attempts).toBeGreaterThan(turns!);
     expect(probe).toBeGreaterThan(attempts!);
-    expect(helper).toContain("cursor.lastSequence < session.lastSequence");
+    // The cursor is the only sequence authority: the locked session rows carry
+    // its sequence and never compare it with the retired session projection.
     expect(helper).toContain("lastSequence: cursor.lastSequence");
-    expect(helper).toContain("Session event cursor is behind session projection");
+    expect(helper).not.toContain("session.lastSequence");
 
     // The read-only admission fence returns before the cursor: it locks the
     // session, then the turn, then the attempt, and never the cursor.

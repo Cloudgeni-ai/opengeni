@@ -15,6 +15,7 @@ import {
   isAuthorizationIneligibility,
   isCacheWarm,
   mapReasoningLevel,
+  modelListRecheckAt,
   modelPermitted,
   quotaCapacity,
   quotaBlockClaim,
@@ -2031,5 +2032,41 @@ describe("subscription review regressions", () => {
               if (oracle.kind === "run" && decision.kind === "run")
                 expect(oracle.connectionId).toBe(decision.connectionId);
             }
+  });
+});
+
+describe("model-list rechecks for a waiting turn", () => {
+  const listed = (slugs: string[], expiresAt = NOW + 60_000) => ({
+    observedModelSlugs: slugs,
+    modelCatalogObservedAt: NOW - 1_000,
+    modelCatalogExpiresAt: expiresAt,
+  });
+  const usedUp = quota({
+    windows: [{ id: "primary", usedPercent: 100, resetsAt: null, status: "exhausted" }],
+  });
+
+  test("a list counts only while it alone keeps a usable account from the model", () => {
+    // Used up: a new list cannot make it serve, so its expiry is no recheck.
+    const exhausted = connection("used-up", "codex", { quota: usedUp, ...listed(["a"]) });
+    expect(modelListRecheckAt(input({ connections: [exhausted] }))).toBeNull();
+    // Capacity, but its list lacks the model: the list's expiry is the recheck.
+    const lacking = connection("lacks", "codex", {
+      entitledModelIds: [],
+      ...listed(["other"], NOW + 30_000),
+    });
+    expect(modelListRecheckAt(input({ connections: [exhausted, lacking] }))).toBe(NOW + 30_000);
+    // Lacking the model and also used up, excluded by the account, or with
+    // no fresh list: none of these is blocked by its list alone.
+    for (const blocked of [
+      connection("both", "codex", { entitledModelIds: [], quota: usedUp, ...listed(["other"]) }),
+      connection("excluded", "codex", {
+        entitledModelIds: [],
+        excludedModelIds: ["codex/a"],
+        ...listed(["other"]),
+      }),
+      connection("expired", "codex", { entitledModelIds: [], ...listed(["other"], NOW) }),
+    ]) {
+      expect(modelListRecheckAt(input({ connections: [blocked] }))).toBeNull();
+    }
   });
 });

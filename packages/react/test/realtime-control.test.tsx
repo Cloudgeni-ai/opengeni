@@ -26,6 +26,7 @@ const {
   codexRealtimeAdmissionAllowed,
   prestartSessionRealtime,
   realtimeConversationLanguage,
+  realtimeCallLive,
   useRealtimeLanguagePreference,
   useRealtimeModelSelection,
   useSessionRealtime,
@@ -185,7 +186,7 @@ describe("ordinary session Codex realtime control", () => {
     });
     expect(menu()?.textContent).toContain("Resume audio");
     expect(menu()?.textContent).toContain("Retry connection");
-    expect(menu()?.textContent).toContain("End voice conversation");
+    expect(menu()?.textContent).toContain("End call");
     expectNoNames();
 
     for (const mode of ["split", "split-desktop"] as const) {
@@ -628,6 +629,54 @@ describe("ordinary session Codex realtime control", () => {
     }
   });
 
+  test("a recorded call shows a quiet mark, and says plainly when recording is interrupted", async () => {
+    const render = (recording: "starting" | "recording" | "interrupted" | null) =>
+      act(async () =>
+        root.render(
+          <RealtimeVoiceControl
+            snapshot={{
+              ...idle,
+              status: "active",
+              mode: activeMode,
+              microphone: "active",
+              recording,
+            }}
+            canStart={false}
+            modelAvailable
+            onStart={async () => undefined}
+            onStop={async () => undefined}
+            onRetry={async () => undefined}
+            onRetryAudibleOutput={async () => undefined}
+            onSetInputMuted={() => undefined}
+            onSetOutputMuted={() => undefined}
+          />,
+        ),
+      );
+    const mark = () => container.querySelector<HTMLElement>('[data-testid="realtime-recording"]');
+    // Not recorded: nothing.
+    await render(null);
+    expect(mark()).toBeNull();
+    // Starting: the caller's voice is already kept, so it shows as recording.
+    await render("starting");
+    expect(mark()?.getAttribute("data-recording-state")).toBe("starting");
+    expect(mark()?.textContent).toBe("Recording");
+    expect(mark()?.querySelector(".sr-only")?.textContent).toBe("Recording");
+    // Recording: a small dot, named for screen readers and on hover.
+    await render("recording");
+    expect(mark()?.getAttribute("data-recording-state")).toBe("recording");
+    expect(mark()?.getAttribute("role")).toBe("status");
+    expect(mark()?.textContent).toBe("Recording");
+    expect(mark()?.querySelector(".sr-only")?.textContent).toBe("Recording");
+    expect(mark()?.title).toBe(
+      "This call is recorded so the chat's agent can hear or see parts of it.",
+    );
+    // Interrupted: said in words.
+    await render("interrupted");
+    expect(mark()?.getAttribute("data-recording-state")).toBe("interrupted");
+    expect(mark()?.querySelector(".sr-only")).toBeNull();
+    expect(mark()?.textContent).toBe("Recording interrupted");
+  });
+
   test("keeps a connection prepared while visible, refreshes when the conversation moves and releases when hidden", async () => {
     const calls: string[] = [];
     const factory: SessionRealtimeControllerFactory = () => ({
@@ -965,11 +1014,18 @@ describe("ordinary session Codex realtime control", () => {
         />,
       );
     });
-    const stop = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="End voice conversation"]',
-    );
+    const stop = container.querySelector<HTMLButtonElement>('button[aria-label="End call"]');
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Listening");
-    expect(stop?.className).toContain("bg-og-primary");
+    // Hanging up is red and says so in words, with a phone, never the primary
+    // fill and square that the composer's Stop uses.
+    expect(stop?.className).toContain("bg-og-danger-fill");
+    expect(stop?.className).not.toContain("bg-og-primary");
+    expect(stop?.textContent).toBe("End call");
+    expect(stop?.querySelector("svg.lucide-phone-off")).not.toBeNull();
+    expect(stop?.querySelector("svg.lucide-square")).toBeNull();
+    // The call's own controls sit together, apart from the composer's Stop.
+    expect(region?.hasAttribute("data-call-open")).toBe(true);
+    expect(region?.contains(stop ?? null)).toBe(true);
     const muteCluster = container.querySelector('[data-testid="realtime-mute-controls"]');
     expect(muteCluster).not.toBeNull();
     expect(muteCluster?.className).not.toContain("max-sm:hidden");
@@ -1056,7 +1112,7 @@ describe("ordinary session Codex realtime control", () => {
       container
         .querySelector('[data-testid="realtime-primary-action"]')
         ?.getAttribute("aria-label"),
-    ).toBe("End voice conversation");
+    ).toBe("End call");
     await render("no_input_audio", true);
     expect(note()).toBeNull();
     await render("output_silent");
@@ -1138,6 +1194,84 @@ describe("ordinary session Codex realtime control", () => {
     expect(
       container.querySelector('[data-testid="realtime-mute-controls"]')?.className,
     ).not.toContain("max-sm:hidden");
+  });
+
+  test("a call counts as on (the host hides Stop) only while live or reconnecting", async () => {
+    const live = { ...idle, realtimeId: activeMode.id, mode: activeMode };
+    expect(realtimeCallLive(idle)).toBe(false);
+    expect(realtimeCallLive({ ...idle, status: "starting" })).toBe(false);
+    expect(realtimeCallLive({ ...live, status: "active" })).toBe(true);
+    expect(realtimeCallLive({ ...live, status: "recovering" })).toBe(true);
+    expect(realtimeCallLive({ ...live, status: "stopping" })).toBe(false);
+    expect(realtimeCallLive({ ...live, status: "lost_owner" })).toBe(false);
+    expect(realtimeCallLive({ ...idle, status: "error" })).toBe(false);
+
+    const updates: boolean[] = [];
+    let current: SessionRealtimeControllerSnapshot = { ...live, status: "active" };
+    const listeners = new Set<(snapshot: SessionRealtimeControllerSnapshot) => void>();
+    const emit = async (next: SessionRealtimeControllerSnapshot) => {
+      current = next;
+      await act(async () => {
+        for (const listener of listeners) listener(current);
+      });
+    };
+    const factory: SessionRealtimeControllerFactory = () => ({
+      snapshot: () => current,
+      subscribe(listener) {
+        listeners.add(listener);
+        listener(current);
+        return () => listeners.delete(listener);
+      },
+      start: async () => undefined,
+      observeLifecycle: async () => undefined,
+      heartbeat: async () => undefined,
+      flush: async () => undefined,
+      ingestProviderEvent: async () => undefined,
+      retry: async () => undefined,
+      retryAudibleOutput: async () => true,
+      setInputMuted: () => undefined,
+      setOutputMuted: () => undefined,
+      stop: async () => undefined,
+      close() {
+        listeners.clear();
+      },
+    });
+    await act(async () => {
+      root.render(
+        <SessionRealtimeControl
+          client={{ getWorkspaceRealtimeModelCatalog: undefined } as unknown as OpenGeniClient}
+          workspaceId="11111111-1111-4111-8111-111111111111"
+          sessionId="22222222-2222-4222-8222-222222222222"
+          sessionStatus="running"
+          effectiveControl={effectiveControl}
+          events={[]}
+          eventsReady={true}
+          codexConnected={true}
+          controllerFactory={factory}
+          onCallLiveChange={(next) => {
+            updates.push(next);
+          }}
+        />,
+      );
+    });
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+      if (updates.includes(true)) break;
+    }
+    expect(updates.at(-1)).toBe(true);
+    // A dropped connection keeps the call on.
+    await emit({ ...live, status: "recovering" });
+    expect(updates.at(-1)).toBe(true);
+    // It fails: the host shows Stop again.
+    await emit({ ...idle, status: "error", error: "Voice failed" });
+    expect(updates.at(-1)).toBe(false);
+    // A new call, then hanging up: on, then off.
+    await emit({ ...live, status: "active" });
+    expect(updates.at(-1)).toBe(true);
+    await emit({ ...live, status: "stopping" });
+    expect(updates.at(-1)).toBe(false);
+    await emit(idle);
+    expect(updates.at(-1)).toBe(false);
   });
 
   test("uses the shared provider-to-model drill-down with recognizable provider marks", async () => {
@@ -2785,15 +2919,15 @@ describe("voice replies in an open chat", () => {
     const { client, transcripts } = voiceClient(catalog);
     const playing: unknown[] = [];
     let blockPlay = options.blockFirstPlay === true;
-    const play = spyOn(HTMLMediaElement.prototype, "play").mockImplementation(
-      async function (this: HTMLMediaElement) {
-        if (blockPlay) {
-          blockPlay = false;
-          throw new DOMException("play() needs a user gesture", "NotAllowedError");
-        }
-        playing.push(this.srcObject);
-      },
-    );
+    const play = spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async function (
+      this: HTMLMediaElement,
+    ) {
+      if (blockPlay) {
+        blockPlay = false;
+        throw new DOMException("play() needs a user gesture", "NotAllowedError");
+      }
+      playing.push(this.srcObject);
+    });
     const { createSessionRealtimeController } = await import("@opengeni/sdk/realtime");
     const controllerFactory: SessionRealtimeControllerFactory = (controllerOptions) =>
       createSessionRealtimeController({
@@ -2845,7 +2979,7 @@ describe("voice replies in an open chat", () => {
       expect(transcripts).toContain("Loud and clear.");
       expect(playing).toContain(provider.replyStream);
       expect(container.querySelector('[data-testid="realtime-audio-blocked"]')).toBeNull();
-      expect(primary()?.getAttribute("aria-label")).toBe("End voice conversation");
+      expect(primary()?.getAttribute("aria-label")).toBe("End call");
     } finally {
       play.mockRestore();
     }

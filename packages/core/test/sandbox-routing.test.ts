@@ -49,13 +49,16 @@ describe("managed session-group backend", () => {
 });
 
 describe("API-direct retained-process route identity", () => {
-  test("keeps inline synchronous filesystem processes out of session background commands", () => {
+  test("keeps inline filesystem processes and transfer jobs out of session background commands", () => {
     expect(
       directRetainedProcessBackgroundCommand(
         { id: "inline-process" },
         "exec",
         "synchronous_filesystem",
       ),
+    ).toBeUndefined();
+    expect(
+      directRetainedProcessBackgroundCommand({ id: "transfer-job" }, "exec", "workspace_transfer"),
     ).toBeUndefined();
 
     expect(directRetainedProcessBackgroundCommand({ id: "visible-process" }, "exec")).toEqual({

@@ -785,6 +785,8 @@ function LiveSession(props: {
             // Prepares this chat's call while the composer shows it.
             sessionId: props.sessionId,
             workspaceId,
+            // While the call is on, its button replaces Stop in this chat.
+            live: onCall && agentCall.live === true,
             onPress: () => {
               void Haptics.selectionAsync();
               agentCall.callSession(props.sessionId, workspaceId);

@@ -97,6 +97,8 @@ import {
   personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import {
+  compatibleModelDefaultQuery,
+  CompatibleModelAuthHeader,
   directModelConnectionSpec,
   vertexAiEndpointOf,
   isDirectModelProviderId,
@@ -505,6 +507,31 @@ const EnvGoalIdleBackoffMs = z.preprocess((value) => {
     return trimmed === "" ? Number.NaN : Number(trimmed);
   });
 }, z.array(z.number().int().nonnegative()).min(1, "OPENGENI_GOAL_IDLE_BACKOFF_MS must list at least one delay in milliseconds").readonly());
+
+/**
+ * Comma-separated Azure OpenAI resource names (the NAME in
+ * `NAME.openai.azure.com`). Blank or unset leaves the list unset.
+ */
+const EnvAzureOpenAIResourceNames = z.preprocess(
+  (value) => {
+    if (typeof value !== "string") return value;
+    const source = value.trim();
+    if (!source) return undefined;
+    return source.split(",").map((entry) => entry.trim().toLowerCase());
+  },
+  z
+    .array(
+      z
+        .string()
+        .regex(
+          /^[a-z0-9][a-z0-9-]{0,62}$/u,
+          "Azure OpenAI resource names are letters, digits and dashes, like contoso-ai",
+        ),
+    )
+    .min(1)
+    .readonly()
+    .optional(),
+);
 
 /** Comma-separated Modal region selectors (for example `eu` or
  * `us-east-1,us-west-2`). Blank or unset keeps Modal's own placement. */
@@ -1244,6 +1271,14 @@ const SettingsSchema = z.object({
   // workspace. Turn on only once no previous-release replica serves traffic.
   // Env: OPENGENI_TEAMS_WORKSPACE_ROUTING_ENABLED.
   teamsWorkspaceRoutingEnabled: EnvBoolean.default(false),
+  // Lets organization owners and admins save and roll back organization
+  // instructions (docs/workspace-instruction-policies.md). Turn workers from
+  // before organization instructions never compose them, so a saved rule
+  // would be silently ignored by any turn such a worker runs. Turn on only
+  // once every turn worker (and every image a rollback could restore) runs a
+  // release that composes organization instructions. Reading stays available.
+  // Env: OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED.
+  organizationInstructionsEnabled: EnvBoolean.default(false),
   teamsBotClientId: z.string().uuid().optional(),
   teamsBotClientSecret: z.string().min(1).optional(),
   teamsBotTenantId: z.string().uuid().optional(),
@@ -1900,6 +1935,19 @@ const SettingsSchema = z.object({
   // overlay when the workspace is EU-only. Every model route the run resolves
   // must then have an EU residency record. See docs/eu-only-inference.md.
   requiredModelGeography: z.enum(["eu"]).optional(),
+  // Per-run only, never read from the environment: an organization's list
+  // prices for models the deployment configures but leaves unpriced (product
+  // model id to price), set by the execution overlay. Usage estimates only,
+  // never debit authority or part of a model's definition; see
+  // `configuredModelListPricingSchedules`.
+  organizationDeploymentModelListPrices: z
+    .record(
+      z.string(),
+      z.custom<WorkspaceModelKeyListPrice>(
+        (value) => typeof value === "object" && value !== null && "basis" in value,
+      ),
+    )
+    .optional(),
   // Codex (ChatGPT) subscription: when enabled, a per-workspace connected
   // subscription is injected as a synthetic "codex-subscription" registry
   // provider whose models route through the ChatGPT backend (@opengeni/codex).
@@ -1986,6 +2034,12 @@ const SettingsSchema = z.object({
   // OpenAI-compatible hosts always use HTTP.
   // OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED
   openaiResponsesWebSocketEnabled: EnvBoolean.default(true),
+  // Model provider HTTP calls share one warm, multiplexed HTTP/2 connection
+  // per provider origin, kept open across quiet spells shorter than 15
+  // minutes. Origins that do not negotiate HTTP/2 use pooled HTTP/1.1 either
+  // way; false sends every provider call over pooled HTTP/1.1.
+  // OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED
+  modelProviderHttp2Enabled: EnvBoolean.default(true),
   // Provider-neutral progressive disclosure for direct OpenAI/Azure native
   // client search and ordinary-function generic dispatch. Kept separate from
   // the Codex rollout so an emergency Codex opt-out cannot disable every model.
@@ -2146,6 +2200,25 @@ const SettingsSchema = z.object({
    * AZURE_CLIENT_SECRET.
    */
   azureOpenaiDeploymentIdentityEnabled: EnvBoolean.default(false), // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED
+  /**
+   * Which identity serves organizations that connect Azure OpenAI as this
+   * deployment's own identity: `deployment_identity` (the default) is the
+   * Microsoft Entra app above, with a federated token file or client secret;
+   * `managed_identity` is the host's Azure managed identity (an Azure VM, VM
+   * scale set, App Service or AKS node), user-assigned when AZURE_CLIENT_ID is
+   * set and system-assigned otherwise. One is chosen explicitly; a failure of
+   * one never falls back to the other.
+   */
+  azureOpenaiDeploymentIdentityAuth: z
+    .enum(["deployment_identity", "managed_identity"])
+    .default("deployment_identity"), // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH
+  /**
+   * The Azure OpenAI resources organizations may connect as this
+   * deployment's own identity, by resource name. Unset allows any resource
+   * the identity can reach. Checked when an organization saves the
+   * connection and again on every model request.
+   */
+  azureOpenaiDeploymentIdentityAllowedResources: EnvAzureOpenAIResourceNames, // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES
   /** Microsoft Entra ID application identity, as the Azure SDKs read it. */
   azureTenantId: z.string().trim().min(1).optional(),
   azureClientId: z.string().trim().min(1).optional(),
@@ -4104,6 +4177,12 @@ export type VoiceInputPricingIssue = {
   env: string;
   reason: "malformed" | "unpriced";
   message: string;
+  /**
+   * True when no voice setting of this provider is set and it only inherited
+   * the turn model's deployment: voice input was never configured, which is
+   * not an operator error.
+   */
+  inherited: boolean;
 };
 
 /**
@@ -4123,6 +4202,7 @@ function voiceInputProviderPricing(
   env: string,
   raw: string | undefined,
   model: string,
+  inherited = false,
 ): { usable: true; pricing: VoiceInputPricing | null } | { usable: false } {
   const resolved = safeResolveVoiceInputPricing(raw, model, env);
   if (!resolved.ok) {
@@ -4131,6 +4211,7 @@ function voiceInputProviderPricing(
       env,
       reason: "malformed",
       message: resolved.error,
+      inherited,
     });
     return { usable: false };
   }
@@ -4141,6 +4222,7 @@ function voiceInputProviderPricing(
       env,
       reason: "unpriced",
       message: `${env} is required: credit billing is active and model "${model}" has no built-in voice price`,
+      inherited,
     });
     return { usable: false };
   }
@@ -4246,6 +4328,13 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
         "2025-04-01-preview";
       const apiKey = settings.voiceInputAzureApiKey ?? settings.azureOpenaiApiKey ?? null;
       const adToken = settings.voiceInputAzureAdToken ?? settings.azureOpenaiAdToken ?? null;
+      // No voice-specific Azure connection: endpoint, deployment and sign-in
+      // all come from the turn model's Azure settings.
+      const noVoiceAzureConnection =
+        !settings.voiceInputAzureEndpoint &&
+        !settings.voiceInputAzureDeployment &&
+        !settings.voiceInputAzureApiKey &&
+        !settings.voiceInputAzureAdToken;
       // Without a key or a fixed token, the deployment's own Microsoft Entra
       // identity signs in to a speech deployment named for voice input, as it
       // does for the recordings' Speech account.
@@ -4263,13 +4352,7 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
       }
       // When turn provider is OpenAI-only and no voice-specific Azure settings
       // were provided, skip ambient Azure leftovers.
-      if (
-        settings.openaiProvider !== "azure" &&
-        !settings.voiceInputAzureEndpoint &&
-        !settings.voiceInputAzureDeployment &&
-        !settings.voiceInputAzureApiKey &&
-        !settings.voiceInputAzureAdToken
-      ) {
+      if (settings.openaiProvider !== "azure" && noVoiceAzureConnection) {
         continue;
       }
       const model = settings.voiceInputAzureModel ?? deployment;
@@ -4280,6 +4363,10 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
         "OPENGENI_VOICE_INPUT_AZURE_PRICING_JSON",
         settings.voiceInputAzurePricingJson,
         model,
+        // Only the turn model's Azure settings: voice was never set up here.
+        noVoiceAzureConnection &&
+          !settings.voiceInputAzureModel &&
+          !settings.voiceInputAzurePricingJson,
       );
       if (!priced.usable) continue;
       const pricing = priced.pricing;
@@ -5140,6 +5227,9 @@ const RegistryProviderSchema = z
     apiKeyEnv: z.string().optional(), // ... OR name of the env var holding the key (preferred)
     // Organization Azure OpenAI only: Microsoft Entra ID instead of a key.
     azureEntra: AzureEntraProviderCredential.optional(),
+    // A workspace's or organization's own OpenAI-compatible endpoint only:
+    // the header that carries `apiKey`. Omitted means `Authorization: Bearer`.
+    compatibleAuthHeader: CompatibleModelAuthHeader.optional(),
     defaultQuery: z.record(z.string(), z.string()).optional(),
     defaultHeaders: z.record(z.string(), z.string()).optional(),
     publicDefaultQueryNames: z.array(z.string().min(1)).optional(),
@@ -5182,6 +5272,17 @@ const RegistryProviderSchema = z
             message: `${provider.kind} providers use a reviewed built-in residency rule and cannot declare their own`,
           });
         }
+      });
+    }
+    if (
+      provider.compatibleAuthHeader !== undefined &&
+      provider.kind !== "direct-compatible-workspace" &&
+      provider.kind !== "direct-compatible-organization"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["compatibleAuthHeader"],
+        message: "only a workspace's or organization's own OpenAI-compatible endpoint sets this",
       });
     }
     if (provider.azureEntra !== undefined) {
@@ -6115,6 +6216,13 @@ export const IntegrationOAuthClientConfigSchema = z.object({
   tokenEndpointAuthMethod: z
     .enum(["none", "client_secret_post", "client_secret_basic"])
     .default("none"),
+  /**
+   * False stops sign-ins through this client from sending the RFC 8707
+   * `resource` parameter (and refreshes from sending it again). Microsoft
+   * identity platform v2 rejects or mishandles `resource` alongside
+   * `api://.../.default`-style scopes. Omitted keeps the profile's default.
+   */
+  sendResourceParameter: z.boolean().optional(),
 });
 export type IntegrationOAuthClientConfig = z.infer<typeof IntegrationOAuthClientConfigSchema>;
 
@@ -6182,6 +6290,8 @@ export interface ResolvedModelProvider {
   apiKey?: string | undefined;
   /** Organization Azure OpenAI signed in with Microsoft Entra ID instead of `apiKey`. */
   azureEntra?: AzureEntraProviderCredential | undefined;
+  /** An own OpenAI-compatible endpoint: the header that carries `apiKey` (default a bearer). */
+  compatibleAuthHeader?: CompatibleModelAuthHeader | undefined;
   defaultQuery?: Record<string, string> | undefined;
   defaultHeaders?: Record<string, string> | undefined;
   publicDefaultQueryNames?: string[] | undefined;
@@ -6646,7 +6756,7 @@ function opperCapabilities(input: {
  */
 /**
  * Default automatic-compaction threshold for Claude Opus 5.5 on every route,
- * also used for Claude Fable 5.2. Workspaces can still choose another
+ * also used for Claude Opus 5.6 and Claude Fable 5.2. Workspaces can still choose another
  * threshold per model.
  */
 export const OPUS_5_5_AUTO_COMPACT_TOKEN_LIMIT = 300_000;
@@ -7278,10 +7388,22 @@ export const reviewedModelListPricing: Record<string, ModelPricingScheduleV1> = 
       },
     ]),
   ),
+  // Gemini API Standard paid tier, reviewed 2026-12-17 against
+  // https://ai.google.dev/gemini-api/docs/pricing. Output includes thinking
+  // tokens; the rate is flat across the whole context window. Gemini 4 only
+  // has implicit caching, so there is no cache-write charge.
+  "gemini-4-neon": {
+    default: {
+      inputMicrosPerMillionTokens: 3_000_000,
+      cachedInputMicrosPerMillionTokens: 150_000,
+      outputMicrosPerMillionTokens: 15_000_000,
+      marginBps: 500,
+    },
+  },
   // Every reviewed native Claude profile. Standard/global prices include
   // 5-minute cache writes; 1-hour native routes are projected separately.
   // https://platform.claude.com/docs/en/about-claude/pricing (2026-10-08).
-  // Opus/Sonnet 5.5 cache reads are 5%, unlike the older models' 10%; none of these
+  // Opus/Sonnet 5.6 and 5.5 cache reads are 5%, unlike the older models' 10%; none of these
   // models has a long-context premium.
   // Fable 5.2: https://platform.claude.com/docs/en/models/fable-5-2/overview
   // (2026-11-09); its cache reads are 2.5% of input.
@@ -7289,6 +7411,8 @@ export const reviewedModelListPricing: Record<string, ModelPricingScheduleV1> = 
     (
       [
         ["claude-fable-5-2", 8_000_000, 200_000, 10_000_000, 40_000_000],
+        ["claude-opus-5-6", 4_000_000, 200_000, 5_000_000, 20_000_000],
+        ["claude-sonnet-5-6", 2_000_000, 100_000, 2_500_000, 10_000_000],
         ["claude-opus-5-5", 4_000_000, 200_000, 5_000_000, 20_000_000],
         ["claude-sonnet-5-5", 2_000_000, 100_000, 2_500_000, 10_000_000],
         ["claude-opus-5", 5_000_000, 500_000, 6_250_000, 25_000_000],
@@ -7812,6 +7936,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     teamsBotSetupAdminIds: optional("OPENGENI_TEAMS_BOT_SETUP_ADMIN_IDS"),
     teamsBotSelfServeSetupEnabled: optional("OPENGENI_TEAMS_BOT_SELF_SERVE_SETUP_ENABLED"),
     teamsWorkspaceRoutingEnabled: optional("OPENGENI_TEAMS_WORKSPACE_ROUTING_ENABLED"),
+    organizationInstructionsEnabled: optional("OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED"),
     teamsBotClientId: optional("OPENGENI_TEAMS_BOT_CLIENT_ID"),
     teamsBotClientSecret: optional("OPENGENI_TEAMS_BOT_CLIENT_SECRET"),
     teamsBotTenantId: optional("OPENGENI_TEAMS_BOT_TENANT_ID"),
@@ -8014,6 +8139,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     codexToolSearchEnabled: optional("OPENGENI_CODEX_TOOL_SEARCH_ENABLED"),
     codexResponsesWebSocketEnabled: optional("OPENGENI_CODEX_RESPONSES_WEBSOCKET_ENABLED"),
     openaiResponsesWebSocketEnabled: optional("OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED"),
+    modelProviderHttp2Enabled: optional("OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED"),
     lazyToolSearchEnabled: optional("OPENGENI_LAZY_TOOL_SEARCH_ENABLED"),
     decisionModelProvider: optional("OPENGENI_DECISION_MODEL_PROVIDER"),
     decisionModelId: optional("OPENGENI_DECISION_MODEL_ID"),
@@ -8073,6 +8199,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     azureOpenaiAuthMode: optional("OPENGENI_AZURE_OPENAI_AUTH_MODE"),
     azureOpenaiDeploymentIdentityEnabled: optional(
       "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED",
+    ),
+    azureOpenaiDeploymentIdentityAuth: optional("OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH"),
+    azureOpenaiDeploymentIdentityAllowedResources: optional(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES",
     ),
     azureTenantId: optional("AZURE_TENANT_ID"),
     azureClientId: optional("AZURE_CLIENT_ID"),
@@ -9442,7 +9572,12 @@ function legacyModelCapabilities(
  */
 function directOpenAIModelCapabilities(
   settings: Settings,
-  input: { reasoningEffort: boolean; price: ConnectedModelListPrice },
+  input: {
+    reasoningEffort: boolean;
+    price: ConnectedModelListPrice;
+    /** The OpenAI API serves this model's audio input (see `directOpenAIAudioInput`). */
+    audioInput?: boolean;
+  },
 ): ModelCapabilitiesV1 {
   const basis = connectedModelListPriceFields(input.price).listPricingModelId;
   const reviewed = Boolean(basis && isReviewedGptVisionModel(basis));
@@ -9453,9 +9588,18 @@ function directOpenAIModelCapabilities(
   if (!reviewed) return capabilities;
   return normalizeCapabilities({
     ...capabilities,
-    inputModalities: ["text", "image"],
+    inputModalities: input.audioInput ? ["text", "image", "audio"] : ["text", "image"],
     structuredOutput: { upstream: "supported", runnable: true },
   });
+}
+
+/**
+ * Measured on the OpenAI API Responses route: gpt-6.3-astra accepts audio
+ * input in a message and inside a function call output. Azure deployments
+ * are not yet measured. Only recording excerpt tools use this declaration.
+ */
+function directOpenAIAudioInput(provider: string, upstreamModelId: string): boolean {
+  return provider === "openai" && upstreamModelId === GPT63_ASTRA_SLUG;
 }
 
 export function gatewayRequestPolicyForUpstreamModel(
@@ -10336,6 +10480,22 @@ function bedrockChatModelDefinition(
 }
 
 /**
+ * The registry fields of an own OpenAI-compatible endpoint's request options:
+ * the `api-key` header in place of a bearer, and a public `api-version`
+ * query parameter on every request. Nothing for an endpoint that set neither.
+ */
+function compatibleEndpointRequestOptions(options: {
+  authHeader?: CompatibleModelAuthHeader | null | undefined;
+  apiVersion?: string | null | undefined;
+}): Pick<RegistryProvider, "compatibleAuthHeader" | "defaultQuery" | "publicDefaultQueryNames"> {
+  const defaultQuery = compatibleModelDefaultQuery(options.apiVersion);
+  return {
+    ...(options.authHeader === "api_key_header" ? { compatibleAuthHeader: "api_key_header" } : {}),
+    ...(defaultQuery ? { defaultQuery, publicDefaultQueryNames: ["api-version"] } : {}),
+  };
+}
+
+/**
  * Customer-owned OpenAI, Azure OpenAI and OpenAI-compatible routes, each bound
  * to one immutable workspace connection identity.
  */
@@ -10372,6 +10532,7 @@ export function withDirectModelProviders(
         api: spec.api ?? "chat",
         wireProfile: "openai",
         baseUrl: spec.baseUrl,
+        ...compatibleEndpointRequestOptions(spec),
         ...(connection.apiKey ? { apiKey: connection.apiKey } : {}),
         models: [
           {
@@ -10407,6 +10568,7 @@ export function withDirectModelProviders(
           capabilities: directOpenAIModelCapabilities(settings, {
             reasoningEffort: false,
             price: workspaceModelKeyListPriceFields(connection.listPrice),
+            audioInput: directOpenAIAudioInput(spec.provider, spec.model),
           }),
           toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
           ...connectedModelListPriceFields(workspaceModelKeyListPriceFields(connection.listPrice)),
@@ -10669,6 +10831,7 @@ function organizationDirectRegistryProvider(
       capabilities: directOpenAIModelCapabilities(settings, {
         reasoningEffort: provider === "azure_openai",
         price: model,
+        audioInput: directOpenAIAudioInput(provider, model.upstreamModelId),
       }),
       toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
       ...connectedModelListPriceFields(model),
@@ -10895,6 +11058,10 @@ export type OrganizationCompatibleEndpointOverlay = {
     label?: string | null;
     reasoning?: CompatibleModelReasoning | null;
   } & ConnectedModelListPrice)[];
+  /** How requests carry the key; omitted means a bearer. */
+  authHeader?: CompatibleModelAuthHeader | null;
+  /** The `api-version` query parameter every request carries. */
+  apiVersion?: string | null;
   /** Present only at execution, after the worker decrypts the endpoint's key. */
   apiKey?: string;
 };
@@ -10947,6 +11114,7 @@ export function withOrganizationCompatibleProviders(
       api: endpoint.api,
       wireProfile: "openai",
       baseUrl: endpoint.baseUrl,
+      ...compatibleEndpointRequestOptions(endpoint),
       ...(endpoint.apiKey ? { apiKey: endpoint.apiKey } : {}),
       models,
     });
@@ -10987,25 +11155,71 @@ export function deploymentAzureEntraCredential(
   };
 }
 
+/** The identity organization Azure OpenAI connections sign in as when they use the deployment's. */
+export type DeploymentAzureOpenAIIdentity =
+  | NonNullable<ReturnType<typeof deploymentAzureEntraCredential>>
+  | { source: "managed_identity"; clientId?: string };
+
+type DeploymentAzureOpenAIIdentitySettings = Pick<
+  Settings,
+  | "azureOpenaiDeploymentIdentityEnabled"
+  | "azureOpenaiDeploymentIdentityAuth"
+  | "azureTenantId"
+  | "azureClientId"
+  | "azureFederatedTokenFile"
+  | "azureClientSecret"
+  | "azureAuthorityHost"
+>;
+
+/**
+ * The identity organizations connected with `entra_deployment_identity`
+ * sign in as, or null while the operator doesn't offer one (turned off, or
+ * the chosen identity isn't configured). It is the host's managed identity
+ * when the operator chose `managed_identity`, otherwise the deployment's
+ * Microsoft Entra app; never one in place of the other.
+ */
+export function deploymentAzureOpenAIIdentityCredential(
+  settings: DeploymentAzureOpenAIIdentitySettings,
+): DeploymentAzureOpenAIIdentity | null {
+  if (settings.azureOpenaiDeploymentIdentityEnabled !== true) return null;
+  if (settings.azureOpenaiDeploymentIdentityAuth === "managed_identity")
+    return {
+      source: "managed_identity",
+      ...(settings.azureClientId ? { clientId: settings.azureClientId } : {}),
+    };
+  return deploymentAzureEntraCredential(settings);
+}
+
+/**
+ * Whether the deployment's own identity may serve this organization Azure
+ * OpenAI endpoint: true unless the operator listed the resources it may
+ * serve and this endpoint's resource is not one of them. An endpoint that
+ * names no Azure OpenAI resource is refused while a list is set.
+ */
+export function deploymentAzureOpenAIIdentityAllowsEndpoint(
+  settings: Pick<Settings, "azureOpenaiDeploymentIdentityAllowedResources">,
+  endpoint: string | null | undefined,
+): boolean {
+  const allowed = settings.azureOpenaiDeploymentIdentityAllowedResources;
+  if (!allowed) return true;
+  let host: string;
+  try {
+    host = new URL(endpoint ?? "").hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const resource = /^([a-z0-9][a-z0-9-]*)\.openai\.azure\.com$/u.exec(host)?.[1];
+  return resource !== undefined && allowed.includes(resource);
+}
+
 /**
  * Whether organizations may connect Azure OpenAI as this deployment's own
  * identity: the operator turned it on and the identity is configured.
  */
 export function azureOpenAIDeploymentIdentityAvailable(
-  settings: Pick<
-    Settings,
-    | "azureOpenaiDeploymentIdentityEnabled"
-    | "azureTenantId"
-    | "azureClientId"
-    | "azureFederatedTokenFile"
-    | "azureClientSecret"
-    | "azureAuthorityHost"
-  >,
+  settings: DeploymentAzureOpenAIIdentitySettings,
 ): boolean {
-  return (
-    settings.azureOpenaiDeploymentIdentityEnabled === true &&
-    deploymentAzureEntraCredential(settings) !== null
-  );
+  return deploymentAzureOpenAIIdentityCredential(settings) !== null;
 }
 
 /** Secret-free organization Vercel AI Gateway catalog overlay. */
@@ -11344,7 +11558,8 @@ function isReviewedGptVisionModel(slug: string): boolean {
 
 /** Repair missing reviewed capabilities in live/stored Codex definitions.
  * GPT-6 models accept image input and JSON-schema output (`text.format`, as the
- * Codex CLI's `--output-schema` sends it; verified live). Explicit latency and
+ * Codex CLI's `--output-schema` sends it; verified live). GPT-6.3 Astra also
+ * takes audio in messages and tool results. Explicit latency and
  * structured-output restrictions and every unrelated catalog field remain
  * authoritative.
  */
@@ -11364,9 +11579,13 @@ function reviewedCodexCatalogCapabilities(
     ...(slug === GPT63_ASTRA_SLUG
       ? { reasoning: gpt63AstraReasoning(capabilities.reasoning) }
       : {}),
-    inputModalities: [...new Set([...capabilities.inputModalities, "image" as const])].filter(
-      (modality) => slug !== GPT63_ASTRA_SLUG || modality !== "audio",
-    ),
+    inputModalities: [
+      ...new Set([
+        ...capabilities.inputModalities,
+        "image" as const,
+        ...(slug === GPT63_ASTRA_SLUG ? (["audio"] as const) : []),
+      ]),
+    ],
     structuredOutput:
       capabilities.structuredOutput.upstream === "unknown"
         ? { upstream: "supported", runnable: true }
@@ -12212,6 +12431,16 @@ function acceptedDefinitionVersionMatches(
   provider: ResolvedModelProvider,
   policy: TurnExecutionPolicyV1,
 ): boolean {
+  if (matchesDefinitionForm(model, provider, policy)) return true;
+  const historical = structuredOutputPreEnablementModel(model, provider);
+  return historical !== null && matchesDefinitionForm(historical, provider, policy);
+}
+
+function matchesDefinitionForm(
+  model: ConfiguredModel,
+  provider: ResolvedModelProvider,
+  policy: TurnExecutionPolicyV1,
+): boolean {
   return (
     policy.definitionVersion === model.definitionVersion ||
     policy.definitionVersion === legacyFrozenAutoCompactDefinitionVersionFor(model, provider) ||
@@ -12249,7 +12478,13 @@ function preLosslessToolOutputDefinition(
   };
 }
 
-/** Only the exact pre-cap Astra digest can resume with the new limits. */
+/**
+ * Only the exact pre-cap Astra digest can resume with the new limits, in the
+ * current declaration or in one that lacked capabilities added since (an
+ * input modality or latency mode, exactly as matchesAdditiveCapabilityDefinitionVersion
+ * reconstructs them), so a capability added after the cap keeps such a turn
+ * runnable as it does a capped one.
+ */
 function matchesUncappedAstraDefinition(
   settings: Settings,
   model: ConfiguredModel,
@@ -12268,7 +12503,11 @@ function matchesUncappedAstraDefinition(
     ...uncappedBuiltinContextLimits(settings, model.id),
     toolOutputTruncationTokens: model.executionLimits.toolOutputTruncationTokens ?? undefined,
   });
-  return policy.definitionVersion === definitionVersionFor({ ...model, executionLimits }, provider);
+  const uncapped = { ...model, executionLimits };
+  return (
+    policy.definitionVersion === definitionVersionFor(uncapped, provider) ||
+    matchesAdditiveCapabilityDefinitionVersion(uncapped, provider, policy)
+  );
 }
 
 /**
@@ -12357,9 +12596,9 @@ function matchesWebSearchEnablementDefinitionVersion(
 
 /**
  * The executable model an accepted turn runs: the current definition, except
- * that a turn frozen before hosted web search was enabled keeps its frozen
- * tool set (no web_search) on every recovery attempt. Only the next accepted
- * logical turn resolves the newly enabled tool. Call only with a policy that
+ * that a turn frozen before hosted web search or subscription recording audio
+ * was enabled keeps its frozen tool set on every recovery attempt. Only the
+ * next accepted logical turn resolves the new tool. Call only with a policy that
  * already passed assertTurnExecutionPolicyMatchesConfigV1.
  */
 export function configuredModelForAcceptedTurnExecutionPolicy(
@@ -12367,14 +12606,32 @@ export function configuredModelForAcceptedTurnExecutionPolicy(
   provider: ResolvedModelProvider,
   policy: TurnExecutionPolicyV1,
 ): ConfiguredModel {
+  if (policy.definitionVersion === model.definitionVersion) return model;
+  // Audio enables a tool, not just a new input format. A worker recovering
+  // a pre-upgrade Codex turn must not emit clips an older worker would omit.
   if (
-    policy.definitionVersion === model.definitionVersion ||
-    // Runtime test doubles may resolve a partial shape; a model without a
-    // runnable web-search declaration has nothing to withhold.
-    model.capabilities?.hostedTools?.webSearch?.runnable !== true
+    provider.kind === "codex-subscription" &&
+    model.upstreamModelId === GPT63_ASTRA_SLUG &&
+    model.capabilities?.inputModalities?.includes("audio")
   ) {
-    return model;
+    const capabilities = {
+      ...model.capabilities,
+      inputModalities: model.capabilities.inputModalities.filter((input) => input !== "audio"),
+    };
+    // Reuse admission's historical forms: an older turn may also predate
+    // Fast, structured output or the larger inline tool-output limit.
+    const withoutAudio = {
+      ...model,
+      capabilities,
+      definitionVersion: definitionVersionFor({ ...model, capabilities }, provider),
+    };
+    const matches = (candidate: ConfiguredModel | null) =>
+      candidate !== null && acceptedDefinitionVersionMatches(candidate, provider, policy);
+    if (matches(withoutAudio) || matches(preLosslessToolOutputDefinition(withoutAudio, provider))) {
+      return { ...withoutAudio, definitionVersion: policy.definitionVersion };
+    }
   }
+  if (model.capabilities?.hostedTools?.webSearch?.runnable !== true) return model;
   if (!matchesWebSearchEnablementDefinitionVersion(model, provider, policy)) {
     const historical = preLosslessToolOutputDefinition(model, provider);
     if (!historical || !matchesWebSearchEnablementDefinitionVersion(historical, provider, policy)) {
@@ -12444,33 +12701,34 @@ export function configuredProviders(
       : undefined;
     builtin.apiKey = usableDeploymentSecret(settings.openaiApiKey);
   }
-  const registry = configuredRegistryProviders(settings).map(
-    (provider): ResolvedModelProvider => ({
-      id: provider.id,
-      label: provider.label ?? provider.id,
-      kind: provider.kind,
-      api: provider.api,
-      anthropic: provider.anthropic,
-      ...(provider.bedrock ? { bedrock: provider.bedrock } : {}),
-      wireProfile: provider.wireProfile,
-      builtin: false,
-      baseUrl: provider.baseUrl,
-      apiKey: resolveProviderApiKey(provider, source),
-      ...(provider.azureEntra ? { azureEntra: provider.azureEntra } : {}),
-      defaultQuery: provider.defaultQuery,
-      defaultHeaders: provider.defaultHeaders,
-      publicDefaultQueryNames: provider.publicDefaultQueryNames,
-      publicDefaultHeaderNames: provider.publicDefaultHeaderNames,
-      ...(provider.streamIdleTimeoutMs !== undefined
-        ? { streamIdleTimeoutMs: provider.streamIdleTimeoutMs }
-        : {}),
-      ...(provider.streamProgressTimeoutMs !== undefined
-        ? { streamProgressTimeoutMs: provider.streamProgressTimeoutMs }
-        : {}),
-      credentialSource: registryCredentialSource(provider),
-      billing: registryBilling(provider),
-    }),
-  );
+  const registry = configuredRegistryProviders(settings).map((provider): ResolvedModelProvider => ({
+    id: provider.id,
+    label: provider.label ?? provider.id,
+    kind: provider.kind,
+    api: provider.api,
+    anthropic: provider.anthropic,
+    ...(provider.bedrock ? { bedrock: provider.bedrock } : {}),
+    wireProfile: provider.wireProfile,
+    builtin: false,
+    baseUrl: provider.baseUrl,
+    apiKey: resolveProviderApiKey(provider, source),
+    ...(provider.azureEntra ? { azureEntra: provider.azureEntra } : {}),
+    ...(provider.compatibleAuthHeader
+      ? { compatibleAuthHeader: provider.compatibleAuthHeader }
+      : {}),
+    defaultQuery: provider.defaultQuery,
+    defaultHeaders: provider.defaultHeaders,
+    publicDefaultQueryNames: provider.publicDefaultQueryNames,
+    publicDefaultHeaderNames: provider.publicDefaultHeaderNames,
+    ...(provider.streamIdleTimeoutMs !== undefined
+      ? { streamIdleTimeoutMs: provider.streamIdleTimeoutMs }
+      : {}),
+    ...(provider.streamProgressTimeoutMs !== undefined
+      ? { streamProgressTimeoutMs: provider.streamProgressTimeoutMs }
+      : {}),
+    credentialSource: registryCredentialSource(provider),
+    billing: registryBilling(provider),
+  }));
   return [builtin, ...registry];
 }
 
@@ -13121,6 +13379,13 @@ export function configuredModels(
           upstream: "supported",
           runnable: true,
         };
+        // Measured on the OpenAI API Responses route: audio input is accepted
+        // in a message and inside a function call output. Only recording
+        // excerpt tools use this declaration.
+        capabilities.inputModalities = normalizeCapabilities({
+          ...capabilities,
+          inputModalities: [...capabilities.inputModalities, "audio"],
+        }).inputModalities;
       }
       return finalizeConfiguredModel(settings, builtinProvider, {
         id,
@@ -13427,9 +13692,17 @@ export function resolveModelProviderForTurn(
  * The requested model cannot start new work: it is retired from new selection
  * or absent from the configured catalog. Callers that own a durable refusal
  * (for example a scheduled occurrence) record it instead of failing blindly.
+ * `code` is the stable `turn.failed` code for a turn refused this way; the
+ * message text is unchanged, as clients still recognise it.
  */
 export class TurnExecutionPolicyModelUnavailableError extends Error {
-  constructor(message: string) {
+  readonly code = "model_unavailable";
+
+  constructor(
+    message: string,
+    /** The refused model, for attribution only (never shown). */
+    readonly modelId?: string,
+  ) {
     super(message);
     this.name = "TurnExecutionPolicyModelUnavailableError";
   }
@@ -13449,12 +13722,14 @@ export function resolveTurnExecutionPolicyV1(
   if (!isModelAvailableForNewSelection(catalogSettings, productModelId)) {
     throw new TurnExecutionPolicyModelUnavailableError(
       "Turn execution policy model is retired from new selection",
+      input.modelId,
     );
   }
   const resolved = resolveModelProvider(catalogSettings, productModelId);
   if (!resolved) {
     throw new TurnExecutionPolicyModelUnavailableError(
       "Turn execution policy model is not present in the configured catalog",
+      input.modelId,
     );
   }
   if (
@@ -13512,11 +13787,20 @@ export function assertTurnServingPolicyMatchesConfigV1(
   const { policy } = TurnServingPolicyV1.parse(revision);
   // Verify the SERVING definition and mapped level, never compare with the
   // accepted model or mutate that immutable admission/authority snapshot.
-  return assertTurnExecutionPolicyMatchesConfigV1(settings, policy, {
-    modelId: policy.productModelId,
-    reasoningEffort: policy.reasoningEffort,
-    latencyMode: policy.latencyMode,
-  });
+  try {
+    return assertTurnExecutionPolicyMatchesConfigV1(settings, policy, {
+      modelId: policy.productModelId,
+      reasoningEffort: policy.reasoningEffort,
+      latencyMode: policy.latencyMode,
+    });
+  } catch (error) {
+    // A missing failover model is not the chat's model leaving the catalog:
+    // keep it the plain error, not a `model_unavailable` refusal.
+    if (error instanceof TurnExecutionPolicyModelUnavailableError) {
+      throw new Error(error.message, { cause: error });
+    }
+    throw error;
+  }
 }
 
 /** Bind an accepted snapshot to the current definition and exact turn row.
@@ -13556,16 +13840,21 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
       "Turn execution policy does not match the accepted turn model/reasoning/latency",
     );
   }
+  const executable = resolveModelProvider(catalogSettings, parsed.productModelId);
+  if (!executable) {
+    throw new TurnExecutionPolicyModelUnavailableError(
+      "Turn execution policy model is no longer configured",
+      parsed.productModelId,
+    );
+  }
+  // After the model check: a removed model runs only the standard mode, which
+  // would otherwise misreport its removal as an unrunnable latency mode.
   assertLatencyModeRunnable(catalogSettings, parsed.productModelId, parsed.latencyMode);
   if (
     parsed.requestedModelId !== null &&
     !isAcceptedProductModel(canonicalizeConfiguredModelId(catalogSettings, parsed.requestedModelId))
   ) {
     throw new Error("Turn execution policy requested model does not match its product model");
-  }
-  const executable = resolveModelProvider(catalogSettings, parsed.productModelId);
-  if (!executable) {
-    throw new Error("Turn execution policy model is no longer configured");
   }
   // The definition the policy froze, in the policy's own id form.
   const resolved = claudeForms
@@ -13621,13 +13910,8 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
   // executable-definition change remain fail-closed. A model whose structured
   // output was enabled after acceptance is also checked in its one
   // pre-enablement form.
-  const matchesDefinition = (model: ConfiguredModel) => {
-    if (acceptedDefinitionVersionMatches(model, resolved.provider, parsed)) return true;
-    const historical = structuredOutputPreEnablementModel(model, resolved.provider);
-    return (
-      historical !== null && acceptedDefinitionVersionMatches(historical, resolved.provider, parsed)
-    );
-  };
+  const matchesDefinition = (model: ConfiguredModel) =>
+    acceptedDefinitionVersionMatches(model, resolved.provider, parsed);
   const definitionVersionMatches =
     matchesDefinition(resolved.model) ||
     matchesUncappedAstraDefinition(catalogSettings, resolved.model, resolved.provider, parsed) ||
@@ -14015,7 +14299,7 @@ export function configuredModelListPricingSchedules(
   // deployment type. Explicit rates are that deployment's own price.
   const registry = registryModelsById(settings);
   const builtinId = builtinProviderId(settings);
-  return withAzureDeploymentPricing(settings, prices, (model) => {
+  const served = withAzureDeploymentPricing(settings, prices, (model) => {
     const entry = registry.get(model.id);
     if (configured[model.id] !== undefined || entry?.pricing) return null;
     if (model.providerId !== builtinId) {
@@ -14032,6 +14316,139 @@ export function configuredModelListPricingSchedules(
       ? { modelId: model.id }
       : null;
   });
+  return withOrganizationDeploymentModelListPrices(settings, served, configured);
+}
+
+/** Whether a model is the deployment's own: its built-in route or a deployment registry provider. */
+function deploymentConfiguredModel(
+  providers: ReadonlyMap<string, ResolvedModelProvider>,
+  model: ConfiguredModel,
+): ResolvedModelProvider | null {
+  const provider = providers.get(model.providerId);
+  return provider &&
+    (provider.builtin || provider.kind === "api-key" || provider.kind === "anonymous")
+    ? provider
+    : null;
+}
+
+/**
+ * An organization's price for the deployment's own models
+ * (`organizationDeploymentModelListPrices`) fills only what the deployment
+ * leaves unpriced: an operator `OPENGENI_MODEL_PRICING_JSON` entry, a
+ * registry rate and a catalogue rate always come first. A base model is
+ * priced as for a connected model, an Azure route's at its deployment type;
+ * the organization's own rate is never scaled.
+ */
+function withOrganizationDeploymentModelListPrices(
+  settings: Settings,
+  schedules: Record<string, ModelPricingScheduleV1>,
+  configured: Record<string, ModelPricingScheduleV1>,
+): Record<string, ModelPricingScheduleV1> {
+  const prices = settings.organizationDeploymentModelListPrices;
+  // A Stripe-billed deployment refuses these routes, so a price saved before
+  // Stripe was enabled could no longer be removed: it must not apply either.
+  if (settings.billingMode === "stripe" || !prices || Object.keys(prices).length === 0)
+    return schedules;
+  const providers = new Map(
+    configuredProviders(settings).map((provider) => [provider.id, provider] as const),
+  );
+  // A model the deployment charges for (a served, debit price) keeps the
+  // provider-cost estimate that price gives it, even without a list rate.
+  const charged = servedModelPricingSchedules(settings);
+  const result = { ...schedules };
+  for (const model of configuredModels(settings)) {
+    const price = Object.hasOwn(prices, model.id) ? prices[model.id] : undefined;
+    if (!price || result[model.id] !== undefined || charged[model.id] !== undefined) continue;
+    const provider = deploymentConfiguredModel(providers, model);
+    if (!provider) continue;
+    if (price.basis === "custom") {
+      result[model.id] = normalizeModelPricingSchedule(price.pricing);
+      continue;
+    }
+    const base = connectedModelBasePricing(price.modelId, configured);
+    if (!base) continue;
+    // An operator's explicit base rate is a deployment's own price already.
+    if (provider.wireProfile !== "azure-openai" || configured[price.modelId] !== undefined) {
+      result[model.id] = base;
+      continue;
+    }
+    const bps = azureDeploymentPriceBps(
+      price.modelId,
+      price.azureDeployment ? connectedAzureDeploymentType(price.azureDeployment) : model.residency,
+    );
+    if (bps !== null) result[model.id] = scaledModelPricingSchedule(base, bps);
+  }
+  return result;
+}
+
+/** The deployment's own model an organization may price, as its administrators see it. */
+export type DeploymentModelListPriceTarget = {
+  id: string;
+  label: string;
+  upstreamModelId: string;
+  /** Served by Azure OpenAI, so a base-model price may name a deployment type. */
+  azureOpenAI: boolean;
+  /**
+   * The deployment prices it (an operator entry, registry or catalogue
+   * rate, as a list or a served price), so an organization's price is never
+   * used.
+   */
+  deploymentPriced: boolean;
+};
+
+/**
+ * The deployment's own models (its built-in route and deployment registry
+ * providers), each with whether the deployment prices it. `settings` is the
+ * deployment catalog before any organization or workspace overlay.
+ */
+export function deploymentModelListPriceTargets(
+  settings: Settings,
+): DeploymentModelListPriceTarget[] {
+  const unpriced = { ...settings, organizationDeploymentModelListPrices: undefined };
+  const schedules = configuredModelListPricingSchedules(unpriced);
+  const charged = servedModelPricingSchedules(unpriced);
+  const providers = new Map(
+    configuredProviders(unpriced).map((provider) => [provider.id, provider] as const),
+  );
+  const targets: DeploymentModelListPriceTarget[] = [];
+  for (const model of configuredModels(unpriced)) {
+    const provider = deploymentConfiguredModel(providers, model);
+    if (!provider) continue;
+    targets.push({
+      id: model.id,
+      label: model.label,
+      upstreamModelId: model.upstreamModelId,
+      azureOpenAI: provider.wireProfile === "azure-openai",
+      deploymentPriced: schedules[model.id] !== undefined || charged[model.id] !== undefined,
+    });
+  }
+  return targets;
+}
+
+/** Whether a deployment model's usage is priced once the organization's `price` applies. */
+export function deploymentModelListPriceKnown(
+  settings: Settings,
+  modelId: string,
+  price: WorkspaceModelKeyListPrice | null,
+): boolean {
+  return deploymentModelListPricesKnown(settings, price ? { [modelId]: price } : {}).has(modelId);
+}
+
+/**
+ * The models whose usage is priced once all of the organization's `prices`
+ * apply, from one pass over the catalog. Each price fills only its own
+ * model, so this answers the same as asking model by model.
+ */
+export function deploymentModelListPricesKnown(
+  settings: Settings,
+  prices: Readonly<Record<string, WorkspaceModelKeyListPrice>>,
+): ReadonlySet<string> {
+  const schedules = configuredModelListPricingSchedules({
+    ...settings,
+    organizationDeploymentModelListPrices:
+      Object.keys(prices).length > 0 ? { ...prices } : undefined,
+  });
+  return new Set(Object.keys(schedules));
 }
 
 /**
@@ -14237,6 +14654,12 @@ function reviewedProviderModelPricing(
       break;
     case "xai-subscription":
       if (upstream.startsWith("grok-")) priceId = upstream;
+      break;
+    case "antigravity-subscription":
+      // Each Gemini family is one model whose levels are reasoning efforts;
+      // the API bills every level at the family's rate. Only reviewed
+      // families are priced; the others stay unknown.
+      if (upstream === "gemini-4-neon") priceId = upstream;
       break;
     case "anthropic-workspace":
     case "anthropic-organization":
@@ -17666,9 +18089,29 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       );
     }
   }
-  if (settings.azureOpenaiDeploymentIdentityEnabled && !deploymentAzureEntraCredential(settings)) {
+  if (
+    settings.azureOpenaiDeploymentIdentityEnabled &&
+    settings.azureOpenaiDeploymentIdentityAuth !== "managed_identity" &&
+    !deploymentAzureEntraCredential(settings)
+  ) {
     throw new Error(
-      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED needs AZURE_TENANT_ID and AZURE_CLIENT_ID with AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET",
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED needs AZURE_TENANT_ID and AZURE_CLIENT_ID with AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET, or OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity to sign in as the host's managed identity",
+    );
+  }
+  if (
+    settings.azureOpenaiDeploymentIdentityAuth === "managed_identity" &&
+    !settings.azureOpenaiDeploymentIdentityEnabled
+  ) {
+    throw new Error(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity has no effect without OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true",
+    );
+  }
+  if (
+    settings.azureOpenaiDeploymentIdentityAllowedResources &&
+    !settings.azureOpenaiDeploymentIdentityEnabled
+  ) {
+    throw new Error(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES has no effect without OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true",
     );
   }
   // The Modal token is a both-or-neither pair regardless of the active backend
@@ -18613,6 +19056,8 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
 > = Object.fromEntries([
   ...[
     ["claude-fable-5-2", "high"],
+    ["claude-opus-5-6", "medium"],
+    ["claude-sonnet-5-6", "medium"],
     ["claude-opus-5-5", "medium"],
     ["claude-sonnet-5-5", "medium"],
     ["claude-haiku-5-5", "medium"],
@@ -18630,12 +19075,21 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
       // Fable 5.2 binds its thinking to the exact earlier prefix on every
       // account and writes progress updates between tool calls.
       // https://platform.claude.com/docs/en/models/fable-5-2/migration-guide
+      // Opus and Sonnet 5.6 keep Opus 5.5's thinking, progress-update and
+      // system-message behaviour.
+      // https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
       prefixBoundThinking:
         id === "claude-fable-5-2" ||
+        id === "claude-opus-5-6" ||
+        id === "claude-sonnet-5-6" ||
         id === "claude-opus-5-5" ||
         id === "claude-sonnet-5-5" ||
         id === "claude-haiku-5-5",
-      ...(id === "claude-fable-5-2" || id === "claude-opus-5-5" || id === "claude-sonnet-5-5"
+      ...(id === "claude-fable-5-2" ||
+      id === "claude-opus-5-6" ||
+      id === "claude-sonnet-5-6" ||
+      id === "claude-opus-5-5" ||
+      id === "claude-sonnet-5-5"
         ? { progressUpdates: true }
         : {}),
       // Every model in this group except Sonnet 5 and Opus 4.7.
@@ -18644,7 +19098,7 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
         : { conversationSystemMessages: true }),
       ...(id === "claude-haiku-5-5"
         ? { autoCompactTokenLimit: 95_000 }
-        : id === "claude-opus-5-5" || id === "claude-fable-5-2"
+        : id === "claude-opus-5-6" || id === "claude-opus-5-5" || id === "claude-fable-5-2"
           ? { autoCompactTokenLimit: OPUS_5_5_AUTO_COMPACT_TOKEN_LIMIT }
           : {}),
     },
@@ -18678,16 +19132,18 @@ export function claudeNativeModelProfile(upstreamModelId: string) {
     : undefined;
 }
 
+const CLAUDE_MODEL_LABELS: Readonly<Record<string, string>> = {
+  "claude-fable-5-2": "Claude Fable 5.2",
+  "claude-opus-5-6": "Claude Opus 5.6",
+  "claude-sonnet-5-6": "Claude Sonnet 5.6",
+  "claude-opus-5-5": "Claude Opus 5.5",
+  "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "claude-haiku-5-5": "Claude Haiku 5.5",
+};
 function claudeModelLabel(upstreamModelId: string): string {
-  return upstreamModelId === "claude-fable-5-2"
-    ? "Claude Fable 5.2"
-    : upstreamModelId === "claude-opus-5-5"
-      ? "Claude Opus 5.5"
-      : upstreamModelId === "claude-sonnet-5-5"
-        ? "Claude Sonnet 5.5"
-        : upstreamModelId === "claude-haiku-5-5"
-          ? "Claude Haiku 5.5"
-          : upstreamModelId;
+  return Object.hasOwn(CLAUDE_MODEL_LABELS, upstreamModelId)
+    ? CLAUDE_MODEL_LABELS[upstreamModelId]!
+    : upstreamModelId;
 }
 
 /** A native Claude Messages model: limits, thinking and caching from its profile. */
@@ -18746,8 +19202,8 @@ function nativeClaudeModelDefinition(
  * Claude models; a removed model stays removed.
  */
 export const CLAUDE_DEFAULT_CONNECTION_MODEL_IDS = [
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
   "claude-haiku-5-5",
 ] as const;
 export function claudeProviderId(

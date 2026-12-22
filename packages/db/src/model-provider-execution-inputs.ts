@@ -20,6 +20,8 @@ import {
   type OrganizationCompatibleEndpointForWorkspace,
 } from "./organization-compatible-model-endpoints";
 import { isWorkspaceEuOnlyInScope } from "./organization-inference-residency";
+import { listOrganizationDeploymentModelListPricesInScope } from "./organization-deployment-model-list-prices";
+import type { ConnectedModelListPrice } from "./organization-model-providers";
 import { organizationAnthropicApiKeyPool } from "./organization-anthropic-api-keys";
 import * as schema from "./schema";
 
@@ -56,6 +58,12 @@ export type ModelProviderExecutionInputs = {
   organizationAnthropicApiKeys: { id: string; credentialEncrypted: string }[] | null;
   /** Whether the workspace is EU-only (`isWorkspaceEuOnly`), read in the same transaction. */
   euOnly: boolean;
+  /**
+   * The organization's list prices for models the deployment configures but
+   * leaves unpriced, by product model id. Usage estimates only. Absent from
+   * inputs built elsewhere; the overlay then reads them itself.
+   */
+  deploymentModelListPrices?: Record<string, NonNullable<ConnectedModelListPrice>>;
 };
 
 /**
@@ -124,6 +132,7 @@ export async function loadModelProviderExecutionInputs(
       organizationModelsRead,
       credentialRowsRead,
       compatibleEndpointsRead,
+      deploymentModelListPricesRead,
     ] = await Promise.allSettled([
       isWorkspaceEuOnlyInScope(scopedDb, input),
       listWorkspaceProviderCustomModelsByKindInScope(scopedDb, {
@@ -183,6 +192,7 @@ export async function loadModelProviderExecutionInputs(
         accountId: input.accountId,
         includeCredentials: input.loadOrganizationCredentials,
       }),
+      listOrganizationDeploymentModelListPricesInScope(scopedDb, input),
     ]);
     throwFirstCause([
       euOnlyRead,
@@ -191,6 +201,7 @@ export async function loadModelProviderExecutionInputs(
       organizationModelsRead,
       credentialRowsRead,
       compatibleEndpointsRead,
+      deploymentModelListPricesRead,
     ]);
     const euOnly = settledValue(euOnlyRead);
     const workspaceModels = settledValue(workspaceModelsRead);
@@ -247,6 +258,7 @@ export async function loadModelProviderExecutionInputs(
       organizationCompatibleEndpoints,
       organizationAnthropicApiKeys,
       euOnly,
+      deploymentModelListPrices: settledValue(deploymentModelListPricesRead),
     };
   });
 }

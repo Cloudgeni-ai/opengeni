@@ -67,7 +67,8 @@
             "chatPhrases": ["Call {chat} in {app}", "Talk to {chat} in {app}"],
             "control": true,
             "androidSystemCall": true,
-            "iosAudioDevice": true
+            "iosAudioDevice": true,
+            "recordCalls": true
           }
         }
       ]

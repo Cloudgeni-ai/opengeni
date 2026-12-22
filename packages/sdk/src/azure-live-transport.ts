@@ -7,6 +7,24 @@ type Envelope = Record<string, unknown>;
 const MAX_FRAGMENT_BYTES = 64_000;
 
 /**
+ * How long a delegation the caller has said nothing for waits for their
+ * words. GPT-Live delegations carry no task text, and the caller's input
+ * transcript can trail the delegation that acts on it. Each new fragment of
+ * the caller's speech extends the wait to `settleMs` after it, up to `maxMs`
+ * after the delegation arrived.
+ */
+export type AzureLiveDelegationHold = {
+  initialMs: number;
+  settleMs: number;
+  maxMs: number;
+};
+const DEFAULT_DELEGATION_HOLD: AzureLiveDelegationHold = {
+  initialMs: 1_000,
+  settleMs: 700,
+  maxMs: 3_000,
+};
+
+/**
  * What the voice model is told when the caller starts or stops sharing video,
  * so it tells the live view apart from earlier frames. Sent as a new
  * instruction; nothing sent before changes.
@@ -49,6 +67,14 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
   // Azure delegations carry no content, so the user's words since the previous
   // delegation become the delegation input.
   private userSinceDelegation = "";
+  // A delegation that arrived before any of the caller's words, waiting for
+  // their transcript to catch up.
+  private heldDelegation: {
+    id: string;
+    offsetMs: unknown;
+    deadline: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   private draining: Promise<void> | null = null;
   private finishDrain: ((error?: Error) => void) | null = null;
   // Standby: the provider paused inference until the caller speaks again.
@@ -59,6 +85,7 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
   private readonly onOpen = () => this.emit("open");
   private readonly onClose = () => {
     this.providerClosed = true;
+    this.releaseDelegation();
     this.flush();
     this.finishDrain?.();
     this.emit("close");
@@ -78,6 +105,7 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
   constructor(
     private readonly raw: RTCDataChannel,
     private readonly drainTimeoutMs = 5_000,
+    private readonly delegationHold: AzureLiveDelegationHold = DEFAULT_DELEGATION_HOLD,
   ) {
     super();
     raw.addEventListener("open", this.onOpen);
@@ -151,29 +179,32 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
       };
       // Application grouping only: never present silence as a provider turn boundary.
       if (!this.timer) this.timer = setTimeout(() => this.flush(), 1_000);
+      if (role === "user") this.extendDelegationHold();
       return;
     }
     if (value.type === "session.delegation.created") {
       const delegation = value.delegation as Envelope | undefined;
       if (delegation?.target !== "client" || typeof delegation.id !== "string") return;
+      if (this.heldDelegation?.id === delegation.id) return;
       this.delegations.add(delegation.id);
-      this.flush();
-      const spoken = this.userSinceDelegation.trim();
-      this.userSinceDelegation = "";
-      this.message({
-        type: "delegation.created",
-        item: {
-          id: delegation.id,
-          type: "delegation",
-          target: "client",
-          content: spoken ? [{ type: "input_text", text: spoken }] : [],
-        },
-        offset_ms: value.offset_ms,
-      });
+      // Words already heard belong to the delegation before this one.
+      this.releaseDelegation();
+      if (this.userSinceDelegation.trim()) {
+        this.emitDelegation(delegation.id, value.offset_ms);
+        return;
+      }
+      const now = Date.now();
+      this.heldDelegation = {
+        id: delegation.id,
+        offsetMs: value.offset_ms,
+        deadline: now + this.delegationHold.maxMs,
+        timer: setTimeout(() => this.releaseDelegation(), this.delegationHold.initialMs),
+      };
       return;
     }
     if (value.type === "session.closed") {
       this.providerClosed = true;
+      this.releaseDelegation();
       this.flush();
       this.finishDrain?.();
       return;
@@ -194,6 +225,35 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
       value.type === "error"
     )
       this.message(value);
+  }
+  private emitDelegation(id: string, offsetMs: unknown): void {
+    this.flush();
+    const spoken = this.userSinceDelegation.trim();
+    this.userSinceDelegation = "";
+    this.message({
+      type: "delegation.created",
+      item: {
+        id,
+        type: "delegation",
+        target: "client",
+        content: spoken ? [{ type: "input_text", text: spoken }] : [],
+      },
+      offset_ms: offsetMs,
+    });
+  }
+  private extendDelegationHold(): void {
+    const held = this.heldDelegation;
+    if (!held) return;
+    clearTimeout(held.timer);
+    const wait = Math.min(this.delegationHold.settleMs, held.deadline - Date.now());
+    held.timer = setTimeout(() => this.releaseDelegation(), Math.max(0, wait));
+  }
+  private releaseDelegation(): void {
+    const held = this.heldDelegation;
+    if (!held) return;
+    clearTimeout(held.timer);
+    this.heldDelegation = null;
+    this.emitDelegation(held.id, held.offsetMs);
   }
   send(payload: string): void {
     if (this.readyState !== "open") throw Error("Hosted voice channel is not open");
@@ -289,6 +349,8 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.pending = null;
+    if (this.heldDelegation) clearTimeout(this.heldDelegation.timer);
+    this.heldDelegation = null;
     this.finishDrain?.(new Error("Hosted voice channel was disposed before close confirmation"));
     this.closed = true;
     this.raw.removeEventListener("open", this.onOpen);

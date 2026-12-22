@@ -50,6 +50,12 @@ import {
   parseExecBannerSessionId,
   parseExecBannerExitCode,
   isExecSessionLostBanner,
+  WORKSPACE_TRANSFER_LOST_MESSAGE,
+  workspaceTransferStalledMessage,
+  workspaceTransferUnreachableMessage,
+  workspaceTransferSettleScript,
+  parseWorkspaceTransferReceipts,
+  workspaceDestinationPathSha256,
   type ChannelASession,
 } from "../src/sandbox";
 import { createSandboxClientForBackend } from "../src/index";
@@ -59,6 +65,7 @@ import {
   type SynchronousCommandPage,
 } from "../src/sandbox/synchronous-command";
 import { errorMessage } from "@opengeni/contracts/values";
+import { WorkspaceTransferJobs, workspaceTransferStep } from "./support/workspace-transfer-fake";
 
 const NUL = String.fromCharCode(0);
 
@@ -1833,7 +1840,13 @@ describe("Workspace file export (real local box)", () => {
     });
     try {
       const digest = await service.digestWorkspaceFile("build/app.aab");
-      expect(digest).toEqual({ path: "build/app.aab", sizeBytes: bytes.byteLength, sha256 });
+      expect(digest).toEqual({
+        path: "build/app.aab",
+        sizeBytes: bytes.byteLength,
+        sha256,
+        fingerprint: expect.any(String),
+      });
+      const { fingerprint: _fingerprint, ...published } = digest;
 
       const exported = await service.exportWorkspaceFile({
         ...digest,
@@ -1843,11 +1856,11 @@ describe("Workspace file export (real local box)", () => {
           expiresAt: new Date(Date.now() + 60_000).toISOString(),
         },
       });
-      expect(exported).toEqual(digest);
-      // A direct request's deadline is extended to cover the upload's own
-      // limit (at least 15 minutes for curl, plus slack).
+      expect(exported).toEqual(published);
+      // A direct request's deadline keeps being extended while it follows
+      // the upload, a check at a time; the upload itself has no time limit.
       expect(extensions.length).toBeGreaterThan(0);
-      expect(Math.min(...extensions)).toBeGreaterThanOrEqual((900 + 60) * 1_000);
+      expect(Math.min(...extensions)).toBeGreaterThanOrEqual(60_000);
       expect(received).toHaveLength(1);
       expect(received[0]!.method).toBe("PUT");
       expect(received[0]!.type).toBe("application/octet-stream");
@@ -1880,6 +1893,81 @@ describe("Workspace file export (real local box)", () => {
       await expect(service.digestWorkspaceFile("build/escape")).rejects.toBeInstanceOf(
         ChannelAValidationError,
       );
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("uploads each part as its exact byte range, never chunked, and resends a failed part", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    mkdirSync(join(root, "build"));
+    const bytes = Buffer.alloc(2 * 1024 * 1024 + 5);
+    for (let index = 0; index < bytes.byteLength; index += 1) bytes[index] = (index * 7) % 251;
+    writeFileSync(join(root, "build/large.bin"), bytes);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const received = new Map<
+      string,
+      { body: Buffer; length: string | null; encoding: string | null }
+    >();
+    let failedOnce = false;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const part = new URL(request.url).searchParams.get("partNumber")!;
+        const body = Buffer.from(await request.arrayBuffer());
+        if (part === "2" && !failedOnce) {
+          failedOnce = true;
+          return new Response("try again", { status: 500 });
+        }
+        received.set(part, {
+          body,
+          length: request.headers.get("content-length"),
+          encoding: request.headers.get("transfer-encoding"),
+        });
+        return new Response(null, { status: 200 });
+      },
+    });
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    const sizes = [1024 * 1024, 1024 * 1024, 5];
+    const parts = sizes.map((sizeBytes, index) => ({
+      partNumber: index + 1,
+      offset: sizes.slice(0, index).reduce((sum, size) => sum + size, 0),
+      sizeBytes,
+      url: `${server.url}object?partNumber=${index + 1}&X-Amz-Signature=must-not-leak`,
+      requiredHeaders: {},
+    }));
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    try {
+      const digest = await service.digestWorkspaceFile("build/large.bin");
+      expect(
+        await service.exportWorkspaceFile({ ...digest, upload: { parts, expiresAt } }),
+      ).toEqual({ path: "build/large.bin", sizeBytes: bytes.byteLength, sha256 });
+      expect(failedOnce).toBeTrue();
+      expect([...received.keys()].sort()).toEqual(["1", "2", "3"]);
+      for (const part of parts) {
+        const got = received.get(String(part.partNumber))!;
+        expect(got.encoding).toBeNull();
+        expect(got.length).toBe(String(part.sizeBytes));
+        expect(
+          got.body.equals(bytes.subarray(part.offset, part.offset + part.sizeBytes)),
+        ).toBeTrue();
+      }
+      expect(placement.commands.join("\n")).not.toContain("must-not-leak");
+
+      // Parts that do not cover the file exactly are refused before anything is sent.
+      received.clear();
+      await expect(
+        service.exportWorkspaceFile({
+          ...digest,
+          upload: { parts: parts.slice(0, 2), expiresAt },
+        }),
+      ).rejects.toBeInstanceOf(ChannelAValidationError);
+      expect(received.size).toBe(0);
     } finally {
       server.stop(true);
     }
@@ -1918,6 +2006,8 @@ describe("Workspace file import (Connected Machine private staging)", () => {
       opStream: stream.opStream,
       relay: { host: "relay.test", port: 443, tls: true },
       workspaceRoot: "/home/u/project",
+      // A transfer job needs internal custody to start on a machine.
+      retainInternalJob: async () => ({ commandId: "internal-transfer" }),
     });
     const service = new SandboxChannelAService({ session });
 
@@ -1936,7 +2026,7 @@ describe("Workspace file import (Connected Machine private staging)", () => {
 
     const privateWrite = mock.requests
       .map(({ req }) => req.op)
-      .find((op) => op?.$case === "fsWrite" && op.fsWrite.path.includes("workspace-imports"));
+      .find((op) => op?.$case === "fsWrite" && op.fsWrite.path.includes("workspace-transfers"));
     if (privateWrite?.$case !== "fsWrite") throw new Error("expected private staging write");
     expect(privateWrite.fsWrite.mode).toBe(0o600);
     expect(new TextDecoder().decode(privateWrite.fsWrite.content)).toContain(privateUrl);
@@ -1951,6 +2041,1328 @@ describe("Workspace file import (Connected Machine private staging)", () => {
       stream.runner.starts.some(({ exec }) => exec.command.join(" ").includes(privateUrl)),
     ).toBeFalse();
   });
+
+  test("a machine import's job yields into internal custody: progress within waitMs, then a later call joins it", async () => {
+    const jobs = new WorkspaceTransferJobs();
+    const retainedJobs: Array<{ cmd: string; yieldTimeMs?: number }> = [];
+    let runningPolls = 2;
+    const session: ChannelASession = {
+      // A machine's plain exec waits for its command's end: a transfer job
+      // must never run through it.
+      exec: async (args) => {
+        if (workspaceTransferStep(args.cmd)?.step === "launch")
+          throw new Error("a transfer job ran as a blocking exec");
+        throw new Error(`unexpected exec: ${args.cmd.slice(0, 80)}`);
+      },
+      execSynchronous: async (args) => {
+        if (args.cmd.includes("__OPENGENI_FS_CONFINED_OK__"))
+          return {
+            stdout: "__OPENGENI_FS_CONFINED_OK__",
+            stderr: "",
+            exitCode: 0,
+            wallTimeSeconds: 0,
+          };
+        const step = workspaceTransferStep(args.cmd);
+        if (step?.step === "poll" && runningPolls > 0) {
+          runningPolls -= 1;
+          return {
+            stdout: `__OPENGENI_TRANSFER_${step.frame}_STATE__\trunning\t3\n`,
+            stderr: "",
+            exitCode: 0,
+            wallTimeSeconds: 0,
+          };
+        }
+        const stdout = jobs.answer(args.cmd);
+        if (stdout === null) throw new Error(`unexpected command: ${args.cmd.slice(0, 80)}`);
+        return { stdout, stderr: "", exitCode: 0, wallTimeSeconds: 0 };
+      },
+      execRetainedJob: async (args) => {
+        retainedJobs.push({
+          cmd: args.cmd,
+          ...(args.yieldTimeMs ? { yieldTimeMs: args.yieldTimeMs } : {}),
+        });
+        const stdout = jobs.answer(args.cmd);
+        if (stdout === null) throw new Error("expected a transfer job launch");
+        return { stdout, exitCode: null, backgroundCommandId: "internal-transfer" };
+      },
+      writePlacementPrivate: async () => undefined,
+      deletePlacementPrivate: async () => undefined,
+    };
+    const service = new SandboxChannelAService({
+      session,
+      workspaceRoot: "/home/u/project",
+      providerPathMode: "workspace-relative",
+      transferLaunchYieldMs: 250,
+    });
+    const operationId = "00000000-0000-4000-8000-000000000086";
+    const bytes = Buffer.from("abcdef");
+    const request = {
+      operationId,
+      destinationPath: "downloads/report.bin",
+      overwrite: false,
+      mayReplaceExisting: false,
+      createParents: true,
+      sizeBytes: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      source: {
+        url: "https://files.example.test/report?signature=private",
+        expiresAt: "2030-01-02T03:04:05.000Z",
+      },
+    };
+
+    const first = await service.beginWorkspaceFileImport(request, { waitMs: 0 });
+    expect(first).toEqual({ state: "running", transferredBytes: 3, sizeBytes: 6 });
+    expect(retainedJobs).toHaveLength(1);
+    expect(retainedJobs[0]!.yieldTimeMs).toBe(250);
+
+    const second = await service.beginWorkspaceFileImport(request, { waitMs: 0 });
+    expect(second).toEqual({ state: "running", transferredBytes: 3, sizeBytes: 6 });
+
+    const done = await service.beginWorkspaceFileImport(request, { waitMs: 0 });
+    expect(done).toMatchObject({
+      state: "completed",
+      receipt: { destinationPath: "downloads/report.bin", sizeBytes: 6, replayed: false },
+    });
+    // Every launch went to internal custody; none ran as a blocking exec.
+    expect(retainedJobs).toHaveLength(3);
+  });
+
+  test("a machine session without internal job custody refuses before running anything", async () => {
+    const mock = new MockAgentResponder({
+      exec: () => {
+        throw new Error("nothing may run");
+      },
+    });
+    const stream = createMockSelfhostedOpStream({
+      responder: mock,
+      workspaceId: "11111111-1111-1111-1111-111111111111",
+      agentId: "agent-no-custody",
+      connectionInstanceId: "connection-no-custody",
+    });
+    const session = new SelfhostedSession({
+      workspaceId: "11111111-1111-1111-1111-111111111111",
+      agentId: "agent-no-custody",
+      connectionInstanceId: "connection-no-custody",
+      controlRpc: stream.controlRpc,
+      opStream: stream.opStream,
+      relay: { host: "relay.test", port: 443, tls: true },
+      workspaceRoot: "/home/u/project",
+    });
+    // Never a blocking exec: the launch refuses before the machine sees it.
+    await expect(session.execRetainedJob({ cmd: "sleep 1000", yieldTimeMs: 100 })).rejects.toThrow(
+      "This request cannot keep a file transfer running on this machine after it returns",
+    );
+    expect(stream.runner.starts).toHaveLength(0);
+  });
+});
+
+describe("Workspace file transfer jobs (real local box)", () => {
+  const transferRoot = "/tmp/opengeni-private/workspace-transfers";
+
+  function processAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A source that sends `bytes` in small pieces with a pause between them. */
+  function slowSource(bytes: Buffer, pieceBytes: number, pauseMs: number) {
+    let requests = 0;
+    const server = Bun.serve({
+      port: 0,
+      idleTimeout: 0,
+      fetch() {
+        requests += 1;
+        let offset = 0;
+        return new Response(
+          new ReadableStream({
+            async pull(controller) {
+              if (offset >= bytes.byteLength) {
+                controller.close();
+                return;
+              }
+              await Bun.sleep(pauseMs);
+              controller.enqueue(bytes.subarray(offset, offset + pieceBytes));
+              offset += pieceBytes;
+            },
+          }),
+          { headers: { "content-length": String(bytes.byteLength) } },
+        );
+      },
+    });
+    return { server, requests: () => requests };
+  }
+
+  function importRequest(
+    operationId: string,
+    bytes: Buffer,
+    url: string,
+    destinationPath = "downloads/slow.bin",
+  ) {
+    return {
+      operationId,
+      destinationPath,
+      overwrite: false,
+      mayReplaceExisting: false,
+      createParents: true,
+      sizeBytes: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      source: { url, expiresAt: new Date(Date.now() + 120_000).toISOString() },
+    };
+  }
+
+  test("a repeated import joins the running download, reports its progress, and cleans up", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(1024 * 1024, 0x61);
+    bytes.write("joined download", 0);
+    const source = slowSource(bytes, 64 * 1024, 150);
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    const operationId = crypto.randomUUID();
+    const request = importRequest(operationId, bytes, `${source.server.url}file?token=secret`);
+    const dir = `${transferRoot}/import-${operationId}`;
+    try {
+      const first = await service.beginWorkspaceFileImport(request, { waitMs: 300 });
+      expect(first).toMatchObject({ state: "running", sizeBytes: bytes.byteLength });
+      expect(existsSync(dir)).toBeTrue();
+      await Bun.sleep(800);
+      const second = await service.beginWorkspaceFileImport(request, { waitMs: 300 });
+      if (second.state !== "running") throw new Error("expected the download to still run");
+      expect(second.transferredBytes).toBeGreaterThan(0);
+      expect(second.transferredBytes).toBeLessThan(bytes.byteLength);
+      // The second request joined the first download instead of starting one.
+      expect(source.requests()).toBe(1);
+
+      const done = await service.importWorkspaceFile(request);
+      expect(done).toMatchObject({ replayed: false, revision: 1 });
+      expect(readFileSync(join(root, "downloads/slow.bin")).equals(bytes)).toBeTrue();
+      expect(source.requests()).toBe(1);
+      // The job, its signed configuration and its progress are gone once the
+      // result was read, and every staged configuration was removed.
+      expect(existsSync(dir)).toBeFalse();
+      for (const staged of placement.staged) expect(existsSync(staged.path)).toBeFalse();
+      expect(readdirSync(join(root, "downloads"))).toEqual(["slow.bin"]);
+    } finally {
+      source.server.stop(true);
+    }
+  });
+
+  test("a repeated export joins the running upload, also from another replica, without asking for another target", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    mkdirSync(join(root, "build"));
+    const bytes = Buffer.alloc(24 * 1024 * 1024, 0x62);
+    bytes.write("joined upload", 0);
+    writeFileSync(join(root, "build/bundle.bin"), bytes);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    let received = Buffer.alloc(0);
+    let requests = 0;
+    // The server reads the body slowly and holds its response until the test
+    // releases it, so the upload certainly still runs when the later
+    // requests arrive, and its bytes keep moving (progress is reported as
+    // they pass).
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = Bun.serve({
+      port: 0,
+      idleTimeout: 0,
+      async fetch(request) {
+        requests += 1;
+        const reader = request.body!.getReader();
+        const pieces: Buffer[] = [];
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          pieces.push(Buffer.from(value));
+          await Bun.sleep(15);
+        }
+        received = Buffer.concat(pieces);
+        await released;
+        return new Response(null, { status: 200 });
+      },
+    });
+    // Each request is served by its own service, as if by another API
+    // replica; they share only the box.
+    const replica = () =>
+      new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        transferLaunchYieldMs: 500,
+      });
+    const transferKey = crypto.randomUUID();
+    let targets = 0;
+    const upload = async () => {
+      targets += 1;
+      return {
+        url: `${server.url}object`,
+        requiredHeaders: {},
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      };
+    };
+    const { fingerprint } = await replica().digestWorkspaceFile("build/bundle.bin");
+    const request = {
+      transferKey,
+      path: "build/bundle.bin",
+      sizeBytes: bytes.byteLength,
+      sha256,
+      fingerprint,
+    };
+    try {
+      const first = await replica().beginWorkspaceFileExport(
+        { ...request, upload },
+        { waitMs: 300 },
+      );
+      expect(first).toMatchObject({ state: "running", sizeBytes: bytes.byteLength });
+      let second = await replica().beginWorkspaceFileExport(
+        { ...request, upload },
+        { waitMs: 300 },
+      );
+      for (let i = 0; i < 100 && second.state === "running" && second.transferredBytes === 0; i++) {
+        await Bun.sleep(200);
+        second = await replica().beginWorkspaceFileExport({ ...request, upload }, { waitMs: 300 });
+      }
+      if (second.state !== "running") throw new Error("expected the upload to still run");
+      expect(second.transferredBytes).toBeGreaterThan(0);
+      expect(second.transferredBytes).toBeLessThanOrEqual(bytes.byteLength);
+      expect(targets).toBe(1);
+
+      release();
+      const done = await replica().beginWorkspaceFileExport({ ...request, upload });
+      expect(done).toEqual({
+        state: "completed",
+        digest: { path: "build/bundle.bin", sizeBytes: bytes.byteLength, sha256 },
+      });
+      expect(targets).toBe(1);
+      expect(requests).toBe(1);
+      expect(received.equals(bytes)).toBeTrue();
+      // The finished job stays as its result's record until the caller has
+      // made it durable, so a follower on another replica during that window
+      // reads the same completion, never a lost job or a second upload.
+      expect(existsSync(`${transferRoot}/export-${transferKey}`)).toBeTrue();
+      expect(await replica().beginWorkspaceFileExport({ ...request, upload })).toEqual(done);
+      expect(targets).toBe(1);
+      expect(requests).toBe(1);
+      await replica().finishWorkspaceFileExport(transferKey);
+      expect(existsSync(`${transferRoot}/export-${transferKey}`)).toBeFalse();
+    } finally {
+      release();
+      server.stop(true);
+    }
+  });
+
+  test("a job nobody follows keeps running to its end, and its result is read later", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(512 * 1024, 0x65);
+    bytes.write("unwatched download", 0);
+    const source = slowSource(bytes, 64 * 1024, 150);
+    const operationId = crypto.randomUUID();
+    const request = importRequest(operationId, bytes, `${source.server.url}unwatched`);
+    const dir = `${transferRoot}/import-${operationId}`;
+    try {
+      const first = await new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        transferLaunchYieldMs: 500,
+      }).beginWorkspaceFileImport(request, { waitMs: 0 });
+      expect(first).toMatchObject({ state: "running", sizeBytes: bytes.byteLength });
+      // Nobody asks while it runs. The job ends on its own and records its
+      // result, with the launch command (its retained process) gone.
+      for (let i = 0; i < 100 && !existsSync(`${dir}/status`); i++) await Bun.sleep(100);
+      expect(readFileSync(`${dir}/status`, "utf8")).toBe("0");
+      const runner = Number(readFileSync(`${dir}/runner`, "utf8"));
+      for (let i = 0; i < 50 && processAlive(runner); i++) await Bun.sleep(100);
+      expect(processAlive(runner)).toBeFalse();
+      expect(existsSync(`${dir}/config`)).toBeFalse();
+
+      const done = await new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+      }).importWorkspaceFile(request);
+      expect(done).toMatchObject({ replayed: false, revision: 1 });
+      expect(readFileSync(join(root, "downloads/slow.bin")).equals(bytes)).toBeTrue();
+      expect(source.requests()).toBe(1);
+      expect(existsSync(dir)).toBeFalse();
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  test("a download that stops moving fails as stalled and leaves nothing behind", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(64 * 1024, 0x63);
+    const server = Bun.serve({
+      port: 0,
+      idleTimeout: 0,
+      fetch() {
+        return new Response(
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue(bytes.subarray(0, 1024));
+              // Then nothing more, without closing.
+            },
+          }),
+          { headers: { "content-length": String(bytes.byteLength) } },
+        );
+      },
+    });
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferStallSeconds: 2,
+    });
+    const operationId = crypto.randomUUID();
+    try {
+      await expect(
+        service.importWorkspaceFile(importRequest(operationId, bytes, `${server.url}stalled`)),
+      ).rejects.toThrow(workspaceTransferStalledMessage(2));
+      expect(existsSync(`${transferRoot}/import-${operationId}`)).toBeFalse();
+      expect(readdirSync(join(root, "downloads"))).toEqual([]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a transfer whose job disappears mid-download (sandbox restart) fails definitely", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(1024 * 1024, 0x64);
+    const source = slowSource(bytes, 64 * 1024, 200);
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    const operationId = crypto.randomUUID();
+    const request = importRequest(operationId, bytes, `${source.server.url}restart`);
+    const dir = `${transferRoot}/import-${operationId}`;
+    try {
+      const following = service.importWorkspaceFile(request);
+      const outcome = following.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      for (let i = 0; i < 50 && !existsSync(`${dir}/pid`); i++) await Bun.sleep(100);
+      const pid = Number(readFileSync(`${dir}/pid`, "utf8"));
+      const runner = Number(readFileSync(`${dir}/runner`, "utf8"));
+      expect(pid).toBeGreaterThan(1);
+      expect(runner).toBeGreaterThan(1);
+      // What a restart does: the job's processes end and /tmp is cleared.
+      process.kill(runner, "SIGKILL");
+      process.kill(-pid, "SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+      const error = await outcome;
+      expect(error).toBeInstanceOf(ChannelAUnavailableError);
+      expect((error as Error).message).toBe(WORKSPACE_TRANSFER_LOST_MESSAGE);
+      expect(existsSync(dir)).toBeFalse();
+      expect(existsSync(join(root, "downloads/slow.bin"))).toBeFalse();
+
+      // Trying again starts afresh and finishes.
+      const again = await service.importWorkspaceFile(request);
+      expect(again.replayed).toBe(false);
+      expect(readFileSync(join(root, "downloads/slow.bin")).equals(bytes)).toBeTrue();
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  /** A job directory a lost run left behind, whose recorded processes are
+   * unrelated ones: `runner` and `pid` name them, `ident` records other start
+   * times, and its heartbeat is long stale. */
+  function leftBehindJob(dir: string, runner: number, pid: number, extra: Record<string, string>) {
+    mkdirSync(dir, { recursive: true });
+    const old = String(Math.floor(Date.now() / 1000) - 600);
+    writeFileSync(`${dir}/started`, old);
+    writeFileSync(`${dir}/heartbeat`, old);
+    writeFileSync(`${dir}/run.sh`, "exit 0\n");
+    writeFileSync(`${dir}/runner`, String(runner));
+    writeFileSync(`${dir}/pid`, String(pid));
+    writeFileSync(`${dir}/ident`, "runner linux other-boot 1\njob linux other-boot 2\n");
+    for (const [name, content] of Object.entries(extra)) writeFileSync(`${dir}/${name}`, content);
+  }
+
+  test("stale pid and runner files that name unrelated processes never stop them", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(64 * 1024, 0x66);
+    const source = slowSource(bytes, 64 * 1024, 0);
+    const operationId = crypto.randomUUID();
+    const dir = `${transferRoot}/import-${operationId}`;
+    const otherDir = `${transferRoot}/import-${crypto.randomUUID()}`;
+    const exportKey = crypto.randomUUID();
+    const exportDir = `${transferRoot}/export-${exportKey}`;
+    // One process runs something else entirely; the other even names the
+    // job's script on its command line, but started at another time.
+    const plain = Bun.spawn(["sleep", "120"], { stdio: ["ignore", "ignore", "ignore"] });
+    const lookalike = Bun.spawn(["bash", "-c", "sleep 120", `${dir}/run.sh`], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    const partial = join(root, ".opengeni-download-left-behind.tmp");
+    writeFileSync(partial, "partial");
+    try {
+      leftBehindJob(dir, lookalike.pid, plain.pid, {});
+      // Another operation's lost job, with a partial file in the workspace.
+      leftBehindJob(otherDir, plain.pid, lookalike.pid, { temp: partial });
+      leftBehindJob(exportDir, lookalike.pid, plain.pid, {});
+      const service = new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        transferLaunchYieldMs: 500,
+      });
+      // The launch replaces the lost job of its own operation and sweeps the
+      // other one, without signalling either process.
+      const done = await service.importWorkspaceFile(
+        importRequest(operationId, bytes, `${source.server.url}fresh`),
+      );
+      expect(done).toMatchObject({ replayed: false });
+      expect(readFileSync(join(root, "downloads/slow.bin")).equals(bytes)).toBeTrue();
+      expect(existsSync(otherDir)).toBeFalse();
+      expect(existsSync(partial)).toBeFalse();
+      // Removing a job never signals a process that is not provably its own.
+      await service.finishWorkspaceFileExport(exportKey);
+      expect(existsSync(exportDir)).toBeFalse();
+      expect(processAlive(plain.pid)).toBeTrue();
+      expect(processAlive(lookalike.pid)).toBeTrue();
+    } finally {
+      plain.kill("SIGKILL");
+      lookalike.kill("SIGKILL");
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  test("a stopped job removes its signed configuration and its partial file before it exits", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(1024 * 1024, 0x67);
+    const source = slowSource(bytes, 64 * 1024, 200);
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    const operationId = crypto.randomUUID();
+    const dir = `${transferRoot}/import-${operationId}`;
+    try {
+      const first = await service.beginWorkspaceFileImport(
+        importRequest(operationId, bytes, `${source.server.url}stopped?token=secret`),
+        { waitMs: 300 },
+      );
+      expect(first).toMatchObject({ state: "running" });
+      const temp = readFileSync(`${dir}/temp`, "utf8");
+      for (let i = 0; i < 50 && !existsSync(temp); i++) await Bun.sleep(100);
+      expect(existsSync(temp)).toBeTrue();
+      expect(existsSync(`${dir}/config`)).toBeTrue();
+      // What idle containment does: it stops the retained process.
+      const runner = Number(readFileSync(`${dir}/runner`, "utf8"));
+      process.kill(runner, "SIGTERM");
+      for (let i = 0; i < 50 && processAlive(runner); i++) await Bun.sleep(100);
+      expect(processAlive(runner)).toBeFalse();
+      expect(existsSync(`${dir}/config`)).toBeFalse();
+      expect(existsSync(temp)).toBeFalse();
+      expect(existsSync(`${dir}/status`)).toBeFalse();
+      expect(readdirSync(join(root, "downloads"))).toEqual([]);
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  test("a job whose heartbeat stops while it is followed fails as lost and leaves nothing", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(1024 * 1024, 0x68);
+    const source = slowSource(bytes, 64 * 1024, 200);
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    const operationId = crypto.randomUUID();
+    const dir = `${transferRoot}/import-${operationId}`;
+    try {
+      const outcome = service
+        .importWorkspaceFile(importRequest(operationId, bytes, `${source.server.url}lost`))
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+      for (let i = 0; i < 50 && !existsSync(`${dir}/pid`); i++) await Bun.sleep(100);
+      const temp = readFileSync(`${dir}/temp`, "utf8");
+      const runner = Number(readFileSync(`${dir}/runner`, "utf8"));
+      const pid = Number(readFileSync(`${dir}/pid`, "utf8"));
+      // Its processes die without a trace (as a killed process or a frozen
+      // box does); the directory stays, with a heartbeat that ages.
+      process.kill(runner, "SIGKILL");
+      process.kill(-pid, "SIGKILL");
+      let error: unknown = undefined;
+      for (let i = 0; i < 300 && error === undefined; i++) {
+        if (existsSync(dir)) {
+          writeFileSync(`${dir}/heartbeat`, String(Math.floor(Date.now() / 1000) - 600));
+        }
+        error = await Promise.race([outcome, Bun.sleep(100).then(() => undefined)]);
+      }
+      expect(error).toBeInstanceOf(ChannelAUnavailableError);
+      expect((error as Error).message).toBe(WORKSPACE_TRANSFER_LOST_MESSAGE);
+      expect(existsSync(dir)).toBeFalse();
+      expect(existsSync(temp)).toBeFalse();
+      expect(existsSync(join(root, "downloads/slow.bin"))).toBeFalse();
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  /** A source that answers every request with `bytes` at once. */
+  function fastSource(bytes: Buffer) {
+    let requests = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        requests += 1;
+        return new Response(bytes);
+      },
+    });
+    return { server, requests: () => requests };
+  }
+
+  /** The process group of a process, from `ps`. */
+  function processGroup(pid: number): number {
+    const out = Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(pid)]);
+    return Number(out.stdout.toString().trim());
+  }
+
+  function groupAlive(pgid: number): boolean {
+    try {
+      process.kill(-pgid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  test("an upload whose bytes changed without changing the file's metadata fails as changed after it was read", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    mkdirSync(join(root, "build"));
+    const bytes = Buffer.alloc(2 * 1024 * 1024 + 3, 0x41);
+    writeFileSync(join(root, "build/mapped.bin"), bytes);
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        await request.arrayBuffer();
+        return new Response(null, { status: 200 });
+      },
+    });
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    try {
+      const digest = await service.digestWorkspaceFile("build/mapped.bin");
+      // What a write through a memory mapping (or a filesystem with coarse
+      // timestamps) leaves: the same size, inode and times, other bytes. The
+      // digest is told to be of other bytes while the file's fingerprint is
+      // still the current one, so only the hash of what is sent can tell.
+      const stale = { ...digest, sha256: createHash("sha256").update("other").digest("hex") };
+      const message =
+        "file changed after it was read: build/mapped.bin; publish it again once it stops changing";
+      await expect(
+        service.exportWorkspaceFile({
+          ...stale,
+          upload: { url: `${server.url}single`, requiredHeaders: {}, expiresAt },
+        }),
+      ).rejects.toThrow(message);
+      const half = 1024 * 1024;
+      await expect(
+        service.exportWorkspaceFile({
+          ...stale,
+          upload: {
+            parts: [
+              {
+                partNumber: 1,
+                offset: 0,
+                sizeBytes: half,
+                url: `${server.url}p1`,
+                requiredHeaders: {},
+              },
+              {
+                partNumber: 2,
+                offset: half,
+                sizeBytes: bytes.byteLength - half,
+                url: `${server.url}p2`,
+                requiredHeaders: {},
+              },
+            ],
+            expiresAt,
+          },
+        }),
+      ).rejects.toThrow(message);
+      // The true digest still uploads, through both paths.
+      await service.exportWorkspaceFile({
+        ...digest,
+        upload: { url: `${server.url}single`, requiredHeaders: {}, expiresAt },
+      });
+    } finally {
+      server.stop(true);
+    }
+  }, 60_000);
+
+  test("an upload whose hash of the sent bytes was never written reports the hash as unavailable, not a changed file", async () => {
+    // A hasher that ends without writing a digest (it failed, or the private
+    // directory filled up) says nothing about the file. Once the flag exists,
+    // this sha256sum succeeds and prints only an empty line.
+    const shims = mkdtempSync(join(tmpdir(), "opengeni-hash-shim-"));
+    const broken = join(shims, "broken");
+    const real = Bun.which("sha256sum");
+    if (!real) throw new Error("sha256sum is required");
+    writeFileSync(
+      join(shims, "sha256sum"),
+      `#!/bin/sh\nif test -e ${JSON.stringify(broken)}; then cat >/dev/null; echo; exit 0; fi\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        await request.arrayBuffer();
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const { session, root } = await makeBox();
+      const placement = withPlacementPrivateStaging(session);
+      // The box's own PATH is fixed, so every command it runs (and the job
+      // its launch becomes) finds the shim first.
+      const shimmed = new Proxy(placement.session, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver) as unknown;
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            const first = args[0] as { cmd?: unknown } | undefined;
+            if (first && typeof first === "object" && typeof first.cmd === "string") {
+              args[0] = { ...first, cmd: `export PATH=${shims}:"$PATH"; ${first.cmd}` };
+            }
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+      mkdirSync(join(root, "build"));
+      const bytes = Buffer.alloc(1024 * 1024 + 7, 0x48);
+      writeFileSync(join(root, "build/hashed.bin"), bytes);
+      const service = new SandboxChannelAService({
+        session: shimmed,
+        workspaceRoot: root,
+        transferLaunchYieldMs: 500,
+      });
+      const digest = await service.digestWorkspaceFile("build/hashed.bin");
+      writeFileSync(broken, "");
+      const expiresAt = new Date(Date.now() + 60_000).toISOString();
+      const half = 512 * 1024;
+      for (const upload of [
+        { url: `${server.url}single`, requiredHeaders: {}, expiresAt },
+        {
+          parts: [
+            {
+              partNumber: 1,
+              offset: 0,
+              sizeBytes: half,
+              url: `${server.url}p1`,
+              requiredHeaders: {},
+            },
+            {
+              partNumber: 2,
+              offset: half,
+              sizeBytes: bytes.byteLength - half,
+              url: `${server.url}p2`,
+              requiredHeaders: {},
+            },
+          ],
+          expiresAt,
+        },
+      ]) {
+        const failure = await service.exportWorkspaceFile({ ...digest, upload }).then(
+          () => null,
+          (error: unknown) => String(error),
+        );
+        expect(failure).not.toBeNull();
+        expect(failure).not.toContain("changed");
+        expect(failure).toContain("Workspace file upload is temporarily unavailable.");
+      }
+    } finally {
+      server.stop(true);
+      rmSync(shims, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("two requests that both find a finished import report the same saved file, with or without overwrite", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(256 * 1024, 0x42);
+    bytes.write("raced import", 0);
+    const source = fastSource(bytes);
+    const replica = () =>
+      new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        transferLaunchYieldMs: 500,
+      });
+    try {
+      for (const overwrite of [false, true]) {
+        const operationId = crypto.randomUUID();
+        const dir = `${transferRoot}/import-${operationId}`;
+        const request = {
+          ...importRequest(operationId, bytes, `${source.server.url}raced`),
+          destinationPath: `downloads/raced-${overwrite}.bin`,
+          overwrite,
+          mayReplaceExisting: overwrite,
+        };
+        if (overwrite) {
+          mkdirSync(join(root, "downloads"), { recursive: true });
+          writeFileSync(join(root, request.destinationPath), "older contents");
+        }
+        // The job finishes before anyone reads it; then two replicas read it
+        // at the same moment.
+        // Kept unread (as a request that ended before reading it would).
+        const begun = await replica().beginWorkspaceFileImport(request, {
+          waitMs: 0,
+          keepResult: true,
+        });
+        expect(["running", "completed"]).toContain(begun.state);
+        for (let i = 0; i < 100 && !existsSync(`${dir}/status`); i++) await Bun.sleep(50);
+        const [a, b] = await Promise.all([
+          replica().importWorkspaceFile(request),
+          replica().importWorkspaceFile(request),
+        ]);
+        for (const receipt of [a, b]) {
+          expect(receipt).toMatchObject({
+            destinationPath: request.destinationPath,
+            sizeBytes: bytes.byteLength,
+            sha256: request.sha256,
+          });
+        }
+        expect(readFileSync(join(root, request.destinationPath)).equals(bytes)).toBeTrue();
+        expect(
+          readdirSync(join(root, "downloads")).filter((name) => name.endsWith(".tmp")),
+        ).toEqual([]);
+        expect(existsSync(dir)).toBeFalse();
+      }
+      expect(source.requests()).toBe(2);
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  test("a finished import nobody reads leaves its file in place, and the settle script reports its receipt", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(128 * 1024, 0x43);
+    const source = fastSource(bytes);
+    const operationId = crypto.randomUUID();
+    const dir = `${transferRoot}/import-${operationId}`;
+    const request = importRequest(operationId, bytes, `${source.server.url}unread`);
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    try {
+      await service.beginWorkspaceFileImport(request, { waitMs: 0, keepResult: true });
+      for (let i = 0; i < 100 && !existsSync(`${dir}/status`); i++) await Bun.sleep(50);
+      // Nobody read it, yet the file is in place and no partial file is left.
+      expect(readFileSync(join(root, "downloads/slow.bin")).equals(bytes)).toBeTrue();
+      expect(readdirSync(join(root, "downloads"))).toEqual(["slow.bin"]);
+      // What the reconciler runs once the job's process is settled: it
+      // reports the receipt and keeps the finished job.
+      const settled = Bun.spawnSync(["bash", "-c", workspaceTransferSettleScript()]);
+      const receipts = parseWorkspaceTransferReceipts(settled.stdout.toString()).filter(
+        (receipt) => receipt.operationId === operationId,
+      );
+      expect(receipts).toEqual([
+        {
+          kind: "import",
+          operationId,
+          outcome: "created",
+          destinationPathSha256: workspaceDestinationPathSha256("downloads/slow.bin"),
+          sizeBytes: bytes.byteLength,
+          sha256: request.sha256,
+        },
+      ]);
+      expect(existsSync(`${dir}/status`)).toBeTrue();
+      await service.finishWorkspaceFileImport(operationId);
+      expect(existsSync(dir)).toBeFalse();
+      // A request that comes after reads the same file as saved.
+      expect(await service.importWorkspaceFile(request)).toMatchObject({ replayed: true });
+      expect(source.requests()).toBe(1);
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  test("a long destination path gives a whole receipt: it names the destination by its digest", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(64 * 1024, 0x4c);
+    const source = fastSource(bytes);
+    const operationId = crypto.randomUUID();
+    const dir = `${transferRoot}/import-${operationId}`;
+    // As long as the box's own path limit allows under this root (the
+    // receipt used to be cut above about 890 bytes).
+    const segments = Math.floor((4_000 - root.length) / 201);
+    const destinationPath = `${"p".repeat(200)}/`.repeat(segments) + "long.bin";
+    expect(destinationPath.length).toBeGreaterThan(3_500);
+    const request = importRequest(operationId, bytes, `${source.server.url}long`, destinationPath);
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    try {
+      await service.beginWorkspaceFileImport(request, { waitMs: 0, keepResult: true });
+      for (let i = 0; i < 100 && !existsSync(`${dir}/status`); i++) await Bun.sleep(50);
+      expect(readFileSync(join(root, destinationPath)).equals(bytes)).toBeTrue();
+      const settled = Bun.spawnSync(["bash", "-c", workspaceTransferSettleScript()]);
+      const line = settled.stdout
+        .toString()
+        .split("\n")
+        .find((each) => each.includes(operationId));
+      expect(line?.length ?? 0).toBeLessThan(400);
+      expect(
+        parseWorkspaceTransferReceipts(settled.stdout.toString()).filter(
+          (receipt) => receipt.operationId === operationId,
+        ),
+      ).toEqual([
+        {
+          kind: "import",
+          operationId,
+          outcome: "created",
+          destinationPathSha256: workspaceDestinationPathSha256(destinationPath),
+          sizeBytes: bytes.byteLength,
+          sha256: request.sha256,
+        },
+      ]);
+      await service.finishWorkspaceFileImport(operationId);
+      expect(existsSync(dir)).toBeFalse();
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  test("the transfer dies with its shell: killing only the shell's group ends the transfer and leaves nothing", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(1024 * 1024, 0x44);
+    const source = slowSource(bytes, 32 * 1024, 200);
+    const operationId = crypto.randomUUID();
+    const dir = `${transferRoot}/import-${operationId}`;
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    try {
+      await service.beginWorkspaceFileImport(
+        importRequest(operationId, bytes, `${source.server.url}orphan?token=secret`),
+        { waitMs: 300 },
+      );
+      for (let i = 0; i < 50 && !existsSync(`${dir}/pid`); i++) await Bun.sleep(100);
+      const temp = readFileSync(`${dir}/temp`, "utf8");
+      for (let i = 0; i < 50 && !existsSync(temp); i++) await Bun.sleep(100);
+      const runner = Number(readFileSync(`${dir}/runner`, "utf8"));
+      const body = Number(readFileSync(`${dir}/pid`, "utf8"));
+      const runnerGroup = processGroup(runner);
+      expect(runnerGroup).toBeGreaterThan(1);
+      // Never this test's own group (the local box may start the shell in it).
+      const ownGroup = processGroup(process.pid);
+      // The transfer runs in a group of its own.
+      expect(processGroup(body)).toBe(body);
+      expect(body).not.toBe(runnerGroup);
+      // What a host without per-command cgroups does to a command it ends:
+      // it kills only that command's own group, without warning.
+      if (runnerGroup === ownGroup) process.kill(runner, "SIGKILL");
+      else process.kill(-runnerGroup, "SIGKILL");
+      for (let i = 0; i < 80 && (groupAlive(body) || existsSync(dir)); i++) await Bun.sleep(100);
+      expect(groupAlive(body)).toBeFalse();
+      expect(existsSync(dir)).toBeFalse();
+      expect(existsSync(temp)).toBeFalse();
+      expect(readdirSync(join(root, "downloads"))).toEqual([]);
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  test("the settle script sweeps a job killed outright and leaves a running job alone", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    const bytes = Buffer.alloc(1024 * 1024, 0x45);
+    const source = slowSource(bytes, 32 * 1024, 200);
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferLaunchYieldMs: 500,
+    });
+    const killedId = crypto.randomUUID();
+    const runningId = crypto.randomUUID();
+    const killedDir = `${transferRoot}/import-${killedId}`;
+    const runningDir = `${transferRoot}/import-${runningId}`;
+    try {
+      for (const id of [killedId, runningId]) {
+        await service.beginWorkspaceFileImport(
+          {
+            ...importRequest(id, bytes, `${source.server.url}${id}?token=secret`),
+            destinationPath: `downloads/${id}.bin`,
+          },
+          { waitMs: 300 },
+        );
+      }
+      for (let i = 0; i < 50 && !existsSync(`${killedDir}/pid`); i++) await Bun.sleep(100);
+      const temp = readFileSync(`${killedDir}/temp`, "utf8");
+      for (let i = 0; i < 50 && !existsSync(temp); i++) await Bun.sleep(100);
+      const runner = Number(readFileSync(`${killedDir}/runner`, "utf8"));
+      const body = Number(readFileSync(`${killedDir}/pid`, "utf8"));
+      // What cgroup containment does: everything dies at once, so no trap
+      // and no watchdog runs, and the signed configuration and the partial
+      // file stay behind.
+      const runnerGroup = processGroup(runner);
+      if (runnerGroup === processGroup(process.pid)) process.kill(runner, "SIGKILL");
+      else process.kill(-runnerGroup, "SIGKILL");
+      process.kill(-body, "SIGKILL");
+      await Bun.sleep(300);
+      expect(existsSync(`${killedDir}/config`)).toBeTrue();
+      expect(existsSync(temp)).toBeTrue();
+
+      const settled = Bun.spawnSync(["bash", "-c", workspaceTransferSettleScript()]);
+      expect(settled.exitCode).toBe(0);
+      expect(existsSync(killedDir)).toBeFalse();
+      expect(existsSync(temp)).toBeFalse();
+      // The running job is untouched and finishes.
+      expect(existsSync(`${runningDir}/config`)).toBeTrue();
+      const done = await service.importWorkspaceFile({
+        ...importRequest(runningId, bytes, `${source.server.url}${runningId}`),
+        destinationPath: `downloads/${runningId}.bin`,
+      });
+      expect(done).toMatchObject({ replayed: false });
+    } finally {
+      source.server.stop(true);
+    }
+  }, 60_000);
+
+  test("a transfer that never reaches storage fails with its own text, not as stalled", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    // Accepts connections and never answers, so a TLS handshake never ends.
+    const sockets: Array<{ end(): void }> = [];
+    const listener = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          sockets.push(socket);
+        },
+        data() {},
+      },
+    });
+    const service = new SandboxChannelAService({
+      session: placement.session,
+      workspaceRoot: root,
+      transferConnectSeconds: 2,
+      transferStallSeconds: 60,
+    });
+    const bytes = Buffer.from("never sent");
+    const operationId = crypto.randomUUID();
+    try {
+      await expect(
+        service.importWorkspaceFile(
+          importRequest(operationId, bytes, `https://127.0.0.1:${listener.port}/object`),
+        ),
+      ).rejects.toThrow(workspaceTransferUnreachableMessage(2));
+      expect(existsSync(`${transferRoot}/import-${operationId}`)).toBeFalse();
+    } finally {
+      for (const socket of sockets) socket.end();
+      listener.stop(true);
+    }
+  }, 60_000);
+
+  test("a large existing target is checked inside the job: starting or running, never lost", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    // Sparse, so it takes no disk; hashing it still reads every byte.
+    const sizeBytes = 3 * 1024 * 1024 * 1024;
+    // The expected bytes are all zeros, like the sparse target, so the
+    // target already matches and the import replays it.
+    const hash = createHash("sha256");
+    const zeros = Buffer.alloc(8 * 1024 * 1024);
+    for (let left = sizeBytes; left > 0; left -= zeros.byteLength) {
+      hash.update(left >= zeros.byteLength ? zeros : zeros.subarray(0, left));
+    }
+    const sha256 = hash.digest("hex");
+    mkdirSync(join(root, "downloads"), { recursive: true });
+    const target = join(root, "downloads/slow.bin");
+    const sparse = Bun.spawnSync(["truncate", "-s", String(sizeBytes), target]);
+    expect(sparse.exitCode).toBe(0);
+    let requests = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        requests += 1;
+        return new Response("x".repeat(16));
+      },
+    });
+    const request = (operationId: string, overrides: Record<string, unknown> = {}) => ({
+      operationId,
+      destinationPath: "downloads/slow.bin",
+      overwrite: false,
+      mayReplaceExisting: false,
+      createParents: true,
+      sizeBytes,
+      sha256,
+      source: {
+        url: `${server.url}object`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      },
+      ...overrides,
+    });
+    const service = () =>
+      new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        transferLaunchYieldMs: 50,
+      });
+    const follow = async (input: ReturnType<typeof request>) => {
+      const states: string[] = [];
+      for (;;) {
+        const step = await service().beginWorkspaceFileImport(input as never, { waitMs: 0 });
+        states.push(step.state);
+        if (step.state === "completed") return { states, receipt: step.receipt };
+        await Bun.sleep(50);
+      }
+    };
+    try {
+      const replay = await follow(request(crypto.randomUUID()));
+      // Hashing the target takes longer than the launch's yield, so calls see
+      // the job running (with the hash's progress) until it replays; nothing
+      // reports it lost.
+      expect(replay.states).toContain("running");
+      expect(replay.receipt).toMatchObject({ replayed: true });
+      expect(requests).toBe(0);
+
+      // Overwriting with other bytes checks the same large target first, then
+      // downloads and replaces it.
+      const small = Buffer.from("x".repeat(16));
+      const overwrite = await follow(
+        request(crypto.randomUUID(), {
+          overwrite: true,
+          mayReplaceExisting: true,
+          sizeBytes: small.byteLength,
+          sha256: createHash("sha256").update(small).digest("hex"),
+        }),
+      );
+      expect(overwrite.receipt).toMatchObject({ replayed: false });
+      expect(readFileSync(target).equals(small)).toBeTrue();
+      expect(requests).toBe(1);
+    } finally {
+      server.stop(true);
+      rmSync(target, { force: true });
+    }
+  }, 120_000);
+
+  test("a repeated digest joins the running read from another replica, keeps its result, and reads a changed file again", async () => {
+    const { session, root } = await makeBox();
+    const placement = withPlacementPrivateStaging(session);
+    // Sparse, so it takes no disk; hashing still reads every byte, which
+    // takes longer than the launch's yield.
+    const sizeBytes = 3 * 1024 * 1024 * 1024;
+    const hash = createHash("sha256");
+    const zeros = Buffer.alloc(8 * 1024 * 1024);
+    for (let left = sizeBytes; left > 0; left -= zeros.byteLength) {
+      hash.update(left >= zeros.byteLength ? zeros : zeros.subarray(0, left));
+    }
+    const sha256 = hash.digest("hex");
+    const target = join(root, "large.bin");
+    expect(Bun.spawnSync(["truncate", "-s", String(sizeBytes), target]).exitCode).toBe(0);
+    const transferKey = crypto.randomUUID();
+    const dir = `${transferRoot}/digest-${transferKey}`;
+    // Each call is served by its own service, as if by another API replica.
+    const replica = () =>
+      new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        transferLaunchYieldMs: 500,
+      });
+    try {
+      const first = await replica().beginWorkspaceFileDigest(
+        { transferKey, path: "large.bin" },
+        { waitMs: 0 },
+      );
+      if (first.state !== "running") throw new Error("expected the read to still run");
+      const runner = readFileSync(`${dir}/runner`, "utf8");
+      const seen = [first.transferredBytes];
+      let step = first as Awaited<ReturnType<SandboxChannelAService["beginWorkspaceFileDigest"]>>;
+      while (step.state === "running") {
+        await Bun.sleep(100);
+        step = await replica().beginWorkspaceFileDigest(
+          { transferKey, path: "large.bin" },
+          { waitMs: 0 },
+        );
+        if (step.state === "running") {
+          expect(step.sizeBytes).toBe(sizeBytes);
+          seen.push(step.transferredBytes);
+          // Every call followed the same job: the read never started over.
+          expect(readFileSync(`${dir}/runner`, "utf8")).toBe(runner);
+        }
+      }
+      expect(seen.length).toBeGreaterThan(1);
+      for (let i = 1; i < seen.length; i++) expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]!);
+      expect(step.digest).toMatchObject({ path: "large.bin", sizeBytes, sha256 });
+
+      // A finished digest is kept and returned again at once while the file is
+      // unchanged, without reading it again.
+      const startedAt = Date.now();
+      const again = await replica().beginWorkspaceFileDigest(
+        { transferKey, path: "large.bin" },
+        { waitMs: 0 },
+      );
+      expect(again).toEqual(step);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+
+      // A file changed since it was read is read again.
+      writeFileSync(target, "changed");
+      const changed = await replica().beginWorkspaceFileDigest({
+        transferKey,
+        path: "large.bin",
+      });
+      expect(changed).toMatchObject({
+        state: "completed",
+        digest: {
+          sizeBytes: 7,
+          sha256: createHash("sha256").update("changed").digest("hex"),
+        },
+      });
+      await replica().finishWorkspaceFileExport(transferKey);
+      expect(existsSync(dir)).toBeFalse();
+    } finally {
+      rmSync(target, { force: true });
+    }
+  }, 120_000);
+
+  // The job streams the file through fixed buffers, so the memory of its
+  // processes stays flat however large the file is. Linux reads each
+  // process's resident memory from /proc.
+  test.skipIf(process.platform !== "linux")(
+    "a large upload through the job keeps the job's memory flat",
+    async () => {
+      const { session, root } = await makeBox();
+      const placement = withPlacementPrivateStaging(session);
+      const sizeBytes = Number(process.env.OPENGENI_TRANSFER_PROBE_BYTES) || 1024 * 1024 * 1024;
+      const target = join(root, "large.bin");
+      expect(Bun.spawnSync(["truncate", "-s", String(sizeBytes), target]).exitCode).toBe(0);
+      let received = 0;
+      const server = Bun.serve({
+        port: 0,
+        idleTimeout: 0,
+        // The server's own default body limit is 128 MB.
+        maxRequestBodySize: Number.MAX_SAFE_INTEGER,
+        async fetch(request) {
+          for await (const chunk of request.body!) received += chunk.byteLength;
+          return new Response(null, { status: 200 });
+        },
+      });
+      const service = new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        transferLaunchYieldMs: 50,
+      });
+      const transferKey = crypto.randomUUID();
+      const dir = `${transferRoot}/export-${transferKey}`;
+      /** Resident bytes of the job's runner and everything under it. */
+      const treeResidentBytes = (rootPid: number): number => {
+        const parents = new Map<number, number>();
+        const resident = new Map<number, number>();
+        for (const entry of readdirSync("/proc")) {
+          if (!/^\d+$/u.test(entry)) continue;
+          try {
+            const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+            const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+            parents.set(Number(entry), Number(fields[1]));
+            resident.set(Number(entry), Number(fields[21]) * 4096);
+          } catch {
+            // The process ended while it was read.
+          }
+        }
+        let total = 0;
+        for (const [pid, bytes] of resident) {
+          for (let at: number | undefined = pid; at && at > 1; at = parents.get(at)) {
+            if (at === rootPid) {
+              total += bytes;
+              break;
+            }
+          }
+        }
+        return total;
+      };
+      try {
+        const digest = await service.digestWorkspaceFile("large.bin");
+        const startedAt = performance.now();
+        let peak = 0;
+        let step = await service.beginWorkspaceFileExport(
+          {
+            transferKey,
+            path: "large.bin",
+            sizeBytes,
+            sha256: digest.sha256,
+            fingerprint: digest.fingerprint,
+            upload: async () => ({
+              url: `${server.url}object`,
+              requiredHeaders: {},
+              expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            }),
+          },
+          { waitMs: 0 },
+        );
+        const runner = Number(readFileSync(`${dir}/runner`, "utf8").trim().split(/\s/u)[0]);
+        expect(Number.isSafeInteger(runner) && runner > 1).toBeTrue();
+        while (step.state === "running") {
+          peak = Math.max(peak, treeResidentBytes(runner));
+          await Bun.sleep(100);
+          step = await service.beginWorkspaceFileExport(
+            {
+              transferKey,
+              path: "large.bin",
+              sizeBytes,
+              sha256: digest.sha256,
+              fingerprint: digest.fingerprint,
+              upload: async () => {
+                throw new Error("a running upload asks for no other target");
+              },
+            },
+            { waitMs: 0 },
+          );
+        }
+        const seconds = (performance.now() - startedAt) / 1000;
+        expect(step).toMatchObject({ state: "completed", digest: { sizeBytes } });
+        expect(received).toBe(sizeBytes);
+        expect(peak).toBeGreaterThan(0);
+        // Shell, curl and the meter together; nothing grows with the file.
+        expect(peak).toBeLessThan(96 * 1024 * 1024);
+        console.info(
+          `job upload of ${sizeBytes} bytes: ${(sizeBytes / 1024 / 1024 / seconds).toFixed(0)} MiB/s, job tree peak RSS ${(peak / 1024 / 1024).toFixed(1)} MiB`,
+        );
+        await service.finishWorkspaceFileExport(transferKey);
+      } finally {
+        server.stop(true);
+        rmSync(target, { force: true });
+      }
+    },
+    300_000,
+  );
 });
 
 describe("P4.4 SandboxChannelAService — Git (real local box)", () => {

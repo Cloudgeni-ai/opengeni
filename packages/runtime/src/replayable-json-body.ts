@@ -12,6 +12,7 @@ import {
   sdkModelTransportAdmissionFetch,
 } from "./model-preparation-diagnostics";
 import { unwrappedErrorBody } from "./provider-quota";
+import { responsesAudioInputBody } from "./responses-audio-input";
 
 const TARGET_CHUNK_CHARS = 64 * 1024;
 const LARGE_STRING_SOURCE_CHARS = 32 * 1024;
@@ -163,6 +164,12 @@ export class ReplayableJsonOpenAI extends OpenAI {
         }
       }
       if (path.split("?", 1)[0]?.endsWith("/responses")) {
+        // Recording audio excerpts travel as audio input files until here.
+        const resolvedBody = prepared.body;
+        if (isJsonRecordBody(resolvedBody)) {
+          const audio = responsesAudioInputBody(resolvedBody);
+          if (audio) prepared = { ...prepared, body: audio };
+        }
         markResponsesPrefixReady();
         // The durable worker owns one step budget for sockets and HTTP alike.
         // SDK retries must not silently multiply that budget, even on attempt one.

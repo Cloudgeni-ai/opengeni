@@ -46,10 +46,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function rewriteNamed(record: unknown, visit: Visitor, scoped: boolean): unknown {
   if (!isRecord(record)) return record;
   const isNamespace = record.type === "namespace";
@@ -169,7 +165,7 @@ function unmaskedToolNameFor(name: string, known: readonly string[]): string | n
   if (!parts.every((part) => VALID_NAME_PART.test(part))) return null;
   if (parts.every((part) => part.length === 0)) return null;
   const pattern = new RegExp(
-    `^${parts.map(escapeRegExp).join(`[a-zA-Z0-9_-]{${MASKED_VALUE_MIN_CHARS},}`)}$`,
+    `^${parts.map((part) => RegExp.escape(part)).join(`[a-zA-Z0-9_-]{${MASKED_VALUE_MIN_CHARS},}`)}$`,
   );
   const matches = known.filter((candidate) => pattern.test(candidate));
   return matches.length === 1 ? matches[0]! : null;

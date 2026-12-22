@@ -1,5 +1,7 @@
 {
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // `bun lint` reads this oxlint-format config natively (plugins, categories,
+  // rules and overrides keep oxlint's meaning). The rules it enforces are the
+  // ones oxlint 1.73 enforced; the differences are listed below.
   "plugins": ["react", "react-hooks", "typescript", "import"],
   "categories": {
     "correctness": "error",
@@ -26,7 +28,52 @@
     "no-underscore-dangle": "off",
     "import/no-unassigned-import": "off",
     "react-hooks/exhaustive-deps": "warn",
-    "no-control-regex": "off"
+    "no-control-regex": "off",
+    // oxlint's default options, spelled out: bun lint's default reports
+    // parameters named `_` (5 findings, all deliberate placeholders).
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "destructuredArrayIgnorePattern": "^_"
+      }
+    ],
+    // bun lint resolves package exports and reports a default import named
+    // like a named export of the same package. All 52 findings are libraries
+    // whose default export is that same class (stripe's Stripe, 10;
+    // @axe-core/playwright's AxeBuilder, 41) or one component exported both
+    // ways (1): a naming style, not a bug. oxlint 1.73 reported none.
+    "import/no-named-as-default": "off",
+    // React Compiler rules. bun lint puts them in the correctness and
+    // suspicious categories; oxlint 1.73 has none of them. They check that
+    // components follow the rules the React Compiler relies on, and Opengeni
+    // does not use the React Compiler. Counts on main when this was set:
+    // refs 1036, set-state-in-effect 556, exhaustive-effect-dependencies 327,
+    // globals 210, immutability 83, purity 69, memo-dependencies 68,
+    // preserve-manual-memoization 37, hooks 16 (variables and injected hooks
+    // whose names start with "use", not conditional calls; rules-of-hooks
+    // stays on), static-components 12, use-memo 4,
+    // no-deriving-state-in-effects 3, capitalized-calls 1, error-boundaries 1,
+    // incompatible-library 1, void-use-memo 1, set-state-in-render 0.
+    "react-hooks/refs": "off",
+    "react-hooks/set-state-in-effect": "off",
+    "react-hooks/exhaustive-effect-dependencies": "off",
+    "react-hooks/globals": "off",
+    "react-hooks/immutability": "off",
+    "react-hooks/purity": "off",
+    "react-hooks/memo-dependencies": "off",
+    "react-hooks/preserve-manual-memoization": "off",
+    "react-hooks/hooks": "off",
+    "react-hooks/static-components": "off",
+    "react-hooks/use-memo": "off",
+    "react-hooks/no-deriving-state-in-effects": "off",
+    "react-hooks/capitalized-calls": "off",
+    "react-hooks/error-boundaries": "off",
+    "react-hooks/incompatible-library": "off",
+    "react-hooks/void-use-memo": "off",
+    "react-hooks/set-state-in-render": "off"
   },
   "overrides": [
     {

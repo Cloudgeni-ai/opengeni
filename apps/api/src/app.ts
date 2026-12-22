@@ -185,7 +185,7 @@ import {
   withTraceContext,
   withMcpTelemetry,
 } from "@opengeni/observability";
-import { createObjectStorage } from "@opengeni/storage";
+import { createObjectStorage, objectStorageMaxObjectBytes } from "@opengeni/storage";
 import { createApiMcpTransport } from "./mcp/transport";
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { handleMcpRequestWithClientAbort } from "./mcp/request-abort";
@@ -416,9 +416,11 @@ import { registerAppAssetRoutes } from "./routes/app-assets";
 import { registerSessionAvatarImageRoutes } from "./routes/session-avatar-image";
 import { registerCodexRoutes } from "./routes/codex";
 import { registerOrganizationModelProviderRoutes } from "./routes/organization-model-providers";
+import { registerOrganizationDeploymentModelPriceRoutes } from "./routes/organization-deployment-model-prices";
 import { registerOrganizationCompatibleModelEndpointRoutes } from "./routes/organization-compatible-model-endpoints";
 import { registerOrganizationAnthropicApiKeyRoutes } from "./routes/organization-anthropic-api-keys";
 import { registerOrganizationModelDefaultsRoutes } from "./routes/organization-model-defaults";
+import { registerOrganizationInstructionPolicyRoutes } from "./routes/organization-instruction-policy";
 import {
   registerModelAccountSettingsRoutes,
   subscriptionSettingsLockedHttpError,
@@ -661,6 +663,32 @@ function signedStateSecret(
   return resolved.previous ? [resolved.secret, resolved.previous] : resolved.secret;
 }
 
+/**
+ * Voice pricing problems never fail boot (workers share this config); the
+ * affected provider is withheld and the operator sees exactly why, once. A
+ * provider that only inherited the turn model's deployment was never set up
+ * for voice, so that is reported as unconfigured rather than as an error.
+ */
+export function reportVoiceInputPricingIssues(
+  settings: AppDependencies["settings"],
+  observability: Pick<ReturnType<typeof createObservability>, "error" | "info">,
+): void {
+  for (const issue of voiceInputPricingIssues(settings)) {
+    const attributes = { providerId: issue.providerId, env: issue.env, reason: issue.reason };
+    if (issue.inherited) {
+      observability.info(
+        `Voice input provider ${issue.providerId} is not configured: no voice deployment is set, and the turn model's deployment has no voice price`,
+        attributes,
+      );
+      continue;
+    }
+    observability.error(
+      `Voice input provider ${issue.providerId} is unavailable: ${issue.message}`,
+      attributes,
+    );
+  }
+}
+
 export function createAppComposition(
   deps: AppDependencies,
   lifecycle: {
@@ -830,18 +858,7 @@ export function createAppComposition(
     (timer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
   }
   if (deps.transcription === undefined) {
-    // Voice pricing problems never fail boot (workers share this config); the
-    // affected provider is withheld and the operator sees exactly why, once.
-    for (const issue of voiceInputPricingIssues(deps.settings)) {
-      observability.error(
-        `Voice input provider ${issue.providerId} is unavailable: ${issue.message}`,
-        {
-          providerId: issue.providerId,
-          env: issue.env,
-          reason: issue.reason,
-        },
-      );
-    }
+    reportVoiceInputPricingIssues(deps.settings, observability);
   }
   const speechToText =
     deps.speechToText ??
@@ -2161,7 +2178,8 @@ export function createAppComposition(
         scheduledTaskRunAsWorkspace: true,
         fileUploads: {
           enabled: objectStorage !== null,
-          maxSizeBytes: objectStorage?.maxSinglePutSizeBytes ?? 5_000_000_000,
+          // Clients send larger files in parts (CreateFileUploadRequest.multipart).
+          maxSizeBytes: objectStorage ? objectStorageMaxObjectBytes(objectStorage) : 5_000_000_000,
         },
         voiceInput: {
           providers: voiceInputProviders,
@@ -3199,9 +3217,11 @@ export function createAppComposition(
   registerRecordingRoutes(app, routeDeps);
   registerCodexRoutes(app, routeDeps);
   registerOrganizationModelProviderRoutes(app, routeDeps);
+  registerOrganizationDeploymentModelPriceRoutes(app, routeDeps);
   registerOrganizationCompatibleModelEndpointRoutes(app, routeDeps);
   registerOrganizationAnthropicApiKeyRoutes(app, routeDeps);
   registerOrganizationModelDefaultsRoutes(app, routeDeps);
+  registerOrganizationInstructionPolicyRoutes(app, routeDeps);
   registerModelAccountSettingsRoutes(app, routeDeps);
   registerModelAccountChoiceRoutes(app, routeDeps);
   registerSessionAdminAccessRoutes(app, routeDeps);
