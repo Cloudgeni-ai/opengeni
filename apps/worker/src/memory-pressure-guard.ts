@@ -1,3 +1,4 @@
+import { trackEventLoopStep } from "@opengeni/observability";
 import { readFileSync } from "node:fs";
 import { freemem, totalmem } from "node:os";
 import { posix } from "node:path";
@@ -329,7 +330,7 @@ export function createTurnWorkerMemoryPressureGuard(input: {
     ) {
       lastGcAt = observedAt;
       try {
-        collectGarbage();
+        trackEventLoopStep("garbage collection", collectGarbage);
         collectedGarbageThisSample = true;
         safeIncrementCounter(input.observability, {
           name: "opengeni_turn_worker_memory_guard_gc_total",

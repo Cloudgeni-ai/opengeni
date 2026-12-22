@@ -6,7 +6,7 @@ import {
 } from "@opengeni/contracts";
 import { and, eq } from "drizzle-orm";
 import type { Database } from "./database";
-import type { SessionCommandActor } from "./session-control";
+import type { SessionCommandActor } from "./session-control/types";
 import * as schema from "./schema";
 
 export const UNATTRIBUTED_LEGACY_INITIATOR: TurnInitiator = {

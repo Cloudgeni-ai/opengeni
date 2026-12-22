@@ -5,7 +5,7 @@ import {
   withRlsContext,
   withWorkspaceSessionActivityRls,
 } from "../database";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { SANDBOX_LIFECYCLE_WAIT_METADATA_KEY, type SandboxLifecycleWait } from "./turn-metadata";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
 

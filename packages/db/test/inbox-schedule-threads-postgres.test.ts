@@ -24,7 +24,7 @@ import {
 } from "../src/canonical-human-identities";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture/maintenance-probes";
 
 // 1954-1957: a schedule's repeated notes collapse to one current note per
 // schedule, the replaced ones stay listed on it, an unread repeat alerts no

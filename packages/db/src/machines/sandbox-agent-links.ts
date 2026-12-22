@@ -3,7 +3,7 @@ import * as schema from "../schema";
 import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
 import { nestedPostgresSqlState } from "../persistence-errors";
 import type { LeaseRow, LeaseSnapshot } from "../sandbox/lease-types";
-import { makeConnectedStopsOfConnectionDue } from "../session-background-commands";
+import { makeConnectedStopsOfConnectionDue } from "../session-background-commands/connected-claims";
 import { type EnrollmentRecord, mapEnrollment } from "./enrollment-rows";
 import { enrollmentConnectionClock } from "./enrollments";
 

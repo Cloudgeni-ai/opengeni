@@ -44,12 +44,9 @@ import {
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
-import {
-  type SequencedSessionRow,
-  closeSessionTurnAttemptInTransaction,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { type SequencedSessionRow, lockSessionEventWriteRows } from "../session-control/write-lock";
+import { closeSessionTurnAttemptInTransaction } from "../session-control/attempts";
+import { evaluateSessionControl } from "../session-control/effective-control";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { closePendingSessionToolCallsInTransaction } from "../session-tool-call-settlement";
 import {

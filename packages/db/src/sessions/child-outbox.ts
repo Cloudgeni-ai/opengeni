@@ -38,11 +38,9 @@ import { boundedChildLifecycleEvidence, logicalChildReadEvent } from "../child-r
 import { type Database, rawRows, retrySessionActivityRls, withWorkspaceRls } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
-import {
-  SessionControlInvariantError,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import {
   childLifecycleEvidenceCandidatesSql,

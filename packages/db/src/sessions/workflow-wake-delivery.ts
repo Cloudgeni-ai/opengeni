@@ -8,11 +8,9 @@ import * as schema from "../schema";
 import { type Database, rawRows, withRlsContext } from "../database";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
 import { hasPendingSessionAttemptQuiescenceTx } from "../sandbox/workspace-mutation-authority";
-import {
-  GOAL_IDLE_BACKOFF_WAKE_REASON,
-  evaluateSessionWriteAdmissionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { GOAL_IDLE_BACKOFF_WAKE_REASON } from "../session-control/wakes";
+import { evaluateSessionWriteAdmissionControl } from "../session-control/write-admission";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime";
 import { sessionInputWaitStateTx } from "./input-wait-state";
