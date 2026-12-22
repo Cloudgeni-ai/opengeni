@@ -1004,12 +1004,14 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     rigId: input.payload.rigId !== undefined ? input.payload.rigId : input.existing.rigId,
     agentConfig: update.agentConfig ?? input.existing.agentConfig,
   });
-  if (!(
-    materializedReusable &&
-    nextAgentConfig.executionTarget === input.existing.agentConfig.executionTarget &&
-    isDeepStrictEqual(nextAgentConfig.machineTarget, input.existing.agentConfig.machineTarget) &&
-    nextAgentConfig.sandboxBackend === input.existing.agentConfig.sandboxBackend
-  )) {
+  if (
+    !(
+      materializedReusable &&
+      nextAgentConfig.executionTarget === input.existing.agentConfig.executionTarget &&
+      isDeepStrictEqual(nextAgentConfig.machineTarget, input.existing.agentConfig.machineTarget) &&
+      nextAgentConfig.sandboxBackend === input.existing.agentConfig.sandboxBackend
+    )
+  ) {
     await validateScheduledTaskMachineTarget({
       settings: input.settings,
       db: input.db,

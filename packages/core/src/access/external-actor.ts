@@ -251,10 +251,12 @@ function requireStatedMembershipCeiling(
   permissions: Permission[],
 ): void {
   const key = external.permissions;
-  if (!(
-    key.includes("members:manage") ||
-    (external.permissionMode === "legacy" && key.includes("workspace:admin"))
-  ))
+  if (
+    !(
+      key.includes("members:manage") ||
+      (external.permissionMode === "legacy" && key.includes("workspace:admin"))
+    )
+  )
     throw new HTTPException(403, {
       message: "External membership operation requires an organization service key",
     });
