@@ -1,5 +1,6 @@
 import { Manifest, type SandboxSessionLike } from "@openai/agents/sandbox";
 import { isDeepStrictEqual } from "node:util";
+import { isDefinitePathNotFoundError } from "./sandbox/channel-a";
 import { withSandboxOperationPurpose } from "./sandbox/operation-purpose";
 
 /** Record already-materialized directory placeholders after lazy setup. This is
@@ -49,7 +50,17 @@ async function recordLazyMaterializedDirectoriesUnscoped(
     for (const name of paths.get(path)!.logicalPath.split("/")) {
       let entries = directories.get(directory);
       if (!entries) {
-        entries = await session.listDir({ path: directory });
+        try {
+          entries = await session.listDir({ path: directory });
+        } catch (error) {
+          // A listing that says a path is missing proves nothing is there to
+          // record, so the SDK materializes these entries as usual. Older
+          // machine agents also fail a whole listing when another process
+          // removes one entry mid-listing (Git's `.gitconfig.lock` on a shared
+          // box). Any other failure, such as a stopped attempt, still throws.
+          if (isDefinitePathNotFoundError(error)) return;
+          throw error;
+        }
         directories.set(directory, entries);
       }
       if (!entries.some((entry) => entry.name === name && entry.type === "dir")) return;

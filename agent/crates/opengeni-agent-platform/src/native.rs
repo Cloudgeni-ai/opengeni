@@ -1914,6 +1914,12 @@ async fn fs_remove_at(path: PathBuf, recursive: bool) -> PlatformResult<v1::FsRe
 
 /// Recursively (or shallowly) lists a directory into `entries`, with each
 /// entry's `path` relative to `root`.
+///
+/// A listing is not atomic: another process may remove an entry after the
+/// directory read returned its name (Git's short-lived `.gitconfig.lock`, a
+/// build's temp file). Such an entry no longer exists, so it is left out, as
+/// is a subdirectory removed before or while it is read. Only the directory
+/// the caller asked for (`root`) reports its own absence as not found.
 fn list_dir<'a>(
     root: &'a Path,
     dir: &'a Path,
@@ -1921,19 +1927,40 @@ fn list_dir<'a>(
     entries: &'a mut Vec<v1::FsEntry>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PlatformResult<()>> + Send + 'a>> {
     Box::pin(async move {
-        let mut rd = tokio::fs::read_dir(dir)
-            .await
-            .map_err(|e| PlatformError::from_io(&format!("readdir {}", dir.display()), &e))?;
-        while let Some(de) = rd
-            .next_entry()
-            .await
-            .map_err(|e| PlatformError::from_io(&format!("readdir {}", dir.display()), &e))?
-        {
+        let nested = dir != root;
+        let mut rd = match tokio::fs::read_dir(dir).await {
+            Ok(rd) => rd,
+            Err(e) if nested && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(PlatformError::from_io(
+                    &format!("readdir {}", dir.display()),
+                    &e,
+                ))
+            }
+        };
+        loop {
+            let de = match rd.next_entry().await {
+                Ok(Some(de)) => de,
+                Ok(None) => break,
+                Err(e) if nested && e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => {
+                    return Err(PlatformError::from_io(
+                        &format!("readdir {}", dir.display()),
+                        &e,
+                    ))
+                }
+            };
             let full = de.path();
-            let meta = de
-                .metadata()
-                .await
-                .map_err(|e| PlatformError::from_io(&format!("stat {}", full.display()), &e))?;
+            let meta = match de.metadata().await {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(PlatformError::from_io(
+                        &format!("stat {}", full.display()),
+                        &e,
+                    ))
+                }
+            };
             let rel = full
                 .strip_prefix(root)
                 .unwrap_or(&full)
@@ -4205,6 +4232,84 @@ mod tests {
             .await
             .expect("stat after remove");
         assert!(!gone.exists);
+    }
+
+    /// Another process creates and removes entries while the agent lists the
+    /// directory, as Git does with `$HOME/.gitconfig.lock` on a box several
+    /// chats share. An entry removed between the directory read and its stat,
+    /// or a subdirectory removed before it is read, no longer exists and is
+    /// left out; the listing itself succeeds with every stable entry. The
+    /// directory the caller asked for still reports its own absence.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fs_list_leaves_out_entries_removed_while_listing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        const STABLE: usize = 200;
+
+        let (platform, dir) = rooted();
+        let listed = dir.path().join("ws");
+        std::fs::create_dir_all(listed.join("nested")).expect("mkdir");
+        for i in 0..STABLE {
+            std::fs::write(listed.join(format!("stable-{i}")), b"x").expect("write");
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let churner = {
+            let stop = Arc::clone(&stop);
+            let lock = listed.join(".gitconfig.lock");
+            let transient = listed.join("nested").join("transient");
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::fs::write(&lock, b"");
+                    let _ = std::fs::create_dir(&transient);
+                    let _ = std::fs::write(transient.join("f"), b"");
+                    let _ = std::fs::remove_file(&lock);
+                    let _ = std::fs::remove_file(transient.join("f"));
+                    let _ = std::fs::remove_dir(&transient);
+                }
+            })
+        };
+        // The old listing failed within the first few rounds.
+        let rounds = 100;
+        let mut failure = None;
+        for round in 0..rounds {
+            let result = platform
+                .fs_list(&FsListRequest {
+                    run_as: String::new(),
+                    path: "ws".to_string(),
+                    recursive: round % 2 == 1,
+                })
+                .await;
+            match result {
+                Ok(listing) => {
+                    let stable = listing
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.name.starts_with("stable-"))
+                        .count();
+                    assert_eq!(stable, STABLE, "round {round} lost a stable entry");
+                    assert!(listing.entries.iter().any(|entry| entry.name == "nested"));
+                }
+                Err(error) => {
+                    failure = Some((round, error));
+                    break;
+                }
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        churner.join().expect("churner");
+        if let Some((round, error)) = failure {
+            panic!("listing failed in round {round} of {rounds}: {error}");
+        }
+
+        let missing = platform
+            .fs_list(&FsListRequest {
+                run_as: String::new(),
+                path: "ws/missing".to_string(),
+                recursive: false,
+            })
+            .await
+            .expect_err("a missing listed directory is not found");
+        assert!(matches!(missing, PlatformError::NotFound(_)), "{missing}");
     }
 
     #[tokio::test]
