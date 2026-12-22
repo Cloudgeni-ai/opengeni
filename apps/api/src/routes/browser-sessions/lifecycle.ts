@@ -616,12 +616,10 @@ export function registerBrowserLifecycleRoutes(
                     { removeState: true },
                   );
                 } catch (cleanupError) {
-                  if (
-                    !(
-                      cleanupError instanceof BrowserControlRequestError &&
-                      cleanupError.status === 404
-                    )
-                  ) {
+                  if (!(
+                    cleanupError instanceof BrowserControlRequestError &&
+                    cleanupError.status === 404
+                  )) {
                     throw cleanupError;
                   }
                 }
