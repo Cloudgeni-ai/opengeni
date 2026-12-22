@@ -367,7 +367,7 @@ export function natsRecoveryCounter(sink: {
   return ({ cause }) => {
     sink.incrementCounter({
       name: NATS_RECOVERIES_METRIC,
-      help: "Recovery signals the NATS event bus sent its subscribers (each runs one durable catch-up), by cause.",
+      help: "Durable catch-ups the NATS event bus started for its subscribers, by cause (a reconnect's settled follow-up counts with the reconnect).",
       labels: { cause },
     });
   };

@@ -28,6 +28,10 @@ export type ClusterRouteWatchOptions = {
 };
 
 const MAX_SETTLE_BACKOFF = 16;
+// Partition catch-ups before the missing servers are taken as gone for good
+// (a cluster scaled down without restarting the survivors): 40 at 15-30 s is
+// 10 to 20 minutes, well past any drain or upgrade.
+const MAX_PARTITION_CATCH_UPS = 40;
 
 export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
   let closed = false;
@@ -48,6 +52,9 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
   // off instead of catching up every second.
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let settledCause: ClusterRecoveryCause | undefined;
+  // The cause of a change that arrived while a window was already pending;
+  // it is counted on the window that follows.
+  let nextWindowCause: ClusterRecoveryCause | undefined;
   let changedDuringSettle = false;
   let flappingWindows = 0;
   const armSettle = () => {
@@ -60,6 +67,8 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
         options.signal(cause ?? "route_change", cause !== undefined);
         if (changedDuringSettle && !closed) {
           changedDuringSettle = false;
+          settledCause = nextWindowCause;
+          nextWindowCause = undefined;
           flappingWindows += 1;
           armSettle();
         } else {
@@ -75,6 +84,7 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
     settledCause ??= cause;
     if (settleTimer) {
       changedDuringSettle = true;
+      nextWindowCause ??= cause;
       return;
     }
     armSettle();
@@ -84,12 +94,23 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
   // long as that lasts, and no further change may come. Catch up periodically
   // until they return.
   let partitionTimer: ReturnType<typeof setTimeout> | null = null;
+  let partitionCatchUps = 0;
   const armPartition = () => {
     partitionTimer = setTimeout(
       () => {
         partitionTimer = null;
         if (closed) return;
         options.signal("partition", true);
+        partitionCatchUps += 1;
+        if (partitionCatchUps >= MAX_PARTITION_CATCH_UPS) {
+          options.warn("NATS servers missing this long are taken as removed from the cluster", {
+            label: "event-bus",
+            servers: advertised.size,
+            expected: peak,
+          });
+          peak = advertised.size;
+          return;
+        }
         armPartition();
       },
       options.partitionRecoveryMs * (1 + options.random()),
@@ -116,6 +137,7 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
     warnedHiddenPeers = hidden;
     const missing = isClustered && advertised.size < peak;
     if (missing && !partitionTimer && !closed) {
+      partitionCatchUps = 0;
       options.warn(
         "NATS server is missing routes to peers; catching up periodically until they return",
         {
@@ -162,8 +184,9 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
         clearTimeout(settleTimer);
         settleTimer = null;
       }
-      const pendingCause = settledCause;
+      const pendingCause = settledCause ?? nextWindowCause;
       settledCause = undefined;
+      nextWindowCause = undefined;
       changedDuringSettle = false;
       flappingWindows = 0;
       options.signal("reconnect", true);

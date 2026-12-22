@@ -4922,8 +4922,10 @@ backing off while a route keeps flapping), and once more after a reconnect,
 when the servers have exchanged subscriptions. Each API process runs at most 8
 catch-up reads at once, so the wave leaves database connections for requests.
 While the connected server still misses peers it advertised before, the
-process catches up every 15 to 30 seconds until they return. Leafnode and
-gateway links are not watched; only routes within one cluster are.
+process catches up every 15 to 30 seconds until they return; after 40 such
+catch-ups (10 to 20 minutes) it takes them as removed from the cluster and
+stops. Leafnode and gateway links are not watched; only routes within one
+cluster are.
 
 Two metrics cover it. `opengeni_nats_recoveries_total` counts catch-ups by
 `cause` (`reconnect`, `route_change` or `partition`), and

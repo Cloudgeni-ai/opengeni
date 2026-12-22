@@ -374,7 +374,8 @@ describe("a cluster route change recovers like a reconnect", () => {
     await waitFor(() => fixture.observed.length === 2);
     await Bun.sleep(150);
     expect(fixture.observed).toEqual([1, 2]);
-    expect(fixture.causes).toEqual(["route_change"]);
+    // Both windows held real route changes, so both count.
+    expect(fixture.causes).toEqual(["route_change", "route_change"]);
     await fixture.bus.close();
   });
 
@@ -393,6 +394,7 @@ describe("a cluster route change recovers like a reconnect", () => {
     await Bun.sleep(100);
     expect(signalledAt).toHaveLength(2);
     expect(signalledAt[1]! - restoredAt).toBeGreaterThanOrEqual(19);
+    expect(fixture.causes).toEqual(["route_change", "route_change"]);
     await fixture.bus.close();
   });
 
@@ -475,6 +477,25 @@ describe("a cluster route change recovers like a reconnect", () => {
     await Bun.sleep(60);
     expect(standalone.causes).toEqual([]);
     await standalone.bus.close();
+  });
+
+  test("servers missing long enough are taken as removed, and the catch-ups stop", async () => {
+    const fixture = await routeBus(
+      { cluster: "opengeni", connect_urls: ["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222"] },
+      { partitionMs: 1 },
+    );
+    const partitions = () => fixture.causes.filter((cause) => cause === "partition").length;
+    await fixture.advertise(["10.0.0.1:4222", "10.0.0.2:4222"]);
+    await waitFor(() => partitions() >= 40, 2_000);
+    await Bun.sleep(60);
+    expect(partitions()).toBe(40);
+    expect(
+      fixture.warnings.filter((warning) => warning.message.includes("taken as removed")),
+    ).toHaveLength(1);
+    // Losing another server later starts a fresh watch against the new size.
+    await fixture.advertise(["10.0.0.1:4222"]);
+    await waitFor(() => partitions() > 40);
+    await fixture.bus.close();
   });
 
   test("closing the bus cancels pending route and partition recoveries", async () => {
