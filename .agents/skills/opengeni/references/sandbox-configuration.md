@@ -16,7 +16,7 @@ rg -n "selfhosted|OPENGENI_SANDBOX_SELFHOSTED_ENABLED|sandboxSelfhostedEnabled|e
 
 Then inspect:
 
-- Contracts: `packages/contracts/src/index.ts` for allowed backend names, the per-backend `CAPABILITY_DESCRIPTORS` metadata table, and resource shapes.
+- Contracts: `packages/contracts/src/sandbox/backends.ts` for allowed backend names, the per-backend `CAPABILITY_DESCRIPTORS` metadata table, and resource shapes.
 - Config: `packages/config/src/index.ts` and `.env.example` for env var parsing/defaults/validation (including the `OPENGENI_SANDBOX_SELFHOSTED_ENABLED` gate).
 - Core: domain/access/billing helpers moved to `@opengeni/core` under `packages/core/src`; API routes adapt over that package.
 - Connected Machine (`selfhosted`): `apps/worker/src/activities/agent-turn/sandbox-establish.ts` (the machine-primary turn branch + `resolveActiveSandboxBackend`), `packages/runtime/src/sandbox/selfhosted/session.ts` (`toMachinePath`, per-session `workingDir`), `repositoryUsesSandboxClone` in `packages/runtime/src/index.ts` (the clone-guard), the routes/services `apps/api/src/routes/{machines,enrollments}.ts` and `apps/api/src/sandbox/{machines,enrollment}.ts`, and the `agent/` Rust crate.
@@ -40,7 +40,7 @@ Separate sandbox configuration into these independent questions:
 
 ## Backend Selection
 
-Find the current backend enum (`SandboxBackend`) in `packages/contracts/src/index.ts`. Do not describe it as only Docker/Modal/local/none — the shipped enum is broader. As of this writing it has thirteen members, added additively at the end (a contracts/SDK/deployment parity test pins their order): the original four (`docker`, `modal`, `local`, `none`), then six cloud backends (`daytona`, `runloop`, `e2b`, `blaxel`, `cloudflare`, `vercel`), `selfhosted` (bring-your-own-compute — a user's own machine enrolled as a first-class sandbox; see the Connected Machine section below), `opensandbox` (retired: kept only so stored sessions parse; selecting it fails at startup, see `RETIRED_SANDBOX_BACKENDS`), and `compute` (Opengeni compute, Firecracker microVMs). Each backend is treated as an OpenAI Agents SDK sandbox client, and static per-backend metadata (tier, OS support, capabilities, lifetime, snapshot, workspace root, port exposure) lives in the `CAPABILITY_DESCRIPTORS` table in the same contracts file, so downstream code branches on that data, never a hard-coded backend name.
+Find the current backend enum (`SandboxBackend`) in `packages/contracts/src/sandbox/backends.ts`. Do not describe it as only Docker/Modal/local/none — the shipped enum is broader. As of this writing it has thirteen members, added additively at the end (a contracts/SDK/deployment parity test pins their order): the original four (`docker`, `modal`, `local`, `none`), then six cloud backends (`daytona`, `runloop`, `e2b`, `blaxel`, `cloudflare`, `vercel`), `selfhosted` (bring-your-own-compute — a user's own machine enrolled as a first-class sandbox; see the Connected Machine section below), `opensandbox` (retired: kept only so stored sessions parse; selecting it fails at startup, see `RETIRED_SANDBOX_BACKENDS`), and `compute` (Opengeni compute, Firecracker microVMs). Each backend is treated as an OpenAI Agents SDK sandbox client, and static per-backend metadata (tier, OS support, capabilities, lifetime, snapshot, workspace root, port exposure) lives in the `CAPABILITY_DESCRIPTORS` table in the same contracts file, so downstream code branches on that data, never a hard-coded backend name.
 
 Typical meanings of the original four:
 

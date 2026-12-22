@@ -117,7 +117,10 @@ describe("session visibility and fork product activation stays on its exact publ
   });
 
   test("the two authorization operations are enforced only by core and the HTTP classifier", async () => {
-    const contracts = await readFile(join(repo, "packages/contracts/src/index.ts"), "utf8");
+    const contracts = await readFile(
+      join(repo, "packages/contracts/src/sessions/authorization.ts"),
+      "utf8",
+    );
     for (const operation of AUTHORIZATION_OPERATIONS) {
       expect(contracts).toContain(operation);
     }

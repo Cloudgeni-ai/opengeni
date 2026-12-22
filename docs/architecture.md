@@ -926,7 +926,7 @@ subscription readiness; see [HTTP catalog resources](http-model-catalog-resource
 Enums remain additive within major releases;
 parity tests pin mirrors.
 
-Canonical: `packages/contracts/src/index.ts`, `packages/config/src/index.ts`,
+Canonical: `packages/contracts/src/models/`, `packages/config/src/index.ts`,
 `packages/core/src/model-catalog.ts`, `packages/core/src/default-session-model.ts`,
 [`model-providers.md`](model-providers.md),
 [`model-connection-access.md`](model-connection-access.md),
@@ -1268,7 +1268,7 @@ configuration. Fleet, swaps, viewers, API operations and worker turns share that
 
 The contracts enum and provider registry own backend membership and ordering.
 
-Canonical: `packages/contracts/src/index.ts`,
+Canonical: `packages/contracts/src/sandbox/backends.ts`,
 `packages/runtime/src/sandbox/providers/index.ts`,
 `packages/runtime/src/sandbox/routing/`,
 `apps/worker/src/activities/sandbox-lease.ts`, and
@@ -1310,7 +1310,7 @@ stay safe for old open browser bundles. Admitted fields execute regardless of
 the local switch; activation switches gate producers, not consumers.
 
 Canonical: `packages/sdk/src/`, `packages/react/src/`,
-`packages/contracts/src/index.ts`, `packages/sdk/test/contract-parity.test.ts`,
+`packages/contracts/src/`, `packages/sdk/test/contract-parity.test.ts`,
 and `scripts/public-api/`.
 
 `embedding-client.ts` adds administration; `/browser` and `/artifacts` stay
@@ -3778,7 +3778,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Standalone inline MCP credential rotation | `packages/core/src/application/session-mcp-credential-rotation.ts`, `packages/db/src/session-mcp-credential-rotation.ts` | [`session-mcp-servers.md`](session-mcp-servers.md#standalone-inline-credential-rotation) |
 | Web search (hosted vs provider), search adapters, or their billing | `packages/config/src/web-search.ts`, `packages/runtime/src/web-search/`, `apps/worker/src/activities/agent-turn/web-search.ts`, `packages/core/src/domain/web-search-billing.ts` | [`web-search.md`](web-search.md) |
 | Capabilities or integration definitions | `packages/capabilities/`, `packages/core/src/domain/capabilities.ts` | [`capabilities.md`](capabilities.md) |
-| Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/index.ts` | §3.9 and [`../AGENTS.md`](../AGENTS.md) Sandbox Notes |
+| Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/sandbox/backends.ts` | §3.9 and [`../AGENTS.md`](../AGENTS.md) Sandbox Notes |
 | Lease, snapshot, reaper, or active target | `apps/worker/src/activities/sandbox-lease.ts`, `packages/runtime/src/sandbox/routing/` | §8 and [`connected-machines.md`](connected-machines.md) |
 | Connected Machine agent or protocol | `agent/`, `agent/proto/opengeni_agent.proto`, `packages/runtime/src/sandbox/selfhosted/` | [`connected-machines.md`](connected-machines.md) |
 | Browser or computer interaction | `packages/interaction/`, `packages/browserd/`, `apps/browser-extension/` | [`connected-machines.md`](connected-machines.md), [experimental context pooling](design/ephemeral-chromium-context-pool.md) |

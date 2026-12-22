@@ -921,7 +921,7 @@ There is no separate exported `IdentityResolver` type in this pass. A V1 host bi
 
 ### Immutable turn identity
 
-Canonical sources: `TurnInitiator` in `packages/contracts/src/index.ts`,
+Canonical sources: `TurnInitiator` in `packages/contracts/src/access/principals.ts`,
 `packages/db/src/turn-initiator.ts`, and the producer transitions in
 `packages/db/src/sessions/` / `packages/db/src/session-queue-commands.ts`.
 
@@ -1083,7 +1083,7 @@ publications with the `OpenGeniClient` methods in
 ### Session Authorization
 
 Canonical sources: `SessionAuthorizationPort` in
-`packages/contracts/src/index.ts`, the enforcement helpers in
+`packages/contracts/src/sessions/authorization.ts`, the enforcement helpers in
 `packages/core/src/session-authorization.ts`, and the mounted HTTP/MCP/SSE
 surfaces in `apps/api/src/`.
 
@@ -1197,7 +1197,7 @@ The workspace remains the operational boundary. Route and core code must use the
 
 ### Entitlements / Admit Run
 
-Canonical sources: `EntitlementsPort` in `packages/contracts/src/index.ts`, core `checkLimit`/`requireLimit` in `packages/core/src/billing/limits.ts`, worker-side `ensureRunAllowed` in `apps/worker/src/activities/agent-turn/admission.ts`.
+Canonical sources: `EntitlementsPort` in `packages/contracts/src/billing/limits.ts`, core `checkLimit`/`requireLimit` in `packages/core/src/billing/limits.ts`, worker-side `ensureRunAllowed` in `apps/worker/src/activities/agent-turn/admission.ts`.
 
 `EntitlementsPort` is:
 
@@ -1216,7 +1216,7 @@ When bound on the worker through `ActivityDependencies.entitlements`, `admitRun`
 
 ### Connection Credentials
 
-Canonical sources: `ConnectionCredentialsPort` in `packages/contracts/src/index.ts`,
+Canonical sources: `ConnectionCredentialsPort` in `packages/contracts/src/connections/credentials-port.ts`,
 the worker consumers in `apps/worker/src/activities/`, and the exact attempt
 catalog/dispatcher in `packages/runtime` and
 `apps/worker/src/activities/codemode-dispatcher.ts`.
@@ -1696,7 +1696,7 @@ write them into a sandbox.
 ### Durable host event and usage export
 
 Canonical sources: the `HostEventSink` / `HostUsageSink` contracts in
-`packages/contracts/src/index.ts`, the host-export repository API in
+`packages/contracts/src/host-export/host-export.ts`, the host-export repository API in
 `packages/db/src/host-exports.ts`, migrations `0097_host_export_outbox.sql` and
 `0103_host_export_root_session.sql`, the immutable maintenance backfill in
 `0104_host_export_root_session_backfill.sql`, the forward-only validation and
@@ -1846,7 +1846,7 @@ events in that interval are deliberately not recoverable. Normal deploys must us
 
 Canonical sources: `PRODUCT_LIFECYCLE_FACT_ATTRIBUTES` in
 `packages/contracts/src/product-lifecycle-facts.ts`, the `HostLifecycleFactExport` contract in
-`packages/contracts/src/index.ts`, and migrations `0532_product_lifecycle_fact_export.sql` and
+`packages/contracts/src/host-export/host-export.ts`, and migrations `0532_product_lifecycle_fact_export.sql` and
 `0565_usage_analytics_presence_and_facts.sql`.
 
 A third export kind, `lifecycle_fact`, carries one content-free fact per person-level product

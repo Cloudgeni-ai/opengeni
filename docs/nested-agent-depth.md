@@ -124,7 +124,7 @@ descendants are admitted only when their attempted depth is within their
 selected immutable policy, or when an authorized explicit override raises
 that policy.
 
-Canonical implementation: `packages/contracts/src/index.ts`,
+Canonical implementation: `packages/contracts/src/sessions/spawn-depth.ts`,
 `packages/db/src/schema.ts`, `packages/db/src/sessions/spawn-depth.ts`,
 `packages/core/src/domain/sessions.ts`,
 `packages/core/src/domain/scheduled-tasks.ts`,

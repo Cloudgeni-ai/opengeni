@@ -38,7 +38,7 @@ Then open the smallest source files that answer the question:
 
 - API routes: `apps/api/src/routes/`, plus `apps/api/src/app.ts` and `apps/api/src/index.ts`.
 - Core domain/access/billing helpers: `packages/core/src/` (`access/`, `domain/`, `billing/`, and `dependencies.ts`). These moved out of `apps/api`; API routes are HTTP adapters over `@opengeni/core`.
-- Public shapes: `packages/contracts/src/index.ts`, especially workspace, access, billing, usage, session, file, document, schedule, and MCP contracts.
+- Public shapes: the domain folders in `packages/contracts/src/`, especially workspace, access, billing, usage, session, file, document, schedule, and MCP contracts.
 - Organization API-key policy/preset normalization and all/selected shared-workspace scope:
   `packages/contracts/src/organization-access.ts`, then `packages/core/src/access/`
   and `apps/api/src/routes/api-keys.ts`. Explicit policies have exact grants;

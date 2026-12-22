@@ -30,7 +30,7 @@ Code wins over this doc. The canonical sources are:
   and the `session.context.cleared` event type.
 - `apps/api/src/routes/sessions.ts` — the `POST .../context/clear` and
   `POST .../context/compact` endpoints.
-- `packages/contracts/src/index.ts` — `ClearSessionContextRequest` and
+- `packages/contracts/src/sessions/context-controls.ts` — `ClearSessionContextRequest` and
   `CompactSessionContextRequest`.
 - `packages/db/src/sessions/context-compaction.ts` — `clearSessionContext` (the audited DB clear),
   and `packages/db/src/sessions/compaction-requests.ts` — `requestSessionCompaction`.
@@ -162,7 +162,7 @@ literally `{ confirm: true }` with a 400. An empty/accidental POST cannot wipe
 context (`registry.ts:188-202`; `client.ts` `clearSessionContext`;
 `apps/api/src/routes/sessions.ts:152-158`;
 `ClearSessionContextRequest = z.object({ confirm: z.literal(true) })`,
-`contracts/src/index.ts:616-618`).
+`packages/contracts/src/sessions/context-controls.ts`).
 
 **Permission-gated & mid-turn-refused.** Requires `sessions:control`. The
 database locks workspace then session and rejects the clear while an active turn
@@ -235,7 +235,7 @@ registry entry:
 
 1. **API** — a route in `apps/api/src/routes/sessions.ts`, gated with
    `requireAccessGrant(c, deps, workspaceId, "<permission>")`. Validate the body
-   with a Zod schema in `packages/contracts/src/index.ts`. Emit a session event
+   with a Zod schema in the matching folder of `packages/contracts/src/`. Emit a session event
    if it changes session state.
 2. **SDK** — a method on `OpenGeniClient` (`packages/sdk/src/client.ts`) plus its
    request/response types (`packages/sdk/src/types.ts`). Use `requestJson` /
