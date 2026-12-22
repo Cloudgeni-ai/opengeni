@@ -54,6 +54,29 @@ function samplePath(path: string): string {
   return path.replace(/:\w+(?:\{[^}]*\})?\??/gu, SAMPLE_ID).replaceAll("*", "x");
 }
 
+const isParam = (segment: string | undefined) => segment?.startsWith(":") === true;
+
+/**
+ * A target-session request path for the route at `path` when its pattern has
+ * parameters where the workspace, `sessions` and the session go, such as
+ * `/v1/workspaces/:workspaceId/:collection/:id`; otherwise none.
+ */
+function sessionSamplePath(path: string): string[] {
+  const pattern = path.split("/");
+  if (
+    pattern[1] !== "v1" ||
+    pattern[2] !== "workspaces" ||
+    !isParam(pattern[3]) ||
+    !isParam(pattern[4]) ||
+    !(isParam(pattern[5]) || pattern[5] === "*")
+  ) {
+    return [];
+  }
+  const sample = samplePath(path).split("/");
+  sample[4] = "sessions";
+  return [sample.join("/")];
+}
+
 /** Whether Hono would run a handler registered at `pattern` for a request to `pathname`. */
 function matches(pattern: string, pathname: string): boolean {
   const router = new TrieRouter<true>();
@@ -81,8 +104,10 @@ function sessionAuthorization(routes: Registration[]): Registration {
  * The routes registered before the session middleware that can answer a
  * target-session request: those naming a target session (a parameter or
  * wildcard in its position), and any other non-ALL route whose pattern matches
- * a target-session path, such as a broad wildcard. Earlier broad middleware
- * (method ALL) continues to the routes and is not counted.
+ * a target-session path, such as a broad wildcard or a parameter where
+ * `sessions` goes. Earlier broad middleware (method ALL, such as `/v1/` plus a
+ * wildcard) cannot be told apart from a route here; it continues to the
+ * routes and is not counted.
  */
 function routesBeforeSessionAuthorization(app: Hono): Registration[] {
   const routes = registrations(app);
@@ -96,11 +121,15 @@ function routesBeforeSessionAuthorization(app: Hono): Registration[] {
     );
   }
   const samples = targets.map((route) => samplePath(route.path));
+  const answersSessionRequests = (route: Registration) =>
+    [...samples, ...sessionSamplePath(route.path)].some(
+      (sample) => matches(route.path, sample) && matches(middleware.path, sample),
+    );
   return routes.filter(
     (route) =>
       route.index < middleware.index &&
       (TARGET_SESSION_ROUTE.test(route.path) ||
-        (route.method !== "ALL" && samples.some((sample) => matches(route.path, sample)))),
+        (route.method !== "ALL" && answersSessionRequests(route))),
   );
 }
 
@@ -146,6 +175,7 @@ describe("session middleware registration order", () => {
     probe.get("/v1/workspaces/:workspaceId/sessions/search", (c) => c.text("search"));
     probe.get("/v1/workspaces/:workspaceId/sessions/*", (c) => c.text("wildcard"));
     probe.get("/v1/*", (c) => c.text("broad"));
+    probe.get("/v1/workspaces/:workspaceId/:collection/:id/transcript", (c) => c.text("any"));
     probe.all("/v1/workspaces/*/sessions/:sessionId/export", (c) => c.text("export"));
     probe.use(SESSION_AUTHORIZATION, async function authorizeSessionHttp(_c, next) {
       await next();
@@ -154,6 +184,7 @@ describe("session middleware registration order", () => {
     expect(routesBeforeSessionAuthorization(probe).map(label)).toEqual([
       "GET /v1/workspaces/:workspaceId/sessions/*",
       "GET /v1/*",
+      "GET /v1/workspaces/:workspaceId/:collection/:id/transcript",
       "ALL /v1/workspaces/*/sessions/:sessionId/export",
     ]);
   });
@@ -173,26 +204,31 @@ describe("session middleware registration order", () => {
     // middleware. A route another module must register earlier authorizes the
     // session itself and is listed in AUTHORIZED_BEFORE_MIDDLEWARE.
     expect(early.map(label).sort()).toEqual(Object.keys(AUTHORIZED_BEFORE_MIDDLEWARE).sort());
+    // The marker shows the registered handler makes the call; each route's own
+    // tests cover that every caller passes through it.
     for (const route of early) {
       const marker = AUTHORIZED_BEFORE_MIDDLEWARE[label(route)]!;
       expect(route.handler.toString(), `${label(route)} must call ${marker}`).toContain(marker);
     }
   });
 
-  test("relayed browsers' usage is stripped by middleware registered before the event and turn reads", () => {
+  test("relayed browsers' usage is stripped by middleware registered before every route that reports it", () => {
     const routes = registrations(apiApp());
     const strips = routes.filter((route) => route.handler === stripCreditUsageForRelayedBrowsers);
-    expect(strips.map(({ path }) => path.split("/:sessionId/")[1])).toEqual([
-      "events",
-      "events/stream",
-      "turns",
+    // A route that marks its answer for stripping relies on the middleware.
+    const reporting = routes.filter((route) =>
+      route.handler.toString().includes("noteCreditUsageAudience("),
+    );
+    expect(reporting.map(label).sort()).toEqual([
+      "GET /v1/workspaces/:workspaceId/sessions/:sessionId/events",
+      "GET /v1/workspaces/:workspaceId/sessions/:sessionId/events/stream",
+      "GET /v1/workspaces/:workspaceId/sessions/:sessionId/turns",
     ]);
-    for (const strip of strips) {
-      const guarded = routes.filter(
-        (route) => route.method !== "ALL" && covers(strip.path, route.path),
-      );
-      expect(guarded.length, `${strip.path} guards no route`).toBeGreaterThan(0);
-      expect(guarded.filter((route) => route.index < strip.index).map(label)).toEqual([]);
+    for (const route of reporting) {
+      expect(
+        strips.some((strip) => strip.index < route.index && covers(strip.path, route.path)),
+        `${label(route)} reports usage without the stripping middleware before it`,
+      ).toBe(true);
     }
   });
 });
