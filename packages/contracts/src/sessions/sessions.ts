@@ -14,7 +14,7 @@ import { SessionOrgAgent } from "../organization-agents";
 import { Permission } from "../permissions";
 import { ReasoningEffort } from "../reasoning-effort";
 import { SandboxBackend, SandboxOs, SandboxSize } from "../sandbox/backends";
-import { SessionImportedArchive } from "../session-history-import";
+import { SessionImportedArchive } from "./imported-archive";
 import { SessionWaitingOn } from "../session-links";
 import { NestedAgentDepthValue, SessionStatus } from "../session-topology-primitives";
 import { SessionUsageLimit } from "../session-usage-limits";
