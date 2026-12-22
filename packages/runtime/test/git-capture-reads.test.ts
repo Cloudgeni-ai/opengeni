@@ -400,7 +400,7 @@ describe("capture diagnostics parsing", () => {
     initRepo(root);
     lock(root);
     const parent = temporary("opengeni-private-index-parent-");
-    for (const name of ["my tmp", "jørgen", "plain"]) {
+    for (const name of ["my tmp", "tmp-ø-é", "plain"]) {
       const spool = join(parent, name);
       mkdirSync(spool);
       const svc = new SandboxChannelAService({
@@ -644,10 +644,10 @@ describe("capture diagnostics parsing", () => {
   test("private index receipts are strict", () => {
     const frame = "__OPENGENI_GIT_PRIVATE_INDEX_V1__";
     const name = "opengeni-capture-index.0123456789abcdef01234567";
-    const good = `${frame}/home/my tmp/${name}\t2049:12345\t1\n`;
+    const good = `${frame}/var/my tmp/${name}\t2049:12345\t1\n`;
     expect(parsePrivateGitIndexOpen(good, name)).toEqual({
       name,
-      directory: `/home/my tmp/${name}`,
+      directory: `/var/my tmp/${name}`,
       identity: "2049:12345",
       copied: true,
     });
