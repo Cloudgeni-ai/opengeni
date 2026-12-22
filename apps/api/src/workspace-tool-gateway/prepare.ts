@@ -75,7 +75,6 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { buildDocumentsMcpServer } from "../mcp/documents";
 import { buildFilesMcpServer } from "../mcp/files";
-import { buildOpenGeniMcpServer } from "../mcp/server";
 import { resolveSlackBotToolAvailability } from "../mcp/slack-bot-tools";
 import {
   PERSONAL_GITHUB_TOOLS_SERVER_ID,
@@ -690,7 +689,12 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     ...(gatewayServerIds.has("opengeni")
       ? [
           // Read alongside the other first-party servers, not before them.
-          resolveSlackBotToolAvailability(routeDeps.db, grant).then((slackBotAvailable) =>
+          // Loaded here because the server's own tools (Apps, app sync, files)
+          // call other tools through this gateway.
+          Promise.all([
+            import("../mcp/server"),
+            resolveSlackBotToolAvailability(routeDeps.db, grant),
+          ]).then(([{ buildOpenGeniMcpServer }, slackBotAvailable]) =>
             inMemoryMcpRegistration(
               "opengeni",
               buildOpenGeniMcpServer(deps, grant, {
