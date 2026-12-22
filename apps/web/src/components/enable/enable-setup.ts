@@ -3,18 +3,11 @@
  * its template, the trigger it added) and where the retired Get started page's
  * links go now.
  */
-import type { AgentSummary, ScheduledTask } from "@opengeni/sdk";
+import type { ScheduledTask } from "@opengeni/sdk";
 
 import { enableHref, enableStepOf } from "@/lib/enable-route";
 
-/** The agent added from this template: one the reader can edit first. */
-export function agentForSetup(
-  agents: readonly AgentSummary[],
-  setup: { agentTemplateKey: string },
-): AgentSummary | null {
-  const matches = agents.filter((agent) => agent.templateKey === setup.agentTemplateKey);
-  return matches.find((agent) => agent.viewer.canEdit) ?? matches[0] ?? null;
-}
+export { agentForSetup } from "./agent-for-setup";
 
 /**
  * The agent's trigger for this setup, whatever its state: on, paused (Turn on

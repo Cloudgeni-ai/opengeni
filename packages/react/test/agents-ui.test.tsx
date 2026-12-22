@@ -3972,6 +3972,7 @@ test("Agents features only PR reviewer, Optimizer and Incident responder, each u
     "dependency-updater",
     "product-analyst",
     "optimizer",
+    "knowledge-curator",
   ];
   const templates = await Promise.all(
     keys.map(
@@ -4010,6 +4011,7 @@ test("Agents features only PR reviewer, Optimizer and Incident responder, each u
     "cve-scanner",
     "dependency-updater",
     "product-analyst",
+    "knowledge-curator",
   ]) {
     expect(text).not.toContain(byKey.get(key)!.description);
   }

@@ -4,6 +4,7 @@ import bugFixer from "./bug-fixer.agent.json";
 import cveScanner from "./cve-scanner.agent.json";
 import dependencyUpdater from "./dependency-updater.agent.json";
 import incidentResponder from "./incident-responder.agent.json";
+import knowledgeCurator from "./knowledge-curator.agent.json";
 import optimizer from "./optimizer.agent.json";
 import prReviewer from "./pr-reviewer.agent.json";
 import productAnalyst from "./product-analyst.agent.json";
@@ -26,6 +27,7 @@ const AGENT_TEMPLATE_FILES: readonly unknown[] = [
   dependencyUpdater,
   productAnalyst,
   optimizer,
+  knowledgeCurator,
 ];
 
 let parsed: readonly AgentTemplate[] | undefined;

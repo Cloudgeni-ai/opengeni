@@ -910,8 +910,9 @@ adds one as an ordinary agent with `templateKey` set (SDK
 `listAgentTemplates`, `createAgentFromTemplate`). They are content files in
 `packages/core/src/agent-templates/*.agent.json` (schema `AgentTemplate`),
 listed in gallery order in its `index.ts`: Triage, Bug fixer, PR reviewer,
-CVE scanner, Incident responder, Dependency updater, Product analyst and Optimizer, general for any software team, with
-Instructions written for autonomy with judgment (pick up work with what they
+CVE scanner, Incident responder, Dependency updater, Product analyst, Optimizer
+and Knowledge curator. Each has
+instructions written for autonomy with judgment (pick up work with what they
 can reach instead of asking for setup first, hand off to another ready-made agent by name only when it exists here,
 and involve a person only when blocked or a decision needs one), suggested Can use rules
 (each blocks merging a pull request, through a GitHub connection or
@@ -927,6 +928,7 @@ Opengeni's own GitHub tools) and suggested triggers:
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |
 | Product analyst | Reads product analytics in PostHog and writes a short weekly report of what changed and why | None | Every Monday at 09:00 |
 | Optimizer | Finds the cost, performance and CI improvements worth making, opens pull requests for safe ones and proposes the rest | None | Every Monday at 09:00 |
+| Knowledge curator | Drafts entries from selected sources and proposes fixes for duplicate or stale entries | None | Optional weekly Library review on Monday at 09:00 |
 
 GitHub events carry no changed file paths, so CVE scanner's pull request
 trigger fires for every pull request and its run stops at once when no
@@ -948,8 +950,8 @@ channels, which never start work there; Slack updates through the person's
 own Slack connection stay.
 A new ready-made agent
 is one more content file; the only product code that names any of them is the
-featured list, onboarding's first-agent step ([Guided setups](#guided-setups))
-and the engineering sidebar preset. Suggested triggers are
+featured list, onboarding's first-agent step ([Guided setups](#guided-setups)),
+the engineering sidebar preset and the Knowledge menu’s curator shortcut. Suggested triggers are
 never created on add: the agent page lists each, off, with a switch;
 switching one on opens the same dialog filled in from the suggestion (its events,
 conditions, note and name) so the person only picks the source and, for

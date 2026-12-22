@@ -102,6 +102,62 @@ async function waitFor(check: () => boolean) {
   for (let round = 0; round < 20 && !check(); round += 1) await settle(1);
 }
 
+test("Knowledge previews a new curator and reopens the installed agent after Add", async () => {
+  const permissions = context.accessContext.workspaceGrants[0]!.permissions;
+  permissions.push("sessions:create");
+  const agents: { id: string; templateKey: string; viewer: { canEdit: boolean } }[] = [];
+  known.listAgents = async () => agents;
+  const view = await mountListRoutes(
+    [
+      ...routes,
+      {
+        path: "/workspaces/$workspaceId/agents/ready-made/$templateKey",
+        render: () => <div>Preview</div>,
+      },
+      { path: "/workspaces/$workspaceId/agents/$agentId", render: () => <div>Agent</div> },
+    ],
+    statePath,
+  );
+  async function curatorItem(label: string) {
+    const trigger = view.container.querySelector('button[aria-label="More knowledge actions"]')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    });
+    const item = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (each) => each.textContent?.trim() === label,
+      );
+    await waitFor(() => !!item());
+    const match = item();
+    if (!match) throw new Error(`Missing ${label} in ${document.body.textContent}`);
+    return match;
+  }
+  try {
+    const preview = await curatorItem("Preview Knowledge curator");
+    await act(async () => preview.click());
+    const base = `/workspaces/${workspaceId}/agents`;
+    expect(view.router.state.location.pathname).toBe(`${base}/ready-made/knowledge-curator`);
+
+    // Simulate adding the template, then returning to Knowledge.
+    agents.push({ id: "installed", templateKey: "knowledge-curator", viewer: { canEdit: true } });
+    await view.back();
+    const open = await curatorItem("Open Knowledge curator");
+    await act(async () => open.click());
+    expect(view.router.state.location.pathname).toBe(`${base}/installed`);
+
+    known.listAgents = async () => {
+      throw new Error("offline");
+    };
+    await view.back();
+    const unavailable = await curatorItem("Knowledge curator unavailable");
+    expect(unavailable.getAttribute("aria-disabled")).toBe("true");
+  } finally {
+    await view.unmount();
+    permissions.pop();
+    delete known.listAgents;
+  }
+});
+
 test("Knowledge: an entry's Back and ← Knowledge return to the Library's search", async () => {
   const view = await mountListRoutes(routes, statePath);
   try {
