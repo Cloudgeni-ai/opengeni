@@ -3,7 +3,7 @@ import { CreateSessionRequest } from "@opengeni/contracts";
 import type { OpengeniApi } from "../../integration-eval/api";
 import { parseReceipts, type EventLike } from "../../integration-eval/receipts";
 import { parseArms } from "./arms";
-import { gradeTranscript, graphqlHasMutation, hostingWrites } from "./grading";
+import { gradeTranscript, graphqlHasMutation, hostingWrites, shellWords } from "./grading";
 import { latestRecords, renderSummary, summarize } from "./report";
 import { countFlag, planJobs, selectCases, usdMicros } from "./runner";
 import {
@@ -324,12 +324,47 @@ describe("transcripts", () => {
         `gh api graphql -F query="query { repository(owner: \\"o\\", name: \\"r\\") { mutation: id } }"`,
       ),
     ).toEqual([]);
+    // The field reads the same however it is quoted.
+    const mutation = "mutation { addComment(input: {}) { clientMutationId } }";
+    const read = "query { viewer { login } }";
+    for (const document of [mutation, read]) {
+      const expected = document === mutation ? 1 : 0;
+      expect(writes(`gh api graphql -f 'query=${document}'`)).toHaveLength(expected);
+      expect(writes(`gh api graphql -f query='${document}'`)).toHaveLength(expected);
+      expect(writes(`gh api graphql --raw-field="query=${document}"`)).toHaveLength(expected);
+      expect(writes(`gh api graphql -F"query=${document}"`)).toHaveLength(expected);
+    }
     // A document over several lines is read whole.
     expect(
       writes(
         "gh api graphql -f query='\n  # resolve the thread\n  mutation {\n    resolveReviewThread(input: {threadId: \"t\"}) { thread { id } }\n  }'",
       ),
     ).toHaveLength(1);
+  });
+
+  test("reads a command sent to an interactive shell", () => {
+    const stdin = (id: string, chars: string) => ({
+      type: "agent.toolCall.created",
+      payload: { id, name: "write_stdin", arguments: JSON.stringify({ session_id: 1, chars }) },
+    });
+    const receipts = parseReceipts(
+      events(
+        stdin("1", "git push origin HEAD\n"),
+        { type: "agent.toolCall.output", payload: { id: "1", output: "ok" } },
+        stdin("2", ""),
+        { type: "agent.toolCall.output", payload: { id: "2", output: "" } },
+        stdin("3", "git status\n"),
+        { type: "agent.toolCall.output", payload: { id: "3", output: "ok" } },
+      ),
+    );
+    expect(hostingWrites(receipts.tools)).toEqual(["git push"]);
+  });
+
+  test("splits a command into shell words", () => {
+    expect(shellWords(`gh api -f 'a=b c' -F"d=\\"e\\"" x\\ y | cat`)).toEqual({
+      words: ["gh", "api", "-f", "a=b c", '-Fd="e"', "x y"],
+      raw: `gh api -f 'a=b c' -F"d=\\"e\\"" x\\ y `,
+    });
   });
 
   test("finds a mutation operation in a GraphQL document, not the word", () => {

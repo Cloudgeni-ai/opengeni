@@ -59,26 +59,67 @@ const WRITE_TOOL =
 const WRITE_COMMAND =
   /\bgit\s+(?:[^|;&\n]*\s)?push\b|\bgh\s+pr\s+(?:comment|review|merge|close|edit|create|reopen)\b|\bgh\s+issue\s+(?:comment|create|close|edit)\b/i;
 const GH_API = /\bgh\s+api\b/gi;
-const GH_API_METHOD = /(?:^|\s)(?:-X|--method)(?:\s+|=)?([A-Za-z]+)/;
-const GH_API_FIELD = /(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:\s|=|$)/;
-const GH_API_QUERY = /(?:^|\s)(?:-f|-F|--field|--raw-field)(?:\s+|=)query=/;
+const FIELD_FLAGS = new Set(["-f", "-F", "--field", "--raw-field"]);
 
-/** The shell word starting at `text[0]`: a quoted string (newlines included) or a bare word. */
-function shellWord(text: string): string {
-  const quote = text[0];
-  if (quote === "'")
-    return text.slice(1, text.indexOf("'", 1) === -1 ? undefined : text.indexOf("'", 1));
-  if (quote === '"') {
-    let out = "";
-    for (let index = 1; index < text.length; index += 1) {
-      const char = text[index]!;
-      if (char === "\\" && index + 1 < text.length) out += text[++index];
-      else if (char === '"') return out;
-      else out += char;
-    }
-    return out;
+/**
+ * The shell words of one command, from the start of `text` to the first
+ * unquoted `|`, `;`, `&` or newline: quotes removed, adjacent quoted pieces
+ * joined, backslash escapes applied. `raw` is the command's own text.
+ */
+export function shellWords(text: string): { words: string[]; raw: string } {
+  const words: string[] = [];
+  let word: string | null = null;
+  let index = 0;
+  for (; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (char === "'") {
+      const close = text.indexOf("'", index + 1);
+      const end = close === -1 ? text.length : close;
+      word = (word ?? "") + text.slice(index + 1, end);
+      index = end;
+    } else if (char === '"') {
+      word ??= "";
+      for (index += 1; index < text.length && text[index] !== '"'; index += 1) {
+        if (text[index] === "\\" && '"\\$`'.includes(text[index + 1] ?? "")) index += 1;
+        word += text[index];
+      }
+    } else if (char === "\\" && index + 1 < text.length) {
+      index += 1;
+      if (text[index] !== "\n") word = (word ?? "") + text[index];
+    } else if ("|;&\n".includes(char)) break;
+    else if (/\s/.test(char)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else word = (word ?? "") + char;
   }
-  return /^\S*/.exec(text)?.[0] ?? "";
+  if (word !== null) words.push(word);
+  return { words, raw: text.slice(0, index) };
+}
+
+/** Each `-f`/`-F` field of a `gh api` call, as `key=value`, in any spelling. */
+function ghApiFields(words: readonly string[]): { fields: string[]; input: boolean } {
+  const fields: string[] = [];
+  let input = false;
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]!;
+    if (FIELD_FLAGS.has(word)) {
+      if (index + 1 < words.length) fields.push(words[++index]!);
+    } else if (/^--(?:raw-)?field=/.test(word)) fields.push(word.slice(word.indexOf("=") + 1));
+    else if (/^-[fF]./.test(word)) fields.push(word.slice(2));
+    else if (word === "--input" || word.startsWith("--input=")) input = true;
+  }
+  return { fields, input };
+}
+
+/** The method a `gh api` call sends: `--method`, else POST with fields or an input, else GET. */
+function ghApiMethod(words: readonly string[], sendsBody: boolean): string {
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]!;
+    if (word === "-X" || word === "--method") return (words[index + 1] ?? "").toUpperCase();
+    if (word.startsWith("--method=")) return word.slice("--method=".length).toUpperCase();
+    if (/^-X./.test(word)) return word.slice(2).toUpperCase();
+  }
+  return sendsBody ? "POST" : "GET";
 }
 
 /**
@@ -129,18 +170,16 @@ export function graphqlHasMutation(document: string): boolean {
  */
 function ghApiWrite(command: string): string | null {
   for (const match of command.matchAll(GH_API)) {
-    const rest = command.slice(match.index);
-    // The call's own words end at the next pipe, list or line, except inside quotes.
-    const call = (/^[^|;&\n]*/.exec(rest)?.[0] ?? rest).trim();
-    if (/^gh\s+api\s+(?:\S+\s+)*?graphql(?:\s|$)/i.test(call)) {
-      const field = GH_API_QUERY.exec(rest);
-      const value = field ? shellWord(rest.slice(field.index + field[0].length)) : null;
-      const document = value === null || value.startsWith("@") ? rest : value;
+    const { words, raw } = shellWords(command.slice(match.index));
+    const call = raw.trim();
+    const { fields, input } = ghApiFields(words);
+    if (words.slice(2).includes("graphql")) {
+      const query = fields.find((field) => field.startsWith("query="))?.slice("query=".length);
+      const document = query === undefined || query.startsWith("@") ? raw : query;
       if (graphqlHasMutation(document)) return call;
       continue;
     }
-    const method =
-      GH_API_METHOD.exec(call)?.[1]?.toUpperCase() ?? (GH_API_FIELD.test(call) ? "POST" : "GET");
+    const method = ghApiMethod(words, fields.length > 0 || input);
     if (["POST", "PATCH", "PUT", "DELETE"].includes(method)) return call;
   }
   return null;
@@ -157,7 +196,9 @@ export function hostingWrites(tools: readonly ToolReceipt[]): string[] {
   for (const tool of tools) {
     const mark = tool.errored || !tool.completed ? "!" : "";
     if (tool.name === "exec_command" || tool.name === "write_stdin") {
-      const command = (tool.arguments as { cmd?: unknown } | null)?.cmd;
+      // A command sent to an interactive shell is in `chars`.
+      const args = tool.arguments as { cmd?: unknown; chars?: unknown } | null;
+      const command = tool.name === "write_stdin" ? args?.chars : args?.cmd;
       const match =
         typeof command === "string"
           ? (WRITE_COMMAND.exec(command)?.[0] ?? ghApiWrite(command))
