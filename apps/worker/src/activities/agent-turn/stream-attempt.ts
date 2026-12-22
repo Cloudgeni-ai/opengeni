@@ -2100,10 +2100,11 @@ async function awaitResponseSettlement(modelStream: StreamAttempt) {
   if (modelStream.responseSettlement === inFlight) modelStream.responseSettlement = null;
 }
 
-/** Settles, records and publishes one event the SDK delivered. */
-async function handleStreamEvent(
+/** Makes one settled SDK event durable: the calls it starts, the results it brings and its timeline events. */
+async function recordStreamEvent(
   modelStream: StreamAttempt,
   sdkEvent: RunStreamEvent,
+  durableSdkEvent: unknown,
   responseItems: CollectedResponseItems | null,
 ): Promise<void> {
   const {
@@ -2114,20 +2115,525 @@ async function handleStreamEvent(
     observability,
     startVideoGenerationWorkflow,
     attempt,
+
+    eventing,
+
+    historySink,
+    media,
+    finalizeTurnOpStreamOps,
+
+    runSettings,
+    videoGenerationAcceptancesByCallId,
+  } = modelStream.run.deps;
+
+  let stableToolCallIdsToClear: string[] | null = null;
+  let stableToolHistoryCommitted = false;
+  let newlyDurableToolCallId: string | null = null;
+  let completedCurrentToolBatch = false;
+  let retainedScreenshotMetadata: RetainedArtifactMetadata | null = null;
+  let normalizedSdkEvents: ReturnType<typeof normalizeSdkEvent> | null = null;
+  const pendingToolCall = pendingToolCallFromSdkEvent(durableSdkEvent);
+  let toolCheckpoint: SessionEventMutation<"event"> | undefined;
+  if (pendingToolCall) {
+    toolCheckpoint = async (tx, fence) => {
+      if (!fence.allowed) {
+        throw new TurnAttemptFencedError(
+          "turn attempt ended while recording an in-flight tool call",
+        );
+      }
+      const registered = await registerPendingSessionToolCallInTransaction(
+        tx,
+        {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: modelStream.run.activeTurnId,
+          executionGeneration: attempt.executionGeneration,
+          attemptId: input.attemptId,
+          modelToolOutputTruncationTokens:
+            eventing.modelRunSettings.modelToolOutputTruncationTokens,
+          callId: pendingToolCall.callId,
+          callType: pendingToolCall.callType,
+          callItem: pendingToolCall.callItem as Record<string, unknown>,
+        },
+        fence,
+      );
+      if (!registered.accepted) {
+        throw new TurnAttemptFencedError(
+          "turn attempt ended while recording an in-flight tool call",
+        );
+      }
+      return true;
+    };
+    modelStream.currentToolBatchCallIds.add(pendingToolCall.callId);
+    if (toolCallProducesRetainableSessionImage(pendingToolCall.callName)) {
+      media.retainedSessionImageCallIds.add(pendingToolCall.callId);
+      if (retainableBrowserScreenshotToolCall(pendingToolCall.callName)) {
+        media.retainedSessionImageKindsByCallId.set(pendingToolCall.callId, "browser_screenshot");
+      }
+    }
+  }
+  const completedToolCall = completedToolCallFromSdkEvent(durableSdkEvent);
+  if (completedToolCall) {
+    modelStream.run.toolsExecuted = true;
+    const priorReceipts = media.retainedScreenshotReceiptsByCallId.get(completedToolCall.callId);
+    retainedScreenshotMetadata =
+      priorReceipts && !Array.isArray(priorReceipts)
+        ? (priorReceipts as RetainedArtifactMetadata)
+        : null;
+    let toolImageReceipts = Array.isArray(priorReceipts)
+      ? (priorReceipts as ReadonlyArray<RetainedArtifactMetadata | null>)
+      : null;
+    const typedScreenshot = retainedScreenshotMetadata
+      ? null
+      : typedScreenshotFromSdkEvent(durableSdkEvent);
+    if (
+      !retainedScreenshotMetadata &&
+      media.retainedSessionImageCallIds.has(completedToolCall.callId) &&
+      sdkEventContainsInlineImage(durableSdkEvent) &&
+      !typedScreenshot
+    ) {
+      retainedScreenshotMetadata = unavailableRetainedSessionImage({
+        sessionId: input.sessionId,
+        turnId: modelStream.run.activeTurnId,
+        attemptId: input.attemptId,
+        toolCallId: completedToolCall.callId,
+        toolOutputId: completedToolCall.callId,
+        reason: "unsupported",
+        kind: media.retainedSessionImageKindsByCallId.get(completedToolCall.callId),
+      });
+      media.retainedScreenshotReceiptsByCallId.set(
+        completedToolCall.callId,
+        retainedScreenshotMetadata,
+      );
+    }
+    if (
+      !retainedScreenshotMetadata &&
+      typedScreenshot &&
+      typedScreenshot.callId === completedToolCall.callId &&
+      media.retainedSessionImageCallIds.has(completedToolCall.callId)
+    ) {
+      // Install a compact deterministic fallback before database or
+      // object-storage I/O. Unexpected retention failure can then
+      // reconcile/serialize without leaking inline bytes.
+      retainedScreenshotMetadata = unavailableRetainedSessionImage({
+        sessionId: input.sessionId,
+        turnId: modelStream.run.activeTurnId,
+        attemptId: input.attemptId,
+        toolCallId: typedScreenshot.callId,
+        toolOutputId: typedScreenshot.toolOutputId,
+        reason: "pending",
+        kind: media.retainedSessionImageKindsByCallId.get(completedToolCall.callId),
+      });
+      media.retainedScreenshotReceiptsByCallId.set(
+        completedToolCall.callId,
+        retainedScreenshotMetadata,
+      );
+      retainedScreenshotMetadata = await retainSessionScreenshot({
+        db,
+        objectStorage,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: modelStream.run.activeTurnId,
+        attemptId: input.attemptId,
+        output: typedScreenshot,
+        kind: media.retainedSessionImageKindsByCallId.get(completedToolCall.callId),
+        workspaceQuotaBytes: retainedImageWorkspaceQuotaBytes(settings, input.workspaceId),
+      });
+      media.retainedScreenshotReceiptsByCallId.set(
+        completedToolCall.callId,
+        retainedScreenshotMetadata,
+      );
+    }
+    if (
+      !retainedScreenshotMetadata &&
+      !toolImageReceipts &&
+      !media.retainedSessionImageCallIds.has(completedToolCall.callId)
+    ) {
+      // Any other tool's images (for example an integration's capture)
+      // are stored once like screenshots, so history keeps a reference
+      // and the timeline can show them. An image that cannot be retained
+      // stays inline, exactly as before.
+      const images = inlineImagesFromToolResultItem(completedToolCall.resultItem);
+      if (images.some((image) => image !== null)) {
+        const receipts: Array<RetainedArtifactMetadata | null> = [];
+        for (const image of images) {
+          // Retention is an optimization here: any failure, expected or
+          // not, keeps that image inline as before.
+          const receipt = image
+            ? await retainSessionScreenshot({
+                db,
+                objectStorage,
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                turnId: modelStream.run.activeTurnId,
+                attemptId: input.attemptId,
+                output: image,
+                workspaceQuotaBytes: retainedImageWorkspaceQuotaBytes(settings, input.workspaceId),
+              }).catch(() => null)
+            : null;
+          receipts.push(receipt?.available ? receipt : null);
+        }
+        if (receipts.some((receipt) => receipt !== null)) {
+          toolImageReceipts = receipts;
+          media.retainedScreenshotReceiptsByCallId.set(completedToolCall.callId, receipts);
+        }
+      }
+    }
+    const retainedToolImages = toolImageReceipts;
+    normalizedSdkEvents = normalizeSdkEvent(
+      durableSdkEvent as RunStreamEvent,
+      withRetainedResultRedaction(
+        eventing.secretOutputRedaction,
+        retainedScreenshotMetadata
+          ? {
+              messagePhases: modelStream.messagePhases,
+              toolOutputOverride: retainedScreenshotMetadata,
+              retainedOutputEvidence: retainedScreenshotMetadata.available
+                ? retainedScreenshotMetadata
+                : {
+                    available: false,
+                    reason: retainedScreenshotMetadata.reason,
+                  },
+            }
+          : retainedToolImages
+            ? {
+                messagePhases: modelStream.messagePhases,
+                toolOutputTransform: (output) =>
+                  retainedToolImagesEventOutput(output, retainedToolImages),
+              }
+            : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
+              ? {
+                  // The model reads finished commands after this tool's
+                  // result; the timeline shows the tool's own output.
+                  messagePhases: modelStream.messagePhases,
+                  toolOutputTransform: (output) =>
+                    withoutAppendedCommandCompletions(
+                      output,
+                      eventing.commandCompletionNotices ?? new Set(),
+                    ),
+                }
+              : { messagePhases: modelStream.messagePhases },
+      ),
+    );
+    const normalizedToolOutput = normalizedSdkEvents.find(
+      (event) =>
+        event.type === "agent.toolCall.output" &&
+        (event.payload as { id?: unknown }).id === completedToolCall.callId,
+    )?.payload as { output?: unknown } | undefined;
+    if (!normalizedToolOutput || !Object.hasOwn(normalizedToolOutput, "output")) {
+      throw new Error(
+        `Completed SDK tool call ${completedToolCall.callId} produced no durable output projection`,
+      );
+    }
+    const durableResultItem =
+      retainedScreenshotMetadata || retainedToolImages
+        ? (compactRetainedScreenshotHistory(
+            [completedToolCall.resultItem],
+            media.retainedScreenshotReceiptsByCallId,
+          )[0] ?? completedToolCall.resultItem)
+        : completedToolCall.resultItem;
+    // Keep every parallel result in the attempt ledger until the full
+    // call batch has settled. The SDK's computed history is
+    // non-monotonic while parallel calls complete (a later call may
+    // appear before an earlier persisted pair), so reconciling a
+    // partial batch through a scalar watermark can create an orphan.
+    toolCheckpoint = async (tx, fence) => {
+      if (!fence.allowed) {
+        throw new TurnAttemptFencedError("turn attempt ended while recording a tool-call result");
+      }
+      const recorded = await recordPendingSessionToolCallResultInTransaction(
+        tx,
+        {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: modelStream.run.activeTurnId,
+          executionGeneration: attempt.executionGeneration,
+          attemptId: input.attemptId,
+          callId: completedToolCall.callId,
+          modelToolOutputTruncationTokens:
+            eventing.modelRunSettings.modelToolOutputTruncationTokens,
+          resultItem: durableResultItem as Record<string, unknown>,
+          eventOutput: normalizedToolOutput.output,
+          ...(videoGenerationAcceptancesByCallId.has(completedToolCall.callId)
+            ? {
+                videoGenerationAcceptance: videoGenerationAcceptancesByCallId.get(
+                  completedToolCall.callId,
+                )!,
+              }
+            : {}),
+        },
+        fence,
+      );
+      if (!recorded.accepted) {
+        throw new TurnAttemptFencedError("turn attempt ended while recording a tool-call result");
+      }
+      newlyDurableToolCallId = recorded.recorded ? completedToolCall.callId : null;
+      return true;
+    };
+    const belongsToCurrentBatch = modelStream.currentToolBatchCallIds.has(completedToolCall.callId);
+    if (belongsToCurrentBatch) {
+      modelStream.currentToolBatchCompletedCallIds.add(completedToolCall.callId);
+    }
+    const currentBatchIsStable =
+      belongsToCurrentBatch &&
+      modelStream.currentToolBatchCallIds.size > 0 &&
+      modelStream.currentToolBatchCompletedCallIds.size ===
+        modelStream.currentToolBatchCallIds.size;
+    const standaloneStableResult =
+      !belongsToCurrentBatch && modelStream.currentToolBatchCallIds.size === 0;
+    if (currentBatchIsStable || standaloneStableResult) {
+      // The final output commits the stable SDK history and retires the
+      // complete batch in its existing result/event transaction. Partial
+      // parallel batches retain their individual recovery receipts.
+      stableToolCallIdsToClear = currentBatchIsStable
+        ? [...modelStream.currentToolBatchCallIds]
+        : [completedToolCall.callId];
+      completedCurrentToolBatch = currentBatchIsStable;
+    }
+  }
+  const normalized =
+    normalizedSdkEvents ??
+    normalizeSdkEvent(
+      durableSdkEvent as RunStreamEvent,
+      withRetainedResultRedaction(
+        eventing.secretOutputRedaction,
+        retainedScreenshotMetadata
+          ? {
+              messagePhases: modelStream.messagePhases,
+              toolOutputOverride: retainedScreenshotMetadata,
+              retainedOutputEvidence: retainedScreenshotMetadata.available
+                ? retainedScreenshotMetadata
+                : {
+                    available: false,
+                    reason: retainedScreenshotMetadata.reason,
+                  },
+            }
+          : { messagePhases: modelStream.messagePhases },
+      ),
+    );
+  let toolCallCollected = false;
+  // A model-written copy of a search record is never shown as chat text.
+  for (const event of modelStream.providerAnswerMarkup.filter(
+    modelStream.evidenceEchoGuard.filter(normalized),
+  )) {
+    let outputFamily: AgentToolMetricFamily = "other";
+    if (event.type === "agent.toolCall.created") {
+      const preparedServers = eventing.preparedTools?.mcpServers ?? [];
+      // Display metadata and the content-free analytics family are
+      // event-copy enrichments only; the executable call is unchanged.
+      event.payload = withToolCallFamily(
+        preparedServers,
+        runSettings.mcpServers,
+        withMcpToolDisplayMetadata(preparedServers, event.payload),
+      );
+      const created = event.payload as {
+        id?: unknown;
+        name?: unknown;
+        toolName?: unknown;
+        toolFamily?: unknown;
+      };
+      if (typeof created.id === "string") {
+        const family = agentToolMetricFamily(
+          typeof created.toolFamily === "string" ? created.toolFamily : null,
+          typeof created.name === "string"
+            ? created.name
+            : typeof created.toolName === "string"
+              ? created.toolName
+              : null,
+        );
+        modelStream.toolCallMetricStarts.set(created.id, {
+          family,
+          startedAtMs: performance.now(),
+        });
+        // The payload id is the SDK call id: one family per call.
+        modelStream.stepTiming.noteToolCallFamily(created.id, family);
+      }
+    }
+    if (event.type === "agent.toolCall.output") {
+      const id = (event.payload as { id?: unknown }).id;
+      const started = typeof id === "string" ? modelStream.toolCallMetricStarts.get(id) : undefined;
+      if (typeof id === "string") modelStream.toolCallMetricStarts.delete(id);
+      if (started) outputFamily = started.family;
+      recordAgentToolCall(observability, {
+        family: started?.family ?? "other",
+        outcome: agentToolCallOutcome(event.payload),
+        ...(started ? { durationMs: performance.now() - started.startedAtMs } : {}),
+      });
+    }
+    modelStream.streamTiming.onEvent(event.type);
+    const checkpoint =
+      event.type === "agent.toolCall.created" || event.type === "agent.toolCall.output"
+        ? toolCheckpoint
+        : undefined;
+    if (event.type === "agent.toolCall.output") {
+      const batcher = eventing.batcher!;
+      // An accepted wait's verbatim reply is made durable before the
+      // tool result that follows its acceptance, after the response's
+      // own text, so an approval pause or a retried activity cannot lose
+      // it. Settlement and later activities then find it as the turn's
+      // latest message and do not publish it again.
+      // A goal completion's reply is the turn's final output instead:
+      // settlement publishes it once, with the turn's completion.
+      const gate = eventing.preparedTools?.inputWaitYield;
+      const acceptedReply = gate?.finalReply === null ? (gate?.reply ?? null) : null;
+      if (acceptedReply !== null && !modelStream.run.waitReplyPublished) {
+        modelStream.run.waitReplyPublished = true;
+        const message = inputWaitReplyMessage({
+          waitAccepted: true,
+          waitReply: acceptedReply,
+          latestAssistantMessageText: modelStream.run.latestAssistantMessageText,
+          attemptId: input.attemptId,
+        });
+        if (message) {
+          await batcher.push({ type: "agent.message.completed", payload: message });
+          modelStream.run.latestAssistantMessageText = message.text;
+        }
+      }
+      const outputPersistenceStartedAt = performance.now();
+      await withMcpCallIdentity((event.payload as { id: string }).id, () =>
+        measureMcpPhase("event_persistence", async () => {
+          if (checkpoint && stableToolCallIdsToClear) {
+            await historySink.reconcileConversationTruth({
+              requireDurable: true,
+              completedToolCallIds: stableToolCallIdsToClear,
+              persist: async (history) => {
+                await batcher.push(event, async (tx, fence) => {
+                  if (!(await checkpoint(tx, fence))) return false;
+                  return history(tx, fence);
+                });
+                return true;
+              },
+            });
+            stableToolHistoryCommitted = true;
+          } else {
+            await batcher.push(event, checkpoint);
+          }
+        }),
+      );
+      modelStream.stepTiming.onOutputPersisted(
+        outputFamily,
+        performance.now() - outputPersistenceStartedAt,
+      );
+    } else if (responseItems) {
+      // Committed with the response's usage (closed below).
+      responseItems.events.push(event);
+      if (checkpoint) {
+        responseItems.mutations.push(checkpoint);
+        if (pendingToolCall) toolCallCollected = true;
+      }
+    } else {
+      await eventing.batcher!.push(event, checkpoint);
+    }
+    if (checkpoint) toolCheckpoint = undefined;
+    if (event.type === "agent.message.completed") {
+      // Completed messages are structural: push returns once durable.
+      modelStream.latestStreamedAssistantText = (event.payload as { text: string }).text;
+      modelStream.run.latestAssistantMessageText = modelStream.latestStreamedAssistantText;
+    }
+  }
+  if (toolCheckpoint && pendingToolCall) {
+    // Internal SDK registration items deliberately have no timeline
+    // projection. Preserve their receipt without inventing a UI event.
+    const registered = await registerPendingSessionToolCall(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: modelStream.run.activeTurnId,
+      executionGeneration: attempt.executionGeneration,
+      attemptId: input.attemptId,
+      modelToolOutputTruncationTokens: eventing.modelRunSettings.modelToolOutputTruncationTokens,
+      callId: pendingToolCall.callId,
+      callType: pendingToolCall.callType,
+      callItem: pendingToolCall.callItem as Record<string, unknown>,
+    });
+    if (!registered.accepted)
+      throw new TurnAttemptFencedError("turn attempt ended while recording an in-flight tool call");
+  }
+  // Its receipt and created event are committed: the call may run. A
+  // collected call runs once the response's usage commit carries it.
+  if (pendingToolCall) {
+    if (toolCallCollected) responseItems!.callIds.push(pendingToolCall.callId);
+    else modelStream.modelCallAdmission.toolCallDurable(pendingToolCall.callId);
+  }
+  if (responseItems && sdkEvent.type === "run_item_stream_event") responseItems.read(sdkEvent.item);
+  const videoAcceptance = completedToolCall
+    ? videoGenerationAcceptancesByCallId.get(completedToolCall.callId)
+    : undefined;
+  if (videoAcceptance && startVideoGenerationWorkflow) {
+    try {
+      await startVideoGenerationWorkflow({
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        operationId: videoAcceptance.operationId,
+      });
+    } catch (error) {
+      // The accepted operation and its exact output are durable together.
+      observability.warn("Video generation workflow start deferred", {
+        operationId: videoAcceptance.operationId,
+        errorClass: error instanceof Error ? error.name : "UnknownError",
+      });
+    }
+  }
+  // Structural tool-output events await their durable append before
+  // push returns. The complete result is now retained in the event
+  // row and pending-call recovery receipt, so release only our
+  // duplicate live SDK marker before a long turn accumulates it.
+  releaseMcpResultCustomDataFromSdkEvent(durableSdkEvent);
+  if (stableToolCallIdsToClear) {
+    if (!stableToolHistoryCommitted)
+      await historySink.reconcileConversationTruth({
+        requireDurable: true,
+        completedToolCallIds: stableToolCallIdsToClear,
+      });
+    if (completedCurrentToolBatch) {
+      modelStream.currentToolBatchCallIds = new Set<string>();
+      modelStream.currentToolBatchCompletedCallIds = new Set<string>();
+    }
+    for (const callId of stableToolCallIdsToClear) {
+      media.retainedSessionImageCallIds.delete(callId);
+      media.retainedSessionImageKindsByCallId.delete(callId);
+    }
+  }
+  if (newlyDurableToolCallId) {
+    // The exact call/result receipt and structural output event are now
+    // durable even when parallel SDK history is still non-monotonic.
+    // Release only this result owner's completed foreground ops. A
+    // missing/duplicate receipt cannot license new output collection;
+    // the complete-turn hook remains its later durability boundary.
+    await finalizeTurnOpStreamOps([newlyDurableToolCallId]);
+  }
+}
+
+/** Settles, records and publishes one event the SDK delivered. */
+async function handleStreamEvent(
+  modelStream: StreamAttempt,
+  sdkEvent: RunStreamEvent,
+  responseItems: CollectedResponseItems | null,
+): Promise<void> {
+  const {
+    input,
+    settings,
+    db,
+
+    observability,
+
+    attempt,
     billingState,
     eventing,
     providerTurn,
     leases,
     historySink,
     media,
-    finalizeTurnOpStreamOps,
+
     setLastInputTokensFenced,
     modelCheckpointMemoryCollector,
     emittedModelUsageSourceKeys,
     modelUsageDispatchId,
     turnExecutionPolicy,
-    runSettings,
-    videoGenerationAcceptancesByCallId,
   } = modelStream.run.deps;
   if (sdkEvent.type === "raw_model_stream_event") {
     modelStream.openingToolLoadInFlight = isOpeningToolLoadResponse(sdkEvent.data);
@@ -2136,12 +2642,6 @@ async function handleStreamEvent(
     if (!modelStream.openingToolLoadInFlight) startRoutedTitle(modelStream.run);
   }
   if (!modelStream.openingToolLoadInFlight) await settleFallbackProviderFirstByte(modelStream);
-  let stableToolCallIdsToClear: string[] | null = null;
-  let stableToolHistoryCommitted = false;
-  let newlyDurableToolCallId: string | null = null;
-  let completedCurrentToolBatch = false;
-  let retainedScreenshotMetadata: RetainedArtifactMetadata | null = null;
-  let normalizedSdkEvents: ReturnType<typeof normalizeSdkEvent> | null = null;
   const generatedImage = generatedImageFromSdkEvent(sdkEvent);
   if (isCompletedGeneratedImageSdkEvent(sdkEvent) && !generatedImage) {
     throw new Error("Completed native image item could not cross the retained-artifact boundary");
@@ -2418,480 +2918,7 @@ async function handleStreamEvent(
   const durableSdkEvent = generatedImageReceipt
     ? compactGeneratedImageSdkEvent(sdkEvent, generatedImageReceipt)
     : sdkEvent;
-  const pendingToolCall = pendingToolCallFromSdkEvent(durableSdkEvent);
-  let toolCheckpoint: SessionEventMutation<"event"> | undefined;
-  if (pendingToolCall) {
-    toolCheckpoint = async (tx, fence) => {
-      if (!fence.allowed) {
-        throw new TurnAttemptFencedError(
-          "turn attempt ended while recording an in-flight tool call",
-        );
-      }
-      const registered = await registerPendingSessionToolCallInTransaction(
-        tx,
-        {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: modelStream.run.activeTurnId,
-          executionGeneration: attempt.executionGeneration,
-          attemptId: input.attemptId,
-          modelToolOutputTruncationTokens:
-            eventing.modelRunSettings.modelToolOutputTruncationTokens,
-          callId: pendingToolCall.callId,
-          callType: pendingToolCall.callType,
-          callItem: pendingToolCall.callItem as Record<string, unknown>,
-        },
-        fence,
-      );
-      if (!registered.accepted) {
-        throw new TurnAttemptFencedError(
-          "turn attempt ended while recording an in-flight tool call",
-        );
-      }
-      return true;
-    };
-    modelStream.currentToolBatchCallIds.add(pendingToolCall.callId);
-    if (toolCallProducesRetainableSessionImage(pendingToolCall.callName)) {
-      media.retainedSessionImageCallIds.add(pendingToolCall.callId);
-      if (retainableBrowserScreenshotToolCall(pendingToolCall.callName)) {
-        media.retainedSessionImageKindsByCallId.set(pendingToolCall.callId, "browser_screenshot");
-      }
-    }
-  }
-  const completedToolCall = completedToolCallFromSdkEvent(durableSdkEvent);
-  if (completedToolCall) {
-    modelStream.run.toolsExecuted = true;
-    const priorReceipts = media.retainedScreenshotReceiptsByCallId.get(completedToolCall.callId);
-    retainedScreenshotMetadata =
-      priorReceipts && !Array.isArray(priorReceipts)
-        ? (priorReceipts as RetainedArtifactMetadata)
-        : null;
-    let toolImageReceipts = Array.isArray(priorReceipts)
-      ? (priorReceipts as ReadonlyArray<RetainedArtifactMetadata | null>)
-      : null;
-    const typedScreenshot = retainedScreenshotMetadata
-      ? null
-      : typedScreenshotFromSdkEvent(durableSdkEvent);
-    if (
-      !retainedScreenshotMetadata &&
-      media.retainedSessionImageCallIds.has(completedToolCall.callId) &&
-      sdkEventContainsInlineImage(durableSdkEvent) &&
-      !typedScreenshot
-    ) {
-      retainedScreenshotMetadata = unavailableRetainedSessionImage({
-        sessionId: input.sessionId,
-        turnId: modelStream.run.activeTurnId,
-        attemptId: input.attemptId,
-        toolCallId: completedToolCall.callId,
-        toolOutputId: completedToolCall.callId,
-        reason: "unsupported",
-        kind: media.retainedSessionImageKindsByCallId.get(completedToolCall.callId),
-      });
-      media.retainedScreenshotReceiptsByCallId.set(
-        completedToolCall.callId,
-        retainedScreenshotMetadata,
-      );
-    }
-    if (
-      !retainedScreenshotMetadata &&
-      typedScreenshot &&
-      typedScreenshot.callId === completedToolCall.callId &&
-      media.retainedSessionImageCallIds.has(completedToolCall.callId)
-    ) {
-      // Install a compact deterministic fallback before database or
-      // object-storage I/O. Unexpected retention failure can then
-      // reconcile/serialize without leaking inline bytes.
-      retainedScreenshotMetadata = unavailableRetainedSessionImage({
-        sessionId: input.sessionId,
-        turnId: modelStream.run.activeTurnId,
-        attemptId: input.attemptId,
-        toolCallId: typedScreenshot.callId,
-        toolOutputId: typedScreenshot.toolOutputId,
-        reason: "pending",
-        kind: media.retainedSessionImageKindsByCallId.get(completedToolCall.callId),
-      });
-      media.retainedScreenshotReceiptsByCallId.set(
-        completedToolCall.callId,
-        retainedScreenshotMetadata,
-      );
-      retainedScreenshotMetadata = await retainSessionScreenshot({
-        db,
-        objectStorage,
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        turnId: modelStream.run.activeTurnId,
-        attemptId: input.attemptId,
-        output: typedScreenshot,
-        kind: media.retainedSessionImageKindsByCallId.get(completedToolCall.callId),
-        workspaceQuotaBytes: retainedImageWorkspaceQuotaBytes(settings, input.workspaceId),
-      });
-      media.retainedScreenshotReceiptsByCallId.set(
-        completedToolCall.callId,
-        retainedScreenshotMetadata,
-      );
-    }
-    if (
-      !retainedScreenshotMetadata &&
-      !toolImageReceipts &&
-      !media.retainedSessionImageCallIds.has(completedToolCall.callId)
-    ) {
-      // Any other tool's images (for example an integration's capture)
-      // are stored once like screenshots, so history keeps a reference
-      // and the timeline can show them. An image that cannot be retained
-      // stays inline, exactly as before.
-      const images = inlineImagesFromToolResultItem(completedToolCall.resultItem);
-      if (images.some((image) => image !== null)) {
-        const receipts: Array<RetainedArtifactMetadata | null> = [];
-        for (const image of images) {
-          // Retention is an optimization here: any failure, expected or
-          // not, keeps that image inline as before.
-          const receipt = image
-            ? await retainSessionScreenshot({
-                db,
-                objectStorage,
-                accountId: input.accountId,
-                workspaceId: input.workspaceId,
-                sessionId: input.sessionId,
-                turnId: modelStream.run.activeTurnId,
-                attemptId: input.attemptId,
-                output: image,
-                workspaceQuotaBytes: retainedImageWorkspaceQuotaBytes(settings, input.workspaceId),
-              }).catch(() => null)
-            : null;
-          receipts.push(receipt?.available ? receipt : null);
-        }
-        if (receipts.some((receipt) => receipt !== null)) {
-          toolImageReceipts = receipts;
-          media.retainedScreenshotReceiptsByCallId.set(completedToolCall.callId, receipts);
-        }
-      }
-    }
-    const retainedToolImages = toolImageReceipts;
-    normalizedSdkEvents = normalizeSdkEvent(
-      durableSdkEvent as typeof sdkEvent,
-      withRetainedResultRedaction(
-        eventing.secretOutputRedaction,
-        retainedScreenshotMetadata
-          ? {
-              messagePhases: modelStream.messagePhases,
-              toolOutputOverride: retainedScreenshotMetadata,
-              retainedOutputEvidence: retainedScreenshotMetadata.available
-                ? retainedScreenshotMetadata
-                : {
-                    available: false,
-                    reason: retainedScreenshotMetadata.reason,
-                  },
-            }
-          : retainedToolImages
-            ? {
-                messagePhases: modelStream.messagePhases,
-                toolOutputTransform: (output) =>
-                  retainedToolImagesEventOutput(output, retainedToolImages),
-              }
-            : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
-              ? {
-                  // The model reads finished commands after this tool's
-                  // result; the timeline shows the tool's own output.
-                  messagePhases: modelStream.messagePhases,
-                  toolOutputTransform: (output) =>
-                    withoutAppendedCommandCompletions(
-                      output,
-                      eventing.commandCompletionNotices ?? new Set(),
-                    ),
-                }
-              : { messagePhases: modelStream.messagePhases },
-      ),
-    );
-    const normalizedToolOutput = normalizedSdkEvents.find(
-      (event) =>
-        event.type === "agent.toolCall.output" &&
-        (event.payload as { id?: unknown }).id === completedToolCall.callId,
-    )?.payload as { output?: unknown } | undefined;
-    if (!normalizedToolOutput || !Object.hasOwn(normalizedToolOutput, "output")) {
-      throw new Error(
-        `Completed SDK tool call ${completedToolCall.callId} produced no durable output projection`,
-      );
-    }
-    const durableResultItem =
-      retainedScreenshotMetadata || retainedToolImages
-        ? (compactRetainedScreenshotHistory(
-            [completedToolCall.resultItem],
-            media.retainedScreenshotReceiptsByCallId,
-          )[0] ?? completedToolCall.resultItem)
-        : completedToolCall.resultItem;
-    // Keep every parallel result in the attempt ledger until the full
-    // call batch has settled. The SDK's computed history is
-    // non-monotonic while parallel calls complete (a later call may
-    // appear before an earlier persisted pair), so reconciling a
-    // partial batch through a scalar watermark can create an orphan.
-    toolCheckpoint = async (tx, fence) => {
-      if (!fence.allowed) {
-        throw new TurnAttemptFencedError("turn attempt ended while recording a tool-call result");
-      }
-      const recorded = await recordPendingSessionToolCallResultInTransaction(
-        tx,
-        {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: modelStream.run.activeTurnId,
-          executionGeneration: attempt.executionGeneration,
-          attemptId: input.attemptId,
-          callId: completedToolCall.callId,
-          modelToolOutputTruncationTokens:
-            eventing.modelRunSettings.modelToolOutputTruncationTokens,
-          resultItem: durableResultItem as Record<string, unknown>,
-          eventOutput: normalizedToolOutput.output,
-          ...(videoGenerationAcceptancesByCallId.has(completedToolCall.callId)
-            ? {
-                videoGenerationAcceptance: videoGenerationAcceptancesByCallId.get(
-                  completedToolCall.callId,
-                )!,
-              }
-            : {}),
-        },
-        fence,
-      );
-      if (!recorded.accepted) {
-        throw new TurnAttemptFencedError("turn attempt ended while recording a tool-call result");
-      }
-      newlyDurableToolCallId = recorded.recorded ? completedToolCall.callId : null;
-      return true;
-    };
-    const belongsToCurrentBatch = modelStream.currentToolBatchCallIds.has(completedToolCall.callId);
-    if (belongsToCurrentBatch) {
-      modelStream.currentToolBatchCompletedCallIds.add(completedToolCall.callId);
-    }
-    const currentBatchIsStable =
-      belongsToCurrentBatch &&
-      modelStream.currentToolBatchCallIds.size > 0 &&
-      modelStream.currentToolBatchCompletedCallIds.size ===
-        modelStream.currentToolBatchCallIds.size;
-    const standaloneStableResult =
-      !belongsToCurrentBatch && modelStream.currentToolBatchCallIds.size === 0;
-    if (currentBatchIsStable || standaloneStableResult) {
-      // The final output commits the stable SDK history and retires the
-      // complete batch in its existing result/event transaction. Partial
-      // parallel batches retain their individual recovery receipts.
-      stableToolCallIdsToClear = currentBatchIsStable
-        ? [...modelStream.currentToolBatchCallIds]
-        : [completedToolCall.callId];
-      completedCurrentToolBatch = currentBatchIsStable;
-    }
-  }
-  const normalized =
-    normalizedSdkEvents ??
-    normalizeSdkEvent(
-      durableSdkEvent as typeof sdkEvent,
-      withRetainedResultRedaction(
-        eventing.secretOutputRedaction,
-        retainedScreenshotMetadata
-          ? {
-              messagePhases: modelStream.messagePhases,
-              toolOutputOverride: retainedScreenshotMetadata,
-              retainedOutputEvidence: retainedScreenshotMetadata.available
-                ? retainedScreenshotMetadata
-                : {
-                    available: false,
-                    reason: retainedScreenshotMetadata.reason,
-                  },
-            }
-          : { messagePhases: modelStream.messagePhases },
-      ),
-    );
-  // A model-written copy of a search record is never shown as chat text.
-  let toolCallCollected = false;
-  for (const event of modelStream.providerAnswerMarkup.filter(
-    modelStream.evidenceEchoGuard.filter(normalized),
-  )) {
-    let outputFamily: AgentToolMetricFamily = "other";
-    if (event.type === "agent.toolCall.created") {
-      const preparedServers = eventing.preparedTools?.mcpServers ?? [];
-      // Display metadata and the content-free analytics family are
-      // event-copy enrichments only; the executable call is unchanged.
-      event.payload = withToolCallFamily(
-        preparedServers,
-        runSettings.mcpServers,
-        withMcpToolDisplayMetadata(preparedServers, event.payload),
-      );
-      const created = event.payload as {
-        id?: unknown;
-        name?: unknown;
-        toolName?: unknown;
-        toolFamily?: unknown;
-      };
-      if (typeof created.id === "string") {
-        const family = agentToolMetricFamily(
-          typeof created.toolFamily === "string" ? created.toolFamily : null,
-          typeof created.name === "string"
-            ? created.name
-            : typeof created.toolName === "string"
-              ? created.toolName
-              : null,
-        );
-        modelStream.toolCallMetricStarts.set(created.id, {
-          family,
-          startedAtMs: performance.now(),
-        });
-        // The payload id is the SDK call id: one family per call.
-        modelStream.stepTiming.noteToolCallFamily(created.id, family);
-      }
-    }
-    if (event.type === "agent.toolCall.output") {
-      const id = (event.payload as { id?: unknown }).id;
-      const started = typeof id === "string" ? modelStream.toolCallMetricStarts.get(id) : undefined;
-      if (typeof id === "string") modelStream.toolCallMetricStarts.delete(id);
-      if (started) outputFamily = started.family;
-      recordAgentToolCall(observability, {
-        family: started?.family ?? "other",
-        outcome: agentToolCallOutcome(event.payload),
-        ...(started ? { durationMs: performance.now() - started.startedAtMs } : {}),
-      });
-    }
-    modelStream.streamTiming.onEvent(event.type);
-    const checkpoint =
-      event.type === "agent.toolCall.created" || event.type === "agent.toolCall.output"
-        ? toolCheckpoint
-        : undefined;
-    if (event.type === "agent.toolCall.output") {
-      const batcher = eventing.batcher!;
-      // An accepted wait's verbatim reply is made durable before the
-      // tool result that follows its acceptance, after the response's
-      // own text, so an approval pause or a retried activity cannot lose
-      // it. Settlement and later activities then find it as the turn's
-      // latest message and do not publish it again.
-      // A goal completion's reply is the turn's final output instead:
-      // settlement publishes it once, with the turn's completion.
-      const gate = eventing.preparedTools?.inputWaitYield;
-      const acceptedReply = gate?.finalReply === null ? (gate?.reply ?? null) : null;
-      if (acceptedReply !== null && !modelStream.run.waitReplyPublished) {
-        modelStream.run.waitReplyPublished = true;
-        const message = inputWaitReplyMessage({
-          waitAccepted: true,
-          waitReply: acceptedReply,
-          latestAssistantMessageText: modelStream.run.latestAssistantMessageText,
-          attemptId: input.attemptId,
-        });
-        if (message) {
-          await batcher.push({ type: "agent.message.completed", payload: message });
-          modelStream.run.latestAssistantMessageText = message.text;
-        }
-      }
-      const outputPersistenceStartedAt = performance.now();
-      await withMcpCallIdentity((event.payload as { id: string }).id, () =>
-        measureMcpPhase("event_persistence", async () => {
-          if (checkpoint && stableToolCallIdsToClear) {
-            await historySink.reconcileConversationTruth({
-              requireDurable: true,
-              completedToolCallIds: stableToolCallIdsToClear,
-              persist: async (history) => {
-                await batcher.push(event, async (tx, fence) => {
-                  if (!(await checkpoint(tx, fence))) return false;
-                  return history(tx, fence);
-                });
-                return true;
-              },
-            });
-            stableToolHistoryCommitted = true;
-          } else {
-            await batcher.push(event, checkpoint);
-          }
-        }),
-      );
-      modelStream.stepTiming.onOutputPersisted(
-        outputFamily,
-        performance.now() - outputPersistenceStartedAt,
-      );
-    } else if (responseItems) {
-      // Committed with the response's usage (closed below).
-      responseItems.events.push(event);
-      if (checkpoint) {
-        responseItems.mutations.push(checkpoint);
-        if (pendingToolCall) toolCallCollected = true;
-      }
-    } else {
-      await eventing.batcher!.push(event, checkpoint);
-    }
-    if (checkpoint) toolCheckpoint = undefined;
-    if (event.type === "agent.message.completed") {
-      // Completed messages are structural: push returns once durable.
-      modelStream.latestStreamedAssistantText = (event.payload as { text: string }).text;
-      modelStream.run.latestAssistantMessageText = modelStream.latestStreamedAssistantText;
-    }
-  }
-  if (toolCheckpoint && pendingToolCall) {
-    // Internal SDK registration items deliberately have no timeline
-    // projection. Preserve their receipt without inventing a UI event.
-    const registered = await registerPendingSessionToolCall(db, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      turnId: modelStream.run.activeTurnId,
-      executionGeneration: attempt.executionGeneration,
-      attemptId: input.attemptId,
-      modelToolOutputTruncationTokens: eventing.modelRunSettings.modelToolOutputTruncationTokens,
-      callId: pendingToolCall.callId,
-      callType: pendingToolCall.callType,
-      callItem: pendingToolCall.callItem as Record<string, unknown>,
-    });
-    if (!registered.accepted)
-      throw new TurnAttemptFencedError("turn attempt ended while recording an in-flight tool call");
-  }
-  // Its receipt and created event are committed: the call may run. A
-  // collected call runs once the response's usage commit carries it.
-  if (pendingToolCall) {
-    if (toolCallCollected) responseItems!.callIds.push(pendingToolCall.callId);
-    else modelStream.modelCallAdmission.toolCallDurable(pendingToolCall.callId);
-  }
-  if (responseItems && sdkEvent.type === "run_item_stream_event") responseItems.read(sdkEvent.item);
-  const videoAcceptance = completedToolCall
-    ? videoGenerationAcceptancesByCallId.get(completedToolCall.callId)
-    : undefined;
-  if (videoAcceptance && startVideoGenerationWorkflow) {
-    try {
-      await startVideoGenerationWorkflow({
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        operationId: videoAcceptance.operationId,
-      });
-    } catch (error) {
-      // The accepted operation and its exact output are durable together.
-      observability.warn("Video generation workflow start deferred", {
-        operationId: videoAcceptance.operationId,
-        errorClass: error instanceof Error ? error.name : "UnknownError",
-      });
-    }
-  }
-  // Structural tool-output events await their durable append before
-  // push returns. The complete result is now retained in the event
-  // row and pending-call recovery receipt, so release only our
-  // duplicate live SDK marker before a long turn accumulates it.
-  releaseMcpResultCustomDataFromSdkEvent(durableSdkEvent);
-  if (stableToolCallIdsToClear) {
-    if (!stableToolHistoryCommitted)
-      await historySink.reconcileConversationTruth({
-        requireDurable: true,
-        completedToolCallIds: stableToolCallIdsToClear,
-      });
-    if (completedCurrentToolBatch) {
-      modelStream.currentToolBatchCallIds = new Set<string>();
-      modelStream.currentToolBatchCompletedCallIds = new Set<string>();
-    }
-    for (const callId of stableToolCallIdsToClear) {
-      media.retainedSessionImageCallIds.delete(callId);
-      media.retainedSessionImageKindsByCallId.delete(callId);
-    }
-  }
-  if (newlyDurableToolCallId) {
-    // The exact call/result receipt and structural output event are now
-    // durable even when parallel SDK history is still non-monotonic.
-    // Release only this result owner's completed foreground ops. A
-    // missing/duplicate receipt cannot license new output collection;
-    // the complete-turn hook remains its later durability boundary.
-    await finalizeTurnOpStreamOps([newlyDurableToolCallId]);
-  }
+  await recordStreamEvent(modelStream, sdkEvent, durableSdkEvent, responseItems);
 }
 
 /** Waits for the response still settling, then records and publishes that the stream failed. */
