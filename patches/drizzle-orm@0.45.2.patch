@@ -1,0 +1,576 @@
+diff --git a/entity.js b/entity.js
+index d940b54e243fc7cc9046c5411e47781d37a2b451..a9e7821cc2f54072ecf2e360c4478071cd0b1969 100644
+--- a/entity.js
++++ b/entity.js
+@@ -1,5 +1,19 @@
+ const entityKind = Symbol.for("drizzle:entityKind");
+ const hasOwnEntityKind = Symbol.for("drizzle:hasOwnEntityKind");
++// Class -> the entity kinds it and its ancestors declare. Both are fixed once a
++// class exists, so the walk up the class chain is made once per class.
++const classKinds = new WeakMap();
++function kindsOf(cls) {
++  let kinds = classKinds.get(cls);
++  if (!kinds) {
++    kinds = new Set();
++    for (let c = cls; c; c = Object.getPrototypeOf(c)) {
++      if (entityKind in c) kinds.add(c[entityKind]);
++    }
++    classKinds.set(cls, kinds);
++  }
++  return kinds;
++}
+ function is(value, type) {
+   if (!value || typeof value !== "object") {
+     return false;
+@@ -12,16 +26,8 @@ function is(value, type) {
+       `Class "${type.name ?? "<unknown>"}" doesn't look like a Drizzle entity. If this is incorrect and the class is provided by Drizzle, please report this as a bug.`
+     );
+   }
+-  let cls = Object.getPrototypeOf(value).constructor;
+-  if (cls) {
+-    while (cls) {
+-      if (entityKind in cls && cls[entityKind] === type[entityKind]) {
+-        return true;
+-      }
+-      cls = Object.getPrototypeOf(cls);
+-    }
+-  }
+-  return false;
++  const cls = Object.getPrototypeOf(value).constructor;
++  return cls ? kindsOf(cls).has(type[entityKind]) : false;
+ }
+ export {
+   entityKind,
+diff --git a/pg-core/dialect.js b/pg-core/dialect.js
+index 31a019cc0a6bc67303a745fdf9ad613e8fbdcb5f..b778904c0eb11b8359ff59c3cf37b8395366f6b6 100644
+--- a/pg-core/dialect.js
++++ b/pg-core/dialect.js
+@@ -31,13 +31,15 @@ import {
+ } from "../sql/sql.js";
+ import { Subquery } from "../subquery.js";
+ import { getTableName, getTableUniqueName, Table } from "../table.js";
+-import { orderSelectedFields } from "../utils.js";
++import { isWholeTableFields, orderSelectedFields } from "../utils.js";
+ import { ViewBaseConfig } from "../view-common.js";
+ import { PgViewBase } from "./view-base.js";
+ class PgDialect {
+   static [entityKind] = "PgDialect";
+   /** @internal */
+   casing;
++  // The select list of a whole table, written once per table.
++  wholeTableSelections = /* @__PURE__ */ new WeakMap();
+   constructor(config) {
+     this.casing = new CasingCache(config?.casing);
+   }
+@@ -140,6 +142,14 @@ class PgDialect {
+    * If `isSingleTable` is true, then columns won't be prefixed with table name
+    */
+   buildSelection(fields, { isSingleTable = false } = {}) {
++    if (isSingleTable && isWholeTableFields(fields)) {
++      let selection = this.wholeTableSelections.get(fields);
++      if (!selection) {
++        selection = sql.raw(fields.map(({ field }) => this.escapeName(this.casing.getColumnCasing(field))).join(", "));
++        this.wholeTableSelections.set(fields, selection);
++      }
++      return selection;
++    }
+     const columnsLen = fields.length;
+     const chunks = fields.flatMap(({ field }, i) => {
+       const chunk = [];
+@@ -254,7 +264,7 @@ class PgDialect {
+     setOperators
+   }) {
+     const fieldsList = fieldsFlat ?? orderSelectedFields(fields);
+-    for (const f of fieldsList) {
++    if (!isWholeTableFields(fieldsList)) for (const f of fieldsList) {
+       if (is(f.field, Column) && getTableName(f.field.table) !== (is(table, Subquery) ? table._.alias : is(table, PgViewBase) ? table[ViewBaseConfig].name : is(table, SQL) ? void 0 : getTableName(table)) && !((table2) => joins?.some(
+         ({ alias }) => alias === (table2[Table.Symbol.IsAlias] ? getTableName(table2) : table2[Table.Symbol.BaseName])
+       ))(f.field.table)) {
+diff --git a/pg-core/query-builders/delete.js b/pg-core/query-builders/delete.js
+index 0c0e64a71318b3210c8ab343fba7dadcaeddbac7..76818090eaa3b08b0572bf53cdeb72d0a555884f 100644
+--- a/pg-core/query-builders/delete.js
++++ b/pg-core/query-builders/delete.js
+@@ -3,7 +3,7 @@ import { QueryPromise } from "../../query-promise.js";
+ import { SelectionProxyHandler } from "../../selection-proxy.js";
+ import { getTableName, Table } from "../../table.js";
+ import { tracer } from "../../tracing.js";
+-import { orderSelectedFields } from "../../utils.js";
++import { orderSelectedFields, wholeTableFields } from "../../utils.js";
+ import { extractUsedTable } from "../utils.js";
+ class PgDeleteBase extends QueryPromise {
+   constructor(table, session, dialect, withList) {
+@@ -50,7 +50,7 @@ class PgDeleteBase extends QueryPromise {
+   }
+   returning(fields = this.config.table[Table.Symbol.Columns]) {
+     this.config.returningFields = fields;
+-    this.config.returning = orderSelectedFields(fields);
++    this.config.returning = fields === this.config.table[Table.Symbol.Columns] ? wholeTableFields(this.config.table) : orderSelectedFields(fields);
+     return this;
+   }
+   /** @internal */
+diff --git a/pg-core/query-builders/insert.js b/pg-core/query-builders/insert.js
+index 60a8bb0d1c22b890bd8fbf4c85d5df41ca42444c..41ae9532d9eb9977b581b2c7529543394d616aee 100644
+--- a/pg-core/query-builders/insert.js
++++ b/pg-core/query-builders/insert.js
+@@ -4,7 +4,7 @@ import { SelectionProxyHandler } from "../../selection-proxy.js";
+ import { Param, SQL, sql } from "../../sql/sql.js";
+ import { Columns, getTableName, Table } from "../../table.js";
+ import { tracer } from "../../tracing.js";
+-import { haveSameKeys, mapUpdateSet, orderSelectedFields } from "../../utils.js";
++import { haveSameKeys, mapUpdateSet, orderSelectedFields, wholeTableFields } from "../../utils.js";
+ import { extractUsedTable } from "../utils.js";
+ import { QueryBuilder } from "./query-builder.js";
+ class PgInsertBuilder {
+@@ -72,7 +72,7 @@ class PgInsertBase extends QueryPromise {
+   cacheConfig;
+   returning(fields = this.config.table[Table.Symbol.Columns]) {
+     this.config.returningFields = fields;
+-    this.config.returning = orderSelectedFields(fields);
++    this.config.returning = fields === this.config.table[Table.Symbol.Columns] ? wholeTableFields(this.config.table) : orderSelectedFields(fields);
+     return this;
+   }
+   /**
+diff --git a/pg-core/query-builders/select.js b/pg-core/query-builders/select.js
+index 1af13437e6104f3c64a7d4a8e449a414e30711a9..6db2bfc7713a9f8fbf73d7c59b9992c127a549cd 100644
+--- a/pg-core/query-builders/select.js
++++ b/pg-core/query-builders/select.js
+@@ -13,7 +13,7 @@ import {
+   getTableLikeName,
+   haveSameKeys
+ } from "../../utils.js";
+-import { orderSelectedFields } from "../../utils.js";
++import { orderSelectedFields, wholeTableFields } from "../../utils.js";
+ import { ViewBaseConfig } from "../../view-common.js";
+ import { extractUsedTable } from "../utils.js";
+ class PgSelectBuilder {
+@@ -725,7 +725,12 @@ class PgSelectQueryBuilderBase extends TypedQueryBuilder {
+   }
+   /** @internal */
+   getSQL() {
+-    return this.dialect.buildSelectQuery(this.config);
++    return this.dialect.buildSelectQuery({ ...this.config, fieldsFlat: this.fieldsFlat() });
++  }
++  /** @internal */
++  fieldsFlat() {
++    const { table, fields, joins } = this.config;
++    return this.isPartialSelect || joins || !is(table, Table) ? orderSelectedFields(fields) : wholeTableFields(table);
+   }
+   toSQL() {
+     const { typings: _typings, ...rest } = this.dialect.sqlToQuery(this.getSQL());
+@@ -765,10 +770,9 @@ class PgSelectBase extends PgSelectQueryBuilderBase {
+     if (!session) {
+       throw new Error("Cannot execute a query on a query builder. Please use a database instance instead.");
+     }
+-    const { fields } = config;
+     return tracer.startActiveSpan("drizzle.prepareQuery", () => {
+-      const fieldsList = orderSelectedFields(fields);
+-      const query = session.prepareQuery(dialect.sqlToQuery(this.getSQL()), fieldsList, name, true, void 0, {
++      const fieldsList = this.fieldsFlat();
++      const query = session.prepareQuery(dialect.sqlToQuery(dialect.buildSelectQuery({ ...config, fieldsFlat: fieldsList })), fieldsList, name, true, void 0, {
+         type: "select",
+         tables: [...usedTables]
+       }, cacheConfig);
+diff --git a/pg-core/query-builders/update.js b/pg-core/query-builders/update.js
+index b2636f330aa2fd8c1adf1dacfd8a563cbb533076..6945e41def88f1da8f96eb73700f6012c61813ea 100644
+--- a/pg-core/query-builders/update.js
++++ b/pg-core/query-builders/update.js
+@@ -8,7 +8,8 @@ import { getTableName, Table } from "../../table.js";
+ import {
+   getTableLikeName,
+   mapUpdateSet,
+-  orderSelectedFields
++  orderSelectedFields,
++  wholeTableFields
+ } from "../../utils.js";
+ import { ViewBaseConfig } from "../../view-common.js";
+ import { extractUsedTable } from "../utils.js";
+@@ -157,6 +158,11 @@ class PgUpdateBase extends QueryPromise {
+     return this;
+   }
+   returning(fields) {
++    if (!fields && !this.config.from) {
++      this.config.returningFields = this.config.table[Table.Symbol.Columns];
++      this.config.returning = wholeTableFields(this.config.table);
++      return this;
++    }
+     if (!fields) {
+       fields = Object.assign({}, this.config.table[Table.Symbol.Columns]);
+       if (this.config.from) {
+diff --git a/sql/sql.js b/sql/sql.js
+index b5645d336dd04583b262b46b35bac635107fa133..92f999420e448b4d9c35bfb9ee817c3a5f70be19 100644
+--- a/sql/sql.js
++++ b/sql/sql.js
+@@ -11,19 +11,19 @@ class FakePrimitiveParam {
+ function isSQLWrapper(value) {
+   return value !== null && value !== void 0 && typeof value.getSQL === "function";
+ }
+-function mergeQueries(queries) {
+-  const result = { sql: "", params: [] };
+-  for (const query of queries) {
+-    result.sql += query.sql;
+-    result.params.push(...query.params);
+-    if (query.typings?.length) {
+-      if (!result.typings) {
+-        result.typings = [];
+-      }
+-      result.typings.push(...query.typings);
+-    }
++// What a chunk is depends only on its prototype, so it is worked out once per
++// prototype, in the order the writer has always tested it.
++const OTHER = 0, STRING = 1, NAME = 2, NESTED = 3, TABLE = 4, COLUMN = 5, VIEW = 6, PARAM = 7, PLACEHOLDER = 8, ALIASED = 9, SUBQUERY = 10;
++const chunkKinds = new WeakMap();
++function chunkKind(chunk) {
++  if (!chunk || typeof chunk !== "object") return OTHER;
++  const prototype = Object.getPrototypeOf(chunk);
++  let kind = chunkKinds.get(prototype);
++  if (kind === void 0) {
++    kind = is(chunk, StringChunk) ? STRING : is(chunk, Name) ? NAME : Array.isArray(chunk) ? OTHER : is(chunk, SQL) ? NESTED : is(chunk, Table) ? TABLE : is(chunk, Column) ? COLUMN : is(chunk, View) ? VIEW : is(chunk, Param) ? PARAM : is(chunk, Placeholder) ? PLACEHOLDER : is(chunk, SQL.Aliased) ? ALIASED : is(chunk, Subquery) ? SUBQUERY : OTHER;
++    chunkKinds.set(prototype, kind);
+   }
+-  return result;
++  return kind;
+ }
+ class StringChunk {
+   static [entityKind] = "StringChunk";
+@@ -39,7 +39,7 @@ class SQL {
+   constructor(queryChunks) {
+     this.queryChunks = queryChunks;
+     for (const chunk of queryChunks) {
+-      if (is(chunk, Table)) {
++      if (chunkKind(chunk) === TABLE) {
+         const schemaName = chunk[Table.Symbol.Schema];
+         this.usedTables.push(
+           schemaName === void 0 ? chunk[Table.Symbol.Name] : schemaName + "." + chunk[Table.Symbol.Name]
+@@ -68,127 +68,126 @@ class SQL {
+     });
+   }
+   buildQueryFromSourceParams(chunks, _config) {
+-    const config = Object.assign({}, _config, {
+-      inlineParams: _config.inlineParams || this.shouldInlineParams,
++    const query = { sql: "", params: [] };
++    this.writeChunks(query, chunks, {
++      ..._config,
+       paramStartIndex: _config.paramStartIndex || { value: 0 }
+-    });
+-    const {
+-      casing,
+-      escapeName,
+-      escapeParam,
+-      prepareTyping,
+-      inlineParams,
+-      paramStartIndex
+-    } = config;
+-    return mergeQueries(chunks.map((chunk) => {
+-      if (is(chunk, StringChunk)) {
+-        return { sql: chunk.value.join(""), params: [] };
+-      }
+-      if (is(chunk, Name)) {
+-        return { sql: escapeName(chunk.value), params: [] };
+-      }
+-      if (chunk === void 0) {
+-        return { sql: "", params: [] };
+-      }
+-      if (Array.isArray(chunk)) {
+-        const result = [new StringChunk("(")];
+-        for (const [i, p] of chunk.entries()) {
+-          result.push(p);
+-          if (i < chunk.length - 1) {
+-            result.push(new StringChunk(", "));
+-          }
+-        }
+-        result.push(new StringChunk(")"));
+-        return this.buildQueryFromSourceParams(result, config);
+-      }
+-      if (is(chunk, SQL)) {
+-        return this.buildQueryFromSourceParams(chunk.queryChunks, {
+-          ...config,
+-          inlineParams: inlineParams || chunk.shouldInlineParams
+-        });
+-      }
+-      if (is(chunk, Table)) {
++    }, _config.inlineParams || this.shouldInlineParams);
++    return query;
++  }
++  /** @internal */
++  writeChunks(query, chunks, config, inlineParams) {
++    for (const chunk of chunks) this.writeChunk(query, chunk, config, inlineParams);
++  }
++  /** @internal */
++  writeParam(query, param2, typing, config) {
++    query.sql += config.escapeParam(config.paramStartIndex.value++, param2);
++    query.params.push(param2);
++    (query.typings ??= []).push(typing);
++  }
++  /** @internal */
++  writeChunk(query, chunk, config, inlineParams) {
++    const { escapeName } = config;
++    switch (chunkKind(chunk)) {
++      case STRING:
++        query.sql += chunk.value.length === 1 ? chunk.value[0] ?? "" : chunk.value.join("");
++        return;
++      case NAME:
++        query.sql += escapeName(chunk.value);
++        return;
++      case NESTED:
++        this.writeChunks(query, chunk.queryChunks, config, inlineParams || chunk.shouldInlineParams);
++        return;
++      case TABLE: {
+         const schemaName = chunk[Table.Symbol.Schema];
+         const tableName = chunk[Table.Symbol.Name];
+-        return {
+-          sql: schemaName === void 0 || chunk[IsAlias] ? escapeName(tableName) : escapeName(schemaName) + "." + escapeName(tableName),
+-          params: []
+-        };
++        query.sql += schemaName === void 0 || chunk[IsAlias] ? escapeName(tableName) : escapeName(schemaName) + "." + escapeName(tableName);
++        return;
+       }
+-      if (is(chunk, Column)) {
+-        const columnName = casing.getColumnCasing(chunk);
+-        if (_config.invokeSource === "indexes") {
+-          return { sql: escapeName(columnName), params: [] };
++      case COLUMN: {
++        const columnName = config.casing.getColumnCasing(chunk);
++        if (config.invokeSource === "indexes") {
++          query.sql += escapeName(columnName);
++          return;
+         }
+-        const schemaName = chunk.table[Table.Symbol.Schema];
+-        return {
+-          sql: chunk.table[IsAlias] || schemaName === void 0 ? escapeName(chunk.table[Table.Symbol.Name]) + "." + escapeName(columnName) : escapeName(schemaName) + "." + escapeName(chunk.table[Table.Symbol.Name]) + "." + escapeName(columnName),
+-          params: []
+-        };
++        const table = chunk.table;
++        const schemaName = table[Table.Symbol.Schema];
++        query.sql += table[IsAlias] || schemaName === void 0 ? escapeName(table[Table.Symbol.Name]) + "." + escapeName(columnName) : escapeName(schemaName) + "." + escapeName(table[Table.Symbol.Name]) + "." + escapeName(columnName);
++        return;
+       }
+-      if (is(chunk, View)) {
++      case VIEW: {
+         const schemaName = chunk[ViewBaseConfig].schema;
+         const viewName = chunk[ViewBaseConfig].name;
+-        return {
+-          sql: schemaName === void 0 || chunk[ViewBaseConfig].isAlias ? escapeName(viewName) : escapeName(schemaName) + "." + escapeName(viewName),
+-          params: []
+-        };
++        query.sql += schemaName === void 0 || chunk[ViewBaseConfig].isAlias ? escapeName(viewName) : escapeName(schemaName) + "." + escapeName(viewName);
++        return;
+       }
+-      if (is(chunk, Param)) {
++      case PARAM: {
+         if (is(chunk.value, Placeholder)) {
+-          return { sql: escapeParam(paramStartIndex.value++, chunk), params: [chunk], typings: ["none"] };
++          this.writeParam(query, chunk, "none", config);
++          return;
+         }
+         const mappedValue = chunk.value === null ? null : chunk.encoder.mapToDriverValue(chunk.value);
+         if (is(mappedValue, SQL)) {
+-          return this.buildQueryFromSourceParams([mappedValue], config);
++          this.writeChunk(query, mappedValue, config, inlineParams);
++          return;
+         }
+         if (inlineParams) {
+-          return { sql: this.mapInlineParam(mappedValue, config), params: [] };
++          query.sql += this.mapInlineParam(mappedValue, config);
++          return;
+         }
+-        let typings = ["none"];
+-        if (prepareTyping) {
+-          typings = [prepareTyping(chunk.encoder)];
+-        }
+-        return { sql: escapeParam(paramStartIndex.value++, mappedValue), params: [mappedValue], typings };
+-      }
+-      if (is(chunk, Placeholder)) {
+-        return { sql: escapeParam(paramStartIndex.value++, chunk), params: [chunk], typings: ["none"] };
+-      }
+-      if (is(chunk, SQL.Aliased) && chunk.fieldAlias !== void 0) {
+-        return { sql: escapeName(chunk.fieldAlias), params: [] };
+-      }
+-      if (is(chunk, Subquery)) {
+-        if (chunk._.isWith) {
+-          return { sql: escapeName(chunk._.alias), params: [] };
+-        }
+-        return this.buildQueryFromSourceParams([
+-          new StringChunk("("),
+-          chunk._.sql,
+-          new StringChunk(") "),
+-          new Name(chunk._.alias)
+-        ], config);
++        this.writeParam(query, mappedValue, config.prepareTyping ? config.prepareTyping(chunk.encoder) : "none", config);
++        return;
+       }
+-      if (isPgEnum(chunk)) {
+-        if (chunk.schema) {
+-          return { sql: escapeName(chunk.schema) + "." + escapeName(chunk.enumName), params: [] };
++      case PLACEHOLDER:
++        this.writeParam(query, chunk, "none", config);
++        return;
++      case ALIASED:
++        if (chunk.fieldAlias !== void 0) {
++          query.sql += escapeName(chunk.fieldAlias);
++          return;
+         }
+-        return { sql: escapeName(chunk.enumName), params: [] };
+-      }
+-      if (isSQLWrapper(chunk)) {
+-        if (chunk.shouldOmitSQLParens?.()) {
+-          return this.buildQueryFromSourceParams([chunk.getSQL()], config);
++        break;
++      case SUBQUERY:
++        if (chunk._.isWith) {
++          query.sql += escapeName(chunk._.alias);
++          return;
+         }
+-        return this.buildQueryFromSourceParams([
+-          new StringChunk("("),
+-          chunk.getSQL(),
+-          new StringChunk(")")
+-        ], config);
++        query.sql += "(";
++        this.writeChunk(query, chunk._.sql, config, inlineParams);
++        query.sql += ") " + escapeName(chunk._.alias);
++        return;
++    }
++    if (chunk === void 0) {
++      return;
++    }
++    if (Array.isArray(chunk)) {
++      query.sql += "(";
++      for (let i = 0; i < chunk.length; i++) {
++        if (i > 0) query.sql += ", ";
++        this.writeChunk(query, chunk[i], config, inlineParams);
+       }
+-      if (inlineParams) {
+-        return { sql: this.mapInlineParam(chunk, config), params: [] };
++      query.sql += ")";
++      return;
++    }
++    if (isPgEnum(chunk)) {
++      query.sql += chunk.schema ? escapeName(chunk.schema) + "." + escapeName(chunk.enumName) : escapeName(chunk.enumName);
++      return;
++    }
++    if (isSQLWrapper(chunk)) {
++      if (chunk.shouldOmitSQLParens?.()) {
++        this.writeChunk(query, chunk.getSQL(), config, inlineParams);
++        return;
+       }
+-      return { sql: escapeParam(paramStartIndex.value++, chunk), params: [chunk], typings: ["none"] };
+-    }));
++      query.sql += "(";
++      this.writeChunk(query, chunk.getSQL(), config, inlineParams);
++      query.sql += ")";
++      return;
++    }
++    if (inlineParams) {
++      query.sql += this.mapInlineParam(chunk, config);
++      return;
++    }
++    this.writeParam(query, chunk, "none", config);
+   }
+   mapInlineParam(chunk, { escapeString }) {
+     if (chunk === null) {
+@@ -280,13 +279,21 @@ class Param {
+ function param(value, encoder) {
+   return new Param(value, encoder);
+ }
++// A template literal's text never changes, so every statement written with it
++// shares its chunks. Any other array may change.
++const templateChunks = new WeakMap();
+ function sql(strings, ...params) {
++  let texts = templateChunks.get(strings);
++  if (!texts) {
++    texts = strings.map((text) => new StringChunk(text));
++    if (strings.raw) templateChunks.set(strings, texts);
++  }
+   const queryChunks = [];
+   if (params.length > 0 || strings.length > 0 && strings[0] !== "") {
+-    queryChunks.push(new StringChunk(strings[0]));
++    queryChunks.push(texts[0]);
+   }
+-  for (const [paramIndex, param2] of params.entries()) {
+-    queryChunks.push(param2, new StringChunk(strings[paramIndex + 1]));
++  for (let i = 0; i < params.length; i++) {
++    queryChunks.push(params[i], texts[i + 1]);
+   }
+   return new SQL(queryChunks);
+ }
+diff --git a/utils.js b/utils.js
+index 898bdf8dfb1a6ad54b6dffa31eb4364353545e47..48e3cbfd2991103bc3cdbb177af6691024b1deed 100644
+--- a/utils.js
++++ b/utils.js
+@@ -4,22 +4,51 @@ import { Param, SQL, View } from "./sql/sql.js";
+ import { Subquery } from "./subquery.js";
+ import { getTableName, Table } from "./table.js";
+ import { ViewBaseConfig } from "./view-common.js";
++// How each field of a list is read back. The list is fixed once a query is
++// prepared, so its decoders are looked up once and not again for every row.
++const fieldDecoders = new WeakMap();
++function decodersOf(columns) {
++  let decoders = fieldDecoders.get(columns);
++  if (!decoders) {
++    decoders = columns.map(({ field }) => is(field, Column) ? field : is(field, SQL) ? field.decoder : is(field, Subquery) ? field._.sql.decoder : field.sql.decoder);
++    fieldDecoders.set(columns, decoders);
++  }
++  return decoders;
++}
++const wholeTables = new WeakMap();
++const wholeTableLists = new WeakSet();
++// Every column of a plain table, in order. Table definitions do not change, so
++// the list is shared; an aliased table makes its columns anew on every read.
++function wholeTableFields(table) {
++  if (table[Table.Symbol.IsAlias]) return orderSelectedFields(table[Table.Symbol.Columns]);
++  let list = wholeTables.get(table);
++  if (!list) {
++    list = orderSelectedFields(table[Table.Symbol.Columns]);
++    wholeTables.set(table, list);
++    wholeTableLists.add(list);
++  }
++  return list;
++}
++function isWholeTableFields(list) {
++  return wholeTableLists.has(list);
++}
+ function mapResultRow(columns, row, joinsNotNullableMap) {
++  const decoders = decodersOf(columns);
++  if (wholeTableLists.has(columns)) {
++    const flat = {};
++    for (let i = 0; i < columns.length; i++) {
++      const value = row[i];
++      flat[columns[i].path[0]] = value === null ? null : decoders[i].mapFromDriverValue(value);
++    }
++    return flat;
++  }
+   const nullifyMap = {};
+   const result = columns.reduce(
+     (result2, { path, field }, columnIndex) => {
+-      let decoder;
+-      if (is(field, Column)) {
+-        decoder = field;
+-      } else if (is(field, SQL)) {
+-        decoder = field.decoder;
+-      } else if (is(field, Subquery)) {
+-        decoder = field._.sql.decoder;
+-      } else {
+-        decoder = field.sql.decoder;
+-      }
++      const decoder = decoders[columnIndex];
+       let node = result2;
+-      for (const [pathChunkIndex, pathChunk] of path.entries()) {
++      for (let pathChunkIndex = 0; pathChunkIndex < path.length; pathChunkIndex++) {
++        const pathChunk = path[pathChunkIndex];
+         if (pathChunkIndex < path.length - 1) {
+           if (!(pathChunk in node)) {
+             node[pathChunk] = {};
+@@ -166,9 +195,11 @@ export {
+   getViewSelectedFields,
+   haveSameKeys,
+   isConfig,
++  isWholeTableFields,
+   mapResultRow,
+   mapUpdateSet,
+   orderSelectedFields,
+-  textDecoder
++  textDecoder,
++  wholeTableFields
+ };
+ //# sourceMappingURL=utils.js.map
+\ No newline at end of file

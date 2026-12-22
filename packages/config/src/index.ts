@@ -55,6 +55,7 @@ import {
   bedrockChatModelProfile,
   bedrockClaudeBaseModelId,
   bedrockDiscoveredModels,
+  bedrockModelsRevision,
   bedrockPriceMultiplier,
   bedrockProductModelId,
   bedrockProfileGeo,
@@ -214,6 +215,7 @@ import { createHash, X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { errorMessage, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
+import { derivedFromSettings } from "./settings-derived";
 
 /** Parsed settings JSON per parser, keyed by raw text (see memoizedSettingsJson). */
 const settingsJsonParseCaches = new Map<(raw: string) => unknown, Map<string, unknown>>();
@@ -7132,9 +7134,13 @@ function defaultGatewayCatalogModels(): GatewayCatalogModel[] {
   ].map((model) => GatewayCatalogModel.parse(model));
 }
 
+function parseGatewayCatalogModels(raw: string): GatewayCatalogModel[] {
+  return z.array(GatewayCatalogModel).parse(JSON.parse(raw));
+}
+
 function configuredGatewayCatalogModels(settings: Settings): GatewayCatalogModel[] {
   if (settings.resolvedGatewayModelsJson !== undefined) {
-    return z.array(GatewayCatalogModel).parse(JSON.parse(settings.resolvedGatewayModelsJson));
+    return memoizedSettingsJson(parseGatewayCatalogModels, settings.resolvedGatewayModelsJson);
   }
   const override = codeModeManagedModels(settings).gatewayModels;
   if (override) return override.map((model) => GatewayCatalogModel.parse(model));
@@ -7158,9 +7164,16 @@ export function configuredModelInputIdentities(settings: Settings): string[] {
   return configuredModels(settings).flatMap((model) => [model.id, ...model.aliases]);
 }
 
+function parseOpenRouterCatalogModels(raw: string): OpenRouterCatalogModel[] {
+  return z.array(OpenRouterCatalogModel).parse(JSON.parse(raw));
+}
+
 function configuredOpenRouterCatalogModels(settings: Settings): OpenRouterCatalogModel[] {
   if (settings.resolvedOpenRouterModelsJson !== undefined) {
-    return z.array(OpenRouterCatalogModel).parse(JSON.parse(settings.resolvedOpenRouterModelsJson));
+    return memoizedSettingsJson(
+      parseOpenRouterCatalogModels,
+      settings.resolvedOpenRouterModelsJson,
+    );
   }
   const override = codeModeManagedModels(settings).openrouterModels;
   if (override) return override.map((model) => OpenRouterCatalogModel.parse(model));
@@ -7190,6 +7203,10 @@ export function configuredOpenRouterOrganizationProductModelIds(settings: Settin
   return [];
 }
 
+function parseOpperCatalogModels(raw: string): OpperCatalogModel[] {
+  return z.array(OpperCatalogModel).parse(JSON.parse(raw));
+}
+
 /**
  * Deployment Opper membership. A resolved database catalog document is the
  * sole authority in database mode; OPENGENI_MANAGED_MODELS_JSON `opperModels`
@@ -7198,7 +7215,7 @@ export function configuredOpenRouterOrganizationProductModelIds(settings: Settin
  */
 function configuredOpperCatalogModels(settings: Settings): OpperCatalogModel[] {
   if (settings.resolvedOpperModelsJson !== undefined) {
-    return z.array(OpperCatalogModel).parse(JSON.parse(settings.resolvedOpperModelsJson));
+    return memoizedSettingsJson(parseOpperCatalogModels, settings.resolvedOpperModelsJson);
   }
   const override = codeModeManagedModels(settings).opperModels;
   if (override) return override.map((model) => OpperCatalogModel.parse(model));
@@ -13017,6 +13034,10 @@ export function configuredProviders(
   return [builtin, ...registry];
 }
 
+function parseCodexCatalogModels(raw: string): z.infer<typeof CodexCatalogModelSchema>[] {
+  return z.array(CodexCatalogModelSchema).parse(JSON.parse(raw));
+}
+
 /**
  * Pure catalog overlay for a workspace whose existing Codex connection seam
  * reports ready. This describes product/provider identity only; it does not
@@ -13026,9 +13047,7 @@ export function configuredProviders(
 /** Exact upstream slugs of the active Codex catalog (or the built-in fallback list). */
 export function codexUpstreamModelSlugs(settings: Settings): string[] {
   if (settings.resolvedCodexModelsJson === undefined) return [...CODEX_FALLBACK_MODEL_SLUGS];
-  return z
-    .array(CodexCatalogModelSchema)
-    .parse(JSON.parse(settings.resolvedCodexModelsJson))
+  return memoizedSettingsJson(parseCodexCatalogModels, settings.resolvedCodexModelsJson)
     .filter((model) => !model.retired)
     .map((model) => model.upstreamModelId);
 }
@@ -13041,9 +13060,7 @@ export function withCodexCatalogProvider(settings: Settings): Settings {
   const catalogModels =
     settings.resolvedCodexModelsJson === undefined
       ? undefined
-      : z
-          .array(CodexCatalogModelSchema)
-          .parse(JSON.parse(settings.resolvedCodexModelsJson))
+      : memoizedSettingsJson(parseCodexCatalogModels, settings.resolvedCodexModelsJson)
           .filter((model) => !model.retired)
           .map(({ retired: _retired, ...model }) => model);
   if (catalogModels?.length === 0) return settings;
@@ -13408,10 +13425,10 @@ function policyPredecessorGraph(settings: Settings): PolicyPredecessorGraph {
  */
 function policySuccessionSettings(settings: Settings): Settings {
   if (settings.resolvedCodexModelsJson === undefined) return withCodexCatalogProvider(settings);
-  const codexModels = z
-    .array(CodexCatalogModelSchema)
-    .parse(JSON.parse(settings.resolvedCodexModelsJson))
-    .map((model) => ({ ...model, retired: false }));
+  const codexModels = memoizedSettingsJson(
+    parseCodexCatalogModels,
+    settings.resolvedCodexModelsJson,
+  ).map((model) => ({ ...model, retired: false }));
   return withCodexCatalogProvider({
     ...settings,
     modelProvidersJson: JSON.stringify(
@@ -13591,13 +13608,13 @@ function assertUniqueModelIdentities(models: ConfiguredModel[]): void {
  * default false), with the default model moved first. An id declared by two
  * providers is an error (assertUniqueModelIdentities), never a silent choice.
  */
-export function configuredModels(
-  settings: Settings,
-  source: NodeJS.ProcessEnv = process.env,
-): ConfiguredModel[] {
+export const configuredModels: (settings: Settings) => readonly ConfiguredModel[] =
+  derivedFromSettings(deriveConfiguredModels, bedrockModelsRevision);
+
+function deriveConfiguredModels(settings: Settings): ConfiguredModel[] {
   const builtinId = builtinProviderId(settings);
   const builtinLabel = builtinProviderLabel(settings);
-  const providers = configuredProviders(settings, source);
+  const providers = configuredProviders(settings);
   const providerById = new Map(providers.map((provider) => [provider.id, provider]));
   const pricingSchedules = configuredModelPricingSchedules(settings);
   // The built-in (OpenAI/Azure) provider must NEVER claim a registry-namespaced
@@ -13811,9 +13828,7 @@ export function configuredAllowedModels(settings: Settings): string[] {
 export function isModelAvailableForNewSelection(settings: Settings, modelId: string): boolean {
   if (!modelId.startsWith(CODEX_MODEL_ID_PREFIX) || settings.resolvedCodexModelsJson === undefined)
     return true;
-  const models = z
-    .array(CodexCatalogModelSchema)
-    .parse(JSON.parse(settings.resolvedCodexModelsJson));
+  const models = memoizedSettingsJson(parseCodexCatalogModels, settings.resolvedCodexModelsJson);
   // A redirected id is an alias of its successor, so it follows that model.
   const model =
     models.find((candidate) => candidate.id === modelId) ??
@@ -13837,7 +13852,7 @@ export function settingsForAcceptedSubscriptionTurn(
   const models =
     settings.resolvedCodexModelsJson === undefined
       ? []
-      : z.array(CodexCatalogModelSchema).parse(JSON.parse(settings.resolvedCodexModelsJson));
+      : memoizedSettingsJson(parseCodexCatalogModels, settings.resolvedCodexModelsJson);
   const retained = models.find((model) => model.id === parsed.productModelId && model.retired);
   if (!retained) {
     assertTurnExecutionPolicyMatchesConfigV1(settings, parsed, expected);
@@ -13890,7 +13905,7 @@ export function resolveModelProvider(
   settings: Settings,
   modelId: string,
 ): { provider: ResolvedModelProvider; model: ConfiguredModel } | undefined {
-  // Canonical ids take precedence over aliases within one freshly built catalog.
+  // Canonical ids take precedence over aliases.
   const models = configuredModels(settings);
   const model =
     models.find((candidate) => candidate.id === modelId) ??
@@ -13904,7 +13919,8 @@ export function resolveModelProvider(
   if (!provider) {
     return undefined;
   }
-  return { provider, model };
+  // The catalog is shared; the caller gets a model of its own.
+  return { provider, model: copyPlainData(model, new Map(), false) as ConfiguredModel };
 }
 
 export type ResolveTurnExecutionPolicyV1Input = {
@@ -14459,6 +14475,9 @@ function scaledModelPricingSchedule(
   };
 }
 
+/** Prices by model id, shared by every caller of the same settings. */
+type ModelPricingSchedules = Readonly<Record<string, ModelPricingScheduleV1>>;
+
 /**
  * Re-prices the Azure-served models of `schedules` whose rate is a catalogue
  * model's Global Standard rate at the rate of the deployment type that serves
@@ -14474,7 +14493,7 @@ function scaledModelPricingSchedule(
  */
 function withAzureDeploymentPricing(
   settings: Settings,
-  schedules: Record<string, ModelPricingScheduleV1>,
+  schedules: ModelPricingSchedules,
   catalogueBasis: (model: ConfiguredModel) => AzureCatalogueBasis | null,
 ): Record<string, ModelPricingScheduleV1> {
   const azureProviders = new Set(
@@ -14482,7 +14501,7 @@ function withAzureDeploymentPricing(
       .filter((provider) => provider.wireProfile === "azure-openai")
       .map((provider) => provider.id),
   );
-  if (azureProviders.size === 0) return schedules;
+  if (azureProviders.size === 0) return { ...schedules };
   const served = { ...schedules };
   for (const model of configuredModels(settings)) {
     if (!azureProviders.has(model.providerId)) continue;
@@ -14515,7 +14534,10 @@ function registryModelsById(
  * `azureDeploymentPriceBps`). `configuredModelPricingSchedules` stays the
  * catalogue/definition view.
  */
-export function servedModelPricingSchedules(
+export const servedModelPricingSchedules: (settings: Settings) => ModelPricingSchedules =
+  derivedFromSettings(deriveServedModelPricingSchedules, bedrockModelsRevision);
+
+function deriveServedModelPricingSchedules(
   settings: Settings,
 ): Record<string, ModelPricingScheduleV1> {
   const schedules = configuredModelPricingSchedules(settings);
@@ -14533,7 +14555,10 @@ export function servedModelPricingSchedules(
  * OPENGENI_MODEL_PRICING_JSON. Explicit entries may be legacy flat prices or a
  * complete schedule, and always replace the lower-precedence schedule.
  */
-export function configuredModelPricingSchedules(
+export const configuredModelPricingSchedules: (settings: Settings) => ModelPricingSchedules =
+  derivedFromSettings(deriveConfiguredModelPricingSchedules, bedrockModelsRevision);
+
+function deriveConfiguredModelPricingSchedules(
   settings: Settings,
 ): Record<string, ModelPricingScheduleV1> {
   const defaults = Object.fromEntries(
@@ -14590,10 +14615,13 @@ export function configuredModelPricingSchedules(
  * an accepted turn's frozen execution-definition hash or payer classification.
  * Inline registry and explicit product-ID prices always win over projections.
  */
-export function configuredModelListPricingSchedules(
+export const configuredModelListPricingSchedules: (settings: Settings) => ModelPricingSchedules =
+  derivedFromSettings(deriveConfiguredModelListPricingSchedules, bedrockModelsRevision);
+
+function deriveConfiguredModelListPricingSchedules(
   settings: Settings,
 ): Record<string, ModelPricingScheduleV1> {
-  const prices = configuredModelPricingSchedules(settings);
+  const prices = { ...configuredModelPricingSchedules(settings) };
   const configured = Object.fromEntries(
     Object.entries(parseModelPricingJson(settings.modelPricingJson)).map(([model, pricing]) => [
       model,
@@ -15337,12 +15365,10 @@ export function calculateModelListUsageCostSnapshot(
         costs.cacheWrite =
           Math.ceil((fiveMinute * native.publishedRates.fiveMinute) / 1_000_000) +
           Math.ceil((oneHour * native.publishedRates.oneHour) / 1_000_000);
-      } else if (
-        !(
-          (native.declaredTtl === "5m" && oneHour === 0) ||
-          (native.declaredTtl === "1h" && fiveMinute === 0)
-        )
-      ) {
+      } else if (!(
+        (native.declaredTtl === "5m" && oneHour === 0) ||
+        (native.declaredTtl === "1h" && fiveMinute === 0)
+      )) {
         // A single explicit override cannot establish two different TTL prices.
         return unknown;
       }
@@ -18744,7 +18770,7 @@ export function validateModelCatalogSettings(
      */
     refuseInvalidModelDefinitions?: boolean;
   } = {},
-): ConfiguredModel[] {
+): readonly ConfiguredModel[] {
   const costPolicy = configuredModelCostPolicy(settings);
   const notes = configuredModelNotes(settings);
   const registryProviders = parseModelProvidersJson(settings.modelProvidersJson);
@@ -18837,7 +18863,7 @@ export function validateModelCatalogSettings(
   // Materialize the normalized catalog at boot so canonical product ids,
   // aliases, definition digests, and capability/pricing normalization are
   // validated even when managed billing is disabled.
-  const models = configuredModels(settings, source);
+  const models = configuredModels(settings);
   // Reading skips an invalid live definition with a warning (the compiled
   // one stays). A catalog write that carries one is refused, and so is
   // OPENGENI_MANAGED_MODELS_JSON in code mode: the operator wrote it for
@@ -18852,7 +18878,7 @@ export function validateModelCatalogSettings(
       ),
     );
   if (refuseInvalidModelDefinitions && definedLive) {
-    const definitionProblems = modelDefinitionProblems(settings, source);
+    const definitionProblems = modelDefinitionProblems(settings);
     if (definitionProblems.length > 0)
       throw new Error(`Invalid live model definitions: ${definitionProblems.join("; ")}`);
   }
@@ -18871,7 +18897,7 @@ export function validateModelCatalogSettings(
     }
   }
   const defaultCatalogModels =
-    defaultCatalogSettings === settings ? models : configuredModels(defaultCatalogSettings, source);
+    defaultCatalogSettings === settings ? models : configuredModels(defaultCatalogSettings);
   if (models.length === 0 && defaultCatalogModels.length === 0) {
     throw new Error("The resolved model catalog contains no executable models");
   }
@@ -18911,9 +18937,10 @@ export function validateModelCatalogSettings(
   );
   const noteProductIds = new Set(models.map((model) => model.id));
   if (settings.resolvedCodexModelsJson !== undefined) {
-    for (const model of z
-      .array(CodexCatalogModelSchema)
-      .parse(JSON.parse(settings.resolvedCodexModelsJson))) {
+    for (const model of memoizedSettingsJson(
+      parseCodexCatalogModels,
+      settings.resolvedCodexModelsJson,
+    )) {
       noteProductIds.add(model.id);
     }
   }
@@ -19949,15 +19976,13 @@ let liveDefinitionProblemSink: string[] | null = null;
  * connection may add that model later). Catalog upserts and boot refuse a
  * catalog with any.
  */
-export function modelDefinitionProblems(
-  settings: Settings,
-  source: NodeJS.ProcessEnv = process.env,
-): string[] {
+export function modelDefinitionProblems(settings: Settings): string[] {
   const problems: string[] = [];
   const previous = liveDefinitionProblemSink;
   liveDefinitionProblemSink = problems;
   try {
-    configuredModels(settings, source);
+    // Not the shared catalog: only building it reports what it leaves out.
+    deriveConfiguredModels(settings);
   } finally {
     liveDefinitionProblemSink = previous;
   }
@@ -20092,7 +20117,8 @@ function catalogRouteDefinitionProblems(
   liveDefinitionProblemSink = problems;
   let added: string[];
   try {
-    added = configuredModels(candidate)
+    // Built here for the same reason as in modelDefinitionProblems.
+    added = deriveConfiguredModels(candidate)
       .map((configured) => configured.id)
       .filter((id) => !existing.has(id));
   } finally {
