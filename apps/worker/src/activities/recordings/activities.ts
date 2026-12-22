@@ -286,10 +286,55 @@ function activityContext(): Context | null {
   }
 }
 
-export function createRecordingActivities(
-  services: () => Promise<ControlActivityServices>,
-  options: RecordingActivityOptions = {},
-) {
+/**
+ * Delete a meeting's speaker scans once its transcript is settled, made or
+ * failed: the scans have served their purpose, and kept they would only
+ * store voice features beside the audio. A later re-run goes through the
+ * audio afresh.
+ */
+async function dropSpeakerScans(
+  storage: ObjectStorage | null | undefined,
+  recording: {
+    workspaceId: string;
+    recordingId: string;
+    purpose: string;
+    tracks: ReadonlyArray<{ trackNumber: number; kind: string }>;
+  },
+): Promise<void> {
+  if (!storage || recording.purpose !== "meeting") return;
+  await Promise.all(
+    recording.tracks
+      .filter((track) => track.kind !== "video")
+      .map((track) =>
+        storage
+          .deleteObject(
+            recordingSpeakerScanObjectKey({
+              workspaceId: recording.workspaceId,
+              recordingId: recording.recordingId,
+              trackNumber: track.trackNumber,
+            }),
+          )
+          .catch(() => undefined),
+      ),
+  );
+}
+
+/** Where a track's kept audio is stored, in the current kept format. */
+function keptTrackObjectKey(input: {
+  actor: { workspaceId: string };
+  recordingId: string;
+  trackNumber: number;
+}): string {
+  return recordingPreparedTrackObjectKey({
+    workspaceId: input.actor.workspaceId,
+    recordingId: input.recordingId,
+    trackNumber: input.trackNumber,
+    extension: `${KEPT_AUDIO_REVISION}.${ARCHIVAL_AUDIO_FORMAT.extension}`,
+  });
+}
+
+/** What the recording activities work with, as this deployment has it: speech-to-text, billing, the speaker and alignment models, and the running activity's heartbeat and cancellation. */
+function createRecordingProviders({ options }: { options: RecordingActivityOptions }) {
   const loadApiKey = options.loadApiKey ?? loadRecordingProviderApiKey;
   let deploymentMemo: { settings: Settings; deployment: SpeechToTextDeployment } | null = null;
   /** The deployment's speech-to-text providers, the same ones the API offers. */
@@ -367,39 +412,710 @@ export function createRecordingActivities(
     options.cancellationSignal
       ? options.cancellationSignal()
       : activityContext()?.cancellationSignal;
+  return {
+    deploymentFor,
+    billingFor,
+    diarizerFor,
+    alignerFor,
+    speakerModels,
+    dictationFor,
+    heartbeat,
+    cancellation,
+  };
+}
+
+export type RecordingProviders = ReturnType<typeof createRecordingProviders>;
+
+/** A meeting track's one kept audio file, made from its uploaded pieces and replacing them. */
+function createKeptTrackAudio({ heartbeat }: { heartbeat: RecordingProviders["heartbeat"] }) {
+  /**
+   * The track's kept file (`objectKey`) is stored and recorded: delete its
+   * uploaded pieces, then note that they are gone. Deleting a missing object
+   * succeeds, so a stop between the two only repeats the deletes next time.
+   * The chunk rows stay; they place the track on the recording's timeline.
+   */
+  async function deleteTrackChunkObjects(input: {
+    db: Database;
+    objectStorage: ObjectStorage;
+    actor: { workspaceId: string; subjectId: string };
+    recordingId: string;
+    trackNumber: number;
+    objectKey: string;
+  }): Promise<number> {
+    const track = {
+      ...input.actor,
+      recordingId: input.recordingId,
+      trackNumber: input.trackNumber,
+    };
+    const chunks = await listRecordingChunks(input.db, track);
+    const prefix = `workspaces/${input.actor.workspaceId}/recordings/${input.recordingId}/`;
+    let deleted = 0;
+    for (const chunk of chunks) {
+      if (!chunk.objectKey.startsWith(prefix)) continue;
+      await input.objectStorage.deleteObject(chunk.objectKey);
+      deleted += 1;
+      if (deleted % 100 === 0) heartbeat({ phase: "compacting", deleted });
+    }
+    await markRecordingTrackChunkObjectsDeleted(input.db, {
+      ...track,
+      objectKey: input.objectKey,
+    });
+    return deleted;
+  }
 
   /**
-   * Delete a meeting's speaker scans once its transcript is settled, made or
-   * failed: the scans have served their purpose, and kept they would only
-   * store voice features beside the audio. A later re-run goes through the
-   * audio afresh.
+   * The track's kept audio when it is already in the current kept format,
+   * deleting uploaded pieces an earlier attempt left unless `keepChunks`;
+   * null otherwise.
    */
-  async function dropSpeakerScans(
-    storage: ObjectStorage | null | undefined,
-    recording: {
-      workspaceId: string;
-      recordingId: string;
-      purpose: string;
-      tracks: ReadonlyArray<{ trackNumber: number; kind: string }>;
-    },
-  ): Promise<void> {
-    if (!storage || recording.purpose !== "meeting") return;
-    await Promise.all(
-      recording.tracks
-        .filter((track) => track.kind !== "video")
-        .map((track) =>
-          storage
-            .deleteObject(
-              recordingSpeakerScanObjectKey({
-                workspaceId: recording.workspaceId,
-                recordingId: recording.recordingId,
-                trackNumber: track.trackNumber,
-              }),
-            )
-            .catch(() => undefined),
-        ),
-    );
+  async function currentKeptTrackAudio(input: {
+    db: Database;
+    objectStorage: ObjectStorage;
+    actor: { workspaceId: string; subjectId: string };
+    recordingId: string;
+    trackNumber: number;
+    keepChunks?: boolean | undefined;
+  }): Promise<Uint8Array | null> {
+    const objectKey = keptTrackObjectKey(input);
+    const existing = await getRecordingTrackPreparedObject(input.db, {
+      ...input.actor,
+      recordingId: input.recordingId,
+      trackNumber: input.trackNumber,
+    });
+    if (existing?.objectKey !== objectKey) return null;
+    const stored = await input.objectStorage.getObjectBytes(existing.objectKey);
+    if (!stored || stored.bytes.byteLength !== existing.bytes) return null;
+    if (!existing.chunkObjectsDeleted && !input.keepChunks) {
+      await deleteTrackChunkObjects({ ...input, objectKey });
+    }
+    return stored.bytes;
   }
+
+  /**
+   * The track's prepared file. A meeting's is its kept audio
+   * (`ARCHIVAL_AUDIO_FORMAT`): reused when an earlier version made it,
+   * otherwise built from the uploaded pieces, or from the old kept file once
+   * those are gone, and stored for playback and re-runs. Once it is stored
+   * the uploaded pieces are deleted, so a meeting keeps one compact file per
+   * track.
+   *
+   * Without `store` it is only built, in the source's codec: a dictation's
+   * text is waited for, its audio is never played back here, and the
+   * dictation is deleted soon after, so a slow or busy object store doesn't
+   * hold up the text.
+   */
+  async function preparedTrackAudio(input: {
+    db: Database;
+    objectStorage: ObjectStorage;
+    settings: Settings;
+    actor: { workspaceId: string; subjectId: string };
+    recordingId: string;
+    trackNumber: number;
+    mimeType: string;
+    chunks: ReadonlyArray<{
+      chunkNumber: number;
+      startMilliseconds: number;
+      durationMilliseconds: number;
+      objectKey: string;
+    }>;
+    offsetMilliseconds: number;
+    knownDurationMilliseconds: number;
+    signal: AbortSignal | undefined;
+    store: boolean;
+    /** Chunks already read for this track, by number; read ones are added. */
+    chunkBytes?: Map<number, Uint8Array> | undefined;
+    /** Leave the uploaded pieces; whoever asked deletes them later. */
+    keepChunks?: boolean | undefined;
+  }): Promise<{
+    bytes: Uint8Array;
+    mimeType: string;
+    extension: string;
+    durationMilliseconds: number;
+    /** Bytes this call wrote to storage: 0 when an earlier version's file was reused. */
+    storedBytes: number;
+  }> {
+    const container = recordingAudioContainer(input.mimeType);
+    if (!container) throw new PermanentRecordingFailure("invalid_audio");
+    const fromChunks = (format = preparedAudioFormat(container)) =>
+      prepareRecordingTrackAudio({
+        chunks: input.chunks,
+        mimeType: input.mimeType,
+        format,
+        ffmpegPath: input.settings.voiceInputFfmpegPath,
+        signal: input.signal,
+        onProgress: () => heartbeat({ phase: "preparing", trackNumber: input.trackNumber }),
+        readChunk: (chunk) => readTrackChunk(input.objectStorage, chunk, input.chunkBytes),
+      });
+    if (!input.store) {
+      heartbeat({ phase: "preparing", trackNumber: input.trackNumber });
+      return { ...(await fromChunks()), storedBytes: 0 };
+    }
+    const format = ARCHIVAL_AUDIO_FORMAT;
+    const track = {
+      ...input.actor,
+      recordingId: input.recordingId,
+      trackNumber: input.trackNumber,
+    };
+    const objectKey = keptTrackObjectKey(input);
+    const current = await currentKeptTrackAudio(input);
+    if (current) {
+      return {
+        bytes: current,
+        mimeType: format.mimeType,
+        extension: format.extension,
+        durationMilliseconds: input.knownDurationMilliseconds,
+        storedBytes: 0,
+      };
+    }
+    const existing = await getRecordingTrackPreparedObject(input.db, track);
+    heartbeat({ phase: "preparing", trackNumber: input.trackNumber });
+    /** The old kept file, written again in the kept format, when the pieces are gone. */
+    const fromKept = async (kept: { objectKey: string }) => {
+      const stored = await input.objectStorage.getObjectBytes(kept.objectKey);
+      if (!stored) {
+        throw new RecordingAudioError(
+          `Track ${input.trackNumber}'s kept audio is missing`,
+          "missing_chunk",
+        );
+      }
+      const transcoded = await transcodeRecordingAudio({
+        audio: {
+          bytes: stored.bytes,
+          extension: kept.objectKey.split(".").at(-1) ?? "webm",
+        },
+        format,
+        ffmpegPath: input.settings.voiceInputFfmpegPath,
+        signal: input.signal,
+      });
+      return {
+        ...transcoded,
+        durationMilliseconds: transcoded.durationMilliseconds ?? input.knownDurationMilliseconds,
+      };
+    };
+    let prepared: {
+      bytes: Uint8Array;
+      mimeType: string;
+      extension: string;
+      durationMilliseconds: number;
+    };
+    // A kept file already on the recording's timeline is written again from
+    // itself: one read instead of every piece. Files made before tracks kept
+    // their timeline closed up the capture's holes, so those are built again
+    // from the pieces while they are kept.
+    const keptName = existing?.objectKey.split("/").at(-1) ?? "";
+    const onTimeline =
+      existing !== null &&
+      (existing.chunkObjectsDeleted ||
+        TIMELINE_KEPT_REVISIONS.some((revision) =>
+          keptName.startsWith(`track-${input.trackNumber}.${revision}.`),
+        ));
+    if (existing && onTimeline) {
+      try {
+        prepared = await fromKept(existing);
+      } catch (error) {
+        if (
+          existing.chunkObjectsDeleted ||
+          !(error instanceof RecordingAudioError) ||
+          error.code !== "missing_chunk"
+        )
+          throw error;
+        prepared = await fromChunks(format);
+      }
+    } else {
+      try {
+        prepared = await fromChunks(format);
+      } catch (error) {
+        // Another worker kept the track compact meanwhile and deleted the pieces.
+        if (!(error instanceof RecordingAudioError) || error.code !== "missing_chunk") throw error;
+        const now = await getRecordingTrackPreparedObject(input.db, track);
+        if (!now?.chunkObjectsDeleted) throw error;
+        prepared = await fromKept(now);
+      }
+    }
+    await input.objectStorage.putObject({
+      key: objectKey,
+      contentType: prepared.mimeType,
+      body: prepared.bytes,
+      sha256: createHash("sha256").update(prepared.bytes).digest("hex"),
+    });
+    try {
+      await setRecordingTrackPrepared(input.db, {
+        ...track,
+        objectKey,
+        bytes: prepared.bytes.byteLength,
+        durationMilliseconds: input.offsetMilliseconds + prepared.durationMilliseconds,
+      });
+    } catch (error) {
+      // Deleted meanwhile: its deletion listed keys before this one existed.
+      if (error instanceof RecordingNotFoundError)
+        await input.objectStorage.deleteObject(objectKey);
+      throw error;
+    }
+    // The file this one replaces, made under an older name.
+    if (existing && existing.objectKey !== objectKey) {
+      await input.objectStorage.deleteObject(existing.objectKey).catch(() => undefined);
+    }
+    if (!input.keepChunks) await deleteTrackChunkObjects({ ...input, objectKey });
+    return { ...prepared, storedBytes: prepared.bytes.byteLength };
+  }
+  return { deleteTrackChunkObjects, preparedTrackAudio };
+}
+
+export type KeptTrackAudio = ReturnType<typeof createKeptTrackAudio>;
+
+/** The speaker scan a meeting gets while it is still being recorded. */
+function createSpeakerScan({
+  services,
+  options,
+  diarizerFor,
+  speakerModels,
+  heartbeat,
+  cancellation,
+}: {
+  services: () => Promise<ControlActivityServices>;
+  options: RecordingActivityOptions;
+  diarizerFor: RecordingProviders["diarizerFor"];
+  speakerModels: RecordingProviders["speakerModels"];
+  heartbeat: RecordingProviders["heartbeat"];
+  cancellation: RecordingProviders["cancellation"];
+}) {
+  /**
+   * Tell the speakers apart in a meeting's audio while it is still being
+   * recorded, so after it ends only the last minutes are left to go through.
+   * Each audio track's scan so far (the model's state and what it found)
+   * is kept beside its audio, and the next scan and the final transcript
+   * carry on from it. `again` is false once
+   * there is nothing more to do: the meeting ended, it never uses our
+   * diarizer, or no audio has arrived for a long while. While this worker
+   * is still fetching the speaker models it scans nothing but asks again.
+   */
+  async function scanRecordingSpeakers(input: RecordingWorkInput): Promise<{ again: boolean }> {
+    // Nobody waits for a scan: it runs below the transcript being made of
+    // a meeting that ended, never beside it at the same priority.
+    return await inBackground(() => scanRecordingSpeakersNow(input));
+  }
+
+  async function scanRecordingSpeakersNow(input: RecordingWorkInput): Promise<{ again: boolean }> {
+    const { db, objectStorage, settings, observability } = await services();
+    const diarizer = diarizerFor(settings);
+    const fetching = !diarizer && speakerModels.pending();
+    if (!objectStorage || (!diarizer?.scan && !fetching)) return { again: false };
+    const actor = { workspaceId: input.workspaceId, subjectId: input.ownerSubjectId };
+    const recording = await getRecording(db, { ...actor, recordingId: input.recordingId }).catch(
+      (error: unknown) => {
+        if (error instanceof RecordingNotFoundError) return null;
+        throw error;
+      },
+    );
+    if (!recording || recording.purpose !== "meeting" || recording.state !== "capturing") {
+      return { again: false };
+    }
+    // The meeting ending stops a scan in progress: the final transcript goes
+    // through what is left itself, so the scan would only compete with it.
+    const ended = new AbortController();
+    const stillCapturing = async () =>
+      await getRecording(db, { ...actor, recordingId: input.recordingId }).then(
+        (current) => current.state === "capturing",
+        (error: unknown) => !(error instanceof RecordingNotFoundError),
+      );
+    const watch = setInterval(() => {
+      void stillCapturing().then((capturing) => {
+        if (!capturing) ended.abort();
+      });
+    }, options.speakerScanStateCheckMilliseconds ?? SPEAKER_SCAN_STATE_CHECK_MILLISECONDS);
+    const stopped = cancellation();
+    const signal = stopped ? AbortSignal.any([stopped, ended.signal]) : ended.signal;
+    const { tracks, startedAt } = recording;
+    // Each track's audio so far is decoded to a file, not into memory.
+    const scanAudioFiles = recordingAudioDirectory();
+    const scanTracks = async (): Promise<{ again: boolean }> => {
+      let lastArrival = 0;
+      for (const track of tracks) {
+        if (track.kind === "video") continue;
+        const chunks = await listRecordingChunks(db, {
+          ...actor,
+          recordingId: input.recordingId,
+          trackNumber: track.trackNumber,
+        });
+        // The audio from the first chunk up to the first one not uploaded yet.
+        const contiguous: typeof chunks = [];
+        for (const chunk of chunks) {
+          if (chunk.state !== "uploaded" || chunk.chunkNumber !== contiguous.length) break;
+          contiguous.push(chunk);
+        }
+        for (const chunk of chunks) {
+          lastArrival = Math.max(lastArrival, (chunk.uploadedAt ?? chunk.createdAt).getTime());
+        }
+        // Still fetching the models: only note when audio last arrived.
+        if (contiguous.length === 0 || !diarizer?.scan) continue;
+        const first = contiguous[0]!;
+        const last = contiguous[contiguous.length - 1]!;
+        const audioMilliseconds =
+          last.startMilliseconds + last.durationMilliseconds - first.startMilliseconds;
+        const key = recordingSpeakerScanObjectKey({
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          trackNumber: track.trackNumber,
+        });
+        const previous = (await objectStorage.getObjectBytes(key))?.bytes ?? null;
+        const scannedMilliseconds = previous ? speakerScanMilliseconds(previous) : 0;
+        if (!speakerScanDue({ audioMilliseconds, scannedMilliseconds })) continue;
+        const started = performance.now();
+        heartbeat({ phase: "scanning", trackNumber: track.trackNumber });
+        const audio = await prepareRecordingTrackAudioFile({
+          chunks: contiguous,
+          mimeType: track.mimeType,
+          // Decoded only: re-encoding an hour of audio for each scan took most
+          // of a minute, and the speaker models hear 16 kHz PCM anyway.
+          format: SPEECH_PCM_FORMAT,
+          ffmpegPath: settings.voiceInputFfmpegPath,
+          path: join(
+            await scanAudioFiles.path(),
+            `track-${track.trackNumber}.${SPEECH_PCM_FORMAT.extension}`,
+          ),
+          signal,
+          onProgress: () => heartbeat({ phase: "scanning", trackNumber: track.trackNumber }),
+          readChunk: async (chunk) =>
+            (await objectStorage.getObjectBytes(chunk.objectKey))?.bytes ?? null,
+        });
+        const decodedMilliseconds = performance.now() - started;
+        let run: RecordingDiarizerRun | null = null;
+        const scan = await diarizer.scan(
+          {
+            path: audio.path,
+            mimeType: audio.mimeType,
+            fileName: `track-${track.trackNumber}.${audio.extension}`,
+          },
+          {
+            cache: previous,
+            durationMilliseconds: audioMilliseconds,
+            signal,
+            onRun: (done) => {
+              run = done;
+            },
+          },
+        );
+        signal.throwIfAborted();
+        await objectStorage.putObject({
+          key,
+          contentType: "application/octet-stream",
+          body: scan,
+          sha256: createHash("sha256").update(scan).digest("hex"),
+        });
+        // Ended while it was written: the transcript may already have used
+        // and deleted the scan, and a scan kept now would only store voice
+        // features beside the audio. At worst the transcript goes through
+        // these minutes again itself.
+        if (!(await stillCapturing())) {
+          await objectStorage.deleteObject(key).catch(() => undefined);
+          return { again: false };
+        }
+        const ran = run as RecordingDiarizerRun | null;
+        observability.info("scanned a meeting's speakers while it records", {
+          ...recordingTimingContext(input.recordingId, "meeting"),
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          trackNumber: track.trackNumber,
+          audioMilliseconds,
+          previouslyScannedMilliseconds: scannedMilliseconds,
+          scannedMilliseconds: speakerScanMilliseconds(scan),
+          elapsedMilliseconds: Math.round(performance.now() - started),
+          decodeMilliseconds: Math.round(decodedMilliseconds),
+          ...(ran ? diarizerRunLogAttributes(ran) : {}),
+        });
+      }
+      // A recorder that stopped sending without ending the meeting.
+      const lastHeard = Math.max(lastArrival, new Date(startedAt).getTime());
+      return { again: Date.now() - lastHeard < SPEAKER_SCAN_IDLE_MILLISECONDS };
+    };
+    try {
+      return await scanTracks();
+    } catch (error) {
+      if (ended.signal.aborted && !stopped?.aborted) return { again: false };
+      throw error;
+    } finally {
+      clearInterval(watch);
+      await scanAudioFiles.remove();
+    }
+  }
+  return { scanRecordingSpeakers };
+}
+
+/** Deletes recordings, resumes their workflows, and applies retention and compaction. */
+function createRecordingUpkeep({
+  services,
+  heartbeat,
+  cancellation,
+  preparedTrackAudio,
+}: {
+  services: () => Promise<ControlActivityServices>;
+  heartbeat: RecordingProviders["heartbeat"];
+  cancellation: RecordingProviders["cancellation"];
+  preparedTrackAudio: KeptTrackAudio["preparedTrackAudio"];
+}) {
+  /**
+   * Remove a deleted recording's audio, then its rows. Deleting a missing
+   * object succeeds, so repeating this is harmless.
+   */
+  async function deleteRecordingMedia(
+    input: RecordingWorkInput,
+  ): Promise<{ deleted: number; purged: boolean }> {
+    const { db, objectStorage } = await services();
+    const actor = {
+      workspaceId: input.workspaceId,
+      subjectId: input.ownerSubjectId,
+      recordingId: input.recordingId,
+    };
+    const keys = await listDeletingRecordingObjectKeys(db, actor);
+    if (keys === null) return { deleted: 0, purged: false };
+    if (!objectStorage)
+      throw ApplicationFailure.retryable("Object storage is unavailable", "storage_unavailable");
+    const prefix = `workspaces/${input.workspaceId}/recordings/${input.recordingId}/`;
+    let deleted = 0;
+    for (const key of keys) {
+      if (!key.startsWith(prefix)) continue;
+      await objectStorage.deleteObject(key);
+      deleted += 1;
+      if (deleted % 50 === 0) heartbeat({ deleted });
+    }
+    return { deleted, purged: await purgeDeletingRecording(db, actor) };
+  }
+
+  /** Start workflows for transcripts and deletions that never got one. */
+  async function recoverRecordingWorkflows(): Promise<{
+    found: number;
+    started: number;
+    failed: number;
+  }> {
+    const { db, startRecordingWorkflow, observability } = await services();
+    if (!startRecordingWorkflow) return { found: 0, started: 0, failed: 0 };
+    const work: StalledRecordingWork[] = await listStalledRecordingWork(db, 50);
+    let started = 0;
+    let failed = 0;
+    for (const item of work) {
+      try {
+        if ((await startRecordingWorkflow(item)) === "started") started += 1;
+      } catch (error) {
+        failed += 1;
+        observability.warn("recording workflow recovery start failed", {
+          workspaceId: item.workspaceId,
+          recordingId: item.recordingId,
+          kind: item.kind,
+          errorClass: error instanceof Error ? error.name : "UnknownError",
+        });
+      }
+    }
+    return { found: work.length, started, failed };
+  }
+
+  /**
+   * Apply each workspace's recording retention: delete the audio of meetings
+   * past their audio period (the transcript stays), and delete meetings past
+   * their transcript period, as their owner would. Captures whose device
+   * never came back end too: a dictation is deleted, a meeting keeps the audio
+   * that arrived for its owner to transcribe. Then bring meetings kept the
+   * earlier way to one compact file per track, for a bounded time.
+   */
+  async function applyRecordingRetention(): Promise<{
+    found: number;
+    audioDeleted: number;
+    recordingsDeleted: number;
+    /** Meetings ended because the device recording them never came back. */
+    capturesEnded: number;
+    failed: number;
+    /** Earlier meetings brought to one compact file per track. */
+    compaction: Awaited<ReturnType<typeof compactKeptRecordingAudio>>;
+  }> {
+    const { db, objectStorage, startRecordingWorkflow, observability } = await services();
+    const due = await listDueRecordingRetention(db, 50);
+    let audioDeleted = 0;
+    let recordingsDeleted = 0;
+    let capturesEnded = 0;
+    let failed = 0;
+    for (const item of due) {
+      const actor = { workspaceId: item.workspaceId, subjectId: item.ownerSubjectId };
+      try {
+        if (item.kind === "abandoned_capture") {
+          const ended = await endAbandonedRecordingCapture(db, {
+            ...actor,
+            recordingId: item.recordingId,
+          });
+          if (ended === null) continue;
+          const prefix = `workspaces/${item.workspaceId}/recordings/${item.recordingId}/`;
+          if (ended.objectKeys.length > 0 && !objectStorage) {
+            // The pieces are no longer listed; they stay stored until the recording is deleted.
+            observability.warn("abandoned capture pieces were not deleted", {
+              workspaceId: item.workspaceId,
+              recordingId: item.recordingId,
+              count: ended.objectKeys.length,
+            });
+          }
+          for (const key of ended.objectKeys) {
+            if (objectStorage && key.startsWith(prefix)) await objectStorage.deleteObject(key);
+          }
+          capturesEnded += 1;
+          continue;
+        }
+        if (item.kind === "recording") {
+          await markRecordingDeleting(db, { ...actor, recordingId: item.recordingId });
+          // The recovery sweep starts it later if this start fails.
+          await startRecordingWorkflow?.({
+            kind: "deletion",
+            accountId: item.accountId,
+            workspaceId: item.workspaceId,
+            recordingId: item.recordingId,
+            versionId: null,
+            ownerSubjectId: item.ownerSubjectId,
+          });
+          recordingsDeleted += 1;
+          continue;
+        }
+        if (!objectStorage) {
+          throw ApplicationFailure.retryable(
+            "Object storage is unavailable",
+            "storage_unavailable",
+          );
+        }
+        const keys = await beginRecordingAudioExpiry(db, {
+          ...actor,
+          recordingId: item.recordingId,
+        });
+        if (keys === null) continue;
+        const prefix = `workspaces/${item.workspaceId}/recordings/${item.recordingId}/`;
+        for (const key of keys) {
+          if (key.startsWith(prefix)) await objectStorage.deleteObject(key);
+        }
+        await completeRecordingAudioExpiry(db, { ...actor, recordingId: item.recordingId });
+        audioDeleted += 1;
+      } catch (error) {
+        if (error instanceof RecordingNotFoundError) continue;
+        failed += 1;
+        observability.warn("recording retention failed", {
+          workspaceId: item.workspaceId,
+          recordingId: item.recordingId,
+          kind: item.kind,
+          error: error instanceof Error ? error.message.slice(0, 1_000) : String(error),
+        });
+      }
+    }
+    const compaction = await compactKeptRecordingAudio(Date.now() + COMPACTION_SWEEP_MILLISECONDS);
+    return {
+      found: due.length,
+      audioDeleted,
+      recordingsDeleted,
+      capturesEnded,
+      failed,
+      compaction,
+    };
+  }
+
+  /**
+   * Bring finished meetings kept the earlier way to one compact file per
+   * track: write each track's kept file again in `ARCHIVAL_AUDIO_FORMAT` and
+   * delete its uploaded pieces, as a new transcript does. It starts no
+   * track after `deadline`, so a sweep stays short and the next one goes on.
+   */
+  async function compactKeptRecordingAudio(deadline: number): Promise<{
+    found: number | null;
+    compacted: number;
+    failed: number;
+    bytesBefore: number;
+    bytesAfter: number;
+  }> {
+    const { db, objectStorage, settings, observability } = await services();
+    const result = {
+      found: null as number | null,
+      compacted: 0,
+      failed: 0,
+      bytesBefore: 0,
+      bytesAfter: 0,
+    };
+    if (!objectStorage) return result;
+    const due = await listUncompactedRecordingTracks(db, {
+      keptSuffix: KEPT_AUDIO_SUFFIX,
+    });
+    result.found = due.length;
+    for (const item of due) {
+      if (Date.now() >= deadline) break;
+      const actor = {
+        workspaceId: item.workspaceId,
+        subjectId: item.ownerSubjectId,
+      };
+      try {
+        const [recording, chunks, before] = await Promise.all([
+          getRecording(db, { ...actor, recordingId: item.recordingId }),
+          listRecordingChunks(db, {
+            ...actor,
+            recordingId: item.recordingId,
+            trackNumber: item.trackNumber,
+          }),
+          getRecordingTrackPreparedObject(db, {
+            ...actor,
+            recordingId: item.recordingId,
+            trackNumber: item.trackNumber,
+          }),
+        ]);
+        const track = recording.tracks.find((entry) => entry.trackNumber === item.trackNumber);
+        if (!track || track.kind !== "audio" || chunks.length === 0 || !before) continue;
+        const offsetMilliseconds = Math.min(...chunks.map((chunk) => chunk.startMilliseconds));
+        const kept = await inBackground(() =>
+          preparedTrackAudio({
+            db,
+            objectStorage,
+            settings,
+            actor,
+            recordingId: item.recordingId,
+            trackNumber: item.trackNumber,
+            mimeType: track.mimeType,
+            chunks,
+            offsetMilliseconds,
+            knownDurationMilliseconds: Math.max(0, track.durationMilliseconds - offsetMilliseconds),
+            signal: cancellation(),
+            store: true,
+          }),
+        );
+        const piecesBytes = before.chunkObjectsDeleted ? 0 : track.totalBytes;
+        result.compacted += 1;
+        result.bytesBefore += before.bytes + piecesBytes;
+        result.bytesAfter += kept.bytes.byteLength;
+        observability.info("recording audio kept compact", {
+          workspaceId: item.workspaceId,
+          recordingId: item.recordingId,
+          trackNumber: item.trackNumber,
+          durationMilliseconds: track.durationMilliseconds,
+          bytesBefore: before.bytes + piecesBytes,
+          bytesAfter: kept.bytes.byteLength,
+        });
+      } catch (error) {
+        if (error instanceof RecordingNotFoundError) continue;
+        result.failed += 1;
+        observability.warn("keeping recording audio compact failed", {
+          workspaceId: item.workspaceId,
+          recordingId: item.recordingId,
+          trackNumber: item.trackNumber,
+          error: error instanceof Error ? error.message.slice(0, 1_000) : String(error),
+        });
+      }
+    }
+    return result;
+  }
+  return { deleteRecordingMedia, recoverRecordingWorkflows, applyRecordingRetention };
+}
+
+export function createRecordingActivities(
+  services: () => Promise<ControlActivityServices>,
+  options: RecordingActivityOptions = {},
+) {
+  const {
+    deploymentFor,
+    billingFor,
+    diarizerFor,
+    alignerFor,
+    speakerModels,
+    dictationFor,
+    heartbeat,
+    cancellation,
+  } = createRecordingProviders({ options });
 
   /**
    * Make one transcript version: prepare each track's audio once (later
@@ -1802,411 +2518,15 @@ export function createRecordingActivities(
       }
     }
   }
-
-  /** Where a track's kept audio is stored, in the current kept format. */
-  function keptTrackObjectKey(input: {
-    actor: { workspaceId: string };
-    recordingId: string;
-    trackNumber: number;
-  }): string {
-    return recordingPreparedTrackObjectKey({
-      workspaceId: input.actor.workspaceId,
-      recordingId: input.recordingId,
-      trackNumber: input.trackNumber,
-      extension: `${KEPT_AUDIO_REVISION}.${ARCHIVAL_AUDIO_FORMAT.extension}`,
-    });
-  }
-
-  /**
-   * The track's kept audio when it is already in the current kept format,
-   * deleting uploaded pieces an earlier attempt left unless `keepChunks`;
-   * null otherwise.
-   */
-  async function currentKeptTrackAudio(input: {
-    db: Database;
-    objectStorage: ObjectStorage;
-    actor: { workspaceId: string; subjectId: string };
-    recordingId: string;
-    trackNumber: number;
-    keepChunks?: boolean | undefined;
-  }): Promise<Uint8Array | null> {
-    const objectKey = keptTrackObjectKey(input);
-    const existing = await getRecordingTrackPreparedObject(input.db, {
-      ...input.actor,
-      recordingId: input.recordingId,
-      trackNumber: input.trackNumber,
-    });
-    if (existing?.objectKey !== objectKey) return null;
-    const stored = await input.objectStorage.getObjectBytes(existing.objectKey);
-    if (!stored || stored.bytes.byteLength !== existing.bytes) return null;
-    if (!existing.chunkObjectsDeleted && !input.keepChunks) {
-      await deleteTrackChunkObjects({ ...input, objectKey });
-    }
-    return stored.bytes;
-  }
-
-  /**
-   * The track's prepared file. A meeting's is its kept audio
-   * (`ARCHIVAL_AUDIO_FORMAT`): reused when an earlier version made it,
-   * otherwise built from the uploaded pieces, or from the old kept file once
-   * those are gone, and stored for playback and re-runs. Once it is stored
-   * the uploaded pieces are deleted, so a meeting keeps one compact file per
-   * track.
-   *
-   * Without `store` it is only built, in the source's codec: a dictation's
-   * text is waited for, its audio is never played back here, and the
-   * dictation is deleted soon after, so a slow or busy object store doesn't
-   * hold up the text.
-   */
-  async function preparedTrackAudio(input: {
-    db: Database;
-    objectStorage: ObjectStorage;
-    settings: Settings;
-    actor: { workspaceId: string; subjectId: string };
-    recordingId: string;
-    trackNumber: number;
-    mimeType: string;
-    chunks: ReadonlyArray<{
-      chunkNumber: number;
-      startMilliseconds: number;
-      durationMilliseconds: number;
-      objectKey: string;
-    }>;
-    offsetMilliseconds: number;
-    knownDurationMilliseconds: number;
-    signal: AbortSignal | undefined;
-    store: boolean;
-    /** Chunks already read for this track, by number; read ones are added. */
-    chunkBytes?: Map<number, Uint8Array> | undefined;
-    /** Leave the uploaded pieces; whoever asked deletes them later. */
-    keepChunks?: boolean | undefined;
-  }): Promise<{
-    bytes: Uint8Array;
-    mimeType: string;
-    extension: string;
-    durationMilliseconds: number;
-    /** Bytes this call wrote to storage: 0 when an earlier version's file was reused. */
-    storedBytes: number;
-  }> {
-    const container = recordingAudioContainer(input.mimeType);
-    if (!container) throw new PermanentRecordingFailure("invalid_audio");
-    const fromChunks = (format = preparedAudioFormat(container)) =>
-      prepareRecordingTrackAudio({
-        chunks: input.chunks,
-        mimeType: input.mimeType,
-        format,
-        ffmpegPath: input.settings.voiceInputFfmpegPath,
-        signal: input.signal,
-        onProgress: () => heartbeat({ phase: "preparing", trackNumber: input.trackNumber }),
-        readChunk: (chunk) => readTrackChunk(input.objectStorage, chunk, input.chunkBytes),
-      });
-    if (!input.store) {
-      heartbeat({ phase: "preparing", trackNumber: input.trackNumber });
-      return { ...(await fromChunks()), storedBytes: 0 };
-    }
-    const format = ARCHIVAL_AUDIO_FORMAT;
-    const track = {
-      ...input.actor,
-      recordingId: input.recordingId,
-      trackNumber: input.trackNumber,
-    };
-    const objectKey = keptTrackObjectKey(input);
-    const current = await currentKeptTrackAudio(input);
-    if (current) {
-      return {
-        bytes: current,
-        mimeType: format.mimeType,
-        extension: format.extension,
-        durationMilliseconds: input.knownDurationMilliseconds,
-        storedBytes: 0,
-      };
-    }
-    const existing = await getRecordingTrackPreparedObject(input.db, track);
-    heartbeat({ phase: "preparing", trackNumber: input.trackNumber });
-    /** The old kept file, written again in the kept format, when the pieces are gone. */
-    const fromKept = async (kept: { objectKey: string }) => {
-      const stored = await input.objectStorage.getObjectBytes(kept.objectKey);
-      if (!stored) {
-        throw new RecordingAudioError(
-          `Track ${input.trackNumber}'s kept audio is missing`,
-          "missing_chunk",
-        );
-      }
-      const transcoded = await transcodeRecordingAudio({
-        audio: {
-          bytes: stored.bytes,
-          extension: kept.objectKey.split(".").at(-1) ?? "webm",
-        },
-        format,
-        ffmpegPath: input.settings.voiceInputFfmpegPath,
-        signal: input.signal,
-      });
-      return {
-        ...transcoded,
-        durationMilliseconds: transcoded.durationMilliseconds ?? input.knownDurationMilliseconds,
-      };
-    };
-    let prepared: {
-      bytes: Uint8Array;
-      mimeType: string;
-      extension: string;
-      durationMilliseconds: number;
-    };
-    // A kept file already on the recording's timeline is written again from
-    // itself: one read instead of every piece. Files made before tracks kept
-    // their timeline closed up the capture's holes, so those are built again
-    // from the pieces while they are kept.
-    const keptName = existing?.objectKey.split("/").at(-1) ?? "";
-    const onTimeline =
-      existing !== null &&
-      (existing.chunkObjectsDeleted ||
-        TIMELINE_KEPT_REVISIONS.some((revision) =>
-          keptName.startsWith(`track-${input.trackNumber}.${revision}.`),
-        ));
-    if (existing && onTimeline) {
-      try {
-        prepared = await fromKept(existing);
-      } catch (error) {
-        if (
-          existing.chunkObjectsDeleted ||
-          !(error instanceof RecordingAudioError) ||
-          error.code !== "missing_chunk"
-        )
-          throw error;
-        prepared = await fromChunks(format);
-      }
-    } else {
-      try {
-        prepared = await fromChunks(format);
-      } catch (error) {
-        // Another worker kept the track compact meanwhile and deleted the pieces.
-        if (!(error instanceof RecordingAudioError) || error.code !== "missing_chunk") throw error;
-        const now = await getRecordingTrackPreparedObject(input.db, track);
-        if (!now?.chunkObjectsDeleted) throw error;
-        prepared = await fromKept(now);
-      }
-    }
-    await input.objectStorage.putObject({
-      key: objectKey,
-      contentType: prepared.mimeType,
-      body: prepared.bytes,
-      sha256: createHash("sha256").update(prepared.bytes).digest("hex"),
-    });
-    try {
-      await setRecordingTrackPrepared(input.db, {
-        ...track,
-        objectKey,
-        bytes: prepared.bytes.byteLength,
-        durationMilliseconds: input.offsetMilliseconds + prepared.durationMilliseconds,
-      });
-    } catch (error) {
-      // Deleted meanwhile: its deletion listed keys before this one existed.
-      if (error instanceof RecordingNotFoundError)
-        await input.objectStorage.deleteObject(objectKey);
-      throw error;
-    }
-    // The file this one replaces, made under an older name.
-    if (existing && existing.objectKey !== objectKey) {
-      await input.objectStorage.deleteObject(existing.objectKey).catch(() => undefined);
-    }
-    if (!input.keepChunks) await deleteTrackChunkObjects({ ...input, objectKey });
-    return { ...prepared, storedBytes: prepared.bytes.byteLength };
-  }
-
-  /**
-   * Tell the speakers apart in a meeting's audio while it is still being
-   * recorded, so after it ends only the last minutes are left to go through.
-   * Each audio track's scan so far (the model's state and what it found)
-   * is kept beside its audio, and the next scan and the final transcript
-   * carry on from it. `again` is false once
-   * there is nothing more to do: the meeting ended, it never uses our
-   * diarizer, or no audio has arrived for a long while. While this worker
-   * is still fetching the speaker models it scans nothing but asks again.
-   */
-  async function scanRecordingSpeakers(input: RecordingWorkInput): Promise<{ again: boolean }> {
-    // Nobody waits for a scan: it runs below the transcript being made of
-    // a meeting that ended, never beside it at the same priority.
-    return await inBackground(() => scanRecordingSpeakersNow(input));
-  }
-
-  async function scanRecordingSpeakersNow(input: RecordingWorkInput): Promise<{ again: boolean }> {
-    const { db, objectStorage, settings, observability } = await services();
-    const diarizer = diarizerFor(settings);
-    const fetching = !diarizer && speakerModels.pending();
-    if (!objectStorage || (!diarizer?.scan && !fetching)) return { again: false };
-    const actor = { workspaceId: input.workspaceId, subjectId: input.ownerSubjectId };
-    const recording = await getRecording(db, { ...actor, recordingId: input.recordingId }).catch(
-      (error: unknown) => {
-        if (error instanceof RecordingNotFoundError) return null;
-        throw error;
-      },
-    );
-    if (!recording || recording.purpose !== "meeting" || recording.state !== "capturing") {
-      return { again: false };
-    }
-    // The meeting ending stops a scan in progress: the final transcript goes
-    // through what is left itself, so the scan would only compete with it.
-    const ended = new AbortController();
-    const stillCapturing = async () =>
-      await getRecording(db, { ...actor, recordingId: input.recordingId }).then(
-        (current) => current.state === "capturing",
-        (error: unknown) => !(error instanceof RecordingNotFoundError),
-      );
-    const watch = setInterval(() => {
-      void stillCapturing().then((capturing) => {
-        if (!capturing) ended.abort();
-      });
-    }, options.speakerScanStateCheckMilliseconds ?? SPEAKER_SCAN_STATE_CHECK_MILLISECONDS);
-    const stopped = cancellation();
-    const signal = stopped ? AbortSignal.any([stopped, ended.signal]) : ended.signal;
-    const { tracks, startedAt } = recording;
-    // Each track's audio so far is decoded to a file, not into memory.
-    const scanAudioFiles = recordingAudioDirectory();
-    const scanTracks = async (): Promise<{ again: boolean }> => {
-      let lastArrival = 0;
-      for (const track of tracks) {
-        if (track.kind === "video") continue;
-        const chunks = await listRecordingChunks(db, {
-          ...actor,
-          recordingId: input.recordingId,
-          trackNumber: track.trackNumber,
-        });
-        // The audio from the first chunk up to the first one not uploaded yet.
-        const contiguous: typeof chunks = [];
-        for (const chunk of chunks) {
-          if (chunk.state !== "uploaded" || chunk.chunkNumber !== contiguous.length) break;
-          contiguous.push(chunk);
-        }
-        for (const chunk of chunks) {
-          lastArrival = Math.max(lastArrival, (chunk.uploadedAt ?? chunk.createdAt).getTime());
-        }
-        // Still fetching the models: only note when audio last arrived.
-        if (contiguous.length === 0 || !diarizer?.scan) continue;
-        const first = contiguous[0]!;
-        const last = contiguous[contiguous.length - 1]!;
-        const audioMilliseconds =
-          last.startMilliseconds + last.durationMilliseconds - first.startMilliseconds;
-        const key = recordingSpeakerScanObjectKey({
-          workspaceId: input.workspaceId,
-          recordingId: input.recordingId,
-          trackNumber: track.trackNumber,
-        });
-        const previous = (await objectStorage.getObjectBytes(key))?.bytes ?? null;
-        const scannedMilliseconds = previous ? speakerScanMilliseconds(previous) : 0;
-        if (!speakerScanDue({ audioMilliseconds, scannedMilliseconds })) continue;
-        const started = performance.now();
-        heartbeat({ phase: "scanning", trackNumber: track.trackNumber });
-        const audio = await prepareRecordingTrackAudioFile({
-          chunks: contiguous,
-          mimeType: track.mimeType,
-          // Decoded only: re-encoding an hour of audio for each scan took most
-          // of a minute, and the speaker models hear 16 kHz PCM anyway.
-          format: SPEECH_PCM_FORMAT,
-          ffmpegPath: settings.voiceInputFfmpegPath,
-          path: join(
-            await scanAudioFiles.path(),
-            `track-${track.trackNumber}.${SPEECH_PCM_FORMAT.extension}`,
-          ),
-          signal,
-          onProgress: () => heartbeat({ phase: "scanning", trackNumber: track.trackNumber }),
-          readChunk: async (chunk) =>
-            (await objectStorage.getObjectBytes(chunk.objectKey))?.bytes ?? null,
-        });
-        const decodedMilliseconds = performance.now() - started;
-        let run: RecordingDiarizerRun | null = null;
-        const scan = await diarizer.scan(
-          {
-            path: audio.path,
-            mimeType: audio.mimeType,
-            fileName: `track-${track.trackNumber}.${audio.extension}`,
-          },
-          {
-            cache: previous,
-            durationMilliseconds: audioMilliseconds,
-            signal,
-            onRun: (done) => {
-              run = done;
-            },
-          },
-        );
-        signal.throwIfAborted();
-        await objectStorage.putObject({
-          key,
-          contentType: "application/octet-stream",
-          body: scan,
-          sha256: createHash("sha256").update(scan).digest("hex"),
-        });
-        // Ended while it was written: the transcript may already have used
-        // and deleted the scan, and a scan kept now would only store voice
-        // features beside the audio. At worst the transcript goes through
-        // these minutes again itself.
-        if (!(await stillCapturing())) {
-          await objectStorage.deleteObject(key).catch(() => undefined);
-          return { again: false };
-        }
-        const ran = run as RecordingDiarizerRun | null;
-        observability.info("scanned a meeting's speakers while it records", {
-          ...recordingTimingContext(input.recordingId, "meeting"),
-          workspaceId: input.workspaceId,
-          recordingId: input.recordingId,
-          trackNumber: track.trackNumber,
-          audioMilliseconds,
-          previouslyScannedMilliseconds: scannedMilliseconds,
-          scannedMilliseconds: speakerScanMilliseconds(scan),
-          elapsedMilliseconds: Math.round(performance.now() - started),
-          decodeMilliseconds: Math.round(decodedMilliseconds),
-          ...(ran ? diarizerRunLogAttributes(ran) : {}),
-        });
-      }
-      // A recorder that stopped sending without ending the meeting.
-      const lastHeard = Math.max(lastArrival, new Date(startedAt).getTime());
-      return { again: Date.now() - lastHeard < SPEAKER_SCAN_IDLE_MILLISECONDS };
-    };
-    try {
-      return await scanTracks();
-    } catch (error) {
-      if (ended.signal.aborted && !stopped?.aborted) return { again: false };
-      throw error;
-    } finally {
-      clearInterval(watch);
-      await scanAudioFiles.remove();
-    }
-  }
-
-  /**
-   * The track's kept file (`objectKey`) is stored and recorded: delete its
-   * uploaded pieces, then note that they are gone. Deleting a missing object
-   * succeeds, so a stop between the two only repeats the deletes next time.
-   * The chunk rows stay; they place the track on the recording's timeline.
-   */
-  async function deleteTrackChunkObjects(input: {
-    db: Database;
-    objectStorage: ObjectStorage;
-    actor: { workspaceId: string; subjectId: string };
-    recordingId: string;
-    trackNumber: number;
-    objectKey: string;
-  }): Promise<number> {
-    const track = {
-      ...input.actor,
-      recordingId: input.recordingId,
-      trackNumber: input.trackNumber,
-    };
-    const chunks = await listRecordingChunks(input.db, track);
-    const prefix = `workspaces/${input.actor.workspaceId}/recordings/${input.recordingId}/`;
-    let deleted = 0;
-    for (const chunk of chunks) {
-      if (!chunk.objectKey.startsWith(prefix)) continue;
-      await input.objectStorage.deleteObject(chunk.objectKey);
-      deleted += 1;
-      if (deleted % 100 === 0) heartbeat({ phase: "compacting", deleted });
-    }
-    await markRecordingTrackChunkObjectsDeleted(input.db, {
-      ...track,
-      objectKey: input.objectKey,
-    });
-    return deleted;
-  }
+  const { deleteTrackChunkObjects, preparedTrackAudio } = createKeptTrackAudio({ heartbeat });
+  const { scanRecordingSpeakers } = createSpeakerScan({
+    services,
+    options,
+    diarizerFor,
+    speakerModels,
+    heartbeat,
+    cancellation,
+  });
 
   /** Retries ran out on a retryable failure: fail the version with its last cause. */
   async function failRecordingTranscript(
@@ -2366,253 +2686,8 @@ export function createRecordingActivities(
     }
     return archived;
   }
-
-  /**
-   * Remove a deleted recording's audio, then its rows. Deleting a missing
-   * object succeeds, so repeating this is harmless.
-   */
-  async function deleteRecordingMedia(
-    input: RecordingWorkInput,
-  ): Promise<{ deleted: number; purged: boolean }> {
-    const { db, objectStorage } = await services();
-    const actor = {
-      workspaceId: input.workspaceId,
-      subjectId: input.ownerSubjectId,
-      recordingId: input.recordingId,
-    };
-    const keys = await listDeletingRecordingObjectKeys(db, actor);
-    if (keys === null) return { deleted: 0, purged: false };
-    if (!objectStorage)
-      throw ApplicationFailure.retryable("Object storage is unavailable", "storage_unavailable");
-    const prefix = `workspaces/${input.workspaceId}/recordings/${input.recordingId}/`;
-    let deleted = 0;
-    for (const key of keys) {
-      if (!key.startsWith(prefix)) continue;
-      await objectStorage.deleteObject(key);
-      deleted += 1;
-      if (deleted % 50 === 0) heartbeat({ deleted });
-    }
-    return { deleted, purged: await purgeDeletingRecording(db, actor) };
-  }
-
-  /** Start workflows for transcripts and deletions that never got one. */
-  async function recoverRecordingWorkflows(): Promise<{
-    found: number;
-    started: number;
-    failed: number;
-  }> {
-    const { db, startRecordingWorkflow, observability } = await services();
-    if (!startRecordingWorkflow) return { found: 0, started: 0, failed: 0 };
-    const work: StalledRecordingWork[] = await listStalledRecordingWork(db, 50);
-    let started = 0;
-    let failed = 0;
-    for (const item of work) {
-      try {
-        if ((await startRecordingWorkflow(item)) === "started") started += 1;
-      } catch (error) {
-        failed += 1;
-        observability.warn("recording workflow recovery start failed", {
-          workspaceId: item.workspaceId,
-          recordingId: item.recordingId,
-          kind: item.kind,
-          errorClass: error instanceof Error ? error.name : "UnknownError",
-        });
-      }
-    }
-    return { found: work.length, started, failed };
-  }
-
-  /**
-   * Apply each workspace's recording retention: delete the audio of meetings
-   * past their audio period (the transcript stays), and delete meetings past
-   * their transcript period, as their owner would. Captures whose device
-   * never came back end too: a dictation is deleted, a meeting keeps the audio
-   * that arrived for its owner to transcribe. Then bring meetings kept the
-   * earlier way to one compact file per track, for a bounded time.
-   */
-  async function applyRecordingRetention(): Promise<{
-    found: number;
-    audioDeleted: number;
-    recordingsDeleted: number;
-    /** Meetings ended because the device recording them never came back. */
-    capturesEnded: number;
-    failed: number;
-    /** Earlier meetings brought to one compact file per track. */
-    compaction: Awaited<ReturnType<typeof compactKeptRecordingAudio>>;
-  }> {
-    const { db, objectStorage, startRecordingWorkflow, observability } = await services();
-    const due = await listDueRecordingRetention(db, 50);
-    let audioDeleted = 0;
-    let recordingsDeleted = 0;
-    let capturesEnded = 0;
-    let failed = 0;
-    for (const item of due) {
-      const actor = { workspaceId: item.workspaceId, subjectId: item.ownerSubjectId };
-      try {
-        if (item.kind === "abandoned_capture") {
-          const ended = await endAbandonedRecordingCapture(db, {
-            ...actor,
-            recordingId: item.recordingId,
-          });
-          if (ended === null) continue;
-          const prefix = `workspaces/${item.workspaceId}/recordings/${item.recordingId}/`;
-          if (ended.objectKeys.length > 0 && !objectStorage) {
-            // The pieces are no longer listed; they stay stored until the recording is deleted.
-            observability.warn("abandoned capture pieces were not deleted", {
-              workspaceId: item.workspaceId,
-              recordingId: item.recordingId,
-              count: ended.objectKeys.length,
-            });
-          }
-          for (const key of ended.objectKeys) {
-            if (objectStorage && key.startsWith(prefix)) await objectStorage.deleteObject(key);
-          }
-          capturesEnded += 1;
-          continue;
-        }
-        if (item.kind === "recording") {
-          await markRecordingDeleting(db, { ...actor, recordingId: item.recordingId });
-          // The recovery sweep starts it later if this start fails.
-          await startRecordingWorkflow?.({
-            kind: "deletion",
-            accountId: item.accountId,
-            workspaceId: item.workspaceId,
-            recordingId: item.recordingId,
-            versionId: null,
-            ownerSubjectId: item.ownerSubjectId,
-          });
-          recordingsDeleted += 1;
-          continue;
-        }
-        if (!objectStorage) {
-          throw ApplicationFailure.retryable(
-            "Object storage is unavailable",
-            "storage_unavailable",
-          );
-        }
-        const keys = await beginRecordingAudioExpiry(db, {
-          ...actor,
-          recordingId: item.recordingId,
-        });
-        if (keys === null) continue;
-        const prefix = `workspaces/${item.workspaceId}/recordings/${item.recordingId}/`;
-        for (const key of keys) {
-          if (key.startsWith(prefix)) await objectStorage.deleteObject(key);
-        }
-        await completeRecordingAudioExpiry(db, { ...actor, recordingId: item.recordingId });
-        audioDeleted += 1;
-      } catch (error) {
-        if (error instanceof RecordingNotFoundError) continue;
-        failed += 1;
-        observability.warn("recording retention failed", {
-          workspaceId: item.workspaceId,
-          recordingId: item.recordingId,
-          kind: item.kind,
-          error: error instanceof Error ? error.message.slice(0, 1_000) : String(error),
-        });
-      }
-    }
-    const compaction = await compactKeptRecordingAudio(Date.now() + COMPACTION_SWEEP_MILLISECONDS);
-    return {
-      found: due.length,
-      audioDeleted,
-      recordingsDeleted,
-      capturesEnded,
-      failed,
-      compaction,
-    };
-  }
-
-  /**
-   * Bring finished meetings kept the earlier way to one compact file per
-   * track: write each track's kept file again in `ARCHIVAL_AUDIO_FORMAT` and
-   * delete its uploaded pieces, as a new transcript does. It starts no
-   * track after `deadline`, so a sweep stays short and the next one goes on.
-   */
-  async function compactKeptRecordingAudio(deadline: number): Promise<{
-    found: number | null;
-    compacted: number;
-    failed: number;
-    bytesBefore: number;
-    bytesAfter: number;
-  }> {
-    const { db, objectStorage, settings, observability } = await services();
-    const result = {
-      found: null as number | null,
-      compacted: 0,
-      failed: 0,
-      bytesBefore: 0,
-      bytesAfter: 0,
-    };
-    if (!objectStorage) return result;
-    const due = await listUncompactedRecordingTracks(db, {
-      keptSuffix: KEPT_AUDIO_SUFFIX,
-    });
-    result.found = due.length;
-    for (const item of due) {
-      if (Date.now() >= deadline) break;
-      const actor = {
-        workspaceId: item.workspaceId,
-        subjectId: item.ownerSubjectId,
-      };
-      try {
-        const [recording, chunks, before] = await Promise.all([
-          getRecording(db, { ...actor, recordingId: item.recordingId }),
-          listRecordingChunks(db, {
-            ...actor,
-            recordingId: item.recordingId,
-            trackNumber: item.trackNumber,
-          }),
-          getRecordingTrackPreparedObject(db, {
-            ...actor,
-            recordingId: item.recordingId,
-            trackNumber: item.trackNumber,
-          }),
-        ]);
-        const track = recording.tracks.find((entry) => entry.trackNumber === item.trackNumber);
-        if (!track || track.kind !== "audio" || chunks.length === 0 || !before) continue;
-        const offsetMilliseconds = Math.min(...chunks.map((chunk) => chunk.startMilliseconds));
-        const kept = await inBackground(() =>
-          preparedTrackAudio({
-            db,
-            objectStorage,
-            settings,
-            actor,
-            recordingId: item.recordingId,
-            trackNumber: item.trackNumber,
-            mimeType: track.mimeType,
-            chunks,
-            offsetMilliseconds,
-            knownDurationMilliseconds: Math.max(0, track.durationMilliseconds - offsetMilliseconds),
-            signal: cancellation(),
-            store: true,
-          }),
-        );
-        const piecesBytes = before.chunkObjectsDeleted ? 0 : track.totalBytes;
-        result.compacted += 1;
-        result.bytesBefore += before.bytes + piecesBytes;
-        result.bytesAfter += kept.bytes.byteLength;
-        observability.info("recording audio kept compact", {
-          workspaceId: item.workspaceId,
-          recordingId: item.recordingId,
-          trackNumber: item.trackNumber,
-          durationMilliseconds: track.durationMilliseconds,
-          bytesBefore: before.bytes + piecesBytes,
-          bytesAfter: kept.bytes.byteLength,
-        });
-      } catch (error) {
-        if (error instanceof RecordingNotFoundError) continue;
-        result.failed += 1;
-        observability.warn("keeping recording audio compact failed", {
-          workspaceId: item.workspaceId,
-          recordingId: item.recordingId,
-          trackNumber: item.trackNumber,
-          error: error instanceof Error ? error.message.slice(0, 1_000) : String(error),
-        });
-      }
-    }
-    return result;
-  }
+  const { deleteRecordingMedia, recoverRecordingWorkflows, applyRecordingRetention } =
+    createRecordingUpkeep({ services, heartbeat, cancellation, preparedTrackAudio });
 
   return {
     transcribeRecordingVersion,
