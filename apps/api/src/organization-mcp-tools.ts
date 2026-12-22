@@ -33,26 +33,6 @@ import {
 import { skillsList, skillsSync } from "./organization-mcp-tools/skill-tools";
 import { toolCall, toolsSearch } from "./organization-mcp-tools/tool-call-tools";
 
-export { resolveToolWorkspace } from "./organization-mcp-tools/call-context";
-export {
-  DelegateInput,
-  WaitForInput,
-  SessionSendInput,
-  AppQueryInput,
-  AppWriteInput,
-  AppSaveInput,
-  AppPublishInput,
-  FILE_SAVE_INLINE_MAX_BYTES,
-  FileSaveInput,
-  ToolCallInput,
-  SkillsSyncInput,
-  KnowledgeSearchInput,
-  KnowledgeSaveInput,
-} from "./organization-mcp-tools/inputs";
-export { waitState } from "./organization-mcp-tools/session-tools";
-export { skillFrontmatterName, skillKey } from "./organization-mcp-tools/skill-tools";
-export { toolsSearchApproval, toolApprovalUrl } from "./organization-mcp-tools/tool-call-tools";
-
 /** Every named tool, in the order clients list them. */
 export const NAMED_TOOLS: readonly ToolSpec[] = [
   delegate,

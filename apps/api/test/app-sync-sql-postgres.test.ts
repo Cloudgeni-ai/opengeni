@@ -27,9 +27,10 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../src/app";
-import { runAppSyncNow, type AppSyncDeps, type AppSyncToolCaller } from "../src/app-sync/service";
-import type { AppServerDeps } from "../src/app-server/service";
-import { siteSqlTransport } from "../src/site-sql/service";
+import { runAppSyncNow } from "../src/app-sync/run";
+import { type AppSyncDeps, type AppSyncToolCaller } from "../src/app-sync/context";
+import type { AppServerDeps } from "../src/app-server/context";
+import { siteSqlTransport } from "../src/site-sql/access";
 import { holdRowLocks, waitForBlockedSessions } from "./helpers/row-lock";
 
 const SECRET = "app-sync-sql-gateway-secret-0123456789abcdef";

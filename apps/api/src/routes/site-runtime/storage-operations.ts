@@ -8,7 +8,7 @@ import {
 } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { SiteDataError } from "@opengeni/db";
-import { appSyncStatusForSite } from "../../app-sync/service";
+import { appSyncStatusForSite } from "../../app-sync/manage";
 import {
   deleteSiteDataFile,
   getSiteDataFileUrl,
@@ -24,7 +24,8 @@ import {
   siteNotAvailableForViewer,
 } from "../../site-publishing/runtime";
 import type { SiteRuntimeViewer } from "../../site-publishing/viewer";
-import { SiteSqlError, runSiteSqlQuery } from "../../site-sql/service";
+import { SiteSqlError } from "../../site-sql/access";
+import { runSiteSqlQuery } from "../../site-sql/run";
 import { runSiteSqlRoute } from "../site-sql";
 import {
   type RuntimeRequest,

@@ -57,12 +57,14 @@ import { isPreparedMcpConnectPath } from "../prepared-mcp-permissions";
 import {
   approveWorkspaceToolGatewayCall,
   callWorkspaceToolGatewayForCaller,
-  prepareAttestedWorkspaceToolGateway,
-  prepareWorkspaceToolGateway,
-  requireWorkspaceToolApprovalAuthorization,
   workspaceToolGatewayDeclarations,
   workspaceToolGatewayServerTiming,
-} from "../workspace-tool-gateway";
+} from "../workspace-tool-gateway/call";
+import {
+  prepareAttestedWorkspaceToolGateway,
+  prepareWorkspaceToolGateway,
+} from "../workspace-tool-gateway/prepare";
+import { requireWorkspaceToolApprovalAuthorization } from "../workspace-tool-gateway/authorization";
 import { createWorkspaceToolGatewayCatalogAttestations } from "../workspace-tool-gateway-attestations";
 import {
   recordWorkspaceToolGatewayPreparation,

@@ -23,7 +23,7 @@ import {
   slackBotDirectMessageSendPending,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
-import { createOpenGeniSlackBotInteractionClient } from "../slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { openSlackAgentIdFromSubject } from "../slack-open-agents";
 import { slackReadableRequestText } from "../slack-request-text";
 import type { SlackRouteTenancy } from "../slack-routing";

@@ -50,10 +50,8 @@ import {
 } from "../../integrations/github-app-connect";
 import { nangoIntegrationForConnectTarget } from "../../integrations/nango-connect";
 import { oauthBrowserBindingForStart } from "../../integrations/oauth-browser-binding";
-import {
-  integrationBaseUrl,
-  requireIntegrationsStateSecret,
-} from "../../integrations/oauth-client";
+import { integrationBaseUrl } from "../../integrations/oauth-client/state";
+import { requireIntegrationsStateSecret } from "../../integrations/oauth-state-reference";
 import {
   OFFICIAL_DRIVE_MCP_URL,
   OFFICIAL_GMAIL_MCP_URL,

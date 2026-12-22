@@ -7,20 +7,22 @@ import {
   SLACK_AGENT_PROPOSE_TOOL_DESCRIPTION,
   proposeSlackAgentFromChat,
 } from "../integrations/slack-agent-proposals";
+import { type OpenGeniSlackBotClient } from "../integrations/slack-bot/client";
+import { createOpenGeniSlackBotClient } from "../integrations/slack-bot/create-client";
 import {
-  type OpenGeniSlackBotClient,
-  createOpenGeniSlackBotClient,
   prepareSlackBotPost,
   requireReadableSlackBotConversation,
-  resolveSlackBotConnectionForTool,
   sendSlackBotPost,
+} from "../integrations/slack-bot/posting";
+import {
+  resolveSlackBotConnectionForTool,
   slackBotToolsAvailable,
-} from "../integrations/slack-bot";
+} from "../integrations/slack-bot/installation";
 import {
   handOffSlackAgentChat,
   listSlackAgentChatsForSession,
   suggestSlackAgentForChat,
-} from "../integrations/slack-interactions";
+} from "../integrations/slack-interactions/agent-handoff";
 import { uploadSlackTaskFile } from "../integrations/slack-task-file-upload";
 import { AvatarInput, avatarFromToolInput } from "./session-profile-tools";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";

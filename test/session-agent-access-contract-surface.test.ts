@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { sessionAuthorizationOperationForHttp } from "../apps/api/src/routes/sessions";
+import { sessionAuthorizationOperationForHttp } from "../apps/api/src/routes/sessions/http-responses";
 import { FIRST_PARTY_TOOL_AUTHORIZATION } from "@opengeni/contracts";
 import { withFirstPartyToolClient } from "../apps/api/test/helpers/first-party-tool-client";
 

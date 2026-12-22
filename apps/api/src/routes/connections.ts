@@ -125,8 +125,6 @@ import {
 import { registerSlackInstallRoutes } from "./connections/slack-install";
 import { listPriceSettings } from "./organization-model-providers";
 
-export { requireWorkspaceIntegrationAdministration } from "./connections/rules";
-
 function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
   app.get("/v1/workspaces/:workspaceId/connections", async (c) => {

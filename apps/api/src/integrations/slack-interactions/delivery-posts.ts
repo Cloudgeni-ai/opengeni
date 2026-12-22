@@ -1,11 +1,9 @@
 import type { SessionEvent } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { type SlackInteraction, resolveSlackInstallationRoute } from "@opengeni/db";
-import {
-  SlackBotOperationConflictError,
-  type SlackMessageBlock,
-  type createOpenGeniSlackBotInteractionClient,
-} from "../slack-bot";
+import { SlackBotOperationConflictError } from "../slack-bot/api";
+import { type SlackMessageBlock } from "../slack-bot/messages";
+import { type createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import {
   type SlackObjectLinkUrl,
   slackMrkdwnFromMarkdown,

@@ -34,11 +34,9 @@ import {
   handleSlackAgentProposalAction,
 } from "../slack-agent-proposals";
 import { SLACK_AGENT_SUGGESTION_ASK_ACTION_ID } from "../slack-agents";
-import {
-  type OpenGeniSlackBotClient,
-  SlackBotProviderError,
-  createOpenGeniSlackBotInteractionClient,
-} from "../slack-bot";
+import { type OpenGeniSlackBotClient } from "../slack-bot/client";
+import { SlackBotProviderError } from "../slack-bot/api";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { handleSlackAgentSuggestionAction } from "./agent-handoff";
 import { postSlackControlCard } from "./control-cards";
 import {

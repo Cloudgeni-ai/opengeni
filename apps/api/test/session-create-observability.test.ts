@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { parseSync } from "oxc-parser";
 import { currentTraceContext, withTraceContext, type Span } from "@opengeni/observability";
 import { measureSessionCreatePhase } from "../src/session-create-observability";
-import { withoutOrgAgentFieldsForPreflight } from "../src/routes/sessions";
+import { withoutOrgAgentFieldsForPreflight } from "../src/routes/sessions/collection";
 import {
   SITE_FRAME_HEADER,
   siteFrameBodyRefusal,

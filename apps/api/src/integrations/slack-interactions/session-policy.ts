@@ -16,7 +16,7 @@ import {
   parseSessionUsageLimitReachedRefusal,
 } from "@opengeni/contracts/session-usage-limit-refusal";
 import type { HTTPException } from "hono/http-exception";
-import { SlackBotOperationConflictError } from "../slack-bot";
+import { SlackBotOperationConflictError } from "../slack-bot/api";
 import { record } from "./text";
 
 /**

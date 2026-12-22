@@ -69,7 +69,7 @@ import {
   legacyInteractionCapacityFailure,
 } from "../../http/interaction-control-error";
 import { parseRequestBody } from "../../http/request-body";
-import { directOperationDeadlineExtender } from "../../sandbox/channel-a";
+import { directOperationDeadlineExtender } from "../../sandbox/channel-a/direct-operation-budget";
 import {
   sandboxActingPerson,
   sandboxComputeRefusal,

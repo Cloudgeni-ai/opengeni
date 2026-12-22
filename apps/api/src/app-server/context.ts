@@ -7,7 +7,7 @@ import {
   siteViewerForGrant,
 } from "@opengeni/core";
 import { type AppServerDeployment, SiteDataError } from "@opengeni/db";
-import type { AppSyncToolCaller } from "../app-sync/service";
+import type { AppSyncToolCaller } from "../app-sync/context";
 import { vaultProviderRegistryFor } from "../routes/vault-providers";
 import { type SiteDataAccess, resolveSiteDataAccess } from "../site-data/service";
 import type { SiteToolAccountInventory } from "../site-tool-routing";

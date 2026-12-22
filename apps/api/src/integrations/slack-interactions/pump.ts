@@ -15,7 +15,7 @@ import {
   slackInteractionDeliveryOpen,
 } from "@opengeni/db";
 import { startWakeablePump } from "../../queue-wake-pump";
-import { SlackBotProviderError } from "../slack-bot";
+import { SlackBotProviderError } from "../slack-bot/api";
 import { publishSlackAppHome } from "./app-home";
 import { deliverSlackSessionEvents } from "./delivery";
 import {

@@ -28,7 +28,8 @@ import {
   resolveSlackTargetAuthority,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { type OpenGeniSlackBotClient, createOpenGeniSlackBotInteractionClient } from "../slack-bot";
+import { type OpenGeniSlackBotClient } from "../slack-bot/client";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { prepareSlackMessageAttachments, slackReactionAttachmentManifest } from "./attachments";
 import {
   SlackInteractionPermanentError,

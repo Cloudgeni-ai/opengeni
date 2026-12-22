@@ -102,10 +102,6 @@ import {
   workspaceUpdateRequestsSettings,
 } from "./workspaces/requests";
 
-export { workspaceMembersResponse } from "./workspaces/members";
-export { canonicalWorkspacePolicyModelIds } from "./workspaces/model-catalog";
-export * from "./workspaces/requests";
-
 /**
  * `limit` and `cursor` of a workspace list page. A limit above
  * WORKSPACE_PAGE_MAX_LIMIT returns a page of that many; the cursor goes on.

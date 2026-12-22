@@ -66,14 +66,13 @@ import {
 import { htmlPageContentSecurityPolicy } from "../http/html-page-security";
 import {
   callbackReturnPath,
-  claimOAuthAcquisition,
-  finishOAuthAcquisition,
   INTEGRATIONS_FALLBACK_PATH,
   integrationBaseUrl,
-  requireIntegrationsStateSecret,
   workspaceIntegrationsPath,
-  type OAuthStartContext,
-} from "./oauth-client";
+} from "./oauth-client/state";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
+import { requireIntegrationsStateSecret } from "./oauth-state-reference";
+import { type OAuthStartContext } from "./oauth-client/types";
 import { finishCapabilityAfterConnect } from "./connect-capability-finish";
 import {
   OAUTH_BROWSER_MISMATCH_MESSAGE,

@@ -71,12 +71,8 @@ import {
   type OAuthCallbackBrowser,
   type OAuthStateBrowserBinding,
 } from "./oauth-browser-binding";
-import {
-  integrationBaseUrl,
-  oauthStateTtlMs,
-  requireIntegrationsStateSecret,
-  workspaceIntegrationsPath,
-} from "./oauth-client";
+import { integrationBaseUrl, workspaceIntegrationsPath } from "./oauth-client/state";
+import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 
 /**

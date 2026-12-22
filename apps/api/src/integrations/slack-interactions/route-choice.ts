@@ -24,11 +24,9 @@ import {
   slackUnknownAgentText,
 } from "../slack-agents";
 import { escapeSlackMrkdwn } from "../slack-app-home";
-import {
-  type OpenGeniSlackBotClient,
-  type SlackMessageBlock,
-  createOpenGeniSlackBotInteractionClient,
-} from "../slack-bot";
+import { type OpenGeniSlackBotClient } from "../slack-bot/client";
+import { type SlackMessageBlock } from "../slack-bot/messages";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import {
   type OpenSlackAgentPersonRefusal,
   slackOpenAgentLinkRequiredText,

@@ -11,20 +11,26 @@ import { allowedCorsOrigin, validateInteractionRequestOrigin } from "../src/http
 import { USER_CONTENT_SECURITY_POLICY } from "../src/http/user-content";
 import {
   browserNeedsStandaloneDisplayStack,
-  browserFileAuthoritySubjectId,
   interactionActorForGrant,
+} from "../src/routes/browser-sessions/requests";
+import {
+  browserFileAuthoritySubjectId,
   requireAuthorizedBrowserUploadFiles,
+  browserUploadFilename,
+  stageBrowserUploadFiles,
+} from "../src/routes/browser-sessions/actions";
+import {
   parseBrowserScreenshotOptions,
   browserScreenshotResponse,
   browserScreenshotError,
+} from "../src/routes/browser-sessions/observation";
+import {
   browserTabDiagnosisError,
   browserRouteError,
-  browserCreateInput,
   agentBrowserClosingNotice,
-  withInitialView,
-  browserUploadFilename,
-  stageBrowserUploadFiles,
-} from "../src/routes/browser-sessions";
+} from "../src/routes/browser-sessions/errors";
+import { browserCreateInput } from "../src/routes/browser-sessions/collection";
+import { withInitialView } from "../src/routes/browser-sessions/targets";
 
 const routeUrl = new URL("../src/routes/browser-sessions.ts", import.meta.url);
 const appUrl = new URL("../src/app.ts", import.meta.url);

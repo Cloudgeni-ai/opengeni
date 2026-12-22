@@ -43,7 +43,7 @@ import { isAgentActingAsPerson } from "../../http/acting-person";
 import { ApiHttpError } from "../../http/api-error";
 import { assertSessionExists } from "../../http/common";
 import { parseRequestBody, parseRequestJson } from "../../http/request-body";
-import { codexAccountJson } from "../codex";
+import { codexAccountJson } from "../codex/overview";
 import { requireUsableSessionAvatar } from "../session-avatar";
 import { sessionAuthorizationHttpError } from "./http-responses";
 import { compactSessionResponse, withEffectivePolicy } from "./projection";

@@ -29,7 +29,7 @@ import {
 } from "@opengeni/db";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { handleAppServerHostCall } from "../../app-server/service";
+import { handleAppServerHostCall } from "../../app-server/host-calls";
 import { USER_CONTENT_SECURITY_HEADERS } from "../../http/user-content";
 import { siteAssetFile, siteAssetResponse } from "../../site-assets";
 import { watchSiteData } from "../../site-data/operations";

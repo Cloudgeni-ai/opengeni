@@ -6,7 +6,8 @@ import { formatSessionUsageMicros } from "@opengeni/contracts/session-usage-limi
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { SlackInteraction, SlackInteractionInboxEntry } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { SlackBotProviderError, createOpenGeniSlackBotInteractionClient } from "../slack-bot";
+import { SlackBotProviderError } from "../slack-bot/api";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import {
   slackContinueInstruction,
   slackSessionUsageLimitRefusal,

@@ -30,7 +30,7 @@ import {
   slackAgentSessionInstructions,
   slackRoutingAgent,
 } from "../slack-agents";
-import { createOpenGeniSlackBotInteractionClient } from "../slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import {
   OPEN_SLACK_AGENT_TRIGGER_KINDS,
   openSlackAgentGrant,

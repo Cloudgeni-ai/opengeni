@@ -31,7 +31,7 @@ import {
 } from "../../controller-data-plane";
 import { interactionControlRequestFor } from "../../http/interaction-control-error";
 import type { InteractionRouteStages } from "../../interaction-route-stages";
-import type { ChannelAOperation } from "../../sandbox/channel-a";
+import type { ChannelAOperation } from "../../sandbox/channel-a/types";
 import { browserRouteError } from "./errors";
 import { type BrowserPlacements, ensureLinkedComputerController } from "./placements";
 import {

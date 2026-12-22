@@ -16,11 +16,9 @@ import {
 } from "@opengeni/db";
 import { sessionAvatarImageUrl } from "../session-avatar-image";
 import { buildSlackAppHomeAccessBlocks, buildSlackAppHomeBlocks } from "../slack-app-home";
-import {
-  type OpenGeniSlackBotClient,
-  SlackBotProviderError,
-  createOpenGeniSlackBotInteractionClient,
-} from "../slack-bot";
+import { type OpenGeniSlackBotClient } from "../slack-bot/client";
+import { SlackBotProviderError } from "../slack-bot/api";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { usableSlackAgentsFor } from "./info-command";
 import { slackAppHomeLinkUrl, slackSessionUrl, slackWorkspaceUrl } from "./links";
 

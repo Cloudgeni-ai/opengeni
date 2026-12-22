@@ -10,7 +10,7 @@ import type {
 import { HTTPException } from "hono/http-exception";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { SLACK_AGENT_SUGGESTION_ASK_ACTION_ID } from "../slack-agents";
-import { slackMessageBotName, slackMessageText } from "../slack-bot";
+import { slackMessageBotName, slackMessageText } from "../slack-bot/messages";
 import { isSlackDirectMessageConversation } from "../slack-routing";
 import {
   MAX_SLACK_INPUT_CHARS,

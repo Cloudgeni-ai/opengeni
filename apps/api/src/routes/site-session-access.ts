@@ -9,7 +9,7 @@ import { listSiteSessionAccess, setSiteSessionAccess } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { sessionAuthorizationHttpError } from "./sessions";
+import { sessionAuthorizationHttpError } from "./sessions/http-responses";
 
 export function registerSiteSessionAccessRoutes(app: Hono, deps: ApiRouteDeps) {
   const path = "/v1/workspaces/:workspaceId/published-artifacts/:siteId/session-access";

@@ -84,9 +84,7 @@ import {
 } from "./recordings/route-context";
 import { registerRecordingTranscriptRoutes } from "./recordings/transcripts";
 import { registerRecordingImageRoutes, registerRecordingUploadRoutes } from "./recordings/uploads";
-import { sessionAuthorizationHttpError } from "./sessions";
-
-export { meetingLanguage, meetingKeyterms } from "./recordings/model-choices";
+import { sessionAuthorizationHttpError } from "./sessions/http-responses";
 
 /** The type the worker stored a prepared track with, read from its key's extension. */
 function preparedTrackContentType(objectKey: string): string {

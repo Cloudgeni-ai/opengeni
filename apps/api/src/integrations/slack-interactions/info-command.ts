@@ -14,7 +14,7 @@ import {
   loadSlackAgentsForConnection,
 } from "../slack-agents";
 import { escapeSlackMrkdwn } from "../slack-app-home";
-import type { SlackMessageBlock } from "../slack-bot";
+import type { SlackMessageBlock } from "../slack-bot/messages";
 import type { NormalizedSlackInteraction } from "./events";
 import { linkUrl, slackAutomationsUrl, slackWorkspaceUrl } from "./links";
 import { slackTaskFirstPartyMcpTools } from "./session-policy";

@@ -13,7 +13,7 @@ import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 
 import { FirstPartyMcpServer } from "../src/mcp/database-tool-failure";
-import { PolicyMcpServer } from "../src/mcp/server";
+import { PolicyMcpServer } from "../src/mcp/policy-server";
 import { ToolArgumentError, ToolRefusal } from "../src/mcp/tool-refusal";
 
 const grant: AccessGrant = {

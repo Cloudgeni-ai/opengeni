@@ -7,7 +7,8 @@ import {
   getActiveSlackTaskPolicy,
   saveSlackSharedTaskOrigin,
 } from "@opengeni/db";
-import { type OpenGeniSlackBotClient, slackHistoryRateLimited } from "../slack-bot";
+import { type OpenGeniSlackBotClient } from "../slack-bot/client";
+import { slackHistoryRateLimited } from "../slack-bot/api";
 import { slackMentionedUserIds } from "../slack-request-text";
 import { isSlackDirectMessageConversation } from "../slack-routing";
 import { otherDeploymentLinkContext } from "../slack-session-defaults";

@@ -4,11 +4,9 @@ import {
   type ImportedSlackReactionImage,
   importSlackReactionImage,
 } from "../../slack-reaction-files";
-import {
-  type OpenGeniSlackBotClient,
-  SLACK_REACTION_IMAGE_MAX_BYTES,
-  SlackBotProviderError,
-} from "../slack-bot";
+import { type OpenGeniSlackBotClient } from "../slack-bot/client";
+import { SLACK_REACTION_IMAGE_MAX_BYTES } from "../slack-bot/files";
+import { SlackBotProviderError } from "../slack-bot/api";
 import type { PreparedSlackReactionTask } from "./text";
 
 const MAX_SLACK_REACTION_IMAGES = 4;

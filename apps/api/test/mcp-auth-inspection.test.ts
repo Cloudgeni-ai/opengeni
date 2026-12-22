@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
-import { inspectMcpAuthentication } from "../src/integrations/oauth-client";
+import { inspectMcpAuthentication } from "../src/integrations/oauth-client/discovery";
 
 function provider(metadataStatus = 200, malformed = false) {
   const requests: string[] = [];

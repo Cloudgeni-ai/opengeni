@@ -27,11 +27,8 @@ import {
   SANDBOX_FILE_PUBLISH_WAIT_MS,
   publishSandboxFileArtifact,
 } from "../../sandbox-file-artifacts";
-import {
-  runConcurrentChannelAReads,
-  withChannelA,
-  withChannelARead,
-} from "../../sandbox/channel-a";
+import { runConcurrentChannelAReads } from "../../sandbox/channel-a/handle-cache";
+import { withChannelA, withChannelARead } from "../../sandbox/channel-a";
 import {
   WorkspaceCaptureManifestCache,
   serveWorkspaceCapture,

@@ -55,10 +55,8 @@ import { HTTPException } from "hono/http-exception";
 import { trustedRequestSourceRateLimitKey, type RequestSourceTrust } from "./http/request-source";
 import { isAgentActingAsPerson, requireFullAccessIfAgent } from "./http/acting-person";
 import { requireSameOriginBrowserMutation } from "./http/browser-mutation-origin";
-import {
-  prepareWorkspaceToolGateway,
-  requireWorkspaceToolGatewayAuthorization,
-} from "./workspace-tool-gateway";
+import { prepareWorkspaceToolGateway } from "./workspace-tool-gateway/prepare";
+import { requireWorkspaceToolGatewayAuthorization } from "./workspace-tool-gateway/authorization";
 import { parseRequestBody } from "./http/request-body";
 import {
   redeemIdJagGrant,

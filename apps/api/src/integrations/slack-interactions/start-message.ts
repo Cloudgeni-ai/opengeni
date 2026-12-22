@@ -24,12 +24,10 @@ import {
   slackAgentHintLine,
 } from "../slack-agents";
 import { escapeSlackMrkdwn } from "../slack-app-home";
-import {
-  type OpenGeniSlackBotClient,
-  SlackBotProviderError,
-  type SlackMessageBlock,
-  createOpenGeniSlackBotInteractionClient,
-} from "../slack-bot";
+import { type OpenGeniSlackBotClient } from "../slack-bot/client";
+import { SlackBotProviderError } from "../slack-bot/api";
+import { type SlackMessageBlock } from "../slack-bot/messages";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { isOpenSlackAgentSubject, renderSlackOpenAgentStartLine } from "../slack-open-agents";
 import type { SlackRouteTenancy } from "../slack-routing";
 import { permanentSlackDeliveryError, slackDeliveryErrorCode } from "./errors";

@@ -28,11 +28,9 @@ import {
   listSlackInteractionProgressDeliveryEvidence,
   releaseSlackInteractionDelivery,
 } from "@opengeni/db";
-import {
-  SlackBotOperationConflictError,
-  type SlackMessageBlock,
-  createOpenGeniSlackBotInteractionClient,
-} from "../slack-bot";
+import { SlackBotOperationConflictError } from "../slack-bot/api";
+import { type SlackMessageBlock } from "../slack-bot/messages";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { postSlackAgentSuggestionAfterAnswer } from "./agent-handoff";
 import {
   legacySlackApprovalCard,

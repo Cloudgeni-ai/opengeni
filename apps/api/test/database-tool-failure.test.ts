@@ -16,7 +16,7 @@ import * as z4 from "zod/v4";
 import { taskNoteRefusalResult } from "../src/mcp/database-tool-failure";
 import { buildDocumentsMcpServer } from "../src/mcp/documents";
 import { buildFilesMcpServer } from "../src/mcp/files";
-import { PolicyMcpServer } from "../src/mcp/server";
+import { PolicyMcpServer } from "../src/mcp/policy-server";
 
 const grant: AccessGrant = {
   accountId: crypto.randomUUID(),

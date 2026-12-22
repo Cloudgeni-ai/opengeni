@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { slackMessageWireBlocks, type SlackMessageBlock } from "../src/integrations/slack-bot";
+import {
+  slackMessageWireBlocks,
+  type SlackMessageBlock,
+} from "../src/integrations/slack-bot/messages";
 
 describe("Slack action block wire serialization", () => {
   test("partitions repeated actions while preserving the logical receipt and exact handles", () => {

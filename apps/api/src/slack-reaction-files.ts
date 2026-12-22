@@ -7,7 +7,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { retryWhileMissing, type ObjectHead, type ObjectStorage } from "@opengeni/storage";
-import type { DownloadedSlackReactionImage } from "./integrations/slack-bot";
+import type { DownloadedSlackReactionImage } from "./integrations/slack-bot/client";
 
 const IMPORT_IDENTITY_VERSION = "slack-reaction-image-v1";
 const UPLOAD_INTENT_TTL_MS = 60 * 60_000;

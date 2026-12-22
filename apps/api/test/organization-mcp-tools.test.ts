@@ -24,15 +24,13 @@ import {
   buildOrganizationMcpServer,
   type OrganizationActionContext,
 } from "../src/organization-mcp";
+import { NAMED_TOOLS, NAMED_TOOL_ALIASES } from "../src/organization-mcp-tools";
+import { skillFrontmatterName, skillKey } from "../src/organization-mcp-tools/skill-tools";
 import {
-  NAMED_TOOLS,
-  NAMED_TOOL_ALIASES,
-  skillFrontmatterName,
-  skillKey,
   toolApprovalUrl,
   toolsSearchApproval,
-  waitState,
-} from "../src/organization-mcp-tools";
+} from "../src/organization-mcp-tools/tool-call-tools";
+import { waitState } from "../src/organization-mcp-tools/session-tools";
 
 const organizationId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";

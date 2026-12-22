@@ -29,11 +29,9 @@ import {
   slackRoutingAgent,
   slackUnknownAgentText,
 } from "../slack-agents";
-import {
-  type OpenGeniSlackBotClient,
-  SlackBotOperationConflictError,
-  createOpenGeniSlackBotInteractionClient,
-} from "../slack-bot";
+import { type OpenGeniSlackBotClient } from "../slack-bot/client";
+import { SlackBotOperationConflictError } from "../slack-bot/api";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { isOpenSlackAgentSubject, openSlackAgentRefusal } from "../slack-open-agents";
 import {
   type SlackRouteTenancy,

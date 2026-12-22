@@ -64,12 +64,8 @@ import {
 } from "../../controller-data-plane";
 import { ApiHttpError } from "../../http/api-error";
 import { interactionControlRequestFor } from "../../http/interaction-control-error";
-import {
-  type ChannelAHandle,
-  type ChannelAOperation,
-  withChannelA,
-  withChannelARead,
-} from "../../sandbox/channel-a";
+import { type ChannelAHandle, type ChannelAOperation } from "../../sandbox/channel-a/types";
+import { withChannelA, withChannelARead } from "../../sandbox/channel-a";
 import { computerCursorIdentity } from "../computer-cursor-identity";
 import {
   wrongInteractionPlacementMessage,

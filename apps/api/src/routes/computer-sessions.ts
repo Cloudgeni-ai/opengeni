@@ -144,9 +144,6 @@ import {
   requireUuidParam,
 } from "./computer-sessions/requests";
 
-export * from "./computer-sessions/frames";
-export { computerRouteError } from "./computer-sessions/requests";
-
 function registerComputerCollectionRoutes(
   app: Hono,
   deps: ApiRouteDeps,

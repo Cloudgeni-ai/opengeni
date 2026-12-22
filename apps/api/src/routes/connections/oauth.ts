@@ -47,11 +47,9 @@ import {
   oauthBrowserBindingForStart,
   oauthCallbackBrowser,
 } from "../../integrations/oauth-browser-binding";
-import {
-  completeMcpOAuthCallback,
-  integrationBaseUrl,
-  startMcpOAuth,
-} from "../../integrations/oauth-client";
+import { completeMcpOAuthCallback } from "../../integrations/oauth-client/callback";
+import { integrationBaseUrl } from "../../integrations/oauth-client/state";
+import { startMcpOAuth } from "../../integrations/oauth-client/start";
 import { isOAuthStateReferenceFor } from "../../integrations/oauth-state-reference";
 import {
   completeApiIntegrationProviderOAuth,

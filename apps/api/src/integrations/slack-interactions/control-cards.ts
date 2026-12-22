@@ -18,7 +18,8 @@ import {
   reserveSlackInteractionActionHandles,
 } from "@opengeni/db";
 import { escapeSlackMrkdwn } from "../slack-app-home";
-import type { OpenGeniSlackBotClient, SlackMessageBlock } from "../slack-bot";
+import type { OpenGeniSlackBotClient } from "../slack-bot/client";
+import type { SlackMessageBlock } from "../slack-bot/messages";
 import {
   slackServerQuestion,
   slackToolReviewBlocks,

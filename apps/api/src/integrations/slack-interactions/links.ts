@@ -1,6 +1,6 @@
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { SlackInstallationRoute, SlackInteractionInboxEntry } from "@opengeni/db";
-import { safeSlackWebUrl } from "../slack-bot";
+import { safeSlackWebUrl } from "../slack-bot/projections";
 import { createSlackUserLinkToken } from "./user-links";
 
 export function openSessionText(deps: ApiRouteDeps, workspaceId: string, sessionId: string) {

@@ -14,7 +14,7 @@ import {
   deleteSiteSqlRowsForSync,
   requireSiteSqlForSync,
   upsertSiteSqlRowsForSync,
-} from "../site-sql/service";
+} from "../site-sql/run";
 import { asAppAutomation } from "../site-tool-data";
 import {
   type AppSyncDeps,

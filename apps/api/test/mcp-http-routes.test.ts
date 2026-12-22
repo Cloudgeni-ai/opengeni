@@ -6,7 +6,7 @@ import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import type { AccessContext } from "@opengeni/contracts";
 import { createApp } from "../src/app";
-import * as gateway from "../src/workspace-tool-gateway";
+import type { PreparedWorkspaceToolGateway } from "../src/workspace-tool-gateway/types";
 import * as oauth from "../src/mcp-oauth";
 
 const accountId = "00000000-0000-4000-8000-000000000101";
@@ -41,7 +41,7 @@ function fixture(options: { unauthenticated?: boolean; preparationError?: Error 
   const workspace = spyOn(db, "getWorkspace").mockResolvedValue(null);
   const otherGrant = spyOn(db, "getWorkspaceGrant").mockResolvedValue(null);
   let closed = 0;
-  const prepared: gateway.PreparedWorkspaceToolGateway = {
+  const prepared: PreparedWorkspaceToolGateway = {
     toolGatewayCatalog: { digest: "fixture", entries: [] } as never,
     toolGateway: {} as never,
     close: async () => {

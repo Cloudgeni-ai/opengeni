@@ -7,7 +7,8 @@ import { Hono } from "hono";
 import { registeredApiRoutes } from "../../../scripts/public-api/action-catalog";
 import surface from "../../../scripts/public-api/surface.gen.json";
 import { connectedInteractionRouteSession } from "../src/connected-interaction-route";
-import { computerRouteError, registerComputerSessionRoutes } from "../src/routes/computer-sessions";
+import { computerRouteError } from "../src/routes/computer-sessions/requests";
+import { registerComputerSessionRoutes } from "../src/routes/computer-sessions";
 
 const routeUrl = new URL("../src/routes/computer-sessions.ts", import.meta.url);
 const computerSessionRoot = "/v1/workspaces/:workspaceId/computer-sessions";

@@ -95,8 +95,8 @@ import { replaceTrustedClientAddressHeader } from "./http/request-source";
 import { routeLabel } from "./http/route-labels";
 import { observeConnectAttemptTransition } from "./integration-connect-metrics";
 import { registerConnectCallbackReturns } from "./integrations/connect-callback-return";
-import { registerSlackInteractionRoutes } from "./integrations/slack-interactions";
-import { registerTeamsBotRoutes } from "./integrations/teams-bot";
+import { registerSlackInteractionRoutes } from "./integrations/slack-interactions/routes";
+import { registerTeamsBotRoutes } from "./integrations/teams-bot/routes";
 import { createVaultInteractionSecretsPort } from "./interaction-secrets-vault";
 import { registerManagedAuthHandler } from "./managed-auth-handler";
 import {
@@ -132,7 +132,8 @@ import { registerAutomationTemplateRoutes } from "./routes/automation-templates"
 import { registerBillingRoutes } from "./routes/billing";
 import { registerBotTemplateRoutes } from "./routes/bot-templates";
 import { registerBrowserIdentityRoutes } from "./routes/browser-identities";
-import { type BrowserHoldRenewal, registerBrowserSessionRoutes } from "./routes/browser-sessions";
+import { type BrowserHoldRenewal } from "./routes/browser-sessions/hold-renewal";
+import { registerBrowserSessionRoutes } from "./routes/browser-sessions";
 import { registerCanonicalHumanIdentityRoutes } from "./routes/canonical-human-identities";
 import { registerCapabilityRoutes } from "./routes/capabilities";
 import { registerCatalogAssetRoutes } from "./routes/catalog-assets";

@@ -35,8 +35,8 @@ import {
   gmailOAuthClientConfigured,
   googleCalendarOAuthClientConfigured,
   googleDriveOAuthClientConfigured,
-  requireIntegrationsStateSecret,
-} from "../../integrations/oauth-client";
+} from "../../integrations/oauth-client/client-registration";
+import { requireIntegrationsStateSecret } from "../../integrations/oauth-state-reference";
 import {
   OFFICIAL_DRIVE_MCP_URL,
   OFFICIAL_GMAIL_MCP_URL,

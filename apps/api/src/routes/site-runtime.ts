@@ -36,16 +36,6 @@ import { createSiteSessionOperations } from "./site-runtime/session-operations";
 import { createSiteStorageOperations } from "./site-runtime/storage-operations";
 import { createSiteViewerAccess } from "./site-runtime/viewer-access";
 
-export {
-  SITE_VERSION_GRACE_SECONDS,
-  SITE_VERSION_CONTENT_SECURITY_POLICY,
-} from "./site-runtime/host";
-export {
-  SITE_RUNTIME_JSON_BODY_LIMIT,
-  SITE_RUNTIME_FILE_BODY_LIMIT,
-} from "./site-runtime/requests";
-export { siteSessionProjection } from "./site-runtime/session-operations";
-
 const FILE_UPLOAD_SUFFIX = "/published-artifacts/current/files";
 
 /** SHA-256 of the empty body: what the gateway signs for GET and HEAD. */

@@ -41,7 +41,7 @@ import { createSpeechToTextDeployment } from "@opengeni/core/transcription-servi
 import type { AwsCredentialProvider } from "@opengeni/runtime";
 import { createVoiceInputBilling } from "@opengeni/core";
 import { createApp, type AppDependencies } from "../src/app";
-import { meetingKeyterms, meetingLanguage } from "../src/routes/recordings";
+import { meetingKeyterms, meetingLanguage } from "../src/routes/recordings/model-choices";
 
 let shared: SharedTestDatabase;
 let db: DbClient;

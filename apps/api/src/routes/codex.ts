@@ -1,3 +1,12 @@
+// Codex (ChatGPT) subscription connect / status / usage routes.
+//
+// Connect uses the device-code flow split into two stateless calls: `start`
+// returns a user code + verification URL and an HMAC-signed state carrying the
+// device_auth_id; the client opens the URL, authorizes, then drives `poll` on the
+// returned interval. No browser redirect and no 15-minute server block, so nothing
+// is added to isAuthExempt. Secrets never leave the server: status/usage read the
+// decrypted token only to call the codex backend; the token is never returned.
+
 import * as z from "zod/v4";
 import {
   CODEX_PROVIDER_ID,
@@ -69,16 +78,6 @@ import {
   requireRedemptionHuman,
 } from "./codex/reset-credits";
 import { requireSubscriptionScopeMutation } from "./subscription-pool-access";
-
-export {
-  managedCookieHuman,
-  managedHumanOrAgent,
-  requireOrganizationCodexHuman,
-  requireOrganizationSubscriptionAdministrator,
-  requireOrganizationSubscriptionMutationOrigin,
-  requireCodexAppsHuman,
-} from "./codex/authority";
-export { codexAccountJson, codexUsageJson } from "./codex/overview";
 
 // The picker surfaces codex models under their own "no credits" provider group so
 // they read distinctly from the platform provider's same-named model.

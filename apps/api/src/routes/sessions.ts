@@ -20,12 +20,6 @@ import { registerToolEventRoutes } from "./sessions/tool-events";
 import { registerViewerRoutes } from "./sessions/viewers";
 import { registerWorkspaceFileRoutes } from "./sessions/workspace-files";
 
-export { withoutOrgAgentFieldsForPreflight } from "./sessions/collection";
-export { goalProposalMatchesExpectedRevision } from "./sessions/goal";
-export * from "./sessions/http-responses";
-export * from "./sessions/list-query";
-export { sessionRealtimeHttpError } from "./sessions/realtime";
-
 export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   const helpers = createSessionRouteHelpers(deps);
   registerSessionAccessMiddleware(app, deps, helpers);

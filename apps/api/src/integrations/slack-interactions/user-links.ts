@@ -6,7 +6,7 @@ import {
   slackUserLinkConfirmationVia,
 } from "@opengeni/db";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { createOpenGeniSlackBotInteractionClient } from "../slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { SLACK_INTERACTION_BOT_SUBJECT_ID, boundedString, record } from "./text";
 
 const SLACK_USER_LINK_TTL_MS = 15 * 60_000;

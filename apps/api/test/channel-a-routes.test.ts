@@ -24,14 +24,16 @@ import {
 } from "@opengeni/runtime/sandbox";
 import {
   channelAOperationFailureDiagnostic,
-  isChannelAHandleCacheEntryFresh,
-  isChannelAProcessHandleCacheEntryFresh,
   isChannelARequestCancellation,
   mapChannelAError,
+} from "../src/sandbox/channel-a/errors";
+import {
+  isChannelAHandleCacheEntryFresh,
+  isChannelAProcessHandleCacheEntryFresh,
   runChannelAReadWithFreshHandleRetry,
   runConcurrentChannelAReads,
   shouldEvictChannelAHandleAfterError,
-} from "../src/sandbox/channel-a";
+} from "../src/sandbox/channel-a/handle-cache";
 
 // P4.4 route-discipline guards for all Channel-A structured-service routes (a
 // complement to the real-box runtime test + the docker e2e). The invariants the

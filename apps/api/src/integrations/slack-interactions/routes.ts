@@ -62,7 +62,8 @@ import {
   openSlackAskFormForShortcut,
   openSlackAskFormFromHome,
 } from "../slack-ask";
-import { SlackBotProviderError, createOpenGeniSlackBotInteractionClient } from "../slack-bot";
+import { SlackBotProviderError } from "../slack-bot/api";
+import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { permanentSlackDeliveryError } from "./errors";
 import {
   type NormalizedSlackInteraction,

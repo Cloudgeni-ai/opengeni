@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { withWorkspaceConnectionAuthorization } from "../src/workspace-tool-gateway";
+import { withWorkspaceConnectionAuthorization } from "../src/workspace-tool-gateway/authorization";
 
 const input = {
   workspaceId: "workspace",

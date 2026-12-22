@@ -11,11 +11,11 @@ import {
 } from "@opengeni/db";
 import { SessionTenancyPersistenceOutcomeUnknownError } from "@opengeni/core";
 import { ApiHttpError } from "../src/http/api-error";
+import { goalProposalMatchesExpectedRevision } from "../src/routes/sessions/goal";
 import {
-  goalProposalMatchesExpectedRevision,
   sessionAuthorizationOperationForHttp,
   sessionTenancyHttpError,
-} from "../src/routes/sessions";
+} from "../src/routes/sessions/http-responses";
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
 const root = `/v1/workspaces/22222222-2222-4222-8222-222222222222/sessions/${sessionId}`;

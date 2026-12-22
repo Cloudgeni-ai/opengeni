@@ -9,10 +9,8 @@ import {
   connectorToolIdentity,
   declareSiteToolsForEveryViewer,
 } from "../site-tool-routing";
-import {
-  callWorkspaceToolGateway,
-  prepareWorkspaceToolGatewayForGrant,
-} from "../workspace-tool-gateway";
+import { callWorkspaceToolGateway } from "../workspace-tool-gateway/call";
+import { prepareWorkspaceToolGatewayForGrant } from "../workspace-tool-gateway/prepare";
 import {
   type AppSyncDeps,
   type AppSyncToolCaller,

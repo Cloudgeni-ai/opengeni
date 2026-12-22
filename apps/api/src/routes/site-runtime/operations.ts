@@ -9,8 +9,8 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import { z } from "zod";
 import { notifyFromApp } from "../../app-notify/service";
-import { runAppServerAs } from "../../app-server/service";
-import { appSyncOptInReview, setAppSyncOptIn } from "../../app-sync/service";
+import { runAppServerAs } from "../../app-server/run";
+import { appSyncOptInReview, setAppSyncOptIn } from "../../app-sync/opt-in";
 import { projectWorkspaceModelCatalog } from "../../model-catalog";
 import {
   authorizePublishedSiteTools,
@@ -24,10 +24,10 @@ import {
 import { effectiveSiteAccess, publicSiteViewer } from "../../site-publishing/viewer";
 import {
   callWorkspaceToolGateway,
-  prepareWorkspaceToolGateway,
-  requireWorkspaceSiteToolAuthorization,
   workspaceToolGatewayDeclarations,
-} from "../../workspace-tool-gateway";
+} from "../../workspace-tool-gateway/call";
+import { prepareWorkspaceToolGateway } from "../../workspace-tool-gateway/prepare";
+import { requireWorkspaceSiteToolAuthorization } from "../../workspace-tool-gateway/authorization";
 import { withSiteSecretContext } from "../../workspace-tool-gateway-secrets";
 import {
   describeWorkspaceSiteToolReadiness,

@@ -45,7 +45,8 @@ import {
   type SiteDataSurface,
   resolveSiteDataAccess,
 } from "../site-data/service";
-import { SiteSqlError, requireSiteSqlForSync } from "../site-sql/service";
+import { SiteSqlError } from "../site-sql/access";
+import { requireSiteSqlForSync } from "../site-sql/run";
 import { keepSyncToolDataMarked } from "../site-tool-data";
 import {
   processTemporalScheduleCleanupClaims,

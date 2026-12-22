@@ -75,7 +75,8 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { buildDocumentsMcpServer } from "../mcp/documents";
 import { buildFilesMcpServer } from "../mcp/files";
-import { buildOpenGeniMcpServer, resolveSlackBotToolAvailability } from "../mcp/server";
+import { buildOpenGeniMcpServer } from "../mcp/server";
+import { resolveSlackBotToolAvailability } from "../mcp/slack-bot-tools";
 import {
   PERSONAL_GITHUB_TOOLS_SERVER_ID,
   type PersonalGitHubToolsAuthority,

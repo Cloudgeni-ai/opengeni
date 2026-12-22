@@ -42,18 +42,17 @@ import {
   requireLegacyOAuthActor,
 } from "../../connection-ownership";
 import { parseRequestJson } from "../../http/request-body";
+import { integrationBaseUrl, oauthStateFailureReturn } from "../../integrations/oauth-client/state";
 import {
-  integrationBaseUrl,
-  oauthStateFailureReturn,
   oauthStateTtlMs,
   requireIntegrationsStateSecret,
-} from "../../integrations/oauth-client";
+} from "../../integrations/oauth-state-reference";
 import { resolveOAuthStateReference } from "../../integrations/oauth-state-reference";
 import {
   SlackBotCredentialVerificationError,
   exchangeOpenGeniSlackAuthorizationCode,
   verifyOpenGeniSlackBotCredential,
-} from "../../integrations/slack-bot";
+} from "../../integrations/slack-bot/installation";
 import {
   requireOpenGeniSlackOAuthSettings,
   startSlackBotInstall,

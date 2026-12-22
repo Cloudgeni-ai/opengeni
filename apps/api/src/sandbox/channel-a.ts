@@ -125,19 +125,6 @@ import type {
 import { sandboxActingPerson, sandboxComputeStandingFallbackObserver } from "./compute-bounds";
 import { establishApiSandboxSpawner } from "./rematerialize";
 
-export { directOperationDeadlineExtender } from "./channel-a/direct-operation-budget";
-export * from "./channel-a/errors";
-export {
-  type EstablishedHandleCacheKind,
-  isChannelAHandleCacheEntryFresh,
-  isChannelAProcessHandleCacheEntryFresh,
-  establishCachedChannelAHandle,
-  runConcurrentChannelAReads,
-  runChannelAReadWithFreshHandleRetry,
-  shouldEvictChannelAHandleAfterError,
-} from "./channel-a/handle-cache";
-export * from "./channel-a/types";
-
 /** Only the controller that actually refused a request can identify its backend.
  * The active pointer may not own the controller, and a later handle refresh or
  * home-provider retry can fail independently. Keep error identity request-local. */

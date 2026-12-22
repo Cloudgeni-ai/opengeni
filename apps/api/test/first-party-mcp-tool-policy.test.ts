@@ -26,16 +26,16 @@ import {
 import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { createAttemptToolEnvironment, generateCodemodeDeclarations } from "@opengeni/codemode";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import {
-  buildOpenGeniMcpServer,
   grantMayListSlackBotTools,
   mcpMessageNeedsSlackBotAvailability,
   resolveSlackBotToolAvailability,
   slackBotFileContentResult,
-  WAIT_FOR_INPUT_DESCRIPTION,
-} from "../src/mcp/server";
+} from "../src/mcp/slack-bot-tools";
+import { WAIT_FOR_INPUT_DESCRIPTION } from "../src/mcp/goal-tools";
 import { readyMadeAgentSetup } from "../src/mcp/agent-setup-tools";
-import type { OpenGeniSlackBotClient } from "../src/integrations/slack-bot";
+import type { OpenGeniSlackBotClient } from "../src/integrations/slack-bot/client";
 import { buildFilesMcpServer } from "../src/mcp/files";
 import { ToolSearchIndex } from "../../../packages/runtime/src/tool-discovery-ranking";
 import { LazyToolRuntime } from "../../../packages/runtime/src/lazy-tool-transport";

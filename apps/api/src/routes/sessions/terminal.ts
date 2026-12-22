@@ -23,7 +23,8 @@ import { appendAndPublishEvents } from "@opengeni/events";
 import { usesAgentTransport } from "@opengeni/runtime/sandbox";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { type ChannelAContext, type ChannelAHandle, withChannelA } from "../../sandbox/channel-a";
+import { type ChannelAContext, type ChannelAHandle } from "../../sandbox/channel-a/types";
+import { withChannelA } from "../../sandbox/channel-a";
 import { parseChannelABody } from "./projection";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
 

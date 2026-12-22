@@ -8,7 +8,7 @@ import {
 import { getSession } from "@opengeni/db";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
-import type { ChannelAContext, ChannelAOperation } from "../../sandbox/channel-a";
+import type { ChannelAContext, ChannelAOperation } from "../../sandbox/channel-a/types";
 import type { ViewerServices } from "../../sandbox/viewer";
 
 export type SessionRouteDeps = ApiRouteDeps & Pick<ViewerServices, "establishSandboxSession">;

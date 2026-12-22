@@ -36,19 +36,21 @@ import {
   buildOpenGeniMcpProtocolServer,
   buildOpenGeniMcpServer,
   isOpenGeniMcpProtocolOnlyMessage,
+} from "../mcp/server";
+import {
   mcpMessageNeedsSlackBotAvailability,
   resolveSlackBotToolAvailability,
-} from "../mcp/server";
+} from "../mcp/slack-bot-tools";
 import { createApiMcpTransport } from "../mcp/transport";
 import { requireCallingWorkspaceContentExchange } from "../mcp/workspace-content-flow";
 import { siteFrameGuard } from "../site-frame-guard";
+import { buildWorkspaceToolGatewayMcpServer } from "../workspace-tool-gateway/call";
+import { grantUsesAttemptScopedMcp } from "../workspace-tool-gateway/authorization";
 import {
-  buildWorkspaceToolGatewayMcpServer,
-  grantUsesAttemptScopedMcp,
   prepareMcpOAuthWorkspaceToolGateway,
   prepareWorkspaceToolGateway,
   prepareWorkspaceToolGatewayForMcpRequest,
-} from "../workspace-tool-gateway";
+} from "../workspace-tool-gateway/prepare";
 
 export async function resolveWorkspaceMcpRouteDeps(
   routeDeps: ApiRouteDeps,

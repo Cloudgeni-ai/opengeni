@@ -7,7 +7,7 @@ import type {
 } from "@opengeni/db";
 import { createHash } from "node:crypto";
 import type { ImportedSlackReactionImage } from "../../slack-reaction-files";
-import type { OpenGeniSlackBotClient } from "../slack-bot";
+import type { OpenGeniSlackBotClient } from "../slack-bot/client";
 import { slackTextAuthoredByInvoker } from "../slack-routing";
 
 export const MAX_SLACK_TEXT_CHARS = 3_500;

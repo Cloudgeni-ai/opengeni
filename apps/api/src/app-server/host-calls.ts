@@ -29,11 +29,8 @@ import {
 } from "@opengeni/network";
 import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
 import { requireAppDataReader } from "../app-data-audience";
-import {
-  callAppSyncToolThroughGateway,
-  readToolResultJson,
-  toolResultTexts,
-} from "../app-sync/service";
+import { callAppSyncToolThroughGateway } from "../app-sync/tool-routes";
+import { readToolResultJson, toolResultTexts } from "../app-sync/records";
 import { writeSiteDataWithAccess } from "../site-data/operations";
 import type { SiteDataAccess } from "../site-data/service";
 import {

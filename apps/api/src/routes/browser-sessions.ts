@@ -36,31 +36,6 @@ import { createBrowserSuspension } from "./browser-sessions/suspension";
 import { registerBrowserTargetRoutes } from "./browser-sessions/targets";
 import { registerBrowserWorkingCopyRoutes } from "./browser-sessions/working-copy";
 
-export {
-  browserFileAuthoritySubjectId,
-  requireAuthorizedBrowserUploadFiles,
-  stageBrowserUploadFiles,
-  browserUploadFilename,
-} from "./browser-sessions/actions";
-export { browserCreateInput } from "./browser-sessions/collection";
-export { createBrowserExportUpload } from "./browser-sessions/downloads";
-export {
-  browserTabDiagnosisError,
-  agentBrowserClosingNotice,
-  browserRouteError,
-} from "./browser-sessions/errors";
-export * from "./browser-sessions/hold-renewal";
-export {
-  parseBrowserScreenshotOptions,
-  browserScreenshotError,
-  browserScreenshotResponse,
-} from "./browser-sessions/observation";
-export {
-  browserNeedsStandaloneDisplayStack,
-  interactionActorForGrant,
-} from "./browser-sessions/requests";
-export { withInitialView } from "./browser-sessions/targets";
-
 /** At most this many browsers are renewed per pass, most recently used first. */
 const BROWSER_HOLD_RENEWAL_LIMIT = 500;
 

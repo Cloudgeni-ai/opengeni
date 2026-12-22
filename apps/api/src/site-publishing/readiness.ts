@@ -20,7 +20,7 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import { defineSiteDataCollection } from "../site-data/operations";
 import { siteDataStore } from "../site-data/service";
-import { defineSiteSqlQuery } from "../site-sql/service";
+import { defineSiteSqlQuery } from "../site-sql/manage";
 import {
   resolveSiteOutsideModel,
   siteOutsideModelFunding,

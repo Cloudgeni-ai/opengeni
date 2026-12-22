@@ -59,7 +59,8 @@ import { isOwnAccountInstall } from "../../integrations/curated-connect-finish";
 import { prepareFikenTokenInstall } from "../../integrations/fiken";
 import { prepareGitHubAppConnectAction } from "../../integrations/github-app-connect";
 import { oauthBrowserBindingForStart } from "../../integrations/oauth-browser-binding";
-import { requireIntegrationsStateSecret, startMcpOAuth } from "../../integrations/oauth-client";
+import { requireIntegrationsStateSecret } from "../../integrations/oauth-state-reference";
+import { startMcpOAuth } from "../../integrations/oauth-client/start";
 import {
   OFFICIAL_DRIVE_MCP_URL,
   OFFICIAL_GMAIL_MCP_URL,
