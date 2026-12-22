@@ -1,3 +1,4 @@
+import { trackEventLoopStep } from "@opengeni/observability";
 import type { Observability } from "@opengeni/observability";
 
 export const MODEL_CHECKPOINT_GC_PRESSURE_BYTES = 512 * 1024 * 1024;
@@ -71,7 +72,7 @@ export function createModelCheckpointMemoryCollector(
           lastCollectionAt = observedAt;
           const startedAt = performance.now();
           try {
-            collectGarbage();
+            trackEventLoopStep("garbage collection", collectGarbage);
             safeIncrementCounter(observability, {
               name: "opengeni_turn_worker_model_checkpoint_gc_total",
               help: "Forced garbage collections after durable model-response checkpoints.",

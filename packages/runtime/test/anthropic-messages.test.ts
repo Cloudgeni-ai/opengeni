@@ -1084,7 +1084,7 @@ describe("Claude full-history Messages adapter", () => {
 
   test("output-limit and paused tool calls are still refused, with the response shape as detail", async () => {
     const { agentRunFailurePayload } =
-      await import("../../../apps/worker/src/activities/agent-turn/errors");
+      await import("../../../apps/worker/src/activities/agent-turn/errors/failure-payload");
     const call = { type: "tool_use", id: "x", name: "run", input: {} };
     for (const stop of ["max_tokens", "pause_turn"]) {
       const model = new AnthropicMessagesModel(provider, "claude", (async () =>
@@ -1425,7 +1425,7 @@ test("an empty refusal is a terminal policy rejection in the JSON response", asy
 
 test("a structured output that never matched its schema fails with its own error", async () => {
   const { agentRunFailurePayload } =
-    await import("../../../apps/worker/src/activities/agent-turn/errors");
+    await import("../../../apps/worker/src/activities/agent-turn/errors/failure-payload");
   const partial = { type: "text", text: '{"name": "private-partial' };
   const stop = "schema_enforcement_failed";
   const bodies: Record<string, () => Response> = {
@@ -1751,7 +1751,7 @@ test("forced tool selection suppresses incompatible adaptive thinking", () => {
 
 test("HTTP and SSE rate limits preserve retry timing without leaking response data", async () => {
   const { providerRetryAfterMs } =
-    await import("../../../apps/worker/src/activities/agent-turn/errors");
+    await import("../../../apps/worker/src/activities/agent-turn/errors/provider-errors");
   for (const streamed of [false, true]) {
     const headers = { "retry-after": "120", "set-cookie": "private-cookie" };
     const model = new AnthropicMessagesModel(provider, "claude-test", (async () =>
@@ -1842,7 +1842,7 @@ test("stream authentication failures remain permanent rather than becoming retry
 
 test("HTTP and SSE provider type/message reach turn.failed detail without retaining the body or request", async () => {
   const { agentRunFailurePayload } =
-    await import("../../../apps/worker/src/activities/agent-turn/errors");
+    await import("../../../apps/worker/src/activities/agent-turn/errors/failure-payload");
   for (const streamed of [false, true]) {
     const envelope = {
       type: "error",
@@ -1882,7 +1882,7 @@ test("HTTP and SSE provider type/message reach turn.failed detail without retain
 
 test("provider diagnostics are UTF-8 bounded and malformed/non-JSON bodies retain status only", async () => {
   const { agentRunFailurePayload } =
-    await import("../../../apps/worker/src/activities/agent-turn/errors");
+    await import("../../../apps/worker/src/activities/agent-turn/errors/failure-payload");
   for (const body of [
     JSON.stringify({ error: { type: "invalid_request_error", message: "💥".repeat(4000) } }),
     "private HTML error",

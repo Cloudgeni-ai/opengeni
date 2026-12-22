@@ -25,7 +25,7 @@ const SKIPPED_DIRECTORIES = new Set([
 
 // Only lease admission issues a create admission.
 const ADMISSION_ISSUERS = new Set([
-  "packages/config/src/index.ts",
+  "packages/config/src/sandbox/compute-policy.ts",
   "packages/db/src/sandbox/lease-acquisition.ts",
 ]);
 
@@ -38,8 +38,10 @@ const PROVIDER_IMPLEMENTATIONS =
 // Code outside the sandbox runtime that builds a raw provider client. Each
 // only resumes an existing box and must never create one.
 const RAW_CLIENT_BUILDERS: Record<string, string> = {
-  "apps/worker/src/activities/sandbox-lease.ts":
-    "resumes the exact idle-checkpoint or retained-process box of a lease",
+  "apps/worker/src/activities/sandbox-lease/maintenance.ts":
+    "resumes the exact idle-checkpoint box of a lease",
+  "apps/worker/src/activities/sandbox-lease/retained-process-probe.ts":
+    "resumes the exact retained-process box of a lease",
   "apps/worker/src/activities/browser-deadline-checkpoint.ts":
     "resumes the exact box whose browser is checkpointed",
   "apps/worker/src/activities/background-command-credentials.ts":

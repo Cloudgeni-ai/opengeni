@@ -5,7 +5,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createDb, createSession } from "@opengeni/db";
 import { accessGrantAuthorizationFromContext } from "../src/access";
-import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions/accept-message";
 
 // Accepting a message freezes, with its turn, what it may do through app
 // actions. An embed's host-issued token naming a member never gets confirmed

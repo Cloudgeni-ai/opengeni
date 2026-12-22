@@ -12,12 +12,14 @@ import {
   withRlsContext,
   withWorkspaceSubjectRls,
 } from "../database";
+import { nestedPostgresSqlState } from "../persistence-errors";
 import { managedPersonalWorkspacePermissions } from "../personal-workspace-permissions";
 import { resolveSessionAppActionAuthority } from "../session-admin-access";
 import { namedSubjectPersonalWorkspaceId } from "../slack-routing-personal-workspace";
 import {
   rlsSubjectIdOrEmpty,
   subjectHasLiveWorkspaceAuthorityInScope,
+  subjectWorkspaceAuthorityInScope,
 } from "../workspace-authority";
 import { getWorkspaceGrant } from "./people";
 
@@ -169,6 +171,43 @@ export async function namedSubjectHasLiveWorkspaceAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; subjectId: string },
 ): Promise<boolean> {
+  return await asNamedSubject(db, input, (scopedDb) =>
+    subjectHasLiveWorkspaceAuthorityInScope(scopedDb, input),
+  );
+}
+
+/**
+ * Whether this person provably no longer has access to the workspace: their
+ * organization has a record of them that gives none. Someone it has no record
+ * of (known only from a host's signed token) has not provably left. The same
+ * oracle as {@link namedSubjectHasLiveWorkspaceAuthority}, with its warning.
+ */
+export async function namedSubjectLeftWorkspace(
+  db: Database,
+  input: { accountId: string; workspaceId: string; subjectId: string },
+): Promise<boolean> {
+  try {
+    return (
+      (await asNamedSubject(db, input, (scopedDb) =>
+        subjectWorkspaceAuthorityInScope(scopedDb, input),
+      )) === "ended"
+    );
+  } catch (error) {
+    // An `external_user:` subject exists only through a provisioned identity
+    // and membership; the database refuses to list the memberships of one that
+    // is no longer active.
+    if (input.subjectId.startsWith("external_user:") && nestedPostgresSqlState(error) === "42501")
+      return true;
+    throw error;
+  }
+}
+
+/** Runs `read` scoped to the named subject, in its own savepoint. */
+async function asNamedSubject<T>(
+  db: Database,
+  input: { accountId: string; subjectId: string },
+  read: (scopedDb: Database) => Promise<T>,
+): Promise<T> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: null },
@@ -185,7 +224,7 @@ export async function namedSubjectHasLiveWorkspaceAuthority(
       let completed = false;
       try {
         await setSubjectRlsContext(scopedDb, input.subjectId);
-        const result = await subjectHasLiveWorkspaceAuthorityInScope(scopedDb, input);
+        const result = await read(scopedDb);
         completed = true;
         return result;
       } finally {

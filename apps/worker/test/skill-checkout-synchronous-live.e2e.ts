@@ -102,6 +102,7 @@ async function sourceIdentity() {
     "packages/runtime/src/sandbox/turn-tool-cancellation.ts",
     "packages/runtime/src/sandbox/turn-tool-cancellation",
     "apps/worker/src/activities/agent-turn/tool-environment.ts",
+    "apps/worker/src/activities/agent-turn/tool-environment/runtime.ts",
     "apps/worker/src/activities/agent-turn/skill-checkout.ts",
     "apps/worker/src/activities/agent-turn/skill-transfer.ts",
   ];

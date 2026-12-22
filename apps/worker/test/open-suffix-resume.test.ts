@@ -366,9 +366,10 @@ describe("open suffix approval results", () => {
   function expectPairedResult(
     outcome: Awaited<ReturnType<typeof resultItemForOpenSuffixMember>>,
     output: string,
+    eventOutput: unknown = output,
   ) {
     const result = finished(outcome);
-    expect(result.eventOutput).toBe(output);
+    expect(result.eventOutput).toEqual(eventOutput);
     expect(result.resultItem).toMatchObject({
       type: "function_call_result",
       callId: "call_proposed_title",
@@ -463,7 +464,10 @@ describe("open suffix approval results", () => {
   test("approved unknown outcome is not rewritten as rejection or nonexecution", async () => {
     const error = new Error("Tool execution outcome is unknown; do not replay this call.");
     const { resume, calls } = fixture({ error });
-    expectPairedResult(await resume("approve"), error.message);
+    expectPairedResult(await resume("approve"), error.message, {
+      isError: true,
+      content: [{ type: "text", text: error.message }],
+    });
     expect(calls).toEqual([{ title: "Proposed title" }]);
   });
 });

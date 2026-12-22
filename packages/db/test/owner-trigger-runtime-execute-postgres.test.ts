@@ -8,12 +8,10 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { createDb } from "../src/database";
 import { provisionRoles } from "../src/provision-roles";
-import {
-  classifyRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-  OWNER_TRIGGER_GUARD_PREFIX as GUARD_PREFIX,
-} from "../src/runtime-posture";
+import { classifyRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { OWNER_TRIGGER_GUARD_PREFIX as GUARD_PREFIX } from "../src/runtime-posture/maintenance-probes";
 import { RUNTIME_EXECUTABLE_OWNER_DEFINERS } from "./fixtures/runtime-executable-owner-routines";
 
 // CREATE TRIGGER needs EXECUTE on the trigger function, and a role can attach

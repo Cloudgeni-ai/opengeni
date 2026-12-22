@@ -55,7 +55,7 @@ export function buildDocumentsMcpServer(
     "knowledge_search",
     {
       description:
-        "Find published Knowledge by subject or entity name across authorized scopes. Returns 5 matches by default; use cursor for more. Open matches with knowledge_get for full text and revision IDs. A match's at (and each more[].at) is where its passage starts in the revision that was searched: to read a long source there, pass it as knowledge_get offset together with the match's revisionId. If knowledge_get then answers found=false, that revision is no longer readable: search again and do not reuse the offset. If empty, retry the key name alone or browse groups.",
+        "Find published Knowledge by subject or entity name across authorized scopes. Returns 5 matches by default; use cursor for more. Open matches with knowledge_get for full text and revision IDs. A snippet marked truncated is only the start of its passage. A match's at (and each more[].at) is where its passage starts in the revision that was searched: to read a long source there, pass it as knowledge_get offset together with the match's revisionId. If knowledge_get then answers found=false, that revision is no longer readable: search again and do not reuse the offset. If empty, retry the key name alone or browse groups.",
       inputSchema: KnowledgeSearchToolRequest.omit({ view: true }).shape,
     },
     async (input) => ({

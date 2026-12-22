@@ -6,16 +6,14 @@ import type { Database } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 
-import {
-  modelMetricProductId,
-  recordAuthoritativeModelUsageMetrics,
-  recordModelUsageAndDebitCredits,
-} from "../src/activities/agent-turn/model-usage";
+import { modelMetricProductId } from "../src/activities/agent-turn/model-usage/identity";
+import { recordAuthoritativeModelUsageMetrics } from "../src/activities/agent-turn/model-usage/metrics";
+import { recordModelUsageAndDebitCredits } from "../src/activities/agent-turn/model-usage/settlement";
 import {
   boundedModelMetricLabel,
   recordModelCreditsCharged,
   recordModelResponseUsage,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/model-usage";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();

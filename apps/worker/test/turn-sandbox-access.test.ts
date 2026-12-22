@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ResumedTurnSandbox } from "../src/sandbox-resume";
+import type { ResumedTurnSandbox } from "../src/sandbox-resume/services";
 import type { SandboxRuntimeState } from "../src/activities/agent-turn/turn-context";
 import {
   ownedTurnSandboxForAgent,

@@ -16,14 +16,21 @@ type KnowledgeModelProjection = "entry_list" | "save_preparation";
  * return the complete contract to programmatic callers. Codemode and other programmatic
  * callers keep those exact bytes; only the model caller receives this
  * projection (see `projectAttemptToolResultForCaller`). Search returns discovery
- * cards: identity, title, kind, scope, outcome and a short snippet. A snippet
- * taken from a matching passage that is not the start of the entry carries `at`,
- * the passage's character offset, which knowledge_get accepts as `offset`; up to
- * two further matching passages that do not overlap one already shown follow in
- * `more`. An offset is a position in one revision's text, so a card that
- * carries one also carries `revisionId`, the revision that was searched: the
- * entry can be republished between the search and the read, and the same
- * offset in a newer revision is other text. A card without an offset stays
+ * cards: identity, title, kind, scope, outcome and a snippet. The first results
+ * show their best matching passage whole (up to `passageCodePoints`) until the
+ * response's `responseCodePoints` are spent; later cards show its first
+ * `snippetCodePoints`. A cut ends at a word boundary and the card then says
+ * `truncated: true`, so the model knows the passage continues; without it the
+ * snippet is the whole passage (or preview) the search returned, which is still
+ * only part of a longer entry. A snippet taken from a matching passage that is
+ * not the start of the entry carries `at`, the passage's character offset,
+ * which knowledge_get accepts as `offset`; up to two further matching passages
+ * that do not overlap one already shown follow in `more`, each cut to
+ * `moreCodePoints` and marked `truncated` the same way. An offset is a
+ * position in one revision's text, so a card that carries one also carries
+ * `revisionId`, the revision that was searched: the entry can be republished
+ * between the search and the read, and the same offset in a newer revision is
+ * other text. A card without an offset stays
  * without it. Full text, revision IDs for citations and update versions come
  * from knowledge_get. This projection runs only when executing a new call,
  * never when replaying stored results.
@@ -49,6 +56,7 @@ type KnowledgeModelProjection = "entry_list" | "save_preparation";
 export function projectKnowledgeToolResultForModel(
   identity: AttemptToolIdentity,
   result: AttemptToolResultValue,
+  budget: KnowledgeCardBudget = KNOWLEDGE_CARD_BUDGET,
 ): AttemptToolResultValue {
   const projection = knowledgeModelProjection(identity);
   if (!projection || result.isError === true || result.structuredContent !== undefined) {
@@ -64,7 +72,7 @@ export function projectKnowledgeToolResultForModel(
     return result;
   }
   const compact =
-    projection === "entry_list" ? compactEntryList(value) : compactSavePreparation(value);
+    projection === "entry_list" ? compactEntryList(value, budget) : compactSavePreparation(value);
   if (!compact) return result;
   const text = JSON.stringify(compact);
   if (text.length >= content.text.length) return result;
@@ -84,21 +92,31 @@ function knowledgeModelProjection(identity: AttemptToolIdentity): KnowledgeModel
   return null;
 }
 
-function compactEntryList(value: unknown): JsonRecord | null {
+function compactEntryList(value: unknown, budget: KnowledgeCardBudget): JsonRecord | null {
   if (!KnowledgeEntryListResponse.safeParse(value).success) return null;
   const { entries, nextCursor, ...rest } = value as JsonRecord;
+  // Longer snippets go to the first results until the response's budget is
+  // spent; every later card keeps a short snippet, so the copy stays bounded
+  // whatever the page size.
+  let remaining = budget.responseCodePoints;
   return {
     ...rest,
     entries: (entries as JsonRecord[]).map((entry) => {
       const revision = entry.revision as JsonRecord;
       const passages = contentPassages((entry.excerpts ?? []) as JsonRecord[]);
       const [match, ...others] = passages;
-      const snippet = snippetOf(match?.text ?? (revision.preview as string), SNIPPET_CODE_POINTS);
+      const source = match?.text ?? (revision.preview as string);
+      const shown = cutAtWord(
+        source,
+        Math.max(budget.snippetCodePoints, Math.min(budget.passageCodePoints, remaining)),
+      );
+      if (shown.codePoints > budget.snippetCodePoints) remaining -= shown.codePoints;
+      const snippet = shown.text;
       const more = others
-        .map((passage) => ({
-          at: passage.start,
-          snippet: snippetOf(passage.text, MORE_SNIPPET_CODE_POINTS),
-        }))
+        .map((passage) => {
+          const cut = cutAtWord(passage.text, budget.moreCodePoints);
+          return { at: passage.start, snippet: cut.text, ...(cut.cut ? { truncated: true } : {}) };
+        })
         .filter((passage) => passage.snippet);
       const at = snippet && match && match.start > 0 ? match.start : undefined;
       return {
@@ -110,6 +128,7 @@ function compactEntryList(value: unknown): JsonRecord | null {
         ...(entry.archived === true ? { archived: true } : {}),
         ...(revision.change === "upsert" ? {} : { change: revision.change }),
         ...(snippet ? { snippet } : {}),
+        ...(snippet && shown.cut ? { truncated: true } : {}),
         // The revision the offsets were measured in; only where there is one.
         ...(at !== undefined || more.length ? { revisionId: revision.id } : {}),
         ...(at !== undefined ? { at } : {}),
@@ -121,9 +140,64 @@ function compactEntryList(value: unknown): JsonRecord | null {
   };
 }
 
-const SNIPPET_CODE_POINTS = 200;
-const MORE_SNIPPET_CODE_POINTS = 120;
+/** How much matching text the model copy of a search shows. */
+export type KnowledgeCardBudget = {
+  /** Code points of a card's snippet while the response budget lasts. */
+  passageCodePoints: number;
+  /** Code points of a card's snippet once the response budget is spent. */
+  snippetCodePoints: number;
+  /** Code points of each further passage in `more`. */
+  moreCodePoints: number;
+  /** Code points one response may spend on snippets longer than `snippetCodePoints`. */
+  responseCodePoints: number;
+};
+
+/**
+ * Chosen with `scripts/knowledge-retrieval-eval/card-budget.ts` on the
+ * synthetic retrieval eval: the whole first passage (one 1,200-character index
+ * chunk) is what lets a card show the answer, and 2,400 code points cover the
+ * first two results of a page.
+ */
+export const KNOWLEDGE_CARD_BUDGET: KnowledgeCardBudget = {
+  passageCodePoints: 1_200,
+  snippetCodePoints: 200,
+  moreCodePoints: 120,
+  responseCodePoints: 2_400,
+};
+
 const MAX_PASSAGES = 3;
+/** How far back from the limit a cut looks for a space before cutting mid-word. */
+const WORD_LOOKBACK_CODE_POINTS = 40;
+
+/**
+ * The start of `text`, at most `codePoints` long. A cut text ends at the last
+ * space within the lookback, so it does not stop mid-word; text without one
+ * is cut at the limit. Trailing whitespace is dropped, so the result is always
+ * a prefix of `text` and `cut` says whether text follows it.
+ */
+function cutAtWord(
+  text: string,
+  codePoints: number,
+): { text: string; codePoints: number; cut: boolean } {
+  const points = Array.from(text);
+  if (points.length <= codePoints) {
+    const whole = text.trimEnd();
+    return { text: whole, codePoints: Array.from(whole).length, cut: false };
+  }
+  let end = codePoints;
+  for (
+    let index = codePoints;
+    index > codePoints - WORD_LOOKBACK_CODE_POINTS && index > 0;
+    index -= 1
+  ) {
+    if (/\s/u.test(points[index]!)) {
+      end = index;
+      break;
+    }
+  }
+  const kept = points.slice(0, end).join("").trimEnd();
+  return { text: kept, codePoints: Array.from(kept).length, cut: true };
+}
 
 type ContentPassage = { start: number; end: number; text: string };
 
@@ -146,10 +220,6 @@ function contentPassages(excerpts: readonly JsonRecord[]): ContentPassage[] {
     kept.push(passage);
   }
   return kept;
-}
-
-function snippetOf(text: string, codePoints: number): string {
-  return Array.from(text).slice(0, codePoints).join("").trimEnd();
 }
 
 function compactSavePreparation(value: unknown): JsonRecord | null {

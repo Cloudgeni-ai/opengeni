@@ -12,9 +12,9 @@ import { parseSync, type Node } from "oxc-parser";
 // Execute the actual worker call with the real runtime materializer. Extracting
 // this bounded seam avoids booting Temporal/DB or copying the option wiring into
 // the test (which would miss a regression at the worker call site).
-const path = "../src/activities/agent-turn/run.ts";
+const path = "../src/activities/agent-turn/sandbox-file-delivery.ts";
 const source = readFileSync(new URL(path, import.meta.url), "utf8");
-const parsed = parseSync("run.ts", source);
+const parsed = parseSync("sandbox-file-delivery.ts", source);
 expect(parsed.errors).toEqual([]);
 const calls: Node[] = [];
 function visit(value: unknown): void {

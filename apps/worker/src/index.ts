@@ -33,6 +33,7 @@ import {
 import {
   createObservability,
   installCpuSamplingSignal,
+  installEventLoopBlockLog,
   logStartupDependencyRetry,
   type Observability,
 } from "@opengeni/observability";
@@ -100,16 +101,18 @@ import {
 import { controlSignedEventBusOptions } from "./control-signing";
 import {
   initializeContextCompactionMetrics,
-  initializeKnowledgeIndexMetrics,
-  initializeWorkerOutcomeMetrics,
-  observabilityEventBusOptions,
   startContextCompactionPendingMonitor,
-  startSessionRecoveryMonitor,
+} from "./observability-metrics/compaction";
+import { initializeKnowledgeIndexMetrics } from "./observability-metrics/knowledge-index";
+import { initializeWorkerOutcomeMetrics } from "./observability-metrics/worker-outcomes";
+import { observabilityEventBusOptions } from "./observability-metrics/runtime-hooks";
+import { startSessionRecoveryMonitor } from "./observability-metrics/session-recovery";
+import {
   startTurnCapacityMonitor,
   type TurnTaskQueueStats,
   type TurnTaskQueueReadOptions,
   type TurnTaskQueueIdentity,
-} from "./observability-metrics";
+} from "./observability-metrics/turn-queue";
 import {
   configureBillingLegacyAccounts,
   resolveCatalogSettings,
@@ -1471,6 +1474,10 @@ export async function startWorker() {
   // loop was busy, so stalls can be attributed on a live worker.
   installCpuSamplingSignal({
     log: (message, attributes) => observability.info(message, attributes),
+  });
+  // A long block of the event loop is logged with the step that was running.
+  installEventLoopBlockLog({
+    log: (message, attributes) => observability.warn(message, attributes),
   });
   // The Agents SDK also listens for unhandled rejections and exits the process.
   // Keep detached SDK/transport promises observational here: durable turn

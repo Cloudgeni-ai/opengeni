@@ -26,10 +26,10 @@ import { sql } from "drizzle-orm";
 import { rawRows, withRlsContext, type Database } from "../database";
 import { namedSubjectPersonalWorkspaceId } from "../slack-routing-personal-workspace";
 import {
-  decodeSubscriptionQuota,
   listSubscriptionConnectionsForPlacement,
   readSubscriptionEffectiveSettings,
 } from "../subscription-core-repository";
+import { decodeSubscriptionQuota } from "./quota-codec";
 import { listSubscriptionCorePersonalConnectionRowsInTransaction } from "./administration";
 import { listOwnSubscriptionsTurnedOnInOwnerScope } from "../user-resource-authority";
 import {

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { RecordingTranscriptionProvider } from "@opengeni/core";
 import { pcmWavPiece } from "../src/activities/dictation-pieces";
-import { transcribeTrack } from "../src/activities/recordings";
+import { transcribeTrack } from "../src/activities/recordings/piece-transcription";
 import { ffmpegPath, hasFfmpeg, opusWebm } from "./recording-audio-fixtures";
 
 const capabilities = {

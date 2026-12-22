@@ -402,6 +402,18 @@ function expectEntryLossless(original: Json, compact: Json): void {
   }
 }
 
+/**
+ * A cut snippet: a prefix of `text`, at most `limit` code points, ending
+ * before whitespace (not mid-word) within the 40-code-point lookback.
+ */
+function expectCutOf(snippet: string, text: string, limit: number): void {
+  expect(text.startsWith(snippet)).toBe(true);
+  const points = Array.from(snippet).length;
+  expect(points).toBeLessThanOrEqual(limit);
+  expect(points).toBeGreaterThan(limit - 40);
+  expect(/\s/u.test(text.slice(snippet.length).charAt(0))).toBe(true);
+}
+
 // ---- tests -----------------------------------------------------------------
 
 describe("Knowledge discovery model projection", () => {
@@ -422,7 +434,13 @@ describe("Knowledge discovery model projection", () => {
         scope: entry.scope,
         outcome: entry.revision.outcome,
       });
-      expect(Array.from(card.snippet ?? "").length).toBeLessThanOrEqual(200);
+      // A snippet is always the start of the passage or preview it came from.
+      const source =
+        entry.excerpts.find((excerpt: Json) => excerpt.field === "content")?.text ??
+        entry.revision.preview;
+      expect(source.startsWith(card.snippet ?? "")).toBe(true);
+      expect(Array.from(card.snippet ?? "").length).toBeLessThanOrEqual(1_200);
+      expect(card.truncated).toBe(card.snippet === source.trimEnd() ? undefined : true);
       expect(card).not.toHaveProperty("revision");
       expect(card).not.toHaveProperty("version");
       expect(card).not.toHaveProperty("excerpts");
@@ -444,12 +462,14 @@ describe("Knowledge discovery model projection", () => {
     expect(sourceOriginal.excerpts.find((excerpt: Json) => excerpt.field === "content").start).toBe(
       2_080,
     );
-    expect(source.snippet).toBe(
-      sourceOriginal.excerpts
-        .find((excerpt: Json) => excerpt.field === "content")
-        .text.slice(0, 200)
-        .trimEnd(),
+    // The first results spent the response's budget on whole passages, so this
+    // fifth card shows a short snippet and says it was cut.
+    expectCutOf(
+      source.snippet,
+      sourceOriginal.excerpts.find((excerpt: Json) => excerpt.field === "content").text,
+      200,
     );
+    expect(source.truncated).toBe(true);
   });
 
   test("an entry without an excerpt keeps its preview", () => {
@@ -471,9 +491,8 @@ describe("Knowledge discovery model projection", () => {
     expect(compact.fallbackReason).toBe("provider_unavailable");
     expect(compact.entries[0]).not.toHaveProperty("excerpts");
     expect(compact).not.toHaveProperty("nextCursor");
-    expect(compact.entries[0].snippet).toBe(
-      original.entries[0]!.revision.preview.slice(0, 200).trimEnd(),
-    );
+    expect(compact.entries[0].snippet).toBe(original.entries[0]!.revision.preview.trimEnd());
+    expect(compact.entries[0]).not.toHaveProperty("truncated");
   });
 
   test("a title-only match needs no duplicate excerpt or empty snippet", () => {
@@ -508,7 +527,7 @@ describe("Knowledge discovery model projection", () => {
     expect(compact.entries[0].snippet).toBe("MySQL");
   });
 
-  test("a later matching passage is a snippet, not a claim to show the full entry", () => {
+  test("a later matching passage is shown whole with its offset", () => {
     const entry = entrySummary({
       label: "later-chunk",
       title: "Later chunk note",
@@ -519,7 +538,8 @@ describe("Knowledge discovery model projection", () => {
     const compact = compactOf(SEARCH, { entries: [entry], nextCursor: null });
     const passage = entry.excerpts.find((excerpt: Json) => excerpt.field === "content");
     expect(passage.start).toBe(1_040);
-    expect(compact.entries[0].snippet).toBe(passage.text.slice(0, 200).trimEnd());
+    expect(compact.entries[0].snippet).toBe(passage.text.trimEnd());
+    expect(compact.entries[0]).not.toHaveProperty("truncated");
     // Where the passage starts, so knowledge_get can open the entry there.
     expect(compact.entries[0].at).toBe(1_040);
     expect(compact.entries[0]).not.toHaveProperty("more");
@@ -636,11 +656,127 @@ describe("Knowledge discovery model projection", () => {
     const card = compactOf(SEARCH, { entries: [entry], nextCursor: null }).entries[0];
     expect(card.at).toBe(best.start);
     expect(card.revisionId).toBe(entry.revision.id);
-    expect(card.more).toEqual([
-      { at: 31_200, snippet: prose(12, 1_200).slice(0, 120).trimEnd() },
-      { at: 0, snippet: prose(13, 1_200).slice(0, 120).trimEnd() },
-    ]);
+    expect(card.more.map((item: Json) => item.at)).toEqual([31_200, 0]);
+    expect(card.more.map((item: Json) => item.truncated)).toEqual([true, true]);
+    expectCutOf(card.more[0].snippet, prose(12, 1_200), 120);
+    expectCutOf(card.more[1].snippet, prose(13, 1_200), 120);
     expect(card).not.toHaveProperty("excerpts");
+  });
+
+  test("the first results show whole passages until the response budget is spent", () => {
+    // Every entry's best passage is a full 1,200-character index chunk.
+    const entries = Array.from({ length: 5 }, (_, index) =>
+      entrySummary({
+        label: `budget-${index}`,
+        title: `Budget entry ${index}`,
+        contentLength: 3_000,
+        view: "published",
+        chunk: 1,
+      }),
+    );
+    const cards = compactOf(SEARCH, { entries, nextCursor: null }).entries;
+    const passages = entries.map(
+      (entry) => entry.excerpts.find((excerpt: Json) => excerpt.field === "content").text,
+    );
+    // 2,400 code points: the first two passages whole, the rest short and marked.
+    for (const index of [0, 1]) {
+      expect(cards[index].snippet).toBe(passages[index]!.trimEnd());
+      expect(cards[index]).not.toHaveProperty("truncated");
+    }
+    for (const index of [2, 3, 4]) {
+      expectCutOf(cards[index].snippet, passages[index]!, 200);
+      expect(cards[index].truncated).toBe(true);
+      expect(cards[index].at).toBe(1_040);
+    }
+  });
+
+  test("a shorter passage leaves budget for the next result", () => {
+    const short = entrySummary({
+      label: "short-first",
+      title: "Short first",
+      contentLength: 600,
+      view: "published",
+      chunk: 0,
+    });
+    const long = Array.from({ length: 3 }, (_, index) =>
+      entrySummary({
+        label: `long-${index}`,
+        title: `Long ${index}`,
+        contentLength: 3_000,
+        view: "published",
+        chunk: 1,
+      }),
+    );
+    const cards = compactOf(SEARCH, { entries: [short, ...long], nextCursor: null }).entries;
+    expect(cards[0].snippet).toBe(short.excerpts[0].text.trimEnd());
+    // About 600 spent: the second shows its whole passage, the third what is left.
+    expect(cards[1].snippet).toBe(long[0]!.excerpts[0].text.trimEnd());
+    expect(cards[1]).not.toHaveProperty("truncated");
+    const left = 2_400 - Array.from(cards[0].snippet).length - Array.from(cards[1].snippet).length;
+    expectCutOf(cards[2].snippet, long[1]!.excerpts[0].text, left);
+    expect(cards[2].truncated).toBe(true);
+    expectCutOf(cards[3].snippet, long[2]!.excerpts[0].text, 200);
+  });
+
+  test("the copy stays bounded at the largest page", () => {
+    const entries = Array.from({ length: 50 }, (_, index) => {
+      const entry = entrySummary({
+        label: `page-${index}`,
+        title: `Page entry ${index}`,
+        contentLength: 60_000,
+        view: "published",
+        chunk: 4,
+      });
+      const passage = (start: number, seed: number): Json => ({
+        field: "content",
+        start,
+        end: start + 1_200,
+        text: prose(seed, 1_200),
+      });
+      entry.excerpts.push(passage(20_000, index + 100), passage(40_000, index + 200));
+      return entry;
+    });
+    const cards = compactOf(SEARCH, { entries, nextCursor: null }).entries;
+    const points = (text: string) => Array.from(text).length;
+    const snippets = cards.reduce((total: number, card: Json) => total + points(card.snippet), 0);
+    const more = cards.reduce(
+      (total: number, card: Json) =>
+        total + card.more.reduce((sum: number, item: Json) => sum + points(item.snippet), 0),
+      0,
+    );
+    // The response budget plus a short snippet per later card, and two short
+    // further passages per card: never a whole passage per result.
+    expect(snippets).toBeLessThanOrEqual(2_400 + 48 * 200);
+    expect(more).toBeLessThanOrEqual(50 * 2 * 120);
+    expect(cards.filter((card: Json) => !card.truncated)).toHaveLength(2);
+  });
+
+  test("a cut never splits a word or a character, and never adds text", () => {
+    const passage = (text: string): Json => {
+      const entry = entrySummary({
+        label: `cut-${text.length}`,
+        title: "Cut",
+        contentLength: 3_000,
+        view: "published",
+        chunk: null,
+      });
+      entry.excerpts = [{ field: "content", start: 0, end: text.length, text }];
+      return entry;
+    };
+    // Spend the whole budget first, so the next cards are cut at 200.
+    const fillers = [2_400, 2_300].map((length) => passage("word ".repeat(600).slice(0, length)));
+    const spaced = passage(`${"alpha beta gamma ".repeat(30)}`);
+    const unbroken = passage("x".repeat(500));
+    const emoji = passage("😀".repeat(300));
+    const [, , spacedCard, unbrokenCard, emojiCard] = compactOf(SEARCH, {
+      entries: [...fillers, spaced, unbroken, emoji],
+      nextCursor: null,
+    }).entries;
+    expectCutOf(spacedCard.snippet, spaced.excerpts[0].text, 200);
+    // Text without a space is cut at the limit, by code point.
+    expect(unbrokenCard.snippet).toBe("x".repeat(200));
+    expect(emojiCard.snippet).toBe("😀".repeat(200));
+    for (const card of [spacedCard, unbrokenCard, emojiCard]) expect(card.truncated).toBe(true);
   });
 
   test("state that differs from the defaults is kept", () => {

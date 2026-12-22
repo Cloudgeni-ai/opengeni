@@ -6,7 +6,6 @@ import {
   type McpConnectionAccountBinding,
   type McpPersonalConnectionDelegation,
   type ReasoningEffort,
-  type ResourceRef,
   ScheduledTaskRunAcceptedExecution,
   type Session,
   SessionGoalSnapshot,
@@ -15,10 +14,8 @@ import {
   SessionSystemUpdatePayload,
   type SessionTurnSurface,
   type SubscriptionPersonalAuthorityV2,
-  TimelineAnnotations,
   TurnExecutionPolicyV1,
   latencyModeForMetadata,
-  messageTimeZoneFromTurnMetadata,
   metadataWithCodexCredentialPolicySnapshotV1,
   metadataWithTurnExecutionPolicyV1,
   readCodexCredentialPolicySnapshotV1,
@@ -50,8 +47,7 @@ import {
   inheritExternalLinkTurnAuthority,
 } from "../external-link-work";
 import { turnHuman } from "../inbox-execution-context";
-import { fromPostgresLosslessText, withLosslessContentWriteVersion } from "../lossless-json";
-import { WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT } from "../machine-owner-wait";
+import { withLosslessContentWriteVersion } from "../lossless-json";
 import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
@@ -72,18 +68,16 @@ import {
   sessionAttemptPendingWritersSql,
   sessionPendingWriterAttemptIdsSql,
 } from "../session-attempt-writers";
-import {
-  SessionControlInvariantError,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
-  registerSessionTurnAttemptClaim,
-  serializeEffectiveSessionControl,
-} from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
+import { registerSessionTurnAttemptClaim } from "../session-control/attempts";
+import { serializeEffectiveSessionControl } from "../session-control/discovery-control";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import { sessionInputHoldTx } from "../session-input-hold";
 import { settleExpiredSessionRealtimeInTransaction } from "../session-realtime";
-import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger";
+import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger/delegation";
 import { SessionTurnAuthorityCopyError, insertSessionTurn } from "../session-turn-creation";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import {
@@ -99,7 +93,6 @@ import {
   contextWithFrozenCredentialRestrictions,
   frozenInitiatorForCommandActor,
   frozenScheduledOccurrenceInitiator,
-  humanTurnSenderLabel,
   initiatorFromStorage,
 } from "../turn-initiator";
 import { markVideoGenerationTerminalUpdateInTransaction } from "../video-generation";
@@ -113,6 +106,11 @@ import {
   unresolvedConnectionAccountsRecord,
 } from "./context-compaction";
 import { carriesCredentialRestriction } from "./creation";
+import {
+  earlierPromptHistory,
+  insertPromptHistory,
+  retireEarlierMessages,
+} from "./earlier-messages";
 import { goalSnapshotForAcceptedTurnInTransaction } from "./goal-snapshots";
 import { durableUserHistoryItem } from "./history";
 import { sessionInputWaitStateTx } from "./input-wait-state";
@@ -305,6 +303,7 @@ export async function claimSessionWorkForAttempt(
   input: ClaimSessionWorkForAttemptInput,
 ): Promise<ClaimSessionWorkForAttemptResult> {
   const { sessionId, workflowId } = input;
+  let triedTurnIds: string[] = [];
   return await retrySessionActivityRls(
     db,
     workspaceId,
@@ -312,6 +311,7 @@ export async function claimSessionWorkForAttempt(
       stage: "session_attempts.claim",
       eventTypes: ["session.turn.attempt_claimed"],
       maxAttempts: 3,
+      turnIds: () => triedTurnIds,
       // No organization-membership fence, not even shared: the claim never
       // takes that key (no trigger or function it reaches does since the
       // host-MCP authority writers were retired), so it cannot invert the
@@ -321,6 +321,7 @@ export async function claimSessionWorkForAttempt(
     },
     async (scopedDb) =>
       await withSessionActivitySavepoint(scopedDb, async (tx) => {
+        triedTurnIds = [];
         const deliverPendingUpdates = async (
           accountId: string,
           turnId: string,
@@ -1686,12 +1687,16 @@ export async function claimSessionWorkForAttempt(
         // internal instruction is delivered as context on that same human turn
         // instead of manufacturing another system inference ahead of it.
         // Ordinary queued sends retain the established Agent-Steer priority.
-        const { batch: queuedBatch, waiting: waitingMessages } =
-          await selectQueuedSessionClaimBatch(
-            tx as unknown as Database,
-            session,
-            Boolean(pendingAgentSteer),
-          );
+        const {
+          before: earlierMessages,
+          batch: queuedBatch,
+          withdrawn: withdrawnMessages,
+        } = await selectQueuedSessionClaimBatch(
+          tx as unknown as Database,
+          session,
+          pendingAgentSteer?.id ?? null,
+        );
+        triedTurnIds = queuedBatch.map((turn) => turn.id);
         const queuedTurnRow = queuedBatch.at(-1);
         for (const member of queuedBatch) {
           await goalSnapshotForAcceptedTurnInTransaction(tx as unknown as Database, member);
@@ -2929,6 +2934,19 @@ export async function claimSessionWorkForAttempt(
                   { promoteScheduledOccurrenceToUser: true, deliveredAt: delivered.deliveredAt },
                 )
               : undefined;
+          // Refused Steers given before this Agent Steer are read before it.
+          await insertPromptHistory(
+            tx as unknown as Database,
+            session,
+            await earlierPromptHistory(tx as unknown as Database, earlierMessages),
+          );
+          const retiredEvents = await retireEarlierMessages(tx as unknown as Database, session, {
+            read: earlierMessages.map(({ turn }) => turn),
+            withdrawn: withdrawnMessages,
+            targetTurnId: internalTurn.id,
+            firstSequence: delivered.lastSequence + 1,
+            now,
+          });
           await persistDeliveredUpdateBatch(
             delivered,
             session.accountId,
@@ -2981,7 +2999,11 @@ export async function claimSessionWorkForAttempt(
           await tx
             .insert(schema.sessionEvents)
             .values(
-              withLosslessContentWriteVersion(delivered.events, "payload", "payloadCodecVersion"),
+              withLosslessContentWriteVersion(
+                [...delivered.events, ...retiredEvents],
+                "payload",
+                "payloadCodecVersion",
+              ),
             );
           if (goalUpdate && typeof goalUpdate.payload.goalId === "string") {
             // `auto_continuations` counts consecutive continuations that
@@ -3014,6 +3036,7 @@ export async function claimSessionWorkForAttempt(
             .set({
               status: "running",
               activeTurnId: internalTurn.id,
+              ...(retiredEvents.length > 0 ? { queueVersion: session.queueVersion + 1 } : {}),
               updatedAt: now,
             })
             .where(
@@ -3061,104 +3084,23 @@ export async function claimSessionWorkForAttempt(
           throw new Error(`Session turn not found: ${id}`);
         }
         await registerAttempt(row);
-        const [{ historyPosition } = { historyPosition: 0 }] = await tx
-          .select({
-            historyPosition: sql<number>`coalesce(max(${schema.sessionHistoryItems.position}), -1) + 1`,
-          })
-          .from(schema.sessionHistoryItems)
-          .where(
-            and(
-              eq(schema.sessionHistoryItems.workspaceId, workspaceId),
-              eq(schema.sessionHistoryItems.sessionId, sessionId),
-            ),
-          );
-        // Messages that waited for this machine's owner come first, in the
-        // order they were sent, marked as such; then the claimed batch.
-        const waitingHistory = waitingMessages.map((waitingTurn) => ({
-          historyTurn: waitingTurn,
-          modelContext: [WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT, waitingTurn.modelContext?.trim()]
-            .filter(Boolean)
-            .join("\n\n"),
-          goalSnapshot: undefined,
-        }));
-        const historyTurns = [
-          ...waitingHistory,
-          ...[...queuedBatch.slice(0, -1), row].map((historyTurn) => ({
-            historyTurn,
-            modelContext: historyTurn.modelContext,
-            goalSnapshot: SessionGoalSnapshot.parse(historyTurn.goalSnapshot),
+        await insertPromptHistory(tx as unknown as Database, session, [
+          ...(await earlierPromptHistory(tx as unknown as Database, earlierMessages)),
+          ...[...queuedBatch.slice(0, -1), row].map((turn) => ({
+            turn,
+            modelContext: turn.modelContext,
+            goalSnapshot: SessionGoalSnapshot.parse(turn.goalSnapshot),
           })),
-        ];
-        await tx.insert(schema.sessionHistoryItems).values(
-          historyTurns.map(({ historyTurn, modelContext, goalSnapshot }, index) =>
-            withLosslessContentWriteVersion(
-              {
-                accountId: session.accountId,
-                workspaceId,
-                sessionId,
-                turnId: historyTurn.id,
-                position: Number(historyPosition) + index,
-                // Distinguish new attachment rows from the pre-pin history a
-                // rolling upgrade has to replay once, without these new rows.
-                pastedTextProjection:
-                  Array.isArray(historyTurn.resources) && historyTurn.resources.length > 0
-                    ? {}
-                    : null,
-                item: omitOutputOnlyHistoryItemFields(
-                  durableUserHistoryItem(
-                    fromPostgresLosslessText(historyTurn.prompt, historyTurn.promptCodecVersion),
-                    Array.isArray(historyTurn.resources)
-                      ? (historyTurn.resources as ResourceRef[])
-                      : [],
-                    TimelineAnnotations.parse(historyTurn.annotations),
-                    modelContext,
-                    goalSnapshot,
-                    // Acceptance time, not claim time: a queued message keeps the
-                    // moment the user sent it.
-                    historyTurn.createdAt,
-                    humanTurnSenderLabel(historyTurn),
-                    // The sender's zone frozen in the turn at acceptance.
-                    messageTimeZoneFromTurnMetadata(historyTurn.metadata),
-                  ),
-                ),
-              },
-              "item",
-              "itemCodecVersion",
-            ),
-          ),
-        );
-        // Both the waiting messages and the batch's earlier members are
+        ]);
+        // Both the earlier messages and the batch's earlier members are
         // delivered with this turn and never run on their own.
-        const consumed = [...waitingMessages, ...queuedBatch.slice(0, -1)];
-        const consumedEvents: SessionEventInsertWithPayload[] = consumed.map((member, index) => ({
-          accountId: session.accountId,
-          workspaceId,
-          sessionId,
-          turnId: member.id,
-          sequence: session.lastSequence + index + 1,
-          type: "turn.superseded",
-          payload: { reason: "steer", targetTurnId: row.id, beforeAttempt: true },
-          occurredAt: now,
-        }));
-        if (consumed.length > 0) {
-          await tx
-            .update(schema.sessionTurns)
-            .set({
-              status: "superseded",
-              version: sql`${schema.sessionTurns.version} + 1`,
-              finishedAt: now,
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(schema.sessionTurns.workspaceId, workspaceId),
-                inArray(
-                  schema.sessionTurns.id,
-                  consumed.map((member) => member.id),
-                ),
-              ),
-            );
-        }
+        const consumedEvents = await retireEarlierMessages(tx as unknown as Database, session, {
+          read: [...earlierMessages.map(({ turn }) => turn), ...queuedBatch.slice(0, -1)],
+          withdrawn: withdrawnMessages,
+          targetTurnId: row.id,
+          firstSequence: session.lastSequence + 1,
+          now,
+        });
         const providerDelegatedTurn = isSessionRealtimeDelegationTurnMetadata(row.metadata);
         // Cross-session updates are already projected through
         // delegation.context.append. Keep them pending instead of consuming
@@ -3170,7 +3112,7 @@ export async function claimSessionWorkForAttempt(
               session.accountId,
               row.id,
               row.executionGeneration,
-              session.lastSequence + consumed.length + 1,
+              session.lastSequence + consumedEvents.length + 1,
               now,
               undefined,
               { supersedeGoalContinuations: true, deliverUpdates: false },
@@ -3179,7 +3121,7 @@ export async function claimSessionWorkForAttempt(
               session.accountId,
               row.id,
               row.executionGeneration,
-              session.lastSequence + consumed.length + 1,
+              session.lastSequence + consumedEvents.length + 1,
               now,
               undefined,
               {

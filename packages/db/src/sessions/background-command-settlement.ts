@@ -18,24 +18,26 @@ import {
 } from "../sandbox/command-containment";
 import {
   type ConnectedCommandOutputReceipt,
+  recordConnectedCommandOutputConsumption,
+} from "../session-background-commands/connected-output";
+import {
   type ConnectedMachineBackgroundCommandClaim,
   type ConnectedMachineBackgroundCommandProof,
-  UNREACHABLE_MACHINE_STOP_REQUESTER,
-  backgroundCommandResultOutputInTransaction,
-  boundedSessionBackgroundCommandReason,
-  getSessionBackgroundCommand,
-  recordConnectedCommandOutputConsumption,
   recordConnectedMachineBackgroundCommandProof,
   settleClaimedConnectedMachineBackgroundCommandWithMutation,
-  settleConnectedMachineSessionBackgroundCommandWithMutation,
-} from "../session-background-commands";
+} from "../session-background-commands/connected-claims";
+import { UNREACHABLE_MACHINE_STOP_REQUESTER } from "../session-background-commands/admission";
+import { backgroundCommandResultOutputInTransaction } from "../session-background-commands/results";
+import { boundedSessionBackgroundCommandReason } from "../session-background-commands/identity";
+import { getSessionBackgroundCommand } from "../session-background-commands/commands";
+import { settleConnectedMachineSessionBackgroundCommandWithMutation } from "../session-background-commands/settlement";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { evaluateSessionWriteAdmissionControl } from "../session-control/write-admission";
 import {
-  SessionControlInvariantError,
-  evaluateSessionWriteAdmissionControl,
   lockSessionEventWriteRows,
-  registerInternalUpdateWakeInTransaction,
   selectSequencedSessionRows,
-} from "../session-control";
+} from "../session-control/write-lock";
+import { registerInternalUpdateWakeInTransaction } from "../session-control/wakes";
 import { autoResumeGoalPausedByCapInTransaction } from "../session-goal-pacing";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";

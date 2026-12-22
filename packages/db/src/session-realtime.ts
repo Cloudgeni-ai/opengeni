@@ -19,13 +19,13 @@ import { and, asc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import type { Database, SessionActivityDatabase } from "./database";
 import { LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { flushSessionRealtimeTranscriptTailInTransaction } from "./session-realtime-context";
+import { evaluateSessionControl } from "./session-control/effective-control";
 import {
-  evaluateSessionControl,
   lockSessionEventWriteRows,
   type SequencedSessionRow,
   selectSequencedSessionRows,
-  registerSessionWorkflowWakeInTransaction,
-} from "./session-control";
+} from "./session-control/write-lock";
+import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 import {
   loadPendingRealtimeToolApprovalsInTransaction,
   mirrorSessionRealtimeContextInTransaction,

@@ -12,7 +12,8 @@ import {
   withWorkspaceRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { SessionControlConflictError, lockSessionEventWriteRows } from "../session-control";
+import { SessionControlConflictError } from "../session-control/errors";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { mapEvent } from "./event-rows";
 import { assertSessionGoalFieldBytes } from "./goal-snapshots";
 

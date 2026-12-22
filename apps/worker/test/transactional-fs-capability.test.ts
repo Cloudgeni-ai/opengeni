@@ -4,7 +4,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { MockAgentResponder, SelfhostedSession } from "@opengeni/runtime/sandbox";
 import { applyDiff } from "@openai/agents";
 import { setSelfhostedApplyDiff } from "../../../packages/runtime/src/sandbox/selfhosted/session/apply-diff";
-import { connectionBindingFor } from "../src/sandbox-routing";
+import { connectionBindingFor } from "../src/sandbox-routing/selfhosted-session";
 
 test("live admission projection never retains a prior transactional write advertisement", () => {
   const services = { db: null as never, settings: testSettings() };

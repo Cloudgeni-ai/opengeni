@@ -10,7 +10,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import type { ApiRouteDeps } from "../src";
-import { createSessionForRequest } from "../src/domain/sessions";
+import { createSessionForRequest } from "../src/domain/sessions/create";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;

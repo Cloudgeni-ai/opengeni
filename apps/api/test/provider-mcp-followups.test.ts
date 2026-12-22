@@ -30,7 +30,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { bindRunCredentialResolver } from "../../worker/src/activities/run-credentials";
-import { prepareTurnToolPolicy } from "../../worker/src/activities/agent-turn/tool-environment";
+import { prepareTurnToolPolicy } from "../../worker/src/activities/agent-turn/tool-environment/policy";
 import { registerSessionRoutes } from "../src/routes/sessions";
 import { organizationApiKeyPermissionsForAccess } from "../src/routes/api-keys";
 

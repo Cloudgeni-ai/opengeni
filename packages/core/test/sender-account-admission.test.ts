@@ -4,7 +4,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createDb, createSession, getSessionTurnMcpAccountBindings } from "@opengeni/db";
 import { seedSenderConnections } from "../../db/test/sender-connection-fixture";
-import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions/accept-message";
 import { freezeConnectionAccounts } from "../src/domain/personal-connection-delegations";
 
 test("actual Send and Steer capture the sender's accounts; child admission preserves a frozen empty parent", async () => {

@@ -29,6 +29,8 @@ export type PersistenceFailureDetails = {
   attempts: number;
   retryOutcome: PersistenceRetryOutcome;
   database: SafeDatabaseErrorFacts;
+  /** The queued turns the failed transaction tried to start. */
+  turnIds?: string[];
 };
 
 const SQLSTATE_KEYS = ["sqlState", "sqlstate", "code"] as const;
@@ -428,6 +430,8 @@ export type IdempotentPersistenceTransactionOptions = {
   maxAttempts?: number;
   correlationId?: string;
   onRetry?: (input: { attempt: number; sqlState: "40P01" | "40001" }) => void | Promise<void>;
+  /** The queued turns the failed transaction tried to start, read when it fails. */
+  turnIds?: () => string[];
   /** Waits before retrying a schema-change SQLSTATE; tests shorten it. */
   sleep?: (ms: number) => Promise<void>;
 };
@@ -490,6 +494,7 @@ export async function runIdempotentPersistenceTransaction<T>(
           attempts: attempt,
           retryOutcome: retryable ? "exhausted" : "not_retryable",
           database: safeDatabaseErrorFacts(error),
+          ...(options.turnIds ? { turnIds: options.turnIds() } : {}),
         },
         error,
       );

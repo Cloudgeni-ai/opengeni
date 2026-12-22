@@ -7,11 +7,9 @@ import {
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext } from "../database";
 import { crashedWorkerOrphanAdmissionSql } from "../session-attempt-writers";
-import { unobservableRetainedProcessOutcomeSql } from "../session-background-commands";
-import {
-  evaluateSessionWriteAdmissionControl,
-  lockWorkspaceInferenceControl,
-} from "../session-control";
+import { unobservableRetainedProcessOutcomeSql } from "../session-background-commands/commands";
+import { evaluateSessionWriteAdmissionControl } from "../session-control/write-admission";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { readLease } from "./lease-rows";
 import type { LeaseRow, ReapDrainable } from "./lease-types";
 import { hasSandboxGroupAttemptActivityTx } from "./recovery-state";

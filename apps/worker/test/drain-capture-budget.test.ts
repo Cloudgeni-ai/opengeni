@@ -18,7 +18,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } 
 import { open } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Context } from "@temporalio/activity";
 import {
   claimWorkspaceArchiveCapture,
@@ -32,12 +32,10 @@ import * as workspaceArchives from "@opengeni/runtime/sandbox";
 import type { ObjectStorage } from "@opengeni/storage";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  SandboxProviderCaptureTimeoutError,
-  createSandboxLeaseActivities,
-  terminateProviderBox,
-  type TerminateBoxFn,
-} from "../src/activities/sandbox-lease";
+import { SandboxProviderCaptureTimeoutError } from "../src/activities/sandbox-lease/drain-capture";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { terminateProviderBox } from "../src/activities/sandbox-lease/provider-stop";
+import { type TerminateBoxFn } from "../src/activities/sandbox-lease/types";
 import type { ActivityServices } from "../src/activities/types";
 import * as dbModule from "@opengeni/db";
 import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
@@ -836,9 +834,26 @@ async function runSlowDockerDrain(workerCount: 1 | 2, label: string) {
         observability: createObservability(settings, { component: "worker-test" }),
         wakeSessionWorkflow: null,
       }) as never;
-    // A second evaluation of the module owns its own in-process state, as a
-    // second worker process would.
+    // A second evaluation of the module and the files under it owns its own
+    // in-process state, as a second worker process would.
     const secondWorker = "../src/activities/sandbox-lease.ts?drain-worker=b";
+    Bun.plugin({
+      name: "second-drain-worker",
+      setup(build) {
+        build.onLoad({ filter: /\?drain-worker=b$/ }, async ({ path }) => {
+          const file = path.replace("?drain-worker=b", "");
+          const source = await Bun.file(file).text();
+          const folder = join(import.meta.dir, "../src/activities/sandbox-lease/");
+          return {
+            loader: "ts",
+            contents: source.replace(/(from\s+)"(\.[^"]+)"/g, (statement, from, specifier) => {
+              const target = Bun.resolveSync(specifier, dirname(file));
+              return target.startsWith(folder) ? `${from}"${target}?drain-worker=b"` : statement;
+            }),
+          };
+        });
+      },
+    });
     const factories: Array<typeof createSandboxLeaseActivities> = [createSandboxLeaseActivities];
     if (workerCount === 2) {
       const second = (await import(secondWorker)) as {

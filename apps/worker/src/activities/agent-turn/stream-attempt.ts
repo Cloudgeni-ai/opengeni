@@ -137,31 +137,37 @@ import type {
   RunAgentTurnInput,
   RunAgentTurnResult,
 } from "../types";
-import { type ResumedTurnSandbox } from "../../sandbox-resume";
+import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
 import {
   modelCallAccountContext,
-  recordBatchFlush,
-  recordContextCompaction,
   recordModelInputTokens,
+} from "../../observability-metrics/model-usage";
+import {
+  recordBatchFlush,
+  recordModelStepPhase,
+  StreamTimingMetrics,
+  type ModelRequestPreDispatchStage,
+} from "../../observability-metrics/streaming";
+import { recordContextCompaction } from "../../observability-metrics/compaction";
+import {
   recordModelPreparationPhase,
   measureTurnStartupPhase,
-  recordModelStepPhase,
   recordTurnStartupPhase,
   recordTurnWorkerPreparationTotal,
-  StreamTimingMetrics,
-  turnLifecycleMetricsFor,
-  type ModelRequestPreDispatchStage,
-} from "../../observability-metrics";
+} from "../../observability-metrics/turn-startup";
+import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
 import { AgentStepTiming } from "./agent-step-timing";
+import { compactRetainedScreenshotHistory } from "../retained-screenshots/run-state";
 import {
-  compactRetainedScreenshotHistory,
   inlineImagesFromToolResultItem,
   retainedToolImagesEventOutput,
   sdkEventContainsInlineImage,
-  retainSessionScreenshot,
   typedScreenshotFromSdkEvent,
+} from "../retained-screenshots/inline-images";
+import {
+  retainSessionScreenshot,
   unavailableRetainedSessionImage,
-} from "../retained-screenshots";
+} from "../retained-screenshots/history";
 import {
   compactGeneratedImageSdkEvent,
   generatedImageFromSdkEvent,
@@ -225,23 +231,25 @@ import {
   ensureRunAllowedBetweenModelCalls,
 } from "./admission";
 import { logProviderStreamFailure } from "./provider-stream-failure";
+import { agentRunFailurePayload } from "./errors/failure-payload";
+import { assertProviderOverloadRecoveryActive } from "./errors/provider-recovery";
 import {
-  agentRunFailurePayload,
-  assertProviderOverloadRecoveryActive,
   compactionFailureReason,
-  safeErrorDiagnostic,
   compactionFailureReasonFromError,
   compactionFailureProviderMessage,
   compactionFailureTurnEventPayload,
-  compactionFirstPreparationEventPayload,
   modelPreparationFailureEventPayload,
   isCompactionSummaryFailure,
   PostCompactionContinuationEmptyError,
-  shouldRecoverCompactionProviderFailure,
-  classifyContextWindowOverflowError,
+} from "./errors/compaction";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
+import {
+  compactionFirstPreparationEventPayload,
   isProvidedSessionManifestRefusal,
   ProvidedSandboxSessionChangedError,
-} from "./errors";
+} from "./errors/sandbox-failures";
+import { shouldRecoverCompactionProviderFailure } from "./errors/compaction-recovery";
+import { classifyContextWindowOverflowError } from "./errors/provider-errors";
 import {
   pendingToolCallFromSdkEvent,
   toolCallProducesRetainableSessionImage,
@@ -251,25 +259,32 @@ import {
 import {
   aggregateCreditPolicyRevision,
   modelUsageSourceKey,
-  recordCompletedModelCallBeforeOwnershipFences,
-  TurnEventPublisher,
-  publishStartupProgress,
-  createModelResponseEventState,
-  createSessionTitleModelUsageEventState,
-  modelResponseContextSignal,
-  assertModelResponseLatencyMode,
-  processModelResponseTerminalEvent,
-  recordUnsuccessfulModelResponseUsage,
-  processSessionTitleModelUsageEvent,
-  settleRecordedModelUsage,
   type ModelCallContextSummaryDraft,
+} from "./model-usage/identity";
+import {
+  recordCompletedModelCallBeforeOwnershipFences,
+  settleRecordedModelUsage,
   type ResponseItemsCommit,
   emitModelCallUsage,
   recordModelUsageAndDebitCredits,
+  servedRouteProcessingResidency,
+} from "./model-usage/settlement";
+import { TurnEventPublisher, publishStartupProgress } from "./model-usage/events";
+import {
+  createModelResponseEventState,
+  modelResponseContextSignal,
+  assertModelResponseLatencyMode,
+  processModelResponseTerminalEvent,
+} from "./model-usage/response-terminal";
+import {
+  createSessionTitleModelUsageEventState,
+  processSessionTitleModelUsageEvent,
+} from "./model-usage/auxiliary-calls";
+import {
+  recordUnsuccessfulModelResponseUsage,
   recordAuthoritativeModelCallFact,
   recordAuthoritativeModelUsageMetrics,
-  servedRouteProcessingResidency,
-} from "./model-usage";
+} from "./model-usage/metrics";
 import { flushHeldSessionUsageReceipts } from "./session-usage-custody";
 import { createPhaseTimer, SLOW_TURN_SETTLEMENT_MS } from "./phase-timer";
 import {

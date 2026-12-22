@@ -1093,7 +1093,12 @@ export class ChannelATransfers extends ChannelAFiles {
         "set +e",
         "umask 077",
         `staged=${shellQuote(staged)}`,
+        // A Connected Machine's paths are relative to the workspace, and the
+        // job (and its cleanup) resolves the destination again: it has to
+        // start where this launch did, not in the destination's folder.
+        `workspace_dir=$(pwd -P) || ${fail(unavailableMarker, 70)}`,
         ...resolveDestination,
+        `cd -- "$workspace_dir" || ${fail(unavailableMarker, 70)}`,
         ...workspaceTransferLaunchSteps({
           launchedMarker,
           unavailableMarker,

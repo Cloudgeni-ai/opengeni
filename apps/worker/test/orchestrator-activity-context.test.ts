@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { CancelledFailure, Context } from "@temporalio/activity";
-import { isWorkerShutdownCancellation } from "../src/activities/agent-turn/errors";
+import { isWorkerShutdownCancellation } from "../src/activities/agent-turn/errors/diagnostics";
 import {
   createOrchestratorActivityExecution,
   isPostgresOrchestratorRunId,

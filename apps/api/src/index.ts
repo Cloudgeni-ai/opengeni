@@ -51,6 +51,7 @@ import {
   createObservability,
   errorCauseAttributes,
   installCpuSamplingSignal,
+  installEventLoopBlockLog,
   logStartupDependencyRetry,
   traceClientCalls,
   traceFetch,
@@ -913,6 +914,10 @@ if (import.meta.main) {
     // `kill -USR2 <pid>` samples the API for 30 s and logs where the event loop was busy.
     installCpuSamplingSignal({
       log: (message, attributes) => observability.info(message, attributes),
+    });
+    // A long block of the event loop is logged with the step that was running.
+    installEventLoopBlockLog({
+      log: (message, attributes) => observability.warn(message, attributes),
     });
     const api = await startApi({ settings, observability });
     installApiShutdownHandlers({

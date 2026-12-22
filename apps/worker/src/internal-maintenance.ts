@@ -55,7 +55,7 @@ import {
   SANDBOX_REAPER_V2_WORKFLOW_ID,
   sandboxLifecycleTaskQueue,
 } from "./sandbox-reaper-contract";
-import { recordKnowledgeIndexDueGauge } from "./observability-metrics";
+import { recordKnowledgeIndexDueGauge } from "./observability-metrics/knowledge-index";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
 import { sandboxArchiveRetirementMayHaveWork } from "./sandbox-archive-retirement";
 import type { TelemetryScheduler } from "./telemetry-scheduler";

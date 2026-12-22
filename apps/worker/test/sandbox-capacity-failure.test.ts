@@ -7,18 +7,20 @@ import {
   markComputeRefusedSize,
 } from "@opengeni/runtime/sandbox";
 import { APIError } from "openai";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
-  agentRunFailurePayload,
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
   PROVIDER_BACKPRESSURE_DELAY_MS,
-  providerRecoveryCode,
   providerRecoveryExhaustedFailure,
   providerRecoveryLimit,
   providerRecoveryResult,
+  withModelRoutePresentation,
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { providerRecoveryCode } from "../src/activities/agent-turn/errors/provider-errors";
+import {
   sandboxCapacityBackend,
   sandboxCapacityRefusal,
-  withModelRoutePresentation,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/sandbox-failures";
 import { SandboxProviderError } from "@openai/agents-core/sandbox";
 import { RoutingMutationOutcomeUnknownError } from "../../../packages/runtime/src/sandbox/routing/routing-session/errors";
 

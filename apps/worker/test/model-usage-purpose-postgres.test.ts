@@ -21,14 +21,16 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import {
   createCompactionModelUsageEventState,
-  createModelResponseEventState,
   createSessionTitleModelUsageEventState,
-  emitModelCallUsage,
   processCompactionModelUsageEvent,
-  processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
-  type TurnEventPublisher,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/auxiliary-calls";
+import {
+  createModelResponseEventState,
+  processModelResponseTerminalEvent,
+} from "../src/activities/agent-turn/model-usage/response-terminal";
+import { emitModelCallUsage } from "../src/activities/agent-turn/model-usage/settlement";
+import { type TurnEventPublisher } from "../src/activities/agent-turn/model-usage/events";
 
 const PROVIDER = "organization-claude-subscription";
 const MAIN_MODEL = `${PROVIDER}/claude-sonnet-5-5`;

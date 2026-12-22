@@ -25,7 +25,7 @@ import {
   subscriptionCoreUnsupportedFailure,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
-import { classifyAntigravityProviderError } from "./errors";
+import { classifyAntigravityProviderError } from "./errors/provider-errors";
 import {
   admitCoreRequest,
   coreLeaseRef,

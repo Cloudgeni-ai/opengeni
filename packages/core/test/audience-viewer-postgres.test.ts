@@ -14,7 +14,7 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { creationInitiatorForGrant } from "../src/domain/sessions";
+import { creationInitiatorForGrant } from "../src/domain/sessions/initiator";
 import { scheduledTaskViewerSubjectForGrant } from "../src/domain/scheduled-task-audience";
 import { siteViewerForGrant } from "../src/domain/site-audience";
 

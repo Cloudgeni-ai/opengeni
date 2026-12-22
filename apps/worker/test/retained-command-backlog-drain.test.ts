@@ -5,11 +5,9 @@ import { MODAL_ROUTER_READ_PAGE_BYTES as PAGE } from "../../../packages/runtime/
 import { installModalCommandSession } from "../../../packages/runtime/src/sandbox/providers/modal-command-session";
 import type { ChannelASession } from "../../../packages/runtime/src/sandbox/channel-a/types";
 import type { ProviderCommandSession } from "../../../packages/runtime/src/sandbox/provider-command-session";
-import {
-  RETAINED_PROCESS_OUTPUT_DRAIN_MAX_READS,
-  drainRetainedCommandBacklog,
-  retainedProcessReconciliationDeferral,
-} from "../src/activities/sandbox-lease";
+import { RETAINED_PROCESS_OUTPUT_DRAIN_MAX_READS } from "../src/activities/sandbox-lease/limits";
+import { drainRetainedCommandBacklog } from "../src/activities/sandbox-lease/retained-process-probe";
+import { retainedProcessReconciliationDeferral } from "../src/activities/sandbox-lease/retained-processes";
 
 const locator = (): ModalRouterProviderCommand => ({
   kind: "modal-router-v1",
