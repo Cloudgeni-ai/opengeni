@@ -12,7 +12,7 @@ import {
   withWorkspaceSubjectRls,
 } from "../database";
 import { membershipOutsidePersonalWorkspace } from "../personal-workspace-membership";
-import { listWorkspaceBackgroundCommandsInScope } from "../session-background-commands";
+import { listWorkspaceBackgroundCommandsInScope } from "../session-background-commands/commands";
 import { scanSessionMessages } from "../session-message-search";
 import {
   accountIdInRlsScope,

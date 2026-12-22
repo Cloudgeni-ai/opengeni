@@ -1,9 +1,5 @@
 import postgres from "postgres";
-import {
-  SUBSCRIPTION_CODEX_TWIN_PRIVATE_ROUTINES,
-  SUBSCRIPTION_RENAMED_ROUTINES,
-  SUBSCRIPTION_RETIRED_ROUTINES,
-} from "../../src/runtime-posture";
+import { SUBSCRIPTION_CODEX_TWIN_PRIVATE_ROUTINES, SUBSCRIPTION_RENAMED_ROUTINES, SUBSCRIPTION_RETIRED_ROUTINES } from "../../src/runtime-posture/subscription-objects";
 
 const identifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const TWINS = new Set<string>(SUBSCRIPTION_CODEX_TWIN_PRIVATE_ROUTINES);

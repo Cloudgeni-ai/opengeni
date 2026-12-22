@@ -21,8 +21,9 @@ import {
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "../lossless-json";
 import { sessionMachineOwnerSubject, waitsForMachineOwnerSql } from "../machine-owner-wait";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
-import { SessionControlInvariantError, lockSessionEventWriteRows } from "../session-control";
-import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger/delegation";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscription-core-acceptance-authority";
 import { readTurnDispatchMetadata } from "./turn-metadata";

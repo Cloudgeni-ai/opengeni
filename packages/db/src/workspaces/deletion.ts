@@ -10,7 +10,8 @@ import {
 } from "../database";
 import { requestComputeGroupEndTx } from "../sandbox/compute-groups";
 import type { TemporalScheduleCleanupClaim } from "../scheduled-tasks/temporal-cleanups";
-import { SessionControlInvariantError, lockWorkspaceInferenceControl } from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import {
   type WorkspaceDeletionCleanupClaim,
   recordWorkspaceDeletionCleanups,

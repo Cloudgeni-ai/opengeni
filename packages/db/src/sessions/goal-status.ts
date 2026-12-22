@@ -18,12 +18,10 @@ import {
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import {
-  type SessionCommandActor,
-  assertAgentCommandAuthorityInTransaction,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { type SessionCommandActor } from "../session-control/types";
+import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import {
   SESSION_GOAL_CONTINUATION_EPOCH_RESET,

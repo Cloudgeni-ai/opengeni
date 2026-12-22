@@ -296,6 +296,15 @@ export * from "./subscription-core-antigravity-oauth";
 // Claude usage, readiness and admission on the core (design 5.3, Claude
 // track C2a); every caller reads the Claude provider route first.
 export * from "./subscription-core-claude-usage";
+export {
+  SUBSCRIPTION_CORE_CLAUDE_NOT_READY,
+  type SubscriptionCoreClaudeAdmissionCarrier,
+  type SubscriptionCoreClaudeCatalogReadiness,
+  readSubscriptionCoreClaudeCatalogReadiness,
+  subscriptionCoreClaudeAcceptedAuthorityAdmitsOrganization,
+  subscriptionCoreClaudeCustomModelAdmitted,
+  subscriptionCoreClaudeOrganizationModelAdmitted,
+} from "./subscription-core-claude-admission";
 export * from "./subscription-core-claude-reads";
 export * from "./subscription-core-claude-limit-resets";
 // Provider-neutral operations outside chat (media, transcription, realtime,
@@ -341,6 +350,15 @@ export {
 } from "./subscription-core/account-administrator";
 export * from "./subscription-core-xai-compat";
 export * from "./subscription-core-claude-adapter";
+export {
+  SUBSCRIPTION_CORE_CLAUDE_CLAIMABLE_WINDOW_IDS,
+  SUBSCRIPTION_CORE_CLAUDE_RATE_LIMIT_FALLBACK_MS,
+  SUBSCRIPTION_CORE_CLAUDE_UNKNOWN_RESET_MS,
+  SUBSCRIPTION_CORE_CLAUDE_WINDOW_ALIASES,
+  type SubscriptionCoreClaudeCredential,
+  decodeSubscriptionCoreClaudeQuota,
+  subscriptionCoreClaudeProductModelIds,
+} from "./subscription-core-claude-quota";
 export * from "./subscription-core-claude";
 export * from "./subscription-core-claude-compat";
 // Live usage reads outside a workspace pool: an organization administrator's
@@ -477,6 +495,7 @@ export {
 export { recordNativeDocumentInspection } from "./session-goal-reports";
 export * from "./connect-attempts";
 export * from "./external-identities";
+export * from "./external-membership-operations";
 export * from "./external-identity-links";
 export * from "./connection-setup-authority";
 export * from "./external-link-work";
@@ -769,7 +788,7 @@ export {
   organizationUsageWindow,
 } from "./organization-usage";
 export { getScheduledTaskRevisionAuthority } from "./scheduled-task-revision-authority";
-export { GOAL_IDLE_BACKOFF_WAKE_REASON } from "./session-control";
+export { GOAL_IDLE_BACKOFF_WAKE_REASON } from "./session-control/wakes";
 export { definitivelyDeletedSessions, isSessionDefinitivelyDeleted } from "./session-deletion";
 export {
   buildCodexTokenResolver,
@@ -901,7 +920,7 @@ export * from "./subscription-core-claude-oauth";
 export {
   setWorkspacePauseTimerInTransaction,
   fireWorkspacePauseTimerInTransaction,
-} from "./session-control";
+} from "./session-control/pause-timer";
 export * from "./feedback";
 export * from "./console";
 export * from "./console-roles";

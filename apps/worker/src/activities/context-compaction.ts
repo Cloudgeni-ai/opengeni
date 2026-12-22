@@ -1,3 +1,4 @@
+import { markEventLoopStep } from "@opengeni/observability";
 import { readReasoningConfiguration } from "@opengeni/codex";
 import {
   applyContextCompaction,
@@ -312,6 +313,7 @@ export async function maybeCompactContext(
     observability?: CompactionObservability;
   } = {},
 ): Promise<MaybeCompactResult> {
+  markEventLoopStep("context compaction");
   if (options.codexCompactionMode === "remote_v2" && options.isCodexSubscriptionTurn !== true) {
     // Fail closed: a V2-locked session must never silently take the portable path
     // (mixed history shapes). Admission should have blocked this already.

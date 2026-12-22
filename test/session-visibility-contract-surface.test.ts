@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { moduleSource } from "../packages/testing/src/module-source";
 
 // ---------------------------------------------------------------------------
 // Session-visibility contract stabilization (organization-tenancy slice 10).
@@ -106,7 +107,7 @@ describe("session visibility and fork product activation stays on its exact publ
       "utf8",
     );
     expect(workReader).toContain("session_visibility_foreign_authority_items");
-    const posture = await readFile(join(repo, "packages/db/src/runtime-posture.ts"), "utf8");
+    const posture = moduleSource("packages/db/src/runtime-posture");
     for (const marker of SQL_ENTRY_POINTS) {
       expect(posture).toContain(marker);
     }

@@ -28,10 +28,8 @@ import {
   getCanonicalHumanIdentityProjection,
   synchronizeCanonicalHumanLoginBindings,
 } from "../src/canonical-human-identities";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 // Migration 1368: the denied network rule. Synthetic accounts, documentation
 // addresses (RFC 5737 / RFC 3849) and synthetic signup hashes only.

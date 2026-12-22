@@ -3,11 +3,9 @@ import { z } from "zod";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import {
-  canonicalSessionCommandHash,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
-} from "../session-control";
+import { canonicalSessionCommandHash } from "../session-control/command-receipts";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { transactionNow } from "../transaction-clock";
 import {
   FRESH_WORKSPACE_RECOVERY_KEY,
