@@ -13,7 +13,7 @@ import {
   retainedProcessEvidenceKeptSql,
 } from "../sandbox/compute-groups";
 import { withCompleteSandboxGroupScope } from "../sandbox/recovery-evidence";
-import { lockWorkspaceInferenceControl } from "../session-control";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { collectSessionSkillSets } from "../session-skill-sets";
 
 export type DiscardUninitializedSessionShellResult =

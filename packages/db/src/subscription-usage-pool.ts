@@ -9,7 +9,7 @@ import {
   type SubscriptionCoreConnectionRow,
 } from "./subscription-core/administration";
 import { projectSubscriptionCoreAccountUsage } from "./subscription-core/account-usage-presentation";
-import { decodeSubscriptionQuota } from "./subscription-core-repository";
+import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 import { subscriptionCoreClaudeUsageDetails } from "./subscription-core-claude-usage";
 
 type Provider = SubscriptionUsagePool["provider"];

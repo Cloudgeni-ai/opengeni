@@ -4,7 +4,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { rawRows, withRlsContext, withWorkspaceRls } from "./database";
 import * as schema from "./schema";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { creditDebitAttributionForTurn } from "./credit-debit-attribution";
 import {

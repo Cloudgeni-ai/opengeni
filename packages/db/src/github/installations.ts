@@ -7,7 +7,7 @@ import {
   type DisconnectAuditActor,
   insertDisconnectAuditEventInScope,
 } from "../disconnect-audit";
-import { syncGitHubEventRoutes } from "../event-triggers";
+import { syncGitHubEventRoutes } from "../event-triggers/sources";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 
 export type GitHubInstallation = {

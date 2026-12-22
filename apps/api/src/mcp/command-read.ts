@@ -30,6 +30,12 @@ type WaitControls = {
    * Steer notice and at most every few seconds; the command keeps running.
    */
   yieldTo?: (() => Promise<boolean>) | undefined;
+  /**
+   * Ends the wait early with the ordinary current read: this process is
+   * shutting down and would otherwise cut the caller off mid-wait. The caller
+   * asks again and reaches another replica.
+   */
+  drain?: AbortSignal | undefined;
 };
 
 function validateWaitControls(input: {
@@ -81,7 +87,9 @@ async function waitForCommands(
     changed = true;
     wake?.();
   };
+  const ended = () => input.signal?.aborted === true || input.drain?.aborted === true;
   input.signal?.addEventListener("abort", notify);
+  input.drain?.addEventListener("abort", notify);
   try {
     try {
       unsubscribe = await input.subscribe((events) => {
@@ -116,7 +124,7 @@ async function waitForCommands(
         yieldCheckedAt = Date.now();
         yielded = await input.yieldTo();
       }
-      if (settled || yielded || Date.now() >= deadline || input.signal?.aborted) {
+      if (settled || yielded || Date.now() >= deadline || ended()) {
         return { liveFanout, yielded };
       }
       if (changed) continue;
@@ -133,11 +141,12 @@ async function waitForCommands(
           wake = undefined;
           resolve();
         };
-        if (changed || input.signal?.aborted) wake();
+        if (changed || ended()) wake();
       });
     }
   } finally {
     input.signal?.removeEventListener("abort", notify);
+    input.drain?.removeEventListener("abort", notify);
     unsubscribe?.();
   }
 }

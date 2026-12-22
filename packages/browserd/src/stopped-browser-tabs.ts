@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isBlankTabUrl } from "./cdp-driver";
+import { isBlankTabUrl } from "./cdp-driver/tabs";
 
 /**
  * Why a managed browser was relaunched. The browser process stopped and a new

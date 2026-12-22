@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { InteractionOutcomeUnknownDriverError } from "@opengeni/interaction";
 import { AgentBrowserDriver, CdpTransportError, type BrowserCdpConnection } from "../src";
-import { goneBrowserTargetMessage } from "../src/cdp-driver";
+import { goneBrowserTargetMessage } from "../src/cdp-driver/gone-tabs";
 import type { OwnedTabsState } from "../src/attached-tab-ledger";
 import { protectedFieldsProbeAnswer } from "./fixtures/protected-fields-probe";
 

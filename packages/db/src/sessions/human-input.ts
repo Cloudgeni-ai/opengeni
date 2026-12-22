@@ -37,7 +37,8 @@ import {
   secretUseApprovalView,
   secretUseApprovalsForSessionTx,
 } from "../secret-use-approvals";
-import { SessionControlInvariantError, lockSessionEventWriteRows } from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import {
   mirrorSessionRealtimeContextInTransaction,
   renderRealtimeHumanInputResponseContext,

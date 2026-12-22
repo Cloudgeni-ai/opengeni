@@ -12,15 +12,13 @@ import {
   StoredSessionAdmissionBlock,
   projectSessionAdmissionBlock,
 } from "../session-admission-block";
-import {
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  registerSessionWorkflowWakeInTransaction,
-} from "../session-control";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { CLAIM_REFUSAL_METADATA_KEY } from "../steer-order";
 import { mapEvent } from "./event-rows";
 import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
-import { pendingAgentSteerUpdateId } from "./turn-additions";
+import { pendingAgentSteerUpdateId } from "./pending-steer";
 
 /**
  * Park only the exact pre-dispatch snapshot; late failures cannot block new work.

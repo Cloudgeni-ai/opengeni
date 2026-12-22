@@ -16,7 +16,7 @@ import {
 } from "../connector-action-policy";
 import { type Database, retryRlsPersistence, withRlsContext } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { assertWorkspaceAccountPairInScope } from "../slack/bot-lifecycle";
 
 export type ConnectorActionPolicyDecision = schema.ConnectorActionPolicyDecision;

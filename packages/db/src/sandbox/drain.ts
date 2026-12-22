@@ -8,7 +8,7 @@ import { attributionBillingOrigin } from "../billing/credit-debits";
 import { getSpendableCreditBalance } from "../credit-balances";
 import { type Database, rawRows, withRlsContext, withSessionActivityRlsContext } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendSessionEventToSandboxGroup } from "../sessions/event-append";
 import { wakeSandboxLifecycleWaitersTx } from "../sessions/turn-metadata";
 import type { SessionWorkflowWake } from "../sessions/workflow-wakes";

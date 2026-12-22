@@ -5,8 +5,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { AgentBrowserDriver, ManagedBrowserRunner } from "../src";
 import { CdpCommandTimeoutError, CdpConnection } from "../src/cdp";
-import type { BrowserCdpConnection } from "../src/cdp-driver";
-import { managedChromeArguments } from "../src/runner";
+import type { BrowserCdpConnection } from "../src/cdp-driver/types";
+import { managedChromeArguments } from "../src/runner/chrome-arguments";
 
 const e2e =
   process.env.OPENGENI_BROWSERD_E2E === "1" || process.env.OPENGENI_BROWSERD_HEADED_E2E === "1"
