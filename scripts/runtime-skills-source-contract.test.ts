@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,7 +15,17 @@ test("runtime Skills have one explicit composition owner and no legacy default b
 
   expect(existsSync(join(repositoryRoot, "packages/runtime/src/curated_skill_library"))).toBe(true);
 
-  const runtimeFacade = readFileSync(join(repositoryRoot, "packages/runtime/src/index.ts"), "utf8");
+  // The public entry point and the folders behind it.
+  const runtimeRoot = join(repositoryRoot, "packages/runtime/src");
+  const facadeFolder =
+    /^(?:agent|compaction|git|mcp|repositories|runs|sandbox-setup|tools)[\\/].*\.ts$/;
+  const facadeFiles = readdirSync(runtimeRoot, { recursive: true, encoding: "utf8" }).filter(
+    (file) => file === "index.ts" || facadeFolder.test(file),
+  );
+  expect(facadeFiles.length).toBeGreaterThan(50);
+  const runtimeFacade = facadeFiles
+    .map((file) => readFileSync(join(runtimeRoot, file), "utf8"))
+    .join("\n");
   const runtimeSkills = readFileSync(
     join(repositoryRoot, "packages/runtime/src/runtime-skills.ts"),
     "utf8",

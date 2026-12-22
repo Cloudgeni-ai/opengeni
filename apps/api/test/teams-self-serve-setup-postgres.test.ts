@@ -19,12 +19,8 @@ import {
 } from "@opengeni/db";
 import type { AccessGrant } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
-import {
-  completeTeamsSetup,
-  linkTeamsAccount,
-  startTeamsSetupSignIn,
-  startTeamsLinkSignIn,
-} from "../src/integrations/teams-bot";
+import { completeTeamsSetup, startTeamsSetupSignIn } from "../src/integrations/teams-bot/setup";
+import { linkTeamsAccount, startTeamsLinkSignIn } from "../src/integrations/teams-bot/account-link";
 import { mintTeamsProof, verifyTeamsProof } from "../src/integrations/teams-protocol";
 import { TEAMS_ADMIN_ROLE_IDS, mintTeamsAdminState } from "../src/integrations/teams-admin-proof";
 import { ApiHttpError } from "../src/http/api-error";

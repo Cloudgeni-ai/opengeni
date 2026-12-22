@@ -33,8 +33,8 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createActivityTestHarness as createWorkerActivities } from "../../apps/worker/src/activities";
 import { createApp, type SessionWorkflowClient } from "../../apps/api/src/app";
 import type { ApiRouteDeps } from "@opengeni/core";
-import { drainSlackInteractionsOnce } from "../../apps/api/src/integrations/slack-interactions";
-import { slackBotDirectMessageOperationId } from "../../apps/api/src/integrations/slack-bot";
+import { drainSlackInteractionsOnce } from "../../apps/api/src/integrations/slack-interactions/pump";
+import { slackBotDirectMessageOperationId } from "../../apps/api/src/integrations/slack-bot/posting";
 
 const noopWorkflowClient: SessionWorkflowClient = {
   signalUserMessage: async () => undefined,

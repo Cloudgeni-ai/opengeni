@@ -41,7 +41,7 @@ import {
   describeSiteSql,
   migrateSiteSql,
   setSiteSqlSettings,
-} from "../site-sql/service";
+} from "../site-sql/manage";
 import {
   afterSiteArtifactMutation,
   requireSiteVersionPublishOpen,

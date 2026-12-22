@@ -38,13 +38,11 @@ import { createApp, type AppDependencies } from "../src/app";
 import {
   AppServerError,
   appServerActingSubject,
-  appServerRuns,
-  resetAppServerInlineCode,
-  runAppServer,
-  testAppServer,
   type AppServerDeps,
-} from "../src/app-server/service";
-import { drainAppSyncRuns } from "../src/app-sync/service";
+} from "../src/app-server/context";
+import { appServerRuns } from "../src/app-server/run-history";
+import { resetAppServerInlineCode, runAppServer, testAppServer } from "../src/app-server/run";
+import { drainAppSyncRuns } from "../src/app-sync/run";
 import {
   resetSitePlatformBrakeCache,
   settleSitePlatformCharges,

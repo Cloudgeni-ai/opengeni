@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { HTTPException } from "hono/http-exception";
-import { mcpOAuthReconnectConnection } from "../src/integrations/oauth-client";
+import { mcpOAuthReconnectConnection } from "../src/integrations/oauth-client/reconnect";
 import { builtInOAuthProfileFor, OFFICIAL_SLACK_MCP_URL } from "../src/integrations/oauth-profiles";
 
 const person = "user:person";

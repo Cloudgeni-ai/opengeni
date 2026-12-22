@@ -125,8 +125,8 @@ selected immutable policy, or when an authorized explicit override raises
 that policy.
 
 Canonical implementation: `packages/contracts/src/sessions/spawn-depth.ts`,
-`packages/db/src/schema.ts`, `packages/db/src/sessions/spawn-depth.ts`,
+`packages/db/src/schema/workspaces.ts`, `packages/db/src/sessions/spawn-depth.ts`,
 `packages/core/src/domain/sessions.ts`,
 `packages/core/src/domain/scheduled-tasks.ts`,
-`apps/api/src/routes/sessions.ts`, `apps/api/src/mcp/server.ts`, and
+`apps/api/src/routes/sessions/`, `apps/api/src/mcp/`, and
 `apps/worker/src/activities/scheduled-tasks.ts`.

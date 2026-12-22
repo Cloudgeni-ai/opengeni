@@ -16,7 +16,7 @@ import {
 } from "@opengeni/db";
 import { StripeAutoTopUps } from "../billing-auto-top-up";
 import { parseRequestBody } from "../http/request-body";
-import { managedCookieHuman } from "./codex";
+import { managedCookieHuman } from "./codex/authority";
 import {
   billingReturnOrigins,
   checkoutReturnUrl,

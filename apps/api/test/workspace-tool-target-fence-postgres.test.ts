@@ -48,7 +48,7 @@ import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
 import { writerApplicationName } from "../../../packages/db/src/application-name";
 import { createApp } from "../src/app";
-import { prepareWorkspaceToolGateway } from "../src/workspace-tool-gateway";
+import { prepareWorkspaceToolGateway } from "../src/workspace-tool-gateway/prepare";
 import { TargetAuthorityFence } from "../src/workspace-tool-target-fence";
 import {
   invokeWorkspaceToolTarget,

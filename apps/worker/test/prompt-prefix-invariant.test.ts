@@ -463,7 +463,6 @@ export const TRANSITIONS: readonly Transition[] = [
   },
   { name: "a Skill is installed", after: { skills: ["release-notes", "incident-review"] } },
   { name: "the last Skill is removed", after: { skills: [] } },
-  { name: "external knowledge changes", after: { knowledgeSources: ["Google Drive"] } },
   { name: "workspace governance changes", after: { governance: "Write in plain Norwegian." } },
   { name: "the agent's instructions are edited", after: { agentInstructions: "Ship carefully." } },
   {
@@ -603,11 +602,6 @@ async function runTransition(wire: Wire, transition: Transition) {
   await chat.turn({ ...before, ...transition.after }, transition.trigger ?? MESSAGE);
   const transitioned = chat.requests.findIndex((request) => request.transition === transition.name);
   expect(transitioned).toBeGreaterThan(0);
-  if (transition.name === "external knowledge changes") {
-    expect(chat.requests[transitioned]!.prefix.items.join("\n")).toContain(
-      "External sources selected for this turn: Google Drive",
-    );
-  }
   return prefixBreaks(chat.requests[transitioned - 1]!, chat.requests[transitioned]!, transition);
 }
 

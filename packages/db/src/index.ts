@@ -2,6 +2,7 @@ export * from "./orchestrator-jobs";
 export * from "./connection-scopes";
 export * from "./billing-credit-notifications";
 export * from "./application-name";
+export * from "./database-pool-metrics";
 export {
   agentRepositoriesToAttach,
   agentRepositoryAllowKey,
@@ -651,6 +652,7 @@ export {
   sessionListChangesFor,
   databaseListenConnectionFor,
   dedicatedDatabasePoolFor,
+  type DedicatedDatabasePoolOverrides,
   type DatabaseListenConnection,
   databasePoolOptions,
   databaseReconnectBackoffSeconds,
@@ -887,6 +889,7 @@ export * from "./event-triggers";
 export * from "./mcp-event-subscriptions";
 export * from "./event-source-feeds";
 export * from "./github-webhook-reconciliations";
+export * from "./github-webhook-intake";
 export * from "./automation-templates";
 export * from "./organization-model-providers";
 export * from "./organization-compatible-model-endpoints";

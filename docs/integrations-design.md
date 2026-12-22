@@ -18,7 +18,7 @@ Three layers, kept distinct throughout this doc:
 
 ## 2. The `connections` model
 
-One table is the spine for all external credentials, declared in `packages/db/src/schema.ts` following house style (camelCase fields → snake_case columns, `accountId` + `workspaceId` on every workspace-scoped table for RLS), with SQL migration `0039_connections.sql` in `packages/db/drizzle/` including the standard `ENABLE`/`FORCE ROW LEVEL SECURITY` + `workspace_isolation` policy via `opengeni_private.workspace_rls_visible(account_id, workspace_id)` and a `current_schema()` guard (embed-schema compatible).
+One table is the spine for all external credentials, declared in `packages/db/src/schema/connections.ts` following house style (camelCase fields → snake_case columns, `accountId` + `workspaceId` on every workspace-scoped table for RLS), with SQL migration `0039_connections.sql` in `packages/db/drizzle/` including the standard `ENABLE`/`FORCE ROW LEVEL SECURITY` + `workspace_isolation` policy via `opengeni_private.workspace_rls_visible(account_id, workspace_id)` and a `current_schema()` guard (embed-schema compatible).
 
 ```
 connections
@@ -232,7 +232,7 @@ The single seam where a connection becomes request-auth material. Two halves:
 
 **DB-backed resolver** (mirrors the Codex pattern in `packages/db/src/codex-token-resolver.ts` exactly): decrypt-read accessor scoped for run use; refresh via OAuth `refresh_token` grant against the stored AS token endpoint; **`(id, version)` CAS** on write with `version + 1` (losers of a cross-process race re-read and adopt the winner's tokens — refresh tokens rotate and can be one-time-use); process-local single-flight keyed `id:version`.
 
-**Runtime injection** — a custom `fetch` on `MCPServerStreamableHttp`, NOT static `requestInit.headers`. Rationale: `mcpServerRequestInit` in `packages/runtime/src/index.ts` is awaited once at construction, so static headers cannot refresh mid-run; the SDK's custom-fetch seam is already proven by the Codex Apps sanitizing fetch. Contract:
+**Runtime injection** — a custom `fetch` on `MCPServerStreamableHttp`, NOT static `requestInit.headers`. Rationale: `mcpServerRequestInit` in `packages/runtime/src/mcp/request-auth.ts` is awaited once at construction, so static headers cannot refresh mid-run; the SDK's custom-fetch seam is already proven by the Codex Apps sanitizing fetch. Contract:
 
 ```ts
 type ResolveConnectionCredentialResult =
@@ -566,4 +566,4 @@ Landmines (from the I0 fit audit — respect these):
 - Better Auth/`pg` must stay in `apps/api/src/auth` (workspace-billing static guard).
 - Static-header capability path keeps working unchanged; `connectionRef` is additive.
 - Migration follows the RLS + `current_schema()` policy-guard pattern; prefer targeted grants over `IN SCHEMA public`.
-- `packages/db/src/schema.ts` and `packages/config/src/settings/schema.ts` are large shared contracts: narrow edits, no reordering.
+- `packages/db/src/schema/` and `packages/config/src/settings/schema.ts` are large shared contracts: narrow edits, no reordering.

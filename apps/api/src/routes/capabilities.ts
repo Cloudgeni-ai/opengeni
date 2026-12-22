@@ -48,7 +48,7 @@ import {
   discoverablePluginsFor,
   installedPluginKeys,
 } from "../integrations/marketplace-plugin-catalog";
-import { inspectMcpAuthentication } from "../integrations/oauth-client";
+import { inspectMcpAuthentication } from "../integrations/oauth-client/discovery";
 import { parseRequestJson } from "../http/request-body";
 import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
 

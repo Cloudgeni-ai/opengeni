@@ -6,7 +6,7 @@ import { testSettings } from "@opengeni/testing";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 
-import * as codexRoutes from "../src/routes/codex";
+import * as codexAuthority from "../src/routes/codex/authority";
 import { registerOrganizationModelProviderRoutes } from "../src/routes/organization-model-providers";
 import {
   databaseCatalogDocument,
@@ -153,7 +153,7 @@ describe("organization Azure OpenAI provider routes", () => {
         version: 1,
         updatedAt: new Date("2026-10-17T00:00:00.000Z"),
       } as never),
-      spyOn(codexRoutes, "requireOrganizationCodexHuman").mockResolvedValue({
+      spyOn(codexAuthority, "requireOrganizationCodexHuman").mockResolvedValue({
         subjectId: ADMIN,
         browserSessionHash: "hash",
       } as never),

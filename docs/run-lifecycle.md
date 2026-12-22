@@ -18,7 +18,7 @@ This is the orientation for how an Opengeni agent run actually executes over
 time. It ties together three subsystems a contributor touching the session
 workflow, the worker activity, or the runtime must keep straight. Code wins
 over this doc; the canonical sources are `apps/worker/src/workflows/session.ts`,
-`apps/worker/src/activities/agent-turn/` (orchestrator `run.ts`), `packages/runtime/src/index.ts`,
+`apps/worker/src/activities/agent-turn/` (orchestrator `run.ts`), `packages/runtime/src/runs/`,
 `packages/runtime/src/model-input.ts`, and `packages/runtime/src/run-events.ts`.
 
 ## Turns
@@ -6078,26 +6078,6 @@ cap; any new input pulls that wake to now, and the claim that binds a goal turn
 to a batch carrying other machine input restarts the no-input streak.
 Full detail in `docs/goals.md`; goals are bounded by budget/admission policy and
 explicit lifecycle control, not an inferred progress score.
-
-## Knowledge hints
-
-After the eager tool list resolves, before the turn context snapshot, the worker
-can look up a short direct user message through the already authorized Opengeni
-`knowledge_search` tool. This requires a configured Knowledge-enabled agent, an
-eager verified first-party search tool without approval and an available
-`knowledge_get`. It never starts deferred connections. One published keyword
-query has a 350 ms waiting budget and needs no embeddings. Missing tools, weak
-queries, timeouts and errors leave the agent to search normally.
-
-Only UUIDs, kinds and scopes from up to three matches enter the developer item.
-Open records through `knowledge_get` for actual evidence. Selected external
-source names are fixed labels for tool selections, never proof of account health
-or authorization. Repository and Skill counts come from the turn. Changes append
-before the user message, unchanged hints deduplicate, and retries reuse the
-frozen item. No titles, excerpts, queries or credentials go into that item.
-A standalone compaction preserves the latest hints without creating new ones.
-Both whole-session and message forks leave hints behind. The destination
-computes its own from its next turn's tool selection and access.
 
 ## Conversation, audit history and retained Knowledge
 

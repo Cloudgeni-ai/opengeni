@@ -52,7 +52,8 @@ const AUTHORIZATION_OPERATIONS = ["session.visibility.write", "session.fork.crea
 const ADAPTER_CALLER_ALLOWLIST = new Set(["packages/core/src/application/session-tenancy.ts"]);
 const AUTHORIZATION_CALLER_ALLOWLIST = new Set([
   "packages/core/src/application/session-tenancy.ts",
-  "apps/api/src/routes/sessions.ts",
+  "apps/api/src/routes/sessions/access.ts",
+  "apps/api/src/routes/sessions/http-responses.ts",
 ]);
 
 /** Files allowed to name the SQL entry points: origin definition, later body
@@ -160,7 +161,11 @@ test("Teams message admission and private creation have exactly one trusted prod
   const permitted = new Map([
     [
       "teamsConversation",
-      new Set(["apps/api/src/integrations/teams-bot.ts", "packages/core/src/domain/sessions.ts"]),
+      new Set([
+        "apps/api/src/integrations/teams-bot/activity.ts",
+        "apps/api/src/integrations/teams-bot/pump.ts",
+        "packages/core/src/domain/sessions.ts",
+      ]),
     ],
     [
       "authorizeTeamsConversationAdmission",

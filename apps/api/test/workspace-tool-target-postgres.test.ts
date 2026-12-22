@@ -28,7 +28,7 @@ import { createApp } from "../src/app";
 import {
   prepareWorkspaceToolGateway,
   prepareWorkspaceToolGatewayForGrant,
-} from "../src/workspace-tool-gateway";
+} from "../src/workspace-tool-gateway/prepare";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;

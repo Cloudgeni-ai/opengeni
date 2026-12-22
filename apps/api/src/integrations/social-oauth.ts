@@ -1,5 +1,5 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
-import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import { parseSocialOauthClientsJson, type Settings } from "@opengeni/config";
 import {
@@ -37,10 +37,9 @@ import { requireConnectOwnerAuthority } from "@opengeni/core";
 import {
   integrationBaseUrl,
   oauthStateFailureReturn,
-  oauthStateTtlMs,
-  requireIntegrationsStateSecret,
   workspaceIntegrationsPath,
-} from "./oauth-client";
+} from "./oauth-client/state";
+import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 
 // Reddit requires a descriptive, stable User-Agent on every request (token
 // endpoint included) and throttles generic ones; X tolerates any.

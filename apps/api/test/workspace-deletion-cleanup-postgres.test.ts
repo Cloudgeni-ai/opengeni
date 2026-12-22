@@ -12,7 +12,7 @@ import {
 import { sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { siteSqlTransport } from "../src/site-sql/service";
+import { siteSqlTransport } from "../src/site-sql/access";
 import {
   drainWorkspaceDeletionCleanups,
   startWorkspaceDeletionCleanupPump,

@@ -30,7 +30,7 @@ mock.module("@opengeni/core", () => ({
     return { accountId: "org", subjectId: "user:viewer", workspaceId };
   },
 }));
-mock.module("../src/routes/codex", () => ({
+mock.module("../src/routes/codex/authority", () => ({
   requireOrganizationSubscriptionAdministrator: async () => {
     if (!authorized) throw new HTTPException(403);
     return { subjectId: "user:admin" };

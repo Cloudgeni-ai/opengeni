@@ -25,7 +25,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 import { createApp } from "../src/app";
-import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client";
+import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client/scopes";
 import { builtInOAuthProfileFor, OFFICIAL_SLACK_MCP_URL } from "../src/integrations/oauth-profiles";
 
 let database: SharedTestDatabase;

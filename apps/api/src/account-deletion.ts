@@ -25,7 +25,7 @@ import {
   StripeCustomerDeletionBlocked,
 } from "./billing-stripe-customer";
 import { deleteWorkspaceForRequest } from "./workspace-deletion";
-import { dropSiteSqlDatabases } from "./site-sql/service";
+import { dropSiteSqlDatabases } from "./site-sql/manage";
 import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
 
 const ACCOUNT_DELETION_DISPATCH_INTERVAL_MS = 15_000;

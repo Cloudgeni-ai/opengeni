@@ -55,20 +55,24 @@ import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
   createSlackFilesListCursor,
-  createOpenGeniSlackBotClient,
-  exchangeOpenGeniSlackAuthorizationCode,
   nextSlackFilesListPage,
+  resolveSlackFilesListPage,
+} from "../src/integrations/slack-bot/files";
+import { createOpenGeniSlackBotClient } from "../src/integrations/slack-bot/create-client";
+import {
+  exchangeOpenGeniSlackAuthorizationCode,
+  resolveSlackBotConnectionForTool,
+  verifyOpenGeniSlackBotCredential,
+} from "../src/integrations/slack-bot/installation";
+import {
   prepareScheduledSlackBotPost,
   prepareSlackBotPost,
   requireReadableSlackBotConversation,
   sendSlackBotPost,
   slackBotDirectMessageOperationId,
-  resolveSlackFilesListPage,
-  resolveSlackBotConnectionForTool,
   sendScheduledSlackBotPost,
-  verifyOpenGeniSlackBotCredential,
   verifyScheduledTaskSlackChannel,
-} from "../src/integrations/slack-bot";
+} from "../src/integrations/slack-bot/posting";
 import { verifySessionAvatarImageToken } from "../src/integrations/session-avatar-image";
 import { drainMemorySlackPublicationsOnce } from "../src/memory-slack-delivery";
 

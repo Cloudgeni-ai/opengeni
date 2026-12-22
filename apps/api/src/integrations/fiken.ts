@@ -1,5 +1,5 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
-import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import { safeReturnPath } from "./oauth-return-path";
 import type { ApiRouteDeps } from "@opengeni/core";
@@ -51,10 +51,9 @@ import { connectOwnerStateFields, personalOwnerVerifiedInState } from "../connec
 import {
   integrationBaseUrl,
   oauthStateFailureReturn,
-  oauthStateTtlMs,
-  requireIntegrationsStateSecret,
   workspaceIntegrationsPath,
-} from "./oauth-client";
+} from "./oauth-client/state";
+import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 
 const FIKEN_API_BASE = "https://api.fiken.no/api/v2";
 const FIKEN_TIMEOUT_MS = 15_000;

@@ -43,12 +43,10 @@ import {
 } from "@opengeni/db";
 
 import { escapeSlackMrkdwn } from "./slack-app-home";
-import {
-  createOpenGeniSlackBotInteractionClient,
-  SlackBotProviderError,
-  type OpenGeniSlackBotClient,
-  type SlackMessageBlock,
-} from "./slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
+import { SlackBotProviderError } from "./slack-bot/api";
+import { type OpenGeniSlackBotClient } from "./slack-bot/client";
+import { type SlackMessageBlock } from "./slack-bot/messages";
 
 export const SLACK_AGENT_UPDATE_HOME_ACTION_ID = "opengeni.updates.home";
 export const SLACK_AGENT_UPDATE_MUTE_ACTION_ID = "opengeni.updates.mute";

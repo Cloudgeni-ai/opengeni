@@ -25,16 +25,16 @@ Code wins over this doc. The canonical sources are:
   wires the hook, renders the palette, the `/help` panel, the notice line, and
   the `ConfirmBar`.
 - `packages/react/src/components/command-palette.tsx` — the popover listbox.
-- `packages/sdk/src/client.ts` / `packages/sdk/src/types.ts` —
+- `packages/sdk/src/client/session-control.ts` / `packages/sdk/src/types/sessions.ts` —
   `clearSessionContext`, `compactSessionContext`, `CompactSessionContextResult`,
   and the `session.context.cleared` event type.
-- `apps/api/src/routes/sessions.ts` — the `POST .../context/clear` and
+- `apps/api/src/routes/sessions/` — the `POST .../context/clear` and
   `POST .../context/compact` endpoints.
 - `packages/contracts/src/sessions/context-controls.ts` — `ClearSessionContextRequest` and
   `CompactSessionContextRequest`.
 - `packages/db/src/sessions/context-compaction.ts` — `clearSessionContext` (the audited DB clear),
   and `packages/db/src/sessions/compaction-requests.ts` — `requestSessionCompaction`.
-- `packages/db/src/schema.ts` — the `sessions.compact_requested` column.
+- `packages/db/src/schema/sessions.ts` — the `sessions.compact_requested` column.
 
 This palette lives in the **shared** `@opengeni/react` `ChatComposer`, so both
 the Opengeni web console and the Geni product app get it from one component.
@@ -160,7 +160,7 @@ audit.
 `{ confirm: true }` on the wire, and the API rejects any POST whose body isn't
 literally `{ confirm: true }` with a 400. An empty/accidental POST cannot wipe
 context (`registry.ts:188-202`; `client.ts` `clearSessionContext`;
-`apps/api/src/routes/sessions.ts:152-158`;
+`apps/api/src/routes/sessions/`;
 `ClearSessionContextRequest = z.object({ confirm: z.literal(true) })`,
 `packages/contracts/src/sessions/context-controls.ts`).
 
@@ -183,7 +183,7 @@ wait for settlement before retrying.
 It is idempotent, and the API emits a `session.context.cleared` event carrying
 `{ clearedBy, supersededItems, markerPosition }` (`sessions.ts:166-175`;
 `session.context.cleared` added to `SESSION_EVENT_TYPES`,
-`packages/sdk/src/types.ts`).
+`packages/sdk/src/types/session-events.ts`).
 
 Ordinary inference reads only `session_history_items`; it cannot fall through to
 an SDK `RunState` blob and resurrect pre-clear conversation. `agent_run_states`
@@ -233,12 +233,12 @@ That's it — the palette, filter, arg-hint footer, and `/help` all pick it up.
 When a command needs the backend, add the surface in three layers, then one
 registry entry:
 
-1. **API** — a route in `apps/api/src/routes/sessions.ts`, gated with
+1. **API** — a route in `apps/api/src/routes/sessions/`, gated with
    `requireAccessGrant(c, deps, workspaceId, "<permission>")`. Validate the body
    with a Zod schema in the matching folder of `packages/contracts/src/`. Emit a session event
    if it changes session state.
-2. **SDK** — a method on `OpenGeniClient` (`packages/sdk/src/client.ts`) plus its
-   request/response types (`packages/sdk/src/types.ts`). Use `requestJson` /
+2. **SDK** — a method on the client class of its area (`packages/sdk/src/client/`)
+   plus its request/response types (`packages/sdk/src/types/`). Use `requestJson` /
    `requestVoid`.
 3. **Registry** — a `SlashCommand` whose `run` calls `ctx.client.<method>(…)`,
    sets `permission` (and `danger` if destructive), and `available: hasSession`

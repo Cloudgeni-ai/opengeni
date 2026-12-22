@@ -40,7 +40,7 @@ import { sweepAppPackageExports } from "../src/app-packages/exports";
 import { NO_APP_SYNCS, setAppSyncHooks } from "../src/app-packages/syncs";
 import { APP_PACKAGE_SYNC_HOOKS } from "../src/app-sync/package-hooks";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
-import { siteSqlTransport } from "../src/site-sql/service";
+import { siteSqlTransport } from "../src/site-sql/access";
 
 const SECRET = "app-package-gateway-secret-0123456789abcdef";
 const ORIGIN = "https://internal.sites.test";
