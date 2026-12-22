@@ -59,8 +59,8 @@ const flush = (ms = 10) =>
 async function harness(
   read: ChatClient<OpenGeniBrowserClient>["searchSessionMessages"],
   strict = false,
+  client = { searchSessionMessages: read } as ChatClient<OpenGeniBrowserClient>,
 ) {
-  const client = { searchSessionMessages: read } as ChatClient<OpenGeniBrowserClient>;
   const root = createRoot(document.createElement("div"));
   let state!: ReturnType<typeof useConversationSearch>;
   const commits: Array<ReturnType<typeof useConversationSearch>> = [];
@@ -506,7 +506,9 @@ test("client replacement resets navigation even when the old client returns late
         });
   };
   const client = { searchSessionMessages: read } as ChatClient<OpenGeniBrowserClient>;
-  const view = await harness(read);
+  // Mount with the same client identity the test switches back to, so the first
+  // request belongs to `client` however its debounce timer is scheduled.
+  const view = await harness(read, false, client);
   const replacementCursors: Array<string | undefined> = [];
   const replacement = {
     searchSessionMessages: async (_workspace, request) => {
@@ -515,7 +517,6 @@ test("client replacement resets navigation even when the old client returns late
     },
   } as ChatClient<OpenGeniBrowserClient>;
   try {
-    await view.render({ activeClient: client });
     await flush();
     await act(async () => view.state().next());
     await flush();
