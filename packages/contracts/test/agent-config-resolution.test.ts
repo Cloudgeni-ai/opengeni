@@ -9,6 +9,7 @@ import {
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
   FIRST_PARTY_MCP_TOOL_NAMES,
   ResolvedAgentConfig,
+  WorkspaceAgentDefaults,
   agentConfigAddedFirstPartyMcpTools,
   agentConfigDeploymentLimitsFromAllowlist,
   agentConfigFirstPartyMcpTools,
@@ -24,6 +25,7 @@ import {
   resolveAgentConfigUpdate,
   resolveWorkspaceAgentDefaults,
   resolveWorkspaceDefaultAgentIdentity,
+  type FirstPartyMcpToolName,
   type ResolveAgentConfigInput,
   type ToolRef,
 } from "../src/index";
@@ -652,6 +654,112 @@ describe("title instructions", () => {
     });
     expect(() => AgentConfigRequest.parse({ titleInstructions: "x".repeat(8001) })).toThrow();
     expect(() => AgentConfigRequest.parse({ titleInstructions: "  " })).toThrow();
+  });
+});
+
+describe("readChats", () => {
+  const chatApp = { capabilities: { from: "all", subagents: false } } as const;
+  const SESSION_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
+    (name) => FIRST_PARTY_MCP_TOOL_CAPABILITIES[name] === "subagents",
+  );
+
+  test("is off unless a request sets it, and never implied by all", () => {
+    for (const request of [undefined, { capabilities: "all" as const }, chatApp])
+      expect(resolve({ request }).config).not.toHaveProperty("readChats");
+    const off = resolve({ request: { ...chatApp, readChats: false } }).config!;
+    expect(off).toEqual(resolve({ request: chatApp }).config!);
+    const on = resolve({ request: { ...chatApp, readChats: true } }).config!;
+    expect(on).toEqual({ ...off, readChats: true });
+    expect(ResolvedAgentConfig.parse(on)).toEqual(on);
+    expect(() => WorkspaceAgentDefaults.parse({ readChats: true })).toThrow();
+  });
+
+  test("offers the two reading tools and no other session tool", () => {
+    const off = resolve({ request: chatApp }).config!;
+    const on = resolve({ request: { ...chatApp, readChats: true } }).config!;
+    const select = (config: typeof on, explicit?: FirstPartyMcpToolName[]) =>
+      agentConfigFirstPartyMcpTools(config, FIRST_PARTY_MCP_TOOL_NAMES, explicit);
+    const readers: FirstPartyMcpToolName[] = ["session_events", "sessions_list"];
+    expect(
+      select(on)
+        .filter((name) => !select(off).includes(name))
+        .sort(),
+    ).toEqual(readers);
+    expect(select(off).filter((name) => !select(on).includes(name))).toEqual([]);
+    for (const [config, expected] of [
+      [off, []],
+      [on, readers],
+    ] as const) {
+      const families = resolveAgentToolFamilies(config);
+      expect(SESSION_TOOLS.filter((name) => families.allowsFirstPartyTool(name)).sort()).toEqual([
+        ...expected,
+      ]);
+    }
+    expect(select(on, ["sessions_list"])).toContain("sessions_list");
+    expect(errorCode(() => select(off, ["sessions_list"]))).toBe("agent_config_conflict");
+    expect(errorCode(() => select(on, ["session_get"]))).toBe("agent_config_conflict");
+    // Turning it on for an existing session adds exactly those two.
+    expect(
+      agentConfigAddedFirstPartyMcpTools(off.capabilities, on, FIRST_PARTY_MCP_TOOL_NAMES).sort(),
+    ).toEqual(readers);
+  });
+
+  test("is refused with the session tools, at creation and on updates either way", () => {
+    expect(errorCode(() => resolve({ request: { capabilities: "all", readChats: true } }))).toBe(
+      "agent_config_conflict",
+    );
+    const reader = resolve({ request: { ...chatApp, readChats: true } }).config!;
+    const helper = resolve({ request: { capabilities: "all" } }).config!;
+    const update = (current: typeof reader, request: AgentConfigRequest) =>
+      resolveAgentConfigUpdate({
+        current,
+        legacyCeiling: current.capabilities,
+        request,
+        deployment,
+        onlyNarrow: false,
+        goal: false,
+      });
+    expect(errorCode(() => update(helper, { readChats: true }))).toBe("agent_config_conflict");
+    expect(errorCode(() => update(reader, { capabilities: "all" }))).toBe("agent_config_conflict");
+    expect(update(helper, { ...chatApp, readChats: true })).toEqual(reader);
+    expect(update(reader, { capabilities: "all", readChats: false })).toEqual(helper);
+  });
+
+  test("children never have it", () => {
+    const parent = (request: AgentConfigRequest) => ({
+      kind: "configured" as const,
+      config: resolve({ request }).config!,
+    });
+    const reader = parent({ ...chatApp, readChats: true });
+    for (const request of [undefined, {}, { capabilities: "none" as const }])
+      expect(resolve({ parent: reader, request }).config).not.toHaveProperty("readChats");
+    for (const from of [reader, parent({ capabilities: "all" })])
+      expect(
+        errorCode(() => resolve({ parent: from, request: { ...chatApp, readChats: true } })),
+      ).toBe("agent_config_widening");
+  });
+
+  test("a person may turn it on later; an agent may not, nor for a child", () => {
+    const current = resolve({ request: chatApp }).config!;
+    const update = (overrides: Partial<Parameters<typeof resolveAgentConfigUpdate>[0]>) =>
+      resolveAgentConfigUpdate({
+        current,
+        legacyCeiling: current.capabilities,
+        request: { readChats: true },
+        deployment,
+        onlyNarrow: false,
+        goal: false,
+        ...overrides,
+      });
+    const on = update({});
+    expect(on).toEqual({ ...current, readChats: true });
+    expect(update({ current: on, request: { identity: "Acme" } }).readChats).toBe(true);
+    expect(update({ current: on, request: { readChats: false }, onlyNarrow: true })).toEqual(
+      current,
+    );
+    expect(errorCode(() => update({ onlyNarrow: true }))).toBe("agent_config_widening");
+    const parentCeiling = allAgentCapabilities();
+    expect(errorCode(() => update({ parentCeiling }))).toBe("agent_config_widening");
   });
 });
 

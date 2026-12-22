@@ -78,6 +78,73 @@ The same predicate filters REST/MCP lists, topology, and Slack discovery through
 `SessionAuthorizationListScope.agentAccessViewer`. Human visibility is separate:
 private-session ownership and ordinary authorization still apply.
 
+### Reading the person's other chats (`agent.readChats`)
+
+`agentAccess` decides which chats an agent reaches with every session operation
+it holds. An embedding app that only wants its agent to look things up in the
+person's other chats keeps the narrow scope and adds one opt-in:
+
+```ts
+agentAccess: "session",
+agent: { capabilities: { from: "all", subagents: false }, readChats: true },
+```
+
+The session then also gets `sessions_list` and `session_events`, for
+conversation text only. `packages/core/src/session-authorization.ts` decides it
+in two functions that only those two tools call
+(`requireSessionChatListScope`, `requireSessionChatAuthorization`); every other
+tool, REST route, SDK call and Codemode proxy asks `requireSessionAuthorization`
+or `requireSessionAuthorizationListScope`, which never consider the opt-in. So:
+
+| | With `readChats` | Decided by |
+| --- | --- | --- |
+| Chats the person the turn acts for can open, including their own private and Slack-private ones, archived too | Find and read | That person's visibility, read on every call |
+| A colleague's private chat, another workspace, a chat the person lost | Not found | The same rule |
+| Conversation text, search in it, titles, previews | Yes | `session_events` `view: "conversation"` or `query` |
+| Tool calls and results, files, `debug`, goals, work claims | No, not even for the session's own tree, and `query` never matches them | Refused or left out by the two tools |
+| Starting, messaging, steering, pausing, renaming, waiting on or configuring another chat | No | `agentAccess` and `capabilities`, unchanged |
+
+The person must hold `sessions:read` twice, checked on every call, or the agent
+keeps to the session's own tree:
+
+1. In the permissions frozen with their own message in this chat, so a narrow
+   host token stays narrow. For a turn the platform starts (a goal, a wake-up, a
+   schedule in this chat) their latest message here counts. If they never wrote
+   here, there is no reach; it never falls back to their membership.
+2. In what they may do now: an active membership with `sessions:read`, or their
+   own Personal workspace. A downgrade, suspension or removal applies to the
+   next call.
+
+A turn with no person (an API key, a service) has no reach either. A scheduled
+run that starts its own chat reads nothing else until the person writes there.
+
+**People without a record here.** For someone a host vouches for only in its
+signed tokens, Opengeni has nothing live to check: their own requests are
+accepted on the token alone, and so is their last message. A
+`SessionAuthorizationPort` is how such a host ends or narrows the reach; it is
+asked for `session.events.read` and the list scope on every call. People created
+with `asUser` have a membership and are checked live.
+
+The reach therefore outlasts the token. It continues after the token expires,
+also in turns nobody sends (goals, wake-ups), until one of these ends it: a later
+message of theirs in the chat with narrower permissions, the host's
+`SessionAuthorizationPort`, or switching `readChats` off. Deleting a workspace
+membership row doesn't end it for a host's own subject IDs (anything but `user:`
+and `external_user:`): without a row they are again vouched for by the token
+alone. Schedules don't carry it, because a run acts for nobody unless the
+schedule's owner has an identity here.
+
+`readChats` is for an agent without the session tools. It is refused while
+`subagents` is on, at creation and on later updates in either direction; an
+agent that has those tools uses `agentAccess`. Children never have it. A person
+or the managing app can switch it on a running session with
+`PUT /v1/workspaces/:workspaceId/sessions/:sessionId/agent`.
+
+An agent can't switch it on for its own session, not even with full access, and
+can't give it to a child or a schedule with its own authority. With full access
+it acts as the person, so it can set `readChats` on other chats and schedules, as
+they can. The setting stays there after the full access ends.
+
 Memory selection is `workspace`, `user`, or `off`. User Memory uses the verified
 active-turn user. Children may only narrow the selection. New `session` Memory
 requests are rejected; stored historical selectors hydrate as `off`, without

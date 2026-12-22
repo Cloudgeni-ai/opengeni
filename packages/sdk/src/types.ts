@@ -13421,6 +13421,13 @@ export type AgentConfigRequest = {
    * language, write the title in Norwegian bokmål."; null clears it.
    */
   titleInstructions?: string | null | undefined;
+  /**
+   * Lets the agent find and read, as conversation text only, every chat the
+   * person its turn acts for can open (`sessions_list`, `session_events`). It
+   * widens no other tool, route or scope. For an agent without the session
+   * tools: refused while `subagents` is on. Off unless set.
+   */
+  readChats?: boolean | undefined;
   /** Vaults this session may use (input only); intersected with the parent's policy. */
   vaultPolicy?: VaultPolicy | undefined;
 };
@@ -13477,6 +13484,8 @@ export type ResolvedAgentConfig = {
     | "legacy_conversion";
   /** The host's title instructions; absent when none are set. */
   titleInstructions?: string | undefined;
+  /** Present only when the agent may read the person's other chats. */
+  readChats?: true | undefined;
 };
 
 export type AgentEffectiveTools = {

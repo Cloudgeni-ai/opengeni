@@ -714,6 +714,7 @@ export async function planOrgAgentSessionCreate(input: {
       agentRequest[key] = config[key];
     }
   }
+  if (request.readChats !== undefined) agentRequest["readChats"] = request.readChats;
   if (request.instructions !== undefined) agentRequest["instructions"] = request.instructions;
   if (request.vaultPolicy !== undefined) agentRequest["vaultPolicy"] = request.vaultPolicy;
 

@@ -13490,6 +13490,7 @@
         "$.capabilities": "ref(AgentCapabilities)?",
         "$.identity": "string? null",
         "$.instructions": "string?",
+        "$.readChats": "boolean?",
         "$.renderer": "ref(AgentRenderer)?",
         "$.titleInstructions": "string? null",
         "$.vaultPolicy": "ref(VaultPolicy)?"
@@ -31282,6 +31283,7 @@
         "$.capabilities": "ref(ResolvedAgentCapabilities)!",
         "$.from": "ref(AgentCapabilityStartingPoint)!",
         "$.identity": "string! null",
+        "$.readChats": "const?=[\"true\"]",
         "$.renderer": "ref(AgentRenderer)!",
         "$.source": "ref(ResolvedAgentConfigSource)!",
         "$.titleInstructions": "string?",

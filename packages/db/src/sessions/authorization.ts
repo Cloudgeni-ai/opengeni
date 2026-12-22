@@ -200,6 +200,8 @@ export type SessionAuthorizationCallerFacts = {
     parentSessionId: string | null;
     agentAccess: SessionAgentAccess;
     scopeSubjectId: SessionScopeSubjectId | null;
+    /** The stored `agent.readChats` opt-in; false when absent. */
+    readChats: boolean;
   } | null;
   /**
    * The turn this exact attempt is live on: a claimed or running attempt that
@@ -294,6 +296,7 @@ export async function getSessionAuthorizationFactsBatch(
       caller_parent_session_id: string | null;
       caller_agent_access: string | null;
       caller_scope_subject_id: string | null;
+      caller_read_chats: boolean | null;
       turn_id: string | null;
       turn_account_id: string | null;
       turn_execution_generation: number | null;
@@ -327,6 +330,7 @@ export async function getSessionAuthorizationFactsBatch(
           caller.parent_session_id as caller_parent_session_id,
           caller.agent_access as caller_agent_access,
           caller.scope_subject_id as caller_scope_subject_id,
+          coalesce(caller.agent_config->'readChats' = 'true'::jsonb, false) as caller_read_chats,
           turn.id as turn_id,
           turn.account_id as turn_account_id,
           turn.execution_generation as turn_execution_generation,
@@ -426,6 +430,7 @@ export async function getSessionAuthorizationFactsBatch(
               scopeSubjectId: sessionEndUserFromRow({
                 scopeSubjectId: row.caller_scope_subject_id,
               }),
+              readChats: row.caller_read_chats === true,
             }
           : null;
       let turn: SessionAuthorizationCallerFacts["turn"] = null;

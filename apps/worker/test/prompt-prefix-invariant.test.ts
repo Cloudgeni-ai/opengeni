@@ -32,6 +32,7 @@ import type { PromptEpochTool } from "@opengeni/runtime";
 import {
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
   FIRST_PARTY_MCP_TOOL_NAMES,
+  resolveAgentConfig,
   SECRET_DELETE_DESCRIPTION,
   SecretDeleteInput,
   secretDeleteAlreadyArchived,
@@ -1300,6 +1301,43 @@ for (const wire of WIRES) {
       );
       // The tools a request declares never change for a loaded tool.
       expect(fifth!.prefix.tools).toEqual(first!.prefix.tools);
+    }, 60_000);
+    test("agent.readChats adds its two tools and nothing else; turned on mid-chat, they are appended", async () => {
+      const agent = (readChats: boolean) =>
+        resolveAgentConfig({
+          creator: "api",
+          workspace: { defaults: null, humanInputEnabled: true },
+          deployment: { unavailable: {} },
+          goal: false,
+          request: { capabilities: { from: "all", subagents: false }, readChats },
+        }).config!;
+      const listed = listedAppTools("workspace_default");
+      const readers = ["opengeni__sessions_list", "opengeni__session_events"];
+      const epochs = new Map<string, SessionPromptEpoch>();
+      const plain = prefixChat(wire, { ...listed, agent: agent(false), epochs });
+      await plain.turn(INITIAL_STATE, MESSAGE);
+      const reader = prefixChat(wire, { ...listed, agent: agent(true) });
+      await reader.turn(INITIAL_STATE, MESSAGE);
+      await reader.turn(INITIAL_STATE, MESSAGE);
+      const [without, first, second] = [plain.requests[0]!, ...reader.requests];
+      expect(first!.prefix.system).toEqual(without.prefix.system);
+      expect(first!.prefix.items).toEqual(without.prefix.items);
+      const added = first!.prefix.tools.filter((tool) => !without.prefix.tools.includes(tool));
+      expect(added.map(sentToolName).sort()).toEqual([...readers].sort());
+      expect(first!.prefix.tools.filter((tool) => !added.includes(tool))).toEqual(
+        without.prefix.tools,
+      );
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      // The app turns it on for a running chat: the earlier tools keep their
+      // bytes and order, and the two follow them.
+      const later = prefixChat(wire, { ...listed, agent: agent(true), epochs: new Map(epochs) });
+      await later.turn(INITIAL_STATE, MESSAGE);
+      const tools = later.requests[0]!.prefix.tools;
+      expect(tools.slice(0, without.prefix.tools.length)).toEqual(without.prefix.tools);
+      expect(tools.slice(without.prefix.tools.length).map(sentToolName).sort()).toEqual(
+        [...readers].sort(),
+      );
+      expect(later.requests[0]!.prefix.system).toEqual(without.prefix.system);
     }, 60_000);
     test("app data audiences: a chat with an earlier explicit tool selection repeats its prefix across the release", async () => {
       // Its epoch holds what the release before audiences sent; the chat

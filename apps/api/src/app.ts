@@ -3632,7 +3632,8 @@ export function configuredCodemodeSessionProxyTools(
   session: Pick<Session, "agent">,
 ): FirstPartyMcpToolName[] | null {
   if (!session.agent) return null;
-  const families = resolveAgentToolFamilies(session.agent);
+  // `agent.readChats` opens two tools, never the session routes behind them.
+  const families = resolveAgentToolFamilies({ ...session.agent, readChats: undefined });
   return selectableFirstPartyMcpToolPolicy(settings).allowed.filter((tool) =>
     families.allowsFirstPartyTool(tool),
   );
@@ -3649,7 +3650,7 @@ export function assertConfiguredCodemodeSessionProxyPath(
   method: string,
 ): void {
   if (!session.agent) return;
-  const families = resolveAgentToolFamilies(session.agent);
+  const families = resolveAgentToolFamilies({ ...session.agent, readChats: undefined });
   const pathname = new URL(path, "http://codemode.invalid").pathname;
   const segments = pathname.split("/").filter(Boolean);
   const verb = method.toUpperCase();

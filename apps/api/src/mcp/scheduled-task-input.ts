@@ -1,4 +1,5 @@
 import {
+  AgentConfigRequest,
   CreateScheduledTaskRequest,
   EVENT_TRIGGERS_PER_AUTOMATION_MAX,
   EventTriggerInput,
@@ -152,6 +153,14 @@ export const SCHEDULED_TASK_TOOL_OMITTED_AGENT_CONFIG = {
 } as const;
 
 /**
+ * The `agent` object as the schedule tools take it. `readChats` is a person's
+ * or the managing app's choice too, so the tools neither offer nor accept it.
+ */
+export function scheduledTaskAgentToolInput() {
+  return AgentConfigRequest.omit({ readChats: true }).optional();
+}
+
+/**
  * The agent each run's chat is with, by name or id, as session_create's
  * agentName takes it. The tool resolves it to the contract's agentId before
  * the request is parsed, so the REST shape is unchanged.
@@ -280,7 +289,10 @@ export function scheduledTaskCreateToolInput(options: { events: boolean } = { ev
         agentConfig: z
           .object(ScheduledTaskAgentConfigInput.shape)
           .omit(SCHEDULED_TASK_TOOL_OMITTED_AGENT_CONFIG)
-          .extend({ agentName: scheduledTaskAgentNameToolInput() })
+          .extend({
+            agent: scheduledTaskAgentToolInput(),
+            agentName: scheduledTaskAgentNameToolInput(),
+          })
           .strict()
           .optional()
           .describe(

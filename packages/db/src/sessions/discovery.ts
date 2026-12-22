@@ -323,6 +323,7 @@ async function selectSessionDiscoveryPageRows(
     /** Whose chats mineOnly keeps; defaults to subjectId. */
     mineSubjectId?: string;
     authorizationScope?: SessionAuthorizationListScope;
+    titlesOnly?: boolean;
     filters: NormalizedSessionDiscoveryFilters;
   },
 ): Promise<{ rows: SessionDiscoveryPageRow[]; total: number; watermark: string }> {
@@ -419,8 +420,12 @@ async function selectSessionDiscoveryPageRows(
     );
   }
   const authorizedPredicate = and(...authorizationFilters) ?? sql`false`;
-  const claimStatePredicate =
-    options.filters.activeOnly || options.filters.recentHours === null
+  const goalStatePredicate = options.titlesOnly
+    ? sql`false`
+    : sql`${schema.sessionGoals.status} = 'active'`;
+  const claimStatePredicate = options.titlesOnly
+    ? sql`false`
+    : options.filters.activeOnly || options.filters.recentHours === null
       ? sql`${schema.sessionWorkClaims.state} = 'active'`
       : sql`(${schema.sessionWorkClaims.state} = 'active' or
           ${schema.sessionWorkClaims.updatedAt} >= ${options.snapshotAt}::text::timestamptz
@@ -525,7 +530,7 @@ async function selectSessionDiscoveryPageRows(
           join ${schema.sessionGoals}
             on ${schema.sessionGoals.workspaceId} = ${workspaceId}
            and ${schema.sessionGoals.sessionId} = subject_scoped_sessions.id
-           and ${schema.sessionGoals.status} = 'active'
+           and ${goalStatePredicate}
           cross join search_input
           where lower(${schema.sessionGoals.text}) = search_input.normalized_query
              or starts_with(lower(${schema.sessionGoals.text}), search_input.normalized_query)
@@ -943,6 +948,8 @@ export async function listSessionDiscoverySummaries(
     /** Skip advisory claim reads on plain MCP browse or an operator-disabled rollout.
      * Omitted retains the REST/UI legacy evidence default. */
     includeWorkDiscovery?: boolean;
+    /** Only what a person's own list shows: query matches titles alone, and no goal is returned. */
+    titlesOnly?: boolean;
     subjectId?: string;
     authorizationScope?: SessionAuthorizationListScope;
   },
@@ -1055,6 +1062,7 @@ export async function listSessionDiscoverySummaries(
       ...(options.subjectId ? { subjectId: options.subjectId } : {}),
       ...(options.mineSubjectId ? { mineSubjectId: options.mineSubjectId } : {}),
       ...(options.authorizationScope ? { authorizationScope: options.authorizationScope } : {}),
+      ...(options.titlesOnly ? { titlesOnly: true } : {}),
       filters,
     });
     snapshotRevision = orderBy === "createdAt" ? "0" : encodeActivityXid(selected.watermark);
@@ -1163,7 +1171,7 @@ export async function listSessionDiscoverySummaries(
       const control = controls.get(sessionId);
       if (!control) throw new Error(`Effective control missing for session ${sessionId}`);
       const relatedAccess = rootRelatedIds.has(sessionId) ? "root" : "target";
-      const goal = goalsBySession.get(sessionId);
+      const goal = options.titlesOnly ? undefined : goalsBySession.get(sessionId);
       const latest = latestBySession.get(sessionId);
       const claims = workClaims.get(sessionId) ?? {
         claims: [],

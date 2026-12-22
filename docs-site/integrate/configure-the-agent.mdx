@@ -73,6 +73,27 @@ Switch any item back on with its capability, for example `{ from: "none", privac
 
 Put facts about the current page in the message's `modelContext`, not in instructions.
 
+## Read the person's other chats
+
+An assistant in your product can look things up in the person's other chats ("what did we decide last week?") without being able to do anything to them:
+
+```ts
+await og.asUser(user.id).createSession(workspaceId, {
+  initialMessage: "What did we decide last week?",
+  agentAccess: "session",
+  agent: { capabilities: { from: "all", subagents: false }, readChats: true },
+});
+```
+
+`readChats` adds two tools: `sessions_list` finds chats by title and `session_events` reads their messages. The agent sees exactly the chats the person whose message it is answering can open, checked on every call. A colleague's private chat stays invisible, and a chat the person loses is gone at once. It never sees tool calls, tool results, goals or files from those chats, and it can't start, message, steer, pause or rename a chat.
+
+- It is for an agent without the session tools, so it is refused while `subagents` is on. `"all"` includes `subagents`, so switch that off as above. For an agent that keeps those tools, choose their reach with [`agentAccess`](/concepts/sessions).
+- Create sessions and send messages as the person (`asUser`, or a token for them) with the `sessions:read` permission. A turn started by an API key has no person, so the agent sees only its own chat.
+- With `asUser`, removing the person or their `sessions:read` stops it on the next call. If you only sign tokens for people and never add them to the workspace, Opengeni has nothing to check afterwards. What their last message's token allowed keeps counting in that chat after the token expires, also when the agent continues by itself for a goal or a wake-up. It ends when they send a message with narrower permissions, when your `SessionAuthorizationPort` refuses, or when you switch `readChats` off.
+- A schedule that starts a new chat for each run reads no other chats there until the person writes in it.
+- If you set `firstPartyMcpTools` or `firstPartyMcpPermissions` yourself, include both tools and `sessions:read`.
+- Your app can switch it on or off for a running session. The agent can't switch it on for itself, and child sessions never have it. An agent that a person gave full access acts as that person, so it can set it on their other chats and schedules.
+
 ## Title instructions
 
 Opengeni titles each new chat automatically, in the language the person writes in. `titleInstructions` tells that title request how your product wants titles written. It is added after the request's fixed rules, for example:
