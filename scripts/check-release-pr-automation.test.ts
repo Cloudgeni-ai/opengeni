@@ -5784,7 +5784,15 @@ describe("workflow contracts", () => {
   const retainControllerText = readFileSync(retainControllerWorkflowPath, "utf8");
   const releaseSourceAdmissionText = readFileSync(releaseSourceAdmissionPath, "utf8");
   const releasePublicationAdmissionText = readFileSync(releasePublicationAdmissionPath, "utf8");
-  const releaseAutomationText = readFileSync(releaseAutomationPath, "utf8");
+  const releaseAutomationText = [
+    releaseAutomationPath,
+    ...new Bun.Glob("check-release-pr-automation/*.mjs").scanSync({
+      cwd: import.meta.dir,
+      absolute: true,
+    }),
+  ]
+    .map((path) => readFileSync(path, "utf8"))
+    .join("\n");
   const sourceAdmissionHelperText = readFileSync(sourceAdmissionHelperPath, "utf8");
   const release = Bun.YAML.parse(releaseText) as any;
   const ci = inlineReusableJobs(Bun.YAML.parse(ciText) as any);
