@@ -5,7 +5,6 @@ import {
 } from "@opengeni/codex";
 import {
   AGENT_INSTRUCTIONS_CONTEXT_PREFIX,
-  KNOWLEDGE_HINTS_CONTEXT_PREFIX,
   PERSONAL_INSTRUCTIONS_CONTEXT_PREFIX,
   PERSONAL_INSTRUCTIONS_NONE,
   REPOSITORY_SKILLS_CONTEXT_PREFIX,
@@ -20,12 +19,10 @@ import {
   agentInstructionsContextItem,
   agentInstructionsContextText,
   applySkillCatalogUpdate,
-  knowledgeHintsContextItem,
   parseSkillContentVersions,
   personalInstructionsContextBody,
   personalInstructionsContextItem,
   readAgentInstructionsContext,
-  readKnowledgeHintsContext,
   readPersonalInstructionsContext,
   readRepositorySkillsContext,
   readSessionInstructionsContext,
@@ -123,14 +120,6 @@ const WORKSPACE_GOVERNANCE_CHANNEL: SessionContextChannel = {
   contentPrefix: WORKSPACE_GOVERNANCE_CONTEXT_PREFIX,
   read: readWorkspaceGovernanceContext,
   item: workspaceGovernanceContextItem,
-};
-
-const KNOWLEDGE_HINTS_CHANNEL: SessionContextChannel = {
-  label: "Knowledge hints",
-  metadataKey: "opengeniKnowledgeHintsHistoryId",
-  contentPrefix: KNOWLEDGE_HINTS_CONTEXT_PREFIX,
-  item: knowledgeHintsContextItem,
-  read: readKnowledgeHintsContext,
 };
 
 const WORKSPACE_FILESYSTEM_CHANNEL: SessionContextChannel = {
@@ -348,7 +337,6 @@ export async function ensureSessionTurnContextSnapshots(
   db: Database,
   input: SessionContextScope & {
     catalog: string;
-    knowledgeHints?: string | null;
     /** As `ensureSessionSkillCatalog`'s `omitWhenEmpty`. */
     omitEmptyCatalog?: boolean;
     governance: string | null;
@@ -384,7 +372,6 @@ export async function ensureSessionTurnContextSnapshots(
   const {
     catalog,
     omitEmptyCatalog,
-    knowledgeHints,
     governance,
     personalInstructions,
     layout,
@@ -416,17 +403,6 @@ export async function ensureSessionTurnContextSnapshots(
         },
       },
       { channel: WORKSPACE_FILESYSTEM_CHANNEL, input: { text: layout } },
-      ...(knowledgeHints === undefined
-        ? []
-        : [
-            {
-              channel: KNOWLEDGE_HINTS_CHANNEL,
-              input: {
-                text: knowledgeHints ?? "No current workspace hints.",
-                omitWhenAbsent: knowledgeHints === null,
-              },
-            },
-          ]),
       ...promptEpochEntries,
     ]);
   return {
