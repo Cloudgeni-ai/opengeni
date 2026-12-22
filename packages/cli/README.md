@@ -15,6 +15,7 @@ export OPENGENI_ORGANIZATION_ID=...
 npx opengeni agents deploy agents --dry-run
 npx opengeni agents deploy agents --publish
 npx opengeni agents export support --out agents
+npx opengeni agents enable support --workspace <workspace-id>
 ```
 
 `agents deploy [dir]` reads every `*.yaml`/`*.yml` file in `dir` (default
@@ -25,12 +26,25 @@ deployed while one has a problem. Each agent prints one line: key, outcome
 hash. `--dry-run` writes nothing; each line says `would create vN` or
 `unchanged`, followed by the agent's changes against its published version. Options: `--dry-run`, `--publish`, `--move-running-chats` (with
 `--publish`), `--json`, `--organization <id>`, `--base-url <url>` (default
-`OPENGENI_BASE_URL` or `https://app.opengeni.ai`). The exit code is 0 when
+`OPENGENI_BASE_URL` or `https://app.opengeni.ai`), and `--workspace <id>`
+(repeatable) to also add every deployed agent to those team workspaces, as
+`agents enable` does. The exit code is 0 when
 every agent deployed and 1 otherwise.
+
+`agents enable <key>... --workspace <id>` makes agents available in team
+workspaces (their **Available in** in Console). `--workspace` can be repeated
+or take a comma-separated list. It only adds: workspaces set in Console stay,
+and running it again writes nothing. If someone changes the agent at the same
+moment, it reads it again and retries. `agents disable <key>... --workspace
+<id>` removes only the named workspaces. Each agent prints one line: key,
+`added to`/`already in` (`removed from`/`not in` for disable, `would …` with
+`--dry-run`) and the workspaces. Options: `--dry-run`, `--json`. The exit
+code is 1 when any agent failed.
 
 Permissions: deploying and `--publish` need `agents:manage`; `--dry-run` also
 needs `agents:read` to read the published version for the diff (without it,
-the diff is skipped); `agents export` needs `agents:read`.
+the diff is skipped); `agents export` needs `agents:read`; `agents enable`,
+`agents disable` and `--workspace` need `agents:read` and `agents:manage`.
 `--move-running-chats` needs a key for all workspaces.
 
 Agent files can start with

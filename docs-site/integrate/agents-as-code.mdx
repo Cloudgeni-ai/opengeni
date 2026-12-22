@@ -47,7 +47,18 @@ Chats read back which agent and version they run in `session.orgAgent`.
 
 ## Where agents run
 
-A Console agent runs in every workspace your product manages: workspaces made with an organization key, and workspaces marked as managed in Console. Team workspaces, the ones people make in the app, have it only after you add them under the agent's **Available in** in Console (owners and admins, also for code agents), or from code:
+A Console agent runs in every workspace your product manages: workspaces made with an organization key, and workspaces marked as managed in Console. Team workspaces, the ones people make in the app, have it only after you add them under the agent's **Available in** in Console (owners and admins, also for code agents), from the command line, or from code.
+
+From the command line, with a key that has `agents:read` and `agents:manage`:
+
+```sh
+npx opengeni agents enable support --workspace <workspace-id>
+npx opengeni agents deploy agents --publish --workspace <workspace-id>
+```
+
+`agents enable <key>...` adds the workspaces to each agent's Available in. `--workspace` can be repeated or take a comma-separated list. It only adds: workspaces set in Console stay, and running it again changes nothing. If someone changes the agent at the same moment, it reads the agent again and retries. `agents deploy --workspace` does the same for every agent it deploys. `agents disable <key>... --workspace <id>` removes just the named workspaces. Both take `--dry-run` and `--json`. Workspace ids aren't part of the agent file, since they differ between environments. A workspace that isn't one of your organization's team workspaces fails with `workspace_not_found`.
+
+From code:
 
 ```ts
 const agents = organizationAgents(client, organizationId);
@@ -124,7 +135,7 @@ npx opengeni agents deploy agents --dry-run
 npx opengeni agents deploy agents --publish
 ```
 
-The key needs `agents:manage` to deploy and publish, and `agents:read` for `--dry-run` (it reads the published version to show the diff) and `agents export`. `--move-running-chats` needs a key for all workspaces.
+The key needs `agents:manage` to deploy and publish, and `agents:read` for `--dry-run` (it reads the published version to show the diff), `--workspace` and `agents export`. `--move-running-chats` needs a key for all workspaces.
 
 Every file is checked first; nothing is deployed while one has a problem. Each agent prints one line: key, `created`, `updated` or `unchanged`, the version, whether it is published, and its config hash. Deploying unchanged files is a no-op. `--dry-run` writes nothing, says `would create vN` or `unchanged` for each agent and prints its diff against its published version; an `instructions` file that doesn't exist is an error. Add `--move-running-chats` with `--publish` to move running chats to the new version too, and `--json` for machine-readable output. `npx opengeni agents export <key> --out agents` writes an existing agent's file.
 
@@ -135,6 +146,8 @@ From GitHub Actions:
   with:
     directory: agents
     publish: true
+    # Optional: also make the agents available in these team workspaces.
+    workspaces: ${{ vars.OPENGENI_WORKSPACE_ID }}
     organization-id: ${{ vars.OPENGENI_ORGANIZATION_ID }}
     api-key: ${{ secrets.OPENGENI_API_KEY }}
 ```

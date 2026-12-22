@@ -1,6 +1,8 @@
+import { ORG_AGENT_KEY_PATTERN } from "@opengeni/contracts/organization-agents";
 import packageManifest from "../package.json" with { type: "json" };
 import { deployAgents, exportAgent } from "./agents";
 import { DEFAULT_OPENGENI_BASE_URL, type FetchLike } from "./api";
+import { parseWorkspaceIds, runAvailability } from "./availability";
 import { type ConnectDeps, nodeConnectDeps, parseClients, runConnect } from "./connect";
 
 export {
@@ -38,6 +40,8 @@ export type CliIo = {
   fetch?: FetchLike;
   /** Filesystem and process access for `opengeni connect` (tests inject fakes). */
   connectDeps?: ConnectDeps;
+  /** Waits between retries after a concurrent edit (tests inject an instant one). */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 /** Exit codes returned by {@link runCli}. */
@@ -60,9 +64,18 @@ Commands:
     --dry-run                Show the change against the published version without saving
     --publish                Publish the deployed versions
     --move-running-chats     With --publish, also move running chats to the new versions
+    --workspace <id>         Also make every deployed agent available in this team workspace
+                             (repeatable); adds only, never removes
     --json                   Print the results as JSON
   agents export <key>        Print an agent as YAML
     --out <dir>              Write <key>.yaml (and <key>.md for long instructions) to <dir>
+  agents enable <key>...     Make agents available in team workspaces (Available in in Console)
+    --workspace <id>         A workspace id (repeatable, or comma-separated); required
+    --dry-run                Show what would change without saving
+    --json                   Print the results as JSON
+  agents disable <key>...    Stop agents being available in the given team workspaces
+    --workspace <id>         A workspace id (repeatable, or comma-separated); required
+    --dry-run, --json        As for enable
 
 Options:
   --organization <id>        Organization id (default: OPENGENI_ORGANIZATION_ID)
@@ -71,8 +84,9 @@ Options:
   -v, --version              Show the installed version
 
 Environment:
-  OPENGENI_API_KEY           Organization API key (agents commands only): agents:manage to deploy
-                             and for --dry-run, plus agents:read for the dry-run diff and export
+  OPENGENI_API_KEY           Organization API key (agents commands only): agents:manage to deploy,
+                             enable and disable; agents:read for export, the dry-run diff,
+                             enable, disable and --workspace
 `;
 
 const processIo: CliIo = {
@@ -94,15 +108,18 @@ const BOOLEAN_FLAGS = new Set([
   "no-sign-in",
 ]);
 const VALUE_FLAGS = new Set(["organization", "base-url", "out", "client"]);
+/** Value flags that may be given more than once; every value is kept, in order. */
+const LIST_FLAGS = new Set(["workspace"]);
 
 type ParsedArgs = {
   positionals: string[];
   flags: Map<string, string | true>;
+  lists: Map<string, string[]>;
   errors: string[];
 };
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
-  const parsed: ParsedArgs = { positionals: [], flags: new Map(), errors: [] };
+  const parsed: ParsedArgs = { positionals: [], flags: new Map(), lists: new Map(), errors: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]!;
     if (argument === "-h") {
@@ -121,14 +138,15 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       } else parsed.errors.push(`--${name} takes no value.`);
       continue;
     }
-    if (VALUE_FLAGS.has(name)) {
+    if (VALUE_FLAGS.has(name) || LIST_FLAGS.has(name)) {
       const value = inline ?? argv[index + 1];
       if (value === undefined || (inline === undefined && value.startsWith("--"))) {
         parsed.errors.push(`--${name} needs a value.`);
         continue;
       }
       if (inline === undefined) index += 1;
-      parsed.flags.set(name, value);
+      if (LIST_FLAGS.has(name)) parsed.lists.set(name, [...(parsed.lists.get(name) ?? []), value]);
+      else parsed.flags.set(name, value);
       continue;
     }
     parsed.errors.push(`unknown option --${name}.`);
@@ -164,7 +182,12 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo): Pr
     io.stdout(USAGE);
     return CLI_EXIT.ok;
   }
-  if (subcommand !== "deploy" && subcommand !== "export") {
+  if (
+    subcommand !== "deploy" &&
+    subcommand !== "export" &&
+    subcommand !== "enable" &&
+    subcommand !== "disable"
+  ) {
     io.stderr(
       subcommand === undefined
         ? "opengeni agents needs a subcommand.\n\n"
@@ -188,6 +211,32 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo): Pr
   }
   if (subcommand === "deploy" && args.flags.has("out"))
     args.errors.push("--out is only for agents export.");
+  const availability = subcommand === "enable" || subcommand === "disable";
+  if (availability) {
+    if (args.positionals.length === 0) {
+      args.errors.push(
+        `expected an agent key: opengeni agents ${subcommand} <key> --workspace <id>.`,
+      );
+    }
+    for (const key of args.positionals) {
+      if (!ORG_AGENT_KEY_PATTERN.test(key)) {
+        args.errors.push(
+          `'${key.slice(0, 80)}' is not an agent key (lowercase letters, digits, - and _).`,
+        );
+      }
+    }
+    for (const flag of ["publish", "move-running-chats", "out"]) {
+      if (args.flags.has(flag))
+        args.errors.push(`--${flag} is not an option of agents ${subcommand}.`);
+    }
+  }
+  if (subcommand === "export" && args.lists.has("workspace"))
+    args.errors.push("--workspace is not an option of agents export.");
+  const workspaces = parseWorkspaceIds(args.lists.get("workspace") ?? []);
+  args.errors.push(...workspaces.errors);
+  if (availability && workspaces.ids.length === 0 && workspaces.errors.length === 0) {
+    args.errors.push(`opengeni agents ${subcommand} needs at least one --workspace <id>.`);
+  }
   if (args.flags.has("move-running-chats") && !args.flags.has("publish")) {
     io.stderr("warning: --move-running-chats has no effect without --publish.\n");
   }
@@ -200,7 +249,7 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo): Pr
     DEFAULT_OPENGENI_BASE_URL;
   if (!apiKey)
     args.errors.push(
-      "set OPENGENI_API_KEY to an organization API key (agents:manage to deploy and for --dry-run, plus agents:read for the dry-run diff and export).",
+      "set OPENGENI_API_KEY to an organization API key (agents:manage to deploy, enable and disable; agents:read for export, the dry-run diff, enable, disable and --workspace).",
     );
   if (!organizationId)
     args.errors.push("set OPENGENI_ORGANIZATION_ID or pass --organization <id>.");
@@ -227,6 +276,21 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo): Pr
       io,
     );
   }
+  if (availability) {
+    return await runAvailability(
+      api,
+      {
+        organizationId: organizationId!,
+        keys: [...new Set(args.positionals)],
+        change: subcommand,
+        workspaceIds: workspaces.ids,
+        dryRun: args.flags.has("dry-run"),
+        json: args.flags.has("json"),
+        ...(io.sleep ? { sleep: io.sleep } : {}),
+      },
+      io,
+    );
+  }
   const { exitCode } = await deployAgents(
     api,
     {
@@ -237,6 +301,8 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo): Pr
       dryRun: args.flags.has("dry-run"),
       json: args.flags.has("json"),
       cwd,
+      workspaceIds: workspaces.ids,
+      ...(io.sleep ? { sleep: io.sleep } : {}),
     },
     io,
   );
@@ -253,6 +319,7 @@ function runConnectCommand(argv: readonly string[], io: CliIo): number {
   for (const flag of ["dry-run", "publish", "move-running-chats", "json", "organization", "out"]) {
     if (args.flags.has(flag)) args.errors.push(`--${flag} is not an option of connect.`);
   }
+  if (args.lists.has("workspace")) args.errors.push("--workspace is not an option of connect.");
   if (args.positionals.length > 0) args.errors.push(`unexpected argument ${args.positionals[0]}.`);
   const clients = parseClients(nonEmpty(args.flags.get("client")));
   if (typeof clients === "object" && "error" in clients) args.errors.push(clients.error);
