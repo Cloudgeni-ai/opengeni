@@ -107,6 +107,9 @@ export function subscriptionWebhookEvent(event: Stripe.Event): boolean {
   ].includes(event.type);
 }
 
+/** The catalog's optional lookup of an older price: short, and never retried. */
+export const LEGACY_PRICE_LOOKUP = { timeout: 3_000, maxNetworkRetries: 0 } as const;
+
 export class StripeSubscriptions {
   constructor(
     private readonly stripe: Stripe,
@@ -150,7 +153,13 @@ export class StripeSubscriptions {
     const legacy = plans.find((entry) => entry.key === state?.plan_key)?.legacyStripePriceIds;
     if (!subscriptionId || !legacy?.length) return null;
     try {
-      const subscription = await this.stripe.subscriptions.retrieve(subscriptionId);
+      // Optional: a slow Stripe shows the plan price promptly instead of
+      // holding the whole catalog for the client's long timeout and retries.
+      const subscription = await this.stripe.subscriptions.retrieve(
+        subscriptionId,
+        {},
+        LEGACY_PRICE_LOOKUP,
+      );
       const item = subscription.items.data.length === 1 ? subscription.items.data[0] : undefined;
       if (!item || !legacy.includes(item.price.id) || item.price.unit_amount === null) return null;
       return item.price.unit_amount * 10_000;

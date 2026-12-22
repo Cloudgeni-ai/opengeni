@@ -106,7 +106,7 @@ test("upgrade confirms proration, fresh replacement credit and targets the selec
   expect(document.body.textContent).toContain("$100 credit every month");
   expect(document.body.textContent).toContain("$500 credit every month");
   expect(document.body.querySelector('[data-slot="plan-card"][data-current]')?.textContent).toMatch(
-    /^ProCurrent\$20/,
+    /^ProCurrent\$100/,
   );
   await click("Upgrade to Max");
   expect(document.body.textContent).toContain("Stripe prorates unused time");
@@ -882,6 +882,19 @@ test("the current plan's card shows the older price too, and what new subscriber
   expect(pro?.textContent).toContain("Your price. New subscribers pay $100 / month.");
   // Other plans keep the prices anyone pays for them.
   expect(planCard(container, "Max")?.textContent).not.toContain("Your price");
+});
+
+test("what the current plan includes follows the plan, not the older price shown", async () => {
+  const props = legacyProps(previewPlan("pro"));
+  const container = await mount(
+    <SubscriptionPlans
+      {...props}
+      catalog={{ ...props.catalog, subscribedMonthlyPriceMicros: 15_000_000 }}
+    />,
+  );
+  const pro = planCard(container, "Pro");
+  expect(pro?.textContent).toContain("$15/ month");
+  expect(pro?.textContent).toContain("Your own AI subscriptions, no fee");
 });
 
 test("an older price read for another plan is not shown after an upgrade", async () => {

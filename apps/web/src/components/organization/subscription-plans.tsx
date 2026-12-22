@@ -221,7 +221,8 @@ export function SubscriptionPlans({
               return (
                 <PlanCard
                   key={item.key}
-                  plan={legacy ? { ...item, monthlyPriceMicros: subscribed } : item}
+                  plan={item}
+                  priceMicros={legacy ? subscribed : undefined}
                   current={selected}
                   note={
                     item.freeCredit

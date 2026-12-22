@@ -599,6 +599,15 @@ describe("subscription checkout and catalog", () => {
     expect(f.state()?.plan_key).toBe("pro");
     const legacy = await f.service.catalog(accountId);
     expect(legacy.subscribedMonthlyPriceMicros).toBe(20_000_000);
+    // A short lookup with no retries, so a slow Stripe cannot hold the catalog.
+    expect(f.stripe.subscriptions.retrieve).toHaveBeenLastCalledWith(
+      "sub_main",
+      {},
+      {
+        timeout: 3_000,
+        maxNetworkRetries: 0,
+      },
+    );
     expect(legacy.plans.find((p) => p.key === "pro")!.monthlyPriceMicros).toBe(100_000_000);
 
     // On the current price, or when Stripe cannot be read, the plan price stands.
