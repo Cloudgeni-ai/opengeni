@@ -1,4 +1,16 @@
-import { type ChildProcess, execFile, spawn, spawnSync } from "node:child_process";
+import { normalizeServerUrl } from "@opengeni/sdk/app-links";
+import {
+  MAC_FOLDERS_ALLOWED_ENV,
+  type ThisComputerConnectOptions,
+  type ThisComputerErrorCode,
+  type ThisComputerPermission,
+  type ThisComputerPermissionId,
+  type ThisComputerStatus,
+  isComputerNotListedError,
+  macSystemNames,
+} from "@opengeni/sdk/this-computer";
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   closeSync,
   createWriteStream,
@@ -13,270 +25,40 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { once } from "node:events";
 import { dirname, join } from "node:path";
-
-import type {
-  ThisComputerConnectOptions,
-  ThisComputerErrorCode,
-  ThisComputerPermission,
-  ThisComputerPermissionId,
-  ThisComputerStatus,
-} from "@opengeni/sdk/this-computer";
 import {
-  MAC_FOLDERS_ALLOWED_ENV,
-  isComputerNotListedError,
-  macSystemNames,
-  type MacSystemNameCatalog,
-} from "@opengeni/sdk/this-computer";
-import { normalizeServerUrl } from "@opengeni/sdk/app-links";
-import {
+  type AgentConnection,
+  type AgentPermissionId,
   connectionFor,
   hostedAgentPath,
-  lastErrorLine,
   parseAgentVersion,
   parseConnections,
   parsePermissions,
   standaloneMacAgentApp,
-  type AgentConnection,
-  type AgentPermissionId,
-  type AgentPlatform,
 } from "./agent-cli";
 import { agentAssetName, signedHash, verifyAgentSignature } from "./agent-download";
+import { type AgentServiceStatus, parseAgentServiceStatus } from "./agent-service";
 import { computerName } from "./computer-name";
-import { HostedAgent, type AgentChild } from "./hosted-agent";
-import { parseAgentServiceStatus, type AgentServiceStatus } from "./agent-service";
+import { type AgentChild, HostedAgent } from "./hosted-agent";
+import { browserExtensionIdsEnv } from "./this-computer/browser-extension";
+import { HOST_ENV, type RunResult, killTree, run } from "./this-computer/command";
+import {
+  type ComputerState,
+  type ListedMachine,
+  type Permissions,
+  type ThisComputerDeps,
+  ThisComputerError,
+} from "./this-computer/contract";
+import {
+  errorText,
+  failureMessage,
+  machineReadFailure,
+  serverFailure,
+} from "./this-computer/failures";
 
-interface RunResult {
-  code: number;
-  output: string;
-  /** Killed for running past its time limit. */
-  timedOut: boolean;
-}
-
-/** Marks the agent as the app's helper: the app asks for permissions and restarts it. */
-const HOST_ENV = { OPENGENI_AGENT_HOST: "desktop-app" };
-
-/** A failure the screens can explain in their own words; `message` stays plain English. */
-export class ThisComputerError extends Error {
-  constructor(
-    readonly code: ThisComputerErrorCode,
-    message: string,
-    options?: { cause?: unknown },
-  ) {
-    super(message, options);
-    this.name = "ThisComputerError";
-  }
-}
-
-function run(
-  file: string,
-  args: readonly string[],
-  options: { env?: Record<string, string>; timeoutMs: number },
-): Promise<RunResult> {
-  return new Promise((resolve) => {
-    execFile(
-      file,
-      args,
-      {
-        env: { ...process.env, ...HOST_ENV, ...options.env },
-        timeout: options.timeoutMs,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-      },
-      (error, stdout, stderr) => {
-        const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
-        const timedOut = Boolean(error?.killed);
-        resolve({ code, output: `${stdout}\n${stderr}`, timedOut });
-      },
-    );
-  });
-}
-
-export interface ThisComputerDeps {
-  platform: AgentPlatform;
-  /** The processor, as Node names it (`arm64`, `x64`). */
-  arch: string;
-  home: string;
-  env: Record<string, string | undefined>;
-  /** The agent releases' minisign public key (the `RW…` line); downloads must carry its signature. */
-  agentSigningKey: string;
-  /** Fetches with the app's network stack (proxies, certificates), following redirects. */
-  fetch(url: string): Promise<Response>;
-  /** The app's own data folder, for its small state file. */
-  dataDir: string;
-  /**
-   * The system's preferred languages, most preferred first (Electron's
-   * `app.getPreferredSystemLanguages()`), so screens can quote what the
-   * system calls things in its own language. English names when absent.
-   */
-  systemLanguages?(): readonly string[];
-  /**
-   * What macOS calls things in the languages the app translates for (see
-   * `macSystemNames`). English is built in.
-   */
-  systemNames?: MacSystemNameCatalog;
-  /** Where the agent's log goes. */
-  logDir: string;
-  /**
-   * Where the app keeps the agent it runs. By default the place the
-   * command-line installer uses, so there is one agent per person. An app
-   * that keeps its own agent apart from any other passes its own path.
-   */
-  agentPath?: string;
-  /**
-   * `agentPath` ships inside the app (e.g. a store package, where the app
-   * can't run code it downloads): it is never downloaded and updates with the
-   * app instead.
-   */
-  bundledAgent?: boolean;
-  /**
-   * The agent's own config folder (its machine identity and connections).
-   * By default the agent's usual one; an app with its own agent passes its own.
-   */
-  agentConfigDir?: string;
-  /**
-   * Reuse a separately installed agent through its existing service. Default
-   * true; an isolated app with its own agent leaves other agents alone.
-   */
-  adoptStandaloneAgent?: boolean;
-  /**
-   * On macOS, once the app has adopted an agent that runs as a background
-   * service (e.g. set up from the web app's install command), run that same
-   * agent as the app's own helper instead: the system then attributes its
-   * screen and input permissions to the app, so one set of grants covers the
-   * app and computer use. Same agent, same connections and registration; the
-   * service is turned off, not removed, and is turned back on if the app's
-   * helper doesn't start. Only for an app that keeps running in the
-   * background and opens at login while this computer is in use. Default false.
-   */
-  hostServiceAgent?: boolean;
-  /** How long a newly hosted agent must stay up to count as started. */
-  hostedSettleMs?: number;
-  /**
-   * Read the enrolled machine as the server lists it, never a child-process
-   * TCC probe. Resolve null only when the server answered and doesn't list
-   * this enrollment (it was removed there); reject when it couldn't be read
-   * (offline, signed out, a server error), so the screens can tell those apart.
-   */
-  readMachine?(
-    accountId: string,
-    baseUrl: string,
-    workspaceId: string,
-    enrollmentId: string,
-  ): Promise<{
-    online: boolean;
-    screenControl: boolean;
-    permissions: Partial<Record<AgentPermissionId, boolean>> | null;
-  } | null>;
-  enableScreenControl?(accountId: string, workspaceId: string, enrollmentId: string): Promise<void>;
-  /**
-   * Let the Opengeni Browser Chrome extension reach this agent, so agents can
-   * work in the person's own Chrome. Default true. An app whose people don't
-   * use that extension turns it off: its agent then leaves the extension to
-   * any other agent on the computer.
-   */
-  browserExtension?: boolean;
-  /**
-   * IDs of the app's own Chrome extensions (branded builds of Opengeni
-   * Browser). A hosted agent registers these instead of Opengeni Browser.
-   * Each is Chrome's 32-letter extension ID. Ignored when `browserExtension`
-   * is false.
-   */
-  browserExtensionIds?: readonly string[];
-  /**
-   * What the person lets the app's agent do on this computer, read every time
-   * the agent starts. `screenControl: false` starts it without the screen (no
-   * capture, no input, no question to the system); `browserExtension: false`
-   * removes its Chrome extension bridge. Absent: both on. Call
-   * `agentSwitchesChanged` after a change. A separately installed agent
-   * service isn't started by the app, so these don't reach it.
-   */
-  agentSwitches?(): { screenControl: boolean; browserExtension: boolean };
-  /** A single-use personal enroll token for the account's workspace. */
-  mintEnrollToken(accountId: string, workspaceId: string, screenControl: boolean): Promise<string>;
-  /**
-   * Lets the account's agents use this computer (its enrollment) in their
-   * chats in the workspace, without asking again in every chat.
-   */
-  allowAgents(accountId: string, workspaceId: string, enrollmentId: string): Promise<void>;
-  /**
-   * Takes back what `allowAgents` gave in one workspace, while other
-   * workspaces keep using this computer. Without it, turning the computer off
-   * in one workspace disconnects it everywhere.
-   */
-  disallowAgents?(accountId: string, workspaceId: string, enrollmentId: string): Promise<void>;
-  /**
-   * After this computer is disconnected from a workspace, remove it there too,
-   * so it stops showing as an offline machine. Optional.
-   */
-  forgetComputer?(accountId: string, workspaceId: string, enrollmentId: string): Promise<void>;
-  /** Opens a page of the system settings, e.g. one Privacy & Security list. */
-  openSystemSettings(url: string): void;
-  /**
-   * The person was sent to System Settings to allow one permission: the app
-   * can show its guide beside it. Called with null once it is allowed
-   * (`granted`) or no longer being waited for.
-   */
-  onGuidePermission?(id: ThisComputerPermissionId | null, granted?: boolean): void;
-  /** @deprecated Installations are never removed by desktop setup. */
-  trash?(path: string): Promise<void>;
-  /**
-   * @deprecated Existing signing identities and grants are preserved; never called.
-   */
-  onScreenControlHandedOver?(): void;
-  onChange(): void;
-}
-
-/** What the app remembers about this computer between launches. */
-interface ComputerState {
-  /** The person explicitly enabled this computer in the desktop app. */
-  adopted: boolean;
-  management: "app" | "service";
-  /** Persisted before download so a failed enrollment can be retried after relaunch. */
-  appInstalled: boolean;
-  /** The person paused this computer; the agent stays stopped until they resume. */
-  paused: boolean;
-  /** Screen control was asked for, so its permissions are part of setting up. */
-  screenControl: boolean;
-  /** Permissions whose system prompt has been shown; asking again opens System Settings. */
-  requested: ThisComputerPermissionId[];
-  /**
-   * The app set itself to open at login because this computer is connected.
-   * Remembered so it happens once per connection: someone who then turns it
-   * off in the system's settings keeps it off.
-   */
-  openAtLogin: boolean;
-  /** Setting up began and some permission is still to be allowed. */
-  setupPending: boolean;
-  /**
-   * Workspaces that use a connection made from another workspace, by server
-   * and workspace: the person's own computer serves every workspace they
-   * belong to on that server, so connecting there only allows their agents.
-   * The value is the connection's enrollment.
-   */
-  alsoIn: Record<string, string>;
-  /**
-   * Workspaces the computer was connected from and then turned off in while
-   * other workspaces still use it, by server and workspace.
-   */
-  turnedOff: string[];
-  /**
-   * The binary of an agent that ran as a background service and that the app
-   * now runs as its own helper instead (see `hostServiceAgent`); its service
-   * stays turned off. Null otherwise.
-   */
-  hostedService: string | null;
-  /** When permissions were last asked for (ms), so only a recent ask continues after a relaunch. */
-  askedAt: number;
-  /**
-   * The account each enrollment belongs to, as far as known: the one that
-   * made it, or the first whose Machines view listed it. Another account's
-   * view may not list it (enrollments are the person's own), so only its
-   * owner's view can say it was removed.
-   */
-  owners: Record<string, string>;
-}
+export * from "./this-computer/browser-extension";
+export { ThisComputerError, type ThisComputerDeps } from "./this-computer/contract";
+export { machineReadFailure } from "./this-computer/failures";
 
 /** What the agent reports and asks for itself: screen control. */
 const SCREEN_PERMISSIONS: readonly AgentPermissionId[] = [
@@ -284,6 +66,7 @@ const SCREEN_PERMISSIONS: readonly AgentPermissionId[] = [
   "accessibility",
   "inputMonitoring",
 ];
+
 /** Every step, in order: screen control, then the folders macOS guards. */
 const PERMISSION_ORDER: readonly ThisComputerPermissionId[] = [...SCREEN_PERMISSIONS, "files"];
 
@@ -305,27 +88,31 @@ const REQUEST_ARGUMENT: Record<AgentPermissionId, string> = {
  * the app's helper, so one answer for the app covers both.
  */
 const GUARDED_FOLDERS = ["Desktop", "Documents", "Downloads"] as const;
+
 /** A folder that doesn't answer this fast is still waiting on its question. */
 const FOLDER_CHECK_MS = 1_500;
 
 const CONNECTIONS_TTL_MS = 3_000;
+
 /** Short, so a permission granted in System Settings shows up while the person watches. */
 const PERMISSIONS_TTL_MS = 900;
+
 /** After asking for a permission, how often and how long to look for the grant. */
 const GRANT_WATCH_INTERVAL_MS = 1_500;
+
 const GRANT_WATCH_LIMIT_MS = 10 * 60_000;
+
 const STOP_GRACE_MS = 15_000;
+
 /** A hosted agent that exits sooner than this (another agent holds the lock, it crashed) didn't start. */
 const HOSTED_SETTLE_MS = 6_000;
+
 const SETTLE_SAMPLE_MS = 200;
+
 /** Asking for permissions continues after a relaunch only within this long of the last ask. */
 const ASKING_RESUME_MS = 10 * 60_000;
+
 const LOG_LIMIT_BYTES = 10 * 1024 * 1024;
-
-type Permissions = ReturnType<typeof parsePermissions>;
-
-/** What `readMachine` resolves with when the server lists the machine. */
-type ListedMachine = NonNullable<Awaited<ReturnType<NonNullable<ThisComputerDeps["readMachine"]>>>>;
 
 /**
  * The server's view of this computer's enrollment: listed, no longer listed
@@ -344,16 +131,20 @@ type MachineReading =
  * until then a missing machine isn't taken as removed.
  */
 const NEW_ENROLLMENT_GRACE_MS = 60_000;
+
 /** A machine read that takes longer says nothing, so status reads stay quick. */
 const MACHINE_READ_TIMEOUT_MS = 10_000;
 
 const REMOVED_MESSAGE =
   "This computer was removed from this workspace. Reconnect it to let agents use it again.";
+
 /** The server turned down this connection's sign-in: agents can't use it for now. */
 const signingIn = (connection: AgentConnection) => connection.authentication !== undefined;
+
 /** The agent stopped retrying it: only connecting it again helps. */
 const refusedSignIn = (connection: AgentConnection) =>
   connection.authentication === "reconnect_required";
+
 const RECONNECT_REQUIRED_MESSAGE =
   "The server no longer accepts this computer's sign-in. Turn it on again to reconnect it.";
 
@@ -2158,42 +1949,9 @@ export class ThisComputer {
   }
 }
 
-/** Some permission went from missing to granted between two readings. */
-const CHROME_EXTENSION_ID = /^[a-p]{32}$/u;
-
-/**
- * The app's own extension IDs as the agent's comma-separated setting, or null
- * for none. A malformed ID is a packaging mistake, so it fails at startup
- * instead of leaving that extension silently unable to connect.
- */
-export function browserExtensionIdsEnv(ids: readonly string[] | undefined): string | null {
-  if (!ids?.length) return null;
-  for (const id of ids) {
-    if (!CHROME_EXTENSION_ID.test(id)) {
-      throw new Error(`"${id}" is not a Chrome extension ID (32 letters from a to p).`);
-    }
-  }
-  return [...new Set(ids)].join(",");
-}
-
 export function newlyGranted(before: Permissions, after: Permissions): boolean {
   if (!before?.required || !after?.required) return false;
   return SCREEN_PERMISSIONS.some((id) => !before.granted[id] && after.granted[id]);
-}
-
-function killTree(pid: number, platform: AgentPlatform, force: boolean, now = false): void {
-  try {
-    if (platform === "win32") {
-      // A console-less Windows program gets no signal; end it with its helpers.
-      const args = ["/PID", String(pid), "/T", "/F"];
-      if (now) spawnSync("taskkill", args, { windowsHide: true, timeout: 5_000 });
-      else execFile("taskkill", args, { windowsHide: true }, () => undefined);
-    } else {
-      process.kill(pid, force ? "SIGKILL" : "SIGTERM");
-    }
-  } catch {
-    // Already gone.
-  }
 }
 
 /** A failed call to the server: unreachable, or refused. */
@@ -2208,105 +1966,10 @@ function workspaceOfKey(key: string): string | null {
   return space > 0 && space < key.length - 1 ? key.slice(space + 1) : null;
 }
 
-/** A request that never got an answer: fetch's TypeError, or the SDK's transport failure. */
-function transportFailure(caught: unknown): boolean {
-  if (caught instanceof TypeError) return true;
-  if (typeof caught !== "object" || caught === null) return false;
-  const { status, code } = caught as { status?: unknown; code?: unknown };
-  return status === 0 || code === "network_error";
-}
-
-function serverFailure(caught: unknown, failure: string): ThisComputerError {
-  if (caught instanceof ThisComputerError) return caught;
-  if (transportFailure(caught)) {
-    return new ThisComputerError("offline", `${failure}: the server couldn't be reached.`, {
-      cause: caught,
-    });
-  }
-  if (
-    typeof caught === "object" &&
-    caught !== null &&
-    (caught as { status?: unknown }).status === 401
-  ) {
-    return new ThisComputerError("signed_out", `${failure}: sign in again, then try again.`, {
-      cause: caught,
-    });
-  }
-  return new ThisComputerError("connect_failed", `${failure}: ${errorText(caught)}`, {
-    cause: caught,
-  });
-}
-
-/** A network failure as fetch implementations report it, not a server's answer. */
-const NETWORK_FAILURE =
-  /fetch failed|failed to fetch|networkerror|net::err_|econnrefused|econnreset|enotfound|etimedout|eai_again/iu;
-
-/**
- * Why the server's list of machines couldn't be read: no network, the
- * account needs to sign in again, or the server answered with an error. A
- * server that answered is never reported as unreachable.
- */
-export function machineReadFailure(caught: unknown): ThisComputerError {
-  if (caught instanceof ThisComputerError) return caught;
-  if (transportFailure(caught)) {
-    return new ThisComputerError(
-      "offline",
-      "Couldn't reach the server to check this computer's connection. Check your connection and try again.",
-      { cause: caught },
-    );
-  }
-  const status =
-    typeof caught === "object" && caught !== null && "status" in caught
-      ? (caught as { status: unknown }).status
-      : undefined;
-  if (typeof status === "number") {
-    if (status === 401) {
-      return new ThisComputerError(
-        "signed_out",
-        "Sign in again to check this computer's connection.",
-        { cause: caught },
-      );
-    }
-    return new ThisComputerError(
-      "unknown",
-      `Couldn't check this computer's connection: ${errorText(caught)}`,
-      { cause: caught },
-    );
-  }
-  if (caught instanceof TypeError || NETWORK_FAILURE.test(errorText(caught))) {
-    return new ThisComputerError(
-      "offline",
-      "Couldn't reach the server to check this computer's connection. Check your connection and try again.",
-      { cause: caught },
-    );
-  }
-  return new ThisComputerError(
-    "unknown",
-    `Couldn't check this computer's connection: ${errorText(caught)}`,
-    { cause: caught },
-  );
-}
-
 function isSymlink(path: string): boolean {
   try {
     return lstatSync(path).isSymbolicLink();
   } catch {
     return false;
   }
-}
-
-function errorText(caught: unknown): string {
-  if (caught instanceof Error) return caught.message;
-  const message =
-    typeof caught === "object" && caught !== null
-      ? (caught as { message?: unknown }).message
-      : null;
-  return typeof message === "string" ? message : String(caught);
-}
-
-/** A plain sentence for a failed agent command: what failed, then why. */
-function failureMessage(failure: string, result: RunResult): string {
-  if (result.timedOut) return `${failure}: it took too long. Check your connection and try again.`;
-  const detail = lastErrorLine(result.output);
-  return detail ? `${failure}: ${detail}` : `${failure}.`;
 }

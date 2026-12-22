@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { StopNeedsConfirmationError } from "@opengeni/db";
 import { Hono } from "hono";
-import { commandConflictResponse } from "../src/routes/sessions";
+import { commandConflictResponse } from "../src/routes/sessions/http-responses";
 
 describe("a stop that would end more than the reply", () => {
   test("answers 409 with the counts the client shows in its confirmation", async () => {

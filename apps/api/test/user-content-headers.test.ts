@@ -19,7 +19,7 @@ import {
  * else needs a reason here.
  */
 const RAW_BODY_RESPONSES: Record<string, { count: number; userContent: boolean; why: string }> = {
-  "browser-sessions.ts": { count: 1, userContent: true, why: "live browser frame" },
+  "browser-sessions/observation.ts": { count: 1, userContent: true, why: "live browser frame" },
   "catalog-assets.ts": {
     count: 1,
     userContent: false,
@@ -31,7 +31,7 @@ const RAW_BODY_RESPONSES: Record<string, { count: number; userContent: boolean; 
     why: "Chat Completions server-sent event stream of JSON chunks and the embeddings provider's JSON answer passed through byte for byte, never a rendered document",
   },
   "company-brain.ts": { count: 1, userContent: true, why: "Company Brain export" },
-  "computer-sessions.ts": { count: 1, userContent: true, why: "live computer frame" },
+  "computer-sessions/frames.ts": { count: 1, userContent: true, why: "live computer frame" },
   "editable-artifacts.ts": {
     count: 2,
     userContent: true,
@@ -77,9 +77,14 @@ const RAW_BODY_RESPONSES: Record<string, { count: number; userContent: boolean; 
   },
   "site-data.ts": { count: 1, userContent: true, why: "Site Data collection export download" },
   "site-runtime.ts": {
-    count: 2,
+    count: 1,
+    userContent: false,
+    why: "a header-preserving copy of the gateway's answer to add Server-Timing",
+  },
+  "site-runtime/host.ts": {
+    count: 1,
     userContent: true,
-    why: "published Site version HTML for the gateway (scripts sandboxed in an opaque origin); a header-preserving copy to add Server-Timing",
+    why: "published Site version HTML for the gateway (scripts sandboxed in an opaque origin)",
   },
   "site-sql.ts": { count: 1, userContent: true, why: "Site SQL export download (sql, csv, json)" },
   "workspace-artifacts.ts": {
@@ -102,12 +107,15 @@ const SIGNED_GET_URLS: Record<string, { calls: number; withUserContentOptions: n
   "mcp/files.ts": { calls: 1, withUserContentOptions: 1 },
   // Browser-controller upload/download authorities, encrypted profile archives
   // and the sandbox import of a saved browser recording.
-  "routes/browser-sessions.ts": { calls: 4, withUserContentOptions: 0 },
+  "routes/browser-sessions/actions.ts": { calls: 1, withUserContentOptions: 0 },
+  "routes/browser-sessions/downloads.ts": { calls: 2, withUserContentOptions: 0 },
+  "routes/browser-sessions/requests.ts": { calls: 1, withUserContentOptions: 0 },
   "routes/documents.ts": { calls: 1, withUserContentOptions: 1 },
   "routes/files.ts": { calls: 2, withUserContentOptions: 2 },
   "routes/knowledge.ts": { calls: 1, withUserContentOptions: 1 },
   // Playback links to a recording track's worker-prepared audio, and a meeting's images.
-  "routes/recordings.ts": { calls: 2, withUserContentOptions: 2 },
+  "routes/recordings.ts": { calls: 1, withUserContentOptions: 1 },
+  "routes/recordings/uploads.ts": { calls: 1, withUserContentOptions: 1 },
   // Capture manifests and file bodies are stored as JSON/octet-stream and fetched by the client.
   "routes/workspace-capture.ts": { calls: 2, withUserContentOptions: 0 },
   // Site HTML downloads; the JSON source bundle is never active markup.
@@ -118,7 +126,7 @@ const SIGNED_GET_URLS: Record<string, { calls: number; withUserContentOptions: n
   "mcp/app-package-tools.ts": { calls: 1, withUserContentOptions: 1 },
   // Server code modules the agent's sandbox downloads with an app's source
   // (artifacts_get_source); JavaScript read by the sandbox, not a browser.
-  "mcp/server.ts": { calls: 1, withUserContentOptions: 0 },
+  "mcp/workspace-artifact-tools.ts": { calls: 1, withUserContentOptions: 0 },
 };
 
 async function sourceFiles(directory: URL, prefix = ""): Promise<string[]> {
@@ -299,10 +307,10 @@ describe("user-content response headers", () => {
       "routes/editable-artifacts.ts",
       "routes/company-brain.ts",
       "routes/workspace-state.ts",
-      "routes/computer-sessions.ts",
-      "routes/browser-sessions.ts",
+      "routes/computer-sessions/frames.ts",
+      "routes/browser-sessions/observation.ts",
       "routes/site-data.ts",
-      "routes/site-runtime.ts",
+      "routes/site-runtime/host.ts",
       "routes/site-sql.ts",
     ]) {
       expect({
@@ -333,9 +341,11 @@ describe("user-content response headers", () => {
     );
     for (const [path, entry] of Object.entries(RAW_BODY_RESPONSES)) {
       const source = await readFile(new URL(path, routes), "utf8");
-      expect({ path, why: entry.why, usesHelper: source.includes("../http/user-content") }).toEqual(
-        { path, why: entry.why, usesHelper: entry.userContent },
-      );
+      expect({
+        path,
+        why: entry.why,
+        usesHelper: /"(?:\.\.\/)+http\/user-content"/u.test(source),
+      }).toEqual({ path, why: entry.why, usesHelper: entry.userContent });
     }
   });
 

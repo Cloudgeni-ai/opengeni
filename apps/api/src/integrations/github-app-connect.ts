@@ -23,7 +23,8 @@ import {
 } from "@opengeni/github";
 import { eventRouteSecret, type ApiRouteDeps, type PreparedConnectOperation } from "@opengeni/core";
 import { requireConnectOwnerAuthority } from "@opengeni/core";
-import { claimOAuthAcquisition, finishOAuthAcquisition, integrationBaseUrl } from "./oauth-client";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
+import { integrationBaseUrl } from "./oauth-client/state";
 import {
   isConsistentGitHubBindingCandidates,
   isConsistentGitHubBindingProof,

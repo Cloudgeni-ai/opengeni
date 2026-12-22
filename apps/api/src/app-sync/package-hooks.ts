@@ -13,7 +13,7 @@ import {
   listAppSyncDefinitions,
   listAppSyncs,
   updateAppSync,
-} from "./service";
+} from "./manage";
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message.slice(0, 500) : "Unknown error";

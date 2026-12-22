@@ -47,7 +47,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { githubAppWebhookPort } from "../github-access";
 import { handleVerifiedGitHubAppDelivery } from "../github-installation-sync";
-import { integrationBaseUrl } from "../integrations/oauth-client";
+import { integrationBaseUrl } from "../integrations/oauth-client/state";
 import { parseRequestBody, parseRequestJson, readBoundedRawBody } from "../http/request-body";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
 

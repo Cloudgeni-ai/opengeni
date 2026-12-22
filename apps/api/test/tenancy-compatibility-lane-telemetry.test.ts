@@ -7,8 +7,8 @@ import { createObservability, type Observability } from "@opengeni/observability
 import {
   channelAOperationFailureDiagnostic,
   observeChannelAOperationFailure,
-  type ChannelAServices,
-} from "../src/sandbox/channel-a";
+} from "../src/sandbox/channel-a/errors";
+import { type ChannelAServices } from "../src/sandbox/channel-a/types";
 
 function observability(): Observability {
   return createObservability(

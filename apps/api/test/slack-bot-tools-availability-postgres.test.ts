@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { OPENGENI_SLACK_BOT_REQUIRED_SCOPES } from "@opengeni/contracts";
 import { createConnection, createDb, revokeConnection, type Database } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { slackBotToolsAvailable } from "../src/integrations/slack-bot";
+import { slackBotToolsAvailable } from "../src/integrations/slack-bot/installation";
 
 // The first-party MCP lists the slack_bot_* tools only where this says a bot
 // is available: an active, verified Opengeni bot installed in the workspace or

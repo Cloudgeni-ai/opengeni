@@ -91,15 +91,19 @@ import { sql } from "drizzle-orm";
 import { Hono } from "hono";
 import {
   createSlackUserLinkToken,
-  drainSlackInteractionsOnce,
+  verifySlackUserLinkToken,
+} from "../src/integrations/slack-interactions/user-links";
+import { drainSlackInteractionsOnce } from "../src/integrations/slack-interactions/pump";
+import {
   handOffSlackAgentChat,
   listSlackAgentChatsForSession,
-  registerSlackInteractionRoutes,
+  suggestSlackAgentForChat,
+} from "../src/integrations/slack-interactions/agent-handoff";
+import { registerSlackInteractionRoutes } from "../src/integrations/slack-interactions/routes";
+import {
   slackTaskFirstPartyMcpTools,
   SLACK_SESSION_INSTRUCTIONS,
-  suggestSlackAgentForChat,
-  verifySlackUserLinkToken,
-} from "../src/integrations/slack-interactions";
+} from "../src/integrations/slack-interactions/session-policy";
 import { SLACK_AGENT_SUGGESTION_ASK_ACTION_ID } from "../src/integrations/slack-agents";
 import { proposeSlackAgentFromChat } from "../src/integrations/slack-agent-proposals";
 import { assertSlackTaskUploadTarget } from "../src/integrations/slack-task-file-upload";

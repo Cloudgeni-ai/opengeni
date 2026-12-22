@@ -64,13 +64,12 @@ import { siteSqlGatewayConfig, siteSqlOffered } from "../site-sql/gateway";
 import {
   defineSiteSqlQuery,
   describeSiteSql,
-  exportSiteSql,
-  importSiteSql,
   inspectSiteSql,
   migrateSiteSql,
   setSiteSqlSettings,
-  SiteSqlError,
-} from "../site-sql/service";
+} from "../site-sql/manage";
+import { exportSiteSql, importSiteSql } from "../site-sql/transfer";
+import { SiteSqlError } from "../site-sql/access";
 import { connectorToolIdentities, readSiteToolAccountInventory } from "../site-tool-routing";
 import { readSiteAssetBundle, storeSiteAssetFiles } from "../site-assets";
 import { siteToolDataSources, siteToolDataTarget } from "../site-tool-data";
@@ -84,7 +83,8 @@ import { appSyncHooks, syncName } from "./syncs";
 import { exportPackageExtras } from "./installed";
 import { applyPackageSkills, planPackageSkills, type PackageSkillWriter } from "./skills";
 import { addPackageAutomations } from "./automations";
-import { AppServerChecksUnavailableError, readAppServerBundle } from "../app-server/service";
+import { AppServerChecksUnavailableError } from "../app-server/tool-routes";
+import { readAppServerBundle } from "../app-server/publish";
 import {
   checkPackageServerCode,
   exportPackageServerCode,

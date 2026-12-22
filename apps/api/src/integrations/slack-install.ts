@@ -9,11 +9,8 @@ import { encryptEnvironmentValue, getConnectionMetadata } from "@opengeni/db";
 import { createSignedState } from "@opengeni/github";
 import { HTTPException } from "hono/http-exception";
 import { connectOwnerStateFields } from "../connection-ownership";
-import {
-  integrationBaseUrl,
-  oauthStateTtlMs,
-  requireIntegrationsStateSecret,
-} from "./oauth-client";
+import { integrationBaseUrl } from "./oauth-client/state";
+import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 import { referenceOAuthState } from "./oauth-state-reference";
 
 export function requireOpenGeniSlackOAuthSettings(settings: ApiRouteDeps["settings"]) {

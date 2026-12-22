@@ -429,7 +429,7 @@ describe("attempt-local initial wire dispatch clock", () => {
       throw new Error("Missing synchronous callback");
     expect(diagnostic.value.async).toBe(false);
     expect(nodes(diagnostic.value).some((node) => node.type === "AwaitExpression")).toBe(false);
-    const runtime = sourceAst("../../../packages/runtime/src/index.ts");
+    const runtime = sourceAst("../../../packages/runtime/src/runs/run-agent-stream.ts");
     const bindings = runtime.nodes.filter(
       (node) =>
         node.type === "CallExpression" &&

@@ -16,7 +16,8 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { registerSessionRoutes, sessionCreateErrorResponse } from "../src/routes/sessions";
+import { registerSessionRoutes } from "../src/routes/sessions";
+import { sessionCreateErrorResponse } from "../src/routes/sessions/http-responses";
 
 const delegationSecret = "session-create-errors-test-secret";
 const workspaceId = "00000000-0000-4000-8000-000000000082";
