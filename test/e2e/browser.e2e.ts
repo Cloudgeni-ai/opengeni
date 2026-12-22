@@ -626,7 +626,9 @@ describe("browser e2e", () => {
     // Composer `blob:` URLs are transient. The sent timeline preview must be a
     // fully loaded signed object URL, and opening it via keyboard must enter the
     // focus-trapped lightbox and restore focus after Escape.
-    const preview = page.getByTestId("timeline-user").locator("[data-og-message-attachments] img");
+    const preview = page
+      .getByTestId("session-timeline")
+      .locator("[data-og-message-attachments] img");
     await waitForImage(preview);
     const signedPreviewUrl = await preview.getAttribute("src");
     expect(signedPreviewUrl?.startsWith("blob:")).toBe(false);
@@ -710,7 +712,7 @@ describe("browser e2e", () => {
       .getByText("inspect the screenshot", { exact: true })
       .waitFor({ timeout: 15_000 });
     const reloadedPreview = page
-      .getByTestId("timeline-user")
+      .getByTestId("session-timeline")
       .locator("[data-og-message-attachments] img");
     await waitForImage(reloadedPreview);
     expect((await reloadedPreview.getAttribute("src"))?.startsWith("blob:")).toBe(false);
@@ -738,7 +740,7 @@ describe("browser e2e", () => {
         await client.evaluate(() => document.documentElement.getAttribute("data-og-theme")),
       ).toBe(variant.theme);
       const clientPreview = client
-        .getByTestId("timeline-user")
+        .getByTestId("session-timeline")
         .locator("[data-og-message-attachments] img");
       await waitForImage(clientPreview);
       expect((await clientPreview.getAttribute("src"))?.startsWith("blob:")).toBe(false);
@@ -1212,13 +1214,33 @@ async function expectCount(locator: import("playwright").Locator, count: number)
   await waitFor(async () => (await locator.count()) === count, { timeoutMs: 10_000 });
 }
 
+/**
+ * A finger can hit the control across at least 40px in both directions. Asks
+ * the page what a touch would land on, so an invisible hit area around a small
+ * button counts and an area another element covers does not.
+ */
 async function expectCoarseTarget(locator: import("playwright").Locator): Promise<void> {
-  const box = await locator.boundingBox();
-  if (!box) {
-    throw new Error("coarse target has no rendered bounding box");
-  }
-  expect(box.width).toBeGreaterThanOrEqual(40);
-  expect(box.height).toBeGreaterThanOrEqual(40);
+  // In view, still, and uncovered at its centre; clicks nothing.
+  await locator.click({ trial: true, timeout: 10_000 });
+  const missed = await locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    // Just inside a centred 40px target, whose far edge is already outside it.
+    const reach = 19.5;
+    const points = {
+      centre: [0, 0],
+      left: [-reach, 0],
+      right: [reach, 0],
+      top: [0, -reach],
+      bottom: [0, reach],
+    };
+    return Object.entries(points).flatMap(([side, [dx, dy]]) => {
+      const hit = document.elementFromPoint(x + dx!, y + dy!);
+      return hit !== null && element.contains(hit) ? [] : [side];
+    });
+  });
+  expect(missed).toEqual([]);
 }
 
 async function captureEvidence(page: import("playwright").Page, filename: string): Promise<void> {
