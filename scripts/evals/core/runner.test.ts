@@ -708,6 +708,30 @@ describe("a chat the harness lost track of", () => {
     expect(new Set(refused.createKeys).size).toBe(2);
   });
 
+  test("a credential that may not set --max-usd stops the run at the first refusal", async () => {
+    const refused = fakeApi({
+      createError: () =>
+        new HttpFailure(
+          "POST",
+          "/sessions",
+          403,
+          JSON.stringify({
+            code: "SESSION_CREATE_FORBIDDEN",
+            message: "Only a person or the application's server can set a task usage limit.",
+            details: { code: "session_usage_limit_forbidden" },
+          }),
+        ),
+    });
+    const dir = runDir(manifest(), []);
+    await expect(runSuite(plan(dir, refused.api, { trials: 3 }))).rejects.toThrow(
+      /usage limit \(--max-usd\): use a workspace or organization API key/,
+    );
+    expect(refused.createKeys).toHaveLength(1);
+    expect(readRecords(join(dir, "results.jsonl"))).toMatchObject([
+      { settled: true, grade: { status: "harness_error" } },
+    ]);
+  });
+
   test("a harness error whose chat cannot be stopped is not retried", async () => {
     const stuck = fakeApi({
       working: ["old-chat"],

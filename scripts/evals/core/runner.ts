@@ -279,6 +279,27 @@ export function lockRun(outDir: string): () => void {
   };
 }
 
+const LIMIT_REFUSED =
+  "the server does not let this credential set a chat's usage limit (--max-usd)";
+
+/**
+ * Only a signed-in person or a workspace or organization API key may set a
+ * chat's usage limit; a personal API key or an agent's token is refused.
+ */
+function limitRefused(error: unknown): boolean {
+  if (!(error instanceof HttpFailure) || error.status !== 403) return false;
+  try {
+    const body = JSON.parse(error.body) as {
+      details?: { code?: unknown };
+      error?: { details?: { code?: unknown } };
+    };
+    const code = body.details?.code ?? body.error?.details?.code;
+    return code === "session_usage_limit_forbidden";
+  } catch {
+    return false;
+  }
+}
+
 /** A create the server refused outright; any other failure may have created the chat. */
 function createRefused(error: unknown): boolean {
   return (
@@ -400,7 +421,12 @@ export async function runTrial<C extends EvalCase>(
       settled: settledChat !== null,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message =
+      sessionId === null && limitRefused(error)
+        ? `${LIMIT_REFUSED}: use a workspace or organization API key or sign in as a person, not a personal API key`
+        : error instanceof Error
+          ? error.message
+          : String(error);
     // The chat may still be working; stop it so a retry does not run beside it,
     // and read what it spent.
     const settledChat =
@@ -778,6 +804,12 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
       console.log(
         `[${finished}/${total}] ${record.caseId} ${record.arm} #${record.trial}: ${result} ${record.chatUrl ?? record.error ?? ""}`,
       );
+      // Every other trial would be refused the same way.
+      if (record.error?.startsWith(LIMIT_REFUSED)) {
+        fatal ??= { error: new Error(record.error) };
+        stopped ??= "after the usage limit was refused";
+        return;
+      }
     }
   };
   await runQueue(recovering);

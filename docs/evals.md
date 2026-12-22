@@ -164,6 +164,12 @@ attempt whose result line was cut is open again and replayed with its key.
   cannot be known; on a deployment that does not price turns, run without
   `--budget-usd` and rely on `--max-usd` per chat. The budget is checked
   before each chat starts, so chats already running can take a run past it.
+- `--max-usd` becomes each chat's usage limit, which the server enforces.
+  The run is refused before any chat on a server that does not report
+  session usage limits on. Only a signed-in person or a workspace or
+  organization API key may set a usage limit; when the server refuses one
+  (a personal API key), the run stops at that first refusal instead of
+  recording the same error for every trial.
 
 `regrade` scores each record's own stored transcript again with the current
 grader, without new chats, so a grader fix never needs a rerun. The first arm
