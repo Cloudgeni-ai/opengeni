@@ -1284,199 +1284,41 @@ async function onCurrentPlacement<T extends { placement: z.infer<typeof Interact
   );
 }
 
-export function createInteractionAttemptToolDefinitions(
-  input: CreateInteractionAttemptToolsInput,
-): AttemptToolDefinition[] {
-  const selected = new Set(input.selectedTools ?? DEFAULT_FIRST_PARTY_MCP_TOOLS);
-  const permissions = input.permissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
-  const extension = input.browserExtension ?? {
-    name: "Opengeni Browser",
-    installUrl: OPENGENI_BROWSER_EXTENSION_URL,
-  };
-  const ephemeralContexts = input.ephemeralBrowserContexts ?? false;
-  const ephemeralGuidance = ephemeralContexts
-    ? " Operator-enabled disposable sandbox verification may explicitly request storageMode=ephemeral_context with headless=true: no saved identity, route, Computer, checkpoint or resume; process loss ends the session."
-    : "";
-  const definitions: AttemptToolDefinition[] = [];
+/** What the browser and computer tools of one attempt share: the transport, what the agent has already been shown, and which tab and computer a call without an address means. */
+class InteractionToolContext {
+  readonly input: CreateInteractionAttemptToolsInput;
+  readonly selected: ReadonlySet<FirstPartyMcpToolName>;
+  readonly permissions: readonly Permission[];
+  readonly extension: { name: string; installUrl: string };
+  readonly ephemeralContexts: boolean;
+  readonly ephemeralGuidance: string;
+  readonly definitions: AttemptToolDefinition[] = [];
   // A retried browser_act (same operation) must dispatch the same File IDs, so
   // each operation publishes a given path at most once.
-  const publishedUploads = new Map<string, Promise<string>>();
+  readonly publishedUploads = new Map<string, Promise<string>>();
   // The latest reading of each computer window and browser tab this attempt
   // showed the model (not a Code Mode program, whose results the model never
   // reads). An action's receipt shows only what changed since (refs stay with
   // their element), rendered once when the call returns, like every tool result.
-  const computerSeen = new Map<string, Parameters<typeof computerObservationText>[0]>();
-  const seenComputerKey = (observation: { computerSessionId: string; target: { id: string } }) =>
-    `${observation.computerSessionId}\u0000${observation.target.id}`;
-  const rememberComputerReading = (
-    observation: Parameters<typeof computerObservationText>[0] & { computerSessionId: string },
-  ) => {
-    const key = seenComputerKey(observation);
-    computerSeen.delete(key);
-    computerSeen.set(key, observation);
-    while (computerSeen.size > 32) computerSeen.delete(computerSeen.keys().next().value!);
-  };
+  readonly computerSeen = new Map<string, Parameters<typeof computerObservationText>[0]>();
   // The size of the last full (not zoomed) screenshot of each computer target
   // this attempt captured: a zoom region is measured on it, which is not
   // always 1024x768-bounded (a busy screen falls back to a smaller image).
-  const fullFrameSizes = new Map<string, { width: number; height: number }>();
-  const fullFrameKey = (computerSessionId: string, targetId: string) =>
-    `${computerSessionId}\u0000${targetId}`;
-  const rememberFullFrame = (
-    computerSessionId: string,
-    targetId: string,
-    frame: { width: number; height: number; region?: unknown },
-  ) => {
-    if (frame.region !== undefined) return;
-    const key = fullFrameKey(computerSessionId, targetId);
-    fullFrameSizes.delete(key);
-    fullFrameSizes.set(key, { width: frame.width, height: frame.height });
-    while (fullFrameSizes.size > 32) fullFrameSizes.delete(fullFrameSizes.keys().next().value!);
-  };
-  const browserSeen = new Map<string, BrowserTextObservation>();
+  readonly fullFrameSizes = new Map<string, { width: number; height: number }>();
+  readonly browserSeen = new Map<string, BrowserTextObservation>();
   // The page's diagnostic counts at the model's last reading of each tab, so a
   // reading reports what the page did since then instead of repeating a
   // count kept since the tab opened. Counts restart with a new controller or
   // target generation.
-  const browserDiagnosticsSeen = new Map<
+  readonly browserDiagnosticsSeen = new Map<
     string,
     { generation: string; diagnostics: z.infer<typeof InteractionDiagnosticSummary> }
   >();
   // How far each tab's failed requests were read, and the ones a call found
   // for its model text (the structured result stays the browser's own).
-  const failedRequestCursors = new Map<string, { generation: string; cursor: number }>();
-  const failedRequestsFound = new Map<string, BrowserTextFailedRequest[]>();
-  const tabGeneration = (target: { controllerGeneration: string; targetGeneration: string }) =>
-    `${target.controllerGeneration}\u0000${target.targetGeneration}`;
-  const diagnosticsBase = (target: {
-    id: string;
-    controllerGeneration: string;
-    targetGeneration: string;
-  }) => {
-    const seen = browserDiagnosticsSeen.get(target.id);
-    return seen?.generation === tabGeneration(target) ? seen.diagnostics : null;
-  };
-  /**
-   * Reads which requests failed since the model's last reading of the tab,
-   * when its count rose, so the model text names them (method, URL, error)
-   * rather than only counting them. A failed read leaves the count alone.
-   */
-  const noteFailedRequests = async <Observation extends z.infer<typeof BrowserAgentObservation>>(
-    context: AttemptToolExecutionContext,
-    browserSessionId: string,
-    observation: Observation,
-  ): Promise<Observation> => {
-    if (context.caller.kind !== "model") return observation;
-    const fresh =
-      (observation.diagnostics?.failedRequestCount ?? 0) -
-      (diagnosticsBase(observation.target)?.failedRequestCount ?? 0);
-    if (fresh <= 0) return observation;
-    const generation = tabGeneration(observation.target);
-    const known = failedRequestCursors.get(observation.target.id);
-    try {
-      const batch = await input.transport.listBrowserDiagnostics(
-        input.workspaceId,
-        browserSessionId,
-        observation.target.id,
-        {
-          kinds: ["failed_request"],
-          ...(known?.generation === generation ? { after: known.cursor } : {}),
-          limit: INTERACTION_MAX_DIAGNOSTIC_ENTRIES,
-        },
-      );
-      if (tabGeneration(batch) !== generation) return observation;
-      failedRequestCursors.delete(observation.target.id);
-      failedRequestCursors.set(observation.target.id, { generation, cursor: batch.cursor });
-      while (failedRequestCursors.size > 32)
-        failedRequestCursors.delete(failedRequestCursors.keys().next().value!);
-      const found = batch.entries.slice(-Math.min(fresh, BROWSER_FAILED_REQUESTS_LISTED));
-      if (found.length === 0) return observation;
-      failedRequestsFound.set(
-        context.operationId,
-        found.map((entry) => ({
-          method: entry.method,
-          url: failedRequestUrl(entry.url),
-          message: entry.message,
-        })),
-      );
-      while (failedRequestsFound.size > 32)
-        failedRequestsFound.delete(failedRequestsFound.keys().next().value!);
-    } catch {
-      // The reading still reports how many failed.
-    }
-    return observation;
-  };
-  /**
-   * The reading as the model reads it: its diagnostics are those since the
-   * model's last reading of the same tab, and the failed requests this call
-   * found are named. Records the counts as the model's new baseline.
-   */
-  const browserReadingForModel = <
-    Observation extends {
-      target: { id: string; controllerGeneration: string; targetGeneration: string };
-      diagnostics?: z.infer<typeof InteractionDiagnosticSummary> | undefined;
-    },
-  >(
-    context: AttemptToolExecutionContext,
-    observation: Observation,
-  ): Observation & {
-    diagnosticsSinceLastReading?: boolean;
-    failedRequests?: BrowserTextFailedRequest[];
-  } => {
-    if (context.caller.kind !== "model") return observation;
-    const failedRequests = failedRequestsFound.get(context.operationId);
-    failedRequestsFound.delete(context.operationId);
-    const current = observation.diagnostics ?? NO_BROWSER_DIAGNOSTICS;
-    const base = diagnosticsBase(observation.target);
-    browserDiagnosticsSeen.delete(observation.target.id);
-    browserDiagnosticsSeen.set(observation.target.id, {
-      generation: tabGeneration(observation.target),
-      diagnostics: current,
-    });
-    while (browserDiagnosticsSeen.size > 32)
-      browserDiagnosticsSeen.delete(browserDiagnosticsSeen.keys().next().value!);
-    const named = failedRequests ? { failedRequests } : {};
-    if (!base) return { ...observation, ...named };
-    return {
-      ...observation,
-      diagnostics: {
-        consoleErrorCount: Math.max(0, current.consoleErrorCount - base.consoleErrorCount),
-        failedRequestCount: Math.max(0, current.failedRequestCount - base.failedRequestCount),
-        downloadCount: Math.max(0, current.downloadCount - base.downloadCount),
-        pageErrorCount: Math.max(0, current.pageErrorCount - base.pageErrorCount),
-      },
-      diagnosticsSinceLastReading: true,
-      ...named,
-    };
-  };
-  let browserOpenGuidanceShown = false;
-  const rememberBrowserReading = (
-    context: AttemptToolExecutionContext,
-    observation: BrowserTextObservation | undefined,
-  ) => {
-    if (context.caller.kind !== "model" || !observation) return;
-    browserSeen.delete(observation.target.id);
-    browserSeen.set(observation.target.id, observation);
-    while (browserSeen.size > 32) browserSeen.delete(browserSeen.keys().next().value!);
-  };
-  const publishUploadPath = (operationId: string, path: string): Promise<string> => {
-    const key = `${operationId}\u0000${path}`;
-    let published = publishedUploads.get(key);
-    if (!published) {
-      const transport = input.transport;
-      if (!transport.publishSandboxFileArtifact) {
-        throw new Error(
-          "upload by path is unavailable here; publish the file with sandbox_file_publish and pass its artifactId in workspaceFileIds",
-        );
-      }
-      published = transport
-        .publishSandboxFileArtifact(input.workspaceId, input.sessionId, { path })
-        .then((receipt) => receipt.artifact.artifactId);
-      published.catch(() => publishedUploads.delete(key));
-      publishedUploads.set(key, published);
-    }
-    return published;
-  };
+  readonly failedRequestCursors = new Map<string, { generation: string; cursor: number }>();
+  readonly failedRequestsFound = new Map<string, BrowserTextFailedRequest[]>();
+  browserOpenGuidanceShown = false;
   // Whether a ComputerSession runs a computer_act batch as one operation.
   // The computer fixes the answer for the session's life, across agent
   // updates, so every try of one batch, concurrent or retried, picks the same
@@ -1484,499 +1326,756 @@ export function createInteractionAttemptToolDefinitions(
   // kept; a no is asked again, since a new session may say yes. An
   // unreadable or not yet reported answer sends nothing (see
   // actInComputerBatch).
-  const actionBatchSupport = new Map<string, Promise<boolean>>();
-  const supportsActionBatches = (computerSessionId: string): Promise<boolean> => {
-    let known = actionBatchSupport.get(computerSessionId);
-    if (!known) {
-      known = Promise.resolve()
-        .then(() => input.transport.getComputerSession(input.workspaceId, computerSessionId))
-        .then(
-          (session) => {
-            if (!session.capabilities)
-              throw new Error(
-                "this computer session has not reported what it supports yet, so the batch was not sent; retry the call",
-              );
-            return session.capabilities.actionBatches === true;
-          },
-          (error: unknown) => {
-            throw new Error(
-              `whether this computer runs a batch as one operation could not be read, so the batch was not sent; retry the call: ${errorMessage(error)}`.slice(
-                0,
-                8_192,
-              ),
-            );
-          },
-        )
-        .then((supported) => {
-          if (!supported) actionBatchSupport.delete(computerSessionId);
-          return supported;
-        })
-        .catch((error: unknown) => {
-          actionBatchSupport.delete(computerSessionId);
-          throw error;
-        });
-      actionBatchSupport.set(computerSessionId, known);
-    }
-    return known;
-  };
-  const currentTab = new CurrentBrowserTab({
-    listLiveSessions: async () =>
-      await onCurrentPlacement<
-        Awaited<ReturnType<InteractionTransport["listBrowserSessions"]>>["sessions"][number]
-      >(
-        input,
-        input.transport
-          .listBrowserSessions(input.workspaceId, {
-            associatedSessionId: input.sessionId,
-            includeTerminal: false,
-          })
-          .then(({ sessions }) =>
-            filterDiscoveredSessions(sessions, input.sessionId, "current_session", false),
-          ),
-      ),
-    listTargets: async (browserSessionId) =>
-      (await input.transport.listBrowserTargets(input.workspaceId, browserSessionId)).targets,
-    personsBrowser: async (browserSessionId) =>
-      (await input.transport.getBrowserSession(input.workspaceId, browserSessionId)).placement
-        .kind === "attached_device",
-  });
+  readonly actionBatchSupport = new Map<string, Promise<boolean>>();
+  readonly currentTab: CurrentBrowserTab;
   // Whether a computer_open result already named the person's own online
   // computers in this attempt (or one is about to): once is enough to choose.
-  let personalComputersNamed = false;
+  personalComputersNamed = false;
   // One read of those computers per attempt, shared by parallel opens. A read
   // that failed or ran out of time is dropped, so a later open reads again.
-  let personalComputersLookup: Promise<PersonalComputer[] | null> | undefined;
-  const lookUpPersonalComputers = (): Promise<PersonalComputer[] | null> => {
-    if (!personalComputersLookup) {
-      const lookup: Promise<PersonalComputer[] | null> = onlinePersonalComputers(
-        input.transport,
-        input.workspaceId,
-        input.sessionId,
-      ).then((computers) => {
-        if (computers === null && personalComputersLookup === lookup)
-          personalComputersLookup = undefined;
-        return computers;
-      });
-      personalComputersLookup = lookup;
-    }
-    return personalComputersLookup;
-  };
-  const currentComputer = new CurrentComputerWindow({
-    latestLiveSession: async () =>
-      newestRelevant(
-        await onCurrentPlacement(
+  personalComputersLookup!: Promise<PersonalComputer[] | null> | undefined;
+  readonly currentComputer: CurrentComputerWindow;
+  // Every call notes the event count when it starts. A browser resumed after
+  // that, or whose resume no result had shown by then, has new tab IDs and
+  // reloaded pages the call's caller had not seen when it chose the call.
+  browserEventCount = 0;
+  readonly resumeFailures = new WeakSet<Error>();
+  /** Resumes in flight, shared by concurrent calls on the same browser. */
+  readonly resumesInFlight = new Map<string, Promise<ResumedTabs | null>>();
+  /** Each browser's latest resume that may have reloaded its tabs, with the
+   * restored tabs once they were read. */
+  readonly lastResumes = new Map<
+    string,
+    { count: number; tabs: ResumedTabs | null; shownAt: number | null }
+  >();
+
+  constructor(input: CreateInteractionAttemptToolsInput) {
+    this.input = input;
+    this.selected = new Set(input.selectedTools ?? DEFAULT_FIRST_PARTY_MCP_TOOLS);
+    this.permissions = input.permissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
+    this.extension = input.browserExtension ?? {
+      name: "Opengeni Browser",
+      installUrl: OPENGENI_BROWSER_EXTENSION_URL,
+    };
+    this.ephemeralContexts = input.ephemeralBrowserContexts ?? false;
+    this.ephemeralGuidance = this.ephemeralContexts
+      ? " Operator-enabled disposable sandbox verification may explicitly request storageMode=ephemeral_context with headless=true: no saved identity, route, Computer, checkpoint or resume; process loss ends the session."
+      : "";
+    this.currentTab = new CurrentBrowserTab({
+      listLiveSessions: async () =>
+        await onCurrentPlacement<
+          Awaited<ReturnType<InteractionTransport["listBrowserSessions"]>>["sessions"][number]
+        >(
           input,
           input.transport
-            .listComputerSessions(input.workspaceId, {
-              associatedSessionId: input.sessionId,
-              includeTerminal: false,
-            })
-            .then(({ sessions }) => sessions),
-        ),
-        input.sessionId,
-      )?.id ?? null,
-    currentTarget: async (computerSessionId, reading) => {
-      try {
-        const { targets } = await input.transport.listComputerTargets(
-          input.workspaceId,
-          computerSessionId,
-        );
-        const current = targets.find((target) => target.current);
-        if (current || !reading) return current?.id ?? null;
-        // A first read without a window starts where the person would look:
-        // the focused window, or the only screen when no window is focused.
-        const only = (found: typeof targets) => (found.length === 1 ? found[0]!.id : null);
-        return (
-          only(targets.filter((target) => target.kind === "window" && target.focused)) ??
-          only(targets.filter((target) => target.kind === "screen"))
-        );
-      } catch (error) {
-        // The computer itself is gone: resolve afresh next time.
-        if (isGoneBrowserError(error)) currentComputer.forgetSession(computerSessionId);
-        throw error;
-      }
-    },
-  });
-  /** An explicit session id that names no session is nearly always mistyped
-   * or partly copied: list the open sessions of that kind this chat may use. */
-  const explainMissingSession = async (
-    error: unknown,
-    kind: InteractionSessionKind,
-    requestedId: string | undefined,
-    use: MissingSessionUse = "current",
-  ): Promise<unknown> => {
-    if (requestedId === undefined || !isMissingSessionError(error, kind)) return error;
-    const open = await ownOpenSessions(kind).catch(() => null);
-    return open === null ? error : missingSessionError(error, kind, open, use, requestedId);
-  };
-  /** Run a call that names a session directly, answering a missing id with
-   * the open sessions of that kind this chat may use. */
-  const withSessionHint = async <T>(
-    kind: InteractionSessionKind,
-    requestedId: string | undefined,
-    use: MissingSessionUse,
-    run: () => Promise<T>,
-  ): Promise<T> => {
-    try {
-      return await run();
-    } catch (error) {
-      throw await explainMissingSession(error, kind, requestedId, use);
-    }
-  };
-  /** This chat's open sessions of one kind on its current placement, most
-   * recently used first: the ones browser and computer tools reuse. */
-  const ownOpenSessions = async (
-    kind: InteractionSessionKind,
-  ): Promise<Array<{ id: string; name: string }>> => {
-    const listed =
-      kind === "BrowserSession"
-        ? input.transport
             .listBrowserSessions(input.workspaceId, {
               associatedSessionId: input.sessionId,
               includeTerminal: false,
             })
-            .then(({ sessions }) => sessions)
-        : input.transport
-            .listComputerSessions(input.workspaceId, {
-              associatedSessionId: input.sessionId,
-              includeTerminal: false,
-            })
-            .then(({ sessions }) => sessions);
-    return (await onCurrentPlacement<SessionListing>(input, listed))
-      .filter(
-        (session) =>
-          !MISSING_SESSION_HINT_EXCLUDED_LIFECYCLES.has(session.lifecycle) &&
-          session.associations.some((association) => association.sessionId === input.sessionId),
+            .then(({ sessions }) =>
+              filterDiscoveredSessions(sessions, input.sessionId, "current_session", false),
+            ),
+        ),
+      listTargets: async (browserSessionId) =>
+        (await input.transport.listBrowserTargets(input.workspaceId, browserSessionId)).targets,
+      personsBrowser: async (browserSessionId) =>
+        (await input.transport.getBrowserSession(input.workspaceId, browserSessionId)).placement
+          .kind === "attached_device",
+    });
+    this.currentComputer = new CurrentComputerWindow({
+      latestLiveSession: async () =>
+        newestRelevant(
+          await onCurrentPlacement(
+            input,
+            input.transport
+              .listComputerSessions(input.workspaceId, {
+                associatedSessionId: input.sessionId,
+                includeTerminal: false,
+              })
+              .then(({ sessions }) => sessions),
+          ),
+          input.sessionId,
+        )?.id ?? null,
+      currentTarget: async (computerSessionId, reading) => {
+        try {
+          const { targets } = await input.transport.listComputerTargets(
+            input.workspaceId,
+            computerSessionId,
+          );
+          const current = targets.find((target) => target.current);
+          if (current || !reading) return current?.id ?? null;
+          // A first read without a window starts where the person would look:
+          // the focused window, or the only screen when no window is focused.
+          const only = (found: typeof targets) => (found.length === 1 ? found[0]!.id : null);
+          return (
+            only(targets.filter((target) => target.kind === "window" && target.focused)) ??
+            only(targets.filter((target) => target.kind === "screen"))
+          );
+        } catch (error) {
+          // The computer itself is gone: resolve afresh next time.
+          if (isGoneBrowserError(error)) this.currentComputer.forgetSession(computerSessionId);
+          throw error;
+        }
+      },
+    });
+  }
+}
+
+function seenComputerKey(observation: { computerSessionId: string; target: { id: string } }) {
+  return `${observation.computerSessionId}\u0000${observation.target.id}`;
+}
+
+function rememberComputerReading(
+  tools: InteractionToolContext,
+  observation: Parameters<typeof computerObservationText>[0] & { computerSessionId: string },
+) {
+  const key = seenComputerKey(observation);
+  tools.computerSeen.delete(key);
+  tools.computerSeen.set(key, observation);
+  while (tools.computerSeen.size > 32)
+    tools.computerSeen.delete(tools.computerSeen.keys().next().value!);
+}
+
+function fullFrameKey(computerSessionId: string, targetId: string) {
+  return `${computerSessionId}\u0000${targetId}`;
+}
+
+function rememberFullFrame(
+  tools: InteractionToolContext,
+  computerSessionId: string,
+  targetId: string,
+  frame: { width: number; height: number; region?: unknown },
+) {
+  if (frame.region !== undefined) return;
+  const key = fullFrameKey(computerSessionId, targetId);
+  tools.fullFrameSizes.delete(key);
+  tools.fullFrameSizes.set(key, { width: frame.width, height: frame.height });
+  while (tools.fullFrameSizes.size > 32)
+    tools.fullFrameSizes.delete(tools.fullFrameSizes.keys().next().value!);
+}
+
+function tabGeneration(target: { controllerGeneration: string; targetGeneration: string }) {
+  return `${target.controllerGeneration}\u0000${target.targetGeneration}`;
+}
+
+function diagnosticsBase(
+  tools: InteractionToolContext,
+  target: {
+    id: string;
+    controllerGeneration: string;
+    targetGeneration: string;
+  },
+) {
+  const seen = tools.browserDiagnosticsSeen.get(target.id);
+  return seen?.generation === tabGeneration(target) ? seen.diagnostics : null;
+}
+
+/**
+ * Reads which requests failed since the model's last reading of the tab,
+ * when its count rose, so the model text names them (method, URL, error)
+ * rather than only counting them. A failed read leaves the count alone.
+ */
+async function noteFailedRequests<Observation extends z.infer<typeof BrowserAgentObservation>>(
+  tools: InteractionToolContext,
+  context: AttemptToolExecutionContext,
+  browserSessionId: string,
+  observation: Observation,
+): Promise<Observation> {
+  if (context.caller.kind !== "model") return observation;
+  const fresh =
+    (observation.diagnostics?.failedRequestCount ?? 0) -
+    (diagnosticsBase(tools, observation.target)?.failedRequestCount ?? 0);
+  if (fresh <= 0) return observation;
+  const generation = tabGeneration(observation.target);
+  const known = tools.failedRequestCursors.get(observation.target.id);
+  try {
+    const batch = await tools.input.transport.listBrowserDiagnostics(
+      tools.input.workspaceId,
+      browserSessionId,
+      observation.target.id,
+      {
+        kinds: ["failed_request"],
+        ...(known?.generation === generation ? { after: known.cursor } : {}),
+        limit: INTERACTION_MAX_DIAGNOSTIC_ENTRIES,
+      },
+    );
+    if (tabGeneration(batch) !== generation) return observation;
+    tools.failedRequestCursors.delete(observation.target.id);
+    tools.failedRequestCursors.set(observation.target.id, { generation, cursor: batch.cursor });
+    while (tools.failedRequestCursors.size > 32)
+      tools.failedRequestCursors.delete(tools.failedRequestCursors.keys().next().value!);
+    const found = batch.entries.slice(-Math.min(fresh, BROWSER_FAILED_REQUESTS_LISTED));
+    if (found.length === 0) return observation;
+    tools.failedRequestsFound.set(
+      context.operationId,
+      found.map((entry) => ({
+        method: entry.method,
+        url: failedRequestUrl(entry.url),
+        message: entry.message,
+      })),
+    );
+    while (tools.failedRequestsFound.size > 32)
+      tools.failedRequestsFound.delete(tools.failedRequestsFound.keys().next().value!);
+  } catch {
+    // The reading still reports how many failed.
+  }
+  return observation;
+}
+
+/**
+ * The reading as the model reads it: its diagnostics are those since the
+ * model's last reading of the same tab, and the failed requests this call
+ * found are named. Records the counts as the model's new baseline.
+ */
+function browserReadingForModel<
+  Observation extends {
+    target: { id: string; controllerGeneration: string; targetGeneration: string };
+    diagnostics?: z.infer<typeof InteractionDiagnosticSummary> | undefined;
+  },
+>(
+  tools: InteractionToolContext,
+  context: AttemptToolExecutionContext,
+  observation: Observation,
+): Observation & {
+  diagnosticsSinceLastReading?: boolean;
+  failedRequests?: BrowserTextFailedRequest[];
+} {
+  if (context.caller.kind !== "model") return observation;
+  const failedRequests = tools.failedRequestsFound.get(context.operationId);
+  tools.failedRequestsFound.delete(context.operationId);
+  const current = observation.diagnostics ?? NO_BROWSER_DIAGNOSTICS;
+  const base = diagnosticsBase(tools, observation.target);
+  tools.browserDiagnosticsSeen.delete(observation.target.id);
+  tools.browserDiagnosticsSeen.set(observation.target.id, {
+    generation: tabGeneration(observation.target),
+    diagnostics: current,
+  });
+  while (tools.browserDiagnosticsSeen.size > 32)
+    tools.browserDiagnosticsSeen.delete(tools.browserDiagnosticsSeen.keys().next().value!);
+  const named = failedRequests ? { failedRequests } : {};
+  if (!base) return { ...observation, ...named };
+  return {
+    ...observation,
+    diagnostics: {
+      consoleErrorCount: Math.max(0, current.consoleErrorCount - base.consoleErrorCount),
+      failedRequestCount: Math.max(0, current.failedRequestCount - base.failedRequestCount),
+      downloadCount: Math.max(0, current.downloadCount - base.downloadCount),
+      pageErrorCount: Math.max(0, current.pageErrorCount - base.pageErrorCount),
+    },
+    diagnosticsSinceLastReading: true,
+    ...named,
+  };
+}
+
+function rememberBrowserReading(
+  tools: InteractionToolContext,
+  context: AttemptToolExecutionContext,
+  observation: BrowserTextObservation | undefined,
+) {
+  if (context.caller.kind !== "model" || !observation) return;
+  tools.browserSeen.delete(observation.target.id);
+  tools.browserSeen.set(observation.target.id, observation);
+  while (tools.browserSeen.size > 32)
+    tools.browserSeen.delete(tools.browserSeen.keys().next().value!);
+}
+
+function publishUploadPath(
+  tools: InteractionToolContext,
+  operationId: string,
+  path: string,
+): Promise<string> {
+  const key = `${operationId}\u0000${path}`;
+  let published = tools.publishedUploads.get(key);
+  if (!published) {
+    const transport = tools.input.transport;
+    if (!transport.publishSandboxFileArtifact) {
+      throw new Error(
+        "upload by path is unavailable here; publish the file with sandbox_file_publish and pass its artifactId in workspaceFileIds",
+      );
+    }
+    published = transport
+      .publishSandboxFileArtifact(tools.input.workspaceId, tools.input.sessionId, { path })
+      .then((receipt) => receipt.artifact.artifactId);
+    published.catch(() => tools.publishedUploads.delete(key));
+    tools.publishedUploads.set(key, published);
+  }
+  return published;
+}
+
+function supportsActionBatches(
+  tools: InteractionToolContext,
+  computerSessionId: string,
+): Promise<boolean> {
+  let known = tools.actionBatchSupport.get(computerSessionId);
+  if (!known) {
+    known = Promise.resolve()
+      .then(() =>
+        tools.input.transport.getComputerSession(tools.input.workspaceId, computerSessionId),
       )
-      .sort((left, right) => right.lastUsedAt.localeCompare(left.lastUsedAt));
-  };
-  /** Run one call on the requested or current computer and remember it on
-   * success. */
-  const onComputer = async <T>(
-    computerSessionId: string | undefined,
-    run: (computer: ResolvedComputerSession) => Promise<T>,
-  ): Promise<T> => {
-    const computer = await currentComputer.session(computerSessionId);
-    try {
-      const output = await run(computer);
-      currentComputer.use(computer.computerSessionId);
-      return output;
-    } catch (error) {
-      if (isGoneBrowserError(error)) currentComputer.failed(computer, goneComputerPart(error));
-      throw await explainMissingSession(error, "ComputerSession", computerSessionId);
-    }
-  };
-  /** Run one call on the requested or current window and remember, on
-   * success, the window it leaves the agent in: the one it acted on, or the
-   * one the action opened. A read may start in a window the agent has not
-   * used yet. */
-  const onComputerWindow = async <T>(
-    value: { computerSessionId?: string | undefined; targetId?: string | undefined },
-    run: (window: ResolvedComputerTarget) => Promise<T>,
-    leftIn: (output: T) => string | null | undefined = () => null,
-    reading = false,
-  ): Promise<T> => {
-    const window = await currentComputer.target(value, reading);
-    try {
-      const output = await run(window);
-      currentComputer.use(window.computerSessionId, leftIn(output) ?? window.targetId);
-      return output;
-    } catch (error) {
-      if (isGoneBrowserError(error)) currentComputer.failed(window, goneComputerPart(error));
-      throw await explainMissingSession(error, "ComputerSession", value.computerSessionId);
-    }
-  };
-  // Every call notes the event count when it starts. A browser resumed after
-  // that, or whose resume no result had shown by then, has new tab IDs and
-  // reloaded pages the call's caller had not seen when it chose the call.
-  let browserEventCount = 0;
-  const resumeFailures = new WeakSet<Error>();
-  /** Resumes in flight, shared by concurrent calls on the same browser. */
-  const resumesInFlight = new Map<string, Promise<ResumedTabs | null>>();
-  /** Each browser's latest resume that may have reloaded its tabs, with the
-   * restored tabs once they were read. */
-  const lastResumes = new Map<
-    string,
-    { count: number; tabs: ResumedTabs | null; shownAt: number | null }
-  >();
-  /** This browser's resume that the caller of a call started at `startedAt`
-   * has not seen, if any. */
-  const unseenResume = (browserSessionId: string, startedAt: number) => {
-    const resume = lastResumes.get(browserSessionId);
-    return resume &&
-      (resume.count > startedAt || resume.shownAt === null || resume.shownAt > startedAt)
-      ? resume
-      : null;
-  };
-  /** The tabs a resume restored, read again if the resume could not. */
-  const restoredTabs = async (
-    browserSessionId: string,
-    resume: { tabs: ResumedTabs | null },
-  ): Promise<ResumedTabs> =>
-    resume.tabs ?? (await input.transport.listBrowserTargets(input.workspaceId, browserSessionId));
-  /** A result about the browser's current tabs reached the caller. */
-  const markResumeShown = (browserSessionId: string) => {
-    const resume = lastResumes.get(browserSessionId);
-    if (resume && resume.shownAt === null) resume.shownAt = ++browserEventCount;
-  };
-  /** Resume a browser the API refused to use because it is not running. A
-   * browser suspended while idle (to make room for another one on its
-   * machine) or lost to a restarted controller resumes from its saved working
-   * copy, the way browser_open resumes it. Concurrent calls share one resume.
-   * Returns the resumed browser's tabs, or null when the browser was not
-   * paused, so the original error stands. */
-  const resumePausedBrowser = async (
-    browserSessionId: string,
-    operationId: string,
-    startedAt: number,
-  ): Promise<ResumedTabs | null> => {
-    const inFlight = resumesInFlight.get(browserSessionId);
-    if (inFlight) return await inFlight;
-    // The browser was resumed while this call ran, so its refusal came from
-    // before that resume.
-    const completed = lastResumes.get(browserSessionId);
-    if (completed && completed.count > startedAt) {
-      return await restoredTabs(browserSessionId, completed);
-    }
-    const count = ++browserEventCount;
-    const resume = resumeBrowser(browserSessionId, operationId, count).catch((error: unknown) => {
+      .then(
+        (session) => {
+          if (!session.capabilities)
+            throw new Error(
+              "this computer session has not reported what it supports yet, so the batch was not sent; retry the call",
+            );
+          return session.capabilities.actionBatches === true;
+        },
+        (error: unknown) => {
+          throw new Error(
+            `whether this computer runs a batch as one operation could not be read, so the batch was not sent; retry the call: ${errorMessage(error)}`.slice(
+              0,
+              8_192,
+            ),
+          );
+        },
+      )
+      .then((supported) => {
+        if (!supported) tools.actionBatchSupport.delete(computerSessionId);
+        return supported;
+      })
+      .catch((error: unknown) => {
+        tools.actionBatchSupport.delete(computerSessionId);
+        throw error;
+      });
+    tools.actionBatchSupport.set(computerSessionId, known);
+  }
+  return known;
+}
+
+function lookUpPersonalComputers(
+  tools: InteractionToolContext,
+): Promise<PersonalComputer[] | null> {
+  if (!tools.personalComputersLookup) {
+    const lookup: Promise<PersonalComputer[] | null> = onlinePersonalComputers(
+      tools.input.transport,
+      tools.input.workspaceId,
+      tools.input.sessionId,
+    ).then((computers) => {
+      if (computers === null && tools.personalComputersLookup === lookup)
+        tools.personalComputersLookup = undefined;
+      return computers;
+    });
+    tools.personalComputersLookup = lookup;
+  }
+  return tools.personalComputersLookup;
+}
+
+/** An explicit session id that names no session is nearly always mistyped
+ * or partly copied: list the open sessions of that kind this chat may use. */
+async function explainMissingSession(
+  tools: InteractionToolContext,
+  error: unknown,
+  kind: InteractionSessionKind,
+  requestedId: string | undefined,
+  use: MissingSessionUse = "current",
+): Promise<unknown> {
+  if (requestedId === undefined || !isMissingSessionError(error, kind)) return error;
+  const open = await ownOpenSessions(tools, kind).catch(() => null);
+  return open === null ? error : missingSessionError(error, kind, open, use, requestedId);
+}
+
+/** Run a call that names a session directly, answering a missing id with
+ * the open sessions of that kind this chat may use. */
+async function withSessionHint<T>(
+  tools: InteractionToolContext,
+  kind: InteractionSessionKind,
+  requestedId: string | undefined,
+  use: MissingSessionUse,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw await explainMissingSession(tools, error, kind, requestedId, use);
+  }
+}
+
+/** This chat's open sessions of one kind on its current placement, most
+ * recently used first: the ones browser and computer tools reuse. */
+async function ownOpenSessions(
+  tools: InteractionToolContext,
+  kind: InteractionSessionKind,
+): Promise<Array<{ id: string; name: string }>> {
+  const listed =
+    kind === "BrowserSession"
+      ? tools.input.transport
+          .listBrowserSessions(tools.input.workspaceId, {
+            associatedSessionId: tools.input.sessionId,
+            includeTerminal: false,
+          })
+          .then(({ sessions }) => sessions)
+      : tools.input.transport
+          .listComputerSessions(tools.input.workspaceId, {
+            associatedSessionId: tools.input.sessionId,
+            includeTerminal: false,
+          })
+          .then(({ sessions }) => sessions);
+  return (await onCurrentPlacement<SessionListing>(tools.input, listed))
+    .filter(
+      (session) =>
+        !MISSING_SESSION_HINT_EXCLUDED_LIFECYCLES.has(session.lifecycle) &&
+        session.associations.some((association) => association.sessionId === tools.input.sessionId),
+    )
+    .sort((left, right) => right.lastUsedAt.localeCompare(left.lastUsedAt));
+}
+
+/** Run one call on the requested or current computer and remember it on
+ * success. */
+async function onComputer<T>(
+  tools: InteractionToolContext,
+  computerSessionId: string | undefined,
+  run: (computer: ResolvedComputerSession) => Promise<T>,
+): Promise<T> {
+  const computer = await tools.currentComputer.session(computerSessionId);
+  try {
+    const output = await run(computer);
+    tools.currentComputer.use(computer.computerSessionId);
+    return output;
+  } catch (error) {
+    if (isGoneBrowserError(error)) tools.currentComputer.failed(computer, goneComputerPart(error));
+    throw await explainMissingSession(tools, error, "ComputerSession", computerSessionId);
+  }
+}
+
+/** Run one call on the requested or current window and remember, on
+ * success, the window it leaves the agent in: the one it acted on, or the
+ * one the action opened. A read may start in a window the agent has not
+ * used yet. */
+async function onComputerWindow<T>(
+  tools: InteractionToolContext,
+  value: { computerSessionId?: string | undefined; targetId?: string | undefined },
+  run: (window: ResolvedComputerTarget) => Promise<T>,
+  leftIn: (output: T) => string | null | undefined = () => null,
+  reading = false,
+): Promise<T> {
+  const window = await tools.currentComputer.target(value, reading);
+  try {
+    const output = await run(window);
+    tools.currentComputer.use(window.computerSessionId, leftIn(output) ?? window.targetId);
+    return output;
+  } catch (error) {
+    if (isGoneBrowserError(error)) tools.currentComputer.failed(window, goneComputerPart(error));
+    throw await explainMissingSession(tools, error, "ComputerSession", value.computerSessionId);
+  }
+}
+
+/** This browser's resume that the caller of a call started at `startedAt`
+ * has not seen, if any. */
+function unseenResume(tools: InteractionToolContext, browserSessionId: string, startedAt: number) {
+  const resume = tools.lastResumes.get(browserSessionId);
+  return resume &&
+    (resume.count > startedAt || resume.shownAt === null || resume.shownAt > startedAt)
+    ? resume
+    : null;
+}
+
+/** The tabs a resume restored, read again if the resume could not. */
+async function restoredTabs(
+  tools: InteractionToolContext,
+  browserSessionId: string,
+  resume: { tabs: ResumedTabs | null },
+): Promise<ResumedTabs> {
+  return (
+    resume.tabs ??
+    (await tools.input.transport.listBrowserTargets(tools.input.workspaceId, browserSessionId))
+  );
+}
+
+/** A result about the browser's current tabs reached the caller. */
+function markResumeShown(tools: InteractionToolContext, browserSessionId: string) {
+  const resume = tools.lastResumes.get(browserSessionId);
+  if (resume && resume.shownAt === null) resume.shownAt = ++tools.browserEventCount;
+}
+
+/** Resume a browser the API refused to use because it is not running. A
+ * browser suspended while idle (to make room for another one on its
+ * machine) or lost to a restarted controller resumes from its saved working
+ * copy, the way browser_open resumes it. Concurrent calls share one resume.
+ * Returns the resumed browser's tabs, or null when the browser was not
+ * paused, so the original error stands. */
+async function resumePausedBrowser(
+  tools: InteractionToolContext,
+  browserSessionId: string,
+  operationId: string,
+  startedAt: number,
+): Promise<ResumedTabs | null> {
+  const inFlight = tools.resumesInFlight.get(browserSessionId);
+  if (inFlight) return await inFlight;
+  // The browser was resumed while this call ran, so its refusal came from
+  // before that resume.
+  const completed = tools.lastResumes.get(browserSessionId);
+  if (completed && completed.count > startedAt) {
+    return await restoredTabs(tools, browserSessionId, completed);
+  }
+  const count = ++tools.browserEventCount;
+  const resume = resumeBrowser(tools, browserSessionId, operationId, count).catch(
+    (error: unknown) => {
       // A failed resume is the answer for every call waiting on it; none of
       // them retries it.
-      if (error instanceof Error) resumeFailures.add(error);
+      if (error instanceof Error) tools.resumeFailures.add(error);
       throw error;
-    });
-    resumesInFlight.set(browserSessionId, resume);
-    try {
-      return await resume;
-    } finally {
-      resumesInFlight.delete(browserSessionId);
-    }
-  };
-  const resumeBrowser = async (
-    browserSessionId: string,
-    operationId: string,
-    count: number,
-  ): Promise<z.infer<typeof BrowserTargetListResponse> | null> => {
-    let before: z.infer<typeof BrowserSession>;
-    try {
-      before = await input.transport.getBrowserSession(input.workspaceId, browserSessionId);
-    } catch {
-      // When even the browser's state can't be read, the original refusal stands.
-      return null;
-    }
-    // Every call waiting on this browser gets the same plain answer.
-    if (isReconnectedAttachedBrowser(before))
-      throw reconnectedAttachedBrowserError(browserSessionId);
-    if (!isResumablePausedBrowser(before)) return null;
-    let response: Awaited<ReturnType<InteractionTransport["resumeBrowserSession"]>>;
-    try {
-      response = await input.transport.resumeBrowserSession(input.workspaceId, browserSessionId, {
-        operationId: derivedOperationId("browser-tool-resume", operationId, browserSessionId),
-      });
-    } catch (error) {
-      throw (
-        (await workingCopyRecoveryError(input.transport, input.workspaceId, browserSessionId)) ??
-        error
-      );
-    }
-    const resumed = { count, tabs: null as ResumedTabs | null, shownAt: null as number | null };
-    if (response.operation.state !== "failed") {
-      // From here the browser may have reloaded its tabs, even if what
-      // follows fails. Earlier tab IDs are gone.
-      lastResumes.set(browserSessionId, resumed);
-      currentTab.use(browserSessionId, null);
-    }
-    const failure = response.operation.error;
-    if (response.operation.state === "outcome_unknown") {
-      throw new OpenGeniApiError(
-        409,
-        `BrowserSession ${browserSessionId} had stopped, and whether it resumed is unknown: ${failure?.message ?? "no answer"}. Check it with browser_open before retrying.`,
-        { code: failure?.code ?? "outcome_unknown", retryable: false, outcomeUnknown: true },
-      );
-    }
-    if (response.operation.state === "failed") {
-      const recovery = await workingCopyRecoveryError(
-        input.transport,
-        input.workspaceId,
-        browserSessionId,
-      );
-      if (recovery) throw recovery;
-      throw new OpenGeniApiError(
-        409,
-        `BrowserSession ${browserSessionId} had stopped and could not be resumed: ${failure?.message ?? response.operation.state}`,
-        {
-          code: failure?.code ?? "browser_resume_failed",
-          retryable: failure?.retryable ?? false,
-        },
-      );
-    }
-    if (response.session.lifecycle !== "active") {
-      throw new OpenGeniApiError(
-        409,
-        `BrowserSession ${browserSessionId} had stopped and is still resuming from its saved state; try again shortly.`,
-        { code: "browser_resuming", retryable: true },
-      );
-    }
-    resumed.tabs = await input.transport.listBrowserTargets(input.workspaceId, browserSessionId);
-    // Later calls on the current tab use the restored selected tab, whether
-    // or not this call goes on to succeed.
-    currentTab.use(
-      browserSessionId,
-      resumed.tabs.targets.find((target) => target.selected)?.id ?? null,
-    );
-    return resumed.tabs;
-  };
-  /** After a resume, tab IDs are new and unsaved page state may be gone, so a
-   * call aimed at an earlier tab does not run. Report the restored tabs and
-   * the selected tab's outline, so the next call can act on them directly.
-   * `completed` names a tab operation that had already run before the
-   * browser stopped, so the caller does not repeat it. */
-  const resumedBrowserError = async (
-    tabs: z.infer<typeof BrowserTargetListResponse>,
-    completed?: string,
-  ): Promise<BrowserTargetResolutionError> => {
-    const selectedTab = tabs.targets.find((target) => target.selected);
-    const observation = selectedTab
-      ? await input.transport
-          .observeBrowserTarget(input.workspaceId, tabs.browserSessionId, selectedTab.id)
-          .then((observed) => projectBrowserObservation(observed, "compact"))
-          .catch(() => undefined)
-      : undefined;
-    markResumeShown(tabs.browserSessionId);
-    return new BrowserTargetResolutionError(
-      "browser_resumed",
-      [
-        completed
-          ? `The tab ${completed} completed, then this browser stopped (it was idle while its machine needed room, or its controller restarted) and has been resumed from its saved state.`
-          : "This browser had stopped (it was idle while its machine needed room, or its controller restarted) and has been resumed from its saved state.",
-        completed
-          ? "Its tabs reloaded with new targetIds and unsaved page input may be gone. Check the tabs below for the result before repeating it."
-          : "Its tabs reloaded with new targetIds and unsaved page input may be gone, so this call did not run. Continue from the tabs below.",
-        browserTabsText({
-          ...agentTargetList(tabs),
-          ...(observation ? { mutationObservation: observation } : {}),
-        }),
-      ].join("\n"),
-    );
-  };
-  /** Run one call on the requested or current tab and remember it on success.
-   * When the browser had stopped, it resumes. A read on the current tab then
-   * runs again on the resumed browser's selected tab ("replay"); other calls
-   * report the restored tabs instead ("report"), since they name a tab that no
-   * longer exists or would act on a page the agent has not seen. A "report"
-   * call never runs on a browser resumed after it started, or whose resume no
-   * result had shown before it started. */
-  const onTab = async <T>(
-    value: { browserSessionId?: string | undefined; targetId?: string | undefined },
-    context: { operationId: string },
-    afterResume: "replay" | "report",
-    run: (tab: ResolvedBrowserTarget) => Promise<T>,
-  ): Promise<T> => {
-    const startedAt = browserEventCount;
-    let tab: ResolvedBrowserTarget | undefined;
-    try {
-      // Finding the current tab lists the browser's tabs, which also fails
-      // while it is stopped.
-      tab = await currentTab.target(value);
-      if (afterResume === "report") {
-        // A resume still in flight, or one no result had shown before this
-        // call started, means the page it would act on reloaded unseen. A
-        // failed resume fails this call too.
-        await resumesInFlight.get(tab.browserSessionId);
-        const unseen = unseenResume(tab.browserSessionId, startedAt);
-        if (unseen) {
-          throw await resumedBrowserError(await restoredTabs(tab.browserSessionId, unseen));
-        }
-      }
-      const output = await run(tab);
-      currentTab.use(tab.browserSessionId, tab.targetId);
-      markResumeShown(tab.browserSessionId);
-      return output;
-    } catch (error) {
-      if (tab && isGoneBrowserTabError(error))
-        currentTab.forgetTarget(tab.browserSessionId, tab.targetId);
-      else if (tab && isGoneBrowserError(error)) currentTab.failed(tab);
-      // The tab the agent was working in is gone. In the person's own
-      // browser, with no other tab of its own left, say so plainly rather
-      // than that an ID the agent never named does not exist.
-      if (tab?.implicitTarget && isMissingBrowserTabError(error)) {
-        const next = await currentTab
-          .target({ browserSessionId: tab.browserSessionId })
-          .catch((resolution: unknown) => resolution);
-        if (
-          next instanceof BrowserTargetResolutionError &&
-          next.message === NO_OWN_TAB_IN_PERSONS_BROWSER
-        )
-          throw next;
-      }
-      if (!isBrowserNotRunningError(error) || resumeFailures.has(error as Error)) {
-        throw await explainMissingSession(error, "BrowserSession", value.browserSessionId);
-      }
-      const browser = tab ?? (await currentTab.session(value.browserSessionId));
-      const resumed = await resumePausedBrowser(
-        browser.browserSessionId,
-        context.operationId,
-        startedAt,
-      );
-      if (!resumed) throw error;
-      const selectedTab = resumed.targets.find((target) => target.selected);
-      if (afterResume === "report" || value.targetId !== undefined || !selectedTab) {
-        throw await resumedBrowserError(resumed);
-      }
-      const replayed = { ...browser, targetId: selectedTab.id, implicitTarget: true };
-      const output = await run(replayed);
-      currentTab.use(replayed.browserSessionId, replayed.targetId);
-      markResumeShown(replayed.browserSessionId);
-      return output;
-    }
-  };
-  /** Run one tab operation on the requested or current browser and remember
-   * it on success, resuming a browser that had stopped as onTab does. Listing
-   * a tab, or opening one the browser refused to open, then runs again; select
-   * and close name a tab from before the resume, whose ID no longer exists. */
-  const onBrowser = async <T>(
-    value: {
-      browserSessionId?: string | undefined;
-      operation: string;
-      targetId?: string | undefined;
     },
-    context: { operationId: string },
-    run: (browser: ResolvedBrowserSession, progress: { changed: boolean }) => Promise<T>,
-  ): Promise<T> => {
-    const startedAt = browserEventCount;
-    const browser = await currentTab.session(value.browserSessionId);
-    // Set once the operation has changed the browser, so it never runs twice.
-    const progress = { changed: false };
-    try {
-      const output = await run(browser, progress);
-      currentTab.use(browser.browserSessionId);
-      markResumeShown(browser.browserSessionId);
-      return output;
-    } catch (error) {
-      // A tab that is gone leaves its browser usable: forget only that tab.
-      if (value.targetId !== undefined && isGoneBrowserTabError(error)) {
-        currentTab.forgetTarget(browser.browserSessionId, value.targetId);
-      } else if (isGoneBrowserError(error)) currentTab.failed(browser);
-      if (!isBrowserNotRunningError(error)) {
-        throw await explainMissingSession(error, "BrowserSession", value.browserSessionId);
+  );
+  tools.resumesInFlight.set(browserSessionId, resume);
+  try {
+    return await resume;
+  } finally {
+    tools.resumesInFlight.delete(browserSessionId);
+  }
+}
+
+async function resumeBrowser(
+  tools: InteractionToolContext,
+  browserSessionId: string,
+  operationId: string,
+  count: number,
+): Promise<z.infer<typeof BrowserTargetListResponse> | null> {
+  let before: z.infer<typeof BrowserSession>;
+  try {
+    before = await tools.input.transport.getBrowserSession(
+      tools.input.workspaceId,
+      browserSessionId,
+    );
+  } catch {
+    // When even the browser's state can't be read, the original refusal stands.
+    return null;
+  }
+  // Every call waiting on this browser gets the same plain answer.
+  if (isReconnectedAttachedBrowser(before)) throw reconnectedAttachedBrowserError(browserSessionId);
+  if (!isResumablePausedBrowser(before)) return null;
+  let response: Awaited<ReturnType<InteractionTransport["resumeBrowserSession"]>>;
+  try {
+    response = await tools.input.transport.resumeBrowserSession(
+      tools.input.workspaceId,
+      browserSessionId,
+      {
+        operationId: derivedOperationId("browser-tool-resume", operationId, browserSessionId),
+      },
+    );
+  } catch (error) {
+    throw (
+      (await workingCopyRecoveryError(
+        tools.input.transport,
+        tools.input.workspaceId,
+        browserSessionId,
+      )) ?? error
+    );
+  }
+  const resumed = { count, tabs: null as ResumedTabs | null, shownAt: null as number | null };
+  if (response.operation.state !== "failed") {
+    // From here the browser may have reloaded its tabs, even if what
+    // follows fails. Earlier tab IDs are gone.
+    tools.lastResumes.set(browserSessionId, resumed);
+    tools.currentTab.use(browserSessionId, null);
+  }
+  const failure = response.operation.error;
+  if (response.operation.state === "outcome_unknown") {
+    throw new OpenGeniApiError(
+      409,
+      `BrowserSession ${browserSessionId} had stopped, and whether it resumed is unknown: ${failure?.message ?? "no answer"}. Check it with browser_open before retrying.`,
+      { code: failure?.code ?? "outcome_unknown", retryable: false, outcomeUnknown: true },
+    );
+  }
+  if (response.operation.state === "failed") {
+    const recovery = await workingCopyRecoveryError(
+      tools.input.transport,
+      tools.input.workspaceId,
+      browserSessionId,
+    );
+    if (recovery) throw recovery;
+    throw new OpenGeniApiError(
+      409,
+      `BrowserSession ${browserSessionId} had stopped and could not be resumed: ${failure?.message ?? response.operation.state}`,
+      {
+        code: failure?.code ?? "browser_resume_failed",
+        retryable: failure?.retryable ?? false,
+      },
+    );
+  }
+  if (response.session.lifecycle !== "active") {
+    throw new OpenGeniApiError(
+      409,
+      `BrowserSession ${browserSessionId} had stopped and is still resuming from its saved state; try again shortly.`,
+      { code: "browser_resuming", retryable: true },
+    );
+  }
+  resumed.tabs = await tools.input.transport.listBrowserTargets(
+    tools.input.workspaceId,
+    browserSessionId,
+  );
+  // Later calls on the current tab use the restored selected tab, whether
+  // or not this call goes on to succeed.
+  tools.currentTab.use(
+    browserSessionId,
+    resumed.tabs.targets.find((target) => target.selected)?.id ?? null,
+  );
+  return resumed.tabs;
+}
+
+/** After a resume, tab IDs are new and unsaved page state may be gone, so a
+ * call aimed at an earlier tab does not run. Report the restored tabs and
+ * the selected tab's outline, so the next call can act on them directly.
+ * `completed` names a tab operation that had already run before the
+ * browser stopped, so the caller does not repeat it. */
+async function resumedBrowserError(
+  tools: InteractionToolContext,
+  tabs: z.infer<typeof BrowserTargetListResponse>,
+  completed?: string,
+): Promise<BrowserTargetResolutionError> {
+  const selectedTab = tabs.targets.find((target) => target.selected);
+  const observation = selectedTab
+    ? await tools.input.transport
+        .observeBrowserTarget(tools.input.workspaceId, tabs.browserSessionId, selectedTab.id)
+        .then((observed) => projectBrowserObservation(observed, "compact"))
+        .catch(() => undefined)
+    : undefined;
+  markResumeShown(tools, tabs.browserSessionId);
+  return new BrowserTargetResolutionError(
+    "browser_resumed",
+    [
+      completed
+        ? `The tab ${completed} completed, then this browser stopped (it was idle while its machine needed room, or its controller restarted) and has been resumed from its saved state.`
+        : "This browser had stopped (it was idle while its machine needed room, or its controller restarted) and has been resumed from its saved state.",
+      completed
+        ? "Its tabs reloaded with new targetIds and unsaved page input may be gone. Check the tabs below for the result before repeating it."
+        : "Its tabs reloaded with new targetIds and unsaved page input may be gone, so this call did not run. Continue from the tabs below.",
+      browserTabsText({
+        ...agentTargetList(tabs),
+        ...(observation ? { mutationObservation: observation } : {}),
+      }),
+    ].join("\n"),
+  );
+}
+
+/** Run one call on the requested or current tab and remember it on success.
+ * When the browser had stopped, it resumes. A read on the current tab then
+ * runs again on the resumed browser's selected tab ("replay"); other calls
+ * report the restored tabs instead ("report"), since they name a tab that no
+ * longer exists or would act on a page the agent has not seen. A "report"
+ * call never runs on a browser resumed after it started, or whose resume no
+ * result had shown before it started. */
+async function onTab<T>(
+  tools: InteractionToolContext,
+  value: { browserSessionId?: string | undefined; targetId?: string | undefined },
+  context: { operationId: string },
+  afterResume: "replay" | "report",
+  run: (tab: ResolvedBrowserTarget) => Promise<T>,
+): Promise<T> {
+  const startedAt = tools.browserEventCount;
+  let tab: ResolvedBrowserTarget | undefined;
+  try {
+    // Finding the current tab lists the browser's tabs, which also fails
+    // while it is stopped.
+    tab = await tools.currentTab.target(value);
+    if (afterResume === "report") {
+      // A resume still in flight, or one no result had shown before this
+      // call started, means the page it would act on reloaded unseen. A
+      // failed resume fails this call too.
+      await tools.resumesInFlight.get(tab.browserSessionId);
+      const unseen = unseenResume(tools, tab.browserSessionId, startedAt);
+      if (unseen) {
+        throw await resumedBrowserError(
+          tools,
+          await restoredTabs(tools, tab.browserSessionId, unseen),
+        );
       }
-      const resumed = await resumePausedBrowser(
-        browser.browserSessionId,
-        context.operationId,
-        startedAt,
-      );
-      if (!resumed) throw error;
-      if (progress.changed) throw await resumedBrowserError(resumed, value.operation);
-      if (value.operation !== "list" && value.operation !== "open") {
-        throw await resumedBrowserError(resumed);
-      }
-      const output = await run(browser, progress);
-      currentTab.use(browser.browserSessionId);
-      markResumeShown(browser.browserSessionId);
-      return output;
     }
-  };
-  const add = <TInput extends z.ZodType, TOutput extends z.ZodType>(options: {
+    const output = await run(tab);
+    tools.currentTab.use(tab.browserSessionId, tab.targetId);
+    markResumeShown(tools, tab.browserSessionId);
+    return output;
+  } catch (error) {
+    if (tab && isGoneBrowserTabError(error))
+      tools.currentTab.forgetTarget(tab.browserSessionId, tab.targetId);
+    else if (tab && isGoneBrowserError(error)) tools.currentTab.failed(tab);
+    // The tab the agent was working in is gone. In the person's own
+    // browser, with no other tab of its own left, say so plainly rather
+    // than that an ID the agent never named does not exist.
+    if (tab?.implicitTarget && isMissingBrowserTabError(error)) {
+      const next = await tools.currentTab
+        .target({ browserSessionId: tab.browserSessionId })
+        .catch((resolution: unknown) => resolution);
+      if (
+        next instanceof BrowserTargetResolutionError &&
+        next.message === NO_OWN_TAB_IN_PERSONS_BROWSER
+      )
+        throw next;
+    }
+    if (!isBrowserNotRunningError(error) || tools.resumeFailures.has(error as Error)) {
+      throw await explainMissingSession(tools, error, "BrowserSession", value.browserSessionId);
+    }
+    const browser = tab ?? (await tools.currentTab.session(value.browserSessionId));
+    const resumed = await resumePausedBrowser(
+      tools,
+      browser.browserSessionId,
+      context.operationId,
+      startedAt,
+    );
+    if (!resumed) throw error;
+    const selectedTab = resumed.targets.find((target) => target.selected);
+    if (afterResume === "report" || value.targetId !== undefined || !selectedTab) {
+      throw await resumedBrowserError(tools, resumed);
+    }
+    const replayed = { ...browser, targetId: selectedTab.id, implicitTarget: true };
+    const output = await run(replayed);
+    tools.currentTab.use(replayed.browserSessionId, replayed.targetId);
+    markResumeShown(tools, replayed.browserSessionId);
+    return output;
+  }
+}
+
+/** Run one tab operation on the requested or current browser and remember
+ * it on success, resuming a browser that had stopped as onTab does. Listing
+ * a tab, or opening one the browser refused to open, then runs again; select
+ * and close name a tab from before the resume, whose ID no longer exists. */
+async function onBrowser<T>(
+  tools: InteractionToolContext,
+  value: {
+    browserSessionId?: string | undefined;
+    operation: string;
+    targetId?: string | undefined;
+  },
+  context: { operationId: string },
+  run: (browser: ResolvedBrowserSession, progress: { changed: boolean }) => Promise<T>,
+): Promise<T> {
+  const startedAt = tools.browserEventCount;
+  const browser = await tools.currentTab.session(value.browserSessionId);
+  // Set once the operation has changed the browser, so it never runs twice.
+  const progress = { changed: false };
+  try {
+    const output = await run(browser, progress);
+    tools.currentTab.use(browser.browserSessionId);
+    markResumeShown(tools, browser.browserSessionId);
+    return output;
+  } catch (error) {
+    // A tab that is gone leaves its browser usable: forget only that tab.
+    if (value.targetId !== undefined && isGoneBrowserTabError(error)) {
+      tools.currentTab.forgetTarget(browser.browserSessionId, value.targetId);
+    } else if (isGoneBrowserError(error)) tools.currentTab.failed(browser);
+    if (!isBrowserNotRunningError(error)) {
+      throw await explainMissingSession(tools, error, "BrowserSession", value.browserSessionId);
+    }
+    const resumed = await resumePausedBrowser(
+      tools,
+      browser.browserSessionId,
+      context.operationId,
+      startedAt,
+    );
+    if (!resumed) throw error;
+    if (progress.changed) throw await resumedBrowserError(tools, resumed, value.operation);
+    if (value.operation !== "list" && value.operation !== "open") {
+      throw await resumedBrowserError(tools, resumed);
+    }
+    const output = await run(browser, progress);
+    tools.currentTab.use(browser.browserSessionId);
+    markResumeShown(tools, browser.browserSessionId);
+    return output;
+  }
+}
+
+function add<TInput extends z.ZodType, TOutput extends z.ZodType>(
+  tools: InteractionToolContext,
+  options: {
     name: InteractionAttemptToolName;
     codemodePath: readonly string[];
     title: string;
@@ -1996,59 +2095,99 @@ export function createInteractionAttemptToolDefinitions(
       value: z.output<TInput>,
       context: AttemptToolExecutionContext,
     ) => Promise<z.input<TOutput> | InteractionExecutionResult<z.input<TOutput>>>;
-  }) => {
-    if (
-      !selected.has(options.name) ||
-      !hasToolPermission(permissions, TOOL_PERMISSION[options.name])
-    ) {
-      return;
-    }
-    definitions.push({
-      identity: { serverId: "interaction", toolName: options.name },
-      modelName: `interaction__${options.name}`,
-      codemodePath: options.codemodePath,
+  },
+) {
+  if (
+    !tools.selected.has(options.name) ||
+    !hasToolPermission(tools.permissions, TOOL_PERMISSION[options.name])
+  ) {
+    return;
+  }
+  tools.definitions.push({
+    identity: { serverId: "interaction", toolName: options.name },
+    modelName: `interaction__${options.name}`,
+    codemodePath: options.codemodePath,
+    title: options.title,
+    description: options.description,
+    inputSchema: (options.modelInputSchema ?? ((schema) => schema))(
+      modelInputJsonSchema(options.input),
+    ),
+    outputSchema: outputJsonSchema(options.output),
+    annotations: {
       title: options.title,
-      description: options.description,
-      inputSchema: (options.modelInputSchema ?? ((schema) => schema))(
-        modelInputJsonSchema(options.input),
+      readOnlyHint: options.readOnly,
+      destructiveHint: !options.readOnly && options.name.endsWith("lifecycle"),
+      idempotentHint: options.idempotent,
+      openWorldHint: true,
+    },
+    source: "interaction",
+    approval: options.approval ?? "none",
+    execute: async (raw, context) =>
+      await safeInteractionExecution(
+        options.input,
+        options.output,
+        raw,
+        context,
+        async (value, executionContext) => {
+          try {
+            return await options.execute(value, executionContext);
+          } catch (error) {
+            throw await withUserSetupCard(
+              error,
+              options.name,
+              tools.input.postSetupCard,
+              tools.selected.has("capability_authorization_request"),
+              tools.extension.installUrl,
+              tools.input.postCardRequired,
+            );
+          }
+        },
+        options.readOnly,
+        options.modelText,
       ),
-      outputSchema: outputJsonSchema(options.output),
-      annotations: {
-        title: options.title,
-        readOnlyHint: options.readOnly,
-        destructiveHint: !options.readOnly && options.name.endsWith("lifecycle"),
-        idempotentHint: options.idempotent,
-        openWorldHint: true,
-      },
-      source: "interaction",
-      approval: options.approval ?? "none",
-      execute: async (raw, context) =>
-        await safeInteractionExecution(
-          options.input,
-          options.output,
-          raw,
-          context,
-          async (value, executionContext) => {
-            try {
-              return await options.execute(value, executionContext);
-            } catch (error) {
-              throw await withUserSetupCard(
-                error,
-                options.name,
-                input.postSetupCard,
-                selected.has("capability_authorization_request"),
-                extension.installUrl,
-                input.postCardRequired,
-              );
-            }
-          },
-          options.readOnly,
-          options.modelText,
-        ),
-    });
-  };
+  });
+}
 
-  add({
+/** The open browser of this chat, other than the one already tried, that
+ * holds this recording, or null. Asks each with a read; stops nothing. */
+async function recordingBrowser(
+  tools: InteractionToolContext,
+  recordingId: string,
+  tried: string,
+): Promise<string | null> {
+  const { getBrowserRecording } = tools.input.transport;
+  if (!getBrowserRecording) return null;
+  const open = await tools.input.transport
+    .listBrowserSessions(tools.input.workspaceId, {
+      associatedSessionId: tools.input.sessionId,
+      includeTerminal: false,
+    })
+    .then(({ sessions }) =>
+      filterDiscoveredSessions(sessions, tools.input.sessionId, "current_session", false),
+    )
+    .catch(() => []);
+  const candidates = open
+    .filter((session) => session.id !== tried)
+    .sort((left, right) => right.lastUsedAt.localeCompare(left.lastUsedAt));
+  for (const session of candidates) {
+    try {
+      const recording = await getBrowserRecording.call(
+        tools.input.transport,
+        tools.input.workspaceId,
+        session.id,
+        recordingId,
+      );
+      if (recording.recordingId === recordingId) return session.id;
+    } catch {
+      // Not this browser's.
+    }
+  }
+  return null;
+}
+
+/** Lists the browsers, computers and machines this chat can use. */
+function addDiscoveryTool(tools: InteractionToolContext): void {
+  add(tools, {
     name: "interaction_discover",
     codemodePath: ["interaction", "discover"],
     title: "Discover browsers and computers",
@@ -2059,16 +2198,20 @@ export function createInteractionAttemptToolDefinitions(
     idempotent: true,
     modelText: (output, context) =>
       context.caller.kind === "model"
-        ? JSON.stringify(compactDiscoveryForModel(output, input.sessionId))
+        ? JSON.stringify(compactDiscoveryForModel(output, tools.input.sessionId))
         : JSON.stringify(output),
     execute: async (value, context) => {
       const scope = value.scope ?? "current_session";
       if (scope === "attached_browsers") {
         const [attached, thisMachine] = await Promise.all([
-          input.transport.listAttachedBrowsers(input.workspaceId, {
+          tools.input.transport.listAttachedBrowsers(tools.input.workspaceId, {
             includeDisconnected: value.includeDisconnectedDevices ?? false,
           }),
-          readCurrentMachineSandboxId(input.transport, input.workspaceId, input.sessionId),
+          readCurrentMachineSandboxId(
+            tools.input.transport,
+            tools.input.workspaceId,
+            tools.input.sessionId,
+          ),
         ]);
         // Each inventory uses the same workspace interaction revision. Empty arrays
         // here are outside this scope, not evidence that the workspace has no sessions.
@@ -2086,22 +2229,26 @@ export function createInteractionAttemptToolDefinitions(
       // Narrow in SQL: a workspace can retain thousands of ended sessions, and
       // current_session discovery only ever returns this session's own.
       const listFilter = {
-        ...(scope === "current_session" ? { associatedSessionId: input.sessionId } : {}),
+        ...(scope === "current_session" ? { associatedSessionId: tools.input.sessionId } : {}),
         ...((value.includeTerminal ?? false) ? {} : { includeTerminal: false }),
       };
       const [browsers, computers, identities, attached, thisMachine, machines] = await Promise.all([
-        input.transport.listBrowserSessions(input.workspaceId, listFilter),
-        input.transport.listComputerSessions(input.workspaceId, listFilter),
-        input.transport.listBrowserIdentities(input.workspaceId, {
+        tools.input.transport.listBrowserSessions(tools.input.workspaceId, listFilter),
+        tools.input.transport.listComputerSessions(tools.input.workspaceId, listFilter),
+        tools.input.transport.listBrowserIdentities(tools.input.workspaceId, {
           includeArchived: value.includeArchivedIdentities ?? false,
         }),
-        input.transport.listAttachedBrowsers(input.workspaceId, {
+        tools.input.transport.listAttachedBrowsers(tools.input.workspaceId, {
           includeDisconnected: value.includeDisconnectedDevices ?? false,
         }),
         scope === "workspace"
-          ? readCurrentMachineSandboxId(input.transport, input.workspaceId, input.sessionId)
+          ? readCurrentMachineSandboxId(
+              tools.input.transport,
+              tools.input.workspaceId,
+              tools.input.sessionId,
+            )
           : null,
-        discoverMachines(input.transport, input.workspaceId, input.sessionId),
+        discoverMachines(tools.input.transport, tools.input.workspaceId, tools.input.sessionId),
       ]);
       const discovered = {
         browserRevision: browsers.revision,
@@ -2111,13 +2258,13 @@ export function createInteractionAttemptToolDefinitions(
         ...(machines ? { machines } : {}),
         browsers: filterDiscoveredSessions(
           browsers.sessions,
-          input.sessionId,
+          tools.input.sessionId,
           scope,
           value.includeTerminal ?? false,
         ),
         computers: filterDiscoveredSessions(
           computers.sessions,
-          input.sessionId,
+          tools.input.sessionId,
           scope,
           value.includeTerminal ?? false,
         ),
@@ -2129,35 +2276,38 @@ export function createInteractionAttemptToolDefinitions(
       // Code Mode programs receive every record. The model receives the most
       // relevant ones within a byte budget, so its result never needs a spill.
       return context.caller.kind === "model"
-        ? modelDiscoverySelection(discovered, input.sessionId)
+        ? modelDiscoverySelection(discovered, tools.input.sessionId)
         : discovered;
     },
   });
+}
 
-  add({
+/** Opens or attaches a browser. */
+function addBrowserOpenTool(tools: InteractionToolContext): void {
+  add(tools, {
     name: "browser_open",
     codemodePath: ["interaction", "browser", "open"],
     title: "Open or reuse browser",
-    description: `Open a managed BrowserSession on the current agent placement, reuse a relevant compatible live session by default, attach to an explicit workspace BrowserSession, or open the user's own Chrome with placement={kind:'attached_device'}. Use that directly for requests about 'my browser', 'my tabs', or current Chrome: it opens the only Chrome profile connected through the ${extension.name} extension, or else the most recently active one (reported as attachedProfile, the rest as otherAttachedProfiles). Add deviceId (from interaction_discover scope=attached_browsers or otherAttachedProfiles) only when the user wants a different profile. Omitting placement never uses the user's Chrome. If no profile is connected, do not fall back to a blank managed browser. Never switch to the user's attached Chrome as a fallback for a failed managed browser unless the user requested that profile. Managed Chromium defaults to headed so OAuth and later human interaction use a supported browser; request headless=true only for agent-only work that will not require sign-in or human control.${ephemeralGuidance} Set includeScreenshot=true to also get a still image of the opened tab in the same call when its visual state matters. Call it first for any browser task: BrowserSessions persist across tool calls, while shell-launched browser daemons do not survive remote-command cleanup. For repetitive or bulk work, such as screenshots of many pages or widths, script these same browsers with Code Mode instead of installing another browser automation library: openGeni.browsers.open({initialUrl}), tab.navigate(url, {waitUntil:'network_idle'}), tab.act({type:'viewport',width,height}) and tab.screenshot({saveTo}), or from the shell client, interaction.browser.screenshot with --save-image <path>. Solve CAPTCHAs and other verification challenges yourself, retrying and trying alternatives as needed; never hand them to the user.`,
+    description: `Open a managed BrowserSession on the current agent placement, reuse a relevant compatible live session by default, attach to an explicit workspace BrowserSession, or open the user's own Chrome with placement={kind:'attached_device'}. Use that directly for requests about 'my browser', 'my tabs', or current Chrome: it opens the only Chrome profile connected through the ${tools.extension.name} extension, or else the most recently active one (reported as attachedProfile, the rest as otherAttachedProfiles). Add deviceId (from interaction_discover scope=attached_browsers or otherAttachedProfiles) only when the user wants a different profile. Omitting placement never uses the user's Chrome. If no profile is connected, do not fall back to a blank managed browser. Never switch to the user's attached Chrome as a fallback for a failed managed browser unless the user requested that profile. Managed Chromium defaults to headed so OAuth and later human interaction use a supported browser; request headless=true only for agent-only work that will not require sign-in or human control.${tools.ephemeralGuidance} Set includeScreenshot=true to also get a still image of the opened tab in the same call when its visual state matters. Call it first for any browser task: BrowserSessions persist across tool calls, while shell-launched browser daemons do not survive remote-command cleanup. For repetitive or bulk work, such as screenshots of many pages or widths, script these same browsers with Code Mode instead of installing another browser automation library: openGeni.browsers.open({initialUrl}), tab.navigate(url, {waitUntil:'network_idle'}), tab.act({type:'viewport',width,height}) and tab.screenshot({saveTo}), or from the shell client, interaction.browser.screenshot with --save-image <path>. Solve CAPTCHAs and other verification challenges yourself, retrying and trying alternatives as needed; never hand them to the user.`,
     input: BrowserOpenInput,
     // A deployment without ephemeral contexts only has private profiles, so
     // the model is not offered a mode the server refuses.
-    ...(ephemeralContexts ? {} : { modelInputSchema: withoutStorageMode }),
+    ...(tools.ephemeralContexts ? {} : { modelInputSchema: withoutStorageMode }),
     output: BrowserOpenOutput,
     readOnly: false,
     idempotent: true,
     modelText: (output, context) => {
-      rememberBrowserReading(context, output.observation);
+      rememberBrowserReading(tools, context, output.observation);
       const text = browserOpenText(
         output.observation
-          ? { ...output, observation: browserReadingForModel(context, output.observation) }
+          ? { ...output, observation: browserReadingForModel(tools, context, output.observation) }
           : output,
       );
       // How to work with the session, shown on the first model-read result of
       // this attempt instead of in the description sent with every request
       // (see BROWSER_OPEN_RESULT_GUIDANCE). Later opens add nothing to history.
-      if (context.caller.kind !== "model" || browserOpenGuidanceShown) return text;
-      browserOpenGuidanceShown = true;
+      if (context.caller.kind !== "model" || tools.browserOpenGuidanceShown) return text;
+      tools.browserOpenGuidanceShown = true;
       return `${text}\n${BROWSER_OPEN_RESULT_GUIDANCE}`;
     },
     execute: async (value, context) => {
@@ -2168,22 +2318,24 @@ export function createInteractionAttemptToolDefinitions(
         chatMove,
         async () =>
           await withSessionHint(
+            tools,
             "BrowserSession",
             value.browserSessionId,
             "open",
             async () =>
               await withSessionHint(
+                tools,
                 "ComputerSession",
                 value.linkedComputerSessionId,
                 "required",
                 async () =>
                   await openBrowser(
-                    input.transport,
-                    input.workspaceId,
-                    input.sessionId,
+                    tools.input.transport,
+                    tools.input.workspaceId,
+                    tools.input.sessionId,
                     value,
                     context,
-                    extension.installUrl,
+                    tools.extension.installUrl,
                     chatMove,
                     reattached,
                     replaced,
@@ -2195,19 +2347,19 @@ export function createInteractionAttemptToolDefinitions(
         opened.observation?.target.id ??
         opened.targets.find((target) => target.selected)?.id ??
         null;
-      currentTab.use(opened.session.id, openedTargetId);
+      tools.currentTab.use(opened.session.id, openedTargetId);
       const notes: Array<{ type: "text"; text: string }> = chatMove.moved
         ? [{ type: "text", text: CHAT_MOVED_NOTE }]
         : [];
       if (reattached.from !== null) {
-        currentTab.forgetSession(reattached.from);
+        tools.currentTab.forgetSession(reattached.from);
         notes.push({
           type: "text",
           text: reattachedBrowserNote(reattached.from, opened.session.id),
         });
       }
       if (replaced.from !== null && replaced.reason !== null) {
-        currentTab.forgetSession(replaced.from);
+        tools.currentTab.forgetSession(replaced.from);
         notes.push({
           type: "text",
           text: replacedBrowserNote(replaced.from, replaced.reason, opened.session.id),
@@ -2226,8 +2378,8 @@ export function createInteractionAttemptToolDefinitions(
           },
         ]);
       try {
-        const frame = await input.transport.captureBrowserTarget(
-          input.workspaceId,
+        const frame = await tools.input.transport.captureBrowserTarget(
+          tools.input.workspaceId,
           opened.session.id,
           openedTargetId,
         );
@@ -2251,8 +2403,11 @@ export function createInteractionAttemptToolDefinitions(
       }
     },
   });
+}
 
-  add({
+/** Tabs, page readings and screenshots of a browser. */
+function addBrowserReadingTools(tools: InteractionToolContext): void {
+  add(tools, {
     name: "browser_tabs",
     codemodePath: ["interaction", "browser", "tabs"],
     title: "Manage browser tabs",
@@ -2263,44 +2418,51 @@ export function createInteractionAttemptToolDefinitions(
     readOnly: false,
     idempotent: false,
     modelText: (output, context) => {
-      rememberBrowserReading(context, output.mutationObservation);
+      rememberBrowserReading(tools, context, output.mutationObservation);
       return browserTabsText(
         output.mutationObservation
           ? {
               ...output,
-              mutationObservation: browserReadingForModel(context, output.mutationObservation),
+              mutationObservation: browserReadingForModel(
+                tools,
+                context,
+                output.mutationObservation,
+              ),
             }
           : output,
       );
     },
     execute: async (value, context) =>
-      await onBrowser(value, context, async ({ browserSessionId }, progress) => {
+      await onBrowser(tools, value, context, async ({ browserSessionId }, progress) => {
         let mutationObservation: z.infer<typeof BrowserObservation> | undefined;
         if (value.operation === "open") {
-          mutationObservation = await input.transport.openBrowserTarget(
-            input.workspaceId,
+          mutationObservation = await tools.input.transport.openBrowserTarget(
+            tools.input.workspaceId,
             browserSessionId,
             { ...(value.url ? { url: value.url } : {}) },
           );
         } else if (value.operation === "select") {
-          mutationObservation = await input.transport.selectBrowserTarget(
-            input.workspaceId,
+          mutationObservation = await tools.input.transport.selectBrowserTarget(
+            tools.input.workspaceId,
             browserSessionId,
             value.targetId,
           );
         } else if (value.operation === "close") {
-          const closed = await input.transport.closeBrowserTarget(
-            input.workspaceId,
+          const closed = await tools.input.transport.closeBrowserTarget(
+            tools.input.workspaceId,
             browserSessionId,
             value.targetId,
           );
-          currentTab.forgetTarget(browserSessionId, value.targetId);
+          tools.currentTab.forgetTarget(browserSessionId, value.targetId);
           return agentTargetList(closed);
         }
         if (mutationObservation) progress.changed = true;
-        const tabs = await input.transport.listBrowserTargets(input.workspaceId, browserSessionId);
+        const tabs = await tools.input.transport.listBrowserTargets(
+          tools.input.workspaceId,
+          browserSessionId,
+        );
         if (mutationObservation) {
-          currentTab.use(browserSessionId, mutationObservation.target.id);
+          tools.currentTab.use(browserSessionId, mutationObservation.target.id);
           return {
             ...agentTargetList(tabs),
             mutationObservation: projectBrowserObservation(mutationObservation, "compact"),
@@ -2310,7 +2472,7 @@ export function createInteractionAttemptToolDefinitions(
       }),
   });
 
-  add({
+  add(tools, {
     name: "browser_observe",
     codemodePath: ["interaction", "browser", "observe"],
     title: "Observe browser tab",
@@ -2321,20 +2483,21 @@ export function createInteractionAttemptToolDefinitions(
     readOnly: true,
     idempotent: true,
     modelText: (output, context) => {
-      if ("agentView" in output) rememberBrowserReading(context, output);
+      if ("agentView" in output) rememberBrowserReading(tools, context, output);
       // A complete view lists more than the model's last outline holds.
-      else if (context.caller.kind === "model") browserSeen.delete(output.target.id);
-      return agentObservationText(browserReadingForModel(context, output));
+      else if (context.caller.kind === "model") tools.browserSeen.delete(output.target.id);
+      return agentObservationText(browserReadingForModel(tools, context, output));
     },
     execute: async (value, context) =>
-      await onTab(value, context, "replay", async ({ browserSessionId, targetId }) => {
-        const observationRequest = input.transport.observeBrowserTarget(
-          input.workspaceId,
+      await onTab(tools, value, context, "replay", async ({ browserSessionId, targetId }) => {
+        const observationRequest = tools.input.transport.observeBrowserTarget(
+          tools.input.workspaceId,
           browserSessionId,
           targetId,
         );
         if (!value.includeScreenshot)
           return await noteFailedRequests(
+            tools,
             context,
             browserSessionId,
             projectBrowserObservation(await observationRequest, value.view ?? "compact"),
@@ -2344,7 +2507,11 @@ export function createInteractionAttemptToolDefinitions(
         const [observed, captured] = await Promise.allSettled([
           observationRequest,
           Promise.resolve().then(() =>
-            input.transport.captureBrowserTarget(input.workspaceId, browserSessionId, targetId),
+            tools.input.transport.captureBrowserTarget(
+              tools.input.workspaceId,
+              browserSessionId,
+              targetId,
+            ),
           ),
         ]);
         if (observed.status === "rejected") throw observed.reason;
@@ -2353,6 +2520,7 @@ export function createInteractionAttemptToolDefinitions(
         if (captured.status === "rejected" && observed.value.dialog)
           return new InteractionExecutionResult(
             await noteFailedRequests(
+              tools,
               context,
               browserSessionId,
               projectBrowserObservation(observed.value, value.view ?? "compact"),
@@ -2366,8 +2534,8 @@ export function createInteractionAttemptToolDefinitions(
           observation.target.targetGeneration !== frame.targetGeneration ||
           observation.target.documentGeneration !== frame.documentGeneration
         ) {
-          observation = await input.transport.observeBrowserTarget(
-            input.workspaceId,
+          observation = await tools.input.transport.observeBrowserTarget(
+            tools.input.workspaceId,
             browserSessionId,
             targetId,
           );
@@ -2380,6 +2548,7 @@ export function createInteractionAttemptToolDefinitions(
         }
         return new InteractionExecutionResult(
           await noteFailedRequests(
+            tools,
             context,
             browserSessionId,
             projectBrowserObservation(observation, value.view ?? "compact"),
@@ -2389,7 +2558,7 @@ export function createInteractionAttemptToolDefinitions(
       }),
   });
 
-  add({
+  add(tools, {
     name: "browser_read",
     codemodePath: ["interaction", "browser", "read"],
     title: "Read focused browser content",
@@ -2402,15 +2571,15 @@ export function createInteractionAttemptToolDefinitions(
     modelText: (output) =>
       output.source === "accessibility" ? browserReadText(output) : JSON.stringify(output),
     execute: async (value, context) =>
-      await onTab(value, context, "replay", async ({ browserSessionId, targetId }) => {
+      await onTab(tools, value, context, "replay", async ({ browserSessionId, targetId }) => {
         if (value.mode === "dom") {
           const state =
             value.expectedTargetGeneration !== undefined &&
             value.expectedDocumentGeneration !== undefined &&
             value.expectedFrameId !== undefined
               ? null
-              : await input.transport.getBrowserTargetState(
-                  input.workspaceId,
+              : await tools.input.transport.getBrowserTargetState(
+                  tools.input.workspaceId,
                   browserSessionId,
                   targetId,
                 );
@@ -2448,8 +2617,8 @@ export function createInteractionAttemptToolDefinitions(
                   ...(dom.offset ? { offset: dom.offset } : {}),
                 }
               : { ...inspectedFences, kind: "count" as const, selector: dom.selector };
-          const read = await input.transport.readBrowserDom(
-            input.workspaceId,
+          const read = await tools.input.transport.readBrowserDom(
+            tools.input.workspaceId,
             browserSessionId,
             targetId,
             request,
@@ -2472,13 +2641,17 @@ export function createInteractionAttemptToolDefinitions(
           };
         }
         return readBrowserObservation(
-          await input.transport.observeBrowserTarget(input.workspaceId, browserSessionId, targetId),
+          await tools.input.transport.observeBrowserTarget(
+            tools.input.workspaceId,
+            browserSessionId,
+            targetId,
+          ),
           value,
         );
       }),
   });
 
-  add({
+  add(tools, {
     name: "browser_screenshot",
     codemodePath: ["interaction", "browser", "screenshot"],
     title: "Capture browser screenshot",
@@ -2489,9 +2662,9 @@ export function createInteractionAttemptToolDefinitions(
     readOnly: true,
     idempotent: true,
     execute: async (value, context) =>
-      await onTab(value, context, "replay", async ({ browserSessionId, targetId }) => {
-        const frame = await input.transport.captureBrowserTarget(
-          input.workspaceId,
+      await onTab(tools, value, context, "replay", async ({ browserSessionId, targetId }) => {
+        const frame = await tools.input.transport.captureBrowserTarget(
+          tools.input.workspaceId,
           browserSessionId,
           targetId,
           {},
@@ -2522,8 +2695,11 @@ export function createInteractionAttemptToolDefinitions(
         );
       }),
   });
+}
 
-  add({
+/** Acts on a page. */
+function addBrowserActTool(tools: InteractionToolContext): void {
+  add(tools, {
     name: "browser_act",
     codemodePath: ["interaction", "browser", "act"],
     title: "Act in browser tab",
@@ -2537,24 +2713,24 @@ export function createInteractionAttemptToolDefinitions(
     modelText: (receipt, context) => {
       if (context.caller.kind !== "model") return agentActionText(receipt);
       if ("protocolVersion" in receipt) {
-        browserSeen.delete(receipt.targetId);
+        tools.browserSeen.delete(receipt.targetId);
         return agentActionText(receipt);
       }
       const observation = receipt.observation;
       if (!observation) return agentActionText(receipt);
-      const base = browserSeen.get(observation.target.id);
-      rememberBrowserReading(context, observation);
+      const base = tools.browserSeen.get(observation.target.id);
+      rememberBrowserReading(tools, context, observation);
       const shown = base ? browserObservationDiff(base, observation) : null;
       return browserActionText({
         ...receipt,
-        observation: browserReadingForModel(context, shown ?? observation),
+        observation: browserReadingForModel(tools, context, shown ?? observation),
       });
     },
     // An action never runs on a page that reloaded since the agent saw it.
     execute: async (value, context) =>
-      await onTab(value, context, "report", async ({ browserSessionId, targetId }) => {
+      await onTab(tools, value, context, "report", async ({ browserSessionId, targetId }) => {
         const action = await toDispatchedBrowserAction(value.action, (path) =>
-          publishUploadPath(context.operationId, path),
+          publishUploadPath(tools, context.operationId, path),
         );
         // Omitted fences are resolved by the API from the live target in the same
         // request, so acting on the current document costs one round trip.
@@ -2575,8 +2751,8 @@ export function createInteractionAttemptToolDefinitions(
         };
         let receipt: z.infer<typeof BrowserActionReceipt>;
         try {
-          receipt = await input.transport.actInBrowser(
-            input.workspaceId,
+          receipt = await tools.input.transport.actInBrowser(
+            tools.input.workspaceId,
             browserSessionId,
             request,
           );
@@ -2587,8 +2763,8 @@ export function createInteractionAttemptToolDefinitions(
           // that may well have completed.
           const recorded = isLostMutationResponse(error)
             ? await recordedBrowserReceipt(
-                input.transport,
-                input.workspaceId,
+                tools.input.transport,
+                tools.input.workspaceId,
                 browserSessionId,
                 context.operationId,
                 browserActionDeadlineMs(action),
@@ -2599,7 +2775,7 @@ export function createInteractionAttemptToolDefinitions(
         }
         const projected = value.view === "full" ? receipt : compactActionReceipt(receipt);
         if (!("protocolVersion" in projected) && projected.observation)
-          await noteFailedRequests(context, browserSessionId, projected.observation);
+          await noteFailedRequests(tools, context, browserSessionId, projected.observation);
         if (!value.includeScreenshot) return projected;
         // A tab cannot be captured while a JavaScript dialog is open; the
         // receipt already names the dialog.
@@ -2610,8 +2786,8 @@ export function createInteractionAttemptToolDefinitions(
         // The action has already run. A failed capture must not turn its
         // receipt into an error the model could answer by replaying the action.
         try {
-          const frame = await input.transport.captureBrowserTarget(
-            input.workspaceId,
+          const frame = await tools.input.transport.captureBrowserTarget(
+            tools.input.workspaceId,
             browserSessionId,
             targetId,
           );
@@ -2632,8 +2808,11 @@ export function createInteractionAttemptToolDefinitions(
         }
       }),
   });
+}
 
-  add({
+/** Clipboard, diagnostics and downloads of a browser. */
+function addBrowserDataTools(tools: InteractionToolContext): void {
+  add(tools, {
     name: "browser_clipboard",
     codemodePath: ["interaction", "browser", "clipboard"],
     title: "Read browser clipboard",
@@ -2645,15 +2824,19 @@ export function createInteractionAttemptToolDefinitions(
     idempotent: true,
     execute: async (value) =>
       await withSessionHint(
+        tools,
         "BrowserSession",
         value.browserSessionId,
         "required",
         async () =>
-          await input.transport.readBrowserClipboard(input.workspaceId, value.browserSessionId),
+          await tools.input.transport.readBrowserClipboard(
+            tools.input.workspaceId,
+            value.browserSessionId,
+          ),
       ),
   });
 
-  add({
+  add(tools, {
     name: "browser_debug",
     codemodePath: ["interaction", "browser", "debug"],
     title: "Inspect browser diagnostics",
@@ -2666,12 +2849,13 @@ export function createInteractionAttemptToolDefinitions(
     // Diagnostics belong to the tab from before a resume, which is gone.
     execute: async (value, context) =>
       await onTab(
+        tools,
         value,
         context,
         "report",
         async ({ browserSessionId, targetId }) =>
-          await input.transport.listBrowserDiagnostics(
-            input.workspaceId,
+          await tools.input.transport.listBrowserDiagnostics(
+            tools.input.workspaceId,
             browserSessionId,
             targetId,
             {
@@ -2683,7 +2867,7 @@ export function createInteractionAttemptToolDefinitions(
       ),
   });
 
-  add({
+  add(tools, {
     name: "browser_downloads",
     codemodePath: ["interaction", "browser", "downloads"],
     title: "Inspect browser downloads",
@@ -2694,40 +2878,46 @@ export function createInteractionAttemptToolDefinitions(
     readOnly: true,
     idempotent: true,
     execute: async (value) =>
-      await withSessionHint("BrowserSession", value.browserSessionId, "required", async () => {
-        if (value.operation === "get") {
-          const download = await input.transport.getBrowserDownload(
-            input.workspaceId,
-            value.browserSessionId,
-            value.downloadId!,
-          );
-          if (
-            download.browserSessionId !== value.browserSessionId ||
-            download.id !== value.downloadId
-          ) {
-            throw new Error("Browser download belongs to another resource");
+      await withSessionHint(
+        tools,
+        "BrowserSession",
+        value.browserSessionId,
+        "required",
+        async () => {
+          if (value.operation === "get") {
+            const download = await tools.input.transport.getBrowserDownload(
+              tools.input.workspaceId,
+              value.browserSessionId,
+              value.downloadId!,
+            );
+            if (
+              download.browserSessionId !== value.browserSessionId ||
+              download.id !== value.downloadId
+            ) {
+              throw new Error("Browser download belongs to another resource");
+            }
+            return download;
           }
-          return download;
-        }
-        const response = await input.transport.listBrowserDownloads(
-          input.workspaceId,
-          value.browserSessionId,
-        );
-        // Downloads kept from before a suspension keep the controller generation
-        // that fetched them, so only the browser binding must match.
-        if (
-          response.browserSessionId !== value.browserSessionId ||
-          response.downloads.some(
-            (download) => download.browserSessionId !== value.browserSessionId,
-          )
-        ) {
-          throw new Error("Browser downloads belong to another session binding");
-        }
-        return response;
-      }),
+          const response = await tools.input.transport.listBrowserDownloads(
+            tools.input.workspaceId,
+            value.browserSessionId,
+          );
+          // Downloads kept from before a suspension keep the controller generation
+          // that fetched them, so only the browser binding must match.
+          if (
+            response.browserSessionId !== value.browserSessionId ||
+            response.downloads.some(
+              (download) => download.browserSessionId !== value.browserSessionId,
+            )
+          ) {
+            throw new Error("Browser downloads belong to another session binding");
+          }
+          return response;
+        },
+      ),
   });
 
-  add({
+  add(tools, {
     name: "browser_download_save",
     codemodePath: ["interaction", "browser", "downloadSave"],
     title: "Save browser download to workspace",
@@ -2738,142 +2928,118 @@ export function createInteractionAttemptToolDefinitions(
     readOnly: false,
     idempotent: true,
     execute: async (value, context) =>
-      await withSessionHint("BrowserSession", value.browserSessionId, "required", async () => {
-        const checked = (response: BrowserDownloadSaveResponse, operationId: string) => {
-          if (
-            response.download.browserSessionId !== value.browserSessionId ||
-            response.download.id !== value.downloadId ||
-            response.operationId !== operationId ||
-            response.destinationPath !== value.destinationPath
-          ) {
-            throw new Error("Browser download save returned another operation binding");
-          }
-          return response;
-        };
-        const request = {
-          destinationPath: value.destinationPath,
-          overwrite: value.overwrite,
-        };
-        const step = input.transport.saveBrowserDownloadStep?.bind(input.transport);
-        if (!step) {
-          // A narrower transport without bounded steps waits for the end.
-          const response = await input.transport.saveBrowserDownload(
-            input.workspaceId,
-            value.browserSessionId,
-            value.downloadId,
-            { operationId: context.operationId, ...request },
-          );
-          return checked(response, context.operationId);
-        }
-        // Follow the save in bounded steps, like sandbox_file_publish: a
-        // save that is still moving after this returns its progress, and the
-        // next call with the same arguments joins the same save (the server
-        // finds it by its request) instead of starting a second one.
-        // The tool returns by its bound: each step waits on the server only
-        // as long as the time left allows (less a margin for the rest of the
-        // step), no step starts without that margin to spare, and a step
-        // that still overruns is abandoned at the bound with the progress
-        // already seen (the save itself keeps running and is joined next).
-        const deadline = Date.now() + BROWSER_DOWNLOAD_SAVE_TOOL_WAIT_MS;
-        let operationId = context.operationId;
-        type SeenProgress = {
-          state?: "uploading" | "importing";
-          downloadId: string;
-          transferredBytes?: number | undefined;
-          sizeBytes?: number | undefined;
-        };
-        const progress = (result: SeenProgress) => ({
-          ...(result.state ? { state: result.state } : {}),
-          operationId,
-          downloadId: result.downloadId,
-          ...(result.transferredBytes !== undefined
-            ? { transferredBytes: result.transferredBytes }
-            : {}),
-          ...(result.sizeBytes !== undefined ? { sizeBytes: result.sizeBytes } : {}),
-          message: browserDownloadSaveProgressMessage(result),
-        });
-        let last: SeenProgress | null = null;
-        for (let first = true; ; first = false) {
-          const remaining = deadline - Date.now();
-          if (!first && last && remaining < BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS)
-            return progress(last);
-          const bound = new AbortController();
-          const timer = setTimeout(() => bound.abort(), Math.max(0, remaining));
-          let result: Awaited<ReturnType<typeof step>>;
-          try {
-            result = await step(
-              input.workspaceId,
+      await withSessionHint(
+        tools,
+        "BrowserSession",
+        value.browserSessionId,
+        "required",
+        async () => {
+          const checked = (response: BrowserDownloadSaveResponse, operationId: string) => {
+            if (
+              response.download.browserSessionId !== value.browserSessionId ||
+              response.download.id !== value.downloadId ||
+              response.operationId !== operationId ||
+              response.destinationPath !== value.destinationPath
+            ) {
+              throw new Error("Browser download save returned another operation binding");
+            }
+            return response;
+          };
+          const request = {
+            destinationPath: value.destinationPath,
+            overwrite: value.overwrite,
+          };
+          const step = tools.input.transport.saveBrowserDownloadStep?.bind(tools.input.transport);
+          if (!step) {
+            // A narrower transport without bounded steps waits for the end.
+            const response = await tools.input.transport.saveBrowserDownload(
+              tools.input.workspaceId,
               value.browserSessionId,
               value.downloadId,
-              { operationId, ...request },
-              {
-                joinRunning: true,
-                waitMs: Math.max(
-                  0,
-                  Math.min(
-                    BROWSER_DOWNLOAD_SAVE_STEP_WAIT_MS,
-                    remaining - BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS,
-                  ),
-                ),
-                signal: context.signal
-                  ? AbortSignal.any([context.signal, bound.signal])
-                  : bound.signal,
-              },
+              { operationId: context.operationId, ...request },
             );
-          } catch (error) {
-            if (!bound.signal.aborted || context.signal?.aborted) throw error;
-            return progress(last ?? { downloadId: value.downloadId });
-          } finally {
-            clearTimeout(timer);
+            return checked(response, context.operationId);
           }
-          if (!first && result.operationId !== operationId) {
-            throw new Error("Browser download save returned another operation binding");
+          // Follow the save in bounded steps, like sandbox_file_publish: a
+          // save that is still moving after this returns its progress, and the
+          // next call with the same arguments joins the same save (the server
+          // finds it by its request) instead of starting a second one.
+          // The tool returns by its bound: each step waits on the server only
+          // as long as the time left allows (less a margin for the rest of the
+          // step), no step starts without that margin to spare, and a step
+          // that still overruns is abandoned at the bound with the progress
+          // already seen (the save itself keeps running and is joined next).
+          const deadline = Date.now() + BROWSER_DOWNLOAD_SAVE_TOOL_WAIT_MS;
+          let operationId = context.operationId;
+          type SeenProgress = {
+            state?: "uploading" | "importing";
+            downloadId: string;
+            transferredBytes?: number | undefined;
+            sizeBytes?: number | undefined;
+          };
+          const progress = (result: SeenProgress) => ({
+            ...(result.state ? { state: result.state } : {}),
+            operationId,
+            downloadId: result.downloadId,
+            ...(result.transferredBytes !== undefined
+              ? { transferredBytes: result.transferredBytes }
+              : {}),
+            ...(result.sizeBytes !== undefined ? { sizeBytes: result.sizeBytes } : {}),
+            message: browserDownloadSaveProgressMessage(result),
+          });
+          let last: SeenProgress | null = null;
+          for (let first = true; ; first = false) {
+            const remaining = deadline - Date.now();
+            if (!first && last && remaining < BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS)
+              return progress(last);
+            const bound = new AbortController();
+            const timer = setTimeout(() => bound.abort(), Math.max(0, remaining));
+            let result: Awaited<ReturnType<typeof step>>;
+            try {
+              result = await step(
+                tools.input.workspaceId,
+                value.browserSessionId,
+                value.downloadId,
+                { operationId, ...request },
+                {
+                  joinRunning: true,
+                  waitMs: Math.max(
+                    0,
+                    Math.min(
+                      BROWSER_DOWNLOAD_SAVE_STEP_WAIT_MS,
+                      remaining - BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS,
+                    ),
+                  ),
+                  signal: context.signal
+                    ? AbortSignal.any([context.signal, bound.signal])
+                    : bound.signal,
+                },
+              );
+            } catch (error) {
+              if (!bound.signal.aborted || context.signal?.aborted) throw error;
+              return progress(last ?? { downloadId: value.downloadId });
+            } finally {
+              clearTimeout(timer);
+            }
+            if (!first && result.operationId !== operationId) {
+              throw new Error("Browser download save returned another operation binding");
+            }
+            operationId = result.operationId;
+            if (!("state" in result)) return checked(result, operationId);
+            last = result;
+            if (Date.now() + result.retryAfterMs + BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS >= deadline)
+              return progress(result);
+            await new Promise((resolve) => setTimeout(resolve, result.retryAfterMs));
+            context.signal?.throwIfAborted();
           }
-          operationId = result.operationId;
-          if (!("state" in result)) return checked(result, operationId);
-          last = result;
-          if (Date.now() + result.retryAfterMs + BROWSER_DOWNLOAD_SAVE_STEP_MARGIN_MS >= deadline)
-            return progress(result);
-          await new Promise((resolve) => setTimeout(resolve, result.retryAfterMs));
-          context.signal?.throwIfAborted();
-        }
-      }),
+        },
+      ),
   });
+}
 
-  /** The open browser of this chat, other than the one already tried, that
-   * holds this recording, or null. Asks each with a read; stops nothing. */
-  const recordingBrowser = async (recordingId: string, tried: string): Promise<string | null> => {
-    const { getBrowserRecording } = input.transport;
-    if (!getBrowserRecording) return null;
-    const open = await input.transport
-      .listBrowserSessions(input.workspaceId, {
-        associatedSessionId: input.sessionId,
-        includeTerminal: false,
-      })
-      .then(({ sessions }) =>
-        filterDiscoveredSessions(sessions, input.sessionId, "current_session", false),
-      )
-      .catch(() => []);
-    const candidates = open
-      .filter((session) => session.id !== tried)
-      .sort((left, right) => right.lastUsedAt.localeCompare(left.lastUsedAt));
-    for (const session of candidates) {
-      try {
-        const recording = await getBrowserRecording.call(
-          input.transport,
-          input.workspaceId,
-          session.id,
-          recordingId,
-        );
-        if (recording.recordingId === recordingId) return session.id;
-      } catch {
-        // Not this browser's.
-      }
-    }
-    return null;
-  };
-
-  add({
+/** Records a browser and saves the video. */
+function addBrowserRecordTool(tools: InteractionToolContext): void {
+  add(tools, {
     name: "browser_record",
     codemodePath: ["interaction", "browser", "record"],
     title: "Record browser video",
@@ -2884,29 +3050,30 @@ export function createInteractionAttemptToolDefinitions(
     readOnly: false,
     idempotent: false,
     execute: async (value, context) => {
-      const { startBrowserRecording, saveBrowserRecording } = input.transport;
+      const { startBrowserRecording, saveBrowserRecording } = tools.input.transport;
       if (!startBrowserRecording || !saveBrowserRecording) {
         throw new Error("browser recording is unavailable here");
       }
       if (value.operation === "start") {
         return await onTab(
+          tools,
           value,
           context,
           "report",
           async ({ browserSessionId, targetId }) =>
             await startBrowserRecording.call(
-              input.transport,
-              input.workspaceId,
+              tools.input.transport,
+              tools.input.workspaceId,
               browserSessionId,
               targetId,
             ),
         );
       }
-      const browser = await currentTab.session(value.browserSessionId);
+      const browser = await tools.currentTab.session(value.browserSessionId);
       const save = async (browserSessionId: string) =>
         await saveBrowserRecording.call(
-          input.transport,
-          input.workspaceId,
+          tools.input.transport,
+          tools.input.workspaceId,
           browserSessionId,
           value.recordingId!,
           {
@@ -2917,6 +3084,7 @@ export function createInteractionAttemptToolDefinitions(
       let response: Awaited<ReturnType<typeof save>>;
       try {
         response = await withSessionHint(
+          tools,
           "BrowserSession",
           value.browserSessionId,
           "current",
@@ -2929,10 +3097,10 @@ export function createInteractionAttemptToolDefinitions(
         // browser of this chat that holds it.
         const owner =
           browser.implicit && error instanceof OpenGeniApiError && error.status === 404
-            ? await recordingBrowser(value.recordingId!, browser.browserSessionId)
+            ? await recordingBrowser(tools, value.recordingId!, browser.browserSessionId)
             : null;
         if (owner === null) throw error;
-        currentTab.use(owner);
+        tools.currentTab.use(owner);
         response = await save(owner);
       }
       if (response.recording.recordingId !== value.recordingId) {
@@ -2941,8 +3109,11 @@ export function createInteractionAttemptToolDefinitions(
       return response;
     },
   });
+}
 
-  add({
+/** Sign-ins, and help from the person during one. */
+function addBrowserSignInTools(tools: InteractionToolContext): void {
+  add(tools, {
     name: "browser_auth",
     codemodePath: ["interaction", "browser", "auth"],
     title: "Authenticate browser session",
@@ -2956,7 +3127,7 @@ export function createInteractionAttemptToolDefinitions(
       if (value.operation === "list_connections") {
         return {
           operation: value.operation,
-          result: await input.transport.listSiteAuthConnections(input.workspaceId, {
+          result: await tools.input.transport.listSiteAuthConnections(tools.input.workspaceId, {
             includeArchived: value.includeArchived ?? false,
           }),
         };
@@ -2964,8 +3135,8 @@ export function createInteractionAttemptToolDefinitions(
       if (value.operation === "get_connection") {
         return {
           operation: value.operation,
-          result: await input.transport.getSiteAuthConnection(
-            input.workspaceId,
+          result: await tools.input.transport.getSiteAuthConnection(
+            tools.input.workspaceId,
             value.siteAuthConnectionId,
           ),
         };
@@ -2973,7 +3144,7 @@ export function createInteractionAttemptToolDefinitions(
       if (value.operation === "list_runs") {
         return {
           operation: value.operation,
-          result: await input.transport.listAuthRuns(input.workspaceId, {
+          result: await tools.input.transport.listAuthRuns(tools.input.workspaceId, {
             ...(value.browserSessionId ? { browserSessionId: value.browserSessionId } : {}),
             ...(value.siteAuthConnectionId
               ? { siteAuthConnectionId: value.siteAuthConnectionId }
@@ -2985,25 +3156,29 @@ export function createInteractionAttemptToolDefinitions(
       if (value.operation === "get_run") {
         return {
           operation: value.operation,
-          result: await input.transport.getAuthRun(input.workspaceId, value.authRunId),
+          result: await tools.input.transport.getAuthRun(tools.input.workspaceId, value.authRunId),
         };
       }
       if (value.operation === "start") {
         const { operation: _operation, browserSessionId, ...request } = value;
         return {
           operation: value.operation,
-          result: await input.transport.startBrowserAuthRun(input.workspaceId, browserSessionId, {
-            operationId: context.operationId,
-            ...request,
-          }),
+          result: await tools.input.transport.startBrowserAuthRun(
+            tools.input.workspaceId,
+            browserSessionId,
+            {
+              operationId: context.operationId,
+              ...request,
+            },
+          ),
         };
       }
       if (value.operation === "report") {
         const { operation: _operation, browserSessionId, authRunId, ...request } = value;
         return {
           operation: value.operation,
-          result: await input.transport.reportBrowserAuthRun(
-            input.workspaceId,
+          result: await tools.input.transport.reportBrowserAuthRun(
+            tools.input.workspaceId,
             browserSessionId,
             authRunId,
             { operationId: context.operationId, ...request },
@@ -3014,8 +3189,8 @@ export function createInteractionAttemptToolDefinitions(
         const { operation: _operation, browserSessionId, authRunId, ...request } = value;
         return {
           operation: value.operation,
-          result: await input.transport.advanceExternalBrowserAuthRun(
-            input.workspaceId,
+          result: await tools.input.transport.advanceExternalBrowserAuthRun(
+            tools.input.workspaceId,
             browserSessionId,
             authRunId,
             { operationId: context.operationId, ...request },
@@ -3025,8 +3200,8 @@ export function createInteractionAttemptToolDefinitions(
       const { operation: _operation, browserSessionId, authRunId, ...request } = value;
       return {
         operation: value.operation,
-        result: await input.transport.verifyBrowserAuthRun(
-          input.workspaceId,
+        result: await tools.input.transport.verifyBrowserAuthRun(
+          tools.input.workspaceId,
           browserSessionId,
           authRunId,
           { operationId: context.operationId, ...request },
@@ -3035,7 +3210,7 @@ export function createInteractionAttemptToolDefinitions(
     },
   });
 
-  add({
+  add(tools, {
     name: "interaction_request_human",
     codemodePath: ["interaction", "requestHuman"],
     title: "Request human interaction",
@@ -3047,7 +3222,7 @@ export function createInteractionAttemptToolDefinitions(
     idempotent: true,
     approval: "human",
     execute: async (value) => {
-      const resumed = input.interventionResume;
+      const resumed = tools.input.interventionResume;
       if (!resumed) {
         throw new Error("Interaction intervention resumed without a durable response");
       }
@@ -3055,13 +3230,13 @@ export function createInteractionAttemptToolDefinitions(
       try {
         const observation =
           resumed.intervention.resourceKind === "browser_session"
-            ? await input.transport.observeBrowserTarget(
-                input.workspaceId,
+            ? await tools.input.transport.observeBrowserTarget(
+                tools.input.workspaceId,
                 resumed.intervention.resourceId,
                 resumed.intervention.targetId,
               )
-            : await input.transport.observeComputerTarget(
-                input.workspaceId,
+            : await tools.input.transport.observeComputerTarget(
+                tools.input.workspaceId,
                 resumed.intervention.resourceId,
                 resumed.intervention.targetId,
               );
@@ -3082,8 +3257,11 @@ export function createInteractionAttemptToolDefinitions(
       }
     },
   });
+}
 
-  add({
+/** Saved identities, publishing and the life of a browser. */
+function addBrowserSessionTools(tools: InteractionToolContext): void {
+  add(tools, {
     name: "browser_identity",
     codemodePath: ["interaction", "browser", "identity"],
     title: "Manage reusable browser identities",
@@ -3097,7 +3275,7 @@ export function createInteractionAttemptToolDefinitions(
       if (value.operation === "list") {
         return {
           operation: value.operation,
-          result: await input.transport.listBrowserIdentities(input.workspaceId, {
+          result: await tools.input.transport.listBrowserIdentities(tools.input.workspaceId, {
             includeArchived: value.includeArchived ?? false,
           }),
         };
@@ -3105,32 +3283,42 @@ export function createInteractionAttemptToolDefinitions(
       if (value.operation === "get") {
         return {
           operation: value.operation,
-          result: await input.transport.getBrowserIdentity(input.workspaceId, value.identityId),
+          result: await tools.input.transport.getBrowserIdentity(
+            tools.input.workspaceId,
+            value.identityId,
+          ),
         };
       }
       if (value.operation === "revisions") {
         return {
           operation: value.operation,
-          result: await input.transport.listBrowserRevisions(input.workspaceId, value.identityId),
+          result: await tools.input.transport.listBrowserRevisions(
+            tools.input.workspaceId,
+            value.identityId,
+          ),
         };
       }
       if (value.operation === "update") {
         return {
           operation: value.operation,
-          result: await input.transport.updateBrowserIdentity(input.workspaceId, value.identityId, {
-            operationId: context.operationId,
-            expectedVersion: value.expectedVersion,
-            ...(value.name !== undefined ? { name: value.name } : {}),
-            ...(value.status !== undefined ? { status: value.status } : {}),
-            ...(value.defaultRevisionId !== undefined
-              ? { defaultRevisionId: value.defaultRevisionId }
-              : {}),
-          }),
+          result: await tools.input.transport.updateBrowserIdentity(
+            tools.input.workspaceId,
+            value.identityId,
+            {
+              operationId: context.operationId,
+              expectedVersion: value.expectedVersion,
+              ...(value.name !== undefined ? { name: value.name } : {}),
+              ...(value.status !== undefined ? { status: value.status } : {}),
+              ...(value.defaultRevisionId !== undefined
+                ? { defaultRevisionId: value.defaultRevisionId }
+                : {}),
+            },
+          ),
         };
       }
       return {
         operation: value.operation,
-        result: await input.transport.createBrowserIdentity(input.workspaceId, {
+        result: await tools.input.transport.createBrowserIdentity(tools.input.workspaceId, {
           operationId: context.operationId,
           name: value.name,
         }),
@@ -3138,7 +3326,7 @@ export function createInteractionAttemptToolDefinitions(
     },
   });
 
-  add({
+  add(tools, {
     name: "browser_publish",
     codemodePath: ["interaction", "browser", "publish"],
     title: "Save browser identity version",
@@ -3150,20 +3338,27 @@ export function createInteractionAttemptToolDefinitions(
     idempotent: true,
     execute: async (value, context) =>
       await withSessionHint(
+        tools,
         "BrowserSession",
         value.browserSessionId,
         "required",
         async () =>
-          await input.transport.publishBrowserRevision(input.workspaceId, value.browserSessionId, {
-            operationId: context.operationId,
-            identityId: value.identityId,
-            expectedHeadGeneration: value.expectedHeadGeneration,
-            ...(value.advanceDefault !== undefined ? { advanceDefault: value.advanceDefault } : {}),
-          }),
+          await tools.input.transport.publishBrowserRevision(
+            tools.input.workspaceId,
+            value.browserSessionId,
+            {
+              operationId: context.operationId,
+              identityId: value.identityId,
+              expectedHeadGeneration: value.expectedHeadGeneration,
+              ...(value.advanceDefault !== undefined
+                ? { advanceDefault: value.advanceDefault }
+                : {}),
+            },
+          ),
       ),
   });
 
-  add({
+  add(tools, {
     name: "browser_lifecycle",
     codemodePath: ["interaction", "browser", "lifecycle"],
     title: "Change browser lifecycle",
@@ -3174,32 +3369,41 @@ export function createInteractionAttemptToolDefinitions(
     readOnly: false,
     idempotent: true,
     execute: async (value, context) =>
-      await withSessionHint("BrowserSession", value.browserSessionId, "required", async () => {
-        const request = { operationId: context.operationId };
-        if (value.action === "suspend") {
-          return await input.transport.suspendBrowserSession(
-            input.workspaceId,
+      await withSessionHint(
+        tools,
+        "BrowserSession",
+        value.browserSessionId,
+        "required",
+        async () => {
+          const request = { operationId: context.operationId };
+          if (value.action === "suspend") {
+            return await tools.input.transport.suspendBrowserSession(
+              tools.input.workspaceId,
+              value.browserSessionId,
+              request,
+            );
+          }
+          if (value.action === "resume") {
+            return await tools.input.transport.resumeBrowserSession(
+              tools.input.workspaceId,
+              value.browserSessionId,
+              request,
+            );
+          }
+          tools.currentTab.forgetSession(value.browserSessionId);
+          return await tools.input.transport.endBrowserSession(
+            tools.input.workspaceId,
             value.browserSessionId,
             request,
           );
-        }
-        if (value.action === "resume") {
-          return await input.transport.resumeBrowserSession(
-            input.workspaceId,
-            value.browserSessionId,
-            request,
-          );
-        }
-        currentTab.forgetSession(value.browserSessionId);
-        return await input.transport.endBrowserSession(
-          input.workspaceId,
-          value.browserSessionId,
-          request,
-        );
-      }),
+        },
+      ),
   });
+}
 
-  add({
+/** Opens or attaches a computer. */
+function addComputerOpenTool(tools: InteractionToolContext): void {
+  add(tools, {
     name: "computer_open",
     codemodePath: ["interaction", "computer", "open"],
     title: "Open or reuse computer",
@@ -3213,7 +3417,7 @@ export function createInteractionAttemptToolDefinitions(
       const opened = computerOpenText(output);
       const existing = output.existing;
       if (existing) {
-        if (context.caller.kind === "model") rememberComputerReading(existing);
+        if (context.caller.kind === "model") rememberComputerReading(tools, existing);
         // The listing above already says whether a person is using the
         // computer.
         const { personInputSecondsAgo: _said, ...target } = existing.target;
@@ -3222,7 +3426,7 @@ export function createInteractionAttemptToolDefinitions(
       const launch = output.launch;
       if (!launch) return opened;
       if (launch.observation && context.caller.kind === "model")
-        rememberComputerReading(launch.observation);
+        rememberComputerReading(tools, launch.observation);
       return `${opened}\n${computerActionText(launch)}`;
     },
     execute: async ({ includeScreenshot, applicationId, ...value }, context) => {
@@ -3232,8 +3436,8 @@ export function createInteractionAttemptToolDefinitions(
       // asked about theirs. Their online computers are read alongside, so
       // the result can name them; a failed or slow read names none.
       const personalComputers =
-        !value.computerSessionId && !value.placement && !personalComputersNamed
-          ? lookUpPersonalComputers()
+        !value.computerSessionId && !value.placement && !tools.personalComputersNamed
+          ? lookUpPersonalComputers(tools)
           : undefined;
       let openResult: Awaited<ReturnType<typeof openComputer>>;
       try {
@@ -3241,14 +3445,15 @@ export function createInteractionAttemptToolDefinitions(
           chatMove,
           async () =>
             await withSessionHint(
+              tools,
               "ComputerSession",
               value.computerSessionId,
               "open",
               async () =>
                 await openComputer(
-                  input.transport,
-                  input.workspaceId,
-                  input.sessionId,
+                  tools.input.transport,
+                  tools.input.workspaceId,
+                  tools.input.sessionId,
                   value,
                   context,
                   chatMove,
@@ -3256,10 +3461,12 @@ export function createInteractionAttemptToolDefinitions(
             ),
         );
       } catch (error) {
-        throw await withReachableComputers(error, value.placement, () => lookUpPersonalComputers());
+        throw await withReachableComputers(error, value.placement, () =>
+          lookUpPersonalComputers(tools),
+        );
       }
       const { unavailable, ...opened } = openResult;
-      currentComputer.use(opened.session.id);
+      tools.currentComputer.use(opened.session.id);
       // The computer is already open. A failed launch or capture must not turn
       // its result into an error the model could answer by opening another
       // computer: the result says what failed instead. A move of the chat to
@@ -3272,14 +3479,14 @@ export function createInteractionAttemptToolDefinitions(
       // comes before the wait, so parallel opens name them once.
       if (
         personalComputers &&
-        !personalComputersNamed &&
+        !tools.personalComputersNamed &&
         opened.session.placement?.kind === "sandbox_group"
       ) {
-        personalComputersNamed = true;
+        tools.personalComputersNamed = true;
         const computers = await settledWithin(personalComputers, PERSONAL_COMPUTERS_WAIT_MS);
         if (computers && computers.length > 0)
           notes.push({ type: "text", text: personalComputersNote(computers) });
-        else personalComputersNamed = false;
+        else tools.personalComputersNamed = false;
       }
       // Its screen is locked or shows another user's session: nothing on it
       // can be read, launched, captured or clicked, so say why and do nothing.
@@ -3292,15 +3499,15 @@ export function createInteractionAttemptToolDefinitions(
       let appWindow: { id: string; targetGeneration: string } | null = null;
       if (applicationId) {
         const launched = await launchOpenedComputerApp(
-          input.transport,
-          input.workspaceId,
+          tools.input.transport,
+          tools.input.workspaceId,
           opened,
           applicationId,
           context,
         );
         if ("existing" in launched) {
           result = { ...opened, existing: launched.existing };
-          currentComputer.use(opened.session.id, launched.existing.target.id);
+          tools.currentComputer.use(opened.session.id, launched.existing.target.id);
           appWindow = launched.existing.target;
         } else if ("note" in launched) notes.push({ type: "text", text: launched.note });
         else {
@@ -3308,7 +3515,7 @@ export function createInteractionAttemptToolDefinitions(
           const observed = launched.launch.observation?.target;
           if (launched.launch.state === "completed" && observed) {
             // Later reads and actions without a target start in the app.
-            currentComputer.use(opened.session.id, observed.id);
+            tools.currentComputer.use(opened.session.id, observed.id);
             if (observed.kind === "window") appWindow = observed;
           } else if (launched.launch.state === "completed") {
             notes.push({
@@ -3338,8 +3545,8 @@ export function createInteractionAttemptToolDefinitions(
           },
         ]);
       try {
-        const frame = await input.transport.captureComputerTarget(
-          input.workspaceId,
+        const frame = await tools.input.transport.captureComputerTarget(
+          tools.input.workspaceId,
           opened.session.id,
           target.id,
         );
@@ -3353,7 +3560,7 @@ export function createInteractionAttemptToolDefinitions(
               text: "The computer opened, but its screen changed while it was captured; observe it for a current screenshot.",
             },
           ]);
-        rememberFullFrame(opened.session.id, target.id, frame);
+        rememberFullFrame(tools, opened.session.id, target.id, frame);
         const image = await compactComputerImage(frame.data, frame.mediaType);
         return new InteractionExecutionResult(result, [
           ...notes,
@@ -3378,8 +3585,11 @@ export function createInteractionAttemptToolDefinitions(
       }
     },
   });
+}
 
-  add({
+/** Windows and screens of a computer. */
+function addComputerReadingTools(tools: InteractionToolContext): void {
+  add(tools, {
     name: "computer_targets",
     codemodePath: ["interaction", "computer", "targets"],
     title: "List computer apps and windows",
@@ -3392,13 +3602,17 @@ export function createInteractionAttemptToolDefinitions(
     modelText: (output) => computerTargetsText(output.targets),
     execute: async (value) =>
       await onComputer(
+        tools,
         value.computerSessionId,
         async ({ computerSessionId }) =>
-          await input.transport.listComputerTargets(input.workspaceId, computerSessionId),
+          await tools.input.transport.listComputerTargets(
+            tools.input.workspaceId,
+            computerSessionId,
+          ),
       ),
   });
 
-  add({
+  add(tools, {
     name: "computer_observe",
     codemodePath: ["interaction", "computer", "observe"],
     title: "Observe app or window",
@@ -3413,9 +3627,9 @@ export function createInteractionAttemptToolDefinitions(
       // the last reading, like an action's receipt.
       const base =
         context.caller.kind === "model" && output.capturedFrame?.region
-          ? computerSeen.get(seenComputerKey(output))
+          ? tools.computerSeen.get(seenComputerKey(output))
           : undefined;
-      if (context.caller.kind === "model") rememberComputerReading(output);
+      if (context.caller.kind === "model") rememberComputerReading(tools, output);
       const shown = (base && computerObservationDiff(base, output)) || output;
       // A window without a frame carries why beside this text.
       return output.capturedFrame || output.target.kind !== "app"
@@ -3424,6 +3638,7 @@ export function createInteractionAttemptToolDefinitions(
     },
     execute: async (requested) =>
       await onComputerWindow(
+        tools,
         requested,
         async (value) => {
           // The tree and the pixels are independent reads of the same target;
@@ -3431,11 +3646,11 @@ export function createInteractionAttemptToolDefinitions(
           // spans several windows, so most adapters cannot photograph it; its
           // tree is then the whole observation instead of a failed read.
           const regionFrame = requested.region
-            ? fullFrameSizes.get(fullFrameKey(value.computerSessionId, value.targetId))
+            ? tools.fullFrameSizes.get(fullFrameKey(value.computerSessionId, value.targetId))
             : undefined;
-          const capture = input.transport
+          const capture = tools.input.transport
             .captureComputerTarget(
-              input.workspaceId,
+              tools.input.workspaceId,
               value.computerSessionId,
               value.targetId,
               {},
@@ -3447,8 +3662,8 @@ export function createInteractionAttemptToolDefinitions(
               (frame) => ({ frame, error: null as unknown }),
               (error: unknown) => ({ frame: null, error }),
             );
-          let observation = await input.transport.observeComputerTarget(
-            input.workspaceId,
+          let observation = await tools.input.transport.observeComputerTarget(
+            tools.input.workspaceId,
             value.computerSessionId,
             value.targetId,
           );
@@ -3466,8 +3681,8 @@ export function createInteractionAttemptToolDefinitions(
             throw error;
           }
           if (observation.target.targetGeneration !== frame.targetGeneration) {
-            observation = await input.transport.observeComputerTarget(
-              input.workspaceId,
+            observation = await tools.input.transport.observeComputerTarget(
+              tools.input.workspaceId,
               value.computerSessionId,
               value.targetId,
             );
@@ -3475,7 +3690,7 @@ export function createInteractionAttemptToolDefinitions(
           if (observation.target.targetGeneration !== frame.targetGeneration) {
             throw new Error("computer target changed while its visual observation was captured");
           }
-          rememberFullFrame(value.computerSessionId, value.targetId, frame);
+          rememberFullFrame(tools, value.computerSessionId, value.targetId, frame);
           // A server without zoom ignores the region and returns the full
           // screenshot; say so instead of presenting it as the zoom.
           const notZoomed = requested.region !== undefined && frame.region === undefined;
@@ -3512,8 +3727,11 @@ export function createInteractionAttemptToolDefinitions(
         true,
       ),
   });
+}
 
-  add({
+/** Clipboard, actions and the life of a computer. */
+function addComputerActTools(tools: InteractionToolContext): void {
+  add(tools, {
     name: "computer_clipboard",
     codemodePath: ["interaction", "computer", "clipboard"],
     title: "Read computer clipboard",
@@ -3525,13 +3743,17 @@ export function createInteractionAttemptToolDefinitions(
     idempotent: true,
     execute: async (value) =>
       await onComputer(
+        tools,
         value.computerSessionId,
         async ({ computerSessionId }) =>
-          await input.transport.readComputerClipboard(input.workspaceId, computerSessionId),
+          await tools.input.transport.readComputerClipboard(
+            tools.input.workspaceId,
+            computerSessionId,
+          ),
       ),
   });
 
-  add({
+  add(tools, {
     name: "computer_act",
     codemodePath: ["interaction", "computer", "act"],
     title: "Act in app or window",
@@ -3545,8 +3767,8 @@ export function createInteractionAttemptToolDefinitions(
     modelText: (receipt, context) => {
       const observation = receipt.observation;
       if (!observation || context.caller.kind !== "model") return computerActionText(receipt);
-      const base = computerSeen.get(seenComputerKey(observation));
-      rememberComputerReading(observation);
+      const base = tools.computerSeen.get(seenComputerKey(observation));
+      rememberComputerReading(tools, observation);
       const shown = base ? computerObservationDiff(base, observation) : null;
       if (shown) return computerActionText({ ...receipt, observation: shown });
       // A reading that stopped early cannot be shown as a diff, but it can
@@ -3559,6 +3781,7 @@ export function createInteractionAttemptToolDefinitions(
     },
     execute: async (requested, context) =>
       await onComputerWindow(
+        tools,
         requested,
         async (window) => {
           const value: ResolvedComputerActInput = {
@@ -3569,12 +3792,12 @@ export function createInteractionAttemptToolDefinitions(
           const action = value.action;
           if (action.type === "batch") {
             return await actInComputerBatch(
-              input.transport,
-              input.workspaceId,
+              tools.input.transport,
+              tools.input.workspaceId,
               value,
               action.actions,
               context.operationId,
-              () => supportsActionBatches(value.computerSessionId),
+              () => supportsActionBatches(tools, value.computerSessionId),
             );
           }
           // A launch acts on no window's contents, and an action that names the
@@ -3589,20 +3812,24 @@ export function createInteractionAttemptToolDefinitions(
               ? undefined
               : (value.expectedTargetGeneration ??
                 (
-                  await input.transport.listComputerTargets(
-                    input.workspaceId,
+                  await tools.input.transport.listComputerTargets(
+                    tools.input.workspaceId,
                     value.computerSessionId,
                   )
                 ).targets.find((target) => target.id === value.targetId)?.targetGeneration);
           if (listedGeneration !== undefined) {
-            return await input.transport.actInComputer(input.workspaceId, value.computerSessionId, {
-              operationId: context.operationId,
-              targetId: value.targetId,
-              expectedTargetGeneration: listedGeneration,
-              expectedObservationId: value.expectedObservationId ?? null,
-              expectedFrameId: null,
-              action,
-            });
+            return await tools.input.transport.actInComputer(
+              tools.input.workspaceId,
+              value.computerSessionId,
+              {
+                operationId: context.operationId,
+                targetId: value.targetId,
+                expectedTargetGeneration: listedGeneration,
+                expectedObservationId: value.expectedObservationId ?? null,
+                expectedFrameId: null,
+                action,
+              },
+            );
           }
           const current =
             value.expectedTargetGeneration !== undefined &&
@@ -3610,28 +3837,32 @@ export function createInteractionAttemptToolDefinitions(
               ? (value.expectedFrameId ?? action.frameId) != null
               : value.expectedObservationId != null)
               ? null
-              : await input.transport.observeComputerTarget(
-                  input.workspaceId,
+              : await tools.input.transport.observeComputerTarget(
+                  tools.input.workspaceId,
                   value.computerSessionId,
                   value.targetId,
                 );
-          return await input.transport.actInComputer(input.workspaceId, value.computerSessionId, {
-            operationId: context.operationId,
-            targetId: value.targetId,
-            expectedTargetGeneration:
-              value.expectedTargetGeneration ?? current!.target.targetGeneration,
-            expectedObservationId:
-              value.expectedObservationId === undefined
-                ? (current?.observationId ?? null)
-                : value.expectedObservationId,
-            expectedFrameId:
-              action.type === "pointer"
-                ? value.expectedFrameId === undefined
-                  ? action.frameId
-                  : value.expectedFrameId
-                : null,
-            action,
-          });
+          return await tools.input.transport.actInComputer(
+            tools.input.workspaceId,
+            value.computerSessionId,
+            {
+              operationId: context.operationId,
+              targetId: value.targetId,
+              expectedTargetGeneration:
+                value.expectedTargetGeneration ?? current!.target.targetGeneration,
+              expectedObservationId:
+                value.expectedObservationId === undefined
+                  ? (current?.observationId ?? null)
+                  : value.expectedObservationId,
+              expectedFrameId:
+                action.type === "pointer"
+                  ? value.expectedFrameId === undefined
+                    ? action.frameId
+                    : value.expectedFrameId
+                  : null,
+              action,
+            },
+          );
         },
         // The window an action opened, when the receipt says so: a batch
         // says it only when its last action completed.
@@ -3642,7 +3873,7 @@ export function createInteractionAttemptToolDefinitions(
       ),
   });
 
-  add({
+  add(tools, {
     name: "computer_lifecycle",
     codemodePath: ["interaction", "computer", "lifecycle"],
     title: "End computer",
@@ -3653,22 +3884,31 @@ export function createInteractionAttemptToolDefinitions(
     readOnly: false,
     idempotent: true,
     execute: async (value, context) =>
-      await withSessionHint("ComputerSession", value.computerSessionId, "required", async () => {
-        const ended = await input.transport.endComputerSession(
-          input.workspaceId,
-          value.computerSessionId,
-          { operationId: context.operationId },
-        );
-        currentComputer.forgetSession(value.computerSessionId);
-        return ended;
-      }),
+      await withSessionHint(
+        tools,
+        "ComputerSession",
+        value.computerSessionId,
+        "required",
+        async () => {
+          const ended = await tools.input.transport.endComputerSession(
+            tools.input.workspaceId,
+            value.computerSessionId,
+            { operationId: context.operationId },
+          );
+          tools.currentComputer.forgetSession(value.computerSessionId);
+          return ended;
+        },
+      ),
   });
+}
 
+/** The desktop tools a machine offers itself. */
+function addNativeComputerTools(tools: InteractionToolContext): void {
   if (
-    selected.has("computer_act") &&
-    selected.has("computer_open") &&
-    hasToolPermission(permissions, "sessions:control") &&
-    input.transport.callNativeComputerTool
+    tools.selected.has("computer_act") &&
+    tools.selected.has("computer_open") &&
+    hasToolPermission(tools.permissions, "sessions:control") &&
+    tools.input.transport.callNativeComputerTool
   ) {
     for (const tool of CUA_DESKTOP_TOOLS) {
       const variants = cuaDesktopToolVariants(tool.name);
@@ -3694,7 +3934,7 @@ export function createInteractionAttemptToolDefinitions(
       const outputSchema = variants.every((variant) => variant.outputSchema)
         ? nativeCuaSchema(variants.map((variant) => variant.outputSchema!))
         : undefined;
-      definitions.push({
+      tools.definitions.push({
         identity: { serverId: "interaction", toolName: "cua_" + tool.name },
         modelName: "interaction__cua_" + tool.name,
         codemodePath: ["interaction", "cua", tool.name],
@@ -3713,7 +3953,7 @@ export function createInteractionAttemptToolDefinitions(
           const { computerSessionId, ...args } = raw;
           let computer: ResolvedComputerSession;
           try {
-            computer = await currentComputer.session(
+            computer = await tools.currentComputer.session(
               z.string().uuid().optional().parse(computerSessionId),
             );
           } catch (error) {
@@ -3725,20 +3965,25 @@ export function createInteractionAttemptToolDefinitions(
           const id = computer.computerSessionId;
           let response: unknown;
           try {
-            response = await input.transport.callNativeComputerTool!(input.workspaceId, id, {
-              operationId: context.operationId,
-              tool: tool.name,
-              arguments: args,
-            });
-            currentComputer.use(id);
+            response = await tools.input.transport.callNativeComputerTool!(
+              tools.input.workspaceId,
+              id,
+              {
+                operationId: context.operationId,
+                tool: tool.name,
+                arguments: args,
+              },
+            );
+            tools.currentComputer.use(id);
           } catch (error) {
             if (isGoneBrowserError(error))
-              currentComputer.failed(computer, goneComputerPart(error));
+              tools.currentComputer.failed(computer, goneComputerPart(error));
             // The API refused the call before dispatching it (a retired or
             // ended ComputerSession, a missing permission, invalid
             // arguments): a definite failure the model can act on, not an
             // operation of unknown outcome or a failure worth retrying.
             const explained = await explainMissingSession(
+              tools,
               error,
               "ComputerSession",
               z.string().uuid().optional().parse(computerSessionId),
@@ -3781,7 +4026,37 @@ export function createInteractionAttemptToolDefinitions(
       });
     }
   }
-  return definitions;
+}
+
+export function createInteractionAttemptToolDefinitions(
+  input: CreateInteractionAttemptToolsInput,
+): AttemptToolDefinition[] {
+  const tools = new InteractionToolContext(input);
+
+  addDiscoveryTool(tools);
+
+  addBrowserOpenTool(tools);
+
+  addBrowserReadingTools(tools);
+
+  addBrowserActTool(tools);
+
+  addBrowserDataTools(tools);
+
+  addBrowserRecordTool(tools);
+
+  addBrowserSignInTools(tools);
+
+  addBrowserSessionTools(tools);
+
+  addComputerOpenTool(tools);
+
+  addComputerReadingTools(tools);
+
+  addComputerActTools(tools);
+
+  addNativeComputerTools(tools);
+  return tools.definitions;
 }
 
 /**
