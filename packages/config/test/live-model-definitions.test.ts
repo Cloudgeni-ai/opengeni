@@ -349,9 +349,9 @@ test("a catalog is stored without an empty definitions map, so older releases st
 });
 
 test("a catalog using no newer feature is stored exactly as the previous release stores it", async () => {
-  // Every section filled in; the expectation is what 21a1ecd0 (the release
-  // before live definitions) stores for this input. A new default anywhere in
-  // the document changes the stored shape and fails here.
+  // Every section filled in, Codex and capabilities included. The expectation
+  // is what 21a1ecd0 (the release before live definitions) stores for this
+  // input, so a new default anywhere in the document fails here.
   const fixtures = new URL("./fixtures/model-catalog-previous-release/", import.meta.url);
   const input = await Bun.file(new URL("input.json", fixtures)).json();
   const previous = await Bun.file(new URL("stored-by-21a1ecd0.json", fixtures)).json();

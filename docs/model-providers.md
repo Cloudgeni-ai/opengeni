@@ -1476,17 +1476,19 @@ window minus the output limit, so a new output limit alone doesn't move it.
   `bun run model-catalog:upsert`; running processes read the new document
   without a restart.
 
-  Releases before live definitions refuse a catalog that uses them: one with
-  the `modelDefinitions` key, or a registry model with `maxOutputTokens` or
-  `claude`. In database mode their API and worker readiness fails; in code
-  mode they refuse to boot. The upsert stores `modelDefinitions` only when it
-  defines at least one model, so a catalog that uses none of these stays
-  readable by them during a rolling deploy or after a rollback. Before rolling
-  back past live definitions, upsert the catalog without them; the upsert of
-  either release can do it, including after older pods have already become
-  unready. In code mode, remove them from `OPENGENI_MANAGED_MODELS_JSON` (a
-  Helm rollback restores the older values with the older image). Neither
-  rollback changes the database catalog.
+  Releases before live definitions refuse a database catalog that uses them:
+  one with the `modelDefinitions` key, or a registry model with
+  `maxOutputTokens` or `claude`. Their API and worker readiness then fails.
+  The upsert stores `modelDefinitions` only when it defines at least one
+  model, so a catalog that uses none of these stays readable by them during a
+  rolling deploy or after a rollback. Before rolling back past live
+  definitions, upsert the catalog without them; the upsert of either release
+  can do it, including after older pods have already become unready. A Helm
+  rollback does not change the database catalog. In code mode, those releases
+  refuse to boot with `modelDefinitions` in `OPENGENI_MANAGED_MODELS_JSON`, so
+  remove it before running an older image (a Helm rollback restores the
+  older values with the older image); they ignore registry `maxOutputTokens`
+  and `claude` in `OPENGENI_MODEL_PROVIDERS_JSON`.
 - **Organization and workspace custom models.** A custom model may carry its
   own `definition` (every field above except `pricing`):
   - create it with `definition` on
