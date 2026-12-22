@@ -1,5 +1,5 @@
 import { HEADLESS_SHELL_VERSION } from "./headless-shell";
-import type { BrowserCdpConnection } from "./cdp-driver";
+import type { BrowserCdpConnection } from "./cdp-driver/types";
 import type { BrowserProfileManifest } from "./state-artifact";
 
 /** Private memory-only adjunct to the authenticated profile archive. Never a

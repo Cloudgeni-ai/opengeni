@@ -31,12 +31,9 @@ import { createApp, type AppDependencies } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
 import { signSiteDbRequest } from "../src/site-sql/gateway";
-import {
-  dropSiteSqlDatabases,
-  siteSqlAudienceRefusal,
-  siteSqlLimits,
-  siteSqlTransport,
-} from "../src/site-sql/service";
+import { dropSiteSqlDatabases } from "../src/site-sql/manage";
+import { siteSqlAudienceRefusal, siteSqlTransport } from "../src/site-sql/access";
+import { siteSqlLimits } from "../src/site-sql/limits";
 
 const SECRET = "site-sql-gateway-secret-0123456789abcdef";
 const ORIGIN = "https://internal.sites.test";

@@ -15,7 +15,7 @@ import { codexPlanKey } from "@opengeni/codex";
 import type { SessionEvent } from "@opengeni/contracts";
 import { CODEX_PLAN_ENTITLEMENT_EXCLUSION_TTL_MS } from "./codex-plan-entitlement";
 import type { Database } from "./database";
-import { decodeSubscriptionQuota } from "./subscription-core-repository";
+import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 import {
   listSubscriptionCorePersonalConnectionRowsInTransaction,
   readSubscriptionCoreOrganizationPool,

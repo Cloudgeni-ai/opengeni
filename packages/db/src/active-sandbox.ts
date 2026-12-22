@@ -6,7 +6,7 @@ import {
   type Database,
 } from "./database";
 import { PersonalMachineAuthorityNotLiveError } from "./personal-machine-access";
-import { registerSessionWorkflowWakeInTransaction } from "./session-control";
+import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 
 // ---- the per-session active-sandbox pointer (epoch-fenced swap) -----------
 export type ActiveSandboxPointer = {

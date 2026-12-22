@@ -2,7 +2,7 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 
-import { ConnectionMetadata } from "./index";
+import { ConnectionMetadata } from "./connections/connections";
 import {
   ConnectorDocumentDestination,
   ConnectorDocumentDestinationSelection,

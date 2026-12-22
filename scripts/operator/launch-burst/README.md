@@ -21,7 +21,7 @@ clearance or authority to enroll humans or release prompts is established here.
   signup and normal name-only organization setup / Personal workspace. Database
   seeding, synthetic verification, admin keys, and setup invitation shortcuts are
   not reused.
-- `packages/config/src/index.ts` and `packages/core/src/default-session-model.ts`:
+- `packages/config/src/settings/model-serving-fields.ts` and `packages/core/src/default-session-model.ts`:
   actual `gpt-6-luna` credits default / `xhigh`, not an invented model alias.
 
 Every new file is in this subtree. The standalone `tsconfig.json` deliberately

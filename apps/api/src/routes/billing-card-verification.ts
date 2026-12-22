@@ -18,7 +18,7 @@ import {
 } from "@opengeni/db";
 import { agentActingAsPerson } from "../http/acting-person";
 import { parseRequestBody } from "../http/request-body";
-import { managedCookieHuman } from "./codex";
+import { managedCookieHuman } from "./codex/authority";
 import {
   billingReturnOrigins,
   checkoutReturnUrl,

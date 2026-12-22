@@ -18,7 +18,8 @@ import {
   type Database,
 } from "./database";
 import { connectionSubjectVisibility } from "./connection-metadata";
-import { getManagedUserProfilesByIds, getRig } from "./index";
+import { getRig } from "./rigs/rigs";
+import { getManagedUserProfilesByIds } from "./workspaces/people";
 import { listOrganizationMcpConnections } from "./mcp-oauth";
 import { getSessionCreator } from "./console-roles";
 import { findOrgAgentTestWorkspace, getOrgAgent } from "./organization-agents";

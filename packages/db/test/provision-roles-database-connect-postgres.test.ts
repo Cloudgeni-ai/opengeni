@@ -6,7 +6,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { createDb } from "../src/database";
 import { provisionRoles } from "../src/provision-roles";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 
 // A hardened managed PostgreSQL may revoke the default PUBLIC CONNECT on the
 // database. Every login role db:provision-roles sets up must then still be

@@ -10,7 +10,7 @@ import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { requestValidationError } from "../http/request-body";
-import { requireWorkspaceIntegrationAdministration } from "./connections";
+import { requireWorkspaceIntegrationAdministration } from "./connections/rules";
 import { authorizeOrganizationIntegrationAdministration } from "./organization-integration-policy";
 
 /**

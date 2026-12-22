@@ -21,7 +21,7 @@ import {
 } from "../src/routes/api-keys";
 import { registerWorkspaceRoutes } from "../src/routes/workspaces";
 import { registerOrganizationMembershipRoutes } from "../src/routes/organization-memberships";
-import { prepareWorkspaceToolGateway } from "../src/workspace-tool-gateway";
+import { prepareWorkspaceToolGateway } from "../src/workspace-tool-gateway/prepare";
 import { prepareExternalLinkTurnAdmission } from "../../../packages/core/src/application/external-link-work-admission";
 
 const accountId = "11111111-1111-4111-8111-111111111111";

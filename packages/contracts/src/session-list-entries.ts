@@ -1,4 +1,5 @@
-import type { Session, SessionListEntry } from "./index";
+import type { Session } from "./sessions/sessions";
+import type { SessionListEntry } from "./sessions/lists";
 import { sessionActivity } from "./session-activity";
 import {
   deriveAutomaticSessionTitlePreview,

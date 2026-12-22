@@ -31,7 +31,7 @@ import {
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { createScheduledTaskActivities } from "../../../apps/worker/src/activities/scheduled-tasks";
 import type { ActivityServices } from "../../../apps/worker/src/activities/types";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 import {
   beginExternalIdentityLink,
   confirmExternalIdentityLink,

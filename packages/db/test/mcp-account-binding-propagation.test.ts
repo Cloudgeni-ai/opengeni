@@ -195,15 +195,14 @@ function removeNode(source: string, predicate: (node: t.Node) => boolean): strin
 // through live delegation and transcript handoff.
 const sourceDirectory = new URL("../src/", import.meta.url);
 const domainModules = (await readdir(sourceDirectory, { recursive: true }))
-  .filter((name) => name.includes("/") && name.endsWith(".ts"))
+  // Table definitions name columns; they copy no authority.
+  .filter((name) => name.includes("/") && !name.startsWith("schema/") && name.endsWith(".ts"))
   .sort();
 
 for (const [label, filenames] of [
   ["domain modules", domainModules],
-  ["session-queue-commands.ts", ["session-queue-commands.ts"]],
   ["session-realtime.ts", ["session-realtime.ts"]],
   ["session-realtime-context.ts", ["session-realtime-context.ts"]],
-  ["session-realtime-ledger.ts", ["session-realtime-ledger.ts"]],
 ] as const) {
   test(`${label} never drops account bindings while copying accepted personal authority`, async () => {
     const missing: string[] = [];
@@ -255,14 +254,17 @@ test("both child outbox producers retain the helper snapshots and reject dropped
       node.key.type === "Identifier" &&
       node.key.name === "mcpAccountBindings",
   );
-  for (const filename of ["sessions/child-outbox.ts", "session-control.ts"]) {
+  for (const filename of ["sessions/child-outbox.ts", "session-control/cancellation.ts"]) {
     const source = await readFile(new URL(`../src/${filename}`, import.meta.url), "utf8");
     expect(childAuthorityErrors(source, helper)).toEqual([]);
     expect(childAuthorityErrors(source, withoutBindings)).toContain(
       "helper lost paired authority snapshots",
     );
   }
-  const source = await readFile(new URL("../src/session-control.ts", import.meta.url), "utf8");
+  const source = await readFile(
+    new URL("../src/session-control/cancellation.ts", import.meta.url),
+    "utf8",
+  );
   const withoutAuthority = removeNode(
     source,
     (node) =>
@@ -276,11 +278,9 @@ test("both child outbox producers retain the helper snapshots and reject dropped
 });
 
 test("account binding columns stay separate from personal delegation ownership", async () => {
-  const source = await readFile(new URL("../src/schema.ts", import.meta.url), "utf8");
-  const tree = t.parseSync("schema.ts", source);
-  expect(tree.errors).toEqual([]);
+  const directory = new URL("../src/schema/", import.meta.url);
   const columns: string[] = [];
-  walk(tree.program, (node) => {
+  const collect = (node: Parameters<Parameters<typeof walk>[1]>[0]) => {
     if (
       node.type === "CallExpression" &&
       node.callee.type === "Identifier" &&
@@ -294,8 +294,13 @@ test("account binding columns stay separate from personal delegation ownership",
       )
         columns.push(name.value);
     }
-  });
-  expect(columns).toEqual([
+  };
+  for (const file of await readdir(directory)) {
+    const tree = t.parseSync(file, await readFile(new URL(file, directory), "utf8"));
+    expect(tree.errors).toEqual([]);
+    walk(tree.program, collect);
+  }
+  expect(columns.sort()).toEqual([
     "initial_mcp_account_bindings",
     "mcp_account_bindings",
     "mcp_account_bindings",

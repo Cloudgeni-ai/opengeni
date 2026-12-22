@@ -152,7 +152,12 @@ export function SubscriptionPlans({
     }
   }
 
-  const price = current?.monthlyPriceMicros ?? null;
+  // A subscriber kept on an older price sees what they pay, not today's price,
+  // but only while the catalog was read for the plan shown (not before an
+  // upgrade the balance already reflects).
+  const subscribed =
+    plan && catalog?.plan?.key === plan.key ? (catalog.subscribedMonthlyPriceMicros ?? null) : null;
+  const price = subscribed ?? current?.monthlyPriceMicros ?? null;
   if (!catalog || !plan)
     return (
       <>
@@ -211,12 +216,21 @@ export function SubscriptionPlans({
             {catalog.plans.map((item) => {
               const action = subscriptionAction(plan, catalog.plans, item);
               const selected = item.key === plan.key;
+              const legacy =
+                selected && subscribed !== null && subscribed !== item.monthlyPriceMicros;
               return (
                 <PlanCard
                   key={item.key}
                   plan={item}
+                  priceMicros={legacy ? subscribed : undefined}
                   current={selected}
-                  note={item.freeCredit ? "For free-credit models. Eligible accounts only." : null}
+                  note={
+                    item.freeCredit
+                      ? "For free-credit models. Eligible accounts only."
+                      : legacy && item.monthlyPriceMicros !== null
+                        ? `Your price. New subscribers pay ${planPrice(item.monthlyPriceMicros)} / month.`
+                        : null
+                  }
                   action={
                     selected ? null : item.key === "enterprise" ? (
                       supportEmail ? (

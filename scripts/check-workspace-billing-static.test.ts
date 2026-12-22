@@ -15,7 +15,7 @@ async function findingsFor(file: string, source: string): Promise<Finding[]> {
 }
 
 describe("GitHub App webhook advertising guard", () => {
-  const manifestFile = "packages/github/src/index.ts";
+  const manifestFile = "packages/github/src/app-manifest.ts";
   const receiverPath = ["/v1", "webhooks", "github"].join("/");
   const manifest = `manifest.hook_attributes = { url: \`\${base}${receiverPath}\`, active: true };`;
   const baseVariable = `\${base}`;
@@ -164,7 +164,7 @@ describe("workspace and organization MCP route guard", () => {
     "apps/web/src/App.tsx",
     "apps/web/src/components/organization-access/organization-connected-agents.tsx",
     "apps/web/src/dev/ui-kit/sections/page-connected-agents.tsx",
-    "packages/sdk/src/client.ts",
+    "packages/sdk/src/client/organization-connectors.ts",
     "packages/sdk/src/site-browser-runtime.gen.ts",
     "scripts/public-api/surface.gen.json",
   ];

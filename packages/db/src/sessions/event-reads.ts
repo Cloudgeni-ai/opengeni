@@ -16,10 +16,8 @@ import {
   withWorkspaceSubjectRls,
 } from "../database";
 import { runIdempotentPersistenceTransaction } from "../persistence-errors";
-import {
-  lockWorkspaceInferenceControl,
-  mutateSessionControlInTransaction,
-} from "../session-control";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
+import { mutateSessionControlInTransaction } from "../session-control/session-mutation";
 import { normalizeEventLimit, normalizeEventSequence } from "./event-pages";
 import { mapEvent } from "./event-rows";
 

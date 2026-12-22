@@ -1,5 +1,5 @@
 import { withLegacySessionActivityRlsContext } from "./fixtures/legacy-session-activity";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { eq, sql } from "drizzle-orm";

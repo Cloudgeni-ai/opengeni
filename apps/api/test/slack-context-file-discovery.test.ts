@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import {
-  slackInvocationModelContext,
-  slackReactionTaskText,
-} from "../src/integrations/slack-interactions";
+import { slackInvocationModelContext } from "../src/integrations/slack-interactions/invocation-context";
+import { slackReactionTaskText } from "../src/integrations/slack-interactions/reactions";
 
 test("a design-system reply exposes the earlier PDF's exact Slack identity without claiming an import", () => {
   const prompt = slackInvocationModelContext(

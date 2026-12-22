@@ -51,6 +51,7 @@ import {
   createObservability,
   errorCauseAttributes,
   installCpuSamplingSignal,
+  installEventLoopBlockLog,
   logStartupDependencyRetry,
   traceClientCalls,
   traceFetch,
@@ -89,8 +90,8 @@ import { startAuthCalloutResponder } from "./sandbox/auth-callout";
 import { startHelloIngestion, startMetricsIngestion } from "./sandbox/metrics-ingestion";
 import { createAutomaticAgentUpdater } from "./sandbox/agent-update";
 import { createComputeDiskGrowth } from "./sandbox/compute-disk-growth";
-import { startTeamsBotPump } from "./integrations/teams-bot";
-import { startSlackInteractionPump } from "./integrations/slack-interactions";
+import { startTeamsBotPump } from "./integrations/teams-bot/pump";
+import { startSlackInteractionPump } from "./integrations/slack-interactions/pump";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
 import { startMemorySlackPublicationPump } from "./memory-slack-delivery";
 import {
@@ -103,7 +104,7 @@ import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
 import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
 import { startNativePushDispatchPump } from "./native-push-dispatch";
 import { startWorkspaceWebhookDispatchPump } from "./workspace-webhook-dispatch";
-import { startAppSyncPump } from "./app-sync/service";
+import { startAppSyncPump } from "./app-sync/run";
 import { startAppPackageExportSweepPump } from "./app-packages/exports";
 import {
   startEventIntakePrunePump,
@@ -913,6 +914,10 @@ if (import.meta.main) {
     // `kill -USR2 <pid>` samples the API for 30 s and logs where the event loop was busy.
     installCpuSamplingSignal({
       log: (message, attributes) => observability.info(message, attributes),
+    });
+    // A long block of the event loop is logged with the step that was running.
+    installEventLoopBlockLog({
+      log: (message, attributes) => observability.warn(message, attributes),
     });
     const api = await startApi({ settings, observability });
     installApiShutdownHandlers({

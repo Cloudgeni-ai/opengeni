@@ -5,7 +5,8 @@ import {
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceRls } from "../database";
-import { SessionControlConflictError, lockWorkspaceInferenceControl } from "../session-control";
+import { SessionControlConflictError } from "../session-control/errors";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { admitRequestedRepositories } from "../session-resource-removal";
 import type { NestedAgentDepthPolicySource, SessionCreateInput } from "./creation-input";
 

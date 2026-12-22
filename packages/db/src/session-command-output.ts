@@ -11,7 +11,7 @@ import {
 } from "@opengeni/vaults";
 import type { Database } from "./database";
 import { withSessionActivityRlsContext } from "./database";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
 import {

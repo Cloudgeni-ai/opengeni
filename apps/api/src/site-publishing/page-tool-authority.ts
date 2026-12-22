@@ -7,7 +7,7 @@ import {
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import type { WorkspaceSiteVersionResolver } from "../workspace-tool-gateway";
+import type { WorkspaceSiteVersionResolver } from "../workspace-tool-gateway/authorization";
 import type { SiteGatewayFields } from "./gateway-signature";
 import {
   requireServedSiteRuntimeHost,

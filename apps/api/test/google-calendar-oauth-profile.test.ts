@@ -2,10 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import { GOOGLE_CALENDAR_REST_MCP_TOOLS } from "@opengeni/runtime";
 import { applyGoogleConnectorSetupAvailability } from "@opengeni/core";
-import {
-  googleCalendarOAuthClientConfigured,
-  startMcpOAuth,
-} from "../src/integrations/oauth-client";
+import { googleCalendarOAuthClientConfigured } from "../src/integrations/oauth-client/client-registration";
+import { startMcpOAuth } from "../src/integrations/oauth-client/start";
 import {
   DEFAULT_OAUTH_PROFILE,
   OFFICIAL_GMAIL_MCP_URL,

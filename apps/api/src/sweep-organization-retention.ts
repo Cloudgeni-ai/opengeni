@@ -18,7 +18,7 @@ import type {
   OrganizationRetentionDeletionResult,
 } from "@opengeni/contracts";
 import { createObjectStorage } from "@opengeni/storage";
-import { dropSiteSqlDatabases } from "./site-sql/service";
+import { dropSiteSqlDatabases } from "./site-sql/manage";
 
 export type OrganizationRetentionSweepPorts = Readonly<{
   preview: (input: {

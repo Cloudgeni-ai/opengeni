@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { sessionListQuery } from "../src/routes/sessions";
+import { sessionListQuery } from "../src/routes/sessions/list-query";
 
 describe("session list sorting and archive query", () => {
   test("validates root totals and acknowledges attention as a page filter", () => {

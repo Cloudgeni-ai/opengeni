@@ -170,8 +170,10 @@ describe("manual schedule allowance attribution", () => {
   });
 
   test("MCP trigger uses the task revision authority and the resolved catalog before admission", async () => {
-    const source = await Bun.file(new URL("../src/mcp/server.ts", import.meta.url)).text();
-    const parsed = parseSync("server.ts", source);
+    const source = await Bun.file(
+      new URL("../src/mcp/scheduled-task-tools.ts", import.meta.url),
+    ).text();
+    const parsed = parseSync("scheduled-task-tools.ts", source);
     expect(parsed.errors).toEqual([]);
     const calls: Array<{ name: string; start: number; end: number }> = [];
     function visit(value: unknown): void {

@@ -19,10 +19,8 @@ import {
   replacePlanCreditPeriod,
   type DbClient,
 } from "../src";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 // Migration 1119: a revision-fenced cutoff on the signup receipt owner's
 // auth_users.created_at gates NEW Free periods only.

@@ -72,18 +72,16 @@ import {
   sessionAttemptPendingWritersSql,
   sessionPendingWriterAttemptIdsSql,
 } from "../session-attempt-writers";
-import {
-  SessionControlInvariantError,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
-  registerSessionTurnAttemptClaim,
-  serializeEffectiveSessionControl,
-} from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
+import { registerSessionTurnAttemptClaim } from "../session-control/attempts";
+import { serializeEffectiveSessionControl } from "../session-control/discovery-control";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import { sessionInputHoldTx } from "../session-input-hold";
 import { settleExpiredSessionRealtimeInTransaction } from "../session-realtime";
-import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger";
+import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger/delegation";
 import { SessionTurnAuthorityCopyError, insertSessionTurn } from "../session-turn-creation";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import {

@@ -131,6 +131,32 @@ describe("shared command read/wait backend", () => {
     expect(result).toMatchObject({ yielded: true, timedOut: false, terminal: false });
     expect(result.waitedMs).toBeLessThan(1_000);
   });
+  test("a shutting down process ends the wait with the current read, not an abort", async () => {
+    const drain = new AbortController();
+    let released = false;
+    const pending = readCommandWithWait({
+      commandId,
+      waitSeconds: 50,
+      drain: drain.signal,
+      isTerminal: async () => false,
+      read: async () => ({ terminal: false, chunks: [{ chunk: "partial" }] }),
+      subscribe: async () => () => {
+        released = true;
+      },
+    });
+    await Bun.sleep(20);
+    drain.abort();
+    const result = await pending;
+    expect(result).toMatchObject({
+      terminal: false,
+      timedOut: false,
+      aborted: false,
+      chunks: [{ chunk: "partial" }],
+    });
+    expect(result.yielded).toBeUndefined();
+    expect(result.waitedMs).toBeLessThan(1_000);
+    expect(released).toBe(true);
+  });
   test("abort releases the wait; bounds reject before reading", async () => {
     const abort = new AbortController();
     abort.abort();

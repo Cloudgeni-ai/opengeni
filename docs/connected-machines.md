@@ -1814,7 +1814,7 @@ plus root), never a match on the possibly localized command output, so the
 wording stays conditional. The original command output and exit code are kept,
 and managed sandboxes keep their raw reason. Opengeni never redirects those
 files to another host folder, so the cwd-relative `.opengeni/...` paths keep
-their meaning (`packages/runtime/src/index.ts`,
+their meaning (`packages/runtime/src/sandbox-setup/file-downloads.ts`,
 `explainConnectedMachineRootDownloadFailure`).
 
 `opengeni-agent run` is the explicit foreground alternative.
