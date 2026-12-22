@@ -106,9 +106,16 @@ export async function admitPromptModel<
     settings,
     model,
     turnExecutionPolicy,
-    /** Before the transaction that accepts the work. */
-    requireFunding: async (initiatingHumanSubjectId: string | null): Promise<void> => {
-      if (!fundedOnAcceptance) await requireLimit(deps, limit(initiatingHumanSubjectId));
+    /**
+     * Before the transaction that accepts the work, or inside it (`tx`) when
+     * that transaction already accepted other work this check must count.
+     */
+    requireFunding: async (
+      initiatingHumanSubjectId: string | null,
+      tx?: Database,
+    ): Promise<void> => {
+      if (!fundedOnAcceptance)
+        await requireLimit(tx ? { ...deps, db: tx } : deps, limit(initiatingHumanSubjectId));
     },
     /** Inside it, once the exact turn's authority is frozen; a refusal rolls the work back. */
     requireAcceptedFunding: async (
