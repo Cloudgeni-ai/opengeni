@@ -305,6 +305,7 @@ export async function claimSessionWorkForAttempt(
   input: ClaimSessionWorkForAttemptInput,
 ): Promise<ClaimSessionWorkForAttemptResult> {
   const { sessionId, workflowId } = input;
+  let triedTurnIds: string[] = [];
   return await retrySessionActivityRls(
     db,
     workspaceId,
@@ -312,6 +313,7 @@ export async function claimSessionWorkForAttempt(
       stage: "session_attempts.claim",
       eventTypes: ["session.turn.attempt_claimed"],
       maxAttempts: 3,
+      turnIds: () => triedTurnIds,
       // No organization-membership fence, not even shared: the claim never
       // takes that key (no trigger or function it reaches does since the
       // host-MCP authority writers were retired), so it cannot invert the
@@ -321,6 +323,7 @@ export async function claimSessionWorkForAttempt(
     },
     async (scopedDb) =>
       await withSessionActivitySavepoint(scopedDb, async (tx) => {
+        triedTurnIds = [];
         const deliverPendingUpdates = async (
           accountId: string,
           turnId: string,
@@ -1695,6 +1698,7 @@ export async function claimSessionWorkForAttempt(
           session,
           pendingAgentSteer?.id ?? null,
         );
+        triedTurnIds = queuedBatch.map((turn) => turn.id);
         const queuedTurnRow = queuedBatch.at(-1);
         for (const member of queuedBatch) {
           await goalSnapshotForAcceptedTurnInTransaction(tx as unknown as Database, member);

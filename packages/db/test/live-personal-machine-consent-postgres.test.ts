@@ -1684,6 +1684,7 @@ describe("messages from other people on a personal machine", () => {
         wakeRevision: peek.admissionWakeRevision!,
         reason: "personal_resource_grant_required",
         sqlState: "42501",
+        turnIds: [older.turnId],
       }),
     ).toMatchObject({ action: "blocked" });
     const waiting = await submitAs(f, session.id, f.member, "Member between", "steer");

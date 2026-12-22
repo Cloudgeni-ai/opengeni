@@ -575,16 +575,14 @@ export async function planInboxBatch(
 /**
  * Record that these queued Steers' claim was refused. The row version stays,
  * so the person's view of the message still sends, edits or removes it.
- * Returns whether any of them was not refused before.
  */
 export async function markSteersRefused(
   tx: Database,
   workspaceId: string,
   turnIds: string[],
-): Promise<boolean> {
-  if (turnIds.length === 0) return false;
+): Promise<void> {
   const turns = schema.sessionTurns;
-  const marked = await tx
+  await tx
     .update(turns)
     .set({
       metadata: sql`${turns.metadata} || jsonb_build_object(${CLAIM_REFUSAL_METADATA_KEY}::text, 'refused'::text)`,
@@ -602,9 +600,7 @@ export async function markSteersRefused(
         sql`${turns.metadata} ->> 'delivery' = 'steer'`,
         sql`not ${steerClaimRefusedSql()}`,
       ),
-    )
-    .returning({ id: turns.id });
-  return marked.length > 0;
+    );
 }
 
 /** The queued messages one claim takes, in the order the agent reads them. */

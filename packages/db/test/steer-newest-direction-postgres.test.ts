@@ -18,6 +18,7 @@ import {
   getSessionQueueSnapshot,
   getSessionTurn,
   hasPendingSteerForTurn,
+  isSessionEventPersistenceError,
   listOutstandingSessionSystemUpdates,
   mutateSessionControlInTransaction,
   peekSessionWork,
@@ -319,6 +320,31 @@ async function refuseClaims(chat: Chat) {
     end $$;
     create or replace trigger test_refuse_turn before insert on session_turn_attempts
       for each row execute function public.test_refuse_turn();`);
+  /** The claim fails. Returns the worker's record of it, which may repeat. */
+  const claimFails = async (
+    reason: Refusal = { reason: "database_claim_rejected", sqlState: "42501" },
+  ) => {
+    const peek = await peekSessionWork(client.db, chat.workspaceId, chat.sessionId, true);
+    if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("Not runnable");
+    const fence = peek.admissionFence;
+    const failure = await chat.claim().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (!isSessionEventPersistenceError(failure)) throw new Error("The claim was not refused");
+    const turnIds = failure.details.turnIds ?? [];
+    const attemptId = crypto.randomUUID();
+    return (attempt: string = attemptId) =>
+      blockSessionWorkBeforeAttemptClaim(client.db, chat.workspaceId, {
+        accountId: chat.accountId,
+        sessionId: chat.sessionId,
+        workflowId: `session-${chat.sessionId}`,
+        attemptId: attempt,
+        fence,
+        turnIds,
+        ...reason,
+      });
+  };
   return {
     refuse: async (turnId: string) => {
       await shared.admin`insert into public.test_refused_turns values (${turnId})`;
@@ -326,28 +352,13 @@ async function refuseClaims(chat: Chat) {
     restore: async () => {
       await shared.admin`delete from public.test_refused_turns`;
     },
+    claimFails,
     /** The claim fails, and the worker records the block. */
     claimIsRefused: async (
-      reason: Refusal = { reason: "database_claim_rejected", sqlState: "42501" },
+      reason?: Refusal,
       outcome: "blocked" | "stale" = "blocked",
-    ) => {
-      const peek = await peekSessionWork(client.db, chat.workspaceId, chat.sessionId, true);
-      if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("Not runnable");
-      let failure: unknown = null;
-      await chat.claim().catch((error: unknown) => {
-        failure = error;
-      });
-      expect(failure).not.toBeNull();
-      expect(
-        await blockSessionWorkBeforeAttemptClaim(client.db, chat.workspaceId, {
-          accountId: chat.accountId,
-          sessionId: chat.sessionId,
-          workflowId: `session-${chat.sessionId}`,
-          attemptId: crypto.randomUUID(),
-          fence: peek.admissionFence,
-          ...reason,
-        }),
-      ).toMatchObject({ action: outcome });
+    ): Promise<void> => {
+      expect(await (await claimFails(reason))()).toMatchObject({ action: outcome });
     },
   };
 }
@@ -669,6 +680,81 @@ describe("the newest Steer decides", () => {
       await expectIdle(chat, { id: newest, status: "completed" });
     },
   );
+
+  test.each(["one after the other", "at once"])(
+    "recording a refusal again, %s, leaves the newer Steer that nobody tried",
+    async (order) => {
+      const chat = await fixture();
+      const refusal = await refuseClaims(chat);
+      const refused = await chat.send("message-older", "steer", { kind: "voice" });
+      const newest = await chat.send("message-newer", "steer", { kind: "voice" });
+      await refusal.refuse(refused);
+      const record = await refusal.claimFails();
+      // Another claimer that tried the same turn records it too.
+      const otherClaimer = await refusal.claimFails();
+      const calls = [
+        () => record(),
+        () => record(),
+        () => record(crypto.randomUUID()),
+        () => otherClaimer(),
+      ];
+      const results = order === "at once" ? await Promise.all(calls.map((call) => call())) : [];
+      if (order !== "at once") for (const call of calls) results.push(await call());
+      expect(results).toEqual(calls.map(() => ({ action: "stale", events: [] })));
+      const rows = await shared.admin`select id, status, metadata->>'claimRefusal' as refusal
+        from session_turns where session_id = ${chat.sessionId} order by id`;
+      expect(new Map(rows.map((row) => [row.id, [row.status, row.refusal]]))).toEqual(
+        new Map([
+          [refused, ["queued", "refused"]],
+          [newest, ["queued", null]],
+        ]),
+      );
+      const session = await shared.admin`select admission_block, status from sessions
+        where id = ${chat.sessionId}`;
+      expect(session[0]).toMatchObject({ admission_block: null, status: "queued" });
+      expect(await chat.run()).toEqual([
+        { id: newest, model: "default-model", read: ["message-older", "message-newer"] },
+      ]);
+      // A late repeat changes nothing either.
+      expect((await record()).action).toBe("stale");
+      await expectIdle(chat, { id: newest, status: "completed" });
+    },
+  );
+
+  test("recording a refusal again while an Agent Steer waits leaves that one runnable", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const agentSteer = await callerAgent(chat);
+    const refused = await chat.send("message-older", "steer", { kind: "voice" });
+    await refusal.refuse(refused);
+    await agentSteer("newer instruction");
+    const record = await refusal.claimFails();
+    expect((await record()).action).toBe("stale");
+    expect((await record()).action).toBe("stale");
+    expect((await chat.claim())!.turn.source).toBe("system");
+  });
+
+  test("without the turns that failed, as from an earlier release's worker, no Steer is refused", async () => {
+    const chat = await fixture();
+    const refusal = await refuseClaims(chat);
+    const refused = await chat.send("message-older", "steer", { kind: "voice" });
+    await refusal.refuse(refused);
+    const peek = await peekSessionWork(client.db, chat.workspaceId, chat.sessionId, true);
+    if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("Not runnable");
+    const { action } = await blockSessionWorkBeforeAttemptClaim(client.db, chat.workspaceId, {
+      accountId: chat.accountId,
+      sessionId: chat.sessionId,
+      workflowId: `session-${chat.sessionId}`,
+      attemptId: crypto.randomUUID(),
+      fence: peek.admissionFence,
+      reason: "database_claim_rejected",
+      sqlState: "42501",
+    });
+    expect(action).toBe("blocked");
+    expect(
+      (await getSessionTurn(client.db, chat.workspaceId, refused))!.metadata,
+    ).not.toHaveProperty("claimRefusal");
+  });
 
   test("of three Steers waiting together, a refused middle one is read between the others", async () => {
     const chat = await fixture();

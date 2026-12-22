@@ -1642,7 +1642,8 @@ refused at claim (a grant is missing, its sender lost access) and carries
 `metadata.claimRefusal: "refused"`; reading a message needs none of what refused
 it. Their turns end `superseded` in the claim transaction, like any earlier
 Steer's. When a claim is refused while a newer Steer that can run already waits,
-the chat is not blocked: the workflow claims that one next
+the chat is not blocked: the workflow claims that one next. Only the turns the
+failed claim names are refused, so recording it again changes nothing
 (`blockSessionWorkBeforeAttemptClaim`). A message of either kind whose sender has
 provably left the workspace by then is not read. Proof is the organization's own
 record of them, giving no access here (`namedSubjectLeftWorkspace`); someone it
