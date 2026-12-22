@@ -125,12 +125,25 @@ accepted on the token alone, and so is their last message. A
 asked for `session.events.read` and the list scope on every call. People created
 with `asUser` have a membership and are checked live.
 
+The reach therefore outlasts the token. It continues after the token expires,
+also in turns nobody sends (goals, wake-ups), until one of these ends it: a later
+message of theirs in the chat with narrower permissions, the host's
+`SessionAuthorizationPort`, or switching `readChats` off. Deleting a workspace
+membership row doesn't end it for a host's own subject IDs (anything but `user:`
+and `external_user:`): without a row they are again vouched for by the token
+alone. Schedules don't carry it, because a run acts for nobody unless the
+schedule's owner has an identity here.
+
 `readChats` is for an agent without the session tools. It is refused while
 `subagents` is on, at creation and on later updates in either direction; an
-agent that has those tools uses `agentAccess`. Children never have it. An agent
-can't turn it on for its own session, not even with full access, nor for a child
-or a schedule. A person or the managing app can switch it on a running session
-with `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/agent`.
+agent that has those tools uses `agentAccess`. Children never have it. A person
+or the managing app can switch it on a running session with
+`PUT /v1/workspaces/:workspaceId/sessions/:sessionId/agent`.
+
+An agent can't switch it on for its own session, not even with full access, and
+can't give it to a child or a schedule with its own authority. With full access
+it acts as the person, so it can set `readChats` on other chats and schedules, as
+they can. The setting stays there after the full access ends.
 
 Memory selection is `workspace`, `user`, or `off`. User Memory uses the verified
 active-turn user. Children may only narrow the selection. New `session` Memory

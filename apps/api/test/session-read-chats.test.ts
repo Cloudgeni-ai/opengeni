@@ -1112,9 +1112,11 @@ describe("agent.readChats (real PostgreSQL, HTTP + first-party MCP)", () => {
       });
       return await response.text();
     };
-    expect(await switchOn(lookup.session.id)).toContain(
-      "an agent can't turn on readChats for its own session",
-    );
+    for (const id of [lookup.session.id, lookup.session.id.toUpperCase()]) {
+      const refused = await switchOn(id);
+      expect(refused).toContain("422");
+      expect(refused).toContain("an agent can't turn on readChats for its own session");
+    }
     expect(
       (await getSession(client.db, f.workspaceId, lookup.session.id))!.agent,
     ).not.toHaveProperty("readChats");
@@ -1351,6 +1353,40 @@ describe("agent.readChats (real PostgreSQL, HTTP + first-party MCP)", () => {
     await expect(call(agent.server, "session_events", { sessionId: hidden.id })).rejects.toThrow(
       DENIED,
     );
+
+    // As documented: their message keeps counting in turns nobody sends, a
+    // membership row decides only while it exists, and a schedule they save
+    // acts for nobody.
+    const serve = (attempt: Attempt) =>
+      buildOpenGeniMcpServer(f.deps, agentGrant(f, attempt, agent.tools));
+    await completeTurn(f, agent.attempt);
+    const goal = await goalContinuation(f, agent.attempt);
+    expect(await listed(serve(goal))).toEqual(ids(agent.session, chat));
+    await shared!.admin`insert into workspace_memberships
+      (account_id, workspace_id, subject_id, permissions) values
+      (${f.accountId}, ${f.workspaceId}, ${guest.person},
+       ${shared!.admin.json(["workspace:read"])})`;
+    expect(await listed(serve(goal))).toEqual(ids(agent.session));
+    await shared!.admin`delete from workspace_memberships
+      where workspace_id = ${f.workspaceId} and subject_id = ${guest.person}`;
+    expect(await listed(serve(goal))).toEqual(ids(agent.session, chat));
+    await completeTurn(f, goal);
+    const authorization = await personBearer(guest, guest.person, [
+      ...PERSON_PERMISSIONS,
+      "scheduled_tasks:manage",
+      "scheduled_tasks:run",
+    ]);
+    await scheduledRun(
+      f,
+      { authorization },
+      {
+        runMode: "existing_session",
+        targetSessionId: agent.session.id,
+        agentConfig: { prompt: "What is new?" },
+      },
+    );
+    const scheduled = await liveAttempt(f, agent.session.id);
+    expect(await listed(serve(scheduled))).toEqual(ids(agent.session));
   });
 
   test("an app's own users (asUser) read with their live membership", async () => {

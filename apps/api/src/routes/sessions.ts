@@ -4142,7 +4142,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     // Acting as the person, an agent still never opens their chats to itself.
     if (
       payload.agent.readChats &&
-      disconnectAuditActor(c, { subjectId: grant.subjectId, grant }).sessionId === sessionId
+      disconnectAuditActor(c, { subjectId: grant.subjectId, grant }).sessionId?.toLowerCase() ===
+        sessionId.toLowerCase()
     ) {
       throw new HTTPException(422, {
         message:

@@ -89,10 +89,10 @@ await og.asUser(user.id).createSession(workspaceId, {
 
 - It is for an agent without the session tools, so it is refused while `subagents` is on. `"all"` includes `subagents`, so switch that off as above. For an agent that keeps those tools, choose their reach with [`agentAccess`](/concepts/sessions).
 - Create sessions and send messages as the person (`asUser`, or a token for them) with the `sessions:read` permission. A turn started by an API key has no person, so the agent sees only its own chat.
-- With `asUser`, removing the person or their `sessions:read` stops it on the next call. If you only sign tokens for people and never add them to the workspace, Opengeni has nothing to check afterwards: what their last message's token allowed keeps counting in that chat.
+- With `asUser`, removing the person or their `sessions:read` stops it on the next call. If you only sign tokens for people and never add them to the workspace, Opengeni has nothing to check afterwards. What their last message's token allowed keeps counting in that chat after the token expires, also when the agent continues by itself for a goal or a wake-up. It ends when they send a message with narrower permissions, when your `SessionAuthorizationPort` refuses, or when you switch `readChats` off.
 - A schedule that starts a new chat for each run reads no other chats there until the person writes in it.
 - If you set `firstPartyMcpTools` or `firstPartyMcpPermissions` yourself, include both tools and `sessions:read`.
-- Your app can switch it on or off for a running session. The agent can't switch it on for itself, and child sessions never have it.
+- Your app can switch it on or off for a running session. The agent can't switch it on for itself, and child sessions never have it. An agent that a person gave full access acts as that person, so it can set it on their other chats and schedules.
 
 ## Title instructions
 
