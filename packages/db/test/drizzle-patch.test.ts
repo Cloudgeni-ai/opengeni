@@ -396,10 +396,10 @@ describe("what a definition fixes for good is worked out once", () => {
   });
 
   test("but never the text of an ordinary array, which may change", () => {
-    const text = ["x ", ""];
-    const build = () => db.execute(sql(text as unknown as TemplateStringsArray, 1)).getQuery();
+    const pieces = ["x ", ""];
+    const build = () => db.execute(sql(pieces as unknown as TemplateStringsArray, 1)).getQuery();
     expect(build()).toMatchObject({ sql: "x $1", params: [1] });
-    text[0] = "y ";
+    pieces[0] = "y ";
     expect(build()).toMatchObject({ sql: "y $1", params: [1] });
   });
 });
