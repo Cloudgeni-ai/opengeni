@@ -156,11 +156,15 @@ const PRIVATE_INDEX_STATUS_TRACE = "status.trace2";
 
 export type PrivateGitIndexLocation = { directory: string; identity: string };
 
+/** The temporary directory's path cannot be named in the receipt. */
+export const PRIVATE_INDEX_TEMP_UNSUPPORTED_EXIT = 74;
+
 /** Why a repository read ran without a private index (bounded labels). */
 export type PrivateGitIndexSkipReason =
   | "split_index"
   | "not_repository"
   | "interpreter_unavailable"
+  | "temp_unsupported"
   | "open_failed";
 
 /**
@@ -173,7 +177,7 @@ export type PrivateGitIndexSkipReason =
  */
 export function privateGitIndexOpenCommand(): string {
   const script = [
-    "import os, stat, sys",
+    "import os, re, stat, sys",
     "try:",
     "    ok = (sys.version_info >= (3, 5) and hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_DIRECTORY')",
     "        and os.open in os.supports_dir_fd and os.utime in os.supports_fd and os.mkdir in os.supports_dir_fd)",
@@ -182,6 +186,9 @@ export function privateGitIndexOpenCommand(): string {
     `if not ok: os._exit(${CAPTURE_READER_UNSUPPORTED_EXIT})`,
     "source = os.fsencode(sys.argv[1])",
     "root = os.path.realpath(os.environ.get('TMPDIR') or '/tmp')",
+    // Only a directory the caller can name back may be created: the receipt
+    // accepts these characters, and nothing is made that it would reject.
+    `if not re.fullmatch(r'(?:/[A-Za-z0-9._+-]+)+', root): os._exit(${PRIVATE_INDEX_TEMP_UNSUPPORTED_EXIT})`,
     "parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)",
     "name = 'opengeni-capture-index.' + os.urandom(12).hex()",
     "directory = None",

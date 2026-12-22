@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -348,6 +349,44 @@ describe("untracked snapshot — programs started per untracked file", () => {
 });
 
 describe("capture diagnostics parsing", () => {
+  test("a temporary directory the receipt cannot name gets no private index", async () => {
+    const root = temporary("opengeni-private-index-tmp-");
+    initRepo(root);
+    const parent = temporary("opengeni-private-index-parent-");
+    for (const name of ["my tmp", "jørgen", "plain"]) {
+      const spool = join(parent, name);
+      mkdirSync(spool);
+      const svc = new SandboxChannelAService({
+        workspaceRoot: root,
+        session: {
+          exec: async (args: { cmd: string }) => {
+            const child = Bun.spawn(["/bin/bash", "-c", args.cmd], {
+              cwd: root,
+              env: { ...process.env, TMPDIR: spool, PATH: SYSTEM_PATH },
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            const [stdout, stderr, exitCode] = await Promise.all([
+              new Response(child.stdout).text(),
+              new Response(child.stderr).text(),
+              child.exited,
+            ]);
+            return { stdout, stderr, exitCode };
+          },
+        },
+      });
+      const opened = await svc.openPrivateGitIndex("");
+      if (name === "plain") {
+        expect(opened.skipped).toBeNull();
+        expect(Object.isFrozen(opened.index?.location)).toBe(true);
+        expect(await svc.closePrivateGitIndex(opened.index!)).not.toBeNull();
+      } else {
+        expect(opened).toEqual({ index: null, skipped: "temp_unsupported" });
+      }
+      expect(readdirSync(spool)).toEqual([]);
+    }
+  }, 60_000);
+
   test("host pressure keeps only known numbers", () => {
     expect(
       parseHostPressure(

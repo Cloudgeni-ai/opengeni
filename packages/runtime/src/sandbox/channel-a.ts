@@ -26,6 +26,7 @@ import {
   GIT_UNTRACKED_CAPTURE_FRAME,
   parsePrivateGitIndexClose,
   parsePrivateGitIndexOpen,
+  PRIVATE_INDEX_TEMP_UNSUPPORTED_EXIT,
   privateGitIndexCloseCommand,
   privateGitIndexEnvironment,
   privateGitIndexOpenCommand,
@@ -3655,7 +3656,7 @@ export class SandboxChannelAService {
     if (result.exitCode === 0) {
       const location = parsePrivateGitIndexOpen(result.stdout);
       if (location) {
-        const index: PrivateGitIndex = Object.freeze({ location });
+        const index: PrivateGitIndex = Object.freeze({ location: Object.freeze({ ...location }) });
         this.privateIndexes.add(index);
         return { index, skipped: null };
       }
@@ -3668,6 +3669,8 @@ export class SandboxChannelAService {
         return { index: null, skipped: "not_repository" };
       case 73:
         return { index: null, skipped: "split_index" };
+      case PRIVATE_INDEX_TEMP_UNSUPPORTED_EXIT:
+        return { index: null, skipped: "temp_unsupported" };
       case 75:
       case 126:
       case 127:
