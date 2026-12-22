@@ -12,7 +12,7 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
 ALTER TABLE session_event_cursors
-  ADD COLUMN usage_settled_sequence integer NOT NULL DEFAULT 0;
+  ADD COLUMN IF NOT EXISTS usage_settled_sequence integer NOT NULL DEFAULT 0;
 
 COMMENT ON COLUMN session_event_cursors.usage_settled_sequence IS
   'Every model response up to this event sequence has its usage and credit ledger writes; 0 when no sweep has completed.';
