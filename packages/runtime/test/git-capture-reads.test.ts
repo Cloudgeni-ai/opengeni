@@ -635,7 +635,18 @@ describe("capture diagnostics parsing", () => {
     }
     expect(
       parseStatusTraceReport(
-        `{"trackedFiles": 80000.4, "statusRefreshMs": 1234.6, "statusTraced": true, "statusReadMs": "x", "path": "/secret"}`,
+        [
+          "",
+          `{"event":"data","sid":"a","category":"index","key":"read/cache_nr","value":"80000"}`,
+          `{"event":"data","sid":"a/b","category":"status","key":"count/untracked","value":"9"}`,
+          `{"event":"data","sid":"a","category":"status","key":"count/changed","value":"/secret"}`,
+          `{"event":"region_leave","sid":"a","category":"index","label":"refresh","t_rel":1.2346}`,
+          `{"event":"region_leave","sid":"a","category":"index","label":"refresh","t_rel":"1"}`,
+          `{"event":"region_leave","sid":"a/b","category":"index","label":"do_write_index","t_rel":0.001}`,
+          `{"event":"def_repo","sid":"a","worktree":"/secret"}`,
+          `{"event":"region_leave"`,
+          "",
+        ].join("\n"),
       ),
     ).toEqual({
       trackedFiles: 80000,
@@ -648,6 +659,11 @@ describe("capture diagnostics parsing", () => {
       statusUntrackedMs: null,
       statusIndexWritten: false,
     });
+    expect(
+      parseStatusTraceReport(
+        `\n{"event":"region_leave","sid":"a","category":"index","label":"do_write_index","t_rel":0.001}`,
+      )?.statusIndexWritten,
+    ).toBe(true);
     expect(parseStatusTraceReport("")).toBeNull();
     expect(parseStatusTraceReport("{")).toBeNull();
     expect(parsePrivateGitIndexClose("__OPENGENI_GIT_PRIVATE_INDEX_GONE_V1__\n")).toBe(true);
@@ -660,10 +676,7 @@ describe("capture diagnostics parsing", () => {
     const skip = "__OPENGENI_GIT_PRIVATE_INDEX_SKIP_V1__";
     const report = "__OPENGENI_GIT_PRIVATE_INDEX_REPORT_V1__";
     const status = "__OPENGENI_GIT_STATUS_REPO_V1__\0# branch.oid abc\0? a\0";
-    const ok = parseCaptureStatus(
-      Buffer.from(`${skip}user\0${status}${report}{"statusTraced": true}\0`),
-      name,
-    );
+    const ok = parseCaptureStatus(Buffer.from(`${skip}user\0${status}${report}\n\0`), name);
     expect(ok?.index).toBe("user");
     expect(ok?.unnamed).toBe(false);
     expect(ok?.status.toString()).toBe(status);

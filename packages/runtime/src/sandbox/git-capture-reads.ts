@@ -339,41 +339,9 @@ export type PrivateGitIndexReport = {
   statusIndexWritten: boolean | null;
 };
 
-// Reduces Git's trace2 events for one status (argv[1]) to numbers.
-const STATUS_TRACE_REDUCER = [
-  "import os, sys, json",
-  "REGIONS = {'index/do_read_index': 'statusReadMs', 'index/refresh': 'statusRefreshMs', 'status/worktrees': 'statusWorktreesMs', 'status/index': 'statusIndexMs', 'status/untracked': 'statusUntrackedMs'}",
-  "COUNTS = {'index/read/cache_nr': 'trackedFiles', 'status/count/untracked': 'untrackedFiles', 'status/count/changed': 'changedFiles'}",
-  "report = {'statusTraced': True}",
-  "fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
-  "try:",
-  "    data = os.read(fd, 4194304)",
-  "finally:",
-  "    os.close(fd)",
-  "for raw in data.split(b'\\n'):",
-  "    try:",
-  "        event = json.loads(raw.decode('utf-8'))",
-  "    except Exception:",
-  "        continue",
-  "    if not isinstance(event, dict): continue",
-  "    kind = event.get('event')",
-  "    top = '/' not in str(event.get('sid', ''))",
-  "    if kind == 'region_leave':",
-  "        key = str(event.get('category')) + '/' + str(event.get('label'))",
-  "        seconds = event.get('t_rel')",
-  "        if key in REGIONS and isinstance(seconds, (int, float)) and seconds >= 0:",
-  "            report[REGIONS[key]] = report.get(REGIONS[key], 0) + seconds * 1000.0",
-  "        if top and key == 'index/do_write_index': report['statusIndexWritten'] = True",
-  "    elif kind == 'data' and top:",
-  "        target = COUNTS.get(str(event.get('category')) + '/' + str(event.get('key')))",
-  "        if target is None: continue",
-  "        try:",
-  "            value = int(str(event.get('value')))",
-  "        except Exception:",
-  "            continue",
-  "        if value >= 0: report[target] = max(report.get(target, 0), value)",
-  `sys.stdout.write('${PRIVATE_INDEX_REPORT_FRAME}' + json.dumps(report, sort_keys=True))`,
-].join("\n");
+// Only these trace2 events are sent back (at most 1 MiB, without NULs); they
+// are reduced to numbers by parseStatusTraceReport.
+const STATUS_TRACE_FILTER = `grep -E '"event":"(region_leave|data)"' "$opengeni_trace" 2>/dev/null | tr -d '\\000' | head -c 1048576`;
 
 const PRIVATE_INDEX_SKIP_FRAME = "__OPENGENI_GIT_PRIVATE_INDEX_SKIP_V1__";
 const SKIP_LABELS = new Set<PrivateGitIndexSkipReason | "user">([
@@ -393,8 +361,9 @@ const SKIP_LABELS = new Set<PrivateGitIndexSkipReason | "user">([
  *      directory and status and the diffs use that copy, so the refresh
  *      happens once. Without a lock, status refreshes and saves the user's
  *      index exactly as before, so a stale index heals once.
- *   2. Status runs with Git's trace2 events written to a temporary file, which
- *      is reduced to numbers in the same operation and then removed.
+ *   2. Status runs with Git's trace2 events written to a temporary file; its
+ *      timing and count events are sent back and the file is removed. The
+ *      worker keeps only known numbers from them.
  *
  * Output records, each NUL-terminated: the private index receipt or a skip
  * label, then `statusCommand`'s own output, then the trace report frame
@@ -405,10 +374,8 @@ export function captureStatusCommand(name: string, statusCommand: string): strin
   const skip = (label: PrivateGitIndexSkipReason | "user") =>
     `opengeni_index=${quote(`${PRIVATE_INDEX_SKIP_FRAME}${label}`)}`;
   return [
-    `opengeni_capture_python=$(${CAPTURE_PYTHON_LOOKUP}) || opengeni_capture_python=""`,
-    'opengeni_trace=""',
     'opengeni_index_check=""',
-    'if [ -n "$opengeni_capture_python" ]; then opengeni_trace=$(mktemp "${TMPDIR:-/tmp}/opengeni-status-trace.XXXXXX" 2>/dev/null) || opengeni_trace=""; fi',
+    'opengeni_trace=$(mktemp "${TMPDIR:-/tmp}/opengeni-status-trace.XXXXXX" 2>/dev/null) || opengeni_trace=""',
     `if [ -n "$opengeni_trace" ]; then trap 'rm -f "$opengeni_trace"' EXIT; fi`,
     skip("user"),
     'opengeni_lock=$(git rev-parse --git-path index.lock 2>/dev/null) || opengeni_lock=""',
@@ -440,9 +407,9 @@ export function captureStatusCommand(name: string, statusCommand: string): strin
     `  ${statusCommand}`,
     ")",
     "opengeni_status=$?",
-    `opengeni_report=${quote(PRIVATE_INDEX_REPORT_FRAME)}`,
-    `if [ -n "$opengeni_trace" ]; then opengeni_report=$("$opengeni_capture_python" -I -S -c ${quote(STATUS_TRACE_REDUCER)} "$opengeni_trace" 2>/dev/null) || opengeni_report=${quote(PRIVATE_INDEX_REPORT_FRAME)}; fi`,
-    `printf '%s\\0' "$opengeni_report"`,
+    `printf '%s' ${quote(PRIVATE_INDEX_REPORT_FRAME)}`,
+    `if [ -n "$opengeni_trace" ] && [ -f "$opengeni_trace" ] && [ ! -h "$opengeni_trace" ]; then printf '\\n'; ${STATUS_TRACE_FILTER}; fi`,
+    "printf '\\0'",
     'exit "$opengeni_status"',
   ].join("\n");
 }
@@ -560,29 +527,59 @@ export function parsePrivateGitIndexClose(stdout: string): boolean {
     .some((line) => line === PRIVATE_INDEX_GONE_FRAME || line === PRIVATE_INDEX_REMOVED_FRAME);
 }
 
-/** Git's timings from the status trace, kept only as bounded numbers. */
-export function parseStatusTraceReport(json: string): PrivateGitIndexReport | null {
-  if (json === "") return null;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(json);
-  } catch {
-    return null;
+const TRACE_REGIONS: Record<string, (typeof REPORT_NUMBER_FIELDS)[number]> = {
+  "index/do_read_index": "statusReadMs",
+  "index/refresh": "statusRefreshMs",
+  "status/worktrees": "statusWorktreesMs",
+  "status/index": "statusIndexMs",
+  "status/untracked": "statusUntrackedMs",
+};
+const TRACE_COUNTS: Record<string, (typeof REPORT_NUMBER_FIELDS)[number]> = {
+  "index/read/cache_nr": "trackedFiles",
+  "status/count/untracked": "untrackedFiles",
+  "status/count/changed": "changedFiles",
+};
+
+/** Git's timings from the status trace events, kept only as bounded numbers
+ * for known regions and counts; nothing else in an event is read. `null`
+ * when status ran without a trace. */
+export function parseStatusTraceReport(trace: string): PrivateGitIndexReport | null {
+  if (!trace.startsWith("\n")) return null;
+  const totals: Partial<Record<(typeof REPORT_NUMBER_FIELDS)[number], number>> = {};
+  let written = false;
+  for (const line of trace.split("\n")) {
+    if (line === "") continue;
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!event || typeof event !== "object" || Array.isArray(event)) continue;
+    const record = event as Record<string, unknown>;
+    // Child processes (hooks, submodules) have a sid with a "/".
+    const top = typeof record.sid === "string" && !record.sid.includes("/");
+    if (record.event === "region_leave") {
+      const key = `${String(record.category)}/${String(record.label)}`;
+      const field = TRACE_REGIONS[key];
+      const seconds = record.t_rel;
+      if (field && typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) {
+        totals[field] = (totals[field] ?? 0) + seconds * 1000;
+      }
+      if (top && key === "index/do_write_index") written = true;
+    } else if (record.event === "data" && top) {
+      const field = TRACE_COUNTS[`${String(record.category)}/${String(record.key)}`];
+      const value = typeof record.value === "string" ? record.value : String(record.value);
+      if (field && /^\d{1,12}$/.test(value)) {
+        totals[field] = Math.max(totals[field] ?? 0, Number(value));
+      }
+    }
   }
-  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const report = Object.fromEntries(
     REPORT_NUMBER_FIELDS.map((field) => {
-      const value = record[field];
-      return [
-        field,
-        typeof value === "number" && Number.isFinite(value) && value >= 0 && value < 1e12
-          ? Math.round(value)
-          : null,
-      ];
+      const value = totals[field];
+      return [field, value !== undefined && value < 1e12 ? Math.round(value) : null];
     }),
   ) as Omit<PrivateGitIndexReport, "statusIndexWritten">;
-  return {
-    ...report,
-    statusIndexWritten: record.statusTraced === true ? record.statusIndexWritten === true : null,
-  };
+  return { ...report, statusIndexWritten: written };
 }
