@@ -39,7 +39,7 @@ and running it again writes nothing. If someone changes the agent at the same
 moment, it reads it again and retries. `agents disable <key>... --workspace
 <id>` removes only the named workspaces. Each agent prints one line: key,
 `added to`/`already in` (`removed from`/`not in` for disable, `would …` with
-`--dry-run`) and the workspaces. Options: `--dry-run` (doesn't check the
+`--dry-run`) and the workspaces (or the error). Options: `--dry-run` (doesn't check the
 workspace ids), `--json`. The exit code is 1 when any agent failed. A key
 limited to some workspaces sees and changes only those, so `disable` reports
 a workspace outside them as `not in`.

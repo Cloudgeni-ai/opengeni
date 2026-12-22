@@ -280,7 +280,7 @@ describe("opengeni agents disable", () => {
       stdout: `support\tnot in\t${CONSOLE}\n`,
       // A workspace-limited key doesn't see workspaces outside it, so "not in" may not be the whole story.
       stderr:
-        "note: a key limited to some workspaces can't see or remove workspaces outside them.\n",
+        "note: with a key limited to some workspaces, `not in` covers only the workspaces the key can see.\n",
     });
     expect(patches(api)).toHaveLength(0);
   });

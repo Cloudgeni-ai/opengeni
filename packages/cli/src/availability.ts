@@ -118,7 +118,7 @@ function writeFailure(
     ) {
       return failure(
         key,
-        `this key is limited to some workspaces and ${requested.length === 1 ? "workspace" : "one of the workspaces"} ${requested.join(", ")} ${requested.length === 1 ? "is" : "are"} outside them; use a key that covers ${requested.length === 1 ? "it" : "them"}.`,
+        `this key is limited to some workspaces and ${requested.length === 1 ? "workspace" : "at least one of the workspaces"} ${requested.join(", ")} is outside them; use a key that covers ${requested.length === 1 ? "it" : "them"}.`,
         error,
       );
     }
@@ -320,7 +320,7 @@ export async function runAvailability(
   ) {
     // The API hides workspaces outside a workspace-limited key, and keeps them on writes.
     out.stderr(
-      "note: a key limited to some workspaces can't see or remove workspaces outside them.\n",
+      "note: with a key limited to some workspaces, `not in` covers only the workspaces the key can see.\n",
     );
   }
   if (failed > 0)
