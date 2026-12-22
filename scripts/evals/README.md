@@ -54,7 +54,7 @@ spend limit never silently drops.
 | `--trials` | Runs of each case per arm. Default 3. |
 | `--cases` | `all`, or comma-separated ids or id prefixes. |
 | `--model`, `--effort` | Model and reasoning effort for every arm. Default: the arm's or the deployment's. |
-| `--max-usd` | Spend limit of one trial, set as the chat's usage limit. The run is refused before any chat when the server does not report session usage limits on, since it would not enforce the limit, and stops at the first chat the server refuses because the credential may not set one (a personal API key). |
+| `--max-usd` | Spend limit of one trial, set as the chat's usage limit. The run is refused before any chat when the server does not report session usage limits on, since it would not enforce the limit, and stops at the first create the server refuses because the credential may not set one (a personal API key), leaving that attempt to replay on resume. |
 | `--budget-usd` | Stops starting trials once the run's chats have cost this much, retried ones included, or while a chat's cost is not yet known. Checked before each chat starts, so running chats can go past it. Cost is what the deployment charged in Opengeni credits. A turn with no recorded price makes the cost unknown and also stops new trials; without prices, run without it and rely on `--max-usd`. |
 | `--concurrency` | Chats at once. Default 2. |
 | `--workspace` | Workspace id, instead of `OPENGENI_EVAL_WORKSPACE_ID`. |

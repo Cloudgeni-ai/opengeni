@@ -20,6 +20,7 @@ import {
   readRecords,
   regradeSuite,
   reportSuite,
+  limitGate,
   runSuite,
   runTrial,
   spentMicros,
@@ -708,7 +709,8 @@ describe("a chat the harness lost track of", () => {
     expect(new Set(refused.createKeys).size).toBe(2);
   });
 
-  test("a credential that may not set --max-usd stops the run at the first refusal", async () => {
+  test("a credential that may not set --max-usd is refused once and leaves the attempt open", async () => {
+    const capped = { ...options, usageLimitMicros: 1_000_000 };
     const refused = fakeApi({
       createError: () =>
         new HttpFailure(
@@ -722,14 +724,53 @@ describe("a chat the harness lost track of", () => {
           }),
         ),
     });
-    const dir = runDir(manifest(), []);
-    await expect(runSuite(plan(dir, refused.api, { trials: 3 }))).rejects.toThrow(
-      /usage limit \(--max-usd\): use a workspace or organization API key/,
-    );
+    const dir = runDir(null, []);
+    await expect(
+      runSuite(plan(dir, refused.api, { options: capped, trials: 3, concurrency: 2 })),
+    ).rejects.toThrow(/usage limit \(--max-usd\): use a workspace or organization API key/);
+    // One create was sent, not one per worker, and nothing was recorded.
     expect(refused.createKeys).toHaveLength(1);
-    expect(readRecords(join(dir, "results.jsonl"))).toMatchObject([
-      { settled: true, grade: { status: "harness_error" } },
-    ]);
+    expect(readRecords(join(dir, "results.jsonl"))).toEqual([]);
+
+    // With an allowed credential the same attempt is replayed before new ones.
+    const allowed = fakeApi({ events: () => finishedChat("hello", 1_000) });
+    await runSuite(plan(dir, allowed.api, { options: capped, trials: 3, concurrency: 2 }));
+    expect(allowed.createKeys[0]).toBe(refused.createKeys[0]);
+    expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(3);
+  });
+
+  test("capped creates wait for the first to be accepted, then run together", async () => {
+    const capped = { ...options, usageLimitMicros: 1_000_000 };
+    let firstAnswered = false;
+    let sentBeforeFirstAnswer = 0;
+    const api = fakeApi({
+      beforeCreate: async () => {
+        if (!firstAnswered) sentBeforeFirstAnswer += 1;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        firstAnswered = true;
+      },
+      events: () => finishedChat("hello", 1_000),
+    });
+    const dir = runDir(null, []);
+    await runSuite(plan(dir, api.api, { options: capped, trials: 3, concurrency: 3 }));
+    expect(sentBeforeFirstAnswer).toBe(1);
+    expect(readRecords(join(dir, "results.jsonl"))).toHaveLength(3);
+  });
+
+  test("a capped create with an unknown outcome lets the next one decide", async () => {
+    const gate = limitGate();
+    expect(await gate.enter()).toBe(true);
+    const second = gate.enter();
+    gate.leave("unknown");
+    expect(await second).toBe(true);
+    const third = gate.enter();
+    gate.leave("accepted");
+    expect(await third).toBe(false);
+    const refusedGate = limitGate();
+    await refusedGate.enter();
+    const waiting = refusedGate.enter();
+    refusedGate.leave(new Error("no"));
+    await expect(waiting).rejects.toThrow("no");
   });
 
   test("a harness error whose chat cannot be stopped is not retried", async () => {

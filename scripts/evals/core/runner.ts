@@ -280,7 +280,7 @@ export function lockRun(outDir: string): () => void {
 }
 
 const LIMIT_REFUSED =
-  "the server does not let this credential set a chat's usage limit (--max-usd)";
+  "the server does not let this credential set a chat's usage limit (--max-usd): use a workspace or organization API key or sign in as a person, not a personal API key";
 
 /**
  * Only a signed-in person or a workspace or organization API key may set a
@@ -315,6 +315,39 @@ export function readRecords(file: string): TrialRecord[] {
   return readJournal<TrialRecord>(file);
 }
 
+/**
+ * Holds every capped create until one is accepted, so a credential that may
+ * not set a usage limit is refused once, not once per worker. A create whose
+ * outcome is unknown proves nothing; the next one waiting tries instead.
+ */
+export function limitGate() {
+  let accepted = false;
+  let refused: Error | null = null;
+  let probe: Promise<void> | null = null;
+  let finish = () => {};
+  return {
+    /** Waits for its turn; true when this caller's create is the one that decides. */
+    async enter(): Promise<boolean> {
+      for (;;) {
+        if (refused) throw refused;
+        if (accepted) return false;
+        if (!probe) {
+          probe = new Promise((resolve) => (finish = resolve));
+          return true;
+        }
+        await probe;
+      }
+    },
+    leave(outcome: "accepted" | "unknown" | Error) {
+      if (outcome === "accepted") accepted = true;
+      else if (outcome instanceof Error) refused = outcome;
+      probe = null;
+      finish();
+    },
+  };
+}
+export type LimitGate = ReturnType<typeof limitGate>;
+
 export type RunContext = {
   api: OpengeniApi;
   workspaceId: string;
@@ -324,9 +357,16 @@ export type RunContext = {
   options: TrialOptions & { timeoutMs: number };
   /** How often a trial reads its chat; tests shorten it. */
   pollMs?: number;
+  /** Shared by a run's trials when they set a usage limit. */
+  limitGate?: LimitGate;
 };
 
-/** One trial: start the chat, watch it, grade what it left. Never throws. */
+/**
+ * One trial: start the chat, watch it, grade what it left. Throws only when
+ * the server refuses this credential a usage limit: nothing is recorded then,
+ * and the attempt stays open, so a resume with another credential replays
+ * the same create key before starting anything new.
+ */
 export async function runTrial<C extends EvalCase>(
   suite: Suite<C>,
   job: Job<C>,
@@ -356,6 +396,14 @@ export async function runTrial<C extends EvalCase>(
   }
   const chatUrl = (sessionId: string) =>
     `${appUrl}/workspaces/${workspaceId}/sessions/${sessionId}`;
+  // Entered after the attempt line, and left on every path from here, so a
+  // failed write never holds the other workers.
+  const gate = options.usageLimitMicros === null ? undefined : context.limitGate;
+  let deciding = (await gate?.enter()) ?? false;
+  const decide = (outcome: "accepted" | "unknown" | Error) => {
+    if (deciding) gate?.leave(outcome);
+    deciding = false;
+  };
   let sessionId: string | null = null;
   try {
     const session = await api.post<{ id: string }>(
@@ -370,6 +418,7 @@ export async function runTrial<C extends EvalCase>(
       ),
     );
     sessionId = session.id;
+    decide("accepted");
     // A replayed attempt whose watch already ended (the runner stopped before
     // recording it) keeps how it ended: watching the stopped chat again would
     // turn a timeout into a finished chat.
@@ -421,12 +470,15 @@ export async function runTrial<C extends EvalCase>(
       settled: settledChat !== null,
     };
   } catch (error) {
-    const message =
-      sessionId === null && limitRefused(error)
-        ? `${LIMIT_REFUSED}: use a workspace or organization API key or sign in as a person, not a personal API key`
-        : error instanceof Error
-          ? error.message
-          : String(error);
+    if (sessionId === null && limitRefused(error)) {
+      // Refused before the server looked the key up: no chat exists and the
+      // attempt stays open for a resume with an allowed credential.
+      const refused = new Error(LIMIT_REFUSED, { cause: error });
+      decide(refused);
+      throw refused;
+    }
+    decide("unknown");
+    const message = error instanceof Error ? error.message : String(error);
     // The chat may still be working; stop it so a retry does not run beside it,
     // and read what it spent.
     const settledChat =
@@ -739,6 +791,7 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
     caller,
     options: plan.options,
     ...(plan.pollMs === undefined ? {} : { pollMs: plan.pollMs }),
+    limitGate: limitGate(),
   };
   // Every chat counts, retried ones too: they spent whether or not they scored.
   let spent = spentMicros(records);
@@ -804,12 +857,6 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
       console.log(
         `[${finished}/${total}] ${record.caseId} ${record.arm} #${record.trial}: ${result} ${record.chatUrl ?? record.error ?? ""}`,
       );
-      // Every other trial would be refused the same way.
-      if (record.error?.startsWith(LIMIT_REFUSED)) {
-        fatal ??= { error: new Error(record.error) };
-        stopped ??= "after the usage limit was refused";
-        return;
-      }
     }
   };
   await runQueue(recovering);

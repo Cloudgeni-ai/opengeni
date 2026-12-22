@@ -167,9 +167,13 @@ attempt whose result line was cut is open again and replayed with its key.
 - `--max-usd` becomes each chat's usage limit, which the server enforces.
   The run is refused before any chat on a server that does not report
   session usage limits on. Only a signed-in person or a workspace or
-  organization API key may set a usage limit; when the server refuses one
-  (a personal API key), the run stops at that first refusal instead of
-  recording the same error for every trial.
+  organization API key may set a usage limit, so capped creates wait until
+  the first one is accepted before the workers run together. When the
+  server refuses the credential (a personal API key), the run stops at that
+  one create and records nothing for it: the server refused it before
+  looking the key up, so the attempt stays open and a resume with an allowed
+  credential replays the same key, which recovers a chat an earlier create
+  already started.
 
 `regrade` scores each record's own stored transcript again with the current
 grader, without new chats, so a grader fix never needs a rerun. The first arm
