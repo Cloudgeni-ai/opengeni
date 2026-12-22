@@ -10,6 +10,7 @@ import {
   CreateScheduledTaskRequest,
   UpdateScheduledTaskRequest,
   type McpPersonalConnectionDelegation,
+  type SandboxOs,
 } from "@opengeni/contracts";
 import { resolveFirstPartyMcpToolPolicy } from "@opengeni/config";
 import {
@@ -122,7 +123,7 @@ async function installConnectedMachine(
   bus: MemoryEventBus,
   input: {
     scope: "workspace" | "user" | "organization";
-    os?: "linux" | "macos" | "windows";
+    os?: SandboxOs;
     name?: string;
   },
 ) {
