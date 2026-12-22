@@ -546,11 +546,8 @@ export type {
   ExternalIdentityLinkPage,
   ExternalActorStatedMembership,
 } from "@opengeni/contracts/external-identities";
-export {
-  OpenGeniToolCallError,
-  OpenGeniToolReapprovalRequiredError,
-  OpenGeniToolsClient,
-} from "./tools";
+export { OpenGeniToolsClient } from "./tools";
+export { OpenGeniToolCallError, OpenGeniToolReapprovalRequiredError } from "./tool-readiness";
 export type {
   OpenGeniDynamicToolNamespace,
   OpenGeniDynamicToolNode,
