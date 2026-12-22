@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
 import { moduleSource, sourceUnit } from "../../../packages/testing/src/module-source";
 
 import {

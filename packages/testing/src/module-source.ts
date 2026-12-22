@@ -27,7 +27,9 @@ export function moduleFiles(name: string): { path: string; text: string }[] {
   if (entry.length + files.length === 0) throw new Error(`No module is at: ${name}`);
   const registered = entry
     .flatMap(({ text }) => [...text.matchAll(/^  .*\b(register\w+)\(/gmu)])
-    .flatMap(([, name]) => files.filter(({ text }) => text.includes(`export function ${name}(`)));
+    .flatMap(([, register]) =>
+      files.filter(({ text }) => text.includes(`export function ${register}(`)),
+    );
   return [...entry, ...new Set([...registered, ...files])];
 }
 

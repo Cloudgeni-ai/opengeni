@@ -2249,7 +2249,6 @@ test("a chat started with an agent is created with its agentId and icon", () => 
 });
 
 test("the new-chat page starts chats through the agent hooks, never an ordinary chat in an agent's place", async () => {
-  const { readFile } = await import("node:fs/promises");
   const source = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
   for (const wiring of [
     "useComposerAgent({",

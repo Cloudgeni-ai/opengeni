@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
 import { moduleSource } from "../../../packages/testing/src/module-source";
 
 // The web shell (context.tsx) composes the shared state machine (app-state.tsx).

@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
 import { moduleSource } from "../../../packages/testing/src/module-source";
 
 const routeSource = await Bun.file(`${import.meta.dir}/routes/org-settings.tsx`).text();
