@@ -1,7 +1,9 @@
 import { ChevronsDownUpIcon } from "lucide-react";
 import {
   type ComponentPropsWithoutRef,
+  type ForwardRefExoticComponent,
   type ReactElement,
+  type RefAttributes,
   forwardRef,
   useCallback,
   useEffect,
@@ -199,21 +201,28 @@ export function SessionGroupPaginationControl(
   );
 }
 
+type ShowLessContextMenuProps = Omit<
+  ComponentPropsWithoutRef<typeof ContextMenuTrigger>,
+  "asChild" | "disabled" | "children"
+> & {
+  onShowLess?: (() => void) | undefined;
+  // A Show more still loading would reopen the window this collapses.
+  disabled?: boolean | undefined;
+  children: ReactElement;
+};
+
 /**
  * Show less lives in a context menu (right-click, control-click or a touch
  * long-press) on a group's Show more control and header, so the list keeps a
  * single visible control. The menu is offered only when collapsing hides rows.
  * Props and ref from an outer `asChild` trigger (a tooltip) reach the child.
  */
-export const ShowLessContextMenu = /* @__PURE__ */ forwardRef<
-  HTMLElement,
-  Omit<ComponentPropsWithoutRef<typeof ContextMenuTrigger>, "asChild" | "disabled" | "children"> & {
-    onShowLess?: (() => void) | undefined;
-    // A Show more still loading would reopen the window this collapses.
-    disabled?: boolean | undefined;
-    children: ReactElement;
-  }
->(function ShowLessContextMenu({ onShowLess, disabled, children, ...triggerProps }, ref) {
+export const ShowLessContextMenu: ForwardRefExoticComponent<
+  ShowLessContextMenuProps & RefAttributes<HTMLElement>
+> = /* @__PURE__ */ forwardRef<HTMLElement, ShowLessContextMenuProps>(function ShowLessContextMenu(
+  { onShowLess, disabled, children, ...triggerProps },
+  ref,
+) {
   return (
     <ContextMenu>
       <ContextMenuTrigger

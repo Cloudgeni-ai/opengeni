@@ -39,7 +39,7 @@ export function useRailSessions({
   context: AppContextValue;
   activeSessionId: string | null;
   documentForeground: boolean;
-}) {
+}): { channelAuthoritySessions: Session[]; serverSessions: Session[]; allSessions: Session[] } {
   const { browseStatus, hierarchyMode } = browsing;
   const {
     sessions,

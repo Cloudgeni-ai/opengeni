@@ -165,7 +165,7 @@ export function useRouteSession({
     [events, sessionSeed],
   );
   const session = useMemo(
-    () =>
+    (): typeof sessionSeed =>
       sessionSeed
         ? {
             ...sessionSeed,

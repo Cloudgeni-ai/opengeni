@@ -7,6 +7,7 @@ import { useOpenGeniText } from "@opengeni/react/messages";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   PanResponder,
+  type PanResponderInstance,
   Platform,
   Pressable,
   ScrollView,
@@ -139,7 +140,10 @@ const FOLD_DRAG_PX = 24;
  * that direction, taken in the capture phase so the drag can start on a
  * button without pressing it.
  */
-export function useFoldDrag(direction: "up" | "down", onFold: () => void) {
+export function useFoldDrag(
+  direction: "up" | "down",
+  onFold: () => void,
+): PanResponderInstance["panHandlers"] {
   const latest = useRef(onFold);
   latest.current = onFold;
   return useMemo(() => {
