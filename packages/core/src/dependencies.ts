@@ -332,6 +332,12 @@ export type AppDependencies = {
    * Unset → probes use `db`, as before.
    */
   readinessDb?: Database;
+  /**
+   * Acknowledges the GitHub App's webhooks fast under load and records the
+   * rest in the background (createGitHubWebhookIntake). Without it every
+   * delivery is recorded while GitHub waits.
+   */
+  githubWebhookIntake?: import("./domain/event-triggers").GitHubWebhookIntake;
   /** The browser-state signing secret, or a ring whose first entry signs. */
   githubStateSecret?: VerificationSecrets;
   /**

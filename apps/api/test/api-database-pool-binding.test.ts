@@ -30,7 +30,7 @@ function calls(nodes: any[], name: string) {
   );
 }
 
-test("API binds the configured application pool, a dedicated readiness pool and RLS", () => {
+test("API binds the configured application pool, dedicated readiness and webhook pools and RLS", () => {
   const { text, nodes } = source("../src/index.ts");
   const dbCalls = calls(nodes, "createDb");
   expect(dbCalls).toHaveLength(1);
@@ -48,12 +48,20 @@ test("API binds the configured application pool, a dedicated readiness pool and 
   // Readiness reads on one connection of its own, never the shared pool its
   // probes judge (incident inc-prod-api-readiness-20261222).
   const dedicated = calls(nodes, "dedicatedDatabasePoolFor");
-  expect(dedicated).toHaveLength(1);
+  expect(dedicated).toHaveLength(2);
   expect(
     dedicated[0].arguments.slice(0, 2).map((arg: any) => text.slice(arg.start, arg.end)),
   ).toEqual(["dbClient.db", "1"]);
   expect(text.slice(dedicated[0].arguments[2].start, dedicated[0].arguments[2].end)).toContain(
     'observeDatabaseCredentialEvents("api-readiness", observability)',
+  );
+  // Kept GitHub deliveries are recorded on a small pool of their own, so a
+  // burst holds at most the inline limit of the shared pool.
+  expect(
+    dedicated[1].arguments.slice(0, 2).map((arg: any) => text.slice(arg.start, arg.end)),
+  ).toEqual(["dbClient.db", "GITHUB_WEBHOOK_PROCESS_CONCURRENCY + 1"]);
+  expect(text.slice(dedicated[1].arguments[2].start, dedicated[1].arguments[2].end)).toContain(
+    'observeDatabaseCredentialEvents("api-github-webhooks", observability)',
   );
   const poolObserver = options.properties.find(
     (property: any) => property.key?.name === "poolObserver",
