@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { API_SOURCE_FILES } from "../src/api-source-files";
 import { DATABASE_SOURCE_FILES } from "../src/database-source-files";
-import { failureDiagnostic } from "../src/failure-diagnostic";
+import {
+  DIAGNOSTIC_SOURCE_FILES,
+  failureDiagnostic,
+  fatalErrorLogCause,
+} from "../src/failure-diagnostic";
 import { createObservability } from "../src";
 
 const sentinel = "SECRET_CANARY_481FA";
@@ -224,4 +229,39 @@ test("the reviewed database sources are exactly the modules of the database doma
   const listed = DATABASE_SOURCE_FILES.filter((file) => file.split("/").length > 4);
   // Add a new module's path to packages/observability/src/database-source-files.ts.
   expect([...listed].sort()).toEqual(onDisk.sort());
+});
+
+test("the reviewed API sources include every module of the API's http and mcp folders", () => {
+  const directory = fileURLToPath(new URL("../../../apps/api/src/", import.meta.url));
+  const onDisk = ["http", "mcp"].flatMap((folder) =>
+    readdirSync(`${directory}${folder}`, { recursive: true, encoding: "utf8" })
+      .map((name) => name.replaceAll("\\", "/"))
+      .filter((name) => name.endsWith(".ts"))
+      .map((name) => `apps/api/src/${folder}/${name}`),
+  );
+  const listed = API_SOURCE_FILES.filter((file) => /^apps\/api\/src\/(?:http|mcp)\//.test(file));
+  // Add a new module's path to packages/observability/src/api-source-files.ts.
+  expect([...listed].sort()).toEqual(onDisk.sort());
+});
+
+test("every reviewed source file exists, so a moved module cannot silently drop out", () => {
+  const repo = fileURLToPath(new URL("../../../", import.meta.url));
+  const sources = DIAGNOSTIC_SOURCE_FILES.filter((file) => !file.includes("/dist/"));
+  expect(new Set(sources).size).toBe(sources.length);
+  expect(sources.filter((file) => !existsSync(`${repo}${file}`))).toEqual([]);
+});
+
+test("stack frames in modules split out of the API entry points keep their reviewed source", () => {
+  const error = new Error(sentinel);
+  error.stack = [
+    `Error: ${sentinel}`,
+    "    at handler (/srv/opengeni/apps/api/src/http/request-errors.ts:12:3)",
+    "    at tool (/srv/opengeni/apps/api/src/mcp/goal-tools.ts:34:5)",
+    "    at route (/srv/opengeni/apps/api/src/routes/workspace-mcp.ts:56:7)",
+  ].join("\n");
+  expect(fatalErrorLogCause(error, new Map()).frames).toEqual([
+    "apps/api/src/http/request-errors.ts:12:3",
+    "apps/api/src/mcp/goal-tools.ts:34:5",
+    "apps/api/src/routes/workspace-mcp.ts:56:7",
+  ]);
 });
