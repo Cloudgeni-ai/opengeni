@@ -245,33 +245,34 @@ export type ControllerFailureContext = {
   kind: "unexpected" | "driver_failed";
 };
 
-export class BrowserControlServer {
+/** The sessions a control server serves, who may use them and the locks around their life cycle. @internal */
+abstract class ControlServerState {
   readonly hostname: string;
   readonly port: number;
   readonly url: string;
-  private readonly supervisor: BrowserSupervisor;
-  private readonly computerSupervisor: ComputerSupervisor | undefined;
-  private readonly adminDigest: Buffer;
-  private readonly allowedOrigins: Set<string>;
-  private readonly browserExecutablePath: string | undefined;
-  private readonly closeSupervisorOnStop: boolean;
-  private readonly onUnexpectedError:
+  protected readonly supervisor: BrowserSupervisor;
+  protected readonly computerSupervisor: ComputerSupervisor | undefined;
+  protected readonly adminDigest: Buffer;
+  protected readonly allowedOrigins: Set<string>;
+  protected readonly browserExecutablePath: string | undefined;
+  protected readonly closeSupervisorOnStop: boolean;
+  protected readonly onUnexpectedError:
     | ((error: unknown, context: ControllerFailureContext) => void)
     | undefined;
-  private readonly authorities = new Map<string, SessionAuthority>();
-  private readonly computerAuthorities = new Map<string, ComputerSessionAuthority>();
-  private readonly lifecycleTails = new Map<string, Promise<void>>();
-  private readonly sockets = new Set<BrowserSocket>();
-  private readonly server: BrowserServer;
-  private stopPromise: Promise<void> | null = null;
-  private stopping = false;
-  private activeRequests = 0;
-  private settleRequests: (() => void) | null = null;
-  private updateOperation: string | null = null;
-  private readonly producers = new Set<Promise<void>>();
-  private unsettledProducer = false;
+  protected readonly authorities = new Map<string, SessionAuthority>();
+  protected readonly computerAuthorities = new Map<string, ComputerSessionAuthority>();
+  protected readonly lifecycleTails = new Map<string, Promise<void>>();
+  protected readonly sockets = new Set<BrowserSocket>();
+  protected readonly server: BrowserServer;
+  protected stopPromise: Promise<void> | null = null;
+  protected stopping = false;
+  protected activeRequests = 0;
+  protected settleRequests: (() => void) | null = null;
+  protected updateOperation: string | null = null;
+  protected readonly producers = new Set<Promise<void>>();
+  protected unsettledProducer = false;
 
-  private constructor(options: BrowserControlServerOptions) {
+  protected constructor(options: BrowserControlServerOptions) {
     this.supervisor = options.supervisor;
     this.computerSupervisor = options.computerSupervisor;
     this.adminDigest = tokenDigest(requireToken(options.adminToken, "admin token"));
@@ -316,6 +317,1301 @@ export class BrowserControlServer {
     this.url = `http://${formatHost(address)}:${this.port}`;
   }
 
+  protected runtimeIdle(): boolean {
+    return this.updateBlockers().length === 0;
+  }
+
+  /** Logs each failed attempt of a read route that browserReadResponse
+   * answers itself, since those failures never reach the request handler's
+   * own report. They come from the driver, so its message head is kept. */
+  protected readFailureReporter(request: Request): (error: unknown) => void {
+    return (error) => {
+      try {
+        this.onUnexpectedError?.(error, {
+          method: request.method,
+          pathname: new URL(request.url).pathname,
+          kind: "driver_failed",
+        });
+      } catch {
+        // Diagnostics must never alter the controller response contract.
+      }
+    };
+  }
+
+  protected updateBlockers(): UpdateBlocker[] {
+    const blockers = [
+      ...this.supervisor.updateBlockers(),
+      ...(this.computerSupervisor?.updateBlockers() ?? []),
+    ];
+    if (this.unsettledProducer) blockers.push({ kind: "controller_cleanup", count: 1 });
+    const requests = Math.max(this.activeRequests, this.server.pendingRequests) - 1;
+    if (requests > 0) blockers.push({ kind: "controller_request", count: requests });
+    if (this.lifecycleTails.size)
+      blockers.push({ kind: "controller_lifecycle", count: this.lifecycleTails.size });
+    if (this.sockets.size) blockers.push({ kind: "controller_stream", count: this.sockets.size });
+    if (this.producers.size)
+      blockers.push({ kind: "controller_producer", count: this.producers.size });
+    return blockers;
+  }
+
+  /** Idle with no browser or computer session at all, retained or not: the
+   * controller holds nothing, so its parent may stop it to reclaim memory and
+   * start a fresh one when the next session needs it. */
+  protected runtimeEmpty(): boolean {
+    return (
+      this.runtimeIdle() &&
+      this.supervisor.isEmpty() &&
+      (this.computerSupervisor?.isEmpty() ?? true)
+    );
+  }
+
+  protected retainProducer(work: Promise<void>): void {
+    this.producers.add(work);
+    void work
+      .catch(() => {
+        this.unsettledProducer = true;
+      })
+      .finally(() => {
+        this.producers.delete(work);
+      });
+  }
+
+  protected requireComputerSupervisor(): ComputerSupervisor {
+    if (!this.computerSupervisor) {
+      throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
+    }
+    return this.computerSupervisor;
+  }
+
+  protected async addAllowedOrigins(request: Request): Promise<Response> {
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, ["origins"]);
+    if (
+      !Array.isArray(body.origins) ||
+      body.origins.length === 0 ||
+      body.origins.length > MAX_ALLOWED_ORIGINS
+    ) {
+      throw new ProtocolError("invalid_action", "origin list size is invalid", 400);
+    }
+    const origins = body.origins.map((value) => parseOrigin(value));
+    const combined = new Set([...this.allowedOrigins, ...origins]);
+    if (combined.size > MAX_ALLOWED_ORIGINS) {
+      throw new ProtocolError("resource_unavailable", "allowed origin capacity is exhausted", 503);
+    }
+    for (const origin of origins) this.allowedOrigins.add(origin);
+    return success({ origins: [...this.allowedOrigins].sort() });
+  }
+
+  protected closeSocket(socket: BrowserSocket, code: number, reason: string): void {
+    this.onSocketClose(socket);
+    socket.close(code, reason);
+  }
+
+  protected requireAdmin(request: Request): void {
+    const token = bearerToken(request);
+    if (!token || !sameDigest(tokenDigest(token), this.adminDigest)) {
+      throw new ProtocolError("permission_denied", "admin authorization is required", 401);
+    }
+  }
+
+  protected requireSession(
+    request: Request,
+    browserSessionId: string,
+    control: boolean,
+  ): SessionAuthority {
+    const token = bearerToken(request);
+    if (!token) {
+      throw new ProtocolError("permission_denied", "session authorization is required", 401);
+    }
+    return this.authorizeToken(browserSessionId, token, control).authority;
+  }
+
+  protected requireComputerSession(
+    request: Request,
+    computerSessionId: string,
+    control: boolean,
+  ): ComputerSessionAuthority {
+    const token = bearerToken(request);
+    if (!token) {
+      throw new ProtocolError("permission_denied", "session authorization is required", 401);
+    }
+    return this.authorizeComputerToken(computerSessionId, token, control).authority;
+  }
+
+  protected authorizeToken(
+    browserSessionId: string,
+    token: string,
+    control: boolean,
+    allowViewGrant = false,
+  ): SessionAuthorization {
+    const authority = this.authorities.get(browserSessionId);
+    const digest = tokenDigest(token);
+    if (!authority) {
+      throw new ProtocolError("permission_denied", "session authorization is invalid", 401);
+    }
+    if (
+      sameDigest(digest, authority.controlDigest) ||
+      (!control && sameDigest(digest, authority.viewDigest))
+    ) {
+      return { authority, kind: "session" };
+    }
+    if (!control && allowViewGrant) {
+      this.pruneViewGrants(authority);
+      for (const grant of authority.viewGrants.values()) {
+        if (sameDigest(digest, grant.digest)) return { authority, kind: "grant", grant };
+      }
+    }
+    throw new ProtocolError("permission_denied", "session authorization is invalid", 401);
+  }
+
+  protected authorizeComputerToken(
+    computerSessionId: string,
+    token: string,
+    control: boolean,
+    allowViewGrant = false,
+  ): ComputerSessionAuthorization {
+    const authority = this.computerAuthorities.get(computerSessionId);
+    const digest = tokenDigest(token);
+    if (!authority) {
+      throw new ProtocolError("permission_denied", "session authorization is invalid", 401);
+    }
+    if (
+      sameDigest(digest, authority.controlDigest) ||
+      (!control && sameDigest(digest, authority.viewDigest))
+    ) {
+      return { authority, kind: "session" };
+    }
+    if (!control && allowViewGrant) {
+      this.pruneViewGrants(authority);
+      for (const grant of authority.viewGrants.values()) {
+        if (sameDigest(digest, grant.digest)) return { authority, kind: "grant", grant };
+      }
+    }
+    throw new ProtocolError("permission_denied", "session authorization is invalid", 401);
+  }
+
+  protected pruneViewGrants(authority: { viewGrants: Map<string, ViewGrant> }): void {
+    const now = Date.now();
+    for (const [grantId, grant] of authority.viewGrants) {
+      if (grant.expiresAtMs <= now) authority.viewGrants.delete(grantId);
+    }
+  }
+
+  protected closeSessionSockets(browserSessionId: string, code: number, reason: string): void {
+    this.closeResourceSockets("browser", browserSessionId, code, reason);
+  }
+
+  protected closeResourceSockets(
+    kind: "browser" | "computer",
+    resourceId: string,
+    code: number,
+    reason: string,
+  ): void {
+    for (const socket of [...this.sockets]) {
+      const matches =
+        (socket.data.kind === kind ||
+          (kind === "computer" && socket.data.kind === "computer_rfb")) &&
+        (socket.data.kind === "browser"
+          ? socket.data.reference.browserSessionId === resourceId
+          : socket.data.reference.computerSessionId === resourceId);
+      if (matches) {
+        this.closeSocket(socket, code, reason);
+      }
+    }
+  }
+
+  protected async withLifecycleLock<T>(
+    browserSessionId: string,
+    callback: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.lifecycleTails.get(browserSessionId) ?? Promise.resolve();
+    const result = previous.then(callback, callback);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.lifecycleTails.set(browserSessionId, tail);
+    try {
+      return await result;
+    } finally {
+      if (this.lifecycleTails.get(browserSessionId) === tail) {
+        this.lifecycleTails.delete(browserSessionId);
+      }
+    }
+  }
+
+  protected preflight(request: Request): Response {
+    if (!request.headers.get("access-control-request-method")) {
+      throw new ProtocolError("invalid_action", "invalid preflight request", 400);
+    }
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-headers": "authorization, content-type",
+        "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+        "access-control-max-age": "600",
+      },
+    });
+  }
+
+  protected withCors(response: Response, origin: string | null): Response {
+    response.headers.set("cache-control", response.headers.get("cache-control") ?? "no-store");
+    response.headers.set("x-content-type-options", "nosniff");
+    if (origin) {
+      response.headers.set("access-control-allow-origin", origin);
+      response.headers.append("vary", "Origin");
+    }
+    return response;
+  }
+  protected abstract handleFetch(
+    request: Request,
+    server: BrowserServer,
+  ): Promise<Response | undefined>;
+  protected abstract onSocketOpen(socket: BrowserSocket): void;
+  protected abstract onSocketMessage(socket: BrowserSocket, message: string | Buffer): void;
+  protected abstract onSocketClose(socket: BrowserSocket): void;
+}
+
+/** Live frames and remote-screen connections. @internal */
+abstract class ControlServerSockets extends ControlServerState {
+  protected upgradeFrames(
+    request: Request,
+    server: BrowserServer,
+    browserSessionId: string,
+    targetId: string,
+    url: URL,
+  ): Response | undefined {
+    const protocols = (request.headers.get("sec-websocket-protocol") ?? "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (!protocols.includes(BROWSER_CONTROL_WEBSOCKET_PROTOCOL)) {
+      throw new ProtocolError("invalid_action", "browser frame protocol is required", 426);
+    }
+    const bearerProtocols = protocols.filter((value) =>
+      value.startsWith(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX),
+    );
+    if (bearerProtocols.length !== 1) {
+      throw new ProtocolError("permission_denied", "frame stream authorization is required", 401);
+    }
+    const token = requireToken(
+      bearerProtocols[0]!.slice(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX.length),
+      "frame stream token",
+    );
+    const authorization = this.authorizeToken(browserSessionId, token, false, true);
+    const authority = authorization.authority;
+    const options: BrowserFrameStreamOptions = {
+      ...(url.searchParams.has("format")
+        ? { format: parseImageFormat(url.searchParams.get("format")) }
+        : {}),
+      ...(url.searchParams.has("quality")
+        ? {
+            quality: parseInteger(url.searchParams.get("quality"), "quality", 1, 100),
+          }
+        : {}),
+      ...(url.searchParams.has("maxWidth")
+        ? {
+            maxWidth: parseInteger(url.searchParams.get("maxWidth"), "maxWidth", 1, 4_096),
+          }
+        : {}),
+      ...(url.searchParams.has("maxHeight")
+        ? {
+            maxHeight: parseInteger(url.searchParams.get("maxHeight"), "maxHeight", 1, 4_096),
+          }
+        : {}),
+      ...(url.searchParams.has("everyNthFrame")
+        ? {
+            everyNthFrame: parseInteger(
+              url.searchParams.get("everyNthFrame"),
+              "everyNthFrame",
+              1,
+              60,
+            ),
+          }
+        : {}),
+    };
+    const upgraded = server.upgrade(request, {
+      data: {
+        kind: "browser",
+        reference: binding(authority),
+        authorization:
+          authorization.kind === "session"
+            ? { kind: "session", tokenGeneration: authority.tokenGeneration }
+            : {
+                kind: "grant",
+                grantId: authorization.grant.id,
+                expiresAtMs: authorization.grant.expiresAtMs,
+              },
+        targetId: requireOpaqueId(targetId, "target id"),
+        options,
+        subscription: null,
+        expiryTimer: null,
+        closed: false,
+        openedAt: Date.now(),
+        framesSent: 0,
+        lastSentAt: null,
+      },
+      headers: { "sec-websocket-protocol": BROWSER_CONTROL_WEBSOCKET_PROTOCOL },
+    });
+    if (!upgraded) {
+      throw new ProtocolError("resource_unavailable", "frame stream upgrade failed", 503, true);
+    }
+    return undefined;
+  }
+
+  protected upgradeComputerFrames(
+    request: Request,
+    server: BrowserServer,
+    computerSessionId: string,
+    targetId: string,
+    url: URL,
+  ): Response | undefined {
+    const protocols = (request.headers.get("sec-websocket-protocol") ?? "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (!protocols.includes(COMPUTER_CONTROL_WEBSOCKET_PROTOCOL)) {
+      throw new ProtocolError("invalid_action", "computer frame protocol is required", 426);
+    }
+    const bearerProtocols = protocols.filter((value) =>
+      value.startsWith(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX),
+    );
+    if (bearerProtocols.length !== 1) {
+      throw new ProtocolError("permission_denied", "frame stream authorization is required", 401);
+    }
+    const token = requireToken(
+      bearerProtocols[0]!.slice(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX.length),
+      "frame stream token",
+    );
+    const authorization = this.authorizeComputerToken(computerSessionId, token, false, true);
+    const authority = authorization.authority;
+    const options: ComputerFrameStreamOptions = {
+      ...(url.searchParams.has("format")
+        ? { format: parseImageFormat(url.searchParams.get("format")) }
+        : {}),
+      ...(url.searchParams.has("quality")
+        ? {
+            quality: parseInteger(url.searchParams.get("quality"), "quality", 1, 100),
+          }
+        : {}),
+      ...(url.searchParams.has("maxWidth")
+        ? {
+            maxWidth: parseInteger(url.searchParams.get("maxWidth"), "maxWidth", 1, 4_096),
+          }
+        : {}),
+      ...(url.searchParams.has("maxHeight")
+        ? {
+            maxHeight: parseInteger(url.searchParams.get("maxHeight"), "maxHeight", 1, 4_096),
+          }
+        : {}),
+      ...(url.searchParams.has("everyNthFrame")
+        ? {
+            everyNthFrame: parseInteger(
+              url.searchParams.get("everyNthFrame"),
+              "everyNthFrame",
+              1,
+              60,
+            ),
+          }
+        : {}),
+    };
+    const upgraded = server.upgrade(request, {
+      data: {
+        kind: "computer",
+        reference: computerBinding(authority),
+        authorization:
+          authorization.kind === "session"
+            ? { kind: "session", tokenGeneration: authority.tokenGeneration }
+            : {
+                kind: "grant",
+                grantId: authorization.grant.id,
+                expiresAtMs: authorization.grant.expiresAtMs,
+              },
+        targetId: requireOpaqueId(targetId, "target id"),
+        options,
+        subscription: null,
+        expiryTimer: null,
+        closed: false,
+      },
+      headers: {
+        "sec-websocket-protocol": COMPUTER_CONTROL_WEBSOCKET_PROTOCOL,
+      },
+    });
+    if (!upgraded) {
+      throw new ProtocolError("resource_unavailable", "frame stream upgrade failed", 503, true);
+    }
+    return undefined;
+  }
+
+  protected async upgradeComputerRfb(
+    request: Request,
+    server: BrowserServer,
+    computerSessionId: string,
+    targetId: string,
+  ): Promise<Response | undefined> {
+    const protocols = (request.headers.get("sec-websocket-protocol") ?? "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (!protocols.includes("binary") || !protocols.includes(COMPUTER_RFB_WEBSOCKET_PROTOCOL)) {
+      throw new ProtocolError("invalid_action", "computer RFB protocol is required", 426);
+    }
+    const bearerProtocols = protocols.filter((value) =>
+      value.startsWith(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX),
+    );
+    if (bearerProtocols.length !== 1) {
+      throw new ProtocolError("permission_denied", "RFB authorization is required", 401);
+    }
+    const token = requireToken(
+      bearerProtocols[0]!.slice(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX.length),
+      "RFB stream token",
+    );
+    const authorization = this.authorizeComputerToken(computerSessionId, token, false, true);
+    const authority = authorization.authority;
+    const reference = computerBinding(authority);
+    const boundedTargetId = requireOpaqueId(targetId, "computer target id");
+    const supervisor = this.computerSupervisor;
+    if (!supervisor) {
+      throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
+    }
+    const scope = authorization.kind === "grant" ? authorization.grant.rfbScope : null;
+    if (scope && scope.targetId !== boundedTargetId) {
+      throw new ProtocolError("permission_denied", "RFB grant targets another screen", 401);
+    }
+    const target = (await supervisor.listTargets(reference)).find(
+      (candidate) => candidate.id === boundedTargetId,
+    );
+    if (!target) throw new ProtocolError("target_not_found", "RFB screen is unavailable", 404);
+    const targetGeneration = scope?.targetGeneration ?? target.targetGeneration;
+    const inputAllowed = scope?.inputAllowed === true;
+    const rfbPort = await supervisor.rfbPort(reference, boundedTargetId, {
+      targetGeneration,
+      inputAllowed,
+    });
+    const upgraded = server.upgrade(request, {
+      data: {
+        kind: "computer_rfb",
+        reference,
+        authorization:
+          authorization.kind === "session"
+            ? { kind: "session", tokenGeneration: authority.tokenGeneration }
+            : {
+                kind: "grant",
+                grantId: authorization.grant.id,
+                expiresAtMs: authorization.grant.expiresAtMs,
+              },
+        targetId: boundedTargetId,
+        targetGeneration,
+        inputAllowed,
+        filter: new RfbClientFilter(inputAllowed),
+        incoming: Promise.resolve(),
+        incomingBytes: 0,
+        rfbPort,
+        upstream: null,
+        pending: [],
+        pendingBytes: 0,
+        expiryTimer: null,
+        closed: false,
+      },
+      // noVNC's Websock requires the conventional `binary` selection. The
+      // additional requested protocols carry our version and scoped grant.
+      headers: { "sec-websocket-protocol": "binary" },
+    });
+    if (!upgraded) {
+      throw new ProtocolError("resource_unavailable", "RFB stream upgrade failed", 503, true);
+    }
+    return undefined;
+  }
+
+  protected onSocketOpen(socket: BrowserSocket): void {
+    this.sockets.add(socket);
+    const authority =
+      socket.data.kind === "browser"
+        ? this.authorities.get(socket.data.reference.browserSessionId)
+        : this.computerAuthorities.get(socket.data.reference.computerSessionId);
+    if (
+      !authority ||
+      authority.controllerGeneration !== socket.data.reference.controllerGeneration
+    ) {
+      socket.close(1008, "authorization is stale");
+      return;
+    }
+    if (socket.data.authorization.kind === "session") {
+      if (authority.tokenGeneration !== socket.data.authorization.tokenGeneration) {
+        socket.close(1008, "authorization is stale");
+        return;
+      }
+    } else {
+      this.pruneViewGrants(authority);
+      const grant = authority.viewGrants.get(socket.data.authorization.grantId);
+      if (!grant || grant.expiresAtMs !== socket.data.authorization.expiresAtMs) {
+        socket.close(1008, "authorization is stale");
+        return;
+      }
+      const remainingMs = grant.expiresAtMs - Date.now();
+      if (remainingMs <= 0) {
+        socket.close(1008, "authorization expired");
+        return;
+      }
+      socket.data.expiryTimer = setTimeout(() => {
+        if (!socket.data.closed) this.closeSocket(socket, 1008, "authorization expired");
+      }, remainingMs);
+    }
+    if (socket.data.kind === "computer_rfb") {
+      this.retainProducer(this.openComputerRfb(socket));
+    } else {
+      this.retainProducer(this.pumpFrames(socket));
+    }
+  }
+
+  protected onSocketMessage(socket: BrowserSocket, message: string | Buffer): void {
+    const data = socket.data;
+    if (data.kind !== "computer_rfb") {
+      socket.close(1003, "frame stream is server-only");
+      return;
+    }
+    if (typeof message === "string") {
+      this.closeSocket(socket, 1003, "RFB requires binary messages");
+      return;
+    }
+    if (data.closed) return;
+    if (
+      data.incomingBytes +
+        data.pendingBytes +
+        (data.upstream?.writableLength ?? 0) +
+        message.byteLength >
+      MAX_RFB_INPUT_BUFFER_BYTES
+    ) {
+      this.closeSocket(socket, 1009, "RFB input buffer exceeded");
+      return;
+    }
+    // Own Bun's reusable receive buffer before asynchronous native validation.
+    const bytes = new Uint8Array(message.buffer, message.byteOffset, message.byteLength).slice();
+    data.incomingBytes += bytes.byteLength;
+    data.incoming = data.incoming.then(async () => {
+      try {
+        if (data.closed) return;
+        await this.validateComputerRfb(socket);
+        const messages = data.filter.accept(bytes);
+        if (messages.length === 0) return;
+        const parsed = Buffer.concat(messages);
+        if (data.upstream && !data.upstream.destroyed && !data.upstream.connecting) {
+          data.upstream.write(parsed);
+        } else {
+          data.pending.push(parsed);
+          data.pendingBytes += parsed.byteLength;
+        }
+      } catch {
+        this.closeSocket(socket, 1008, "RFB input or authorization is not permitted");
+      } finally {
+        data.incomingBytes -= bytes.byteLength;
+      }
+    });
+    this.retainProducer(data.incoming);
+  }
+
+  private async validateComputerRfb(socket: BrowserSocket): Promise<void> {
+    const data = socket.data;
+    if (data.kind !== "computer_rfb" || data.closed) throw new Error("RFB socket is closed");
+    const validateAuthority = () => {
+      const authority = this.computerAuthorities.get(data.reference.computerSessionId);
+      if (!authority || authority.controllerGeneration !== data.reference.controllerGeneration)
+        throw new Error("RFB controller is stale");
+      if (data.authorization.kind === "session") {
+        if (authority.tokenGeneration !== data.authorization.tokenGeneration || data.inputAllowed)
+          throw new Error("RFB session authority is stale");
+      } else {
+        const grant = authority.viewGrants.get(data.authorization.grantId);
+        if (
+          !grant ||
+          grant.expiresAtMs !== data.authorization.expiresAtMs ||
+          grant.expiresAtMs <= Date.now()
+        )
+          throw new Error("RFB grant is stale");
+        if (
+          grant.rfbScope &&
+          (grant.rfbScope.targetId !== data.targetId ||
+            grant.rfbScope.targetGeneration !== data.targetGeneration ||
+            grant.rfbScope.inputAllowed !== data.inputAllowed)
+        )
+          throw new Error("RFB scope changed");
+        if (!grant.rfbScope && data.inputAllowed) throw new Error("RFB input scope is absent");
+      }
+    };
+    validateAuthority();
+    const port = await this.computerSupervisor!.rfbPort(data.reference, data.targetId, {
+      targetGeneration: data.targetGeneration,
+      inputAllowed: data.inputAllowed,
+    });
+    validateAuthority();
+    if (data.closed || port !== data.rfbPort) throw new Error("RFB seat changed");
+  }
+
+  private async openComputerRfb(socket: BrowserSocket): Promise<void> {
+    const data = socket.data;
+    if (data.kind !== "computer_rfb") return;
+    try {
+      await this.validateComputerRfb(socket);
+    } catch {
+      this.closeSocket(socket, 1008, "RFB authorization is stale");
+      return;
+    }
+    const upstream = connect({ host: "127.0.0.1", port: data.rfbPort });
+    data.upstream = upstream;
+    upstream.setNoDelay(true);
+    upstream.once("connect", () => {
+      if (data.closed) {
+        upstream.destroy();
+        return;
+      }
+      data.incoming = data.incoming.then(async () => {
+        try {
+          for (const pending of data.pending) {
+            await this.validateComputerRfb(socket);
+            upstream.write(pending);
+          }
+          data.pending = [];
+          data.pendingBytes = 0;
+        } catch {
+          this.closeSocket(socket, 1008, "RFB authorization is stale");
+        }
+      });
+      this.retainProducer(data.incoming);
+    });
+    upstream.on("data", (chunk) => {
+      if (data.closed) return;
+      if (socket.send(chunk, false) === 0) {
+        // x11vnc is request-driven and a raw 1440x900 response is bounded well
+        // below the websocket queue limit. Bun's negative result means it
+        // accepted the message under backpressure; pausing the producer there
+        // can deadlock in the middle of one framebuffer rectangle because Bun
+        // does not guarantee another drain callback for this bridge. A zero
+        // result means bytes were actually dropped, so fail rather than expose
+        // a silently truncated RFB stream.
+        socket.close(1011, "RFB stream dropped output");
+      }
+    });
+    upstream.once("error", () => {
+      if (!data.closed) socket.close(1011, "RFB stream unavailable");
+    });
+    upstream.once("close", () => {
+      if (!data.closed) socket.close(1000, "RFB stream closed");
+    });
+  }
+
+  /** The session's frame streams and the live views reading them, so the
+   * caller can record why a view stopped getting frames. States, counts and
+   * times only: no page content. */
+  protected frameHealth(reference: BrowserSessionReference) {
+    const now = Date.now();
+    const sockets = [...this.sockets].flatMap((socket) => {
+      const data = socket.data;
+      if (
+        data.kind !== "browser" ||
+        data.closed ||
+        data.reference.browserSessionId !== reference.browserSessionId ||
+        data.reference.controllerGeneration !== reference.controllerGeneration
+      ) {
+        return [];
+      }
+      return [
+        {
+          targetId: data.targetId,
+          ageMs: now - data.openedAt,
+          subscribed: data.subscription !== null,
+          framesSent: data.framesSent,
+          sinceLastSentMs: data.lastSentAt === null ? null : now - data.lastSentAt,
+          bufferedBytes: socket.getBufferedAmount(),
+        },
+      ];
+    });
+    const health = this.supervisor.frameStreamHealth(reference);
+    return {
+      browserSessionId: reference.browserSessionId,
+      controllerGeneration: reference.controllerGeneration,
+      windowParking: health?.windowParking ?? null,
+      streams: health?.streams ?? [],
+      sockets,
+    };
+  }
+
+  protected onSocketClose(socket: BrowserSocket): void {
+    if (socket.data.closed) return;
+    socket.data.closed = true;
+    if (socket.data.expiryTimer) clearTimeout(socket.data.expiryTimer);
+    socket.data.expiryTimer = null;
+    this.sockets.delete(socket);
+    if (socket.data.kind === "computer_rfb") {
+      const upstream = socket.data.upstream;
+      if (upstream && !upstream.closed) {
+        this.retainProducer(
+          new Promise<void>((resolve) => {
+            upstream.once("close", () => resolve());
+          }),
+        );
+      }
+      upstream?.destroy();
+      socket.data.upstream = null;
+      socket.data.pending = [];
+      socket.data.pendingBytes = 0;
+    } else {
+      const closing = socket.data.subscription?.close();
+      if (closing) this.retainProducer(closing);
+    }
+  }
+
+  private async pumpFrames(socket: BrowserSocket): Promise<void> {
+    if (socket.data.kind === "browser") {
+      await this.pumpBrowserFrames(socket);
+    } else {
+      await this.pumpComputerFrames(socket);
+    }
+  }
+
+  private async pumpBrowserFrames(socket: BrowserSocket): Promise<void> {
+    const data = socket.data;
+    if (data.kind !== "browser") return;
+    console.info(
+      JSON.stringify({
+        event: "browser.frame.socket.open",
+        browserSessionId: data.reference.browserSessionId,
+        targetId: data.targetId,
+        at: new Date().toISOString(),
+      }),
+    );
+    try {
+      const subscription = await this.supervisor.subscribeFrames(
+        data.reference,
+        data.targetId,
+        data.options,
+      );
+      if (data.closed) {
+        await subscription.close();
+        return;
+      }
+      data.subscription = subscription;
+      // Tells a relaying agent the stream is open before its first frame,
+      // which a page busy when its view opens sends only once it answers.
+      // A viewer's WebSocket answers it on its own.
+      socket.ping(BROWSER_FRAMES_SUBSCRIBED_PING);
+      let sent = 0;
+      for await (const frame of subscription) {
+        if (data.closed) break;
+        // Bun returns -1 when it queued the frame under backpressure. The
+        // socket's 32 MiB backpressure limit bounds a genuinely slow viewer.
+        if (socket.send(encodeBrowserFrameMessage(frame), false) === 0) {
+          socket.close(1013, "frame consumer is too slow");
+          break;
+        }
+        sent += 1;
+        data.framesSent = sent;
+        data.lastSentAt = Date.now();
+        if (sent === 1) {
+          console.info(
+            JSON.stringify({
+              event: "browser.frame.socket.first_sent",
+              browserSessionId: data.reference.browserSessionId,
+              targetId: data.targetId,
+              sequence: frame.sequence,
+              bytes: frame.data.byteLength,
+              at: new Date().toISOString(),
+            }),
+          );
+        }
+      }
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "browser.frame.socket.failed",
+          browserSessionId: data.reference.browserSessionId,
+          targetId: data.targetId,
+          error: errorMessage(error),
+          at: new Date().toISOString(),
+        }),
+      );
+      if (!data.closed) socket.close(1011, frameStreamCloseReason(error));
+    } finally {
+      await data.subscription?.close();
+      data.subscription = null;
+    }
+  }
+
+  private async pumpComputerFrames(socket: BrowserSocket): Promise<void> {
+    const data = socket.data;
+    if (data.kind !== "computer") return;
+    const supervisor = this.computerSupervisor;
+    if (!supervisor) {
+      socket.close(1011, "computer controller unavailable");
+      return;
+    }
+    try {
+      const subscription = await supervisor.subscribeFrames(
+        data.reference,
+        data.targetId,
+        data.options,
+      );
+      if (data.closed) {
+        await subscription.close();
+        return;
+      }
+      data.subscription = subscription;
+      for await (const frame of subscription) {
+        if (data.closed) break;
+        // A -1 frame is queued, not dropped. Keep the producer alive so the
+        // relay can receive it when the socket drains.
+        if (socket.send(encodeComputerFrameMessage(frame), false) === 0) {
+          socket.close(1013, "frame consumer is too slow");
+          break;
+        }
+      }
+    } catch (error) {
+      if (!data.closed) socket.close(1011, frameStreamCloseReason(error));
+    } finally {
+      await data.subscription?.close();
+      data.subscription = null;
+    }
+  }
+}
+
+/** Creating and ending sessions, handing over working copies and issuing view grants. @internal */
+abstract class ControlServerSessions extends ControlServerSockets {
+  protected async createSession(request: Request): Promise<Response> {
+    const body = parseCreateSession(await readJsonObject(request));
+    const acceptsNoObservation =
+      new URL(request.url).searchParams.get(BROWSER_SESSION_NO_OBSERVATION_PARAMETER) === "1";
+    try {
+      return await this.withLifecycleLock(body.browserSessionId, async () => {
+        const controlDigest = tokenDigest(body.controlToken);
+        const viewDigest = tokenDigest(body.viewToken);
+        const current = this.authorities.get(body.browserSessionId);
+        if (current) {
+          if (current.controllerGeneration !== body.controllerGeneration) {
+            throw new ProtocolError(
+              "controller_stale",
+              "browser session belongs to another controller generation",
+              409,
+            );
+          }
+          if (body.tokenGeneration < current.tokenGeneration) {
+            throw new ProtocolError("controller_stale", "session token generation is stale", 409);
+          }
+          if (
+            body.tokenGeneration === current.tokenGeneration &&
+            (!sameDigest(controlDigest, current.controlDigest) ||
+              !sameDigest(viewDigest, current.viewDigest))
+          ) {
+            throw new ProtocolError(
+              "operation_conflict",
+              "session token generation is already bound",
+              409,
+            );
+          }
+        }
+        const sessionOptions: BrowserSupervisorSessionOptions = {
+          browserSessionId: body.browserSessionId,
+          controllerGeneration: body.controllerGeneration,
+          headed: body.headed,
+          ...(body.recoverExistingWorkingDirectory
+            ? { recoverExistingWorkingDirectory: true }
+            : {}),
+          workingRuntimeAuthority: {
+            tokenGeneration: body.tokenGeneration,
+            placementDigest: this.adminDigest.toString("hex"),
+            controlDigest: controlDigest.toString("hex"),
+            viewDigest: viewDigest.toString("hex"),
+          },
+          ...(body.initialUrl ? { initialUrl: body.initialUrl } : {}),
+          ...(body.restore ? { restore: body.restore } : {}),
+          ...(body.transport ? { transport: body.transport } : {}),
+          ...(body.networkRoute ? { networkRoute: body.networkRoute } : {}),
+          ...(body.linkedComputer ? { linkedComputer: body.linkedComputer } : {}),
+          ...(body.linkedComputer && body.transport?.kind !== "attached_chrome"
+            ? {
+                launchEnvironment: this.requireComputerSupervisor().launchEnvironment(
+                  body.linkedComputer,
+                ),
+              }
+            : {}),
+          ...(this.browserExecutablePath
+            ? { browserExecutablePath: this.browserExecutablePath }
+            : {}),
+        };
+        const created = await this.supervisor.createSession(sessionOptions, {
+          acceptsNoObservation,
+        });
+        // The tab inventory rides along so the caller can show the opened
+        // browser without another round trip. It is a read-only convenience:
+        // a failed listing leaves the created session intact.
+        const targets = await this.supervisor
+          .listTargets({
+            browserSessionId: created.browserSessionId,
+            controllerGeneration: created.controllerGeneration,
+          })
+          .catch(() => null);
+        const rotated = current && body.tokenGeneration > current.tokenGeneration;
+        this.authorities.set(body.browserSessionId, {
+          browserSessionId: body.browserSessionId,
+          controllerGeneration: body.controllerGeneration,
+          tokenGeneration: body.tokenGeneration,
+          controlDigest,
+          viewDigest,
+          viewGrants: rotated ? new Map() : (current?.viewGrants ?? new Map()),
+        });
+        if (rotated) this.closeSessionSockets(body.browserSessionId, 1008, "authorization rotated");
+        return success(targets ? { ...created, targets } : created, current ? 200 : 201);
+      });
+    } finally {
+      body.restore?.dataKey.fill(0);
+      body.restore?.aad.fill(0);
+    }
+  }
+
+  /** The exact controller authority a working-copy request claims. It must be
+   * the authority the copy's receipt recorded; a different live authority for
+   * this browser on this controller refuses the request. */
+  private workingCopyAuthority(
+    browserSessionId: string,
+    body: Record<string, unknown>,
+  ): BrowserWorkingCopyAuthorityInput {
+    const controllerGeneration = requireGeneration(body.controllerGeneration);
+    const tokenGeneration = requireInteger(
+      body.tokenGeneration,
+      "tokenGeneration",
+      1,
+      MAX_TOKEN_GENERATION,
+    );
+    const controlDigest = tokenDigest(requireToken(body.controlToken, "controlToken"));
+    const viewDigest = tokenDigest(requireToken(body.viewToken, "viewToken"));
+    const current = this.authorities.get(browserSessionId);
+    if (current && current.controllerGeneration !== controllerGeneration) {
+      throw new ProtocolError(
+        "controller_stale",
+        "browser session belongs to another controller generation",
+        409,
+      );
+    }
+    return {
+      browserSessionId,
+      controllerGeneration,
+      authority: {
+        tokenGeneration,
+        placementDigest: this.adminDigest.toString("hex"),
+        controlDigest: controlDigest.toString("hex"),
+        viewDigest: viewDigest.toString("hex"),
+      },
+    };
+  }
+
+  protected async inspectWorkingCopy(browserSessionId: string, request: Request) {
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, ["controllerGeneration", "tokenGeneration", "controlToken", "viewToken"]);
+    const input = this.workingCopyAuthority(browserSessionId, body);
+    return await this.withLifecycleLock(browserSessionId, async () =>
+      success(await this.supervisor.inspectWorkingCopy(input)),
+    );
+  }
+
+  protected async adoptWorkingCopy(browserSessionId: string, request: Request) {
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, [
+      "controllerGeneration",
+      "tokenGeneration",
+      "controlToken",
+      "viewToken",
+      "operationId",
+      "manifestDigest",
+    ]);
+    const input = this.workingCopyAuthority(browserSessionId, body);
+    const operationId = requireUuid(body.operationId, "adoption operation id");
+    if (typeof body.manifestDigest !== "string" || !/^[0-9a-f]{64}$/u.test(body.manifestDigest)) {
+      throw new ProtocolError("invalid_action", "manifestDigest must be a sha256 hex digest", 400);
+    }
+    const manifestDigest = body.manifestDigest;
+    return await this.withLifecycleLock(browserSessionId, async () =>
+      success(await this.supervisor.adoptWorkingCopy({ ...input, operationId, manifestDigest })),
+    );
+  }
+
+  protected async revertWorkingCopyAdoption(
+    browserSessionId: string,
+    operationId: string,
+    request: Request,
+  ) {
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, ["controllerGeneration", "tokenGeneration", "controlToken", "viewToken"]);
+    const input = this.workingCopyAuthority(browserSessionId, body);
+    return await this.withLifecycleLock(browserSessionId, async () =>
+      success(await this.supervisor.revertWorkingCopyAdoption({ ...input, operationId })),
+    );
+  }
+
+  protected async createComputerSession(request: Request): Promise<Response> {
+    const supervisor = this.computerSupervisor;
+    if (!supervisor)
+      throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
+    const body = parseCreateComputerSession(await readJsonObject(request));
+    return await this.withLifecycleLock(`computer:${body.computerSessionId}`, async () => {
+      const controlDigest = tokenDigest(body.controlToken);
+      const viewDigest = tokenDigest(body.viewToken);
+      const current = this.computerAuthorities.get(body.computerSessionId);
+      if (current) {
+        if (current.controllerGeneration !== body.controllerGeneration) {
+          throw new ProtocolError(
+            "controller_stale",
+            "computer session belongs to another controller generation",
+            409,
+          );
+        }
+        if (body.tokenGeneration < current.tokenGeneration) {
+          throw new ProtocolError("controller_stale", "session token generation is stale", 409);
+        }
+        if (
+          body.tokenGeneration === current.tokenGeneration &&
+          (!sameDigest(controlDigest, current.controlDigest) ||
+            !sameDigest(viewDigest, current.viewDigest))
+        ) {
+          throw new ProtocolError(
+            "operation_conflict",
+            "session token generation is already bound",
+            409,
+          );
+        }
+      }
+      const sessionOptions: ComputerSupervisorSessionOptions = {
+        computerSessionId: body.computerSessionId,
+        controllerGeneration: body.controllerGeneration,
+        ...(body.cursorIdentity ? { cursorIdentity: body.cursorIdentity } : {}),
+      };
+      const created = await supervisor.createSession(sessionOptions);
+      const rotated = current && body.tokenGeneration > current.tokenGeneration;
+      this.computerAuthorities.set(body.computerSessionId, {
+        computerSessionId: body.computerSessionId,
+        controllerGeneration: body.controllerGeneration,
+        tokenGeneration: body.tokenGeneration,
+        controlDigest,
+        viewDigest,
+        viewGrants: rotated ? new Map() : (current?.viewGrants ?? new Map()),
+      });
+      if (rotated) {
+        this.closeResourceSockets(
+          "computer",
+          body.computerSessionId,
+          1008,
+          "authorization rotated",
+        );
+      }
+      return success(created, current ? 200 : 201);
+    });
+  }
+
+  protected async createViewGrant(browserSessionId: string, request: Request): Promise<Response> {
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, ["grantId", "controllerGeneration", "token", "expiresAt"]);
+    const grantId = requireUuid(body.grantId, "view grant id");
+    const controllerGeneration = requireGeneration(body.controllerGeneration);
+    const token = requireToken(body.token, "view grant token");
+    const expiresAt = requireFutureTimestamp(body.expiresAt, "view grant expiry");
+    return await this.withLifecycleLock(browserSessionId, async () => {
+      const authority = this.authorities.get(browserSessionId);
+      if (!authority) {
+        throw new ProtocolError("resource_not_found", "browser session not found", 404);
+      }
+      if (authority.controllerGeneration !== controllerGeneration) {
+        throw new ProtocolError("controller_stale", "browser controller generation is stale", 409);
+      }
+      const reference = {
+        browserSessionId,
+        controllerGeneration,
+      };
+      const capabilities = {
+        ...(this.supervisor.supportsFencedInputBatches(reference)
+          ? { fencedInputBatches: true as const }
+          : {}),
+        ...(this.supervisor.supportsFocusedInputObservations(reference)
+          ? { focusedInputObservations: true as const }
+          : {}),
+      };
+      this.pruneViewGrants(authority);
+      const digest = tokenDigest(token);
+      const current = authority.viewGrants.get(grantId);
+      if (current) {
+        if (!sameDigest(current.digest, digest) || current.expiresAt !== expiresAt.value) {
+          throw new ProtocolError("operation_conflict", "view grant id is already bound", 409);
+        }
+        return success({ grantId, expiresAt: current.expiresAt, ...capabilities });
+      }
+      if (authority.viewGrants.size >= MAX_VIEW_GRANTS_PER_SESSION) {
+        throw new ProtocolError(
+          "resource_unavailable",
+          "active view grant capacity is exhausted",
+          503,
+        );
+      }
+      authority.viewGrants.set(grantId, {
+        id: grantId,
+        digest,
+        expiresAt: expiresAt.value,
+        expiresAtMs: expiresAt.milliseconds,
+      });
+      return success({ grantId, expiresAt: expiresAt.value, ...capabilities }, 201);
+    });
+  }
+
+  protected async createComputerViewGrant(
+    computerSessionId: string,
+    request: Request,
+  ): Promise<Response> {
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, [
+      "grantId",
+      "controllerGeneration",
+      "token",
+      "expiresAt",
+      "targetId",
+      "targetGeneration",
+      "inputAllowed",
+    ]);
+    const grantId = requireUuid(body.grantId, "view grant id");
+    const controllerGeneration = requireGeneration(body.controllerGeneration);
+    const token = requireToken(body.token, "view grant token");
+    const expiresAt = requireFutureTimestamp(body.expiresAt, "view grant expiry");
+    const hasScope =
+      body.targetId !== undefined ||
+      body.targetGeneration !== undefined ||
+      body.inputAllowed !== undefined;
+    const rfbScope = hasScope
+      ? {
+          targetId: requireOpaqueId(body.targetId, "RFB target id"),
+          targetGeneration: requireGeneration(body.targetGeneration),
+          inputAllowed: requireBoolean(body.inputAllowed, "RFB input scope"),
+        }
+      : null;
+    return await this.withLifecycleLock(`computer:${computerSessionId}`, async () => {
+      const authority = this.computerAuthorities.get(computerSessionId);
+      if (!authority) {
+        throw new ProtocolError("resource_not_found", "computer session not found", 404);
+      }
+      if (authority.controllerGeneration !== controllerGeneration) {
+        throw new ProtocolError("controller_stale", "computer controller generation is stale", 409);
+      }
+      if (rfbScope) {
+        await this.computerSupervisor!.rfbPort(
+          computerBinding(authority),
+          rfbScope.targetId,
+          rfbScope,
+        );
+      }
+      this.pruneViewGrants(authority);
+      const digest = tokenDigest(token);
+      const current = authority.viewGrants.get(grantId);
+      if (current) {
+        if (!sameDigest(current.digest, digest) || current.expiresAt !== expiresAt.value) {
+          throw new ProtocolError("operation_conflict", "view grant id is already bound", 409);
+        }
+        if (rfbScope) {
+          if (current.rfbScope !== null && !sameRfbScope(current.rfbScope, rfbScope)) {
+            throw new ProtocolError("operation_conflict", "RFB grant scope is already bound", 409);
+          }
+          current.rfbScope = rfbScope;
+        }
+        return success({
+          grantId,
+          expiresAt: current.expiresAt,
+          scopedRfbInput: true,
+          ...(current.rfbScope ?? {}),
+        });
+      }
+      if (authority.viewGrants.size >= MAX_VIEW_GRANTS_PER_SESSION) {
+        throw new ProtocolError(
+          "resource_unavailable",
+          "active view grant capacity is exhausted",
+          503,
+        );
+      }
+      authority.viewGrants.set(grantId, {
+        id: grantId,
+        digest,
+        expiresAt: expiresAt.value,
+        expiresAtMs: expiresAt.milliseconds,
+        rfbScope,
+      });
+      return success(
+        { grantId, expiresAt: expiresAt.value, scopedRfbInput: true, ...(rfbScope ?? {}) },
+        201,
+      );
+    });
+  }
+
+  protected async captureState(browserSessionId: string, request: Request): Promise<Response> {
+    const body = parseStateCapture(await readJsonObject(request), browserSessionId);
+    try {
+      return await this.withLifecycleLock(browserSessionId, async () =>
+        success(await this.supervisor.captureState(body)),
+      );
+    } finally {
+      body.dataKey.fill(0);
+      body.aad.fill(0);
+    }
+  }
+
+  protected async endSession(browserSessionId: string, request: Request): Promise<Response> {
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, [
+      "controllerGeneration",
+      "removeState",
+      "discardWorkingRuntime",
+      "setAsideInterruptedLaunch",
+    ]);
+    const controllerGeneration = requireGeneration(body.controllerGeneration);
+    const removeState = requireBoolean(body.removeState, "removeState");
+    const discardWorkingRuntime =
+      body.discardWorkingRuntime === undefined
+        ? false
+        : requireBoolean(body.discardWorkingRuntime, "discardWorkingRuntime");
+    const setAsideInterruptedLaunch =
+      body.setAsideInterruptedLaunch === undefined
+        ? false
+        : requireBoolean(body.setAsideInterruptedLaunch, "setAsideInterruptedLaunch");
+    return await this.withLifecycleLock(browserSessionId, async () => {
+      await this.supervisor.endSession(
+        { browserSessionId, controllerGeneration },
+        { removeState, discardWorkingRuntime, setAsideInterruptedLaunch },
+      );
+      // Validate and complete the bound lifecycle transition before disrupting
+      // viewers. A stale admin lifecycle request must not close a live session.
+      this.closeSessionSockets(browserSessionId, 1001, "browser session ended");
+      const authority = this.authorities.get(browserSessionId);
+      if (authority?.controllerGeneration === controllerGeneration) {
+        this.authorities.delete(browserSessionId);
+      }
+      return success({ ended: true });
+    });
+  }
+
+  protected async endComputerSession(
+    computerSessionId: string,
+    request: Request,
+  ): Promise<Response> {
+    const supervisor = this.computerSupervisor;
+    if (!supervisor)
+      throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, ["controllerGeneration", "removeState"]);
+    const controllerGeneration = requireGeneration(body.controllerGeneration);
+    const removeState = requireBoolean(body.removeState, "removeState");
+    return await this.withLifecycleLock(`computer:${computerSessionId}`, async () => {
+      await supervisor.endSession({ computerSessionId, controllerGeneration }, { removeState });
+      this.closeResourceSockets("computer", computerSessionId, 1001, "computer session ended");
+      const authority = this.computerAuthorities.get(computerSessionId);
+      if (authority?.controllerGeneration === controllerGeneration) {
+        this.computerAuthorities.delete(computerSessionId);
+      }
+      return success({ ended: true });
+    });
+  }
+}
+
+export class BrowserControlServer extends ControlServerSessions {
   static start(options: BrowserControlServerOptions): BrowserControlServer {
     return new BrowserControlServer(options);
   }
@@ -378,7 +1674,7 @@ export class BrowserControlServer {
     }
   }
 
-  private async handleFetch(
+  protected async handleFetch(
     request: Request,
     server: BrowserServer,
   ): Promise<Response | undefined> {
@@ -450,65 +1746,6 @@ export class BrowserControlServer {
         this.settleRequests = null;
       }
     }
-  }
-
-  private runtimeIdle(): boolean {
-    return this.updateBlockers().length === 0;
-  }
-
-  /** Logs each failed attempt of a read route that browserReadResponse
-   * answers itself, since those failures never reach the request handler's
-   * own report. They come from the driver, so its message head is kept. */
-  private readFailureReporter(request: Request): (error: unknown) => void {
-    return (error) => {
-      try {
-        this.onUnexpectedError?.(error, {
-          method: request.method,
-          pathname: new URL(request.url).pathname,
-          kind: "driver_failed",
-        });
-      } catch {
-        // Diagnostics must never alter the controller response contract.
-      }
-    };
-  }
-
-  private updateBlockers(): UpdateBlocker[] {
-    const blockers = [
-      ...this.supervisor.updateBlockers(),
-      ...(this.computerSupervisor?.updateBlockers() ?? []),
-    ];
-    if (this.unsettledProducer) blockers.push({ kind: "controller_cleanup", count: 1 });
-    const requests = Math.max(this.activeRequests, this.server.pendingRequests) - 1;
-    if (requests > 0) blockers.push({ kind: "controller_request", count: requests });
-    if (this.lifecycleTails.size)
-      blockers.push({ kind: "controller_lifecycle", count: this.lifecycleTails.size });
-    if (this.sockets.size) blockers.push({ kind: "controller_stream", count: this.sockets.size });
-    if (this.producers.size)
-      blockers.push({ kind: "controller_producer", count: this.producers.size });
-    return blockers;
-  }
-
-  /** Idle with no browser or computer session at all, retained or not: the
-   * controller holds nothing, so its parent may stop it to reclaim memory and
-   * start a fresh one when the next session needs it. */
-  private runtimeEmpty(): boolean {
-    return (
-      this.runtimeIdle() &&
-      this.supervisor.isEmpty() &&
-      (this.computerSupervisor?.isEmpty() ?? true)
-    );
-  }
-
-  private retainProducer(work: Promise<void>): void {
-    this.producers.add(work);
-    void work
-      .catch(() => {
-        this.unsettledProducer = true;
-      })
-      .finally(() => {
-        this.producers.delete(work);
-      });
   }
 
   private async route(request: Request, server: BrowserServer): Promise<Response | undefined> {
@@ -1286,1224 +2523,6 @@ export class BrowserControlServer {
       });
     }
     throw new ProtocolError("resource_not_found", "route not found", 404);
-  }
-
-  private async createSession(request: Request): Promise<Response> {
-    const body = parseCreateSession(await readJsonObject(request));
-    const acceptsNoObservation =
-      new URL(request.url).searchParams.get(BROWSER_SESSION_NO_OBSERVATION_PARAMETER) === "1";
-    try {
-      return await this.withLifecycleLock(body.browserSessionId, async () => {
-        const controlDigest = tokenDigest(body.controlToken);
-        const viewDigest = tokenDigest(body.viewToken);
-        const current = this.authorities.get(body.browserSessionId);
-        if (current) {
-          if (current.controllerGeneration !== body.controllerGeneration) {
-            throw new ProtocolError(
-              "controller_stale",
-              "browser session belongs to another controller generation",
-              409,
-            );
-          }
-          if (body.tokenGeneration < current.tokenGeneration) {
-            throw new ProtocolError("controller_stale", "session token generation is stale", 409);
-          }
-          if (
-            body.tokenGeneration === current.tokenGeneration &&
-            (!sameDigest(controlDigest, current.controlDigest) ||
-              !sameDigest(viewDigest, current.viewDigest))
-          ) {
-            throw new ProtocolError(
-              "operation_conflict",
-              "session token generation is already bound",
-              409,
-            );
-          }
-        }
-        const sessionOptions: BrowserSupervisorSessionOptions = {
-          browserSessionId: body.browserSessionId,
-          controllerGeneration: body.controllerGeneration,
-          headed: body.headed,
-          ...(body.recoverExistingWorkingDirectory
-            ? { recoverExistingWorkingDirectory: true }
-            : {}),
-          workingRuntimeAuthority: {
-            tokenGeneration: body.tokenGeneration,
-            placementDigest: this.adminDigest.toString("hex"),
-            controlDigest: controlDigest.toString("hex"),
-            viewDigest: viewDigest.toString("hex"),
-          },
-          ...(body.initialUrl ? { initialUrl: body.initialUrl } : {}),
-          ...(body.restore ? { restore: body.restore } : {}),
-          ...(body.transport ? { transport: body.transport } : {}),
-          ...(body.networkRoute ? { networkRoute: body.networkRoute } : {}),
-          ...(body.linkedComputer ? { linkedComputer: body.linkedComputer } : {}),
-          ...(body.linkedComputer && body.transport?.kind !== "attached_chrome"
-            ? {
-                launchEnvironment: this.requireComputerSupervisor().launchEnvironment(
-                  body.linkedComputer,
-                ),
-              }
-            : {}),
-          ...(this.browserExecutablePath
-            ? { browserExecutablePath: this.browserExecutablePath }
-            : {}),
-        };
-        const created = await this.supervisor.createSession(sessionOptions, {
-          acceptsNoObservation,
-        });
-        // The tab inventory rides along so the caller can show the opened
-        // browser without another round trip. It is a read-only convenience:
-        // a failed listing leaves the created session intact.
-        const targets = await this.supervisor
-          .listTargets({
-            browserSessionId: created.browserSessionId,
-            controllerGeneration: created.controllerGeneration,
-          })
-          .catch(() => null);
-        const rotated = current && body.tokenGeneration > current.tokenGeneration;
-        this.authorities.set(body.browserSessionId, {
-          browserSessionId: body.browserSessionId,
-          controllerGeneration: body.controllerGeneration,
-          tokenGeneration: body.tokenGeneration,
-          controlDigest,
-          viewDigest,
-          viewGrants: rotated ? new Map() : (current?.viewGrants ?? new Map()),
-        });
-        if (rotated) this.closeSessionSockets(body.browserSessionId, 1008, "authorization rotated");
-        return success(targets ? { ...created, targets } : created, current ? 200 : 201);
-      });
-    } finally {
-      body.restore?.dataKey.fill(0);
-      body.restore?.aad.fill(0);
-    }
-  }
-
-  /** The exact controller authority a working-copy request claims. It must be
-   * the authority the copy's receipt recorded; a different live authority for
-   * this browser on this controller refuses the request. */
-  private workingCopyAuthority(
-    browserSessionId: string,
-    body: Record<string, unknown>,
-  ): BrowserWorkingCopyAuthorityInput {
-    const controllerGeneration = requireGeneration(body.controllerGeneration);
-    const tokenGeneration = requireInteger(
-      body.tokenGeneration,
-      "tokenGeneration",
-      1,
-      MAX_TOKEN_GENERATION,
-    );
-    const controlDigest = tokenDigest(requireToken(body.controlToken, "controlToken"));
-    const viewDigest = tokenDigest(requireToken(body.viewToken, "viewToken"));
-    const current = this.authorities.get(browserSessionId);
-    if (current && current.controllerGeneration !== controllerGeneration) {
-      throw new ProtocolError(
-        "controller_stale",
-        "browser session belongs to another controller generation",
-        409,
-      );
-    }
-    return {
-      browserSessionId,
-      controllerGeneration,
-      authority: {
-        tokenGeneration,
-        placementDigest: this.adminDigest.toString("hex"),
-        controlDigest: controlDigest.toString("hex"),
-        viewDigest: viewDigest.toString("hex"),
-      },
-    };
-  }
-
-  private async inspectWorkingCopy(browserSessionId: string, request: Request) {
-    const body = await readJsonObject(request);
-    assertOnlyKeys(body, ["controllerGeneration", "tokenGeneration", "controlToken", "viewToken"]);
-    const input = this.workingCopyAuthority(browserSessionId, body);
-    return await this.withLifecycleLock(browserSessionId, async () =>
-      success(await this.supervisor.inspectWorkingCopy(input)),
-    );
-  }
-
-  private async adoptWorkingCopy(browserSessionId: string, request: Request) {
-    const body = await readJsonObject(request);
-    assertOnlyKeys(body, [
-      "controllerGeneration",
-      "tokenGeneration",
-      "controlToken",
-      "viewToken",
-      "operationId",
-      "manifestDigest",
-    ]);
-    const input = this.workingCopyAuthority(browserSessionId, body);
-    const operationId = requireUuid(body.operationId, "adoption operation id");
-    if (typeof body.manifestDigest !== "string" || !/^[0-9a-f]{64}$/u.test(body.manifestDigest)) {
-      throw new ProtocolError("invalid_action", "manifestDigest must be a sha256 hex digest", 400);
-    }
-    const manifestDigest = body.manifestDigest;
-    return await this.withLifecycleLock(browserSessionId, async () =>
-      success(await this.supervisor.adoptWorkingCopy({ ...input, operationId, manifestDigest })),
-    );
-  }
-
-  private async revertWorkingCopyAdoption(
-    browserSessionId: string,
-    operationId: string,
-    request: Request,
-  ) {
-    const body = await readJsonObject(request);
-    assertOnlyKeys(body, ["controllerGeneration", "tokenGeneration", "controlToken", "viewToken"]);
-    const input = this.workingCopyAuthority(browserSessionId, body);
-    return await this.withLifecycleLock(browserSessionId, async () =>
-      success(await this.supervisor.revertWorkingCopyAdoption({ ...input, operationId })),
-    );
-  }
-
-  private async createComputerSession(request: Request): Promise<Response> {
-    const supervisor = this.computerSupervisor;
-    if (!supervisor)
-      throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
-    const body = parseCreateComputerSession(await readJsonObject(request));
-    return await this.withLifecycleLock(`computer:${body.computerSessionId}`, async () => {
-      const controlDigest = tokenDigest(body.controlToken);
-      const viewDigest = tokenDigest(body.viewToken);
-      const current = this.computerAuthorities.get(body.computerSessionId);
-      if (current) {
-        if (current.controllerGeneration !== body.controllerGeneration) {
-          throw new ProtocolError(
-            "controller_stale",
-            "computer session belongs to another controller generation",
-            409,
-          );
-        }
-        if (body.tokenGeneration < current.tokenGeneration) {
-          throw new ProtocolError("controller_stale", "session token generation is stale", 409);
-        }
-        if (
-          body.tokenGeneration === current.tokenGeneration &&
-          (!sameDigest(controlDigest, current.controlDigest) ||
-            !sameDigest(viewDigest, current.viewDigest))
-        ) {
-          throw new ProtocolError(
-            "operation_conflict",
-            "session token generation is already bound",
-            409,
-          );
-        }
-      }
-      const sessionOptions: ComputerSupervisorSessionOptions = {
-        computerSessionId: body.computerSessionId,
-        controllerGeneration: body.controllerGeneration,
-        ...(body.cursorIdentity ? { cursorIdentity: body.cursorIdentity } : {}),
-      };
-      const created = await supervisor.createSession(sessionOptions);
-      const rotated = current && body.tokenGeneration > current.tokenGeneration;
-      this.computerAuthorities.set(body.computerSessionId, {
-        computerSessionId: body.computerSessionId,
-        controllerGeneration: body.controllerGeneration,
-        tokenGeneration: body.tokenGeneration,
-        controlDigest,
-        viewDigest,
-        viewGrants: rotated ? new Map() : (current?.viewGrants ?? new Map()),
-      });
-      if (rotated) {
-        this.closeResourceSockets(
-          "computer",
-          body.computerSessionId,
-          1008,
-          "authorization rotated",
-        );
-      }
-      return success(created, current ? 200 : 201);
-    });
-  }
-
-  private requireComputerSupervisor(): ComputerSupervisor {
-    if (!this.computerSupervisor) {
-      throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
-    }
-    return this.computerSupervisor;
-  }
-
-  private async addAllowedOrigins(request: Request): Promise<Response> {
-    const body = await readJsonObject(request);
-    assertOnlyKeys(body, ["origins"]);
-    if (
-      !Array.isArray(body.origins) ||
-      body.origins.length === 0 ||
-      body.origins.length > MAX_ALLOWED_ORIGINS
-    ) {
-      throw new ProtocolError("invalid_action", "origin list size is invalid", 400);
-    }
-    const origins = body.origins.map((value) => parseOrigin(value));
-    const combined = new Set([...this.allowedOrigins, ...origins]);
-    if (combined.size > MAX_ALLOWED_ORIGINS) {
-      throw new ProtocolError("resource_unavailable", "allowed origin capacity is exhausted", 503);
-    }
-    for (const origin of origins) this.allowedOrigins.add(origin);
-    return success({ origins: [...this.allowedOrigins].sort() });
-  }
-
-  private async createViewGrant(browserSessionId: string, request: Request): Promise<Response> {
-    const body = await readJsonObject(request);
-    assertOnlyKeys(body, ["grantId", "controllerGeneration", "token", "expiresAt"]);
-    const grantId = requireUuid(body.grantId, "view grant id");
-    const controllerGeneration = requireGeneration(body.controllerGeneration);
-    const token = requireToken(body.token, "view grant token");
-    const expiresAt = requireFutureTimestamp(body.expiresAt, "view grant expiry");
-    return await this.withLifecycleLock(browserSessionId, async () => {
-      const authority = this.authorities.get(browserSessionId);
-      if (!authority) {
-        throw new ProtocolError("resource_not_found", "browser session not found", 404);
-      }
-      if (authority.controllerGeneration !== controllerGeneration) {
-        throw new ProtocolError("controller_stale", "browser controller generation is stale", 409);
-      }
-      const reference = {
-        browserSessionId,
-        controllerGeneration,
-      };
-      const capabilities = {
-        ...(this.supervisor.supportsFencedInputBatches(reference)
-          ? { fencedInputBatches: true as const }
-          : {}),
-        ...(this.supervisor.supportsFocusedInputObservations(reference)
-          ? { focusedInputObservations: true as const }
-          : {}),
-      };
-      this.pruneViewGrants(authority);
-      const digest = tokenDigest(token);
-      const current = authority.viewGrants.get(grantId);
-      if (current) {
-        if (!sameDigest(current.digest, digest) || current.expiresAt !== expiresAt.value) {
-          throw new ProtocolError("operation_conflict", "view grant id is already bound", 409);
-        }
-        return success({ grantId, expiresAt: current.expiresAt, ...capabilities });
-      }
-      if (authority.viewGrants.size >= MAX_VIEW_GRANTS_PER_SESSION) {
-        throw new ProtocolError(
-          "resource_unavailable",
-          "active view grant capacity is exhausted",
-          503,
-        );
-      }
-      authority.viewGrants.set(grantId, {
-        id: grantId,
-        digest,
-        expiresAt: expiresAt.value,
-        expiresAtMs: expiresAt.milliseconds,
-      });
-      return success({ grantId, expiresAt: expiresAt.value, ...capabilities }, 201);
-    });
-  }
-
-  private async createComputerViewGrant(
-    computerSessionId: string,
-    request: Request,
-  ): Promise<Response> {
-    const body = await readJsonObject(request);
-    assertOnlyKeys(body, [
-      "grantId",
-      "controllerGeneration",
-      "token",
-      "expiresAt",
-      "targetId",
-      "targetGeneration",
-      "inputAllowed",
-    ]);
-    const grantId = requireUuid(body.grantId, "view grant id");
-    const controllerGeneration = requireGeneration(body.controllerGeneration);
-    const token = requireToken(body.token, "view grant token");
-    const expiresAt = requireFutureTimestamp(body.expiresAt, "view grant expiry");
-    const hasScope =
-      body.targetId !== undefined ||
-      body.targetGeneration !== undefined ||
-      body.inputAllowed !== undefined;
-    const rfbScope = hasScope
-      ? {
-          targetId: requireOpaqueId(body.targetId, "RFB target id"),
-          targetGeneration: requireGeneration(body.targetGeneration),
-          inputAllowed: requireBoolean(body.inputAllowed, "RFB input scope"),
-        }
-      : null;
-    return await this.withLifecycleLock(`computer:${computerSessionId}`, async () => {
-      const authority = this.computerAuthorities.get(computerSessionId);
-      if (!authority) {
-        throw new ProtocolError("resource_not_found", "computer session not found", 404);
-      }
-      if (authority.controllerGeneration !== controllerGeneration) {
-        throw new ProtocolError("controller_stale", "computer controller generation is stale", 409);
-      }
-      if (rfbScope) {
-        await this.computerSupervisor!.rfbPort(
-          computerBinding(authority),
-          rfbScope.targetId,
-          rfbScope,
-        );
-      }
-      this.pruneViewGrants(authority);
-      const digest = tokenDigest(token);
-      const current = authority.viewGrants.get(grantId);
-      if (current) {
-        if (!sameDigest(current.digest, digest) || current.expiresAt !== expiresAt.value) {
-          throw new ProtocolError("operation_conflict", "view grant id is already bound", 409);
-        }
-        if (rfbScope) {
-          if (current.rfbScope !== null && !sameRfbScope(current.rfbScope, rfbScope)) {
-            throw new ProtocolError("operation_conflict", "RFB grant scope is already bound", 409);
-          }
-          current.rfbScope = rfbScope;
-        }
-        return success({
-          grantId,
-          expiresAt: current.expiresAt,
-          scopedRfbInput: true,
-          ...(current.rfbScope ?? {}),
-        });
-      }
-      if (authority.viewGrants.size >= MAX_VIEW_GRANTS_PER_SESSION) {
-        throw new ProtocolError(
-          "resource_unavailable",
-          "active view grant capacity is exhausted",
-          503,
-        );
-      }
-      authority.viewGrants.set(grantId, {
-        id: grantId,
-        digest,
-        expiresAt: expiresAt.value,
-        expiresAtMs: expiresAt.milliseconds,
-        rfbScope,
-      });
-      return success(
-        { grantId, expiresAt: expiresAt.value, scopedRfbInput: true, ...(rfbScope ?? {}) },
-        201,
-      );
-    });
-  }
-
-  private async captureState(browserSessionId: string, request: Request): Promise<Response> {
-    const body = parseStateCapture(await readJsonObject(request), browserSessionId);
-    try {
-      return await this.withLifecycleLock(browserSessionId, async () =>
-        success(await this.supervisor.captureState(body)),
-      );
-    } finally {
-      body.dataKey.fill(0);
-      body.aad.fill(0);
-    }
-  }
-
-  private async endSession(browserSessionId: string, request: Request): Promise<Response> {
-    const body = await readJsonObject(request);
-    assertOnlyKeys(body, [
-      "controllerGeneration",
-      "removeState",
-      "discardWorkingRuntime",
-      "setAsideInterruptedLaunch",
-    ]);
-    const controllerGeneration = requireGeneration(body.controllerGeneration);
-    const removeState = requireBoolean(body.removeState, "removeState");
-    const discardWorkingRuntime =
-      body.discardWorkingRuntime === undefined
-        ? false
-        : requireBoolean(body.discardWorkingRuntime, "discardWorkingRuntime");
-    const setAsideInterruptedLaunch =
-      body.setAsideInterruptedLaunch === undefined
-        ? false
-        : requireBoolean(body.setAsideInterruptedLaunch, "setAsideInterruptedLaunch");
-    return await this.withLifecycleLock(browserSessionId, async () => {
-      await this.supervisor.endSession(
-        { browserSessionId, controllerGeneration },
-        { removeState, discardWorkingRuntime, setAsideInterruptedLaunch },
-      );
-      // Validate and complete the bound lifecycle transition before disrupting
-      // viewers. A stale admin lifecycle request must not close a live session.
-      this.closeSessionSockets(browserSessionId, 1001, "browser session ended");
-      const authority = this.authorities.get(browserSessionId);
-      if (authority?.controllerGeneration === controllerGeneration) {
-        this.authorities.delete(browserSessionId);
-      }
-      return success({ ended: true });
-    });
-  }
-
-  private async endComputerSession(computerSessionId: string, request: Request): Promise<Response> {
-    const supervisor = this.computerSupervisor;
-    if (!supervisor)
-      throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
-    const body = await readJsonObject(request);
-    assertOnlyKeys(body, ["controllerGeneration", "removeState"]);
-    const controllerGeneration = requireGeneration(body.controllerGeneration);
-    const removeState = requireBoolean(body.removeState, "removeState");
-    return await this.withLifecycleLock(`computer:${computerSessionId}`, async () => {
-      await supervisor.endSession({ computerSessionId, controllerGeneration }, { removeState });
-      this.closeResourceSockets("computer", computerSessionId, 1001, "computer session ended");
-      const authority = this.computerAuthorities.get(computerSessionId);
-      if (authority?.controllerGeneration === controllerGeneration) {
-        this.computerAuthorities.delete(computerSessionId);
-      }
-      return success({ ended: true });
-    });
-  }
-
-  private upgradeFrames(
-    request: Request,
-    server: BrowserServer,
-    browserSessionId: string,
-    targetId: string,
-    url: URL,
-  ): Response | undefined {
-    const protocols = (request.headers.get("sec-websocket-protocol") ?? "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-    if (!protocols.includes(BROWSER_CONTROL_WEBSOCKET_PROTOCOL)) {
-      throw new ProtocolError("invalid_action", "browser frame protocol is required", 426);
-    }
-    const bearerProtocols = protocols.filter((value) =>
-      value.startsWith(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX),
-    );
-    if (bearerProtocols.length !== 1) {
-      throw new ProtocolError("permission_denied", "frame stream authorization is required", 401);
-    }
-    const token = requireToken(
-      bearerProtocols[0]!.slice(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX.length),
-      "frame stream token",
-    );
-    const authorization = this.authorizeToken(browserSessionId, token, false, true);
-    const authority = authorization.authority;
-    const options: BrowserFrameStreamOptions = {
-      ...(url.searchParams.has("format")
-        ? { format: parseImageFormat(url.searchParams.get("format")) }
-        : {}),
-      ...(url.searchParams.has("quality")
-        ? {
-            quality: parseInteger(url.searchParams.get("quality"), "quality", 1, 100),
-          }
-        : {}),
-      ...(url.searchParams.has("maxWidth")
-        ? {
-            maxWidth: parseInteger(url.searchParams.get("maxWidth"), "maxWidth", 1, 4_096),
-          }
-        : {}),
-      ...(url.searchParams.has("maxHeight")
-        ? {
-            maxHeight: parseInteger(url.searchParams.get("maxHeight"), "maxHeight", 1, 4_096),
-          }
-        : {}),
-      ...(url.searchParams.has("everyNthFrame")
-        ? {
-            everyNthFrame: parseInteger(
-              url.searchParams.get("everyNthFrame"),
-              "everyNthFrame",
-              1,
-              60,
-            ),
-          }
-        : {}),
-    };
-    const upgraded = server.upgrade(request, {
-      data: {
-        kind: "browser",
-        reference: binding(authority),
-        authorization:
-          authorization.kind === "session"
-            ? { kind: "session", tokenGeneration: authority.tokenGeneration }
-            : {
-                kind: "grant",
-                grantId: authorization.grant.id,
-                expiresAtMs: authorization.grant.expiresAtMs,
-              },
-        targetId: requireOpaqueId(targetId, "target id"),
-        options,
-        subscription: null,
-        expiryTimer: null,
-        closed: false,
-        openedAt: Date.now(),
-        framesSent: 0,
-        lastSentAt: null,
-      },
-      headers: { "sec-websocket-protocol": BROWSER_CONTROL_WEBSOCKET_PROTOCOL },
-    });
-    if (!upgraded) {
-      throw new ProtocolError("resource_unavailable", "frame stream upgrade failed", 503, true);
-    }
-    return undefined;
-  }
-
-  private upgradeComputerFrames(
-    request: Request,
-    server: BrowserServer,
-    computerSessionId: string,
-    targetId: string,
-    url: URL,
-  ): Response | undefined {
-    const protocols = (request.headers.get("sec-websocket-protocol") ?? "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-    if (!protocols.includes(COMPUTER_CONTROL_WEBSOCKET_PROTOCOL)) {
-      throw new ProtocolError("invalid_action", "computer frame protocol is required", 426);
-    }
-    const bearerProtocols = protocols.filter((value) =>
-      value.startsWith(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX),
-    );
-    if (bearerProtocols.length !== 1) {
-      throw new ProtocolError("permission_denied", "frame stream authorization is required", 401);
-    }
-    const token = requireToken(
-      bearerProtocols[0]!.slice(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX.length),
-      "frame stream token",
-    );
-    const authorization = this.authorizeComputerToken(computerSessionId, token, false, true);
-    const authority = authorization.authority;
-    const options: ComputerFrameStreamOptions = {
-      ...(url.searchParams.has("format")
-        ? { format: parseImageFormat(url.searchParams.get("format")) }
-        : {}),
-      ...(url.searchParams.has("quality")
-        ? {
-            quality: parseInteger(url.searchParams.get("quality"), "quality", 1, 100),
-          }
-        : {}),
-      ...(url.searchParams.has("maxWidth")
-        ? {
-            maxWidth: parseInteger(url.searchParams.get("maxWidth"), "maxWidth", 1, 4_096),
-          }
-        : {}),
-      ...(url.searchParams.has("maxHeight")
-        ? {
-            maxHeight: parseInteger(url.searchParams.get("maxHeight"), "maxHeight", 1, 4_096),
-          }
-        : {}),
-      ...(url.searchParams.has("everyNthFrame")
-        ? {
-            everyNthFrame: parseInteger(
-              url.searchParams.get("everyNthFrame"),
-              "everyNthFrame",
-              1,
-              60,
-            ),
-          }
-        : {}),
-    };
-    const upgraded = server.upgrade(request, {
-      data: {
-        kind: "computer",
-        reference: computerBinding(authority),
-        authorization:
-          authorization.kind === "session"
-            ? { kind: "session", tokenGeneration: authority.tokenGeneration }
-            : {
-                kind: "grant",
-                grantId: authorization.grant.id,
-                expiresAtMs: authorization.grant.expiresAtMs,
-              },
-        targetId: requireOpaqueId(targetId, "target id"),
-        options,
-        subscription: null,
-        expiryTimer: null,
-        closed: false,
-      },
-      headers: {
-        "sec-websocket-protocol": COMPUTER_CONTROL_WEBSOCKET_PROTOCOL,
-      },
-    });
-    if (!upgraded) {
-      throw new ProtocolError("resource_unavailable", "frame stream upgrade failed", 503, true);
-    }
-    return undefined;
-  }
-
-  private async upgradeComputerRfb(
-    request: Request,
-    server: BrowserServer,
-    computerSessionId: string,
-    targetId: string,
-  ): Promise<Response | undefined> {
-    const protocols = (request.headers.get("sec-websocket-protocol") ?? "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-    if (!protocols.includes("binary") || !protocols.includes(COMPUTER_RFB_WEBSOCKET_PROTOCOL)) {
-      throw new ProtocolError("invalid_action", "computer RFB protocol is required", 426);
-    }
-    const bearerProtocols = protocols.filter((value) =>
-      value.startsWith(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX),
-    );
-    if (bearerProtocols.length !== 1) {
-      throw new ProtocolError("permission_denied", "RFB authorization is required", 401);
-    }
-    const token = requireToken(
-      bearerProtocols[0]!.slice(BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX.length),
-      "RFB stream token",
-    );
-    const authorization = this.authorizeComputerToken(computerSessionId, token, false, true);
-    const authority = authorization.authority;
-    const reference = computerBinding(authority);
-    const boundedTargetId = requireOpaqueId(targetId, "computer target id");
-    const supervisor = this.computerSupervisor;
-    if (!supervisor) {
-      throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
-    }
-    const scope = authorization.kind === "grant" ? authorization.grant.rfbScope : null;
-    if (scope && scope.targetId !== boundedTargetId) {
-      throw new ProtocolError("permission_denied", "RFB grant targets another screen", 401);
-    }
-    const target = (await supervisor.listTargets(reference)).find(
-      (candidate) => candidate.id === boundedTargetId,
-    );
-    if (!target) throw new ProtocolError("target_not_found", "RFB screen is unavailable", 404);
-    const targetGeneration = scope?.targetGeneration ?? target.targetGeneration;
-    const inputAllowed = scope?.inputAllowed === true;
-    const rfbPort = await supervisor.rfbPort(reference, boundedTargetId, {
-      targetGeneration,
-      inputAllowed,
-    });
-    const upgraded = server.upgrade(request, {
-      data: {
-        kind: "computer_rfb",
-        reference,
-        authorization:
-          authorization.kind === "session"
-            ? { kind: "session", tokenGeneration: authority.tokenGeneration }
-            : {
-                kind: "grant",
-                grantId: authorization.grant.id,
-                expiresAtMs: authorization.grant.expiresAtMs,
-              },
-        targetId: boundedTargetId,
-        targetGeneration,
-        inputAllowed,
-        filter: new RfbClientFilter(inputAllowed),
-        incoming: Promise.resolve(),
-        incomingBytes: 0,
-        rfbPort,
-        upstream: null,
-        pending: [],
-        pendingBytes: 0,
-        expiryTimer: null,
-        closed: false,
-      },
-      // noVNC's Websock requires the conventional `binary` selection. The
-      // additional requested protocols carry our version and scoped grant.
-      headers: { "sec-websocket-protocol": "binary" },
-    });
-    if (!upgraded) {
-      throw new ProtocolError("resource_unavailable", "RFB stream upgrade failed", 503, true);
-    }
-    return undefined;
-  }
-
-  private onSocketOpen(socket: BrowserSocket): void {
-    this.sockets.add(socket);
-    const authority =
-      socket.data.kind === "browser"
-        ? this.authorities.get(socket.data.reference.browserSessionId)
-        : this.computerAuthorities.get(socket.data.reference.computerSessionId);
-    if (
-      !authority ||
-      authority.controllerGeneration !== socket.data.reference.controllerGeneration
-    ) {
-      socket.close(1008, "authorization is stale");
-      return;
-    }
-    if (socket.data.authorization.kind === "session") {
-      if (authority.tokenGeneration !== socket.data.authorization.tokenGeneration) {
-        socket.close(1008, "authorization is stale");
-        return;
-      }
-    } else {
-      this.pruneViewGrants(authority);
-      const grant = authority.viewGrants.get(socket.data.authorization.grantId);
-      if (!grant || grant.expiresAtMs !== socket.data.authorization.expiresAtMs) {
-        socket.close(1008, "authorization is stale");
-        return;
-      }
-      const remainingMs = grant.expiresAtMs - Date.now();
-      if (remainingMs <= 0) {
-        socket.close(1008, "authorization expired");
-        return;
-      }
-      socket.data.expiryTimer = setTimeout(() => {
-        if (!socket.data.closed) this.closeSocket(socket, 1008, "authorization expired");
-      }, remainingMs);
-    }
-    if (socket.data.kind === "computer_rfb") {
-      this.retainProducer(this.openComputerRfb(socket));
-    } else {
-      this.retainProducer(this.pumpFrames(socket));
-    }
-  }
-
-  private onSocketMessage(socket: BrowserSocket, message: string | Buffer): void {
-    const data = socket.data;
-    if (data.kind !== "computer_rfb") {
-      socket.close(1003, "frame stream is server-only");
-      return;
-    }
-    if (typeof message === "string") {
-      this.closeSocket(socket, 1003, "RFB requires binary messages");
-      return;
-    }
-    if (data.closed) return;
-    if (
-      data.incomingBytes +
-        data.pendingBytes +
-        (data.upstream?.writableLength ?? 0) +
-        message.byteLength >
-      MAX_RFB_INPUT_BUFFER_BYTES
-    ) {
-      this.closeSocket(socket, 1009, "RFB input buffer exceeded");
-      return;
-    }
-    // Own Bun's reusable receive buffer before asynchronous native validation.
-    const bytes = new Uint8Array(message.buffer, message.byteOffset, message.byteLength).slice();
-    data.incomingBytes += bytes.byteLength;
-    data.incoming = data.incoming.then(async () => {
-      try {
-        if (data.closed) return;
-        await this.validateComputerRfb(socket);
-        const messages = data.filter.accept(bytes);
-        if (messages.length === 0) return;
-        const parsed = Buffer.concat(messages);
-        if (data.upstream && !data.upstream.destroyed && !data.upstream.connecting) {
-          data.upstream.write(parsed);
-        } else {
-          data.pending.push(parsed);
-          data.pendingBytes += parsed.byteLength;
-        }
-      } catch {
-        this.closeSocket(socket, 1008, "RFB input or authorization is not permitted");
-      } finally {
-        data.incomingBytes -= bytes.byteLength;
-      }
-    });
-    this.retainProducer(data.incoming);
-  }
-
-  private async validateComputerRfb(socket: BrowserSocket): Promise<void> {
-    const data = socket.data;
-    if (data.kind !== "computer_rfb" || data.closed) throw new Error("RFB socket is closed");
-    const validateAuthority = () => {
-      const authority = this.computerAuthorities.get(data.reference.computerSessionId);
-      if (!authority || authority.controllerGeneration !== data.reference.controllerGeneration)
-        throw new Error("RFB controller is stale");
-      if (data.authorization.kind === "session") {
-        if (authority.tokenGeneration !== data.authorization.tokenGeneration || data.inputAllowed)
-          throw new Error("RFB session authority is stale");
-      } else {
-        const grant = authority.viewGrants.get(data.authorization.grantId);
-        if (
-          !grant ||
-          grant.expiresAtMs !== data.authorization.expiresAtMs ||
-          grant.expiresAtMs <= Date.now()
-        )
-          throw new Error("RFB grant is stale");
-        if (
-          grant.rfbScope &&
-          (grant.rfbScope.targetId !== data.targetId ||
-            grant.rfbScope.targetGeneration !== data.targetGeneration ||
-            grant.rfbScope.inputAllowed !== data.inputAllowed)
-        )
-          throw new Error("RFB scope changed");
-        if (!grant.rfbScope && data.inputAllowed) throw new Error("RFB input scope is absent");
-      }
-    };
-    validateAuthority();
-    const port = await this.computerSupervisor!.rfbPort(data.reference, data.targetId, {
-      targetGeneration: data.targetGeneration,
-      inputAllowed: data.inputAllowed,
-    });
-    validateAuthority();
-    if (data.closed || port !== data.rfbPort) throw new Error("RFB seat changed");
-  }
-
-  private closeSocket(socket: BrowserSocket, code: number, reason: string): void {
-    this.onSocketClose(socket);
-    socket.close(code, reason);
-  }
-
-  private async openComputerRfb(socket: BrowserSocket): Promise<void> {
-    const data = socket.data;
-    if (data.kind !== "computer_rfb") return;
-    try {
-      await this.validateComputerRfb(socket);
-    } catch {
-      this.closeSocket(socket, 1008, "RFB authorization is stale");
-      return;
-    }
-    const upstream = connect({ host: "127.0.0.1", port: data.rfbPort });
-    data.upstream = upstream;
-    upstream.setNoDelay(true);
-    upstream.once("connect", () => {
-      if (data.closed) {
-        upstream.destroy();
-        return;
-      }
-      data.incoming = data.incoming.then(async () => {
-        try {
-          for (const pending of data.pending) {
-            await this.validateComputerRfb(socket);
-            upstream.write(pending);
-          }
-          data.pending = [];
-          data.pendingBytes = 0;
-        } catch {
-          this.closeSocket(socket, 1008, "RFB authorization is stale");
-        }
-      });
-      this.retainProducer(data.incoming);
-    });
-    upstream.on("data", (chunk) => {
-      if (data.closed) return;
-      if (socket.send(chunk, false) === 0) {
-        // x11vnc is request-driven and a raw 1440x900 response is bounded well
-        // below the websocket queue limit. Bun's negative result means it
-        // accepted the message under backpressure; pausing the producer there
-        // can deadlock in the middle of one framebuffer rectangle because Bun
-        // does not guarantee another drain callback for this bridge. A zero
-        // result means bytes were actually dropped, so fail rather than expose
-        // a silently truncated RFB stream.
-        socket.close(1011, "RFB stream dropped output");
-      }
-    });
-    upstream.once("error", () => {
-      if (!data.closed) socket.close(1011, "RFB stream unavailable");
-    });
-    upstream.once("close", () => {
-      if (!data.closed) socket.close(1000, "RFB stream closed");
-    });
-  }
-
-  /** The session's frame streams and the live views reading them, so the
-   * caller can record why a view stopped getting frames. States, counts and
-   * times only: no page content. */
-  private frameHealth(reference: BrowserSessionReference) {
-    const now = Date.now();
-    const sockets = [...this.sockets].flatMap((socket) => {
-      const data = socket.data;
-      if (
-        data.kind !== "browser" ||
-        data.closed ||
-        data.reference.browserSessionId !== reference.browserSessionId ||
-        data.reference.controllerGeneration !== reference.controllerGeneration
-      ) {
-        return [];
-      }
-      return [
-        {
-          targetId: data.targetId,
-          ageMs: now - data.openedAt,
-          subscribed: data.subscription !== null,
-          framesSent: data.framesSent,
-          sinceLastSentMs: data.lastSentAt === null ? null : now - data.lastSentAt,
-          bufferedBytes: socket.getBufferedAmount(),
-        },
-      ];
-    });
-    const health = this.supervisor.frameStreamHealth(reference);
-    return {
-      browserSessionId: reference.browserSessionId,
-      controllerGeneration: reference.controllerGeneration,
-      windowParking: health?.windowParking ?? null,
-      streams: health?.streams ?? [],
-      sockets,
-    };
-  }
-
-  private onSocketClose(socket: BrowserSocket): void {
-    if (socket.data.closed) return;
-    socket.data.closed = true;
-    if (socket.data.expiryTimer) clearTimeout(socket.data.expiryTimer);
-    socket.data.expiryTimer = null;
-    this.sockets.delete(socket);
-    if (socket.data.kind === "computer_rfb") {
-      const upstream = socket.data.upstream;
-      if (upstream && !upstream.closed) {
-        this.retainProducer(
-          new Promise<void>((resolve) => {
-            upstream.once("close", () => resolve());
-          }),
-        );
-      }
-      upstream?.destroy();
-      socket.data.upstream = null;
-      socket.data.pending = [];
-      socket.data.pendingBytes = 0;
-    } else {
-      const closing = socket.data.subscription?.close();
-      if (closing) this.retainProducer(closing);
-    }
-  }
-
-  private async pumpFrames(socket: BrowserSocket): Promise<void> {
-    if (socket.data.kind === "browser") {
-      await this.pumpBrowserFrames(socket);
-    } else {
-      await this.pumpComputerFrames(socket);
-    }
-  }
-
-  private async pumpBrowserFrames(socket: BrowserSocket): Promise<void> {
-    const data = socket.data;
-    if (data.kind !== "browser") return;
-    console.info(
-      JSON.stringify({
-        event: "browser.frame.socket.open",
-        browserSessionId: data.reference.browserSessionId,
-        targetId: data.targetId,
-        at: new Date().toISOString(),
-      }),
-    );
-    try {
-      const subscription = await this.supervisor.subscribeFrames(
-        data.reference,
-        data.targetId,
-        data.options,
-      );
-      if (data.closed) {
-        await subscription.close();
-        return;
-      }
-      data.subscription = subscription;
-      // Tells a relaying agent the stream is open before its first frame,
-      // which a page busy when its view opens sends only once it answers.
-      // A viewer's WebSocket answers it on its own.
-      socket.ping(BROWSER_FRAMES_SUBSCRIBED_PING);
-      let sent = 0;
-      for await (const frame of subscription) {
-        if (data.closed) break;
-        // Bun returns -1 when it queued the frame under backpressure. The
-        // socket's 32 MiB backpressure limit bounds a genuinely slow viewer.
-        if (socket.send(encodeBrowserFrameMessage(frame), false) === 0) {
-          socket.close(1013, "frame consumer is too slow");
-          break;
-        }
-        sent += 1;
-        data.framesSent = sent;
-        data.lastSentAt = Date.now();
-        if (sent === 1) {
-          console.info(
-            JSON.stringify({
-              event: "browser.frame.socket.first_sent",
-              browserSessionId: data.reference.browserSessionId,
-              targetId: data.targetId,
-              sequence: frame.sequence,
-              bytes: frame.data.byteLength,
-              at: new Date().toISOString(),
-            }),
-          );
-        }
-      }
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          event: "browser.frame.socket.failed",
-          browserSessionId: data.reference.browserSessionId,
-          targetId: data.targetId,
-          error: errorMessage(error),
-          at: new Date().toISOString(),
-        }),
-      );
-      if (!data.closed) socket.close(1011, frameStreamCloseReason(error));
-    } finally {
-      await data.subscription?.close();
-      data.subscription = null;
-    }
-  }
-
-  private async pumpComputerFrames(socket: BrowserSocket): Promise<void> {
-    const data = socket.data;
-    if (data.kind !== "computer") return;
-    const supervisor = this.computerSupervisor;
-    if (!supervisor) {
-      socket.close(1011, "computer controller unavailable");
-      return;
-    }
-    try {
-      const subscription = await supervisor.subscribeFrames(
-        data.reference,
-        data.targetId,
-        data.options,
-      );
-      if (data.closed) {
-        await subscription.close();
-        return;
-      }
-      data.subscription = subscription;
-      for await (const frame of subscription) {
-        if (data.closed) break;
-        // A -1 frame is queued, not dropped. Keep the producer alive so the
-        // relay can receive it when the socket drains.
-        if (socket.send(encodeComputerFrameMessage(frame), false) === 0) {
-          socket.close(1013, "frame consumer is too slow");
-          break;
-        }
-      }
-    } catch (error) {
-      if (!data.closed) socket.close(1011, frameStreamCloseReason(error));
-    } finally {
-      await data.subscription?.close();
-      data.subscription = null;
-    }
-  }
-
-  private requireAdmin(request: Request): void {
-    const token = bearerToken(request);
-    if (!token || !sameDigest(tokenDigest(token), this.adminDigest)) {
-      throw new ProtocolError("permission_denied", "admin authorization is required", 401);
-    }
-  }
-
-  private requireSession(
-    request: Request,
-    browserSessionId: string,
-    control: boolean,
-  ): SessionAuthority {
-    const token = bearerToken(request);
-    if (!token) {
-      throw new ProtocolError("permission_denied", "session authorization is required", 401);
-    }
-    return this.authorizeToken(browserSessionId, token, control).authority;
-  }
-
-  private requireComputerSession(
-    request: Request,
-    computerSessionId: string,
-    control: boolean,
-  ): ComputerSessionAuthority {
-    const token = bearerToken(request);
-    if (!token) {
-      throw new ProtocolError("permission_denied", "session authorization is required", 401);
-    }
-    return this.authorizeComputerToken(computerSessionId, token, control).authority;
-  }
-
-  private authorizeToken(
-    browserSessionId: string,
-    token: string,
-    control: boolean,
-    allowViewGrant = false,
-  ): SessionAuthorization {
-    const authority = this.authorities.get(browserSessionId);
-    const digest = tokenDigest(token);
-    if (!authority) {
-      throw new ProtocolError("permission_denied", "session authorization is invalid", 401);
-    }
-    if (
-      sameDigest(digest, authority.controlDigest) ||
-      (!control && sameDigest(digest, authority.viewDigest))
-    ) {
-      return { authority, kind: "session" };
-    }
-    if (!control && allowViewGrant) {
-      this.pruneViewGrants(authority);
-      for (const grant of authority.viewGrants.values()) {
-        if (sameDigest(digest, grant.digest)) return { authority, kind: "grant", grant };
-      }
-    }
-    throw new ProtocolError("permission_denied", "session authorization is invalid", 401);
-  }
-
-  private authorizeComputerToken(
-    computerSessionId: string,
-    token: string,
-    control: boolean,
-    allowViewGrant = false,
-  ): ComputerSessionAuthorization {
-    const authority = this.computerAuthorities.get(computerSessionId);
-    const digest = tokenDigest(token);
-    if (!authority) {
-      throw new ProtocolError("permission_denied", "session authorization is invalid", 401);
-    }
-    if (
-      sameDigest(digest, authority.controlDigest) ||
-      (!control && sameDigest(digest, authority.viewDigest))
-    ) {
-      return { authority, kind: "session" };
-    }
-    if (!control && allowViewGrant) {
-      this.pruneViewGrants(authority);
-      for (const grant of authority.viewGrants.values()) {
-        if (sameDigest(digest, grant.digest)) return { authority, kind: "grant", grant };
-      }
-    }
-    throw new ProtocolError("permission_denied", "session authorization is invalid", 401);
-  }
-
-  private pruneViewGrants(authority: { viewGrants: Map<string, ViewGrant> }): void {
-    const now = Date.now();
-    for (const [grantId, grant] of authority.viewGrants) {
-      if (grant.expiresAtMs <= now) authority.viewGrants.delete(grantId);
-    }
-  }
-
-  private closeSessionSockets(browserSessionId: string, code: number, reason: string): void {
-    this.closeResourceSockets("browser", browserSessionId, code, reason);
-  }
-
-  private closeResourceSockets(
-    kind: "browser" | "computer",
-    resourceId: string,
-    code: number,
-    reason: string,
-  ): void {
-    for (const socket of [...this.sockets]) {
-      const matches =
-        (socket.data.kind === kind ||
-          (kind === "computer" && socket.data.kind === "computer_rfb")) &&
-        (socket.data.kind === "browser"
-          ? socket.data.reference.browserSessionId === resourceId
-          : socket.data.reference.computerSessionId === resourceId);
-      if (matches) {
-        this.closeSocket(socket, code, reason);
-      }
-    }
-  }
-
-  private async withLifecycleLock<T>(
-    browserSessionId: string,
-    callback: () => Promise<T>,
-  ): Promise<T> {
-    const previous = this.lifecycleTails.get(browserSessionId) ?? Promise.resolve();
-    const result = previous.then(callback, callback);
-    const tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.lifecycleTails.set(browserSessionId, tail);
-    try {
-      return await result;
-    } finally {
-      if (this.lifecycleTails.get(browserSessionId) === tail) {
-        this.lifecycleTails.delete(browserSessionId);
-      }
-    }
-  }
-
-  private preflight(request: Request): Response {
-    if (!request.headers.get("access-control-request-method")) {
-      throw new ProtocolError("invalid_action", "invalid preflight request", 400);
-    }
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "access-control-allow-headers": "authorization, content-type",
-        "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-        "access-control-max-age": "600",
-      },
-    });
-  }
-
-  private withCors(response: Response, origin: string | null): Response {
-    response.headers.set("cache-control", response.headers.get("cache-control") ?? "no-store");
-    response.headers.set("x-content-type-options", "nosniff");
-    if (origin) {
-      response.headers.set("access-control-allow-origin", origin);
-      response.headers.append("vary", "Origin");
-    }
-    return response;
   }
 }
 

@@ -618,65 +618,67 @@ type ValidatedBrowserSupervisorSessionOptions = Omit<
   restore?: ValidatedBrowserStateRestoreInput;
 };
 
-/** One placement-local authority hosting many independently fenced browser sessions. */
-export class BrowserSupervisor {
+/** The sessions one supervisor holds, what it was configured with, and the checks every operation starts with. @internal */
+abstract class SupervisorState {
   readonly rootDirectory: string;
-  private readonly maxSessions: number;
-  private readonly ephemeralContextPoolEnabled: boolean;
-  private readonly passkeysEnabled: boolean;
-  private readonly contextPools = new Map<string, EphemeralChromiumContextPool>();
-  private readonly createDriver: (
+  protected readonly maxSessions: number;
+  protected readonly ephemeralContextPoolEnabled: boolean;
+  protected readonly passkeysEnabled: boolean;
+  protected readonly contextPools = new Map<string, EphemeralChromiumContextPool>();
+  protected readonly createDriver: (
     context: BrowserSupervisorDriverContext,
   ) => Promise<BrowserSupervisorDriver>;
-  private readonly uploadArtifact: (
+  protected readonly uploadArtifact: (
     artifactPath: string,
     authority: BrowserStateUploadAuthority,
   ) => Promise<void>;
-  private readonly uploadFile: typeof uploadBrowserDownload;
-  private readonly inspectOwnedProcess: typeof inspectOwnedManagedBrowserProcess;
-  private readonly stopEndedProcess: typeof stopEndedManagedBrowserProcess;
-  private readonly assertProfileUnused: typeof assertManagedBrowserProfileUnused;
-  private readonly afterAdoptionPhase: ((boundary: AdoptionBoundary) => Promise<void>) | undefined;
+  protected readonly uploadFile: typeof uploadBrowserDownload;
+  protected readonly inspectOwnedProcess: typeof inspectOwnedManagedBrowserProcess;
+  protected readonly stopEndedProcess: typeof stopEndedManagedBrowserProcess;
+  protected readonly assertProfileUnused: typeof assertManagedBrowserProfileUnused;
+  protected readonly afterAdoptionPhase:
+    | ((boundary: AdoptionBoundary) => Promise<void>)
+    | undefined;
   private readonly afterWorkingDirectoryClaim:
     | ((operation: "end" | "launch", browserSessionId: string) => Promise<void>)
     | undefined;
-  private readonly sessions = new Map<string, Runtime>();
-  private readonly creating = new Map<string, Promise<Runtime>>();
+  protected readonly sessions = new Map<string, Runtime>();
+  protected readonly creating = new Map<string, Promise<Runtime>>();
   /** Browsers whose working copy is being adopted by this process. */
-  private readonly adopting = new Set<string>();
+  protected readonly adopting = new Set<string>();
   /** Browsers whose preserved working copy is being ended, retired or set
    * aside by this process; an adoption may not start meanwhile. */
-  private readonly endingWorkingCopies = new Set<string>();
-  private readonly creationRequests = new Set<Promise<BrowserSupervisorSession>>();
-  private readonly ending = new Map<string, Promise<void>>();
-  private readonly stateTransferTails = new Map<string, Promise<void>>();
-  private closed = false;
-  private closePromise: Promise<void> | null = null;
-  private cleanupUncertain = false;
+  protected readonly endingWorkingCopies = new Set<string>();
+  protected readonly creationRequests = new Set<Promise<BrowserSupervisorSession>>();
+  protected readonly ending = new Map<string, Promise<void>>();
+  protected readonly stateTransferTails = new Map<string, Promise<void>>();
+  protected closed = false;
+  protected closePromise: Promise<void> | null = null;
+  protected cleanupUncertain = false;
   /** Browsers whose failed reattach could not prove its transport detached. */
-  private readonly recoveryTransportsUncertain = new Set<string>();
-  private readonly idleReleaseMs: number;
-  private readonly now: () => number;
+  protected readonly recoveryTransportsUncertain = new Set<string>();
+  protected readonly idleReleaseMs: number;
+  protected readonly now: () => number;
   private readonly hungBrowserProbes: number;
   private readonly hungBrowserProbeIntervalMs: number;
-  private idleReleaseTimer: ReturnType<typeof setInterval> | null = null;
+  protected idleReleaseTimer: ReturnType<typeof setInterval> | null = null;
   /** Browsers an earlier controller handed off that this one is stopping. */
-  private readonly releasingDetached = new Map<string, Promise<unknown>>();
+  protected readonly releasingDetached = new Map<string, Promise<unknown>>();
   /** Wait holds on handed-off browsers this controller has not adopted, by
    * browser session id (supervisor clock); see `holdForWait`. Read without
    * yielding by the sweep, so a hold set before its claim always counts. */
-  private readonly detachedWaitHolds = new Map<string, number>();
+  protected readonly detachedWaitHolds = new Map<string, number>();
   /** Handed-off browsers the last sweep found still waiting for their idle
    * time; the controller is not empty while any remain. */
-  private detachedWaiting = 0;
-  private detachedSweep: Promise<string[]> | null = null;
-  private attachedSweep: Promise<string[]> | null = null;
-  private cacheSweep: Promise<string[]> | null = null;
-  private readonly connectAttachedBridge: AttachedBrowserBridgeConnector;
+  protected detachedWaiting = 0;
+  protected detachedSweep: Promise<string[]> | null = null;
+  protected attachedSweep: Promise<string[]> | null = null;
+  protected cacheSweep: Promise<string[]> | null = null;
+  protected readonly connectAttachedBridge: AttachedBrowserBridgeConnector;
   /** Sessions whose failed attached cleanup was already reported. */
-  private readonly attachedLeftoverWarnings = new Set<string>();
+  protected readonly attachedLeftoverWarnings = new Set<string>();
 
-  private constructor(options: BrowserSupervisorOptions) {
+  protected constructor(options: BrowserSupervisorOptions) {
     this.rootDirectory = resolve(options.rootDirectory);
     this.connectAttachedBridge = options.connectAttachedBridge ?? connectAttachedBrowserBridge;
     this.ephemeralContextPoolEnabled = options.ephemeralContextPoolEnabled === true;
@@ -726,96 +728,6 @@ export class BrowserSupervisor {
   }
 
   /**
-   * Closes every managed browser nobody used for the idle release time.
-   * Each keeps its working directory and a recoverable working-runtime
-   * receipt, exactly as a controller shutdown leaves it, except that its
-   * browser process stops instead of running on. The session leaves this
-   * controller; its next request finds it missing, and the control plane
-   * recovers it from that directory: the same profile, relaunched with its
-   * last tabs.
-   *
-   * A session in the person's own Chrome is released the same way: the empty
-   * tabs it opened close and Chrome's debugger lets go of the browser, so
-   * Chrome stops showing that it is being debugged. Its recovery continues
-   * in the tab it was using. Returns the released browser session ids.
-   */
-  async releaseIdleBrowsers(): Promise<string[]> {
-    if (this.closed) return [];
-    return await this.releaseIdleRuntimes();
-  }
-
-  private async releaseIdleRuntimes(): Promise<string[]> {
-    if (this.idleReleaseMs <= 0) return [];
-    const idleBefore = this.now() - this.idleReleaseMs;
-    const released: string[] = [];
-    for (const runtime of [...this.sessions.values()]) {
-      if (!idleReleasable(runtime, idleBefore, this.now())) continue;
-      // A download still transferring is the browser at work with nobody
-      // calling it; stopping the browser would fail the download.
-      if (await downloadInProgress(runtime)) continue;
-      if (!idleReleasable(runtime, idleBefore, this.now())) continue;
-      const browserSessionId = runtime.options.browserSessionId;
-      if (this.sessions.get(browserSessionId) !== runtime || this.ending.has(browserSessionId))
-        continue;
-      runtime.lifecycle = "ending";
-      const ending = (async () => {
-        await runtime.controller.waitForIdle();
-        await this.disposeRuntime(runtime, false, false, true, true);
-      })();
-      this.ending.set(browserSessionId, ending);
-      try {
-        await ending;
-        if (this.sessions.get(browserSessionId) === runtime) this.sessions.delete(browserSessionId);
-        released.push(browserSessionId);
-      } catch (error) {
-        console.warn("browserd.idle_release_failed", {
-          browserSessionId,
-          error: errorMessage(error),
-        });
-      } finally {
-        if (this.ending.get(browserSessionId) === ending) this.ending.delete(browserSessionId);
-      }
-    }
-    return released;
-  }
-
-  /**
-   * Stops browsers an earlier controller left running at its shutdown (an
-   * agent update or restart) once they have gone unused for the idle release
-   * time. A handed-off browser is adopted again only when its session's next
-   * request arrives; without this, a browser whose session never returns
-   * would run forever. The browser's receipt already records a recoverable
-   * suspension, so its next request relaunches it on the same profile, as
-   * after any idle release. The recorded process is stopped only while its
-   * PID birth and exact profile still identify it. Returns the released ids.
-   */
-  async releaseDetachedBrowsers(): Promise<string[]> {
-    if (this.closed || this.idleReleaseMs <= 0) return [];
-    this.detachedSweep ??= this.sweepDetachedBrowsers().finally(() => {
-      this.detachedSweep = null;
-    });
-    return await this.detachedSweep;
-  }
-
-  /**
-   * Cleans up the person's own Chrome after attached browser sessions whose
-   * controller went away without doing it (it crashed, or the cleanup could
-   * not reach the browser): closes the tabs each opened that are still blank
-   * and releases Chrome's debugger attachments it held. Tabs that show a page,
-   * tabs the session did not open and attachments a live session holds are
-   * left alone. A session whose next request arrives meanwhile waits for its
-   * cleanup and then continues in the tab it was using. Returns the settled
-   * browser session ids.
-   */
-  async releaseAttachedLeftovers(): Promise<string[]> {
-    if (this.closed) return [];
-    this.attachedSweep ??= this.sweepAttachedLeftovers().finally(() => {
-      this.attachedSweep = null;
-    });
-    return await this.attachedSweep;
-  }
-
-  /**
    * Drops what stopped browsers no longer need. Every session directory
    * whose browser is not running loses its disposable caches; its profile
    * state, journals and downloads stay for a later resume. Caches that
@@ -851,7 +763,7 @@ export class BrowserSupervisor {
 
   /** The browser on this session's profile has stopped: its caches go.
    * Best effort, since they never decide anything a later resume needs. */
-  private async discardStoppedBrowserCaches(sessionDirectory: string): Promise<void> {
+  protected async discardStoppedBrowserCaches(sessionDirectory: string): Promise<void> {
     try {
       await discardBrowserCaches(sessionDirectory);
     } catch (error) {
@@ -862,489 +774,6 @@ export class BrowserSupervisor {
     }
   }
 
-  private async sweepAttachedLeftovers(): Promise<string[]> {
-    let ledgers;
-    try {
-      ledgers = await readAttachedTabLedgers(this.rootDirectory);
-    } catch (error) {
-      console.warn("browserd.attached_leftover_release_failed", {
-        error: errorMessage(error),
-      });
-      return [];
-    }
-    const settled: string[] = [];
-    for (const ledger of ledgers) {
-      if (this.closed) break;
-      if (ledger.settled || this.attachedSessionBusy(ledger.browserSessionId)) continue;
-      // Another live controller on this machine may still hold the session.
-      if (ledger.ownerPid !== process.pid && processRunning(ledger.ownerPid)) continue;
-      if (await this.settleAttachedLeftovers(ledger.browserSessionId)) {
-        settled.push(ledger.browserSessionId);
-      }
-    }
-    return settled;
-  }
-
-  private attachedSessionBusy(browserSessionId: string): boolean {
-    return (
-      this.sessions.has(browserSessionId) ||
-      this.creating.has(browserSessionId) ||
-      this.ending.has(browserSessionId) ||
-      this.adopting.has(browserSessionId) ||
-      this.releasingDetached.has(browserSessionId)
-    );
-  }
-
-  /** Settle one session's leftovers, claimed like a handed-off browser's
-   * release so that its recovery or end waits instead of racing it. The
-   * check and claim happen without yielding. Returns whether it settled; a
-   * session another live controller on this machine took over meanwhile is
-   * left to that controller. */
-  private async settleAttachedLeftovers(browserSessionId: string): Promise<boolean> {
-    if (this.attachedSessionBusy(browserSessionId)) return false;
-    const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
-    const release = (async (): Promise<boolean> => {
-      const ledger = readAttachedTabLedger(sessionDirectory);
-      if (!ledger || ledger.settled) return true;
-      if (ledger.ownerPid !== process.pid && processRunning(ledger.ownerPid)) return false;
-      let next;
-      try {
-        next = await settleAttachedTabLedger(ledger, this.connectAttachedBridge, Date.now());
-      } catch (error) {
-        if (Date.now() - ledger.updatedAt < ATTACHED_LEFTOVER_RETRY_MS) throw error;
-        next = {
-          ...ledger,
-          settled: true,
-          createdTabs: [],
-          attachedTabs: [],
-          updatedAt: Date.now(),
-        };
-      }
-      writeAttachedTabLedger(sessionDirectory, next);
-      if (!next.settled) throw new Error("some tabs could not be cleaned up yet");
-      return true;
-    })();
-    this.releasingDetached.set(browserSessionId, release);
-    try {
-      if (!(await release)) return false;
-      this.attachedLeftoverWarnings.delete(browserSessionId);
-      return true;
-    } catch (error) {
-      if (!this.attachedLeftoverWarnings.has(browserSessionId)) {
-        this.attachedLeftoverWarnings.add(browserSessionId);
-        console.warn("browserd.attached_leftover_release_failed", {
-          browserSessionId,
-          error: errorMessage(error),
-        });
-      }
-      return false;
-    } finally {
-      if (this.releasingDetached.get(browserSessionId) === release)
-        this.releasingDetached.delete(browserSessionId);
-    }
-  }
-
-  private async sweepDetachedBrowsers(): Promise<string[]> {
-    let records;
-    try {
-      records = await readDetachedBrowserRecords(this.rootDirectory);
-    } catch (error) {
-      console.warn("browserd.detached_release_failed", {
-        error: errorMessage(error),
-      });
-      return [];
-    }
-    const idleBefore = this.now() - this.idleReleaseMs;
-    const released: string[] = [];
-    let waiting = 0;
-    for (const record of records) {
-      const browserSessionId = record.browserSessionId;
-      const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
-      const profileDirectory = join(sessionDirectory, "profile");
-      if (
-        this.sessions.has(browserSessionId) ||
-        this.creating.has(browserSessionId) ||
-        this.ending.has(browserSessionId) ||
-        this.adopting.has(browserSessionId) ||
-        this.endingWorkingCopies.has(browserSessionId)
-      )
-        continue;
-      if (this.closed) break;
-      const waitHoldUntil =
-        this.detachedWaitHolds.get(browserSessionId) ?? record.waitHoldUntil ?? null;
-      if (idleSince(record.lastUsedAt, waitHoldUntil) > idleBefore) {
-        waiting += 1;
-        continue;
-      }
-      // Checked and claimed without yielding, so a request that recovers the
-      // same session waits for this stop instead of adopting a dying browser.
-      const release = (async () => {
-        if (record.process.profileDirectory === profileDirectory) {
-          await this.closeHandedOffBrowser(record.process);
-          await this.stopEndedProcess(profileDirectory, record.process);
-          await this.discardStoppedBrowserCaches(sessionDirectory);
-        }
-        await removeDetachedBrowserRecord(sessionDirectory);
-      })();
-      this.releasingDetached.set(browserSessionId, release);
-      try {
-        await release;
-        this.detachedWaitHolds.delete(browserSessionId);
-        released.push(browserSessionId);
-      } catch (error) {
-        waiting += 1;
-        console.warn("browserd.detached_release_failed", {
-          browserSessionId,
-          error: errorMessage(error),
-        });
-      } finally {
-        if (this.releasingDetached.get(browserSessionId) === release)
-          this.releasingDetached.delete(browserSessionId);
-      }
-    }
-    this.detachedWaiting = waiting;
-    return released;
-  }
-
-  /** Ask a handed-off browser to shut down over its own DevTools endpoint,
-   * as an idle release does, so Chromium saves its session and the next
-   * launch restores its tabs. Best effort: the identity-checked stop that
-   * follows ends it either way. */
-  private async closeHandedOffBrowser(owned: OwnedManagedBrowserProcess): Promise<void> {
-    if ((await this.inspectOwnedProcess(owned).catch(() => "exited")) !== "live") return;
-    let connection: CdpConnection;
-    try {
-      connection = await CdpConnection.connect(owned.cdpEndpoint, { timeoutMs: 2_000 });
-    } catch {
-      return;
-    }
-    try {
-      await connection.send("Browser.close", {}, { timeoutMs: 5_000 });
-    } catch {
-      // The browser may drop the connection while it closes.
-    } finally {
-      connection.close();
-    }
-    const deadline = Date.now() + HANDED_OFF_CLOSE_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      if ((await this.inspectOwnedProcess(owned).catch(() => "exited")) === "exited") return;
-      await Bun.sleep(100);
-    }
-  }
-
-  private async createEphemeralDriver(
-    context: BrowserSupervisorDriverContext,
-    options: BrowserSupervisorOptions,
-  ): Promise<BrowserSupervisorDriver> {
-    if (
-      !options.ephemeralContextPoolEnabled ||
-      context.transport.kind !== "managed" ||
-      !context.transport.ephemeralPartition
-    ) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "ephemeral browser contexts are disabled by the operator",
-      );
-    }
-    const key = createHash("sha256")
-      .update(
-        JSON.stringify([
-          context.transport.ephemeralPartition,
-          context.browserExecutablePath ?? "default",
-          "headless-default-egress-v1",
-        ]),
-      )
-      .digest("hex");
-    let pool = this.contextPools.get(key);
-    if (!pool || pool.isTerminal()) {
-      // A failed terminal pool still owns the only cleanup proof. Do not
-      // replace it until its retained shutdown has positively completed.
-      if (pool) await pool.close();
-      const poolDirectory = join(this.rootDirectory, "sessions", randomUUID());
-      pool = new EphemeralChromiumContextPool({
-        authorityKey: key,
-        onTerminal: () => {
-          if (this.closed) return;
-          // Do not await retirement from pool shutdown: driver.close joins that
-          // same shutdown promise. Each end is fenced/deduplicated by `ending`.
-          void this.retireTerminalSessions().catch((error) => {
-            console.error("browser terminal-session retirement failed", error);
-          });
-        },
-        launch: async () => {
-          const runner = await ManagedBrowserRunner.create({
-            profileDirectory: join(poolDirectory, "profile"),
-            headed: false,
-            ...(options.networkIsolation === false ? { networkIsolation: false } : {}),
-            ...(context.browserExecutablePath
-              ? { browserExecutablePath: context.browserExecutablePath }
-              : {}),
-          });
-          return {
-            run: runner.run.bind(runner),
-            terminate: async () => {
-              await runner.terminate();
-              await rm(poolDirectory, { recursive: true, force: true });
-              await this.discardStoppedBrowserCaches(poolDirectory);
-            },
-          };
-        },
-      });
-      this.contextPools.set(key, pool);
-    }
-    return await pool.createDriver(key, {
-      browserSessionId: context.browserSessionId,
-      controllerGeneration: context.controllerGeneration,
-      resolveWorkspaceFiles: context.resolveWorkspaceFiles,
-      downloadDirectory: context.downloadDirectory,
-      ...(context.downloadEvents ? { downloadEvents: context.downloadEvents } : {}),
-      ...(context.passkeys ? { passkeys: context.passkeys } : {}),
-    });
-  }
-
-  static async open(options: BrowserSupervisorOptions): Promise<BrowserSupervisor> {
-    const supervisor = new BrowserSupervisor(options);
-    await mkdir(join(supervisor.rootDirectory, "sessions"), {
-      recursive: true,
-      mode: 0o700,
-    });
-    await chmod(supervisor.rootDirectory, 0o700);
-    if (!options.createDriver) {
-      await reapManagedBrowserProcesses(supervisor.rootDirectory, async (directory) => {
-        // A durable launch/retirement history can include an accepted unknown
-        // outcome. Startup has no current human admission to settle it. Keep
-        // that exact directory; explicit bound cleanup remains authoritative.
-        try {
-          await lstat(join(directory, "working-runtime.sqlite"));
-          return true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-          throw error;
-        }
-      });
-      // Launcher daemons an earlier release left behind after their browser
-      // ended serve nothing and never exit on their own. Startup must not
-      // fail because one of them could not be stopped.
-      await reapOrphanedAgentBrowserDaemons(supervisor.rootDirectory).catch(() => 0);
-      // Caches of browsers that are no longer running, including those of
-      // sessions that ended before launches kept caches in the session.
-      void supervisor.releaseStoppedBrowserCaches();
-    }
-    // Browsers an earlier controller handed off and nobody used since are
-    // stopped now rather than at the first sweep; recent ones are counted so
-    // this controller is not stopped as empty before their idle time ends.
-    void supervisor.releaseDetachedBrowsers();
-    // Cleanup a crashed controller left undone in a person's own Chrome.
-    void supervisor.releaseAttachedLeftovers();
-    return supervisor;
-  }
-
-  /** A browser this controller launches always shows a tab. */
-  async createSession(
-    optionsInput: BrowserSupervisorSessionOptions & {
-      transport?: Exclude<BrowserSupervisorTransport, { kind: "attached_chrome" }>;
-    },
-    creation?: BrowserSupervisorCreation,
-  ): Promise<BrowserSupervisorSession & { observation: BrowserObservation }>;
-  async createSession(
-    optionsInput: BrowserSupervisorSessionOptions,
-    creation?: BrowserSupervisorCreation,
-  ): Promise<BrowserSupervisorSession>;
-  async createSession(
-    optionsInput: BrowserSupervisorSessionOptions,
-    creation: BrowserSupervisorCreation = {},
-  ): Promise<BrowserSupervisorSession> {
-    this.assertOpen();
-    const options = validateSessionOptions(optionsInput);
-    if (
-      options.transport.kind === "managed" &&
-      options.transport.ephemeralPartition &&
-      !this.ephemeralContextPoolEnabled
-    ) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "ephemeral browser contexts are disabled by the operator",
-      );
-    }
-    const request = this.createValidatedSession(options, creation.acceptsNoObservation === true);
-    this.creationRequests.add(request);
-    try {
-      return await request;
-    } finally {
-      this.creationRequests.delete(request);
-      options.restore?.dataKey.fill(0);
-      options.restore?.aad.fill(0);
-    }
-  }
-
-  /** Read-only evidence about a preserved working copy that this controller
-   * holds no runtime for: its manifest digest, latest receipt and whether it
-   * can be adopted. Inspection never settles or changes an adoption, and
-   * writes nothing except SQLite's own shared-memory index of the
-   * controller journal, which is not part of the working copy. */
-  async inspectWorkingCopy(
-    input: BrowserWorkingCopyAuthorityInput,
-  ): Promise<BrowserWorkingCopyInspection> {
-    this.assertOpen();
-    const paths = adoptionPaths(this.rootDirectory, input.browserSessionId);
-    const blocking = this.adopting.has(input.browserSessionId)
-      ? ("in_flight" as const)
-      : await observeActiveAdoption(paths);
-    const evidence = await this.workingCopyEvidence(input);
-    return {
-      ...evidence,
-      platformSupported: process.platform === "linux",
-      activeAdoption:
-        blocking && typeof blocking !== "string"
-          ? await workingCopyAdoptionStatus(paths, blocking)
-          : null,
-      refusal:
-        process.platform !== "linux"
-          ? "unsupported_platform"
-          : blocking
-            ? "adoption_unresolved"
-            : evidence.refusal,
-    };
-  }
-
-  /** Adopt the exact approved bytes of a preserved working copy. See
-   * working-copy-adoption.ts for the durable protocol. A new adoption checks
-   * that the browser is stopped and its copy adoptable while it holds the
-   * working directory lock, so no launch or end can start in between. */
-  async adoptWorkingCopy(
-    input: BrowserWorkingCopyAuthorityInput & { operationId: string; manifestDigest: string },
-  ): Promise<BrowserWorkingCopyAdoptionStatus> {
-    this.assertOpen();
-    if (process.platform !== "linux") {
-      throw new WorkingCopyAdoptionError(
-        "unsupported_platform",
-        "working copy adoption is supported only on Linux controllers",
-      );
-    }
-    const paths = adoptionPaths(this.rootDirectory, input.browserSessionId);
-    if (this.adopting.has(input.browserSessionId))
-      throw workingCopyRefusalError("adoption_unresolved");
-    this.assertNotRunning(input.browserSessionId);
-    this.adopting.add(input.browserSessionId);
-    try {
-      return await workingCopyAdoptionStatus(paths, await this.performAdoption(paths, input));
-    } finally {
-      this.adopting.delete(input.browserSessionId);
-    }
-  }
-
-  /** Revert an unfinished adoption under the browser's current authority:
-   * the browser's own directory goes back to its live path and the staged
-   * copy is kept. See revertWorkingCopyAdoption. */
-  async revertWorkingCopyAdoption(
-    input: BrowserWorkingCopyAuthorityInput & { operationId: string },
-  ): Promise<{ inFlight: false; adoption: BrowserWorkingCopyAdoptionStatus }> {
-    this.assertOpen();
-    const paths = adoptionPaths(this.rootDirectory, input.browserSessionId);
-    if (this.adopting.has(input.browserSessionId))
-      throw workingCopyRefusalError("adoption_unresolved");
-    this.assertNotRunning(input.browserSessionId);
-    this.adopting.add(input.browserSessionId);
-    try {
-      // The same shape as workingCopyAdoptionStatus: this call held the
-      // browser's adoption claim until now, so nothing is in flight.
-      const adoption = await workingCopyAdoptionStatus(
-        paths,
-        await revertWorkingCopyAdoption(paths, {
-          operationId: input.operationId,
-          authority: adoptionAuthority(input),
-          ...(this.afterAdoptionPhase ? { afterPhase: this.afterAdoptionPhase } : {}),
-        }),
-      );
-      return { inFlight: false, adoption };
-    } finally {
-      this.adopting.delete(input.browserSessionId);
-    }
-  }
-
-  private assertNotRunning(browserSessionId: string) {
-    if (
-      this.endingWorkingCopies.has(browserSessionId) ||
-      this.sessions.has(browserSessionId) ||
-      this.creating.has(browserSessionId)
-    )
-      throw workingCopyRefusalError("browser_running");
-  }
-
-  private async performAdoption(
-    paths: ReturnType<typeof adoptionPaths>,
-    input: BrowserWorkingCopyAuthorityInput & { operationId: string; manifestDigest: string },
-  ) {
-    return await adoptWorkingCopy(paths, {
-      operationId: input.operationId,
-      browserSessionId: input.browserSessionId,
-      authority: adoptionAuthority(input),
-      manifestDigest: input.manifestDigest,
-      ...(this.afterAdoptionPhase ? { afterPhase: this.afterAdoptionPhase } : {}),
-      beforeIntent: async () => {
-        this.assertNotRunning(input.browserSessionId);
-        const evidence = await this.workingCopyEvidence(input);
-        if (evidence.refusal) throw workingCopyRefusalError(evidence.refusal);
-      },
-      appendReceipt: async (stagingDirectory) => {
-        await assertWorkingCopyJournalsIntact(stagingDirectory);
-        const writer = await SqliteBrowserWorkingRuntimeJournal.open({
-          browserSessionId: input.browserSessionId,
-          controllerGeneration: input.controllerGeneration,
-          sessionDirectory: stagingDirectory,
-        });
-        try {
-          const latest = writer.latest();
-          if (!latest) throw workingCopyRefusalError("receipt_not_adoptable");
-          const source =
-            latest.intent === "adopt" && latest.adoption?.operationId === input.operationId
-              ? null
-              : latest;
-          if (source && !adoptableSourceReceipt(source))
-            throw workingCopyRefusalError("receipt_not_adoptable");
-          if (source && JSON.stringify(source.authority) !== JSON.stringify(input.authority))
-            throw workingCopyRefusalError("authority_changed");
-          writer.adopt({
-            source: source ?? latest,
-            operationId: input.operationId,
-            manifestDigest: input.manifestDigest,
-            sourceProfile: await assertDirectory(
-              join(this.rootDirectory, "sessions", input.browserSessionId, "profile"),
-            ),
-            profile: await assertDirectory(join(stagingDirectory, "profile")),
-          });
-        } finally {
-          writer.close();
-        }
-      },
-    });
-  }
-
-  /** Status of one adoption by its operation id, read without changing
-   * anything. A missing record proves the operation changed nothing here,
-   * because the record precedes every side effect. A recorded adoption that
-   * stopped part way is reported in its recorded phase; retrying the same
-   * adoption under the authority that approved it, or a launch under that
-   * authority, settles it, and a revert puts the browser's own directory
-   * back. It is in flight while it holds the browser's active claim and an
-   * operation in any process holds the working directory lock. */
-  async workingCopyAdoptionStatus(input: {
-    browserSessionId: string;
-    operationId: string;
-  }): Promise<{ inFlight: boolean; adoption: BrowserWorkingCopyAdoptionStatus | null }> {
-    this.assertOpen();
-    const paths = adoptionPaths(this.rootDirectory, input.browserSessionId);
-    const inFlight =
-      (this.adopting.has(input.browserSessionId) ||
-        (await readActiveAdoption(paths)) === input.operationId) &&
-      (await adoptionLocked(paths));
-    const record = await readAdoptionRecord(paths, input.operationId);
-    return {
-      inFlight,
-      adoption: record ? await workingCopyAdoptionStatus(paths, record) : null,
-    };
-  }
-
   /** Run `body` as the single owner of a browser's working directory: it
    * holds the directory lock (see withWorkingDirectoryLock) for its whole
    * duration, after proving no adoption owns the directory. An adoption,
@@ -1352,7 +781,7 @@ export class BrowserSupervisor {
    * refuse as busy; a recorded adoption that is not finished makes it refuse
    * as unresolved. With the launch's authority, a recorded adoption that
    * authority approved is carried forward first. */
-  private async withOwnedWorkingDirectory<T>(
+  protected async withOwnedWorkingDirectory<T>(
     operation: "end" | "launch",
     options: {
       browserSessionId: string;
@@ -1379,210 +808,6 @@ export class BrowserSupervisor {
     });
     if (result === ADOPTION_IN_FLIGHT) throw workingRuntimeUnavailable("working_directory_busy");
     return result.value;
-  }
-
-  /** Run an end, retire or set-aside of a preserved working copy as the
-   * single owner of its directory (see withOwnedWorkingDirectory). The
-   * browser is also marked in this process, so an adoption here refuses as
-   * running before it even tries the lock. */
-  private async whileNoAdoption(browserSessionId: string, body: () => Promise<void>) {
-    const marked = !this.endingWorkingCopies.has(browserSessionId);
-    this.endingWorkingCopies.add(browserSessionId);
-    try {
-      await this.withOwnedWorkingDirectory("end", { browserSessionId }, body);
-    } finally {
-      if (marked) this.endingWorkingCopies.delete(browserSessionId);
-    }
-  }
-
-  private async workingCopyEvidence(
-    input: BrowserWorkingCopyAuthorityInput,
-  ): Promise<Omit<BrowserWorkingCopyInspection, "platformSupported" | "activeAdoption">> {
-    if (this.sessions.has(input.browserSessionId) || this.creating.has(input.browserSessionId)) {
-      return emptyWorkingCopyEvidence(input, "browser_running");
-    }
-    const sessionDirectory = join(this.rootDirectory, "sessions", input.browserSessionId);
-    const profileDirectory = join(sessionDirectory, "profile");
-    let profile: { device: number; inode: number };
-    try {
-      await assertDirectory(sessionDirectory);
-      profile = await assertDirectory(profileDirectory);
-    } catch {
-      return emptyWorkingCopyEvidence(input, "working_copy_invalid");
-    }
-    let receipt: BrowserWorkingRuntimeReceipt | null;
-    try {
-      const reader = await SqliteBrowserWorkingRuntimeJournal.open(
-        { ...input, sessionDirectory },
-        true,
-      );
-      try {
-        receipt = reader.latest();
-      } finally {
-        reader.close();
-      }
-    } catch {
-      return {
-        ...emptyWorkingCopyEvidence(input, "working_copy_invalid"),
-        currentProfile: profile,
-      };
-    }
-    let profileInUse: boolean | null;
-    try {
-      await this.assertProfileUnused(profileDirectory);
-      profileInUse = false;
-    } catch {
-      profileInUse = process.platform === "linux" ? true : null;
-    }
-    const authorityMatches =
-      receipt !== null && JSON.stringify(receipt.authority) === JSON.stringify(input.authority);
-    const identityMatches =
-      receipt !== null &&
-      sameRecordedProfile(receipt, profile, {
-        profileDirectory,
-        bootId: await currentBootId(),
-      });
-    const refusal: BrowserWorkingCopyRefusal | null = !receipt
-      ? "receipt_not_adoptable"
-      : !adoptableSourceReceipt(receipt) ||
-          receipt.process?.profileDirectory !== resolve(profileDirectory)
-        ? "receipt_not_adoptable"
-        : !authorityMatches
-          ? "authority_changed"
-          : profileInUse !== false
-            ? "process_state_unknown"
-            : identityMatches
-              ? "adoption_not_needed"
-              : null;
-    const manifest = refusal === null ? await workingCopyManifest(sessionDirectory) : null;
-    return {
-      browserSessionId: input.browserSessionId,
-      controllerGeneration: input.controllerGeneration,
-      manifest,
-      currentProfile: profile,
-      receipt: receipt
-        ? {
-            operationId: receipt.operationId,
-            intent: receipt.intent,
-            state: receipt.state,
-            recordedProfile: receipt.profile,
-            restoreAuthorityDigest: receipt.restoreAuthorityDigest,
-            directoryLaunchAllowed: receipt.directoryLaunchAllowed,
-            authorityMatches,
-            adoption: receipt.adoption ?? null,
-          }
-        : null,
-      profileIdentityMatches: identityMatches,
-      profileInUse,
-      refusal,
-    };
-  }
-
-  private async createValidatedSession(
-    options: ValidatedBrowserSupervisorSessionOptions,
-    acceptsNoObservation: boolean,
-  ): Promise<BrowserSupervisorSession> {
-    await this.retireTerminalSessions();
-    // A handed-off browser being stopped for idleness is never adopted while
-    // it dies; its recovery relaunches it once the stop settles. The check
-    // must not yield when nothing is being stopped, so the claim below stays
-    // atomic with it.
-    for (
-      let releasing = this.releasingDetached.get(options.browserSessionId);
-      releasing;
-      releasing = this.releasingDetached.get(options.browserSessionId)
-    ) {
-      await releasing.catch(() => undefined);
-    }
-    const active = this.sessions.get(options.browserSessionId);
-    if (active) {
-      this.assertSameBinding(active, options);
-      await this.recordWorkingAuthority(active, options);
-      return {
-        ...binding(active),
-        ...displayOf(active),
-        observation: await this.currentObservation(active, acceptsNoObservation),
-      };
-    }
-    const pending = this.creating.get(options.browserSessionId);
-    if (pending) {
-      const runtime = await pending;
-      this.assertSameBinding(runtime, options);
-      await this.recordWorkingAuthority(runtime, options);
-      return {
-        ...binding(runtime),
-        ...displayOf(runtime),
-        observation: await this.currentObservation(runtime, acceptsNoObservation),
-      };
-    }
-    if (this.sessions.size + this.creating.size >= this.maxSessions) {
-      throw new InteractionControllerError(
-        "capacity_exhausted",
-        `This machine is already running its limit of ${this.maxSessions} managed browsers. End browser sessions that are no longer needed, then open a new one; retrying will not help until one ends.`,
-      );
-    }
-    const creation = this.buildRuntime(options, acceptsNoObservation);
-    this.creating.set(options.browserSessionId, creation);
-    try {
-      const runtime = await creation;
-      if (this.closed) {
-        try {
-          await this.disposeRuntime(runtime, false);
-        } catch (error) {
-          this.cleanupUncertain = true;
-          throw error;
-        }
-        throw new InteractionControllerError(
-          "resource_unavailable",
-          "browser supervisor is closed",
-        );
-      }
-      // This controller holds the browser now; an earlier handoff record
-      // must not outlive that.
-      await removeDetachedBrowserRecord(runtime.sessionDirectory).catch(() => undefined);
-      // A wait hold set on the handed-off browser carries over: another
-      // session's use does not end the waiting session's wait.
-      const detachedHold = this.detachedWaitHolds.get(options.browserSessionId);
-      this.detachedWaitHolds.delete(options.browserSessionId);
-      if (detachedHold !== undefined && runtime.waitHoldUntil === null) {
-        runtime.waitHoldUntil = detachedHold;
-        await this.leaseWaitHold(
-          runtime.sessionDirectory,
-          waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil),
-        );
-      }
-      this.sessions.set(options.browserSessionId, runtime);
-      const observation =
-        runtime.creationObservation ??
-        (runtime.startedWithoutTab
-          ? null
-          : await this.currentObservation(runtime, acceptsNoObservation));
-      runtime.creationObservation = null;
-      runtime.startedWithoutTab = false;
-      // The browser opened even if its first page did not load; say why in
-      // plain words rather than leave the caller to infer it from the
-      // browser's error page.
-      const loadError = runtime.driver.startLoadError;
-      const notice = [
-        loadError
-          ? `initialUrl did not load (${loadError}); the tab shows the browser's error page.`
-          : null,
-        runtime.driver.networkNotice,
-        runtime.driver.display === "offscreen" ? offscreenBrowserNotice(process.platform) : null,
-      ]
-        .filter((line): line is string => Boolean(line))
-        .join(" ");
-      return {
-        ...binding(runtime),
-        ...displayOf(runtime),
-        observation,
-        ...(notice ? { notice } : {}),
-      };
-    } finally {
-      if (this.creating.get(options.browserSessionId) === creation) {
-        this.creating.delete(options.browserSessionId);
-      }
-    }
   }
 
   /** Update safety includes work hidden from the public active-session list.
@@ -1661,166 +886,9 @@ export class BrowserSupervisor {
       .map(binding);
   }
 
-  async listTargets(reference: BrowserSessionReference): Promise<BrowserTarget[]> {
-    const runtime = this.requireActive(reference);
-    const targets = await this.readWithRecovery(runtime, async () => {
-      return await runtime.driver.listTargets();
-    });
-    this.rememberTargets(runtime, targets);
-    return targets;
-  }
-
-  async openTarget(reference: BrowserSessionReference, url?: string): Promise<BrowserObservation> {
-    const runtime = this.requireActive(reference);
-    const observation = await this.mutateWithRecovery(runtime, async () => {
-      return await runtime.driver.openTarget(url);
-    });
-    this.rememberObservation(runtime, observation);
-    this.noteRecordingTarget(runtime, "open_tab", observation.target.id, {
-      url: observation.target.url,
-    });
-    return observation;
-  }
-
-  async openTargetWithInventory(
-    reference: BrowserSessionReference,
-    url?: string,
-  ): Promise<BrowserTarget[]> {
-    const runtime = this.requireActive(reference);
-    const open = runtime.driver.openTargetWithInventory;
-    if (!open) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "browser driver does not support metadata-only tab opening",
-      );
-    }
-    const targets = await this.mutateWithRecovery(runtime, async () => {
-      return await open.call(runtime.driver, url);
-    });
-    this.rememberTargets(runtime, targets);
-    return targets;
-  }
-
-  async selectTarget(
-    reference: BrowserSessionReference,
-    targetId: string,
-    options: BrowserObservationNoticeOptions = {},
-  ): Promise<BrowserObservation> {
-    const runtime = this.requireActive(reference);
-    const observation = await this.mutateWithRecovery(runtime, async () => {
-      return await runtime.driver.selectTarget(targetId);
-    });
-    this.rememberObservation(runtime, observation);
-    this.noteRecordingTarget(runtime, "select_tab", observation.target.id, {
-      url: observation.target.url,
-    });
-    return this.reported(runtime, observation, options);
-  }
-
-  async closeTarget(
-    reference: BrowserSessionReference,
-    targetId: string,
-  ): Promise<BrowserTarget[]> {
-    const runtime = this.requireActive(reference);
-    const targets = await this.mutateWithRecovery(runtime, async () => {
-      return await runtime.driver.closeTarget(targetId);
-    });
-    this.rememberTargets(runtime, targets);
-    return targets;
-  }
-
-  async observe(
-    reference: BrowserSessionReference,
-    targetId: string,
-    options: BrowserObservationNoticeOptions = {},
-  ): Promise<BrowserObservation> {
-    const runtime = this.requireActive(reference);
-    const observation = await this.readWithRecovery(runtime, async () => {
-      return await runtime.controller.observe(targetId);
-    });
-    this.rememberObservation(runtime, observation);
-    return this.reported(runtime, observation, options);
-  }
-
-  async targetState(
-    reference: BrowserSessionReference,
-    targetId: string,
-  ): Promise<BrowserTargetState> {
-    const runtime = this.requireActive(reference);
-    return await this.readWithRecovery(
-      runtime,
-      async () => await runtime.driver.targetState(targetId),
-    );
-  }
-
-  async readDom(
-    reference: BrowserSessionReference,
-    targetId: string,
-    request: BrowserDomReadRequest,
-  ): Promise<BrowserDomReadResponse> {
-    const runtime = this.requireActive(reference);
-    return await this.readWithRecovery(
-      runtime,
-      async () => await runtime.driver.readDom(targetId, request),
-    );
-  }
-
-  readClipboard(reference: BrowserSessionReference): BrowserClipboard {
-    return this.requireActive(reference).driver.readClipboard();
-  }
-
-  async action(
-    command: BrowserActionCommand,
-    options: BrowserObservationNoticeOptions = {},
-  ): Promise<BrowserControllerActionReceipt> {
-    const runtime = this.requireActive({
-      browserSessionId: command.browserSessionId,
-      controllerGeneration: command.controllerGeneration,
-    });
-    // Logged as the agent sent it: secret references are not resolved here.
-    this.noteRecordingTarget(runtime, "action", command.targetId, { action: command.action });
-    const ran = await this.presented(runtime, async () => await runtime.controller.run(command));
-    const receipt = ran.observation
-      ? { ...ran, observation: this.reported(runtime, ran.observation, options) }
-      : ran;
-    if (receipt.observation) this.rememberObservation(runtime, receipt.observation);
-    if (
-      receipt.error?.code === "controller_lost" ||
-      receipt.error?.code === "driver_failed" ||
-      // A tab that stopped answering may be a stuck page (left alone) or a
-      // hung browser process (restarted); the probe tells them apart.
-      receipt.error?.code === "tab_not_responding"
-    ) {
-      await this.recoverIfUnavailable(runtime).catch(() => false);
-    }
-    if (browserActionUsesWorkspaceFiles(command.action)) {
-      if (receipt.state === "failed" && receipt.dispatchedAt === null) {
-        await runtime.workspaceFileStager.discard(command.operationId).catch(() => undefined);
-      } else if (receipt.dispatchedAt !== null) {
-        // The page's File objects read the staged bytes: keep them until that
-        // document is gone.
-        await this.noteStagedUploadDocument(runtime, command).catch(() => undefined);
-      }
-    }
-    return receipt;
-  }
-
-  private async noteStagedUploadDocument(
-    runtime: Runtime,
-    command: BrowserActionCommand,
-  ): Promise<void> {
-    const target = (await runtime.driver.listTargets()).find(
-      (entry) => entry.id === command.targetId,
-    );
-    runtime.workspaceFileStager.given(command.operationId, {
-      targetId: command.targetId,
-      documentGeneration: target?.documentGeneration ?? null,
-    });
-  }
-
   /** Discard stagings whose page document is gone (tab closed or navigated
    * to another document), in every running browser or only `only`. */
-  private async sweepStagedUploads(only?: Runtime): Promise<void> {
+  protected async sweepStagedUploads(only?: Runtime): Promise<void> {
     for (const runtime of only ? [only] : [...this.sessions.values()]) {
       if (runtime.lifecycle !== "active" || !runtime.workspaceFileStager.holdsGivenFiles) continue;
       try {
@@ -1840,308 +908,6 @@ export class BrowserSupervisor {
     }
   }
 
-  async stageWorkspaceFiles(
-    reference: BrowserSessionReference,
-    request: BrowserWorkspaceFileStageRequest,
-  ): Promise<BrowserWorkspaceFileStageResponse> {
-    const runtime = this.requireActive(reference);
-    await this.sweepStagedUploads(runtime);
-    return await runtime.workspaceFileStager.stage(request);
-  }
-
-  /** Starts or joins staging and waits at most `waitMs` for it. */
-  async stagingWorkspaceFiles(
-    reference: BrowserSessionReference,
-    request: BrowserWorkspaceFileStageRequest,
-    waitMs: number,
-  ): Promise<BrowserWorkspaceFileStagingStatus> {
-    const runtime = this.requireActive(reference);
-    await this.sweepStagedUploads(runtime);
-    return await runtime.workspaceFileStager.staging(request, waitMs);
-  }
-
-  /** Controller-private: load the session's passkeys and drain its events. */
-  async passkeySync(request: BrowserPasskeySyncRequest): Promise<BrowserPasskeySyncResponse> {
-    const runtime = this.requireActive({
-      browserSessionId: request.browserSessionId,
-      controllerGeneration: request.controllerGeneration,
-    });
-    const passkeys = runtime.driverContext.passkeys;
-    if (!passkeys) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "this browser placement does not support passkeys",
-      );
-    }
-    return await passkeys.sync(request);
-  }
-
-  externalAuth(command: BrowserExternalAuthCommand): Promise<BrowserExternalAuthResultValue> {
-    this.assertOpen();
-    const runtime = this.requireBound({
-      browserSessionId: command.browserSessionId,
-      controllerGeneration: command.controllerGeneration,
-    });
-    const previous = runtime.externalAuthTail ?? Promise.resolve();
-    const operation = previous.then(
-      async () =>
-        await this.presented(runtime, async () => await this.performExternalAuth(runtime, command)),
-    );
-    const tail = operation.then(
-      () => undefined,
-      () => undefined,
-    );
-    runtime.externalAuthTail = tail;
-    void tail.finally(() => {
-      if (runtime.externalAuthTail === tail) runtime.externalAuthTail = null;
-    });
-    return operation;
-  }
-
-  receipt(reference: BrowserSessionReference, operationId: string): BrowserActionReceipt | null {
-    return this.requireBound(reference).controller.receipt(operationId);
-  }
-
-  async screenshot(
-    reference: BrowserSessionReference,
-    targetId: string,
-    options?: BrowserScreenshotOptions,
-  ): Promise<BrowserImageFrame> {
-    const runtime = this.requireActive(reference);
-    return await this.readWithRecovery(runtime, async () => {
-      return await runtime.driver.captureScreenshot(targetId, options);
-    });
-  }
-
-  async subscribeFrames(
-    reference: BrowserSessionReference,
-    targetId: string,
-    options?: BrowserFrameStreamOptions,
-  ): Promise<BrowserFrameSubscription> {
-    const runtime = this.requireActive(reference);
-    // A live view keeps the windows presented for as long as it is open.
-    const release = await this.acquirePresence(runtime);
-    try {
-      const subscription = await this.readWithRecovery(runtime, async () => {
-        return await runtime.driver.subscribeFrames(targetId, options);
-      });
-      return releaseOnClose(subscription, release);
-    } catch (error) {
-      release();
-      throw error;
-    }
-  }
-
-  /** How the session's live frame streams are doing; null when its driver
-   * does not stream frames. Reads controller state only, never the page. */
-  frameStreamHealth(reference: BrowserSessionReference): BrowserFrameStreamHealth | null {
-    const runtime = this.requireActive(reference);
-    return runtime.driver.frameStreamHealth?.() ?? null;
-  }
-
-  async debug(
-    reference: BrowserSessionReference,
-    targetId: string,
-    options?: {
-      kinds?: readonly BrowserDiagnosticKind[];
-      afterSequence?: number;
-      limit?: number;
-    },
-  ): Promise<BrowserDiagnosticBatch> {
-    const runtime = this.requireActive(reference);
-    return await this.readWithRecovery(runtime, async () => {
-      return await runtime.driver.debug(targetId, options);
-    });
-  }
-
-  async listDownloads(reference: BrowserSessionReference): Promise<BrowserDownload[]> {
-    const store = this.requireActive(reference).downloadStore;
-    if (!store) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "Lightpanda browsers do not expose downloads",
-      );
-    }
-    return await store.list();
-  }
-
-  async getDownload(
-    reference: BrowserSessionReference,
-    downloadId: string,
-  ): Promise<BrowserDownload | null> {
-    const store = this.requireActive(reference).downloadStore;
-    if (!store) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "Lightpanda browsers do not expose downloads",
-      );
-    }
-    return await store.get(downloadId);
-  }
-
-  async completedDownloadFile(
-    reference: BrowserSessionReference,
-    downloadId: string,
-  ): Promise<CompletedBrowserDownloadFile> {
-    const store = this.requireActive(reference).downloadStore;
-    if (!store) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "browser placement cannot publish device-local downloads",
-      );
-    }
-    return await store.completedFile(downloadId);
-  }
-
-  async exportDownload(
-    reference: BrowserSessionReference,
-    requestInput: BrowserDownloadExportRequestValue,
-  ): Promise<BrowserDownloadExportReceiptValue> {
-    const request = BrowserDownloadExportRequest.parse(requestInput);
-    const store = this.requireActive(reference).downloadStore;
-    if (!store) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "browser placement cannot publish device-local downloads",
-      );
-    }
-    return await store.export(request, this.uploadFile);
-  }
-
-  async uploadDownload(
-    reference: BrowserSessionReference,
-    requestInput: BrowserDownloadUploadRequestValue,
-  ): Promise<BrowserDownloadUploadStatusValue> {
-    const { waitMs, ...request } = BrowserDownloadUploadRequest.parse(requestInput);
-    const store = this.requireActive(reference).downloadStore;
-    if (!store) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "browser placement cannot publish device-local downloads",
-      );
-    }
-    const receipt = await store.upload(request, this.uploadFile, waitMs);
-    const uploadedBytes = receipt ? null : store.exportProgress(request.operationId);
-    return {
-      operationId: request.operationId,
-      downloadId: request.downloadId,
-      receipt,
-      ...(uploadedBytes === null ? {} : { uploadedBytes }),
-    };
-  }
-
-  /** Starts recording the session's tab; the recording follows the agent to
-   * other tabs it acts on, opens or selects. One recording at a time. */
-  async startRecording(
-    reference: BrowserSessionReference,
-    targetId: string,
-  ): Promise<RecordingSummary> {
-    const runtime = this.requireActive(reference);
-    if (runtime.recording?.isRecording) {
-      throw new InteractionControllerError(
-        "operation_conflict",
-        "this browser is already recording; stop that recording first",
-      );
-    }
-    const source = this.recordingSourceFor(runtime);
-    const previous = runtime.recording;
-    runtime.recording = null;
-    await previous?.discard();
-    const release = await this.acquirePresence(runtime);
-    runtime.recording = await BrowserRecording.start({
-      directory: join(runtime.sessionDirectory, "recordings"),
-      targetId,
-      source,
-      releasePresence: release,
-    });
-    return runtime.recording.summary();
-  }
-
-  async stopRecording(
-    reference: BrowserSessionReference,
-    recordingId: string,
-  ): Promise<RecordingSummary> {
-    return await this.requireRecording(reference, recordingId).stop("requested");
-  }
-
-  recordingStatus(reference: BrowserSessionReference, recordingId: string): RecordingSummary {
-    return this.requireRecording(reference, recordingId).summary();
-  }
-
-  /** Uploads a stopped recording's bundle through a narrow object grant and
-   * waits for it to land, however long that takes. */
-  async exportRecording(
-    reference: BrowserSessionReference,
-    recordingId: string,
-    upload: RecordingUploadTarget,
-  ): Promise<{ sizeBytes: number; sha256: string }> {
-    const recording = this.requireRecording(reference, recordingId);
-    const bundle = recording.exportable();
-    await this.recordingTransfer(recording, upload).done;
-    return { sizeBytes: bundle.sizeBytes, sha256: bundle.sha256 };
-  }
-
-  /** Starts or joins the bundle upload and waits at most `waitMs` for it. A
-   * slow link keeps uploading after this returns `uploading`; asking again
-   * with a grant for the same object joins that upload. */
-  async uploadRecording(
-    reference: BrowserSessionReference,
-    recordingId: string,
-    upload: RecordingUploadTarget,
-    waitMs: number,
-    replace = false,
-  ): Promise<{ state: "uploading" | "uploaded"; sizeBytes: number; sha256: string }> {
-    const recording = this.requireRecording(reference, recordingId);
-    const bundle = recording.exportable();
-    const transfer = this.recordingTransfer(recording, upload, replace);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const waited = new Promise<"waited">((settle) => {
-      timer = setTimeout(() => settle("waited"), waitMs);
-      timer.unref?.();
-    });
-    try {
-      await Promise.race([transfer.done, waited]);
-    } finally {
-      clearTimeout(timer);
-    }
-    return {
-      state: transfer.state === "uploaded" ? "uploaded" : "uploading",
-      sizeBytes: bundle.sizeBytes,
-      sha256: bundle.sha256,
-    };
-  }
-
-  private recordingTransfer(
-    recording: BrowserRecording,
-    upload: RecordingUploadTarget,
-    replace = false,
-  ) {
-    const bundle = recording.exportable();
-    const target = new URL(upload.url);
-    target.search = "";
-    return recording.transferTo(
-      target.toString(),
-      async () => {
-        await this.uploadFile(bundle.path, upload, {
-          sizeBytes: bundle.sizeBytes,
-          sha256: bundle.sha256,
-        });
-      },
-      replace,
-    );
-  }
-
-  private requireRecording(
-    reference: BrowserSessionReference,
-    recordingId: string,
-  ): BrowserRecording {
-    const recording = this.requireBound(reference).recording;
-    if (!recording || recording.recordingId !== recordingId) {
-      throw new InteractionControllerError("resource_not_found", "recording not found");
-    }
-    return recording;
-  }
-
   private recordingSource(runtime: Runtime): RecordingFrameSource {
     const driver = runtime.driver;
     const record = driver.recordFrames;
@@ -2151,27 +917,9 @@ export class BrowserSupervisor {
     return async (targetId, onFrame, onEnd) => await record.call(driver, targetId, onFrame, onEnd);
   }
 
-  /** Logs a tab the agent used and keeps the recording on the current
-   * browser after recovery replaced it. */
-  private noteRecordingTarget(
-    runtime: Runtime,
-    kind: "action" | "open_tab" | "select_tab",
-    targetId: string,
-    detail: { url?: string; action?: unknown } = {},
-  ): void {
-    const recording = runtime.recording;
-    if (!recording?.isRecording) return;
-    try {
-      recording.rebind(this.recordingSourceFor(runtime));
-    } catch {
-      /* The replacement browser cannot record; keep what was captured. */
-    }
-    recording.noteTarget(kind, targetId, detail);
-  }
-
   private readonly recordingSources = new WeakMap<BrowserSupervisorDriver, RecordingFrameSource>();
 
-  private recordingSourceFor(runtime: Runtime): RecordingFrameSource {
+  protected recordingSourceFor(runtime: Runtime): RecordingFrameSource {
     const existing = this.recordingSources.get(runtime.driver);
     if (existing) return existing;
     const source = this.recordingSource(runtime);
@@ -2179,229 +927,399 @@ export class BrowserSupervisor {
     return source;
   }
 
-  captureState(inputValue: BrowserStateCaptureInput): Promise<BrowserStateCaptureReceipt> {
-    this.assertOpen();
-    const input = validateCaptureInput(inputValue);
-    const previous = this.stateTransferTails.get(input.browserSessionId) ?? Promise.resolve();
-    const result = previous
-      .then(async () => await this.performCapture(input))
-      .finally(() => {
-        input.dataKey.fill(0);
-        input.aad.fill(0);
-      });
-    const tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.stateTransferTails.set(input.browserSessionId, tail);
-    void tail.finally(() => {
-      if (this.stateTransferTails.get(input.browserSessionId) === tail) {
-        this.stateTransferTails.delete(input.browserSessionId);
-      }
-    });
-    return result;
-  }
-
-  async endSession(
-    reference: BrowserSessionReference,
-    options: {
-      removeState?: boolean;
-      /** The person explicitly ends this browser after its controller lost
-       * it: discard a preserved working runtime instead of refusing. Cleanup
-       * paths (a failed or expired resume) never set this, so a possibly
-       * accepted launch stays preserved for recovery there. */
-      discardWorkingRuntime?: boolean;
-      /** The control plane is returning an expired resume to its checkpoint:
-       * when this generation's launch never recorded completion and no
-       * process runs its profile, move its whole session directory aside
-       * intact instead of refusing. Nothing is deleted. */
-      setAsideInterruptedLaunch?: boolean;
-    } = {},
-  ): Promise<void> {
-    return await this.finishSession(reference, options, false);
-  }
-
-  private async finishSession(
-    reference: BrowserSessionReference,
-    options: {
-      removeState?: boolean;
-      discardWorkingRuntime?: boolean;
-      setAsideInterruptedLaunch?: boolean;
-    },
-    suspendForShutdown: boolean,
-  ): Promise<void> {
-    if (!isUuid(reference.browserSessionId)) throw new Error("browserSessionId must be a UUID");
-    const pending = this.creating.get(reference.browserSessionId);
-    if (pending) await pending;
-    const stateTransfer = this.stateTransferTails.get(reference.browserSessionId);
-    if (stateTransfer) await stateTransfer.catch(() => undefined);
-    if (!this.sessions.has(reference.browserSessionId)) {
-      for (
-        let releasing = this.releasingDetached.get(reference.browserSessionId);
-        releasing;
-        releasing = this.releasingDetached.get(reference.browserSessionId)
-      ) {
-        await releasing.catch(() => undefined);
-      }
-      const sessionDirectory = join(this.rootDirectory, "sessions", reference.browserSessionId);
-      // An attached session released earlier: its end still cleans up what
-      // the release could not, then forgets the session's tabs.
-      if (!suspendForShutdown) await this.endReleasedAttachedSession(sessionDirectory);
-      let workingRuntimePresent = true;
-      try {
-        await lstat(join(sessionDirectory, "working-runtime.sqlite"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        workingRuntimePresent = false;
-      }
-      // Missing memory cannot acknowledge cleanup of a possibly accepted
-      // launch. Its exact binding/holder must stay addressable for cleanup,
-      // unless this generation's latest launch provably never completed, or
-      // the control plane explicitly discards this exact generation: a
-      // person's end (removing its state) or the retirement of a browser
-      // whose task moved to another machine (keeping its state on disk).
-      if (workingRuntimePresent) {
-        await this.whileNoAdoption(reference.browserSessionId, async () => {
-          if (options.discardWorkingRuntime === true && !suspendForShutdown) {
-            await this.retireNonResidentWorkingRuntime(
-              reference,
-              sessionDirectory,
-              options.removeState === true,
-            );
-          } else if (
-            options.removeState === true &&
-            options.setAsideInterruptedLaunch === true &&
-            !suspendForShutdown
-          ) {
-            await this.setAsideInterruptedLaunch(reference, sessionDirectory);
-          } else {
-            await this.cleanupAbandonedLaunch(
-              reference,
-              sessionDirectory,
-              options.removeState === true,
-            );
-          }
-        });
-        return;
-      }
-    }
-    const usedAt = this.sessions.get(reference.browserSessionId)?.lastUsedAt;
-    const runtime = this.requireBound(reference);
-    // A controller shutdown is not a use: the handoff record keeps the time
-    // of the browser's last real request.
-    if (suspendForShutdown && usedAt !== undefined) runtime.lastUsedAt = usedAt;
-    if (runtime.externalAuthTail) await runtime.externalAuthTail;
-    const existing = this.ending.get(reference.browserSessionId);
-    if (existing) {
-      await existing;
-      // An explicit end must never acknowledge a recoverable shutdown as retirement.
-      if (!suspendForShutdown && runtime.workingReceipt?.intent === "suspend")
-        throw workingRuntimeUnavailable();
-      return;
-    }
-    if (runtime.recovery) await runtime.recovery.catch(() => undefined);
-    const raced = this.ending.get(reference.browserSessionId);
-    if (raced) {
-      await raced;
-      if (!suspendForShutdown && runtime.workingReceipt?.intent === "suspend")
-        throw workingRuntimeUnavailable();
-      return;
-    }
-    const driverAlreadyClosed = runtime.lifecycle === "captured";
-    const preserveWorkingRuntime = suspendForShutdown && hasPreservableWorkingRuntime(runtime);
-    runtime.lifecycle = "ending";
-    const ending = (async () => {
-      if (runtime.driver.isTerminal?.() || preserveWorkingRuntime) {
-        // Settle already-dispatched commands before their durable journals close.
-        // lifecycle=ending fences queued/new dispatches without replaying input.
-        await runtime.controller.waitForIdle();
-      }
-      // Closing the driver also closes the empty tabs a session opened in the
-      // person's own Chrome, on every path: an end, a shutdown or a restart.
-      await this.disposeRuntime(
-        runtime,
-        options.removeState ?? false,
-        driverAlreadyClosed,
-        preserveWorkingRuntime,
-      );
-    })();
-    this.ending.set(reference.browserSessionId, ending);
+  /** Runs one use of the browser with its windows presented. Idle windowed
+   * browsers park their windows so pages nobody uses stop rendering. */
+  protected async presented<T>(runtime: Runtime, operation: () => Promise<T>): Promise<T> {
+    const release = await this.acquirePresence(runtime);
     try {
-      await ending;
-      this.sessions.delete(reference.browserSessionId);
-      // An ended attached session will not continue in its tabs.
-      if (!suspendForShutdown && runtime.options.transport.kind === "attached_chrome") {
-        const ledger = readAttachedTabLedger(runtime.sessionDirectory);
-        if (ledger?.settled) removeAttachedTabLedger(runtime.sessionDirectory);
-      }
+      return await operation();
     } finally {
-      if (this.ending.get(reference.browserSessionId) === ending) {
-        this.ending.delete(reference.browserSessionId);
+      release();
+    }
+  }
+
+  protected async acquirePresence(runtime: Runtime): Promise<() => void> {
+    const hold: PresenceHold = { driver: null, release: () => undefined };
+    runtime.presence.add(hold);
+    await this.bindPresence(runtime, hold);
+    return () => {
+      if (!runtime.presence.delete(hold)) return;
+      runtime.lastUsedAt = this.now();
+      hold.driver = null;
+      hold.release();
+    };
+  }
+
+  /** Moves a presence hold onto the runtime's current driver. Presenting is
+   * best effort, so this never fails an operation. */
+  protected async bindPresence(runtime: Runtime, hold: PresenceHold): Promise<void> {
+    while (runtime.presence.has(hold) && hold.driver !== runtime.driver) {
+      const driver = runtime.driver;
+      let release: () => void = () => undefined;
+      try {
+        release = (await driver.acquirePresence?.()) ?? release;
+      } catch {
+        /* Best effort. */
+      }
+      // Released, or recovery replaced the driver, while acquiring.
+      if (!runtime.presence.has(hold) || runtime.driver !== driver) {
+        release();
+        continue;
+      }
+      const previous = hold.release;
+      hold.driver = driver;
+      hold.release = release;
+      previous();
+    }
+  }
+
+  /**
+   * Whether the browser process still serves calls. A command deadline alone
+   * proves nothing: a busy page or a stuck renderer leaves the browser process
+   * answering browser-level probes, and replacing a live browser would lose
+   * page state a relaunch can't restore. A process that leaves several probes
+   * in a row unanswered, about 30 s of silence, can serve no call at all (its
+   * main thread is blocked), so it is hung and only a restart helps. Callers
+   * that fail at the same time share one check.
+   */
+  protected async browserProcessState(runtime: Runtime): Promise<BrowserProcessState> {
+    const driver = runtime.driver;
+    if (!driver.connectionState) return (await driver.isAvailable!()) ? "connected" : "lost";
+    if (runtime.hangCheck) return await runtime.hangCheck;
+    const check = (async (): Promise<BrowserProcessState> => {
+      for (let probe = 1; ; probe += 1) {
+        const state = await driver.connectionState!();
+        if (state !== "unresponsive") return state;
+        // Recovery already replaced this browser.
+        if (runtime.driver !== driver) return "connected";
+        if (probe >= this.hungBrowserProbes) return "hung";
+        if (this.hungBrowserProbeIntervalMs > 0) await Bun.sleep(this.hungBrowserProbeIntervalMs);
+      }
+    })();
+    runtime.hangCheck = check;
+    try {
+      return await check;
+    } finally {
+      if (runtime.hangCheck === check) runtime.hangCheck = null;
+    }
+  }
+
+  protected rememberObservation(runtime: Runtime, observation: BrowserObservation): void {
+    this.rememberTarget(runtime, observation.target);
+  }
+
+  /** An observation for a caller that asked for notices says, once, that a
+   * relaunch reloaded its tab's page. Other callers (a person's viewer, auth
+   * checks, API clients) neither see the notice nor use it up. */
+  protected reported(
+    runtime: Runtime,
+    observation: BrowserObservation,
+    options: BrowserObservationNoticeOptions,
+  ): BrowserObservation {
+    const notice = options.notices
+      ? runtime.driver.takeReloadedTabNotice?.(observation.target.id)
+      : null;
+    return notice ? { ...observation, notice } : observation;
+  }
+
+  private rememberTarget(runtime: Runtime, target: BrowserTarget): void {
+    const index = runtime.lastTargets.findIndex((entry) => entry.id === target.id);
+    if (target.selected) {
+      runtime.lastTargets = runtime.lastTargets.map((entry) => ({
+        ...entry,
+        selected: false,
+      }));
+    }
+    if (index >= 0) runtime.lastTargets[index] = target;
+    else runtime.lastTargets.push(target);
+    runtime.lastSnapshot = snapshotWithTargets(runtime.lastSnapshot, runtime.lastTargets);
+    this.recordLiveTabs(runtime);
+  }
+
+  protected rememberTargets(runtime: Runtime, targets: readonly BrowserTarget[]): void {
+    runtime.lastTargets = targets.map((target) => ({ ...target }));
+    runtime.lastSnapshot = snapshotWithTargets(runtime.lastSnapshot, runtime.lastTargets);
+    this.recordLiveTabs(runtime);
+  }
+
+  /** Keep the live-tabs record matching this browser's tabs, so a browser
+   * that ends together with its controller still leaves them for the next
+   * launch. Writes only on a change, in order. Best effort: without the
+   * record such a browser's missing tabs are only unexplained. */
+  protected recordLiveTabs(runtime: Runtime): void {
+    const live = runtime.liveTabs;
+    const transport = runtime.options.transport;
+    if (!live.ready || transport.kind !== "managed" || transport.ephemeralPartition) return;
+    const tabs = stoppedTabsOf(runtime.lastTargets);
+    const key = JSON.stringify(tabs);
+    if (key === live.key) return;
+    live.key = key;
+    live.write = live.write
+      .then(() => writeLiveBrowserTabs(runtime.sessionDirectory, tabs))
+      .catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        console.warn("browserd.live_tabs_record_failed", {
+          browserSessionId: runtime.options.browserSessionId,
+          error: errorMessage(error),
+        });
+      });
+  }
+
+  protected assertSameBinding(
+    runtime: Runtime,
+    requested: ValidatedBrowserSupervisorSessionOptions,
+  ): void {
+    if (runtime.options.controllerGeneration !== requested.controllerGeneration) {
+      throw new InteractionControllerError(
+        "controller_stale",
+        "browser session is already owned by another controller generation",
+      );
+    }
+    if (
+      runtime.options.headed !== requested.headed ||
+      runtime.options.browserExecutablePath !== requested.browserExecutablePath ||
+      (!requested.recoverExistingWorkingDirectory &&
+        runtime.options.initialUrl !== requested.initialUrl) ||
+      canonicalJson(runtime.options.transport) !== canonicalJson(requested.transport) ||
+      canonicalJson(runtime.options.linkedComputer ?? null) !==
+        canonicalJson(requested.linkedComputer ?? null) ||
+      (!requested.recoverExistingWorkingDirectory &&
+        runtime.options.restoreAuthorityDigest !== restoreAuthorityDigest(requested.restore)) ||
+      runtime.options.networkRouteAuthorityDigest !==
+        (requested.networkRoute?.authorityDigest ?? null) ||
+      ((requested.networkRoute?.proxyUrl !== undefined ||
+        requested.networkRoute?.providerRoute !== undefined) &&
+        runtime.options.networkRouteMaterialDigest !==
+          networkRouteMaterialDigest(requested.networkRoute))
+    ) {
+      throw new InteractionControllerError(
+        "operation_conflict",
+        "browser session is already active with different launch options",
+      );
+    }
+  }
+
+  protected async recordWorkingAuthority(
+    runtime: Runtime,
+    options: ValidatedBrowserSupervisorSessionOptions,
+  ) {
+    if (!runtime.workingJournal || !runtime.workingReceipt || !options.workingRuntimeAuthority) {
+      if (options.recoverExistingWorkingDirectory) throw workingRuntimeUnavailable();
+      return;
+    }
+    const previous = runtime.workingReceipt.authority;
+    const current = options.workingRuntimeAuthority;
+    if (
+      current.placementDigest !== previous.placementDigest ||
+      current.tokenGeneration < previous.tokenGeneration ||
+      (current.tokenGeneration === previous.tokenGeneration &&
+        JSON.stringify(current) !== JSON.stringify(previous))
+    ) {
+      throw workingRuntimeUnavailable();
+    }
+    if (current.tokenGeneration === previous.tokenGeneration) return;
+    const receipt = runtime.workingJournal.begin({
+      ...runtime.workingReceipt,
+      authority: current,
+      process: null,
+    });
+    let ownedProcess: OwnedManagedBrowserProcess | null = null;
+    try {
+      ownedProcess = (await runtime.driver.ownedProcessIdentity?.()) ?? null;
+    } catch {
+      /* An unattested receipt cannot be used for directory recovery. */
+    }
+    runtime.workingReceipt = runtime.workingJournal.complete(receipt, ownedProcess);
+  }
+
+  supportsFencedInputBatches(reference: BrowserSessionReference): boolean {
+    return this.requireBound(reference).driver.fencedInputBatches === true;
+  }
+
+  supportsFocusedInputObservations(reference: BrowserSessionReference): boolean {
+    return this.requireBound(reference).driver.focusedInputObservations === true;
+  }
+
+  protected requireActive(reference: BrowserSessionReference): Runtime {
+    const runtime = this.requireBound(reference);
+    if (runtime.driver.isTerminal?.()) {
+      throw new InteractionControllerError(
+        "controller_lost",
+        "ephemeral browser process generation ended; create a new session",
+        false,
+      );
+    }
+    if (runtime.lifecycle !== "active") {
+      throw new InteractionControllerError(
+        "resource_unavailable",
+        "browser session is changing state",
+        true,
+      );
+    }
+    return runtime;
+  }
+
+  protected requireBound(reference: BrowserSessionReference): Runtime {
+    const runtime = this.sessions.get(reference.browserSessionId);
+    if (!runtime) {
+      throw new InteractionControllerError("resource_not_found", "browser session is not active");
+    }
+    if (runtime.options.controllerGeneration !== reference.controllerGeneration) {
+      throw new InteractionControllerError(
+        "controller_stale",
+        "browser request targets a stale controller generation",
+      );
+    }
+    runtime.lastUsedAt = this.now();
+    return runtime;
+  }
+
+  /**
+   * Keeps a browser while the agent session using it works or deliberately
+   * waits: the control plane renews a short hold every few minutes for as long
+   * as that lasts, and the idle release leaves the browser running, page
+   * state and all, until the latest hold (see `waitHoldEnds` for the cap). The
+   * normal idle time then counts from the hold's end, so a session that just
+   * stopped still finds its browser for a while. A hold only ever extends: no
+   * renewal, from whichever API process, shortens another, and nothing ever
+   * needs to end one. This is not a use of the browser. A time already past
+   * changes nothing.
+   *
+   * A browser handed off by an earlier controller and not adopted yet is
+   * held too, so a wait right after a restart or update keeps it. A browser
+   * this controller does not hold is left alone, never launched for this.
+   * Returns whether the browser is held.
+   */
+  async holdForWait(reference: BrowserSessionReference, hold: WaitHold): Promise<boolean> {
+    const runtime = this.sessions.get(reference.browserSessionId);
+    if (runtime) {
+      if (runtime.options.controllerGeneration !== reference.controllerGeneration) return false;
+      runtime.waitHoldUntil = nextWaitHold(runtime.waitHoldUntil, hold, this.now());
+      const ends = waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil);
+      await this.leaseWaitHold(runtime.sessionDirectory, ends);
+      return this.now() < ends;
+    }
+    return await this.holdDetachedForWait(reference.browserSessionId, hold);
+  }
+
+  /** A wait hold keeps the browser's lease too (process-lease.ts), so a
+   * browser whose controller is killed during the wait outlives the wait,
+   * and the session finds it again when it resumes. Best effort. */
+  protected async leaseWaitHold(sessionDirectory: string, ends: number): Promise<void> {
+    if (!Number.isFinite(ends) || ends <= this.now()) return;
+    await extendProcessLease(
+      browserLeasePath(sessionDirectory),
+      Date.now() + (ends - this.now()),
+      BROWSER_LEASE_TTL_MS,
+    );
+  }
+
+  private detachedUnsettled(browserSessionId: string): boolean {
+    return (
+      this.closed ||
+      this.sessions.has(browserSessionId) ||
+      this.creating.has(browserSessionId) ||
+      this.ending.has(browserSessionId) ||
+      this.adopting.has(browserSessionId) ||
+      this.endingWorkingCopies.has(browserSessionId) ||
+      this.releasingDetached.has(browserSessionId)
+    );
+  }
+
+  /** The hold for a handed-off browser: kept in memory for the sweep and in
+   * its record, so a further restart keeps it too (best effort). */
+  private async holdDetachedForWait(browserSessionId: string, hold: WaitHold): Promise<boolean> {
+    if (this.detachedUnsettled(browserSessionId)) return false;
+    const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
+    const record = await readDetachedBrowserRecord(sessionDirectory, browserSessionId);
+    if (!record) {
+      // A browser a killed controller left has no record; it is not held,
+      // but its lease is kept past the wait for the session to recover it.
+      if (!this.detachedUnsettled(browserSessionId)) {
+        await this.leaseWaitHold(
+          sessionDirectory,
+          Math.min(hold.until, this.now() + BROWSER_WAIT_HOLD_MAX_MS),
+        );
+      }
+      return false;
+    }
+    if (this.detachedUnsettled(browserSessionId)) return false;
+    const current = this.detachedWaitHolds.get(browserSessionId) ?? record.waitHoldUntil ?? null;
+    const next = nextWaitHold(current, hold, this.now());
+    if (next === null) this.detachedWaitHolds.delete(browserSessionId);
+    else this.detachedWaitHolds.set(browserSessionId, next);
+    const { waitHoldUntil: _previous, ...unheld } = record;
+    await writeDetachedBrowserRecord(
+      sessionDirectory,
+      next === null ? unheld : { ...unheld, waitHoldUntil: next },
+    ).catch((error: unknown) => {
+      console.warn("browserd.detached_record_failed", {
+        browserSessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return this.now() < waitHoldEnds(record.lastUsedAt, next);
+  }
+
+  /** Keep the tabs a managed browser has as its controller stops it or lets
+   * it go, so a browser launched on its profile later can say what became of
+   * each. Best effort: without the record a missing tab is only unexplained. */
+  protected async recordStoppedTabs(
+    runtime: Runtime,
+    reason: "idle_release" | "controller_restart",
+    driverAvailable: boolean,
+  ): Promise<void> {
+    const transport = runtime.options.transport;
+    if (transport.kind !== "managed" || transport.ephemeralPartition) return;
+    let targets: readonly BrowserTarget[] = runtime.lastTargets;
+    if (driverAvailable) {
+      try {
+        targets = await restorableTargets(runtime.driver, await runtime.driver.listTargets());
+      } catch {
+        // The last tabs this controller saw.
       }
     }
-  }
-
-  /** The end of an attached session no runtime holds (it was released): settle
-   * whatever cleanup its release left, and forget its tabs once settled. */
-  private async endReleasedAttachedSession(sessionDirectory: string): Promise<void> {
-    const ledger = readAttachedTabLedger(sessionDirectory);
-    if (!ledger) return;
-    if (!ledger.settled && !(await this.settleAttachedLeftovers(ledger.browserSessionId))) return;
-    removeAttachedTabLedger(sessionDirectory);
-  }
-
-  private async retireTerminalSessions(): Promise<void> {
-    await Promise.all(
-      [...this.sessions.values()]
-        .filter((runtime) => runtime.driver.isTerminal?.())
-        .map((runtime) => this.endSession(binding(runtime))),
-    );
-  }
-
-  async close(): Promise<void> {
-    if (this.closePromise) return await this.closePromise;
-    this.closed = true;
-    if (this.idleReleaseTimer) clearInterval(this.idleReleaseTimer);
-    this.idleReleaseTimer = null;
-    this.closePromise = this.performClose();
-    return await this.closePromise;
-  }
-
-  private async performClose(): Promise<void> {
-    await this.attachedSweep?.catch(() => undefined);
-    await this.cacheSweep?.catch(() => undefined);
-    await Promise.allSettled([...this.creationRequests]);
-    await Promise.allSettled([...this.creating.values()]);
-    // A browser already unused for the idle release time is stopped, not
-    // handed off: its successor would only stop it later, and if its session
-    // never returns nothing would. Its next request relaunches it as usual.
-    await this.releaseIdleRuntimes().catch(() => undefined);
-    const active = [...this.sessions.values()];
-    const results = await Promise.allSettled(
-      active.map(async (runtime) => await this.finishSession(binding(runtime), {}, true)),
-    );
-    const poolResults = await Promise.allSettled(
-      [...this.contextPools.values()].map((pool) => pool.close()),
-    );
-    this.contextPools.clear();
-    const failures = [...results, ...poolResults].flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
-    );
-    if (this.cleanupUncertain)
-      failures.push(new Error("previous browser cleanup remains unsettled"));
-    if (failures.length > 0) {
-      this.cleanupUncertain = true;
-      throw new AggregateError(failures, "browser supervisor shutdown failed");
+    try {
+      await writeStoppedBrowserTabs(runtime.sessionDirectory, {
+        version: 2,
+        reason,
+        ...(reason === "idle_release"
+          ? { idleReleaseMinutes: Math.max(1, Math.round(this.idleReleaseMs / 60_000)) }
+          : {}),
+        stoppedAt: new Date(this.now()).toISOString(),
+        tabs: stoppedTabsOf(targets),
+      });
+    } catch (error) {
+      console.warn("browserd.stopped_tabs_record_failed", {
+        browserSessionId: runtime.options.browserSessionId,
+        error: errorMessage(error),
+      });
     }
   }
 
+  protected assertOpen(): void {
+    if (this.closed) {
+      throw new InteractionControllerError("resource_unavailable", "browser supervisor is closed");
+    }
+  }
+  protected abstract createEphemeralDriver(
+    context: BrowserSupervisorDriverContext,
+    options: BrowserSupervisorOptions,
+  ): Promise<BrowserSupervisorDriver>;
+  abstract releaseIdleBrowsers(): Promise<string[]>;
+  abstract releaseDetachedBrowsers(): Promise<string[]>;
+  abstract releaseAttachedLeftovers(): Promise<string[]>;
+}
+
+/** Building, recovering and disposing of the browser behind a session. @internal */
+abstract class SupervisorRuntimes extends SupervisorState {
   /** A launch is the single owner of its browser's working directory from
    * the moment it decides which directory to use until its browser process
    * runs (or the launch fails): no adoption or end in any controller can
    * move the directory meanwhile. An adoption that owns the directory, and
    * is not one this launch's authority carries forward, refuses the launch;
    * the launch never falls back to anything else. */
-  private async buildRuntime(
+  protected async buildRuntime(
     options: ValidatedBrowserSupervisorSessionOptions,
     acceptsNoObservation: boolean,
   ): Promise<Runtime> {
@@ -3026,139 +1944,7 @@ export class BrowserSupervisor {
     }
   }
 
-  private async performCapture(input: ValidatedBrowserStateCaptureInput) {
-    const runtime = this.requireBound(input);
-    if (
-      runtime.options.transport.kind === "attached_chrome" ||
-      runtime.options.transport.kind === "external_provider" ||
-      runtime.options.transport.engine === "lightpanda" ||
-      Boolean(runtime.options.transport.ephemeralPartition)
-    ) {
-      throw new InteractionControllerError(
-        "unsupported",
-        "this browser engine does not support portable profile capture",
-      );
-    }
-    const requestDigest = captureRequestDigest(input);
-    let replay: BrowserStateCaptureReceipt | null;
-    try {
-      replay = runtime.stateJournal.begin(input.operationId, requestDigest);
-    } catch (error) {
-      if (error instanceof BrowserStateTransferOutcomeUnknownError) {
-        throw new InteractionControllerError(
-          "outcome_unknown",
-          "browser state upload outcome is unknown and must be reconciled before retry",
-        );
-      }
-      if (error instanceof BrowserStateTransferConflictError) {
-        throw new InteractionControllerError(
-          "operation_conflict",
-          "browser state operation id is already bound to another request",
-        );
-      }
-      throw error;
-    }
-    if (replay) return replay;
-    if (runtime.lifecycle !== "active") {
-      runtime.stateJournal.abandonPrepared(input.operationId, requestDigest);
-      throw new InteractionControllerError(
-        "resource_unavailable",
-        "browser session is not available for state capture",
-      );
-    }
-
-    const transferDirectory = join(runtime.sessionDirectory, "state-transfers");
-    const artifactPath = join(transferDirectory, `${input.operationId}.ogbs`);
-    await mkdir(transferDirectory, { recursive: true, mode: 0o700 });
-    await rm(artifactPath, { force: true });
-    let snapshot: BrowserRuntimeSnapshot | null = null;
-    let driverClosed = false;
-    let uploadDispatched = false;
-    try {
-      // Capture needs a live snapshot. Recover a definitively lost managed
-      // process before entering the capture fence; explicit-restore engines
-      // still refuse this path, and no input or upload is replayed.
-      await this.recoverIfUnavailable(runtime);
-      if (runtime.lifecycle !== "active") {
-        throw new InteractionControllerError(
-          "resource_unavailable",
-          "browser session is not available for state capture",
-        );
-      }
-      runtime.lifecycle = "capturing";
-      await runtime.controller.waitForIdle();
-      await runtime.downloadStore?.interruptInProgress("browser_restarted");
-      snapshot = await runtime.driver.runtimeSnapshot();
-      const cookies = await runtime.driver.captureSessionCookies?.();
-      if (cookies) runtime.driverContext.headlessSessionCookies = cookies;
-      this.retireWorkingRuntime(runtime);
-      await runtime.driver.close();
-      driverClosed = true;
-      if (runtime.workingJournal && runtime.workingReceipt?.intent === "retire") {
-        runtime.workingReceipt = runtime.workingJournal.complete(runtime.workingReceipt, null);
-      }
-      const manifest = profileManifest(runtime, snapshot);
-      const artifact = await captureEncryptedBrowserProfile({
-        profileDirectory: runtime.driverContext.profileDirectory,
-        artifactPath,
-        dataKey: input.dataKey,
-        aad: input.aad,
-        manifest,
-        ...(cookies ? { headlessSessionCookies: cookies } : {}),
-      });
-      if (input.afterCapture === "restart") {
-        await this.restartRuntime(runtime, snapshot, "state_capture");
-        driverClosed = false;
-        runtime.lifecycle = "active";
-      }
-
-      runtime.stateJournal.markDispatched(input.operationId, requestDigest);
-      uploadDispatched = true;
-      await this.uploadArtifact(artifactPath, input.upload);
-      const receipt = runtime.stateJournal.complete(input.operationId, requestDigest, {
-        operationId: input.operationId,
-        browserSessionId: input.browserSessionId,
-        controllerGeneration: input.controllerGeneration,
-        objectKey: input.objectKey,
-        ...artifact,
-      });
-      if (input.afterCapture === "stop") {
-        runtime.lifecycle = "captured";
-        delete runtime.driverContext.headlessSessionCookies;
-      }
-      return receipt;
-    } catch (error) {
-      const failures: unknown[] = [error];
-      if (driverClosed && snapshot) {
-        try {
-          await this.restartRuntime(runtime, snapshot, "state_capture");
-          driverClosed = false;
-          runtime.lifecycle = "active";
-        } catch (restartError) {
-          failures.push(restartError);
-        }
-      } else if (runtime.lifecycle === "capturing") {
-        runtime.lifecycle = "active";
-      }
-      try {
-        if (uploadDispatched) {
-          runtime.stateJournal.markOutcomeUnknown(input.operationId, requestDigest);
-        } else {
-          runtime.stateJournal.abandonPrepared(input.operationId, requestDigest);
-        }
-      } catch (journalError) {
-        failures.push(journalError);
-      }
-      if (failures.length > 1) {
-        throw aggregateFailure(failures, "browser state capture did not recover cleanly", error);
-      }
-      throw error;
-    } finally {
-      await rm(artifactPath, { force: true }).catch(() => undefined);
-    }
-  }
-
-  private async restartRuntime(
+  protected async restartRuntime(
     runtime: Runtime,
     snapshot: BrowserRuntimeSnapshot,
     reason: Extract<BrowserRelaunchReason, "browser_lost" | "browser_hung" | "state_capture">,
@@ -3227,7 +2013,7 @@ export class BrowserSupervisor {
     }
   }
 
-  private async performExternalAuth(
+  protected async performExternalAuth(
     runtime: Runtime,
     command: BrowserExternalAuthCommand,
   ): Promise<BrowserExternalAuthResultValue> {
@@ -3269,7 +2055,7 @@ export class BrowserSupervisor {
     }
   }
 
-  private async readWithRecovery<T>(runtime: Runtime, operation: () => Promise<T>): Promise<T> {
+  protected async readWithRecovery<T>(runtime: Runtime, operation: () => Promise<T>): Promise<T> {
     return await this.presented(runtime, async () => {
       try {
         return await operation();
@@ -3281,7 +2067,7 @@ export class BrowserSupervisor {
     });
   }
 
-  private async mutateWithRecovery<T>(runtime: Runtime, operation: () => Promise<T>): Promise<T> {
+  protected async mutateWithRecovery<T>(runtime: Runtime, operation: () => Promise<T>): Promise<T> {
     return await this.presented(runtime, async () => {
       try {
         return await operation();
@@ -3302,53 +2088,7 @@ export class BrowserSupervisor {
     });
   }
 
-  /** Runs one use of the browser with its windows presented. Idle windowed
-   * browsers park their windows so pages nobody uses stop rendering. */
-  private async presented<T>(runtime: Runtime, operation: () => Promise<T>): Promise<T> {
-    const release = await this.acquirePresence(runtime);
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
-  }
-
-  private async acquirePresence(runtime: Runtime): Promise<() => void> {
-    const hold: PresenceHold = { driver: null, release: () => undefined };
-    runtime.presence.add(hold);
-    await this.bindPresence(runtime, hold);
-    return () => {
-      if (!runtime.presence.delete(hold)) return;
-      runtime.lastUsedAt = this.now();
-      hold.driver = null;
-      hold.release();
-    };
-  }
-
-  /** Moves a presence hold onto the runtime's current driver. Presenting is
-   * best effort, so this never fails an operation. */
-  private async bindPresence(runtime: Runtime, hold: PresenceHold): Promise<void> {
-    while (runtime.presence.has(hold) && hold.driver !== runtime.driver) {
-      const driver = runtime.driver;
-      let release: () => void = () => undefined;
-      try {
-        release = (await driver.acquirePresence?.()) ?? release;
-      } catch {
-        /* Best effort. */
-      }
-      // Released, or recovery replaced the driver, while acquiring.
-      if (!runtime.presence.has(hold) || runtime.driver !== driver) {
-        release();
-        continue;
-      }
-      const previous = hold.release;
-      hold.driver = driver;
-      hold.release = release;
-      previous();
-    }
-  }
-
-  private async recoverIfUnavailable(runtime: Runtime): Promise<boolean> {
+  protected async recoverIfUnavailable(runtime: Runtime): Promise<boolean> {
     if (
       runtime.options.transport.kind === "attached_chrome" ||
       (runtime.options.transport.kind === "managed" &&
@@ -3366,37 +2106,6 @@ export class BrowserSupervisor {
     }
     await this.recoverRuntimeAfterLoss(runtime, state === "hung" ? "browser_hung" : "browser_lost");
     return true;
-  }
-
-  /**
-   * Whether the browser process still serves calls. A command deadline alone
-   * proves nothing: a busy page or a stuck renderer leaves the browser process
-   * answering browser-level probes, and replacing a live browser would lose
-   * page state a relaunch can't restore. A process that leaves several probes
-   * in a row unanswered, about 30 s of silence, can serve no call at all (its
-   * main thread is blocked), so it is hung and only a restart helps. Callers
-   * that fail at the same time share one check.
-   */
-  private async browserProcessState(runtime: Runtime): Promise<BrowserProcessState> {
-    const driver = runtime.driver;
-    if (!driver.connectionState) return (await driver.isAvailable!()) ? "connected" : "lost";
-    if (runtime.hangCheck) return await runtime.hangCheck;
-    const check = (async (): Promise<BrowserProcessState> => {
-      for (let probe = 1; ; probe += 1) {
-        const state = await driver.connectionState!();
-        if (state !== "unresponsive") return state;
-        // Recovery already replaced this browser.
-        if (runtime.driver !== driver) return "connected";
-        if (probe >= this.hungBrowserProbes) return "hung";
-        if (this.hungBrowserProbeIntervalMs > 0) await Bun.sleep(this.hungBrowserProbeIntervalMs);
-      }
-    })();
-    runtime.hangCheck = check;
-    try {
-      return await check;
-    } finally {
-      if (runtime.hangCheck === check) runtime.hangCheck = null;
-    }
   }
 
   private async recoverRuntimeAfterLoss(
@@ -3446,67 +2155,6 @@ export class BrowserSupervisor {
     }
   }
 
-  private rememberObservation(runtime: Runtime, observation: BrowserObservation): void {
-    this.rememberTarget(runtime, observation.target);
-  }
-
-  /** An observation for a caller that asked for notices says, once, that a
-   * relaunch reloaded its tab's page. Other callers (a person's viewer, auth
-   * checks, API clients) neither see the notice nor use it up. */
-  private reported(
-    runtime: Runtime,
-    observation: BrowserObservation,
-    options: BrowserObservationNoticeOptions,
-  ): BrowserObservation {
-    const notice = options.notices
-      ? runtime.driver.takeReloadedTabNotice?.(observation.target.id)
-      : null;
-    return notice ? { ...observation, notice } : observation;
-  }
-
-  private rememberTarget(runtime: Runtime, target: BrowserTarget): void {
-    const index = runtime.lastTargets.findIndex((entry) => entry.id === target.id);
-    if (target.selected) {
-      runtime.lastTargets = runtime.lastTargets.map((entry) => ({
-        ...entry,
-        selected: false,
-      }));
-    }
-    if (index >= 0) runtime.lastTargets[index] = target;
-    else runtime.lastTargets.push(target);
-    runtime.lastSnapshot = snapshotWithTargets(runtime.lastSnapshot, runtime.lastTargets);
-    this.recordLiveTabs(runtime);
-  }
-
-  private rememberTargets(runtime: Runtime, targets: readonly BrowserTarget[]): void {
-    runtime.lastTargets = targets.map((target) => ({ ...target }));
-    runtime.lastSnapshot = snapshotWithTargets(runtime.lastSnapshot, runtime.lastTargets);
-    this.recordLiveTabs(runtime);
-  }
-
-  /** Keep the live-tabs record matching this browser's tabs, so a browser
-   * that ends together with its controller still leaves them for the next
-   * launch. Writes only on a change, in order. Best effort: without the
-   * record such a browser's missing tabs are only unexplained. */
-  private recordLiveTabs(runtime: Runtime): void {
-    const live = runtime.liveTabs;
-    const transport = runtime.options.transport;
-    if (!live.ready || transport.kind !== "managed" || transport.ephemeralPartition) return;
-    const tabs = stoppedTabsOf(runtime.lastTargets);
-    const key = JSON.stringify(tabs);
-    if (key === live.key) return;
-    live.key = key;
-    live.write = live.write
-      .then(() => writeLiveBrowserTabs(runtime.sessionDirectory, tabs))
-      .catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-        console.warn("browserd.live_tabs_record_failed", {
-          browserSessionId: runtime.options.browserSessionId,
-          error: errorMessage(error),
-        });
-      });
-  }
-
   private createController(
     runtime: Runtime,
     driver: BrowserSupervisorDriver,
@@ -3542,7 +2190,7 @@ export class BrowserSupervisor {
    * tabs are theirs, not this session's: with no tab selected the session
    * has none, and it is given none when the caller can take that (null), or
    * else a new tab of its own. */
-  private async currentObservation(
+  protected async currentObservation(
     runtime: Runtime,
     acceptsNoObservation: boolean,
   ): Promise<BrowserObservation | null> {
@@ -3568,79 +2216,12 @@ export class BrowserSupervisor {
     return observation;
   }
 
-  private assertSameBinding(
-    runtime: Runtime,
-    requested: ValidatedBrowserSupervisorSessionOptions,
-  ): void {
-    if (runtime.options.controllerGeneration !== requested.controllerGeneration) {
-      throw new InteractionControllerError(
-        "controller_stale",
-        "browser session is already owned by another controller generation",
-      );
-    }
-    if (
-      runtime.options.headed !== requested.headed ||
-      runtime.options.browserExecutablePath !== requested.browserExecutablePath ||
-      (!requested.recoverExistingWorkingDirectory &&
-        runtime.options.initialUrl !== requested.initialUrl) ||
-      canonicalJson(runtime.options.transport) !== canonicalJson(requested.transport) ||
-      canonicalJson(runtime.options.linkedComputer ?? null) !==
-        canonicalJson(requested.linkedComputer ?? null) ||
-      (!requested.recoverExistingWorkingDirectory &&
-        runtime.options.restoreAuthorityDigest !== restoreAuthorityDigest(requested.restore)) ||
-      runtime.options.networkRouteAuthorityDigest !==
-        (requested.networkRoute?.authorityDigest ?? null) ||
-      ((requested.networkRoute?.proxyUrl !== undefined ||
-        requested.networkRoute?.providerRoute !== undefined) &&
-        runtime.options.networkRouteMaterialDigest !==
-          networkRouteMaterialDigest(requested.networkRoute))
-    ) {
-      throw new InteractionControllerError(
-        "operation_conflict",
-        "browser session is already active with different launch options",
-      );
-    }
-  }
-
-  private async recordWorkingAuthority(
-    runtime: Runtime,
-    options: ValidatedBrowserSupervisorSessionOptions,
-  ) {
-    if (!runtime.workingJournal || !runtime.workingReceipt || !options.workingRuntimeAuthority) {
-      if (options.recoverExistingWorkingDirectory) throw workingRuntimeUnavailable();
-      return;
-    }
-    const previous = runtime.workingReceipt.authority;
-    const current = options.workingRuntimeAuthority;
-    if (
-      current.placementDigest !== previous.placementDigest ||
-      current.tokenGeneration < previous.tokenGeneration ||
-      (current.tokenGeneration === previous.tokenGeneration &&
-        JSON.stringify(current) !== JSON.stringify(previous))
-    ) {
-      throw workingRuntimeUnavailable();
-    }
-    if (current.tokenGeneration === previous.tokenGeneration) return;
-    const receipt = runtime.workingJournal.begin({
-      ...runtime.workingReceipt,
-      authority: current,
-      process: null,
-    });
-    let ownedProcess: OwnedManagedBrowserProcess | null = null;
-    try {
-      ownedProcess = (await runtime.driver.ownedProcessIdentity?.()) ?? null;
-    } catch {
-      /* An unattested receipt cannot be used for directory recovery. */
-    }
-    runtime.workingReceipt = runtime.workingJournal.complete(receipt, ownedProcess);
-  }
-
   /** Cleanup for a non-resident session whose latest working-runtime receipt,
    * in this exact controller generation, is a launch that provably never
    * completed. Any other history stays preserved for exact recovery. With
    * removeState the session directory is removed so the next resume restores
    * from durable state; nothing outside this session is touched. */
-  private async cleanupAbandonedLaunch(
+  protected async cleanupAbandonedLaunch(
     reference: BrowserSessionReference,
     sessionDirectory: string,
     removeState: boolean,
@@ -3681,7 +2262,7 @@ export class BrowserSupervisor {
    * the profile and downloads stay on disk. After an agent restart such a
    * browser keeps running detached until something ends it here. History
    * that belongs to another generation stays preserved. */
-  private async retireNonResidentWorkingRuntime(
+  protected async retireNonResidentWorkingRuntime(
     reference: BrowserSessionReference,
     sessionDirectory: string,
     removeState: boolean,
@@ -3728,7 +2309,7 @@ export class BrowserSupervisor {
    * profile, journals and receipts are kept byte for byte under
    * `set-aside/<browserSessionId>/<controllerGeneration>`. It happens only
    * after a complete process inventory proves no browser runs that profile. */
-  private async setAsideInterruptedLaunch(
+  protected async setAsideInterruptedLaunch(
     reference: BrowserSessionReference,
     sessionDirectory: string,
   ): Promise<void> {
@@ -3782,7 +2363,7 @@ export class BrowserSupervisor {
     await this.discardStoppedBrowserCaches(sessionDirectory);
   }
 
-  private retireWorkingRuntime(runtime: Runtime) {
+  protected retireWorkingRuntime(runtime: Runtime) {
     if (
       runtime.workingJournal &&
       runtime.workingReceipt?.intent !== "retire" &&
@@ -3792,172 +2373,7 @@ export class BrowserSupervisor {
     }
   }
 
-  supportsFencedInputBatches(reference: BrowserSessionReference): boolean {
-    return this.requireBound(reference).driver.fencedInputBatches === true;
-  }
-
-  supportsFocusedInputObservations(reference: BrowserSessionReference): boolean {
-    return this.requireBound(reference).driver.focusedInputObservations === true;
-  }
-
-  private requireActive(reference: BrowserSessionReference): Runtime {
-    const runtime = this.requireBound(reference);
-    if (runtime.driver.isTerminal?.()) {
-      throw new InteractionControllerError(
-        "controller_lost",
-        "ephemeral browser process generation ended; create a new session",
-        false,
-      );
-    }
-    if (runtime.lifecycle !== "active") {
-      throw new InteractionControllerError(
-        "resource_unavailable",
-        "browser session is changing state",
-        true,
-      );
-    }
-    return runtime;
-  }
-
-  private requireBound(reference: BrowserSessionReference): Runtime {
-    const runtime = this.sessions.get(reference.browserSessionId);
-    if (!runtime) {
-      throw new InteractionControllerError("resource_not_found", "browser session is not active");
-    }
-    if (runtime.options.controllerGeneration !== reference.controllerGeneration) {
-      throw new InteractionControllerError(
-        "controller_stale",
-        "browser request targets a stale controller generation",
-      );
-    }
-    runtime.lastUsedAt = this.now();
-    return runtime;
-  }
-
-  /**
-   * Keeps a browser while the agent session using it works or deliberately
-   * waits: the control plane renews a short hold every few minutes for as long
-   * as that lasts, and the idle release leaves the browser running, page
-   * state and all, until the latest hold (see `waitHoldEnds` for the cap). The
-   * normal idle time then counts from the hold's end, so a session that just
-   * stopped still finds its browser for a while. A hold only ever extends: no
-   * renewal, from whichever API process, shortens another, and nothing ever
-   * needs to end one. This is not a use of the browser. A time already past
-   * changes nothing.
-   *
-   * A browser handed off by an earlier controller and not adopted yet is
-   * held too, so a wait right after a restart or update keeps it. A browser
-   * this controller does not hold is left alone, never launched for this.
-   * Returns whether the browser is held.
-   */
-  async holdForWait(reference: BrowserSessionReference, hold: WaitHold): Promise<boolean> {
-    const runtime = this.sessions.get(reference.browserSessionId);
-    if (runtime) {
-      if (runtime.options.controllerGeneration !== reference.controllerGeneration) return false;
-      runtime.waitHoldUntil = nextWaitHold(runtime.waitHoldUntil, hold, this.now());
-      const ends = waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil);
-      await this.leaseWaitHold(runtime.sessionDirectory, ends);
-      return this.now() < ends;
-    }
-    return await this.holdDetachedForWait(reference.browserSessionId, hold);
-  }
-
-  /** A wait hold keeps the browser's lease too (process-lease.ts), so a
-   * browser whose controller is killed during the wait outlives the wait,
-   * and the session finds it again when it resumes. Best effort. */
-  private async leaseWaitHold(sessionDirectory: string, ends: number): Promise<void> {
-    if (!Number.isFinite(ends) || ends <= this.now()) return;
-    await extendProcessLease(
-      browserLeasePath(sessionDirectory),
-      Date.now() + (ends - this.now()),
-      BROWSER_LEASE_TTL_MS,
-    );
-  }
-
-  private detachedUnsettled(browserSessionId: string): boolean {
-    return (
-      this.closed ||
-      this.sessions.has(browserSessionId) ||
-      this.creating.has(browserSessionId) ||
-      this.ending.has(browserSessionId) ||
-      this.adopting.has(browserSessionId) ||
-      this.endingWorkingCopies.has(browserSessionId) ||
-      this.releasingDetached.has(browserSessionId)
-    );
-  }
-
-  /** The hold for a handed-off browser: kept in memory for the sweep and in
-   * its record, so a further restart keeps it too (best effort). */
-  private async holdDetachedForWait(browserSessionId: string, hold: WaitHold): Promise<boolean> {
-    if (this.detachedUnsettled(browserSessionId)) return false;
-    const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
-    const record = await readDetachedBrowserRecord(sessionDirectory, browserSessionId);
-    if (!record) {
-      // A browser a killed controller left has no record; it is not held,
-      // but its lease is kept past the wait for the session to recover it.
-      if (!this.detachedUnsettled(browserSessionId)) {
-        await this.leaseWaitHold(
-          sessionDirectory,
-          Math.min(hold.until, this.now() + BROWSER_WAIT_HOLD_MAX_MS),
-        );
-      }
-      return false;
-    }
-    if (this.detachedUnsettled(browserSessionId)) return false;
-    const current = this.detachedWaitHolds.get(browserSessionId) ?? record.waitHoldUntil ?? null;
-    const next = nextWaitHold(current, hold, this.now());
-    if (next === null) this.detachedWaitHolds.delete(browserSessionId);
-    else this.detachedWaitHolds.set(browserSessionId, next);
-    const { waitHoldUntil: _previous, ...unheld } = record;
-    await writeDetachedBrowserRecord(
-      sessionDirectory,
-      next === null ? unheld : { ...unheld, waitHoldUntil: next },
-    ).catch((error: unknown) => {
-      console.warn("browserd.detached_record_failed", {
-        browserSessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
-    return this.now() < waitHoldEnds(record.lastUsedAt, next);
-  }
-
-  /** Keep the tabs a managed browser has as its controller stops it or lets
-   * it go, so a browser launched on its profile later can say what became of
-   * each. Best effort: without the record a missing tab is only unexplained. */
-  private async recordStoppedTabs(
-    runtime: Runtime,
-    reason: "idle_release" | "controller_restart",
-    driverAvailable: boolean,
-  ): Promise<void> {
-    const transport = runtime.options.transport;
-    if (transport.kind !== "managed" || transport.ephemeralPartition) return;
-    let targets: readonly BrowserTarget[] = runtime.lastTargets;
-    if (driverAvailable) {
-      try {
-        targets = await restorableTargets(runtime.driver, await runtime.driver.listTargets());
-      } catch {
-        // The last tabs this controller saw.
-      }
-    }
-    try {
-      await writeStoppedBrowserTabs(runtime.sessionDirectory, {
-        version: 2,
-        reason,
-        ...(reason === "idle_release"
-          ? { idleReleaseMinutes: Math.max(1, Math.round(this.idleReleaseMs / 60_000)) }
-          : {}),
-        stoppedAt: new Date(this.now()).toISOString(),
-        tabs: stoppedTabsOf(targets),
-      });
-    } catch (error) {
-      console.warn("browserd.stopped_tabs_record_failed", {
-        browserSessionId: runtime.options.browserSessionId,
-        error: errorMessage(error),
-      });
-    }
-  }
-
-  private async disposeRuntime(
+  protected async disposeRuntime(
     runtime: Runtime,
     removeState: boolean,
     driverAlreadyClosed = false,
@@ -4133,10 +2549,1618 @@ export class BrowserSupervisor {
       throw new AggregateError(failures, "browser session cleanup did not complete cleanly");
     }
   }
+}
 
-  private assertOpen(): void {
-    if (this.closed) {
-      throw new InteractionControllerError("resource_unavailable", "browser supervisor is closed");
+/** Releasing browsers nobody uses, and tidying what earlier runtimes left behind. @internal */
+abstract class SupervisorIdleRelease extends SupervisorRuntimes {
+  /**
+   * Closes every managed browser nobody used for the idle release time.
+   * Each keeps its working directory and a recoverable working-runtime
+   * receipt, exactly as a controller shutdown leaves it, except that its
+   * browser process stops instead of running on. The session leaves this
+   * controller; its next request finds it missing, and the control plane
+   * recovers it from that directory: the same profile, relaunched with its
+   * last tabs.
+   *
+   * A session in the person's own Chrome is released the same way: the empty
+   * tabs it opened close and Chrome's debugger lets go of the browser, so
+   * Chrome stops showing that it is being debugged. Its recovery continues
+   * in the tab it was using. Returns the released browser session ids.
+   */
+  async releaseIdleBrowsers(): Promise<string[]> {
+    if (this.closed) return [];
+    return await this.releaseIdleRuntimes();
+  }
+
+  protected async releaseIdleRuntimes(): Promise<string[]> {
+    if (this.idleReleaseMs <= 0) return [];
+    const idleBefore = this.now() - this.idleReleaseMs;
+    const released: string[] = [];
+    for (const runtime of [...this.sessions.values()]) {
+      if (!idleReleasable(runtime, idleBefore, this.now())) continue;
+      // A download still transferring is the browser at work with nobody
+      // calling it; stopping the browser would fail the download.
+      if (await downloadInProgress(runtime)) continue;
+      if (!idleReleasable(runtime, idleBefore, this.now())) continue;
+      const browserSessionId = runtime.options.browserSessionId;
+      if (this.sessions.get(browserSessionId) !== runtime || this.ending.has(browserSessionId))
+        continue;
+      runtime.lifecycle = "ending";
+      const ending = (async () => {
+        await runtime.controller.waitForIdle();
+        await this.disposeRuntime(runtime, false, false, true, true);
+      })();
+      this.ending.set(browserSessionId, ending);
+      try {
+        await ending;
+        if (this.sessions.get(browserSessionId) === runtime) this.sessions.delete(browserSessionId);
+        released.push(browserSessionId);
+      } catch (error) {
+        console.warn("browserd.idle_release_failed", {
+          browserSessionId,
+          error: errorMessage(error),
+        });
+      } finally {
+        if (this.ending.get(browserSessionId) === ending) this.ending.delete(browserSessionId);
+      }
+    }
+    return released;
+  }
+
+  /**
+   * Stops browsers an earlier controller left running at its shutdown (an
+   * agent update or restart) once they have gone unused for the idle release
+   * time. A handed-off browser is adopted again only when its session's next
+   * request arrives; without this, a browser whose session never returns
+   * would run forever. The browser's receipt already records a recoverable
+   * suspension, so its next request relaunches it on the same profile, as
+   * after any idle release. The recorded process is stopped only while its
+   * PID birth and exact profile still identify it. Returns the released ids.
+   */
+  async releaseDetachedBrowsers(): Promise<string[]> {
+    if (this.closed || this.idleReleaseMs <= 0) return [];
+    this.detachedSweep ??= this.sweepDetachedBrowsers().finally(() => {
+      this.detachedSweep = null;
+    });
+    return await this.detachedSweep;
+  }
+
+  /**
+   * Cleans up the person's own Chrome after attached browser sessions whose
+   * controller went away without doing it (it crashed, or the cleanup could
+   * not reach the browser): closes the tabs each opened that are still blank
+   * and releases Chrome's debugger attachments it held. Tabs that show a page,
+   * tabs the session did not open and attachments a live session holds are
+   * left alone. A session whose next request arrives meanwhile waits for its
+   * cleanup and then continues in the tab it was using. Returns the settled
+   * browser session ids.
+   */
+  async releaseAttachedLeftovers(): Promise<string[]> {
+    if (this.closed) return [];
+    this.attachedSweep ??= this.sweepAttachedLeftovers().finally(() => {
+      this.attachedSweep = null;
+    });
+    return await this.attachedSweep;
+  }
+
+  private async sweepAttachedLeftovers(): Promise<string[]> {
+    let ledgers;
+    try {
+      ledgers = await readAttachedTabLedgers(this.rootDirectory);
+    } catch (error) {
+      console.warn("browserd.attached_leftover_release_failed", {
+        error: errorMessage(error),
+      });
+      return [];
+    }
+    const settled: string[] = [];
+    for (const ledger of ledgers) {
+      if (this.closed) break;
+      if (ledger.settled || this.attachedSessionBusy(ledger.browserSessionId)) continue;
+      // Another live controller on this machine may still hold the session.
+      if (ledger.ownerPid !== process.pid && processRunning(ledger.ownerPid)) continue;
+      if (await this.settleAttachedLeftovers(ledger.browserSessionId)) {
+        settled.push(ledger.browserSessionId);
+      }
+    }
+    return settled;
+  }
+
+  private attachedSessionBusy(browserSessionId: string): boolean {
+    return (
+      this.sessions.has(browserSessionId) ||
+      this.creating.has(browserSessionId) ||
+      this.ending.has(browserSessionId) ||
+      this.adopting.has(browserSessionId) ||
+      this.releasingDetached.has(browserSessionId)
+    );
+  }
+
+  /** Settle one session's leftovers, claimed like a handed-off browser's
+   * release so that its recovery or end waits instead of racing it. The
+   * check and claim happen without yielding. Returns whether it settled; a
+   * session another live controller on this machine took over meanwhile is
+   * left to that controller. */
+  protected async settleAttachedLeftovers(browserSessionId: string): Promise<boolean> {
+    if (this.attachedSessionBusy(browserSessionId)) return false;
+    const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
+    const release = (async (): Promise<boolean> => {
+      const ledger = readAttachedTabLedger(sessionDirectory);
+      if (!ledger || ledger.settled) return true;
+      if (ledger.ownerPid !== process.pid && processRunning(ledger.ownerPid)) return false;
+      let next;
+      try {
+        next = await settleAttachedTabLedger(ledger, this.connectAttachedBridge, Date.now());
+      } catch (error) {
+        if (Date.now() - ledger.updatedAt < ATTACHED_LEFTOVER_RETRY_MS) throw error;
+        next = {
+          ...ledger,
+          settled: true,
+          createdTabs: [],
+          attachedTabs: [],
+          updatedAt: Date.now(),
+        };
+      }
+      writeAttachedTabLedger(sessionDirectory, next);
+      if (!next.settled) throw new Error("some tabs could not be cleaned up yet");
+      return true;
+    })();
+    this.releasingDetached.set(browserSessionId, release);
+    try {
+      if (!(await release)) return false;
+      this.attachedLeftoverWarnings.delete(browserSessionId);
+      return true;
+    } catch (error) {
+      if (!this.attachedLeftoverWarnings.has(browserSessionId)) {
+        this.attachedLeftoverWarnings.add(browserSessionId);
+        console.warn("browserd.attached_leftover_release_failed", {
+          browserSessionId,
+          error: errorMessage(error),
+        });
+      }
+      return false;
+    } finally {
+      if (this.releasingDetached.get(browserSessionId) === release)
+        this.releasingDetached.delete(browserSessionId);
+    }
+  }
+
+  private async sweepDetachedBrowsers(): Promise<string[]> {
+    let records;
+    try {
+      records = await readDetachedBrowserRecords(this.rootDirectory);
+    } catch (error) {
+      console.warn("browserd.detached_release_failed", {
+        error: errorMessage(error),
+      });
+      return [];
+    }
+    const idleBefore = this.now() - this.idleReleaseMs;
+    const released: string[] = [];
+    let waiting = 0;
+    for (const record of records) {
+      const browserSessionId = record.browserSessionId;
+      const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
+      const profileDirectory = join(sessionDirectory, "profile");
+      if (
+        this.sessions.has(browserSessionId) ||
+        this.creating.has(browserSessionId) ||
+        this.ending.has(browserSessionId) ||
+        this.adopting.has(browserSessionId) ||
+        this.endingWorkingCopies.has(browserSessionId)
+      )
+        continue;
+      if (this.closed) break;
+      const waitHoldUntil =
+        this.detachedWaitHolds.get(browserSessionId) ?? record.waitHoldUntil ?? null;
+      if (idleSince(record.lastUsedAt, waitHoldUntil) > idleBefore) {
+        waiting += 1;
+        continue;
+      }
+      // Checked and claimed without yielding, so a request that recovers the
+      // same session waits for this stop instead of adopting a dying browser.
+      const release = (async () => {
+        if (record.process.profileDirectory === profileDirectory) {
+          await this.closeHandedOffBrowser(record.process);
+          await this.stopEndedProcess(profileDirectory, record.process);
+          await this.discardStoppedBrowserCaches(sessionDirectory);
+        }
+        await removeDetachedBrowserRecord(sessionDirectory);
+      })();
+      this.releasingDetached.set(browserSessionId, release);
+      try {
+        await release;
+        this.detachedWaitHolds.delete(browserSessionId);
+        released.push(browserSessionId);
+      } catch (error) {
+        waiting += 1;
+        console.warn("browserd.detached_release_failed", {
+          browserSessionId,
+          error: errorMessage(error),
+        });
+      } finally {
+        if (this.releasingDetached.get(browserSessionId) === release)
+          this.releasingDetached.delete(browserSessionId);
+      }
+    }
+    this.detachedWaiting = waiting;
+    return released;
+  }
+
+  /** Ask a handed-off browser to shut down over its own DevTools endpoint,
+   * as an idle release does, so Chromium saves its session and the next
+   * launch restores its tabs. Best effort: the identity-checked stop that
+   * follows ends it either way. */
+  private async closeHandedOffBrowser(owned: OwnedManagedBrowserProcess): Promise<void> {
+    if ((await this.inspectOwnedProcess(owned).catch(() => "exited")) !== "live") return;
+    let connection: CdpConnection;
+    try {
+      connection = await CdpConnection.connect(owned.cdpEndpoint, { timeoutMs: 2_000 });
+    } catch {
+      return;
+    }
+    try {
+      await connection.send("Browser.close", {}, { timeoutMs: 5_000 });
+    } catch {
+      // The browser may drop the connection while it closes.
+    } finally {
+      connection.close();
+    }
+    const deadline = Date.now() + HANDED_OFF_CLOSE_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if ((await this.inspectOwnedProcess(owned).catch(() => "exited")) === "exited") return;
+      await Bun.sleep(100);
+    }
+  }
+}
+
+/** Tabs, observations, actions and the files and frames that belong to them. @internal */
+abstract class SupervisorTabs extends SupervisorIdleRelease {
+  async listTargets(reference: BrowserSessionReference): Promise<BrowserTarget[]> {
+    const runtime = this.requireActive(reference);
+    const targets = await this.readWithRecovery(runtime, async () => {
+      return await runtime.driver.listTargets();
+    });
+    this.rememberTargets(runtime, targets);
+    return targets;
+  }
+
+  async openTarget(reference: BrowserSessionReference, url?: string): Promise<BrowserObservation> {
+    const runtime = this.requireActive(reference);
+    const observation = await this.mutateWithRecovery(runtime, async () => {
+      return await runtime.driver.openTarget(url);
+    });
+    this.rememberObservation(runtime, observation);
+    this.noteRecordingTarget(runtime, "open_tab", observation.target.id, {
+      url: observation.target.url,
+    });
+    return observation;
+  }
+
+  async openTargetWithInventory(
+    reference: BrowserSessionReference,
+    url?: string,
+  ): Promise<BrowserTarget[]> {
+    const runtime = this.requireActive(reference);
+    const open = runtime.driver.openTargetWithInventory;
+    if (!open) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "browser driver does not support metadata-only tab opening",
+      );
+    }
+    const targets = await this.mutateWithRecovery(runtime, async () => {
+      return await open.call(runtime.driver, url);
+    });
+    this.rememberTargets(runtime, targets);
+    return targets;
+  }
+
+  async selectTarget(
+    reference: BrowserSessionReference,
+    targetId: string,
+    options: BrowserObservationNoticeOptions = {},
+  ): Promise<BrowserObservation> {
+    const runtime = this.requireActive(reference);
+    const observation = await this.mutateWithRecovery(runtime, async () => {
+      return await runtime.driver.selectTarget(targetId);
+    });
+    this.rememberObservation(runtime, observation);
+    this.noteRecordingTarget(runtime, "select_tab", observation.target.id, {
+      url: observation.target.url,
+    });
+    return this.reported(runtime, observation, options);
+  }
+
+  async closeTarget(
+    reference: BrowserSessionReference,
+    targetId: string,
+  ): Promise<BrowserTarget[]> {
+    const runtime = this.requireActive(reference);
+    const targets = await this.mutateWithRecovery(runtime, async () => {
+      return await runtime.driver.closeTarget(targetId);
+    });
+    this.rememberTargets(runtime, targets);
+    return targets;
+  }
+
+  async observe(
+    reference: BrowserSessionReference,
+    targetId: string,
+    options: BrowserObservationNoticeOptions = {},
+  ): Promise<BrowserObservation> {
+    const runtime = this.requireActive(reference);
+    const observation = await this.readWithRecovery(runtime, async () => {
+      return await runtime.controller.observe(targetId);
+    });
+    this.rememberObservation(runtime, observation);
+    return this.reported(runtime, observation, options);
+  }
+
+  async targetState(
+    reference: BrowserSessionReference,
+    targetId: string,
+  ): Promise<BrowserTargetState> {
+    const runtime = this.requireActive(reference);
+    return await this.readWithRecovery(
+      runtime,
+      async () => await runtime.driver.targetState(targetId),
+    );
+  }
+
+  async readDom(
+    reference: BrowserSessionReference,
+    targetId: string,
+    request: BrowserDomReadRequest,
+  ): Promise<BrowserDomReadResponse> {
+    const runtime = this.requireActive(reference);
+    return await this.readWithRecovery(
+      runtime,
+      async () => await runtime.driver.readDom(targetId, request),
+    );
+  }
+
+  readClipboard(reference: BrowserSessionReference): BrowserClipboard {
+    return this.requireActive(reference).driver.readClipboard();
+  }
+
+  async action(
+    command: BrowserActionCommand,
+    options: BrowserObservationNoticeOptions = {},
+  ): Promise<BrowserControllerActionReceipt> {
+    const runtime = this.requireActive({
+      browserSessionId: command.browserSessionId,
+      controllerGeneration: command.controllerGeneration,
+    });
+    // Logged as the agent sent it: secret references are not resolved here.
+    this.noteRecordingTarget(runtime, "action", command.targetId, { action: command.action });
+    const ran = await this.presented(runtime, async () => await runtime.controller.run(command));
+    const receipt = ran.observation
+      ? { ...ran, observation: this.reported(runtime, ran.observation, options) }
+      : ran;
+    if (receipt.observation) this.rememberObservation(runtime, receipt.observation);
+    if (
+      receipt.error?.code === "controller_lost" ||
+      receipt.error?.code === "driver_failed" ||
+      // A tab that stopped answering may be a stuck page (left alone) or a
+      // hung browser process (restarted); the probe tells them apart.
+      receipt.error?.code === "tab_not_responding"
+    ) {
+      await this.recoverIfUnavailable(runtime).catch(() => false);
+    }
+    if (browserActionUsesWorkspaceFiles(command.action)) {
+      if (receipt.state === "failed" && receipt.dispatchedAt === null) {
+        await runtime.workspaceFileStager.discard(command.operationId).catch(() => undefined);
+      } else if (receipt.dispatchedAt !== null) {
+        // The page's File objects read the staged bytes: keep them until that
+        // document is gone.
+        await this.noteStagedUploadDocument(runtime, command).catch(() => undefined);
+      }
+    }
+    return receipt;
+  }
+
+  private async noteStagedUploadDocument(
+    runtime: Runtime,
+    command: BrowserActionCommand,
+  ): Promise<void> {
+    const target = (await runtime.driver.listTargets()).find(
+      (entry) => entry.id === command.targetId,
+    );
+    runtime.workspaceFileStager.given(command.operationId, {
+      targetId: command.targetId,
+      documentGeneration: target?.documentGeneration ?? null,
+    });
+  }
+
+  async stageWorkspaceFiles(
+    reference: BrowserSessionReference,
+    request: BrowserWorkspaceFileStageRequest,
+  ): Promise<BrowserWorkspaceFileStageResponse> {
+    const runtime = this.requireActive(reference);
+    await this.sweepStagedUploads(runtime);
+    return await runtime.workspaceFileStager.stage(request);
+  }
+
+  /** Starts or joins staging and waits at most `waitMs` for it. */
+  async stagingWorkspaceFiles(
+    reference: BrowserSessionReference,
+    request: BrowserWorkspaceFileStageRequest,
+    waitMs: number,
+  ): Promise<BrowserWorkspaceFileStagingStatus> {
+    const runtime = this.requireActive(reference);
+    await this.sweepStagedUploads(runtime);
+    return await runtime.workspaceFileStager.staging(request, waitMs);
+  }
+
+  /** Controller-private: load the session's passkeys and drain its events. */
+  async passkeySync(request: BrowserPasskeySyncRequest): Promise<BrowserPasskeySyncResponse> {
+    const runtime = this.requireActive({
+      browserSessionId: request.browserSessionId,
+      controllerGeneration: request.controllerGeneration,
+    });
+    const passkeys = runtime.driverContext.passkeys;
+    if (!passkeys) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "this browser placement does not support passkeys",
+      );
+    }
+    return await passkeys.sync(request);
+  }
+
+  externalAuth(command: BrowserExternalAuthCommand): Promise<BrowserExternalAuthResultValue> {
+    this.assertOpen();
+    const runtime = this.requireBound({
+      browserSessionId: command.browserSessionId,
+      controllerGeneration: command.controllerGeneration,
+    });
+    const previous = runtime.externalAuthTail ?? Promise.resolve();
+    const operation = previous.then(
+      async () =>
+        await this.presented(runtime, async () => await this.performExternalAuth(runtime, command)),
+    );
+    const tail = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    runtime.externalAuthTail = tail;
+    void tail.finally(() => {
+      if (runtime.externalAuthTail === tail) runtime.externalAuthTail = null;
+    });
+    return operation;
+  }
+
+  receipt(reference: BrowserSessionReference, operationId: string): BrowserActionReceipt | null {
+    return this.requireBound(reference).controller.receipt(operationId);
+  }
+
+  async screenshot(
+    reference: BrowserSessionReference,
+    targetId: string,
+    options?: BrowserScreenshotOptions,
+  ): Promise<BrowserImageFrame> {
+    const runtime = this.requireActive(reference);
+    return await this.readWithRecovery(runtime, async () => {
+      return await runtime.driver.captureScreenshot(targetId, options);
+    });
+  }
+
+  async subscribeFrames(
+    reference: BrowserSessionReference,
+    targetId: string,
+    options?: BrowserFrameStreamOptions,
+  ): Promise<BrowserFrameSubscription> {
+    const runtime = this.requireActive(reference);
+    // A live view keeps the windows presented for as long as it is open.
+    const release = await this.acquirePresence(runtime);
+    try {
+      const subscription = await this.readWithRecovery(runtime, async () => {
+        return await runtime.driver.subscribeFrames(targetId, options);
+      });
+      return releaseOnClose(subscription, release);
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  /** How the session's live frame streams are doing; null when its driver
+   * does not stream frames. Reads controller state only, never the page. */
+  frameStreamHealth(reference: BrowserSessionReference): BrowserFrameStreamHealth | null {
+    const runtime = this.requireActive(reference);
+    return runtime.driver.frameStreamHealth?.() ?? null;
+  }
+
+  async debug(
+    reference: BrowserSessionReference,
+    targetId: string,
+    options?: {
+      kinds?: readonly BrowserDiagnosticKind[];
+      afterSequence?: number;
+      limit?: number;
+    },
+  ): Promise<BrowserDiagnosticBatch> {
+    const runtime = this.requireActive(reference);
+    return await this.readWithRecovery(runtime, async () => {
+      return await runtime.driver.debug(targetId, options);
+    });
+  }
+
+  async listDownloads(reference: BrowserSessionReference): Promise<BrowserDownload[]> {
+    const store = this.requireActive(reference).downloadStore;
+    if (!store) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "Lightpanda browsers do not expose downloads",
+      );
+    }
+    return await store.list();
+  }
+
+  async getDownload(
+    reference: BrowserSessionReference,
+    downloadId: string,
+  ): Promise<BrowserDownload | null> {
+    const store = this.requireActive(reference).downloadStore;
+    if (!store) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "Lightpanda browsers do not expose downloads",
+      );
+    }
+    return await store.get(downloadId);
+  }
+
+  async completedDownloadFile(
+    reference: BrowserSessionReference,
+    downloadId: string,
+  ): Promise<CompletedBrowserDownloadFile> {
+    const store = this.requireActive(reference).downloadStore;
+    if (!store) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "browser placement cannot publish device-local downloads",
+      );
+    }
+    return await store.completedFile(downloadId);
+  }
+
+  async exportDownload(
+    reference: BrowserSessionReference,
+    requestInput: BrowserDownloadExportRequestValue,
+  ): Promise<BrowserDownloadExportReceiptValue> {
+    const request = BrowserDownloadExportRequest.parse(requestInput);
+    const store = this.requireActive(reference).downloadStore;
+    if (!store) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "browser placement cannot publish device-local downloads",
+      );
+    }
+    return await store.export(request, this.uploadFile);
+  }
+
+  async uploadDownload(
+    reference: BrowserSessionReference,
+    requestInput: BrowserDownloadUploadRequestValue,
+  ): Promise<BrowserDownloadUploadStatusValue> {
+    const { waitMs, ...request } = BrowserDownloadUploadRequest.parse(requestInput);
+    const store = this.requireActive(reference).downloadStore;
+    if (!store) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "browser placement cannot publish device-local downloads",
+      );
+    }
+    const receipt = await store.upload(request, this.uploadFile, waitMs);
+    const uploadedBytes = receipt ? null : store.exportProgress(request.operationId);
+    return {
+      operationId: request.operationId,
+      downloadId: request.downloadId,
+      receipt,
+      ...(uploadedBytes === null ? {} : { uploadedBytes }),
+    };
+  }
+
+  /** Starts recording the session's tab; the recording follows the agent to
+   * other tabs it acts on, opens or selects. One recording at a time. */
+  async startRecording(
+    reference: BrowserSessionReference,
+    targetId: string,
+  ): Promise<RecordingSummary> {
+    const runtime = this.requireActive(reference);
+    if (runtime.recording?.isRecording) {
+      throw new InteractionControllerError(
+        "operation_conflict",
+        "this browser is already recording; stop that recording first",
+      );
+    }
+    const source = this.recordingSourceFor(runtime);
+    const previous = runtime.recording;
+    runtime.recording = null;
+    await previous?.discard();
+    const release = await this.acquirePresence(runtime);
+    runtime.recording = await BrowserRecording.start({
+      directory: join(runtime.sessionDirectory, "recordings"),
+      targetId,
+      source,
+      releasePresence: release,
+    });
+    return runtime.recording.summary();
+  }
+
+  async stopRecording(
+    reference: BrowserSessionReference,
+    recordingId: string,
+  ): Promise<RecordingSummary> {
+    return await this.requireRecording(reference, recordingId).stop("requested");
+  }
+
+  recordingStatus(reference: BrowserSessionReference, recordingId: string): RecordingSummary {
+    return this.requireRecording(reference, recordingId).summary();
+  }
+
+  /** Uploads a stopped recording's bundle through a narrow object grant and
+   * waits for it to land, however long that takes. */
+  async exportRecording(
+    reference: BrowserSessionReference,
+    recordingId: string,
+    upload: RecordingUploadTarget,
+  ): Promise<{ sizeBytes: number; sha256: string }> {
+    const recording = this.requireRecording(reference, recordingId);
+    const bundle = recording.exportable();
+    await this.recordingTransfer(recording, upload).done;
+    return { sizeBytes: bundle.sizeBytes, sha256: bundle.sha256 };
+  }
+
+  /** Starts or joins the bundle upload and waits at most `waitMs` for it. A
+   * slow link keeps uploading after this returns `uploading`; asking again
+   * with a grant for the same object joins that upload. */
+  async uploadRecording(
+    reference: BrowserSessionReference,
+    recordingId: string,
+    upload: RecordingUploadTarget,
+    waitMs: number,
+    replace = false,
+  ): Promise<{ state: "uploading" | "uploaded"; sizeBytes: number; sha256: string }> {
+    const recording = this.requireRecording(reference, recordingId);
+    const bundle = recording.exportable();
+    const transfer = this.recordingTransfer(recording, upload, replace);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<"waited">((settle) => {
+      timer = setTimeout(() => settle("waited"), waitMs);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([transfer.done, waited]);
+    } finally {
+      clearTimeout(timer);
+    }
+    return {
+      state: transfer.state === "uploaded" ? "uploaded" : "uploading",
+      sizeBytes: bundle.sizeBytes,
+      sha256: bundle.sha256,
+    };
+  }
+
+  private recordingTransfer(
+    recording: BrowserRecording,
+    upload: RecordingUploadTarget,
+    replace = false,
+  ) {
+    const bundle = recording.exportable();
+    const target = new URL(upload.url);
+    target.search = "";
+    return recording.transferTo(
+      target.toString(),
+      async () => {
+        await this.uploadFile(bundle.path, upload, {
+          sizeBytes: bundle.sizeBytes,
+          sha256: bundle.sha256,
+        });
+      },
+      replace,
+    );
+  }
+
+  private requireRecording(
+    reference: BrowserSessionReference,
+    recordingId: string,
+  ): BrowserRecording {
+    const recording = this.requireBound(reference).recording;
+    if (!recording || recording.recordingId !== recordingId) {
+      throw new InteractionControllerError("resource_not_found", "recording not found");
+    }
+    return recording;
+  }
+
+  /** Logs a tab the agent used and keeps the recording on the current
+   * browser after recovery replaced it. */
+  private noteRecordingTarget(
+    runtime: Runtime,
+    kind: "action" | "open_tab" | "select_tab",
+    targetId: string,
+    detail: { url?: string; action?: unknown } = {},
+  ): void {
+    const recording = runtime.recording;
+    if (!recording?.isRecording) return;
+    try {
+      recording.rebind(this.recordingSourceFor(runtime));
+    } catch {
+      /* The replacement browser cannot record; keep what was captured. */
+    }
+    recording.noteTarget(kind, targetId, detail);
+  }
+}
+
+/** Handing a browser profile from one controller to the next. @internal */
+abstract class SupervisorWorkingCopies extends SupervisorTabs {
+  /** Read-only evidence about a preserved working copy that this controller
+   * holds no runtime for: its manifest digest, latest receipt and whether it
+   * can be adopted. Inspection never settles or changes an adoption, and
+   * writes nothing except SQLite's own shared-memory index of the
+   * controller journal, which is not part of the working copy. */
+  async inspectWorkingCopy(
+    input: BrowserWorkingCopyAuthorityInput,
+  ): Promise<BrowserWorkingCopyInspection> {
+    this.assertOpen();
+    const paths = adoptionPaths(this.rootDirectory, input.browserSessionId);
+    const blocking = this.adopting.has(input.browserSessionId)
+      ? ("in_flight" as const)
+      : await observeActiveAdoption(paths);
+    const evidence = await this.workingCopyEvidence(input);
+    return {
+      ...evidence,
+      platformSupported: process.platform === "linux",
+      activeAdoption:
+        blocking && typeof blocking !== "string"
+          ? await workingCopyAdoptionStatus(paths, blocking)
+          : null,
+      refusal:
+        process.platform !== "linux"
+          ? "unsupported_platform"
+          : blocking
+            ? "adoption_unresolved"
+            : evidence.refusal,
+    };
+  }
+
+  /** Adopt the exact approved bytes of a preserved working copy. See
+   * working-copy-adoption.ts for the durable protocol. A new adoption checks
+   * that the browser is stopped and its copy adoptable while it holds the
+   * working directory lock, so no launch or end can start in between. */
+  async adoptWorkingCopy(
+    input: BrowserWorkingCopyAuthorityInput & { operationId: string; manifestDigest: string },
+  ): Promise<BrowserWorkingCopyAdoptionStatus> {
+    this.assertOpen();
+    if (process.platform !== "linux") {
+      throw new WorkingCopyAdoptionError(
+        "unsupported_platform",
+        "working copy adoption is supported only on Linux controllers",
+      );
+    }
+    const paths = adoptionPaths(this.rootDirectory, input.browserSessionId);
+    if (this.adopting.has(input.browserSessionId))
+      throw workingCopyRefusalError("adoption_unresolved");
+    this.assertNotRunning(input.browserSessionId);
+    this.adopting.add(input.browserSessionId);
+    try {
+      return await workingCopyAdoptionStatus(paths, await this.performAdoption(paths, input));
+    } finally {
+      this.adopting.delete(input.browserSessionId);
+    }
+  }
+
+  /** Revert an unfinished adoption under the browser's current authority:
+   * the browser's own directory goes back to its live path and the staged
+   * copy is kept. See revertWorkingCopyAdoption. */
+  async revertWorkingCopyAdoption(
+    input: BrowserWorkingCopyAuthorityInput & { operationId: string },
+  ): Promise<{ inFlight: false; adoption: BrowserWorkingCopyAdoptionStatus }> {
+    this.assertOpen();
+    const paths = adoptionPaths(this.rootDirectory, input.browserSessionId);
+    if (this.adopting.has(input.browserSessionId))
+      throw workingCopyRefusalError("adoption_unresolved");
+    this.assertNotRunning(input.browserSessionId);
+    this.adopting.add(input.browserSessionId);
+    try {
+      // The same shape as workingCopyAdoptionStatus: this call held the
+      // browser's adoption claim until now, so nothing is in flight.
+      const adoption = await workingCopyAdoptionStatus(
+        paths,
+        await revertWorkingCopyAdoption(paths, {
+          operationId: input.operationId,
+          authority: adoptionAuthority(input),
+          ...(this.afterAdoptionPhase ? { afterPhase: this.afterAdoptionPhase } : {}),
+        }),
+      );
+      return { inFlight: false, adoption };
+    } finally {
+      this.adopting.delete(input.browserSessionId);
+    }
+  }
+
+  private assertNotRunning(browserSessionId: string) {
+    if (
+      this.endingWorkingCopies.has(browserSessionId) ||
+      this.sessions.has(browserSessionId) ||
+      this.creating.has(browserSessionId)
+    )
+      throw workingCopyRefusalError("browser_running");
+  }
+
+  private async performAdoption(
+    paths: ReturnType<typeof adoptionPaths>,
+    input: BrowserWorkingCopyAuthorityInput & { operationId: string; manifestDigest: string },
+  ) {
+    return await adoptWorkingCopy(paths, {
+      operationId: input.operationId,
+      browserSessionId: input.browserSessionId,
+      authority: adoptionAuthority(input),
+      manifestDigest: input.manifestDigest,
+      ...(this.afterAdoptionPhase ? { afterPhase: this.afterAdoptionPhase } : {}),
+      beforeIntent: async () => {
+        this.assertNotRunning(input.browserSessionId);
+        const evidence = await this.workingCopyEvidence(input);
+        if (evidence.refusal) throw workingCopyRefusalError(evidence.refusal);
+      },
+      appendReceipt: async (stagingDirectory) => {
+        await assertWorkingCopyJournalsIntact(stagingDirectory);
+        const writer = await SqliteBrowserWorkingRuntimeJournal.open({
+          browserSessionId: input.browserSessionId,
+          controllerGeneration: input.controllerGeneration,
+          sessionDirectory: stagingDirectory,
+        });
+        try {
+          const latest = writer.latest();
+          if (!latest) throw workingCopyRefusalError("receipt_not_adoptable");
+          const source =
+            latest.intent === "adopt" && latest.adoption?.operationId === input.operationId
+              ? null
+              : latest;
+          if (source && !adoptableSourceReceipt(source))
+            throw workingCopyRefusalError("receipt_not_adoptable");
+          if (source && JSON.stringify(source.authority) !== JSON.stringify(input.authority))
+            throw workingCopyRefusalError("authority_changed");
+          writer.adopt({
+            source: source ?? latest,
+            operationId: input.operationId,
+            manifestDigest: input.manifestDigest,
+            sourceProfile: await assertDirectory(
+              join(this.rootDirectory, "sessions", input.browserSessionId, "profile"),
+            ),
+            profile: await assertDirectory(join(stagingDirectory, "profile")),
+          });
+        } finally {
+          writer.close();
+        }
+      },
+    });
+  }
+
+  /** Status of one adoption by its operation id, read without changing
+   * anything. A missing record proves the operation changed nothing here,
+   * because the record precedes every side effect. A recorded adoption that
+   * stopped part way is reported in its recorded phase; retrying the same
+   * adoption under the authority that approved it, or a launch under that
+   * authority, settles it, and a revert puts the browser's own directory
+   * back. It is in flight while it holds the browser's active claim and an
+   * operation in any process holds the working directory lock. */
+  async workingCopyAdoptionStatus(input: {
+    browserSessionId: string;
+    operationId: string;
+  }): Promise<{ inFlight: boolean; adoption: BrowserWorkingCopyAdoptionStatus | null }> {
+    this.assertOpen();
+    const paths = adoptionPaths(this.rootDirectory, input.browserSessionId);
+    const inFlight =
+      (this.adopting.has(input.browserSessionId) ||
+        (await readActiveAdoption(paths)) === input.operationId) &&
+      (await adoptionLocked(paths));
+    const record = await readAdoptionRecord(paths, input.operationId);
+    return {
+      inFlight,
+      adoption: record ? await workingCopyAdoptionStatus(paths, record) : null,
+    };
+  }
+
+  /** Run an end, retire or set-aside of a preserved working copy as the
+   * single owner of its directory (see withOwnedWorkingDirectory). The
+   * browser is also marked in this process, so an adoption here refuses as
+   * running before it even tries the lock. */
+  protected async whileNoAdoption(browserSessionId: string, body: () => Promise<void>) {
+    const marked = !this.endingWorkingCopies.has(browserSessionId);
+    this.endingWorkingCopies.add(browserSessionId);
+    try {
+      await this.withOwnedWorkingDirectory("end", { browserSessionId }, body);
+    } finally {
+      if (marked) this.endingWorkingCopies.delete(browserSessionId);
+    }
+  }
+
+  private async workingCopyEvidence(
+    input: BrowserWorkingCopyAuthorityInput,
+  ): Promise<Omit<BrowserWorkingCopyInspection, "platformSupported" | "activeAdoption">> {
+    if (this.sessions.has(input.browserSessionId) || this.creating.has(input.browserSessionId)) {
+      return emptyWorkingCopyEvidence(input, "browser_running");
+    }
+    const sessionDirectory = join(this.rootDirectory, "sessions", input.browserSessionId);
+    const profileDirectory = join(sessionDirectory, "profile");
+    let profile: { device: number; inode: number };
+    try {
+      await assertDirectory(sessionDirectory);
+      profile = await assertDirectory(profileDirectory);
+    } catch {
+      return emptyWorkingCopyEvidence(input, "working_copy_invalid");
+    }
+    let receipt: BrowserWorkingRuntimeReceipt | null;
+    try {
+      const reader = await SqliteBrowserWorkingRuntimeJournal.open(
+        { ...input, sessionDirectory },
+        true,
+      );
+      try {
+        receipt = reader.latest();
+      } finally {
+        reader.close();
+      }
+    } catch {
+      return {
+        ...emptyWorkingCopyEvidence(input, "working_copy_invalid"),
+        currentProfile: profile,
+      };
+    }
+    let profileInUse: boolean | null;
+    try {
+      await this.assertProfileUnused(profileDirectory);
+      profileInUse = false;
+    } catch {
+      profileInUse = process.platform === "linux" ? true : null;
+    }
+    const authorityMatches =
+      receipt !== null && JSON.stringify(receipt.authority) === JSON.stringify(input.authority);
+    const identityMatches =
+      receipt !== null &&
+      sameRecordedProfile(receipt, profile, {
+        profileDirectory,
+        bootId: await currentBootId(),
+      });
+    const refusal: BrowserWorkingCopyRefusal | null = !receipt
+      ? "receipt_not_adoptable"
+      : !adoptableSourceReceipt(receipt) ||
+          receipt.process?.profileDirectory !== resolve(profileDirectory)
+        ? "receipt_not_adoptable"
+        : !authorityMatches
+          ? "authority_changed"
+          : profileInUse !== false
+            ? "process_state_unknown"
+            : identityMatches
+              ? "adoption_not_needed"
+              : null;
+    const manifest = refusal === null ? await workingCopyManifest(sessionDirectory) : null;
+    return {
+      browserSessionId: input.browserSessionId,
+      controllerGeneration: input.controllerGeneration,
+      manifest,
+      currentProfile: profile,
+      receipt: receipt
+        ? {
+            operationId: receipt.operationId,
+            intent: receipt.intent,
+            state: receipt.state,
+            recordedProfile: receipt.profile,
+            restoreAuthorityDigest: receipt.restoreAuthorityDigest,
+            directoryLaunchAllowed: receipt.directoryLaunchAllowed,
+            authorityMatches,
+            adoption: receipt.adoption ?? null,
+          }
+        : null,
+      profileIdentityMatches: identityMatches,
+      profileInUse,
+      refusal,
+    };
+  }
+}
+
+/** One placement-local authority hosting many independently fenced browser sessions. */
+export class BrowserSupervisor extends SupervisorWorkingCopies {
+  protected async createEphemeralDriver(
+    context: BrowserSupervisorDriverContext,
+    options: BrowserSupervisorOptions,
+  ): Promise<BrowserSupervisorDriver> {
+    if (
+      !options.ephemeralContextPoolEnabled ||
+      context.transport.kind !== "managed" ||
+      !context.transport.ephemeralPartition
+    ) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "ephemeral browser contexts are disabled by the operator",
+      );
+    }
+    const key = createHash("sha256")
+      .update(
+        JSON.stringify([
+          context.transport.ephemeralPartition,
+          context.browserExecutablePath ?? "default",
+          "headless-default-egress-v1",
+        ]),
+      )
+      .digest("hex");
+    let pool = this.contextPools.get(key);
+    if (!pool || pool.isTerminal()) {
+      // A failed terminal pool still owns the only cleanup proof. Do not
+      // replace it until its retained shutdown has positively completed.
+      if (pool) await pool.close();
+      const poolDirectory = join(this.rootDirectory, "sessions", randomUUID());
+      pool = new EphemeralChromiumContextPool({
+        authorityKey: key,
+        onTerminal: () => {
+          if (this.closed) return;
+          // Do not await retirement from pool shutdown: driver.close joins that
+          // same shutdown promise. Each end is fenced/deduplicated by `ending`.
+          void this.retireTerminalSessions().catch((error) => {
+            console.error("browser terminal-session retirement failed", error);
+          });
+        },
+        launch: async () => {
+          const runner = await ManagedBrowserRunner.create({
+            profileDirectory: join(poolDirectory, "profile"),
+            headed: false,
+            ...(options.networkIsolation === false ? { networkIsolation: false } : {}),
+            ...(context.browserExecutablePath
+              ? { browserExecutablePath: context.browserExecutablePath }
+              : {}),
+          });
+          return {
+            run: runner.run.bind(runner),
+            terminate: async () => {
+              await runner.terminate();
+              await rm(poolDirectory, { recursive: true, force: true });
+              await this.discardStoppedBrowserCaches(poolDirectory);
+            },
+          };
+        },
+      });
+      this.contextPools.set(key, pool);
+    }
+    return await pool.createDriver(key, {
+      browserSessionId: context.browserSessionId,
+      controllerGeneration: context.controllerGeneration,
+      resolveWorkspaceFiles: context.resolveWorkspaceFiles,
+      downloadDirectory: context.downloadDirectory,
+      ...(context.downloadEvents ? { downloadEvents: context.downloadEvents } : {}),
+      ...(context.passkeys ? { passkeys: context.passkeys } : {}),
+    });
+  }
+
+  static async open(options: BrowserSupervisorOptions): Promise<BrowserSupervisor> {
+    const supervisor = new BrowserSupervisor(options);
+    await mkdir(join(supervisor.rootDirectory, "sessions"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    await chmod(supervisor.rootDirectory, 0o700);
+    if (!options.createDriver) {
+      await reapManagedBrowserProcesses(supervisor.rootDirectory, async (directory) => {
+        // A durable launch/retirement history can include an accepted unknown
+        // outcome. Startup has no current human admission to settle it. Keep
+        // that exact directory; explicit bound cleanup remains authoritative.
+        try {
+          await lstat(join(directory, "working-runtime.sqlite"));
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+          throw error;
+        }
+      });
+      // Launcher daemons an earlier release left behind after their browser
+      // ended serve nothing and never exit on their own. Startup must not
+      // fail because one of them could not be stopped.
+      await reapOrphanedAgentBrowserDaemons(supervisor.rootDirectory).catch(() => 0);
+      // Caches of browsers that are no longer running, including those of
+      // sessions that ended before launches kept caches in the session.
+      void supervisor.releaseStoppedBrowserCaches();
+    }
+    // Browsers an earlier controller handed off and nobody used since are
+    // stopped now rather than at the first sweep; recent ones are counted so
+    // this controller is not stopped as empty before their idle time ends.
+    void supervisor.releaseDetachedBrowsers();
+    // Cleanup a crashed controller left undone in a person's own Chrome.
+    void supervisor.releaseAttachedLeftovers();
+    return supervisor;
+  }
+
+  /** A browser this controller launches always shows a tab. */
+  async createSession(
+    optionsInput: BrowserSupervisorSessionOptions & {
+      transport?: Exclude<BrowserSupervisorTransport, { kind: "attached_chrome" }>;
+    },
+    creation?: BrowserSupervisorCreation,
+  ): Promise<BrowserSupervisorSession & { observation: BrowserObservation }>;
+  async createSession(
+    optionsInput: BrowserSupervisorSessionOptions,
+    creation?: BrowserSupervisorCreation,
+  ): Promise<BrowserSupervisorSession>;
+  async createSession(
+    optionsInput: BrowserSupervisorSessionOptions,
+    creation: BrowserSupervisorCreation = {},
+  ): Promise<BrowserSupervisorSession> {
+    this.assertOpen();
+    const options = validateSessionOptions(optionsInput);
+    if (
+      options.transport.kind === "managed" &&
+      options.transport.ephemeralPartition &&
+      !this.ephemeralContextPoolEnabled
+    ) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "ephemeral browser contexts are disabled by the operator",
+      );
+    }
+    const request = this.createValidatedSession(options, creation.acceptsNoObservation === true);
+    this.creationRequests.add(request);
+    try {
+      return await request;
+    } finally {
+      this.creationRequests.delete(request);
+      options.restore?.dataKey.fill(0);
+      options.restore?.aad.fill(0);
+    }
+  }
+
+  private async createValidatedSession(
+    options: ValidatedBrowserSupervisorSessionOptions,
+    acceptsNoObservation: boolean,
+  ): Promise<BrowserSupervisorSession> {
+    await this.retireTerminalSessions();
+    // A handed-off browser being stopped for idleness is never adopted while
+    // it dies; its recovery relaunches it once the stop settles. The check
+    // must not yield when nothing is being stopped, so the claim below stays
+    // atomic with it.
+    for (
+      let releasing = this.releasingDetached.get(options.browserSessionId);
+      releasing;
+      releasing = this.releasingDetached.get(options.browserSessionId)
+    ) {
+      await releasing.catch(() => undefined);
+    }
+    const active = this.sessions.get(options.browserSessionId);
+    if (active) {
+      this.assertSameBinding(active, options);
+      await this.recordWorkingAuthority(active, options);
+      return {
+        ...binding(active),
+        ...displayOf(active),
+        observation: await this.currentObservation(active, acceptsNoObservation),
+      };
+    }
+    const pending = this.creating.get(options.browserSessionId);
+    if (pending) {
+      const runtime = await pending;
+      this.assertSameBinding(runtime, options);
+      await this.recordWorkingAuthority(runtime, options);
+      return {
+        ...binding(runtime),
+        ...displayOf(runtime),
+        observation: await this.currentObservation(runtime, acceptsNoObservation),
+      };
+    }
+    if (this.sessions.size + this.creating.size >= this.maxSessions) {
+      throw new InteractionControllerError(
+        "capacity_exhausted",
+        `This machine is already running its limit of ${this.maxSessions} managed browsers. End browser sessions that are no longer needed, then open a new one; retrying will not help until one ends.`,
+      );
+    }
+    const creation = this.buildRuntime(options, acceptsNoObservation);
+    this.creating.set(options.browserSessionId, creation);
+    try {
+      const runtime = await creation;
+      if (this.closed) {
+        try {
+          await this.disposeRuntime(runtime, false);
+        } catch (error) {
+          this.cleanupUncertain = true;
+          throw error;
+        }
+        throw new InteractionControllerError(
+          "resource_unavailable",
+          "browser supervisor is closed",
+        );
+      }
+      // This controller holds the browser now; an earlier handoff record
+      // must not outlive that.
+      await removeDetachedBrowserRecord(runtime.sessionDirectory).catch(() => undefined);
+      // A wait hold set on the handed-off browser carries over: another
+      // session's use does not end the waiting session's wait.
+      const detachedHold = this.detachedWaitHolds.get(options.browserSessionId);
+      this.detachedWaitHolds.delete(options.browserSessionId);
+      if (detachedHold !== undefined && runtime.waitHoldUntil === null) {
+        runtime.waitHoldUntil = detachedHold;
+        await this.leaseWaitHold(
+          runtime.sessionDirectory,
+          waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil),
+        );
+      }
+      this.sessions.set(options.browserSessionId, runtime);
+      const observation =
+        runtime.creationObservation ??
+        (runtime.startedWithoutTab
+          ? null
+          : await this.currentObservation(runtime, acceptsNoObservation));
+      runtime.creationObservation = null;
+      runtime.startedWithoutTab = false;
+      // The browser opened even if its first page did not load; say why in
+      // plain words rather than leave the caller to infer it from the
+      // browser's error page.
+      const loadError = runtime.driver.startLoadError;
+      const notice = [
+        loadError
+          ? `initialUrl did not load (${loadError}); the tab shows the browser's error page.`
+          : null,
+        runtime.driver.networkNotice,
+        runtime.driver.display === "offscreen" ? offscreenBrowserNotice(process.platform) : null,
+      ]
+        .filter((line): line is string => Boolean(line))
+        .join(" ");
+      return {
+        ...binding(runtime),
+        ...displayOf(runtime),
+        observation,
+        ...(notice ? { notice } : {}),
+      };
+    } finally {
+      if (this.creating.get(options.browserSessionId) === creation) {
+        this.creating.delete(options.browserSessionId);
+      }
+    }
+  }
+
+  captureState(inputValue: BrowserStateCaptureInput): Promise<BrowserStateCaptureReceipt> {
+    this.assertOpen();
+    const input = validateCaptureInput(inputValue);
+    const previous = this.stateTransferTails.get(input.browserSessionId) ?? Promise.resolve();
+    const result = previous
+      .then(async () => await this.performCapture(input))
+      .finally(() => {
+        input.dataKey.fill(0);
+        input.aad.fill(0);
+      });
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.stateTransferTails.set(input.browserSessionId, tail);
+    void tail.finally(() => {
+      if (this.stateTransferTails.get(input.browserSessionId) === tail) {
+        this.stateTransferTails.delete(input.browserSessionId);
+      }
+    });
+    return result;
+  }
+
+  async endSession(
+    reference: BrowserSessionReference,
+    options: {
+      removeState?: boolean;
+      /** The person explicitly ends this browser after its controller lost
+       * it: discard a preserved working runtime instead of refusing. Cleanup
+       * paths (a failed or expired resume) never set this, so a possibly
+       * accepted launch stays preserved for recovery there. */
+      discardWorkingRuntime?: boolean;
+      /** The control plane is returning an expired resume to its checkpoint:
+       * when this generation's launch never recorded completion and no
+       * process runs its profile, move its whole session directory aside
+       * intact instead of refusing. Nothing is deleted. */
+      setAsideInterruptedLaunch?: boolean;
+    } = {},
+  ): Promise<void> {
+    return await this.finishSession(reference, options, false);
+  }
+
+  private async finishSession(
+    reference: BrowserSessionReference,
+    options: {
+      removeState?: boolean;
+      discardWorkingRuntime?: boolean;
+      setAsideInterruptedLaunch?: boolean;
+    },
+    suspendForShutdown: boolean,
+  ): Promise<void> {
+    if (!isUuid(reference.browserSessionId)) throw new Error("browserSessionId must be a UUID");
+    const pending = this.creating.get(reference.browserSessionId);
+    if (pending) await pending;
+    const stateTransfer = this.stateTransferTails.get(reference.browserSessionId);
+    if (stateTransfer) await stateTransfer.catch(() => undefined);
+    if (!this.sessions.has(reference.browserSessionId)) {
+      for (
+        let releasing = this.releasingDetached.get(reference.browserSessionId);
+        releasing;
+        releasing = this.releasingDetached.get(reference.browserSessionId)
+      ) {
+        await releasing.catch(() => undefined);
+      }
+      const sessionDirectory = join(this.rootDirectory, "sessions", reference.browserSessionId);
+      // An attached session released earlier: its end still cleans up what
+      // the release could not, then forgets the session's tabs.
+      if (!suspendForShutdown) await this.endReleasedAttachedSession(sessionDirectory);
+      let workingRuntimePresent = true;
+      try {
+        await lstat(join(sessionDirectory, "working-runtime.sqlite"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        workingRuntimePresent = false;
+      }
+      // Missing memory cannot acknowledge cleanup of a possibly accepted
+      // launch. Its exact binding/holder must stay addressable for cleanup,
+      // unless this generation's latest launch provably never completed, or
+      // the control plane explicitly discards this exact generation: a
+      // person's end (removing its state) or the retirement of a browser
+      // whose task moved to another machine (keeping its state on disk).
+      if (workingRuntimePresent) {
+        await this.whileNoAdoption(reference.browserSessionId, async () => {
+          if (options.discardWorkingRuntime === true && !suspendForShutdown) {
+            await this.retireNonResidentWorkingRuntime(
+              reference,
+              sessionDirectory,
+              options.removeState === true,
+            );
+          } else if (
+            options.removeState === true &&
+            options.setAsideInterruptedLaunch === true &&
+            !suspendForShutdown
+          ) {
+            await this.setAsideInterruptedLaunch(reference, sessionDirectory);
+          } else {
+            await this.cleanupAbandonedLaunch(
+              reference,
+              sessionDirectory,
+              options.removeState === true,
+            );
+          }
+        });
+        return;
+      }
+    }
+    const usedAt = this.sessions.get(reference.browserSessionId)?.lastUsedAt;
+    const runtime = this.requireBound(reference);
+    // A controller shutdown is not a use: the handoff record keeps the time
+    // of the browser's last real request.
+    if (suspendForShutdown && usedAt !== undefined) runtime.lastUsedAt = usedAt;
+    if (runtime.externalAuthTail) await runtime.externalAuthTail;
+    const existing = this.ending.get(reference.browserSessionId);
+    if (existing) {
+      await existing;
+      // An explicit end must never acknowledge a recoverable shutdown as retirement.
+      if (!suspendForShutdown && runtime.workingReceipt?.intent === "suspend")
+        throw workingRuntimeUnavailable();
+      return;
+    }
+    if (runtime.recovery) await runtime.recovery.catch(() => undefined);
+    const raced = this.ending.get(reference.browserSessionId);
+    if (raced) {
+      await raced;
+      if (!suspendForShutdown && runtime.workingReceipt?.intent === "suspend")
+        throw workingRuntimeUnavailable();
+      return;
+    }
+    const driverAlreadyClosed = runtime.lifecycle === "captured";
+    const preserveWorkingRuntime = suspendForShutdown && hasPreservableWorkingRuntime(runtime);
+    runtime.lifecycle = "ending";
+    const ending = (async () => {
+      if (runtime.driver.isTerminal?.() || preserveWorkingRuntime) {
+        // Settle already-dispatched commands before their durable journals close.
+        // lifecycle=ending fences queued/new dispatches without replaying input.
+        await runtime.controller.waitForIdle();
+      }
+      // Closing the driver also closes the empty tabs a session opened in the
+      // person's own Chrome, on every path: an end, a shutdown or a restart.
+      await this.disposeRuntime(
+        runtime,
+        options.removeState ?? false,
+        driverAlreadyClosed,
+        preserveWorkingRuntime,
+      );
+    })();
+    this.ending.set(reference.browserSessionId, ending);
+    try {
+      await ending;
+      this.sessions.delete(reference.browserSessionId);
+      // An ended attached session will not continue in its tabs.
+      if (!suspendForShutdown && runtime.options.transport.kind === "attached_chrome") {
+        const ledger = readAttachedTabLedger(runtime.sessionDirectory);
+        if (ledger?.settled) removeAttachedTabLedger(runtime.sessionDirectory);
+      }
+    } finally {
+      if (this.ending.get(reference.browserSessionId) === ending) {
+        this.ending.delete(reference.browserSessionId);
+      }
+    }
+  }
+
+  /** The end of an attached session no runtime holds (it was released): settle
+   * whatever cleanup its release left, and forget its tabs once settled. */
+  private async endReleasedAttachedSession(sessionDirectory: string): Promise<void> {
+    const ledger = readAttachedTabLedger(sessionDirectory);
+    if (!ledger) return;
+    if (!ledger.settled && !(await this.settleAttachedLeftovers(ledger.browserSessionId))) return;
+    removeAttachedTabLedger(sessionDirectory);
+  }
+
+  private async retireTerminalSessions(): Promise<void> {
+    await Promise.all(
+      [...this.sessions.values()]
+        .filter((runtime) => runtime.driver.isTerminal?.())
+        .map((runtime) => this.endSession(binding(runtime))),
+    );
+  }
+
+  async close(): Promise<void> {
+    if (this.closePromise) return await this.closePromise;
+    this.closed = true;
+    if (this.idleReleaseTimer) clearInterval(this.idleReleaseTimer);
+    this.idleReleaseTimer = null;
+    this.closePromise = this.performClose();
+    return await this.closePromise;
+  }
+
+  private async performClose(): Promise<void> {
+    await this.attachedSweep?.catch(() => undefined);
+    await this.cacheSweep?.catch(() => undefined);
+    await Promise.allSettled([...this.creationRequests]);
+    await Promise.allSettled([...this.creating.values()]);
+    // A browser already unused for the idle release time is stopped, not
+    // handed off: its successor would only stop it later, and if its session
+    // never returns nothing would. Its next request relaunches it as usual.
+    await this.releaseIdleRuntimes().catch(() => undefined);
+    const active = [...this.sessions.values()];
+    const results = await Promise.allSettled(
+      active.map(async (runtime) => await this.finishSession(binding(runtime), {}, true)),
+    );
+    const poolResults = await Promise.allSettled(
+      [...this.contextPools.values()].map((pool) => pool.close()),
+    );
+    this.contextPools.clear();
+    const failures = [...results, ...poolResults].flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (this.cleanupUncertain)
+      failures.push(new Error("previous browser cleanup remains unsettled"));
+    if (failures.length > 0) {
+      this.cleanupUncertain = true;
+      throw new AggregateError(failures, "browser supervisor shutdown failed");
+    }
+  }
+
+  private async performCapture(input: ValidatedBrowserStateCaptureInput) {
+    const runtime = this.requireBound(input);
+    if (
+      runtime.options.transport.kind === "attached_chrome" ||
+      runtime.options.transport.kind === "external_provider" ||
+      runtime.options.transport.engine === "lightpanda" ||
+      Boolean(runtime.options.transport.ephemeralPartition)
+    ) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "this browser engine does not support portable profile capture",
+      );
+    }
+    const requestDigest = captureRequestDigest(input);
+    let replay: BrowserStateCaptureReceipt | null;
+    try {
+      replay = runtime.stateJournal.begin(input.operationId, requestDigest);
+    } catch (error) {
+      if (error instanceof BrowserStateTransferOutcomeUnknownError) {
+        throw new InteractionControllerError(
+          "outcome_unknown",
+          "browser state upload outcome is unknown and must be reconciled before retry",
+        );
+      }
+      if (error instanceof BrowserStateTransferConflictError) {
+        throw new InteractionControllerError(
+          "operation_conflict",
+          "browser state operation id is already bound to another request",
+        );
+      }
+      throw error;
+    }
+    if (replay) return replay;
+    if (runtime.lifecycle !== "active") {
+      runtime.stateJournal.abandonPrepared(input.operationId, requestDigest);
+      throw new InteractionControllerError(
+        "resource_unavailable",
+        "browser session is not available for state capture",
+      );
+    }
+
+    const transferDirectory = join(runtime.sessionDirectory, "state-transfers");
+    const artifactPath = join(transferDirectory, `${input.operationId}.ogbs`);
+    await mkdir(transferDirectory, { recursive: true, mode: 0o700 });
+    await rm(artifactPath, { force: true });
+    let snapshot: BrowserRuntimeSnapshot | null = null;
+    let driverClosed = false;
+    let uploadDispatched = false;
+    try {
+      // Capture needs a live snapshot. Recover a definitively lost managed
+      // process before entering the capture fence; explicit-restore engines
+      // still refuse this path, and no input or upload is replayed.
+      await this.recoverIfUnavailable(runtime);
+      if (runtime.lifecycle !== "active") {
+        throw new InteractionControllerError(
+          "resource_unavailable",
+          "browser session is not available for state capture",
+        );
+      }
+      runtime.lifecycle = "capturing";
+      await runtime.controller.waitForIdle();
+      await runtime.downloadStore?.interruptInProgress("browser_restarted");
+      snapshot = await runtime.driver.runtimeSnapshot();
+      const cookies = await runtime.driver.captureSessionCookies?.();
+      if (cookies) runtime.driverContext.headlessSessionCookies = cookies;
+      this.retireWorkingRuntime(runtime);
+      await runtime.driver.close();
+      driverClosed = true;
+      if (runtime.workingJournal && runtime.workingReceipt?.intent === "retire") {
+        runtime.workingReceipt = runtime.workingJournal.complete(runtime.workingReceipt, null);
+      }
+      const manifest = profileManifest(runtime, snapshot);
+      const artifact = await captureEncryptedBrowserProfile({
+        profileDirectory: runtime.driverContext.profileDirectory,
+        artifactPath,
+        dataKey: input.dataKey,
+        aad: input.aad,
+        manifest,
+        ...(cookies ? { headlessSessionCookies: cookies } : {}),
+      });
+      if (input.afterCapture === "restart") {
+        await this.restartRuntime(runtime, snapshot, "state_capture");
+        driverClosed = false;
+        runtime.lifecycle = "active";
+      }
+
+      runtime.stateJournal.markDispatched(input.operationId, requestDigest);
+      uploadDispatched = true;
+      await this.uploadArtifact(artifactPath, input.upload);
+      const receipt = runtime.stateJournal.complete(input.operationId, requestDigest, {
+        operationId: input.operationId,
+        browserSessionId: input.browserSessionId,
+        controllerGeneration: input.controllerGeneration,
+        objectKey: input.objectKey,
+        ...artifact,
+      });
+      if (input.afterCapture === "stop") {
+        runtime.lifecycle = "captured";
+        delete runtime.driverContext.headlessSessionCookies;
+      }
+      return receipt;
+    } catch (error) {
+      const failures: unknown[] = [error];
+      if (driverClosed && snapshot) {
+        try {
+          await this.restartRuntime(runtime, snapshot, "state_capture");
+          driverClosed = false;
+          runtime.lifecycle = "active";
+        } catch (restartError) {
+          failures.push(restartError);
+        }
+      } else if (runtime.lifecycle === "capturing") {
+        runtime.lifecycle = "active";
+      }
+      try {
+        if (uploadDispatched) {
+          runtime.stateJournal.markOutcomeUnknown(input.operationId, requestDigest);
+        } else {
+          runtime.stateJournal.abandonPrepared(input.operationId, requestDigest);
+        }
+      } catch (journalError) {
+        failures.push(journalError);
+      }
+      if (failures.length > 1) {
+        throw aggregateFailure(failures, "browser state capture did not recover cleanly", error);
+      }
+      throw error;
+    } finally {
+      await rm(artifactPath, { force: true }).catch(() => undefined);
     }
   }
 }

@@ -180,49 +180,48 @@ const SETTLE_POLL_MS = 100;
 const FIRST_READ_SETTLE_MAX_MS = 5_000;
 const FIRST_READ_POLL_MS = 250;
 
-/** CUA owns OS delivery. Opengeni owns authority, receipts and public media.
- * Every call is serialized, including preview captures and shutdown. */
-export class CuaComputerBackend implements ComputerBackend {
+/** The native driver's session: starting it, running calls in order and checking what it reports. @internal */
+class CuaNativeSession {
   readonly identity: { platform: "macos" | "windows" | "linux"; adapterId: string };
   readonly initialCapabilities: ComputerSessionCapabilities;
-  private readonly session = `opengeni-${randomUUID()}`;
+  protected readonly session = `opengeni-${randomUUID()}`;
   private readonly nativeSession = `opengeni-${randomUUID()}`;
   private nativeSessionStarted = false;
   private readonly cursorMotionSet = new Set<string>();
-  private readonly targetsById = new Map<string, Target>();
-  private readonly observations = new Map<string, ComputerBackendObservation>();
+  protected readonly targetsById = new Map<string, Target>();
+  protected readonly observations = new Map<string, ComputerBackendObservation>();
   /** The signs of work in progress each semantic reading shows (see
    * progressSigns), read from its elements and its Markdown rows. */
-  private readonly progress = new WeakMap<ComputerBackendObservation, ProgressSigns>();
+  protected readonly progress = new WeakMap<ComputerBackendObservation, ProgressSigns>();
   /** The title of the document each semantic reading shows (see
    * documentTitle). */
-  private readonly documents = new WeakMap<ComputerBackendObservation, string>();
+  protected readonly documents = new WeakMap<ComputerBackendObservation, string>();
   /** Recent semantic observations per window, newest last. A ref names the
    * observation the model read it from; an action that omits its fence is
    * checked against a fresh observation, which mints new refs, so the ref is
    * resolved in the observation it came from and CUA validates its token. */
-  private readonly recentObservations = new Map<string, ComputerBackendObservation[]>();
+  protected readonly recentObservations = new Map<string, ComputerBackendObservation[]>();
   /** Readings the app did not answer (see unansweredObservation). They show
    * no focused element, so keys are not sent on them. */
-  private readonly unansweredReadings = new WeakSet<ComputerBackendObservation>();
+  protected readonly unansweredReadings = new WeakSet<ComputerBackendObservation>();
   /** Readings of a window whose app is Chromium-based (CUA's
    * web_content_takes_press): its page accessibility is built lazily. */
-  private readonly webContentReadings = new WeakSet<ComputerBackendObservation>();
+  protected readonly webContentReadings = new WeakSet<ComputerBackendObservation>();
   /** The processes of the Chromium-based apps whose first reading was
    * already read until it settled (see FIRST_READ_SETTLE_MAX_MS). */
-  private readonly settledWebApps = new Set<number>();
+  protected readonly settledWebApps = new Set<number>();
   /** CUA's element token behind each ref of a window's latest reading. CUA
    * accepts only the tokens of a window's latest snapshot; a ref outlives
    * readings for as long as its element stays (see stabilizeRefs). */
-  private readonly tokens = new Map<string, Map<string, string>>();
+  protected readonly tokens = new Map<string, Map<string, string>>();
   /** Per window, the CUA tokens of its latest reading whose invoke opens the
    * element (AXOpen) instead of pressing it. */
-  private readonly openingTokens = new Map<string, Set<string>>();
+  protected readonly openingTokens = new Map<string, Set<string>>();
   /** Per window, the web date and time fields of its latest reading: each
    * field's parts by its CUA token, the tokens of those parts in order, the
    * field each part (or its date picker button) belongs to, and those picker
    * buttons. */
-  private readonly dateFieldTokens = new Map<
+  protected readonly dateFieldTokens = new Map<
     string,
     {
       fields: Map<string, DateSegment[]>;
@@ -234,53 +233,53 @@ export class CuaComputerBackend implements ComputerBackend {
   /** Per window, the element's own label behind each CUA token of its latest
    * reading: what CUA's lookup by name matches. An observed name can instead
    * come from the element's text or drop Chrome's live memory figure. */
-  private readonly ownLabels = new Map<string, Map<string, string>>();
-  private lastRef = 0;
-  private readonly frames = new Map<string, Frame>();
+  protected readonly ownLabels = new Map<string, Map<string, string>>();
+  protected lastRef = 0;
+  protected readonly frames = new Map<string, Frame>();
   /** Per window, the point of a click that was its latest action, in the
    * screenshot pixels of the frame the click used (with that frame's size):
    * where typing goes next when the window's content is not in its
    * accessibility tree (see typeAtClick). Any other action forgets it, and
    * it lapses after CLICKED_POINT_MS. */
-  private readonly clickedPoints = new Map<string, ClickedAt & { at: number }>();
+  protected readonly clickedPoints = new Map<string, ClickedAt & { at: number }>();
   private tail: Promise<unknown> = Promise.resolve();
-  private closing = false;
+  protected closing = false;
   private closePromise: Promise<void> | null = null;
   private pending = 0;
   private nativeTools: CuaNativeTools | null = null;
-  private nativeObservations = false;
+  protected nativeObservations = false;
   /** Windows (`pid:windowId`) that took pointer input through this backend
    * since the native tools last read them with a screenshot. Their native
    * pixels are refused until that read: CUA keeps each session's own frame
    * of a window, so its own check no longer sees this input. */
-  private readonly pointerSinceNativeRead = new Set<string>();
+  protected readonly pointerSinceNativeRead = new Set<string>();
   /** Windows CUA could not read because they are sheets of another window. */
-  private readonly unreadableSheets = new Set<string>();
+  protected readonly unreadableSheets = new Set<string>();
   /** macOS windows on screen whose latest reading found no accessibility
    * window for them (a system prompt or panel some helper processes show):
    * they are read from their screenshot alone (see axlessObservation). */
-  private readonly axlessWindows = new Set<string>();
+  protected readonly axlessWindows = new Set<string>();
   /** macOS windows on the current Space that their app never shows. A window
    * stays this way until it comes on screen or goes away. */
-  private readonly neverShown = new Set<string>();
+  protected readonly neverShown = new Set<string>();
   /** macOS windows named by their id that the listing of every app leaves
    * out, because they sit on a level above an app's working windows (a
    * sign-in or other dialog an app raises there). CUA reads any window by its
    * id, so they stay targets while their app lists them. */
-  private readonly namedWindows = new Set<string>();
+  protected readonly namedWindows = new Set<string>();
 
-  private constructor(
-    private readonly runtime: CuaDesktopRuntime,
+  protected constructor(
+    protected readonly runtime: CuaDesktopRuntime,
     permissions: { accessibility: boolean; screen_recording: boolean },
     platform: "macos" | "windows" | "linux",
-    private readonly parentPid: (pid: number) => number | null,
+    protected readonly parentPid: (pid: number) => number | null,
     actionBatches: boolean,
-    private readonly launchWindowWaitMs: number,
-    private readonly macWindows: MacWindows | null,
+    protected readonly launchWindowWaitMs: number,
+    protected readonly macWindows: MacWindows | null,
     private readonly frontWindow: WindowFronting | null,
     private readonly personInput: PersonInputReader | null,
     private readonly agentInput: AgentInput,
-    private readonly desktopInput: DesktopInputLease | null,
+    protected readonly desktopInput: DesktopInputLease | null,
     private readonly cursorIdentity?: import("@opengeni/contracts").ComputerCursorIdentity,
   ) {
     this.identity = { platform, adapterId: `opengeni.cua.${platform}.v1` };
@@ -304,64 +303,6 @@ export class CuaComputerBackend implements ComputerBackend {
       // Only macOS brings a window to the front (see dispatchFocus).
       targetFocus: platform === "macos" && permissions.accessibility,
     };
-  }
-
-  static async open(
-    runtime: CuaDesktopRuntime,
-    platform: "macos" | "windows" | "linux" = "macos",
-    options: {
-      cursorIdentity?: import("@opengeni/contracts").ComputerCursorIdentity;
-      /** A process's parent, to tie a Linux launcher's app to its window.
-       * CUA runs in this process, so it sees the same processes. */
-      parentPid?: (pid: number) => number | null;
-      /** How long a launch waits for the launched app's first window. */
-      launchWindowWaitMs?: number;
-      /** Native macOS window presence and restore; without it, a window that
-       * is not on screen stays unreadable. */
-      macWindows?: MacWindows | null;
-      /** Windows: bring a window to the foreground before CUA sends it
-       * pointer or keyboard input (see windows-foreground.ts). */
-      frontWindow?: WindowFronting | null;
-      /** macOS: how long ago a person used the keyboard, mouse or trackpad
-       * (see macos-person-input.ts). Listings and observations say so when
-       * it was within the last minute. */
-      personInput?: PersonInputReader | null;
-      /** The input agents send through this process that the person-input
-       * reading would also see; shared by every session by default. */
-      agentInput?: AgentInput;
-      /** The lease of the desktop this backend's foreground input goes to,
-       * shared with every other session on it (see desktop-input-lease.ts);
-       * none for a desktop of its own. */
-      desktopInput?: DesktopInputLease | null;
-    } = {},
-  ): Promise<CuaComputerBackend> {
-    try {
-      const permissions = await readPermissions(runtime, platform);
-      const backend = new CuaComputerBackend(
-        runtime,
-        permissions,
-        platform,
-        options.parentPid ?? procParentPid,
-        await runStepsStopsAtStaleTokens(runtime),
-        options.launchWindowWaitMs ??
-          (platform === "macos"
-            ? MACOS_LAUNCH_WINDOW_WAIT_MS
-            : platform === "windows"
-              ? WINDOWS_LAUNCH_WINDOW_WAIT_MS
-              : LAUNCH_WINDOW_WAIT_MS),
-        platform === "macos" ? (options.macWindows ?? null) : null,
-        platform === "windows" ? (options.frontWindow ?? null) : null,
-        platform === "macos" ? (options.personInput ?? null) : null,
-        options.agentInput ?? processAgentInput,
-        options.desktopInput ?? null,
-        options.cursorIdentity,
-      );
-      await backend.startSession(backend.session);
-      return backend;
-    } catch (error) {
-      await runtime.shutdown();
-      throw error;
-    }
   }
 
   validateNative(request: ComputerNativeCallRequest): Promise<void> {
@@ -460,932 +401,17 @@ export class CuaComputerBackend implements ComputerBackend {
     });
   }
 
-  targets(): Promise<ComputerBackendTarget[]> {
-    return this.run(async () => {
-      await this.assertOnScreen(true);
-      const targets = await this.discover();
-      const personInputSecondsAgo = this.recentPersonInput();
-      return personInputSecondsAgo === undefined
-        ? targets
-        : targets.map((target) => ({ ...target, personInputSecondsAgo }));
-    });
-  }
-  observe(targetId: string): Promise<ComputerBackendObservation> {
-    return this.run(async () => {
-      const observation = await this.whileOnScreen(false, () =>
-        this.readOnScreen(targetId, "elements", () => this.observeSettledApp(targetId)),
-      );
-      const personInputSecondsAgo = this.recentPersonInput();
-      return personInputSecondsAgo === undefined
-        ? observation
-        : { ...observation, target: { ...observation.target, personInputSecondsAgo } };
-    });
-  }
-
   /** Whole seconds since a person used the keyboard, mouse or trackpad, when
    * that was within the last minute and clearly after any input agents sent
    * through this process that the same reading sees. A reading that fails
    * says nothing. */
-  private recentPersonInput(): number | undefined {
+  protected recentPersonInput(): number | undefined {
     try {
       if (!this.personInput) return undefined;
       return recentPersonInput(this.agentInput.personOnly(this.personInput()));
     } catch {
       return undefined;
     }
-  }
-  capture(
-    targetId: string,
-    options?: ComputerBackendCaptureOptions,
-  ): Promise<ComputerBackendFrame> {
-    return this.run(() =>
-      this.whileOnScreen(false, () =>
-        this.readOnScreen(targetId, "picture", () => this.captureTarget(targetId, options)),
-      ),
-    );
-  }
-  captureStill(
-    targetId: string,
-    options: ComputerBackendCaptureOptions,
-  ): Promise<ComputerBackendFrame> {
-    return this.capture(targetId, options);
-  }
-  startCapture(targetId: string, _options: ComputerBackendCaptureOptions): Promise<void> {
-    return this.run(async () => {
-      await this.target(targetId);
-    });
-  }
-  stopCapture(_targetId: string): Promise<void> {
-    return this.run(async () => {});
-  }
-  clipboard(): Promise<ComputerBackendClipboard> {
-    return this.run(async () => {
-      throw unsupported("CUA clipboard is not admitted by this adapter");
-    });
-  }
-  validate(command: ComputerBackendActionCommand): Promise<void> {
-    // Input sent to a locked screen goes nowhere, and may still be reported
-    // delivered: every action is checked in full before it is sent.
-    return this.run(() =>
-      this.whileOnScreen(true, async () => {
-        if (command.action.type === "launch") {
-          await this.target(command.targetId);
-          return;
-        }
-        if (command.action.type === "batch") {
-          await this.batchSteps(command);
-          return;
-        }
-        await this.operations(command);
-      }),
-    );
-  }
-
-  dispatch(
-    command: ComputerBackendActionCommand,
-    standIn?: (standIn: ComputerBackendRoleStandIn) => void,
-    unconfirmed?: () => void,
-    uncommitted?: (commit: ValueCommit) => void,
-  ): Promise<ComputerBackendObservation | null> {
-    if (command.action.type === "launch")
-      return this.dispatchLaunch(command, command.action.applicationId);
-    return this.run(async () => {
-      // Only a recent click that is the window's latest action says where
-      // typing goes.
-      const clicked = this.clickedPoints.get(command.targetId);
-      this.clickedPoints.delete(command.targetId);
-      const clickedAt =
-        clicked && Date.now() - clicked.at <= CLICKED_POINT_MS ? clicked : undefined;
-      if (command.action.type === "batch")
-        return await this.dispatchBatch(
-          command,
-          false,
-          standIn,
-          unconfirmed,
-          clickedAt,
-          uncommitted,
-        );
-      if (command.action.type === "focus") return await this.dispatchFocus(command);
-      // Passive previews never change the native action frame. Human pointer
-      // input obtains its own fresh frame under the same serialized queue.
-      // Native pixel/zoom input to that window is then refused until the
-      // native tools read it again (see callNative).
-      if (command.action.type === "pointer") {
-        await this.operations(command);
-        const source = this.frames.get(command.action.frameId)!;
-        const fresh = await this.captureTarget(command.targetId, undefined, true);
-        const pointed = await this.target(command.targetId);
-        this.pointerSinceNativeRead.add(`${pointed.pid}:${pointed.windowId}`);
-        const current = this.frames.get(fresh.frameId)!;
-        if (
-          Math.abs(source.windowWidth - current.windowWidth) >= 0.5 ||
-          Math.abs(source.windowHeight - current.windowHeight) >= 0.5
-        )
-          throw new ComputerBackendError(
-            "frame_stale",
-            "Window resized; read a fresh frame before input",
-            false,
-            false,
-          );
-      }
-      const operations = await this.operations(command);
-      const clickFrame =
-        command.action.type === "pointer" &&
-        command.action.action === "click" &&
-        (command.action.button ?? "left") === "left"
-          ? this.latestFrame(command.targetId)
-          : undefined;
-      // Filling a date field takes several steps, and a checkbox found by
-      // name reads its state as its step runs: run them as one batch.
-      if (
-        (operations.length > 1 || operations.some((operation) => operation.stepOptions)) &&
-        command.action.type === "semantic" &&
-        this.initialCapabilities.actionBatches
-      )
-        return await this.dispatchBatch(
-          { ...command, action: { type: "batch", actions: [command.action] } },
-          true,
-          standIn,
-          unconfirmed,
-          undefined,
-          uncommitted,
-        );
-      const observed = this.observations.get(command.targetId);
-      this.observations.delete(command.targetId);
-      const acted = await this.target(command.targetId);
-      const known = new Set(this.targetsById.keys());
-      const fronted = await this.front(acted.windowId, operations);
-      let report = "";
-      // A click, key press or press of an element CUA could only send, with
-      // nothing confirming the app acted on it. An app in the background can
-      // take a press through accessibility and do nothing (a toolbar button
-      // that opens its flyout only while its app is active).
-      const rawInput =
-        command.action.type === "keyboard" ||
-        (command.action.type === "pointer" &&
-          (command.action.action === "click" || command.action.action === "double_click"));
-      let unconfirmedInput = false;
-      // Text typed that its app is not known to have taken.
-      let commit: ValueCommit | null = null;
-      // A value set that its app is not known to have taken.
-      let setCommit: ValueCommit | null = null;
-      try {
-        for (let index = 0; index < operations.length; index++) {
-          const operation = operations[index]!;
-          try {
-            const call = await callDesktop(this.runtime, operation.name, operation.args, true);
-            report += openedWindowsReport(call.result.text);
-            const press =
-              command.action.type === "semantic" &&
-              command.action.action === "invoke" &&
-              operation.name === "click";
-            if ((rawInput || press) && deliveredUnconfirmed(call)) unconfirmedInput = true;
-            // set_value and type_text say whether the app took what they wrote.
-            if (operation.name === "set_value")
-              setCommit = weakerCommit(setCommit, valueCommit(call.data.committed));
-            else commit = weakerCommit(commit, valueCommit(call.data.committed));
-          } catch (error) {
-            if (index > 0)
-              throw new ComputerBackendError(
-                "outcome_unknown",
-                "CUA delivered only part of the input",
-                false,
-                true,
-              );
-            const atClick = this.typeAtClick(command, operation, error, clickedAt);
-            if (atClick) {
-              const call = await callDesktop(this.runtime, atClick.name, atClick.args, true);
-              report += openedWindowsReport(call.result.text);
-              if (deliveredUnconfirmed(call)) unconfirmedInput = true;
-              operations[index] = atClick;
-              continue;
-            }
-            if (error instanceof CuaFailure && error.cuaCode === WINDOWS_SET_VALUE_REFUSED) {
-              // CUA resolved the token and refused before writing. It does
-              // not expose that element's native control identity. Matching
-              // a descendant by its rectangle is not a safe fallback: an
-              // omitted child or sibling can occupy the same rectangle.
-              throw new ComputerBackendError(
-                "unsupported",
-                "Windows would not set this element's value, so nothing was changed: if it is a text field, click into it and type the text instead",
-                false,
-                false,
-              );
-            }
-            // CUA's own wording names its raw tools; say what the caller does.
-            if (
-              error instanceof ComputerBackendError &&
-              error.code === "observation_stale" &&
-              !error.dispatched
-            )
-              throw new ComputerBackendError(
-                "observation_stale",
-                "CUA refused the element reference because the window was read again since; observe it again and act on a ref from that observation",
-                false,
-                false,
-              );
-            if (error instanceof CuaFailure && !error.dispatched)
-              throw (
-                (operation.name === "invoke_menu" ? menuRefusal(error) : null) ??
-                (command.action.type === "keyboard"
-                  ? this.keyboardRefusal(command.targetId, error.cuaCode, error.code, observed)
-                  : null) ??
-                (await this.elementWindowRefusal(
-                  command.targetId,
-                  error.cuaCode,
-                  error.code,
-                  error.message,
-                )) ??
-                error
-              );
-            // macOS can answer an accessibility action with an error even
-            // when it pressed the button or opened the item, often because
-            // the window changed or closed meanwhile (see cannotComplete).
-            // The windows read afterwards say whether it did.
-            if (
-              operation.name === "click" &&
-              operation.args.element_token !== undefined &&
-              cannotComplete(error)
-            )
-              return await this.afterUnconfirmed(command.targetId, acted, known, observed);
-            throw error;
-          }
-        }
-      } finally {
-        await fronted.giveBack();
-      }
-      if (unconfirmedInput) unconfirmed?.();
-      if (commit) uncommitted?.(commit);
-      const after = await this.observeAfter(command.targetId, acted, known, report, observed);
-      // CUA's report misses a window that a shortcut it ran as a menu command
-      // opens late (cmd+n): the press comes back unconfirmed and its window
-      // reads as before. Its app's one new window is then where it went.
-      if (
-        unconfirmedInput &&
-        command.action.type === "keyboard" &&
-        after?.target.id === command.targetId &&
-        sameReading(after, observed)
-      ) {
-        const opened = await this.windowOpenedAfterKey(acted, known).catch(() => null);
-        const reading = opened ? await this.observeTarget(opened).catch(() => null) : null;
-        if (reading) return reading;
-      }
-      const click = operations[0];
-      if (
-        clickFrame &&
-        operations.length === 1 &&
-        click?.name === "click" &&
-        after?.target.id === command.targetId
-      )
-        this.clickedPoints.set(command.targetId, {
-          x: Number(click.args.x),
-          y: Number(click.args.y),
-          width: clickFrame.width,
-          height: clickFrame.height,
-          at: Date.now(),
-        });
-      if (after?.target.id !== command.targetId) {
-        if (setCommit) throw uncommittedSet(command, setCommit, after);
-        return after;
-      }
-      const confirmed = await this.confirmInput(after, operations);
-      if (confirmed.failures.length)
-        throw new ComputerBackendError(
-          "driver_failed",
-          `The value was written, but ${confirmed.failures.join("; ")}`,
-          false,
-          true,
-        );
-      // A field reading the value back is no proof its app took it. The
-      // action's outcome is unknown, and its receipt keeps that for good:
-      // a retried or replayed batch never reads it as done and runs on to
-      // submit the value.
-      if (setCommit) throw uncommittedSet(command, setCommit, confirmed.after);
-      return confirmed.after;
-    });
-  }
-
-  /** The window's most recent frame: the pixels pointer input uses now. */
-  private latestFrame(targetId: string): Frame | undefined {
-    return [...this.frames.values()].reverse().find((entry) => entry.targetId === targetId);
-  }
-
-  /** The window's most recent frame a caller has an image of, which an
-   * observation names: the next pointer coordinates are in its pixels. The
-   * capture an action takes is never named, though pointer input scales
-   * into it, since nobody has seen it: a click sent on it with the pixels of
-   * the screenshot last shown would land elsewhere when the two sizes differ. */
-  private shownFrameId(targetId: string): string | null {
-    return (
-      [...this.frames.entries()]
-        .reverse()
-        .find(([, frame]) => frame.targetId === targetId && frame.shown)?.[0] ?? null
-    );
-  }
-
-  /**
-   * Typing in a background Mac window is refused when no text input has the
-   * keyboard focus as far as the window's accessibility tree shows. Where
-   * the content is not in that tree (a Simulator device, a sign-in sheet in
-   * one, a remote screen), the field the agent clicked just before has the
-   * focus all the same. The typing then goes to that click's point: CUA
-   * clicks the field again to focus it and makes this window its app's key
-   * window before sending any key, so the keys reach this window only. The
-   * refused attempt sent nothing. Only a click that was this window's latest
-   * action, within the last two minutes, counts.
-   */
-  private typeAtClick(
-    command: ComputerBackendActionCommand,
-    operation: Operation,
-    error: unknown,
-    clickedAt: ClickedAt | undefined,
-  ): Operation | null {
-    if (
-      command.action.type !== "keyboard" ||
-      command.action.action !== "type" ||
-      !(error instanceof CuaFailure) ||
-      error.dispatched ||
-      error.cuaCode !== NO_FOCUSED_TEXT_INPUT
-    )
-      return null;
-    return this.typedAtClick(command.targetId, operation, clickedAt);
-  }
-
-  /** `operation`, typing, sent to the point of the window's latest click
-   * instead of its focused element (see typeAtClick). */
-  private typedAtClick(
-    targetId: string,
-    operation: Operation,
-    clickedAt: ClickedAt | undefined,
-  ): Operation | null {
-    if (!clickedAt || operation.name !== "type_text") return null;
-    const latest = this.latestFrame(targetId);
-    if (!latest) return null;
-    const { element_token: _focused, ...args } = operation.args;
-    return {
-      ...operation,
-      args: {
-        ...args,
-        x: (clickedAt.x * latest.width) / clickedAt.width,
-        y: (clickedAt.y * latest.height) / clickedAt.height,
-      },
-    };
-  }
-
-  /** The checks of `steps` a reading after their input fails, read once more
-   * a moment later before any counts: an app's accessibility tree can show a
-   * write a little after it took. */
-  private async confirmInput(
-    after: ComputerBackendObservation,
-    steps: readonly Operation[],
-  ): Promise<{ after: ComputerBackendObservation; failures: string[] }> {
-    const failures = inputFailures(after, steps);
-    if (!failures.length) return { after, failures };
-    await new Promise((resolve) => setTimeout(resolve, INPUT_REREAD_MS));
-    const again = await this.observeTarget(after.target.id).catch(() => null);
-    if (again?.target.id !== after.target.id) return { after, failures };
-    return { after: again, failures: inputFailures(again, steps) };
-  }
-
-  /** Midway through a batch: what the writes of `checked` did not do, read
-   * from the window now. Reading the window retires the element tokens of
-   * the reading before it, so each later step (from `rest` on) that names
-   * its element by token gets the same element's token in the new reading;
-   * one the new reading lacks keeps its old token, and CUA stops the batch
-   * there as stale. A window that cannot be read is not judged. */
-  private async checkWrites(
-    targetId: string,
-    checked: readonly Operation[],
-    steps: Operation[],
-    rest: number,
-  ): Promise<string[]> {
-    const before = new Map(this.tokens.get(targetId) ?? []);
-    const reading = await this.observeTarget(targetId).catch(() => null);
-    if (reading?.target.id !== targetId) return [];
-    const { failures } = await this.confirmInput(reading, checked);
-    const after = this.tokens.get(targetId);
-    const refOf = new Map([...before].map(([ref, token]) => [token, ref]));
-    for (let index = rest; index < steps.length; index++) {
-      const step = steps[index]!;
-      const token = step.args.element_token;
-      if (typeof token !== "string") continue;
-      const ref = refOf.get(token);
-      const fresh = ref === undefined ? undefined : after?.get(ref);
-      if (fresh) steps[index] = { ...step, args: { ...step.args, element_token: fresh } };
-    }
-    return failures;
-  }
-
-  /** The window an action left in front: the one CUA reports it opened, or
-   * its own. A failed read cannot turn a delivered action into a pre-dispatch
-   * rejection, so it observes nothing and the receipt still completes. */
-  private async observeAfter(
-    targetId: string,
-    acted: Target,
-    known: Set<string>,
-    report: string,
-    before?: ComputerBackendObservation,
-  ): Promise<ComputerBackendObservation | null> {
-    try {
-      // CUA names the windows it saw the action open. Nothing else proves
-      // that a window appearing meanwhile is the action's.
-      const opened = report
-        ? await this.openedWindow(acted, known, report).catch(() => null)
-        : null;
-      if (opened) {
-        const reading = await this.observeTarget(opened).catch(() => null);
-        if (reading) return reading;
-      }
-      return await this.settled(await this.observeTarget(targetId), before);
-    } catch {
-      return null;
-    }
-  }
-
-  /** The window once the work an action started there has finished: while
-   * a reading shows a sign of work in progress that the reading before the
-   * action did not (a busy or progress element, for up to SETTLE_MAX_MS; or
-   * a text, label or disabled control reading "Saving..." or "Loading…"
-   * that the window did not show before, for up to SETTLE_TEXT_MAX_MS), it
-   * reads the window again. Otherwise the first reading stands, so an action
-   * on a page that is not busy costs no extra read. Each reading taken while
-   * waiting replaces the one before it among the window's recent readings,
-   * so the readings the model planned from stay valid, and refs carry over
-   * from the reading before the action. */
-  private async settled(
-    reading: ComputerBackendObservation,
-    before: ComputerBackendObservation | undefined,
-  ): Promise<ComputerBackendObservation> {
-    if (!before || before.target.id !== reading.target.id) return reading;
-    const earlier = this.progress.get(before);
-    if (!earlier) return reading;
-    const busyBefore = new Set(earlier.busy);
-    /** How long to wait for what a reading shows, from the start: 0 when it
-     * shows no new sign of work. */
-    const patience = (observation: ComputerBackendObservation) => {
-      const signs = this.progress.get(observation);
-      if (!signs) return 0;
-      if (signs.busy.some((sign) => !busyBefore.has(sign))) return SETTLE_MAX_MS;
-      if (signs.texts.some((text) => !earlier.shown.has(text))) return SETTLE_TEXT_MAX_MS;
-      return 0;
-    };
-    const start = Date.now();
-    let current = reading;
-    while (Date.now() + SETTLE_POLL_MS < start + patience(current)) {
-      await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
-      const again = await this.rereadInPlace(current);
-      if (again?.target.id !== current.target.id) break;
-      current = again;
-    }
-    return current;
-  }
-
-  /** A fresh reading of `current`'s window that takes its place among the
-   * window's recent readings instead of pushing out an older one. If the
-   * read fails, `current` stays the latest. */
-  private async rereadInPlace(
-    current: ComputerBackendObservation,
-  ): Promise<ComputerBackendObservation | null> {
-    const targetId = current.target.id;
-    const recent = this.recentObservations.get(targetId) ?? [];
-    const latest = recent.at(-1) === current;
-    if (latest) this.recentObservations.set(targetId, recent.slice(0, -1));
-    const again = await this.observeTarget(targetId).catch(() => null);
-    if (!again && latest) this.recentObservations.set(targetId, recent);
-    return again;
-  }
-
-  /** A reading of the window, read again until two readings agree when it
-   * is the first of a Chromium-based app (see FIRST_READ_SETTLE_MAX_MS).
-   * Each reading taken meanwhile replaces the one before it, so the refs
-   * the caller gets come from the settled tree. */
-  private async observeSettledApp(targetId: string): Promise<ComputerBackendObservation> {
-    let reading = await this.observeTarget(targetId);
-    const pid = reading.target.processId;
-    if (!this.webContentReadings.has(reading) || pid === null || this.settledWebApps.has(pid))
-      return reading;
-    this.settledWebApps.add(pid);
-    while (this.settledWebApps.size > 64)
-      this.settledWebApps.delete(this.settledWebApps.values().next().value!);
-    const start = Date.now();
-    while (Date.now() + FIRST_READ_POLL_MS < start + FIRST_READ_SETTLE_MAX_MS) {
-      await new Promise((resolve) => setTimeout(resolve, FIRST_READ_POLL_MS));
-      const again = await this.rereadInPlace(reading);
-      if (again?.target.id !== reading.target.id) break;
-      const settled = sameTree(reading, again);
-      reading = again;
-      if (settled) break;
-    }
-    return reading;
-  }
-
-  /** After an element action macOS did not confirm: the window's reading if
-   * it changed, or the one window the app opened if the action closed it.
-   * Otherwise the outcome stays unknown, and the failure says what is known. */
-  private async afterUnconfirmed(
-    targetId: string,
-    acted: Target,
-    known: ReadonlySet<string>,
-    observed: ComputerBackendObservation | undefined,
-  ): Promise<ComputerBackendObservation> {
-    const unknown = (message: string) =>
-      new ComputerBackendError("outcome_unknown", message, false, true);
-    const after = await this.observeTarget(targetId).catch(() => null);
-    if (after) {
-      if (!sameReading(after, observed)) return after;
-      throw unknown(
-        "macOS did not confirm the action, and the window reads the same as before; observe it before trying again",
-      );
-    }
-    await this.discover().catch(() => undefined);
-    if (this.targetsById.has(targetId))
-      throw unknown(
-        "macOS did not confirm the action, and the window could not be read after it; observe it before trying again",
-      );
-    const opened = [...this.targetsById.entries()]
-      .filter(([id, target]) => !known.has(id) && target.pid === acted.pid)
-      .map(([id]) => id);
-    if (opened.length === 1) {
-      const reading = await this.observeTarget(opened[0]!).catch(() => null);
-      if (reading) return reading;
-    }
-    throw unknown(
-      `macOS did not confirm the action, but ${targetId} has closed since${
-        opened.length ? ` and ${opened.slice(0, 5).join(", ")} opened` : ""
-      }, so it likely took effect; list the app's windows and observe the one to act on`,
-    );
-  }
-
-  /** macOS: brings a window to the front, activating its app, and leaves it
-   * there, for what works only in the front app (a toolbar button that opens
-   * its menu only while its app is active). CUA reports it done only once
-   * the window is the front app's focused window. */
-  private async dispatchFocus(
-    command: ComputerBackendActionCommand,
-  ): Promise<ComputerBackendObservation | null> {
-    if (command.action.type !== "focus") throw new Error("not a focus action");
-    const [operation] = await this.operations(command);
-    const targetId = command.action.targetId;
-    const acted = await this.target(targetId);
-    const known = new Set(this.targetsById.keys());
-    const observed = this.observations.get(targetId);
-    this.observations.delete(targetId);
-    // Bringing a window to the front changes the desktop every other session
-    // sends foreground input to.
-    const release = this.desktopInput ? await this.desktopInput.acquire() : null;
-    try {
-      await callDesktop(this.runtime, operation!.name, operation!.args, "caller-settles");
-    } catch (error) {
-      if (
-        (error instanceof ComputerBackendError && !error.dispatched) ||
-        error instanceof ComputerHelperStoppedError
-      )
-        throw error;
-      throw new ComputerBackendError(
-        "outcome_unknown",
-        "macOS was asked to bring this window to the front, but it was not confirmed as the front app's focused window: observe it before acting on it",
-        false,
-        true,
-      );
-    } finally {
-      release?.();
-    }
-    return await this.observeAfter(targetId, acted, known, "", observed);
-  }
-
-  /** Each action of a batch as its CUA steps, and the action each step
-   * belongs to. Every one is checked against the observation the batch names,
-   * the only state its refs come from, before any of them runs. */
-  private async batchSteps(
-    command: ComputerBackendActionCommand,
-  ): Promise<{ steps: Operation[]; actionOf: number[] }> {
-    if (command.action.type !== "batch") throw new Error("not a batch");
-    const { actions } = command.action;
-    const steps: Operation[] = [];
-    const actionOf: number[] = [];
-    for (const [index, action] of actions.entries()) {
-      try {
-        const operations = await this.operations(
-          { ...command, action },
-          index > 0,
-          steps.some((step) => step.stepOptions !== undefined),
-          true,
-        );
-        // CUA's batch runs input steps only; a menu item is chosen alone.
-        if (operations.some((operation) => operation.name === "invoke_menu"))
-          throw unsupported(
-            "A menu-bar item is chosen in a call of its own, not inside a batch: send this set_value as its own action",
-          );
-        for (const operation of operations) {
-          steps.push(operation);
-          actionOf.push(index);
-        }
-      } catch (error) {
-        if (!(error instanceof ComputerBackendError) || actions.length === 1) throw error;
-        const refused = new ComputerBackendError(
-          error.code,
-          `Action ${index + 1} of the batch: ${error.message}. No action of the batch ran.`,
-          error.retryable,
-          false,
-        );
-        throw refused;
-      }
-    }
-    return { steps, actionOf };
-  }
-
-  /** A batch runs as one CUA run_steps call (or a few, when its actions take
-   * more steps than one call runs): CUA paces the steps for a batch and the
-   * window is observed once, after the last one, and midway only before a
-   * press or key that follows a field's fill (see checkedParts), so a field
-   * that did not take its value stops the batch before anything submits it.
-   * A value CUA could not confirm its app took stops the batch at the action
-   * that set it.
-   * A batch CUA stopped part way
-   * says how many actions completed, so the caller can report each. One
-   * action that takes several steps (filling a date field) runs the same way,
-   * and reports as that action alone. */
-  private async dispatchBatch(
-    command: ComputerBackendActionCommand,
-    single = false,
-    standIn?: (standIn: ComputerBackendRoleStandIn) => void,
-    unconfirmed?: () => void,
-    /** The window's latest action, when it was a recent click. */
-    clickedAt?: ClickedAt,
-    uncommitted?: (commit: ValueCommit) => void,
-  ): Promise<ComputerBackendObservation | null> {
-    const { steps, actionOf } = await this.batchSteps(command);
-    const standIns: ComputerBackendRoleStandIn[] = [];
-    const actions = command.action.type === "batch" ? command.action.actions : [];
-    const observed = this.observations.get(command.targetId);
-    this.observations.delete(command.targetId);
-    const acted = await this.target(command.targetId);
-    const known = new Set(this.targetsById.keys());
-    const fronted = await this.front(acted.windowId, steps);
-    let report = "";
-    let stopped: { step: number; outcome: Extract<RunStepsOutcome, { kind: "stopped" }> } | null =
-      null;
-    // Raw input (a key press, or a press CUA could only send) with nothing
-    // confirming the app took it, as for one action (see dispatch).
-    let unconfirmedInput = false;
-    // A value written that its app is not known to have taken (see dispatch).
-    let commit: ValueCommit | null = null;
-    // A write the window was read for before a later step of the batch could
-    // submit or clear it: the actions that ran, and what the reading showed
-    // the writes did not do.
-    let unchecked: { actionsRan: number; failures: string[] } | null = null;
-    // set_value writes of the current part that CUA could not confirm its app
-    // took, though the field may read the value back.
-    let uncommittedWrites: string[] = [];
-    const parts = checkedParts(steps, actionOf);
-    // The first step whose write is checked once the batch has run.
-    let lastPart = 0;
-    try {
-      for (const [part, { end: partEnd, read: readPart }] of parts.entries()) {
-        const partStart = part === 0 ? 0 : parts[part - 1]!.end;
-        for (let start = partStart; start < partEnd && !stopped; start += MAX_RUN_STEPS) {
-          const chunk = steps.slice(start, Math.min(start + MAX_RUN_STEPS, partEnd));
-          let outcome: RunStepsOutcome;
-          try {
-            outcome = await runSteps(this.runtime, {
-              ...this.args(acted),
-              // Each step was checked against the batch's observation. A token CUA
-              // finds stale names an element of a window that changed since: the
-              // batch stops there instead of acting on a lookalike CUA finds again.
-              refind_stale: false,
-              steps: chunk.map((step) => ({
-                tool: step.name,
-                args: step.args,
-                ...step.stepOptions,
-              })),
-            });
-          } catch (error) {
-            // A later call refused before it ran: the earlier calls still did.
-            if (start === 0 || !(error instanceof ComputerBackendError) || error.dispatched)
-              throw error;
-            outcome = {
-              kind: "stopped",
-              completed: 0,
-              definite: false,
-              code: null,
-              cuaCode: null,
-              message: error.message,
-              standIns: [],
-            };
-          }
-          // A batch that types first, right after a click in this window, as
-          // one typing action does (see typeAtClick): CUA refused its first
-          // step before sending anything, so it runs again with that typing
-          // at the click's point. Once only.
-          const retyped =
-            start === 0 &&
-            outcome.kind === "stopped" &&
-            outcome.completed === 0 &&
-            outcome.definite &&
-            outcome.cuaCode === NO_FOCUSED_TEXT_INPUT &&
-            actions[actionOf[0]!]?.type === "keyboard"
-              ? this.typedAtClick(command.targetId, steps[0]!, clickedAt)
-              : null;
-          if (retyped) {
-            steps[0] = retyped;
-            clickedAt = undefined;
-            start -= MAX_RUN_STEPS;
-            continue;
-          }
-          // CUA used the one element of a role pressed alike for a step that
-          // named its element by role and name (see namedOperation).
-          for (const used of outcome.standIns) {
-            const actionIndex = actionOf[start + used.step]!;
-            const action = actions[actionIndex];
-            if (action?.type !== "semantic" || action.locator.kind !== "role") continue;
-            standIns.push({
-              actionIndex,
-              requestedRole: action.locator.role,
-              role: observedRole(used.role),
-              name: used.name,
-            });
-          }
-          if (outcome.kind === "completed") {
-            report += openedWindowsReport(outcome.windowChanges);
-            for (const [index, stepCommit] of outcome.commits.entries()) {
-              commit = weakerCommit(commit, stepCommit);
-              const step = chunk[index];
-              if (stepCommit && step?.name === "set_value") {
-                const actionIndex = actionOf[start + index]!;
-                const action = actions[actionIndex];
-                const ref =
-                  step.expectText?.ref ??
-                  step.expectDate?.ref ??
-                  (action?.type === "semantic" && action.locator.kind === "ref"
-                    ? action.locator.ref
-                    : undefined);
-                uncommittedWrites.push(
-                  uncommittedWrite(
-                    ref ? `the value set on ${ref}` : `the value action ${actionIndex + 1} set`,
-                    stepCommit,
-                  ),
-                );
-              }
-            }
-            for (const index of outcome.unconfirmed) {
-              const action = actions[actionOf[start + index]!];
-              if (
-                action?.type === "keyboard" ||
-                (action?.type === "semantic" &&
-                  action.action === "invoke" &&
-                  steps[start + index]?.name === "click")
-              )
-                unconfirmedInput = true;
-            }
-          } else stopped = { step: start + outcome.completed, outcome };
-        }
-        // A value set in the last part that its app is not known to have
-        // taken is judged once the window is read after the batch.
-        if (stopped || partEnd === steps.length) break;
-        // A press or key comes next, which can submit the form these steps
-        // filled or clear its fields: a field that did not take its value
-        // stops the batch before that happens. Checked writes are read first.
-        const read = readPart
-          ? await this.checkWrites(command.targetId, steps.slice(lastPart, partEnd), steps, partEnd)
-          : [];
-        // A field reading its new value is no proof its app took it when CUA
-        // says the app did not, or that nothing else shows it did.
-        const failures = read.length ? read : uncommittedWrites;
-        uncommittedWrites = [];
-        if (readPart) lastPart = partEnd;
-        if (failures.length) {
-          unchecked = { actionsRan: actionOf[partEnd - 1]! + 1, failures };
-          break;
-        }
-      }
-    } finally {
-      await fronted.giveBack();
-    }
-    // The actions that ran in full acted on their stand-ins.
-    const ran = stopped
-      ? actionOf[stopped.step]!
-      : unchecked
-        ? unchecked.actionsRan
-        : actions.length;
-    const reported = new Set<number>();
-    if (standIn)
-      for (const used of standIns.sort((a, b) => a.actionIndex - b.actionIndex))
-        if (used.actionIndex < ran && !reported.has(used.actionIndex)) {
-          reported.add(used.actionIndex);
-          standIn(used);
-        }
-    if (unchecked) {
-      if (unconfirmedInput) unconfirmed?.();
-      if (commit) uncommitted?.(commit);
-      const count = command.action.type === "batch" ? command.action.actions.length : 1;
-      const failure = new ComputerBackendError(
-        "driver_failed",
-        `${
-          unchecked.actionsRan === 1
-            ? "Action 1 of the batch"
-            : `Actions 1 to ${unchecked.actionsRan} of the batch`
-        } ran, but ${unchecked.failures.join("; ")}. The batch stopped there`,
-        false,
-        true,
-      );
-      // The last action checked is the one whose outcome is unknown; the
-      // actions after it did not run.
-      if (!single && count > 1)
-        failure.details = {
-          batchActionsCompleted: unchecked.actionsRan - 1,
-          batchStoppedActionState: "outcome_unknown",
-        };
-      throw failure;
-    }
-    if (!stopped) {
-      if (unconfirmedInput) unconfirmed?.();
-      if (commit) uncommitted?.(commit);
-      const after = await this.observeAfter(command.targetId, acted, known, report, observed);
-      const count = command.action.type === "batch" ? command.action.actions.length : 1;
-      // A value set last that its app is not known to have taken, with no
-      // reading showing it failed: every action ran and the last one's outcome
-      // is unknown, as a value set before a press is (a retry never reads the
-      // batch as done), with the reading after it.
-      const uncommittedEnd = (reading: ComputerBackendObservation | null) => {
-        const failure = new ComputerBackendError(
-          "driver_failed",
-          `${single || count === 1 ? "The value was written" : `All ${count} actions of the batch ran`}, but ${uncommittedWrites.join("; ")}`,
-          false,
-          true,
-        );
-        if (!single && count > 1)
-          failure.details = {
-            batchActionsCompleted: count - 1,
-            batchStoppedActionState: "outcome_unknown",
-          };
-        return withReading(failure, reading);
-      };
-      if (after?.target.id !== command.targetId) {
-        if (uncommittedWrites.length) throw uncommittedEnd(after);
-        return after;
-      }
-      const { after: confirmed, failures } = await this.confirmInput(after, steps.slice(lastPart));
-      if (failures.length) {
-        const failure = new ComputerBackendError(
-          "driver_failed",
-          `${single ? "The keys were typed" : `All ${count} actions of the batch ran`}, but ${failures.join("; ")}`,
-          false,
-          true,
-        );
-        // Every action ran: the batch reports its last one as the one
-        // whose outcome is unknown, never later actions as not run.
-        if (!single && count > 1)
-          failure.details = {
-            batchActionsCompleted: count - 1,
-            batchStoppedActionState: "outcome_unknown",
-          };
-        throw failure;
-      }
-      if (uncommittedWrites.length) throw uncommittedEnd(confirmed);
-      return confirmed;
-    }
-    const { step, outcome } = stopped;
-    const action = actionOf[step]!;
-    // An action that stopped after its first step ran in part.
-    const definite = outcome.definite && actionOf.indexOf(action) === step;
-    const stoppedAction =
-      command.action.type === "batch" ? command.action.actions[action] : undefined;
-    const refusal = definite
-      ? ((stoppedAction?.type === "keyboard"
-          ? this.keyboardRefusal(
-              command.targetId,
-              outcome.cuaCode,
-              outcome.code ?? "invalid_action",
-              observed,
-            )
-          : null) ??
-        (await this.elementWindowRefusal(
-          command.targetId,
-          outcome.cuaCode,
-          outcome.code ?? "invalid_action",
-          outcome.message,
-        )))
-      : null;
-    const reason =
-      refusal?.message ??
-      (outcome.cuaCode === "ambiguous" ? ambiguityForRefs(outcome.message) : outcome.message);
-    const message = single
-      ? `CUA stopped part way through the input: ${reason}`
-      : `CUA stopped the batch at action ${action + 1}: ${reason}`;
-    if (step === 0 && definite)
-      throw new ComputerBackendError(outcome.code ?? "driver_failed", message, false, false);
-    const failure = new ComputerBackendError(
-      definite ? (outcome.code ?? "driver_failed") : "outcome_unknown",
-      message,
-      false,
-      true,
-    );
-    if (!single)
-      failure.details = {
-        batchActionsCompleted: action,
-        batchStoppedActionState: definite ? "failed" : "outcome_unknown",
-      };
-    throw failure;
   }
 
   close(): Promise<void> {
@@ -1411,7 +437,7 @@ export class CuaComputerBackend implements ComputerBackend {
     return this.closePromise;
   }
 
-  private run<T>(operation: () => Promise<T>): Promise<T> {
+  protected run<T>(operation: () => Promise<T>): Promise<T> {
     if (this.closing)
       return Promise.reject(
         new ComputerBackendError("unavailable", "CUA backend is closed", false, false),
@@ -1444,7 +470,7 @@ export class CuaComputerBackend implements ComputerBackend {
    * helper that reads whose session is on the console; the quick one only
    * notices that this user does not own the console device, which is when
    * another session may be on screen. */
-  private async assertOnScreen(full: boolean): Promise<void> {
+  protected async assertOnScreen(full: boolean): Promise<void> {
     if (!this.macWindows || (!full && !consoleHeldByAnotherUser())) return;
     // A check that cannot run never blocks the computer.
     const state = await this.macWindows.console().catch(() => "available" as const);
@@ -1455,7 +481,7 @@ export class CuaComputerBackend implements ComputerBackend {
   /** Runs a read, or an action before its input is delivered. When it
    * fails, a locked screen or another user's session on it is the reason
    * given, not the empty read it caused. */
-  private async whileOnScreen<T>(full: boolean, operation: () => Promise<T>): Promise<T> {
+  protected async whileOnScreen<T>(full: boolean, operation: () => Promise<T>): Promise<T> {
     await this.assertOnScreen(full);
     try {
       return await operation();
@@ -1472,7 +498,7 @@ export class CuaComputerBackend implements ComputerBackend {
 
   /** Start or reassert a CUA session, setting its cursor motion once per
    * session and again whenever CUA revives it with defaults. */
-  private async startSession(session: string): Promise<Record<string, unknown>> {
+  protected async startSession(session: string): Promise<Record<string, unknown>> {
     const { data } = await callDesktop(this.runtime, "start_session", {
       session,
       cursor_identity: {
@@ -1491,7 +517,86 @@ export class CuaComputerBackend implements ComputerBackend {
     return data;
   }
 
-  private async discover(): Promise<ComputerBackendTarget[]> {
+  /** Brings a minimized window or a hidden app's window back on screen.
+   * Restoring takes effect at once, but the window server reports the window
+   * on screen only a moment later, so the read that follows is trusted to
+   * find it there and a failed read is checked against a fresh listing. */
+  protected async restore(target: Target): Promise<boolean> {
+    const bounds = target.native.bounds;
+    if (!target.restorable || !this.macWindows || !bounds) return false;
+    const before = await this.macWindows
+      .restore({ processId: target.pid, title: target.title, bounds })
+      .catch(() => null);
+    if (before !== "minimized" && before !== "application_hidden") return false;
+    target.onScreen = true;
+    target.restorable = false;
+    return true;
+  }
+
+  protected args(target: Target): Record<string, unknown> {
+    return { pid: target.pid, window_id: target.windowId, session: this.session };
+  }
+
+  /** Foreground input holds the desktop's lease until it is given back, so
+   * no other session's input or fronting comes in between.
+   *
+   * Windows sends foreground input to whichever window is in front, so the
+   * window is brought there first, past a Start menu or Search left open,
+   * and the input is refused, with none of it sent, while Windows keeps
+   * another window in front. After keyboard input the foreground goes back to
+   * the window that had it, as CUA does for input it fronts a window for.
+   * After a click it deliberately stays with the clicked window, unlike CUA:
+   * taking it away would close a menu or popup the click opened. */
+  protected async front(
+    windowId: number,
+    steps: readonly { name: string; args: Record<string, unknown> }[],
+  ): Promise<{ giveBack(): Promise<void> }> {
+    if (!steps.some(inForeground)) return { giveBack: async () => {} };
+    const release = this.desktopInput ? await this.desktopInput.acquire() : () => {};
+    const releasing = { giveBack: async () => release() };
+    try {
+      if (!this.frontWindow) return releasing;
+      const fronted = await this.frontWindow.front(windowId);
+      if (!fronted.front)
+        throw new ComputerBackendError(
+          "unavailable",
+          `Windows kept ${fronted.inFront} in front and would not bring this window forward, so none of this action's input was sent. Close or dismiss that window first, then try again`,
+          false,
+          false,
+        );
+      const frontWindow = this.frontWindow;
+      const previous = fronted.previous;
+      if (!previous || steps.some(clicks)) return releasing;
+      return {
+        giveBack: async () => {
+          try {
+            await frontWindow.giveBack(windowId, previous);
+          } finally {
+            release();
+          }
+        },
+      };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+}
+
+/** Which apps and windows are open, and why one cannot be read or typed into. @internal */
+class CuaWindows extends CuaNativeSession {
+  targets(): Promise<ComputerBackendTarget[]> {
+    return this.run(async () => {
+      await this.assertOnScreen(true);
+      const targets = await this.discover();
+      const personInputSecondsAgo = this.recentPersonInput();
+      return personInputSecondsAgo === undefined
+        ? targets
+        : targets.map((target) => ({ ...target, personInputSecondsAgo }));
+    });
+  }
+
+  protected async discover(): Promise<ComputerBackendTarget[]> {
     const { data } = await callDesktop(this.runtime, "list_windows", {});
     const macos = this.identity.platform === "macos";
     const listed = workWindows(data);
@@ -1619,7 +724,7 @@ export class CuaComputerBackend implements ComputerBackend {
     return presences;
   }
 
-  private async target(targetId: string): Promise<Target> {
+  protected async target(targetId: string): Promise<Target> {
     const target = this.targetsById.get(targetId) ?? (await this.findTarget(targetId));
     if (!target)
       throw new ComputerBackendError(
@@ -1668,128 +773,13 @@ export class CuaComputerBackend implements ComputerBackend {
     return found;
   }
 
-  /** A window that is not on screen (minimized, hidden, on another Space or
-   * beyond every display) has neither pixels nor, often, controls CUA can
-   * read, and CUA can take half a minute to find that out. A minimized window
-   * or a hidden app's window is first brought back on screen, behind the
-   * person's front window and without activating its app. Any other window
-   * listed off screen is refused at once, and a failed read of a window that
-   * left the screen since says so instead of reporting a driver failure. A
-   * failed read of a window still listed on screen is tried once more a
-   * moment later (CUA can fail the first read of a window that is changing
-   * size, and read it at once afterwards); only a read was asked, so nothing
-   * is sent twice. A second failure is refused as unsupported for this window
-   * now, with what to do next: it is the window's state, not an outage, so
-   * callers are shown the message instead of a generic "unavailable". */
-  private async readOnScreen<T>(
-    targetId: string,
-    reading: "elements" | "picture",
-    read: () => Promise<T>,
-  ): Promise<T> {
-    const offScreen = () =>
-      new ComputerBackendError(
-        "unsupported",
-        "This window is not on screen (it is on another Space, such as a full-screen app, or otherwise not shown), so it can be neither captured nor read. Observe a window that is on screen instead.",
-        false,
-        false,
-      );
-    // Windows reads a window's elements wherever it is, but has a picture
-    // only of a window it shows: not of a minimized one, nor of one it keeps
-    // cloaked (on another virtual desktop, or a suspended app's old frame).
-    const windowsHidden = (target: Target | undefined) =>
-      reading === "picture" && this.identity.platform === "windows" && target?.parked === true;
-    const notShown = () =>
-      new ComputerBackendError(
-        "unsupported",
-        `${targetId} is minimized, or Windows is not showing it on this screen (it is on another virtual desktop, or its app is suspended), so it has no picture. Its elements can still be read and used with semantic actions. To see it, it has to be shown on screen again, for example by the person from the taskbar; then observe it again.`,
-        false,
-        false,
-      );
-    if (windowsHidden(await this.target(targetId))) {
-      // The listing may predate the window coming back on screen.
-      await this.discover();
-      if (windowsHidden(await this.target(targetId))) throw notShown();
-    }
-    if (!(await this.target(targetId)).onScreen) {
-      // The listing may predate the window coming back on screen.
-      await this.discover();
-      const target = await this.target(targetId);
-      if (!target.onScreen && !(await this.restore(target))) throw offScreen();
-    }
-    try {
-      return await read();
-    } catch (error) {
-      if (
-        !(error instanceof ComputerBackendError) ||
-        error.dispatched ||
-        (error.code !== "driver_failed" && error.code !== "target_stale")
-      )
-        throw error;
-      // The listing may predate the window leaving the screen.
-      await this.discover().catch(() => undefined);
-      const target = this.targetsById.get(targetId);
-      if (!target)
-        throw new ComputerBackendError(
-          "target_not_found",
-          "CUA window is no longer present",
-          false,
-          false,
-        );
-      if (!target.onScreen) throw offScreen();
-      if (windowsHidden(target)) throw notShown();
-      if (error.code !== "driver_failed") throw error;
-      await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAY_MS));
-      try {
-        return await read();
-      } catch (again) {
-        if (
-          !(again instanceof ComputerBackendError) ||
-          again.dispatched ||
-          again.code !== "driver_failed"
-        )
-          throw again;
-        const why = reading === "picture" ? captureReasons.get(again) : undefined;
-        throw new ComputerBackendError(
-          "unsupported",
-          reading === "picture"
-            ? `${targetId} is still open, but no usable picture of it could be taken, even when tried again a moment later${why ? ` (the screen capture reported: ${why})` : ""}, for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`
-            : `${targetId} is still open, but it could not be read, even when tried again a moment later. Its app may be busy or changing the window: observe it once more in a few seconds, and if it still cannot be read, use another way the app offers or ask the person to finish it at the computer.`,
-          // Not retryable: it was tried again already, and a frame stream
-          // must not replace the helper for one window's failed read.
-          false,
-          false,
-        );
-      }
-    }
-  }
-
-  /** Brings a minimized window or a hidden app's window back on screen.
-   * Restoring takes effect at once, but the window server reports the window
-   * on screen only a moment later, so the read that follows is trusted to
-   * find it there and a failed read is checked against a fresh listing. */
-  private async restore(target: Target): Promise<boolean> {
-    const bounds = target.native.bounds;
-    if (!target.restorable || !this.macWindows || !bounds) return false;
-    const before = await this.macWindows
-      .restore({ processId: target.pid, title: target.title, bounds })
-      .catch(() => null);
-    if (before !== "minimized" && before !== "application_hidden") return false;
-    target.onScreen = true;
-    target.restorable = false;
-    return true;
-  }
-
-  private args(target: Target): Record<string, unknown> {
-    return { pid: target.pid, window_id: target.windowId, session: this.session };
-  }
-
   /** The window an action opened, such as a new document or a dialog: the
    * one window of the acted window's app not listed before the action that
    * CUA's report of the windows the action opened names. A window lying
    * within another window of its app is a sheet or part of a panel, read
    * through that window, so it never counts. Two candidates are never
    * guessed between. */
-  private async openedWindow(
+  protected async openedWindow(
     acted: Target,
     known: ReadonlySet<string>,
     report: string,
@@ -1811,7 +801,7 @@ export class CuaComputerBackend implements ComputerBackend {
    * window of the acted window's app, other than a sheet, that was not
    * listed before the press, looked for until KEY_WINDOW_WAIT_MS. Two
    * candidates are never guessed between. */
-  private async windowOpenedAfterKey(
+  protected async windowOpenedAfterKey(
     acted: Target,
     known: ReadonlySet<string>,
   ): Promise<string | null> {
@@ -1832,7 +822,7 @@ export class CuaComputerBackend implements ComputerBackend {
 
   /** Other windows of the same macOS app that a window lies within: where a
    * sheet (a Save panel, a Go to Folder prompt) it may be is attached. */
-  private sheetHosts(target: Target): Target[] {
+  protected sheetHosts(target: Target): Target[] {
     const inner = target.native.bounds;
     if (this.identity.platform !== "macos" || !inner) return [];
     return [...this.targetsById.values()].filter((other) => {
@@ -1850,56 +840,9 @@ export class CuaComputerBackend implements ComputerBackend {
     });
   }
 
-  /** A sheet has a window id of its own, but CUA reads its controls only
-   * through the window it is attached to, as an AXSheet with the sheet's
-   * bounds. Geometry cannot tell which window that is (or whether this is a
-   * sheet at all), so read the windows it lies within and name a parent only
-   * when exactly one of them shows it now. */
-  private async sheetError(target: Target): Promise<ComputerBackendError> {
-    const inner = target.native.bounds!;
-    const hosts = this.sheetHosts(target).slice(0, 4);
-    const near = (a: number, b: number) => Math.abs(a - b) <= 2;
-    const shown: Target[] = [];
-    let unread = 0;
-    for (const host of hosts) {
-      const reading = await this.observeTarget(host.native.id).catch(() => null);
-      if (!reading) unread += 1;
-      if (
-        reading?.roots.some(
-          (node) =>
-            node.role === "AXSheet" &&
-            !!node.bounds &&
-            near(node.bounds.x, inner.x) &&
-            near(node.bounds.y, inner.y) &&
-            near(node.bounds.width, inner.width) &&
-            near(node.bounds.height, inner.height),
-        )
-      )
-        shown.push(host);
-    }
-    const hostList = hosts.map((host) => host.native.id).join(", ");
-    // Every window it lies within was read and none shows it: pointing at
-    // them again would only lead back here.
-    if (!shown.length && hosts.length && !unread)
-      return new ComputerBackendError(
-        "target_stale",
-        `${target.native.id} cannot be read through accessibility, so its controls cannot be used from here: use another way the app offers, or ask the person to finish it at the computer`,
-        false,
-        false,
-      );
-    return new ComputerBackendError(
-      "target_stale",
-      shown.length === 1
-        ? `${target.native.id} is a sheet attached to the window ${shown[0]!.native.id}, and its controls are read and used through that window: observe ${shown[0]!.native.id} and act on its refs`
-        : `${target.native.id} cannot be read on its own. If it is a sheet or panel of another window of this app, its controls are in that window's observation: observe the window it belongs to (one of ${hostList}) and act on its refs`,
-      false,
-      false,
-    );
-  }
-
   /** CUA's refusals of background input name CUA's own options (a foreground
    * delivery mode the caller does not have). Say what the caller can do. */
-  private keyboardRefusal(
+  protected keyboardRefusal(
     targetId: string,
     cuaCode: string | null | undefined,
     code: ComputerBackendErrorCode,
@@ -1987,7 +930,7 @@ export class CuaComputerBackend implements ComputerBackend {
    * - a window no longer on screen takes no input: an earlier action (often
    *   the one before it in a batch) closed or hid it, and the app's other
    *   windows are the ones to act on. */
-  private async elementWindowRefusal(
+  protected async elementWindowRefusal(
     targetId: string,
     cuaCode: string | null | undefined,
     code: ComputerBackendErrorCode,
@@ -2067,7 +1010,295 @@ export class CuaComputerBackend implements ComputerBackend {
     );
   }
 
-  private async observeTarget(targetId: string): Promise<ComputerBackendObservation> {
+  /** The targets of the launched app's windows, best first: `preferred` when
+   * it is one of them, then the windows the launch reported, then the listed
+   * windows of its process. On Linux the app
+   * may run as a child of the launcher process CUA reports, so a window of a
+   * descendant counts too. A window that cannot be tied to the launch is never
+   * guessed. A window lying within another of the app's windows (part of a
+   * panel, such as an Open panel's accessory view) comes after the windows it
+   * lies in. */
+  protected async launchedWindows(launched: LaunchedApp, preferred: string): Promise<string[]> {
+    const ownsWindow = (processId: number | null): boolean => {
+      if (processId === null) return false;
+      if (processId === launched.pid || processId === launched.launcherPid) return true;
+      if (launched.launcherPid === null) return false;
+      // Walk up the window's process ancestry, at most a few generations.
+      let current: number | null = processId;
+      for (let depth = 0; depth < 16 && current !== null && current > 1; depth++) {
+        current = this.parentPid(current);
+        if (current === launched.launcherPid) return true;
+      }
+      return false;
+    };
+    const targets = await this.discover();
+    const reported = launched.windows
+      .map((window) => `cua:window:${window.pid}:${window.window_id}`)
+      .filter((id) => this.targetsById.has(id));
+    const owned = targets
+      .filter((target) => ownsWindow(target.processId))
+      .map((target) => target.id);
+    const found = new Set([...reported, ...owned]);
+    // A window parked off screen comes after every one that is shown.
+    const shownFirst = [...found].sort(
+      (left, right) =>
+        Number(this.targetsById.get(left)!.parked) - Number(this.targetsById.get(right)!.parked),
+    );
+    const candidates = found.has(preferred)
+      ? [preferred, ...shownFirst.filter((id) => id !== preferred)]
+      : shownFirst;
+    const inner = (id: string) => this.sheetHosts(this.targetsById.get(id)!).length > 0;
+    return [...candidates.filter((id) => !inner(id)), ...candidates.filter((id) => inner(id))];
+  }
+
+  /** The element a locator names. A ref from an earlier observation of the
+   * same window names the same element in the latest one only while the
+   * window is unchanged: CUA honours only the tokens of its latest reading,
+   * so when every element still reads the same, in the same order, the ref
+   * acts through its element's current token. Otherwise it is refused. A ref
+   * seen nowhere says which observation is current. */
+  protected locateObserved(
+    targetId: string,
+    observed: ComputerBackendObservation,
+    locator: ComputerLocator,
+  ): InteractionSemanticNodeValue {
+    try {
+      return locate(observed.roots, locator);
+    } catch (error) {
+      if (
+        locator.kind !== "ref" ||
+        !(error instanceof ComputerBackendError) ||
+        error.code !== "locator_not_found"
+      ) {
+        // A reading that stopped early lists only the elements it reached.
+        if (
+          locator.kind !== "ref" &&
+          error instanceof ComputerBackendError &&
+          error.code === "locator_not_found" &&
+          observed.incomplete
+        )
+          throw new ComputerBackendError(
+            "locator_not_found",
+            `${error.message}; none matched, but the latest reading of this window stopped early, so the element may be beyond where it stopped: observe the window again, or use the screenshot`,
+            false,
+            false,
+          );
+        throw error;
+      }
+      const recent = this.recentObservations.get(targetId) ?? [];
+      const latest = recent.at(-1);
+      if (latest && latest !== observed) {
+        const node = latest.roots.find((candidate) => candidate.ref === locator.ref);
+        if (node) return node;
+      }
+      // Refs carry over between readings while their element stays, so a ref
+      // only an earlier reading has names an element that changed or went.
+      if (recent.some((earlier) => earlier.roots.some((node) => node.ref === locator.ref)))
+        // Names no label: one could be a typed secret.
+        throw new ComputerBackendError(
+          "observation_stale",
+          `CUA ref ${locator.ref} is from an earlier observation, and the window has changed since; use a ref from the latest observation (${latest!.observationId.split(":").pop()})`,
+          false,
+          false,
+        );
+      throw new ComputerBackendError(
+        "locator_not_found",
+        `CUA ref ${locator.ref} is not in a recent observation of this window; observe it again and use a ref from the latest observation (${observed.observationId.split(":").pop()})`,
+        false,
+        false,
+      );
+    }
+  }
+}
+
+/** Reading a window: its elements, their stable references and its picture. @internal */
+class CuaObservation extends CuaWindows {
+  capture(
+    targetId: string,
+    options?: ComputerBackendCaptureOptions,
+  ): Promise<ComputerBackendFrame> {
+    return this.run(() =>
+      this.whileOnScreen(false, () =>
+        this.readOnScreen(targetId, "picture", () => this.captureTarget(targetId, options)),
+      ),
+    );
+  }
+  captureStill(
+    targetId: string,
+    options: ComputerBackendCaptureOptions,
+  ): Promise<ComputerBackendFrame> {
+    return this.capture(targetId, options);
+  }
+  startCapture(targetId: string, _options: ComputerBackendCaptureOptions): Promise<void> {
+    return this.run(async () => {
+      await this.target(targetId);
+    });
+  }
+  stopCapture(_targetId: string): Promise<void> {
+    return this.run(async () => {});
+  }
+
+  /** The window's most recent frame: the pixels pointer input uses now. */
+  protected latestFrame(targetId: string): Frame | undefined {
+    return [...this.frames.values()].reverse().find((entry) => entry.targetId === targetId);
+  }
+
+  /** The window's most recent frame a caller has an image of, which an
+   * observation names: the next pointer coordinates are in its pixels. The
+   * capture an action takes is never named, though pointer input scales
+   * into it, since nobody has seen it: a click sent on it with the pixels of
+   * the screenshot last shown would land elsewhere when the two sizes differ. */
+  private shownFrameId(targetId: string): string | null {
+    return (
+      [...this.frames.entries()]
+        .reverse()
+        .find(([, frame]) => frame.targetId === targetId && frame.shown)?.[0] ?? null
+    );
+  }
+
+  /** A window that is not on screen (minimized, hidden, on another Space or
+   * beyond every display) has neither pixels nor, often, controls CUA can
+   * read, and CUA can take half a minute to find that out. A minimized window
+   * or a hidden app's window is first brought back on screen, behind the
+   * person's front window and without activating its app. Any other window
+   * listed off screen is refused at once, and a failed read of a window that
+   * left the screen since says so instead of reporting a driver failure. A
+   * failed read of a window still listed on screen is tried once more a
+   * moment later (CUA can fail the first read of a window that is changing
+   * size, and read it at once afterwards); only a read was asked, so nothing
+   * is sent twice. A second failure is refused as unsupported for this window
+   * now, with what to do next: it is the window's state, not an outage, so
+   * callers are shown the message instead of a generic "unavailable". */
+  protected async readOnScreen<T>(
+    targetId: string,
+    reading: "elements" | "picture",
+    read: () => Promise<T>,
+  ): Promise<T> {
+    const offScreen = () =>
+      new ComputerBackendError(
+        "unsupported",
+        "This window is not on screen (it is on another Space, such as a full-screen app, or otherwise not shown), so it can be neither captured nor read. Observe a window that is on screen instead.",
+        false,
+        false,
+      );
+    // Windows reads a window's elements wherever it is, but has a picture
+    // only of a window it shows: not of a minimized one, nor of one it keeps
+    // cloaked (on another virtual desktop, or a suspended app's old frame).
+    const windowsHidden = (target: Target | undefined) =>
+      reading === "picture" && this.identity.platform === "windows" && target?.parked === true;
+    const notShown = () =>
+      new ComputerBackendError(
+        "unsupported",
+        `${targetId} is minimized, or Windows is not showing it on this screen (it is on another virtual desktop, or its app is suspended), so it has no picture. Its elements can still be read and used with semantic actions. To see it, it has to be shown on screen again, for example by the person from the taskbar; then observe it again.`,
+        false,
+        false,
+      );
+    if (windowsHidden(await this.target(targetId))) {
+      // The listing may predate the window coming back on screen.
+      await this.discover();
+      if (windowsHidden(await this.target(targetId))) throw notShown();
+    }
+    if (!(await this.target(targetId)).onScreen) {
+      // The listing may predate the window coming back on screen.
+      await this.discover();
+      const target = await this.target(targetId);
+      if (!target.onScreen && !(await this.restore(target))) throw offScreen();
+    }
+    try {
+      return await read();
+    } catch (error) {
+      if (
+        !(error instanceof ComputerBackendError) ||
+        error.dispatched ||
+        (error.code !== "driver_failed" && error.code !== "target_stale")
+      )
+        throw error;
+      // The listing may predate the window leaving the screen.
+      await this.discover().catch(() => undefined);
+      const target = this.targetsById.get(targetId);
+      if (!target)
+        throw new ComputerBackendError(
+          "target_not_found",
+          "CUA window is no longer present",
+          false,
+          false,
+        );
+      if (!target.onScreen) throw offScreen();
+      if (windowsHidden(target)) throw notShown();
+      if (error.code !== "driver_failed") throw error;
+      await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAY_MS));
+      try {
+        return await read();
+      } catch (again) {
+        if (
+          !(again instanceof ComputerBackendError) ||
+          again.dispatched ||
+          again.code !== "driver_failed"
+        )
+          throw again;
+        const why = reading === "picture" ? captureReasons.get(again) : undefined;
+        throw new ComputerBackendError(
+          "unsupported",
+          reading === "picture"
+            ? `${targetId} is still open, but no usable picture of it could be taken, even when tried again a moment later${why ? ` (the screen capture reported: ${why})` : ""}, for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`
+            : `${targetId} is still open, but it could not be read, even when tried again a moment later. Its app may be busy or changing the window: observe it once more in a few seconds, and if it still cannot be read, use another way the app offers or ask the person to finish it at the computer.`,
+          // Not retryable: it was tried again already, and a frame stream
+          // must not replace the helper for one window's failed read.
+          false,
+          false,
+        );
+      }
+    }
+  }
+
+  /** A sheet has a window id of its own, but CUA reads its controls only
+   * through the window it is attached to, as an AXSheet with the sheet's
+   * bounds. Geometry cannot tell which window that is (or whether this is a
+   * sheet at all), so read the windows it lies within and name a parent only
+   * when exactly one of them shows it now. */
+  protected async sheetError(target: Target): Promise<ComputerBackendError> {
+    const inner = target.native.bounds!;
+    const hosts = this.sheetHosts(target).slice(0, 4);
+    const near = (a: number, b: number) => Math.abs(a - b) <= 2;
+    const shown: Target[] = [];
+    let unread = 0;
+    for (const host of hosts) {
+      const reading = await this.observeTarget(host.native.id).catch(() => null);
+      if (!reading) unread += 1;
+      if (
+        reading?.roots.some(
+          (node) =>
+            node.role === "AXSheet" &&
+            !!node.bounds &&
+            near(node.bounds.x, inner.x) &&
+            near(node.bounds.y, inner.y) &&
+            near(node.bounds.width, inner.width) &&
+            near(node.bounds.height, inner.height),
+        )
+      )
+        shown.push(host);
+    }
+    const hostList = hosts.map((host) => host.native.id).join(", ");
+    // Every window it lies within was read and none shows it: pointing at
+    // them again would only lead back here.
+    if (!shown.length && hosts.length && !unread)
+      return new ComputerBackendError(
+        "target_stale",
+        `${target.native.id} cannot be read through accessibility, so its controls cannot be used from here: use another way the app offers, or ask the person to finish it at the computer`,
+        false,
+        false,
+      );
+    return new ComputerBackendError(
+      "target_stale",
+      shown.length === 1
+        ? `${target.native.id} is a sheet attached to the window ${shown[0]!.native.id}, and its controls are read and used through that window: observe ${shown[0]!.native.id} and act on its refs`
+        : `${target.native.id} cannot be read on its own. If it is a sheet or panel of another window of this app, its controls are in that window's observation: observe the window it belongs to (one of ${hostList}) and act on its refs`,
+      false,
+      false,
+    );
+  }
+
+  protected async observeTarget(targetId: string): Promise<ComputerBackendObservation> {
     const target = await this.target(targetId);
     if (this.initialCapabilities.windowCapture && this.shownFrameId(targetId) === null)
       await this.captureTarget(targetId).catch((error: unknown) => {
@@ -2398,7 +1629,7 @@ export class CuaComputerBackend implements ComputerBackend {
   }
 
   /** CUA's token for a ref of the window's latest reading. */
-  private elementToken(targetId: string, ref: string): string {
+  protected elementToken(targetId: string, ref: string): string {
     const token = this.tokens.get(targetId)?.get(ref);
     if (!token)
       throw new ComputerBackendError(
@@ -2412,7 +1643,7 @@ export class CuaComputerBackend implements ComputerBackend {
 
   /** The web date or time field a part (ref) belongs to, from the window's
    * latest reading, or null when the ref is not such a part. */
-  private dateFieldOf(
+  protected dateFieldOf(
     targetId: string,
     ref: string,
   ): {
@@ -2448,7 +1679,7 @@ export class CuaComputerBackend implements ComputerBackend {
    * way. Without a token for every part, the field is pressed and each part
    * reached from the first one with Left and Right.
    */
-  private dateFieldInput(
+  protected dateFieldInput(
     args: Record<string, unknown>,
     token: string,
     parts: readonly string[] | undefined,
@@ -2495,7 +1726,7 @@ export class CuaComputerBackend implements ComputerBackend {
     return input;
   }
 
-  private async captureTarget(
+  protected async captureTarget(
     targetId: string,
     options?: ComputerBackendCaptureOptions,
     actionCapture = false,
@@ -2591,10 +1822,310 @@ export class CuaComputerBackend implements ComputerBackend {
     };
   }
 
+  /** Pointer and keyboard delivery. Linux owns an isolated seat, so viewer
+   * input may focus within it. macOS posts events to the target process
+   * without raising it. Windows delivers through SendInput after briefly
+   * fronting the window and restoring the previous foreground window:
+   * background PostMessage input is silently dropped by Chromium, Electron,
+   * WinUI and other common surfaces, which would leave ordinary clicks and
+   * typing unreliable. Semantic UIA actions stay in the background everywhere. */
+  protected inputDelivery(): "foreground" | "background" {
+    return this.identity.platform === "macos" ? "background" : "foreground";
+  }
+}
+
+/** Turning an action into native calls and checking its effect. @internal */
+class CuaOperations extends CuaObservation {
+  observe(targetId: string): Promise<ComputerBackendObservation> {
+    return this.run(async () => {
+      const observation = await this.whileOnScreen(false, () =>
+        this.readOnScreen(targetId, "elements", () => this.observeSettledApp(targetId)),
+      );
+      const personInputSecondsAgo = this.recentPersonInput();
+      return personInputSecondsAgo === undefined
+        ? observation
+        : { ...observation, target: { ...observation.target, personInputSecondsAgo } };
+    });
+  }
+
+  /**
+   * Typing in a background Mac window is refused when no text input has the
+   * keyboard focus as far as the window's accessibility tree shows. Where
+   * the content is not in that tree (a Simulator device, a sign-in sheet in
+   * one, a remote screen), the field the agent clicked just before has the
+   * focus all the same. The typing then goes to that click's point: CUA
+   * clicks the field again to focus it and makes this window its app's key
+   * window before sending any key, so the keys reach this window only. The
+   * refused attempt sent nothing. Only a click that was this window's latest
+   * action, within the last two minutes, counts.
+   */
+  protected typeAtClick(
+    command: ComputerBackendActionCommand,
+    operation: Operation,
+    error: unknown,
+    clickedAt: ClickedAt | undefined,
+  ): Operation | null {
+    if (
+      command.action.type !== "keyboard" ||
+      command.action.action !== "type" ||
+      !(error instanceof CuaFailure) ||
+      error.dispatched ||
+      error.cuaCode !== NO_FOCUSED_TEXT_INPUT
+    )
+      return null;
+    return this.typedAtClick(command.targetId, operation, clickedAt);
+  }
+
+  /** `operation`, typing, sent to the point of the window's latest click
+   * instead of its focused element (see typeAtClick). */
+  protected typedAtClick(
+    targetId: string,
+    operation: Operation,
+    clickedAt: ClickedAt | undefined,
+  ): Operation | null {
+    if (!clickedAt || operation.name !== "type_text") return null;
+    const latest = this.latestFrame(targetId);
+    if (!latest) return null;
+    const { element_token: _focused, ...args } = operation.args;
+    return {
+      ...operation,
+      args: {
+        ...args,
+        x: (clickedAt.x * latest.width) / clickedAt.width,
+        y: (clickedAt.y * latest.height) / clickedAt.height,
+      },
+    };
+  }
+
+  /** The checks of `steps` a reading after their input fails, read once more
+   * a moment later before any counts: an app's accessibility tree can show a
+   * write a little after it took. */
+  protected async confirmInput(
+    after: ComputerBackendObservation,
+    steps: readonly Operation[],
+  ): Promise<{ after: ComputerBackendObservation; failures: string[] }> {
+    const failures = inputFailures(after, steps);
+    if (!failures.length) return { after, failures };
+    await new Promise((resolve) => setTimeout(resolve, INPUT_REREAD_MS));
+    const again = await this.observeTarget(after.target.id).catch(() => null);
+    if (again?.target.id !== after.target.id) return { after, failures };
+    return { after: again, failures: inputFailures(again, steps) };
+  }
+
+  /** Midway through a batch: what the writes of `checked` did not do, read
+   * from the window now. Reading the window retires the element tokens of
+   * the reading before it, so each later step (from `rest` on) that names
+   * its element by token gets the same element's token in the new reading;
+   * one the new reading lacks keeps its old token, and CUA stops the batch
+   * there as stale. A window that cannot be read is not judged. */
+  protected async checkWrites(
+    targetId: string,
+    checked: readonly Operation[],
+    steps: Operation[],
+    rest: number,
+  ): Promise<string[]> {
+    const before = new Map(this.tokens.get(targetId) ?? []);
+    const reading = await this.observeTarget(targetId).catch(() => null);
+    if (reading?.target.id !== targetId) return [];
+    const { failures } = await this.confirmInput(reading, checked);
+    const after = this.tokens.get(targetId);
+    const refOf = new Map([...before].map(([ref, token]) => [token, ref]));
+    for (let index = rest; index < steps.length; index++) {
+      const step = steps[index]!;
+      const token = step.args.element_token;
+      if (typeof token !== "string") continue;
+      const ref = refOf.get(token);
+      const fresh = ref === undefined ? undefined : after?.get(ref);
+      if (fresh) steps[index] = { ...step, args: { ...step.args, element_token: fresh } };
+    }
+    return failures;
+  }
+
+  /** The window an action left in front: the one CUA reports it opened, or
+   * its own. A failed read cannot turn a delivered action into a pre-dispatch
+   * rejection, so it observes nothing and the receipt still completes. */
+  protected async observeAfter(
+    targetId: string,
+    acted: Target,
+    known: Set<string>,
+    report: string,
+    before?: ComputerBackendObservation,
+  ): Promise<ComputerBackendObservation | null> {
+    try {
+      // CUA names the windows it saw the action open. Nothing else proves
+      // that a window appearing meanwhile is the action's.
+      const opened = report
+        ? await this.openedWindow(acted, known, report).catch(() => null)
+        : null;
+      if (opened) {
+        const reading = await this.observeTarget(opened).catch(() => null);
+        if (reading) return reading;
+      }
+      return await this.settled(await this.observeTarget(targetId), before);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The window once the work an action started there has finished: while
+   * a reading shows a sign of work in progress that the reading before the
+   * action did not (a busy or progress element, for up to SETTLE_MAX_MS; or
+   * a text, label or disabled control reading "Saving..." or "Loading…"
+   * that the window did not show before, for up to SETTLE_TEXT_MAX_MS), it
+   * reads the window again. Otherwise the first reading stands, so an action
+   * on a page that is not busy costs no extra read. Each reading taken while
+   * waiting replaces the one before it among the window's recent readings,
+   * so the readings the model planned from stay valid, and refs carry over
+   * from the reading before the action. */
+  private async settled(
+    reading: ComputerBackendObservation,
+    before: ComputerBackendObservation | undefined,
+  ): Promise<ComputerBackendObservation> {
+    if (!before || before.target.id !== reading.target.id) return reading;
+    const earlier = this.progress.get(before);
+    if (!earlier) return reading;
+    const busyBefore = new Set(earlier.busy);
+    /** How long to wait for what a reading shows, from the start: 0 when it
+     * shows no new sign of work. */
+    const patience = (observation: ComputerBackendObservation) => {
+      const signs = this.progress.get(observation);
+      if (!signs) return 0;
+      if (signs.busy.some((sign) => !busyBefore.has(sign))) return SETTLE_MAX_MS;
+      if (signs.texts.some((text) => !earlier.shown.has(text))) return SETTLE_TEXT_MAX_MS;
+      return 0;
+    };
+    const start = Date.now();
+    let current = reading;
+    while (Date.now() + SETTLE_POLL_MS < start + patience(current)) {
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+      const again = await this.rereadInPlace(current);
+      if (again?.target.id !== current.target.id) break;
+      current = again;
+    }
+    return current;
+  }
+
+  /** A fresh reading of `current`'s window that takes its place among the
+   * window's recent readings instead of pushing out an older one. If the
+   * read fails, `current` stays the latest. */
+  private async rereadInPlace(
+    current: ComputerBackendObservation,
+  ): Promise<ComputerBackendObservation | null> {
+    const targetId = current.target.id;
+    const recent = this.recentObservations.get(targetId) ?? [];
+    const latest = recent.at(-1) === current;
+    if (latest) this.recentObservations.set(targetId, recent.slice(0, -1));
+    const again = await this.observeTarget(targetId).catch(() => null);
+    if (!again && latest) this.recentObservations.set(targetId, recent);
+    return again;
+  }
+
+  /** A reading of the window, read again until two readings agree when it
+   * is the first of a Chromium-based app (see FIRST_READ_SETTLE_MAX_MS).
+   * Each reading taken meanwhile replaces the one before it, so the refs
+   * the caller gets come from the settled tree. */
+  private async observeSettledApp(targetId: string): Promise<ComputerBackendObservation> {
+    let reading = await this.observeTarget(targetId);
+    const pid = reading.target.processId;
+    if (!this.webContentReadings.has(reading) || pid === null || this.settledWebApps.has(pid))
+      return reading;
+    this.settledWebApps.add(pid);
+    while (this.settledWebApps.size > 64)
+      this.settledWebApps.delete(this.settledWebApps.values().next().value!);
+    const start = Date.now();
+    while (Date.now() + FIRST_READ_POLL_MS < start + FIRST_READ_SETTLE_MAX_MS) {
+      await new Promise((resolve) => setTimeout(resolve, FIRST_READ_POLL_MS));
+      const again = await this.rereadInPlace(reading);
+      if (again?.target.id !== reading.target.id) break;
+      const settled = sameTree(reading, again);
+      reading = again;
+      if (settled) break;
+    }
+    return reading;
+  }
+
+  /** After an element action macOS did not confirm: the window's reading if
+   * it changed, or the one window the app opened if the action closed it.
+   * Otherwise the outcome stays unknown, and the failure says what is known. */
+  protected async afterUnconfirmed(
+    targetId: string,
+    acted: Target,
+    known: ReadonlySet<string>,
+    observed: ComputerBackendObservation | undefined,
+  ): Promise<ComputerBackendObservation> {
+    const unknown = (message: string) =>
+      new ComputerBackendError("outcome_unknown", message, false, true);
+    const after = await this.observeTarget(targetId).catch(() => null);
+    if (after) {
+      if (!sameReading(after, observed)) return after;
+      throw unknown(
+        "macOS did not confirm the action, and the window reads the same as before; observe it before trying again",
+      );
+    }
+    await this.discover().catch(() => undefined);
+    if (this.targetsById.has(targetId))
+      throw unknown(
+        "macOS did not confirm the action, and the window could not be read after it; observe it before trying again",
+      );
+    const opened = [...this.targetsById.entries()]
+      .filter(([id, target]) => !known.has(id) && target.pid === acted.pid)
+      .map(([id]) => id);
+    if (opened.length === 1) {
+      const reading = await this.observeTarget(opened[0]!).catch(() => null);
+      if (reading) return reading;
+    }
+    throw unknown(
+      `macOS did not confirm the action, but ${targetId} has closed since${
+        opened.length ? ` and ${opened.slice(0, 5).join(", ")} opened` : ""
+      }, so it likely took effect; list the app's windows and observe the one to act on`,
+    );
+  }
+
+  /** Each action of a batch as its CUA steps, and the action each step
+   * belongs to. Every one is checked against the observation the batch names,
+   * the only state its refs come from, before any of them runs. */
+  protected async batchSteps(
+    command: ComputerBackendActionCommand,
+  ): Promise<{ steps: Operation[]; actionOf: number[] }> {
+    if (command.action.type !== "batch") throw new Error("not a batch");
+    const { actions } = command.action;
+    const steps: Operation[] = [];
+    const actionOf: number[] = [];
+    for (const [index, action] of actions.entries()) {
+      try {
+        const operations = await this.operations(
+          { ...command, action },
+          index > 0,
+          steps.some((step) => step.stepOptions !== undefined),
+          true,
+        );
+        // CUA's batch runs input steps only; a menu item is chosen alone.
+        if (operations.some((operation) => operation.name === "invoke_menu"))
+          throw unsupported(
+            "A menu-bar item is chosen in a call of its own, not inside a batch: send this set_value as its own action",
+          );
+        for (const operation of operations) {
+          steps.push(operation);
+          actionOf.push(index);
+        }
+      } catch (error) {
+        if (!(error instanceof ComputerBackendError) || actions.length === 1) throw error;
+        const refused = new ComputerBackendError(
+          error.code,
+          `Action ${index + 1} of the batch: ${error.message}. No action of the batch ran.`,
+          error.retryable,
+          false,
+        );
+        throw refused;
+      }
+    }
+    return { steps, actionOf };
+  }
+
   /** The CUA calls for one action. `laterInBatch` marks an action that runs
    * after earlier actions of its batch changed the window: the observation
    * still names its element, but not the element's state or the focus. */
-  private async operations(
+  protected async operations(
     command: ComputerBackendActionCommand,
     laterInBatch = false,
     /** An earlier action of the batch names its element (see namedOperation). */
@@ -3149,7 +2680,7 @@ export class CuaComputerBackend implements ComputerBackend {
    * is launched once more, which CUA delivers as a reopen, the way a Dock
    * click asks a running app for its window (or Open panel), still without
    * taking focus. */
-  private async dispatchLaunch(
+  protected async dispatchLaunch(
     command: ComputerBackendActionCommand,
     applicationId: string,
   ): Promise<ComputerBackendObservation | null> {
@@ -3217,161 +2748,644 @@ export class CuaComputerBackend implements ComputerBackend {
       return null;
     }
   }
+}
 
-  /** The targets of the launched app's windows, best first: `preferred` when
-   * it is one of them, then the windows the launch reported, then the listed
-   * windows of its process. On Linux the app
-   * may run as a child of the launcher process CUA reports, so a window of a
-   * descendant counts too. A window that cannot be tied to the launch is never
-   * guessed. A window lying within another of the app's windows (part of a
-   * panel, such as an Open panel's accessory view) comes after the windows it
-   * lies in. */
-  private async launchedWindows(launched: LaunchedApp, preferred: string): Promise<string[]> {
-    const ownsWindow = (processId: number | null): boolean => {
-      if (processId === null) return false;
-      if (processId === launched.pid || processId === launched.launcherPid) return true;
-      if (launched.launcherPid === null) return false;
-      // Walk up the window's process ancestry, at most a few generations.
-      let current: number | null = processId;
-      for (let depth = 0; depth < 16 && current !== null && current > 1; depth++) {
-        current = this.parentPid(current);
-        if (current === launched.launcherPid) return true;
-      }
-      return false;
-    };
-    const targets = await this.discover();
-    const reported = launched.windows
-      .map((window) => `cua:window:${window.pid}:${window.window_id}`)
-      .filter((id) => this.targetsById.has(id));
-    const owned = targets
-      .filter((target) => ownsWindow(target.processId))
-      .map((target) => target.id);
-    const found = new Set([...reported, ...owned]);
-    // A window parked off screen comes after every one that is shown.
-    const shownFirst = [...found].sort(
-      (left, right) =>
-        Number(this.targetsById.get(left)!.parked) - Number(this.targetsById.get(right)!.parked),
+/** CUA owns OS delivery. Opengeni owns authority, receipts and public media.
+ * Every call is serialized, including preview captures and shutdown. */
+export class CuaComputerBackend extends CuaOperations implements ComputerBackend {
+  static async open(
+    runtime: CuaDesktopRuntime,
+    platform: "macos" | "windows" | "linux" = "macos",
+    options: {
+      cursorIdentity?: import("@opengeni/contracts").ComputerCursorIdentity;
+      /** A process's parent, to tie a Linux launcher's app to its window.
+       * CUA runs in this process, so it sees the same processes. */
+      parentPid?: (pid: number) => number | null;
+      /** How long a launch waits for the launched app's first window. */
+      launchWindowWaitMs?: number;
+      /** Native macOS window presence and restore; without it, a window that
+       * is not on screen stays unreadable. */
+      macWindows?: MacWindows | null;
+      /** Windows: bring a window to the foreground before CUA sends it
+       * pointer or keyboard input (see windows-foreground.ts). */
+      frontWindow?: WindowFronting | null;
+      /** macOS: how long ago a person used the keyboard, mouse or trackpad
+       * (see macos-person-input.ts). Listings and observations say so when
+       * it was within the last minute. */
+      personInput?: PersonInputReader | null;
+      /** The input agents send through this process that the person-input
+       * reading would also see; shared by every session by default. */
+      agentInput?: AgentInput;
+      /** The lease of the desktop this backend's foreground input goes to,
+       * shared with every other session on it (see desktop-input-lease.ts);
+       * none for a desktop of its own. */
+      desktopInput?: DesktopInputLease | null;
+    } = {},
+  ): Promise<CuaComputerBackend> {
+    try {
+      const permissions = await readPermissions(runtime, platform);
+      const backend = new CuaComputerBackend(
+        runtime,
+        permissions,
+        platform,
+        options.parentPid ?? procParentPid,
+        await runStepsStopsAtStaleTokens(runtime),
+        options.launchWindowWaitMs ??
+          (platform === "macos"
+            ? MACOS_LAUNCH_WINDOW_WAIT_MS
+            : platform === "windows"
+              ? WINDOWS_LAUNCH_WINDOW_WAIT_MS
+              : LAUNCH_WINDOW_WAIT_MS),
+        platform === "macos" ? (options.macWindows ?? null) : null,
+        platform === "windows" ? (options.frontWindow ?? null) : null,
+        platform === "macos" ? (options.personInput ?? null) : null,
+        options.agentInput ?? processAgentInput,
+        options.desktopInput ?? null,
+        options.cursorIdentity,
+      );
+      await backend.startSession(backend.session);
+      return backend;
+    } catch (error) {
+      await runtime.shutdown();
+      throw error;
+    }
+  }
+  clipboard(): Promise<ComputerBackendClipboard> {
+    return this.run(async () => {
+      throw unsupported("CUA clipboard is not admitted by this adapter");
+    });
+  }
+  validate(command: ComputerBackendActionCommand): Promise<void> {
+    // Input sent to a locked screen goes nowhere, and may still be reported
+    // delivered: every action is checked in full before it is sent.
+    return this.run(() =>
+      this.whileOnScreen(true, async () => {
+        if (command.action.type === "launch") {
+          await this.target(command.targetId);
+          return;
+        }
+        if (command.action.type === "batch") {
+          await this.batchSteps(command);
+          return;
+        }
+        await this.operations(command);
+      }),
     );
-    const candidates = found.has(preferred)
-      ? [preferred, ...shownFirst.filter((id) => id !== preferred)]
-      : shownFirst;
-    const inner = (id: string) => this.sheetHosts(this.targetsById.get(id)!).length > 0;
-    return [...candidates.filter((id) => !inner(id)), ...candidates.filter((id) => inner(id))];
   }
 
-  /** The element a locator names. A ref from an earlier observation of the
-   * same window names the same element in the latest one only while the
-   * window is unchanged: CUA honours only the tokens of its latest reading,
-   * so when every element still reads the same, in the same order, the ref
-   * acts through its element's current token. Otherwise it is refused. A ref
-   * seen nowhere says which observation is current. */
-  private locateObserved(
-    targetId: string,
-    observed: ComputerBackendObservation,
-    locator: ComputerLocator,
-  ): InteractionSemanticNodeValue {
-    try {
-      return locate(observed.roots, locator);
-    } catch (error) {
-      if (
-        locator.kind !== "ref" ||
-        !(error instanceof ComputerBackendError) ||
-        error.code !== "locator_not_found"
-      ) {
-        // A reading that stopped early lists only the elements it reached.
+  dispatch(
+    command: ComputerBackendActionCommand,
+    standIn?: (standIn: ComputerBackendRoleStandIn) => void,
+    unconfirmed?: () => void,
+    uncommitted?: (commit: ValueCommit) => void,
+  ): Promise<ComputerBackendObservation | null> {
+    if (command.action.type === "launch")
+      return this.dispatchLaunch(command, command.action.applicationId);
+    return this.run(async () => {
+      // Only a recent click that is the window's latest action says where
+      // typing goes.
+      const clicked = this.clickedPoints.get(command.targetId);
+      this.clickedPoints.delete(command.targetId);
+      const clickedAt =
+        clicked && Date.now() - clicked.at <= CLICKED_POINT_MS ? clicked : undefined;
+      if (command.action.type === "batch")
+        return await this.dispatchBatch(
+          command,
+          false,
+          standIn,
+          unconfirmed,
+          clickedAt,
+          uncommitted,
+        );
+      if (command.action.type === "focus") return await this.dispatchFocus(command);
+      // Passive previews never change the native action frame. Human pointer
+      // input obtains its own fresh frame under the same serialized queue.
+      // Native pixel/zoom input to that window is then refused until the
+      // native tools read it again (see callNative).
+      if (command.action.type === "pointer") {
+        await this.operations(command);
+        const source = this.frames.get(command.action.frameId)!;
+        const fresh = await this.captureTarget(command.targetId, undefined, true);
+        const pointed = await this.target(command.targetId);
+        this.pointerSinceNativeRead.add(`${pointed.pid}:${pointed.windowId}`);
+        const current = this.frames.get(fresh.frameId)!;
         if (
-          locator.kind !== "ref" &&
-          error instanceof ComputerBackendError &&
-          error.code === "locator_not_found" &&
-          observed.incomplete
+          Math.abs(source.windowWidth - current.windowWidth) >= 0.5 ||
+          Math.abs(source.windowHeight - current.windowHeight) >= 0.5
         )
           throw new ComputerBackendError(
-            "locator_not_found",
-            `${error.message}; none matched, but the latest reading of this window stopped early, so the element may be beyond where it stopped: observe the window again, or use the screenshot`,
+            "frame_stale",
+            "Window resized; read a fresh frame before input",
             false,
             false,
           );
-        throw error;
       }
-      const recent = this.recentObservations.get(targetId) ?? [];
-      const latest = recent.at(-1);
-      if (latest && latest !== observed) {
-        const node = latest.roots.find((candidate) => candidate.ref === locator.ref);
-        if (node) return node;
-      }
-      // Refs carry over between readings while their element stays, so a ref
-      // only an earlier reading has names an element that changed or went.
-      if (recent.some((earlier) => earlier.roots.some((node) => node.ref === locator.ref)))
-        // Names no label: one could be a typed secret.
-        throw new ComputerBackendError(
-          "observation_stale",
-          `CUA ref ${locator.ref} is from an earlier observation, and the window has changed since; use a ref from the latest observation (${latest!.observationId.split(":").pop()})`,
-          false,
-          false,
+      const operations = await this.operations(command);
+      const clickFrame =
+        command.action.type === "pointer" &&
+        command.action.action === "click" &&
+        (command.action.button ?? "left") === "left"
+          ? this.latestFrame(command.targetId)
+          : undefined;
+      // Filling a date field takes several steps, and a checkbox found by
+      // name reads its state as its step runs: run them as one batch.
+      if (
+        (operations.length > 1 || operations.some((operation) => operation.stepOptions)) &&
+        command.action.type === "semantic" &&
+        this.initialCapabilities.actionBatches
+      )
+        return await this.dispatchBatch(
+          { ...command, action: { type: "batch", actions: [command.action] } },
+          true,
+          standIn,
+          unconfirmed,
+          undefined,
+          uncommitted,
         );
-      throw new ComputerBackendError(
-        "locator_not_found",
-        `CUA ref ${locator.ref} is not in a recent observation of this window; observe it again and use a ref from the latest observation (${observed.observationId.split(":").pop()})`,
-        false,
-        false,
-      );
-    }
-  }
-
-  /** Pointer and keyboard delivery. Linux owns an isolated seat, so viewer
-   * input may focus within it. macOS posts events to the target process
-   * without raising it. Windows delivers through SendInput after briefly
-   * fronting the window and restoring the previous foreground window:
-   * background PostMessage input is silently dropped by Chromium, Electron,
-   * WinUI and other common surfaces, which would leave ordinary clicks and
-   * typing unreliable. Semantic UIA actions stay in the background everywhere. */
-  private inputDelivery(): "foreground" | "background" {
-    return this.identity.platform === "macos" ? "background" : "foreground";
-  }
-
-  /** Foreground input holds the desktop's lease until it is given back, so
-   * no other session's input or fronting comes in between.
-   *
-   * Windows sends foreground input to whichever window is in front, so the
-   * window is brought there first, past a Start menu or Search left open,
-   * and the input is refused, with none of it sent, while Windows keeps
-   * another window in front. After keyboard input the foreground goes back to
-   * the window that had it, as CUA does for input it fronts a window for.
-   * After a click it deliberately stays with the clicked window, unlike CUA:
-   * taking it away would close a menu or popup the click opened. */
-  private async front(
-    windowId: number,
-    steps: readonly { name: string; args: Record<string, unknown> }[],
-  ): Promise<{ giveBack(): Promise<void> }> {
-    if (!steps.some(inForeground)) return { giveBack: async () => {} };
-    const release = this.desktopInput ? await this.desktopInput.acquire() : () => {};
-    const releasing = { giveBack: async () => release() };
-    try {
-      if (!this.frontWindow) return releasing;
-      const fronted = await this.frontWindow.front(windowId);
-      if (!fronted.front)
-        throw new ComputerBackendError(
-          "unavailable",
-          `Windows kept ${fronted.inFront} in front and would not bring this window forward, so none of this action's input was sent. Close or dismiss that window first, then try again`,
-          false,
-          false,
-        );
-      const frontWindow = this.frontWindow;
-      const previous = fronted.previous;
-      if (!previous || steps.some(clicks)) return releasing;
-      return {
-        giveBack: async () => {
+      const observed = this.observations.get(command.targetId);
+      this.observations.delete(command.targetId);
+      const acted = await this.target(command.targetId);
+      const known = new Set(this.targetsById.keys());
+      const fronted = await this.front(acted.windowId, operations);
+      let report = "";
+      // A click, key press or press of an element CUA could only send, with
+      // nothing confirming the app acted on it. An app in the background can
+      // take a press through accessibility and do nothing (a toolbar button
+      // that opens its flyout only while its app is active).
+      const rawInput =
+        command.action.type === "keyboard" ||
+        (command.action.type === "pointer" &&
+          (command.action.action === "click" || command.action.action === "double_click"));
+      let unconfirmedInput = false;
+      // Text typed that its app is not known to have taken.
+      let commit: ValueCommit | null = null;
+      // A value set that its app is not known to have taken.
+      let setCommit: ValueCommit | null = null;
+      try {
+        for (let index = 0; index < operations.length; index++) {
+          const operation = operations[index]!;
           try {
-            await frontWindow.giveBack(windowId, previous);
-          } finally {
-            release();
+            const call = await callDesktop(this.runtime, operation.name, operation.args, true);
+            report += openedWindowsReport(call.result.text);
+            const press =
+              command.action.type === "semantic" &&
+              command.action.action === "invoke" &&
+              operation.name === "click";
+            if ((rawInput || press) && deliveredUnconfirmed(call)) unconfirmedInput = true;
+            // set_value and type_text say whether the app took what they wrote.
+            if (operation.name === "set_value")
+              setCommit = weakerCommit(setCommit, valueCommit(call.data.committed));
+            else commit = weakerCommit(commit, valueCommit(call.data.committed));
+          } catch (error) {
+            if (index > 0)
+              throw new ComputerBackendError(
+                "outcome_unknown",
+                "CUA delivered only part of the input",
+                false,
+                true,
+              );
+            const atClick = this.typeAtClick(command, operation, error, clickedAt);
+            if (atClick) {
+              const call = await callDesktop(this.runtime, atClick.name, atClick.args, true);
+              report += openedWindowsReport(call.result.text);
+              if (deliveredUnconfirmed(call)) unconfirmedInput = true;
+              operations[index] = atClick;
+              continue;
+            }
+            if (error instanceof CuaFailure && error.cuaCode === WINDOWS_SET_VALUE_REFUSED) {
+              // CUA resolved the token and refused before writing. It does
+              // not expose that element's native control identity. Matching
+              // a descendant by its rectangle is not a safe fallback: an
+              // omitted child or sibling can occupy the same rectangle.
+              throw new ComputerBackendError(
+                "unsupported",
+                "Windows would not set this element's value, so nothing was changed: if it is a text field, click into it and type the text instead",
+                false,
+                false,
+              );
+            }
+            // CUA's own wording names its raw tools; say what the caller does.
+            if (
+              error instanceof ComputerBackendError &&
+              error.code === "observation_stale" &&
+              !error.dispatched
+            )
+              throw new ComputerBackendError(
+                "observation_stale",
+                "CUA refused the element reference because the window was read again since; observe it again and act on a ref from that observation",
+                false,
+                false,
+              );
+            if (error instanceof CuaFailure && !error.dispatched)
+              throw (
+                (operation.name === "invoke_menu" ? menuRefusal(error) : null) ??
+                (command.action.type === "keyboard"
+                  ? this.keyboardRefusal(command.targetId, error.cuaCode, error.code, observed)
+                  : null) ??
+                (await this.elementWindowRefusal(
+                  command.targetId,
+                  error.cuaCode,
+                  error.code,
+                  error.message,
+                )) ??
+                error
+              );
+            // macOS can answer an accessibility action with an error even
+            // when it pressed the button or opened the item, often because
+            // the window changed or closed meanwhile (see cannotComplete).
+            // The windows read afterwards say whether it did.
+            if (
+              operation.name === "click" &&
+              operation.args.element_token !== undefined &&
+              cannotComplete(error)
+            )
+              return await this.afterUnconfirmed(command.targetId, acted, known, observed);
+            throw error;
           }
-        },
-      };
+        }
+      } finally {
+        await fronted.giveBack();
+      }
+      if (unconfirmedInput) unconfirmed?.();
+      if (commit) uncommitted?.(commit);
+      const after = await this.observeAfter(command.targetId, acted, known, report, observed);
+      // CUA's report misses a window that a shortcut it ran as a menu command
+      // opens late (cmd+n): the press comes back unconfirmed and its window
+      // reads as before. Its app's one new window is then where it went.
+      if (
+        unconfirmedInput &&
+        command.action.type === "keyboard" &&
+        after?.target.id === command.targetId &&
+        sameReading(after, observed)
+      ) {
+        const opened = await this.windowOpenedAfterKey(acted, known).catch(() => null);
+        const reading = opened ? await this.observeTarget(opened).catch(() => null) : null;
+        if (reading) return reading;
+      }
+      const click = operations[0];
+      if (
+        clickFrame &&
+        operations.length === 1 &&
+        click?.name === "click" &&
+        after?.target.id === command.targetId
+      )
+        this.clickedPoints.set(command.targetId, {
+          x: Number(click.args.x),
+          y: Number(click.args.y),
+          width: clickFrame.width,
+          height: clickFrame.height,
+          at: Date.now(),
+        });
+      if (after?.target.id !== command.targetId) {
+        if (setCommit) throw uncommittedSet(command, setCommit, after);
+        return after;
+      }
+      const confirmed = await this.confirmInput(after, operations);
+      if (confirmed.failures.length)
+        throw new ComputerBackendError(
+          "driver_failed",
+          `The value was written, but ${confirmed.failures.join("; ")}`,
+          false,
+          true,
+        );
+      // A field reading the value back is no proof its app took it. The
+      // action's outcome is unknown, and its receipt keeps that for good:
+      // a retried or replayed batch never reads it as done and runs on to
+      // submit the value.
+      if (setCommit) throw uncommittedSet(command, setCommit, confirmed.after);
+      return confirmed.after;
+    });
+  }
+
+  /** macOS: brings a window to the front, activating its app, and leaves it
+   * there, for what works only in the front app (a toolbar button that opens
+   * its menu only while its app is active). CUA reports it done only once
+   * the window is the front app's focused window. */
+  private async dispatchFocus(
+    command: ComputerBackendActionCommand,
+  ): Promise<ComputerBackendObservation | null> {
+    if (command.action.type !== "focus") throw new Error("not a focus action");
+    const [operation] = await this.operations(command);
+    const targetId = command.action.targetId;
+    const acted = await this.target(targetId);
+    const known = new Set(this.targetsById.keys());
+    const observed = this.observations.get(targetId);
+    this.observations.delete(targetId);
+    // Bringing a window to the front changes the desktop every other session
+    // sends foreground input to.
+    const release = this.desktopInput ? await this.desktopInput.acquire() : null;
+    try {
+      await callDesktop(this.runtime, operation!.name, operation!.args, "caller-settles");
     } catch (error) {
-      release();
-      throw error;
+      if (
+        (error instanceof ComputerBackendError && !error.dispatched) ||
+        error instanceof ComputerHelperStoppedError
+      )
+        throw error;
+      throw new ComputerBackendError(
+        "outcome_unknown",
+        "macOS was asked to bring this window to the front, but it was not confirmed as the front app's focused window: observe it before acting on it",
+        false,
+        true,
+      );
+    } finally {
+      release?.();
     }
+    return await this.observeAfter(targetId, acted, known, "", observed);
+  }
+
+  /** A batch runs as one CUA run_steps call (or a few, when its actions take
+   * more steps than one call runs): CUA paces the steps for a batch and the
+   * window is observed once, after the last one, and midway only before a
+   * press or key that follows a field's fill (see checkedParts), so a field
+   * that did not take its value stops the batch before anything submits it.
+   * A value CUA could not confirm its app took stops the batch at the action
+   * that set it.
+   * A batch CUA stopped part way
+   * says how many actions completed, so the caller can report each. One
+   * action that takes several steps (filling a date field) runs the same way,
+   * and reports as that action alone. */
+  private async dispatchBatch(
+    command: ComputerBackendActionCommand,
+    single = false,
+    standIn?: (standIn: ComputerBackendRoleStandIn) => void,
+    unconfirmed?: () => void,
+    /** The window's latest action, when it was a recent click. */
+    clickedAt?: ClickedAt,
+    uncommitted?: (commit: ValueCommit) => void,
+  ): Promise<ComputerBackendObservation | null> {
+    const { steps, actionOf } = await this.batchSteps(command);
+    const standIns: ComputerBackendRoleStandIn[] = [];
+    const actions = command.action.type === "batch" ? command.action.actions : [];
+    const observed = this.observations.get(command.targetId);
+    this.observations.delete(command.targetId);
+    const acted = await this.target(command.targetId);
+    const known = new Set(this.targetsById.keys());
+    const fronted = await this.front(acted.windowId, steps);
+    let report = "";
+    let stopped: { step: number; outcome: Extract<RunStepsOutcome, { kind: "stopped" }> } | null =
+      null;
+    // Raw input (a key press, or a press CUA could only send) with nothing
+    // confirming the app took it, as for one action (see dispatch).
+    let unconfirmedInput = false;
+    // A value written that its app is not known to have taken (see dispatch).
+    let commit: ValueCommit | null = null;
+    // A write the window was read for before a later step of the batch could
+    // submit or clear it: the actions that ran, and what the reading showed
+    // the writes did not do.
+    let unchecked: { actionsRan: number; failures: string[] } | null = null;
+    // set_value writes of the current part that CUA could not confirm its app
+    // took, though the field may read the value back.
+    let uncommittedWrites: string[] = [];
+    const parts = checkedParts(steps, actionOf);
+    // The first step whose write is checked once the batch has run.
+    let lastPart = 0;
+    try {
+      for (const [part, { end: partEnd, read: readPart }] of parts.entries()) {
+        const partStart = part === 0 ? 0 : parts[part - 1]!.end;
+        for (let start = partStart; start < partEnd && !stopped; start += MAX_RUN_STEPS) {
+          const chunk = steps.slice(start, Math.min(start + MAX_RUN_STEPS, partEnd));
+          let outcome: RunStepsOutcome;
+          try {
+            outcome = await runSteps(this.runtime, {
+              ...this.args(acted),
+              // Each step was checked against the batch's observation. A token CUA
+              // finds stale names an element of a window that changed since: the
+              // batch stops there instead of acting on a lookalike CUA finds again.
+              refind_stale: false,
+              steps: chunk.map((step) => ({
+                tool: step.name,
+                args: step.args,
+                ...step.stepOptions,
+              })),
+            });
+          } catch (error) {
+            // A later call refused before it ran: the earlier calls still did.
+            if (start === 0 || !(error instanceof ComputerBackendError) || error.dispatched)
+              throw error;
+            outcome = {
+              kind: "stopped",
+              completed: 0,
+              definite: false,
+              code: null,
+              cuaCode: null,
+              message: error.message,
+              standIns: [],
+            };
+          }
+          // A batch that types first, right after a click in this window, as
+          // one typing action does (see typeAtClick): CUA refused its first
+          // step before sending anything, so it runs again with that typing
+          // at the click's point. Once only.
+          const retyped =
+            start === 0 &&
+            outcome.kind === "stopped" &&
+            outcome.completed === 0 &&
+            outcome.definite &&
+            outcome.cuaCode === NO_FOCUSED_TEXT_INPUT &&
+            actions[actionOf[0]!]?.type === "keyboard"
+              ? this.typedAtClick(command.targetId, steps[0]!, clickedAt)
+              : null;
+          if (retyped) {
+            steps[0] = retyped;
+            clickedAt = undefined;
+            start -= MAX_RUN_STEPS;
+            continue;
+          }
+          // CUA used the one element of a role pressed alike for a step that
+          // named its element by role and name (see namedOperation).
+          for (const used of outcome.standIns) {
+            const actionIndex = actionOf[start + used.step]!;
+            const action = actions[actionIndex];
+            if (action?.type !== "semantic" || action.locator.kind !== "role") continue;
+            standIns.push({
+              actionIndex,
+              requestedRole: action.locator.role,
+              role: observedRole(used.role),
+              name: used.name,
+            });
+          }
+          if (outcome.kind === "completed") {
+            report += openedWindowsReport(outcome.windowChanges);
+            for (const [index, stepCommit] of outcome.commits.entries()) {
+              commit = weakerCommit(commit, stepCommit);
+              const step = chunk[index];
+              if (stepCommit && step?.name === "set_value") {
+                const actionIndex = actionOf[start + index]!;
+                const action = actions[actionIndex];
+                const ref =
+                  step.expectText?.ref ??
+                  step.expectDate?.ref ??
+                  (action?.type === "semantic" && action.locator.kind === "ref"
+                    ? action.locator.ref
+                    : undefined);
+                uncommittedWrites.push(
+                  uncommittedWrite(
+                    ref ? `the value set on ${ref}` : `the value action ${actionIndex + 1} set`,
+                    stepCommit,
+                  ),
+                );
+              }
+            }
+            for (const index of outcome.unconfirmed) {
+              const action = actions[actionOf[start + index]!];
+              if (
+                action?.type === "keyboard" ||
+                (action?.type === "semantic" &&
+                  action.action === "invoke" &&
+                  steps[start + index]?.name === "click")
+              )
+                unconfirmedInput = true;
+            }
+          } else stopped = { step: start + outcome.completed, outcome };
+        }
+        // A value set in the last part that its app is not known to have
+        // taken is judged once the window is read after the batch.
+        if (stopped || partEnd === steps.length) break;
+        // A press or key comes next, which can submit the form these steps
+        // filled or clear its fields: a field that did not take its value
+        // stops the batch before that happens. Checked writes are read first.
+        const read = readPart
+          ? await this.checkWrites(command.targetId, steps.slice(lastPart, partEnd), steps, partEnd)
+          : [];
+        // A field reading its new value is no proof its app took it when CUA
+        // says the app did not, or that nothing else shows it did.
+        const failures = read.length ? read : uncommittedWrites;
+        uncommittedWrites = [];
+        if (readPart) lastPart = partEnd;
+        if (failures.length) {
+          unchecked = { actionsRan: actionOf[partEnd - 1]! + 1, failures };
+          break;
+        }
+      }
+    } finally {
+      await fronted.giveBack();
+    }
+    // The actions that ran in full acted on their stand-ins.
+    const ran = stopped
+      ? actionOf[stopped.step]!
+      : unchecked
+        ? unchecked.actionsRan
+        : actions.length;
+    const reported = new Set<number>();
+    if (standIn)
+      for (const used of standIns.sort((a, b) => a.actionIndex - b.actionIndex))
+        if (used.actionIndex < ran && !reported.has(used.actionIndex)) {
+          reported.add(used.actionIndex);
+          standIn(used);
+        }
+    if (unchecked) {
+      if (unconfirmedInput) unconfirmed?.();
+      if (commit) uncommitted?.(commit);
+      const count = command.action.type === "batch" ? command.action.actions.length : 1;
+      const failure = new ComputerBackendError(
+        "driver_failed",
+        `${
+          unchecked.actionsRan === 1
+            ? "Action 1 of the batch"
+            : `Actions 1 to ${unchecked.actionsRan} of the batch`
+        } ran, but ${unchecked.failures.join("; ")}. The batch stopped there`,
+        false,
+        true,
+      );
+      // The last action checked is the one whose outcome is unknown; the
+      // actions after it did not run.
+      if (!single && count > 1)
+        failure.details = {
+          batchActionsCompleted: unchecked.actionsRan - 1,
+          batchStoppedActionState: "outcome_unknown",
+        };
+      throw failure;
+    }
+    if (!stopped) {
+      if (unconfirmedInput) unconfirmed?.();
+      if (commit) uncommitted?.(commit);
+      const after = await this.observeAfter(command.targetId, acted, known, report, observed);
+      const count = command.action.type === "batch" ? command.action.actions.length : 1;
+      // A value set last that its app is not known to have taken, with no
+      // reading showing it failed: every action ran and the last one's outcome
+      // is unknown, as a value set before a press is (a retry never reads the
+      // batch as done), with the reading after it.
+      const uncommittedEnd = (reading: ComputerBackendObservation | null) => {
+        const failure = new ComputerBackendError(
+          "driver_failed",
+          `${single || count === 1 ? "The value was written" : `All ${count} actions of the batch ran`}, but ${uncommittedWrites.join("; ")}`,
+          false,
+          true,
+        );
+        if (!single && count > 1)
+          failure.details = {
+            batchActionsCompleted: count - 1,
+            batchStoppedActionState: "outcome_unknown",
+          };
+        return withReading(failure, reading);
+      };
+      if (after?.target.id !== command.targetId) {
+        if (uncommittedWrites.length) throw uncommittedEnd(after);
+        return after;
+      }
+      const { after: confirmed, failures } = await this.confirmInput(after, steps.slice(lastPart));
+      if (failures.length) {
+        const failure = new ComputerBackendError(
+          "driver_failed",
+          `${single ? "The keys were typed" : `All ${count} actions of the batch ran`}, but ${failures.join("; ")}`,
+          false,
+          true,
+        );
+        // Every action ran: the batch reports its last one as the one
+        // whose outcome is unknown, never later actions as not run.
+        if (!single && count > 1)
+          failure.details = {
+            batchActionsCompleted: count - 1,
+            batchStoppedActionState: "outcome_unknown",
+          };
+        throw failure;
+      }
+      if (uncommittedWrites.length) throw uncommittedEnd(confirmed);
+      return confirmed;
+    }
+    const { step, outcome } = stopped;
+    const action = actionOf[step]!;
+    // An action that stopped after its first step ran in part.
+    const definite = outcome.definite && actionOf.indexOf(action) === step;
+    const stoppedAction =
+      command.action.type === "batch" ? command.action.actions[action] : undefined;
+    const refusal = definite
+      ? ((stoppedAction?.type === "keyboard"
+          ? this.keyboardRefusal(
+              command.targetId,
+              outcome.cuaCode,
+              outcome.code ?? "invalid_action",
+              observed,
+            )
+          : null) ??
+        (await this.elementWindowRefusal(
+          command.targetId,
+          outcome.cuaCode,
+          outcome.code ?? "invalid_action",
+          outcome.message,
+        )))
+      : null;
+    const reason =
+      refusal?.message ??
+      (outcome.cuaCode === "ambiguous" ? ambiguityForRefs(outcome.message) : outcome.message);
+    const message = single
+      ? `CUA stopped part way through the input: ${reason}`
+      : `CUA stopped the batch at action ${action + 1}: ${reason}`;
+    if (step === 0 && definite)
+      throw new ComputerBackendError(outcome.code ?? "driver_failed", message, false, false);
+    const failure = new ComputerBackendError(
+      definite ? (outcome.code ?? "driver_failed") : "outcome_unknown",
+      message,
+      false,
+      true,
+    );
+    if (!single)
+      failure.details = {
+        batchActionsCompleted: action,
+        batchStoppedActionState: definite ? "failed" : "outcome_unknown",
+      };
+    throw failure;
   }
 }
 

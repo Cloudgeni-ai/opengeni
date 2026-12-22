@@ -1774,7 +1774,10 @@ class BrowserDriverState {
     }
   }
 
-  protected assertExpectedGenerations(command: BrowserActionCommandValue, state: TargetState): void {
+  protected assertExpectedGenerations(
+    command: BrowserActionCommandValue,
+    state: TargetState,
+  ): void {
     if (command.browserSessionId !== this.browserSessionId) {
       throw new InteractionDefiniteDriverError(
         "resource_not_found",
@@ -2897,7 +2900,10 @@ class BrowserConnection extends BrowserPageDiagnostics {
     if (this.connection) this.passkeys?.detachConnection(this.connection);
   }
 
-  protected async applyEmulation(connection: BrowserCdpConnection, sessionId: string): Promise<void> {
+  protected async applyEmulation(
+    connection: BrowserCdpConnection,
+    sessionId: string,
+  ): Promise<void> {
     if (this.focusEmulation) {
       // Hidden pages otherwise pause animation callbacks when no viewer is
       // capturing them. This target-local DevTools override keeps them active
@@ -3880,7 +3886,10 @@ class BrowserFrames extends BrowserPageCommands {
   }
 
   /** Scroll each `<iframe>` holding the routed node into its parent's view. */
-  protected async scrollFrameOwnersIntoView(state: TargetState, oopif: OopifSession): Promise<void> {
+  protected async scrollFrameOwnersIntoView(
+    state: TargetState,
+    oopif: OopifSession,
+  ): Promise<void> {
     const connection = await this.ensureConnection();
     for (const frame of this.frameChain(state, oopif)) {
       const owner = await connection.send<{ backendNodeId?: unknown }>(
@@ -4626,7 +4635,10 @@ class BrowserFrameStream extends BrowserViewport {
     };
   }
 
-  protected async captureFallbackFrame(targetId: string, expected: TargetScreencast): Promise<void> {
+  protected async captureFallbackFrame(
+    targetId: string,
+    expected: TargetScreencast,
+  ): Promise<void> {
     // Waiting here, outside the shared capture, lets a viewport change wait
     // for the capture already running without that capture waiting for it.
     for (
@@ -6081,7 +6093,10 @@ class BrowserAccessibilityReader extends BrowserAttachments {
     return combined;
   }
 
-  protected protectAccessibility(nodes: CdpAxNode[], ...protections: PageProtection[]): CdpAxNode[] {
+  protected protectAccessibility(
+    nodes: CdpAxNode[],
+    ...protections: PageProtection[]
+  ): CdpAxNode[] {
     return nodes.map((node) => {
       const key =
         typeof node.frameId === "string" && typeof node.backendDOMNodeId === "number"
@@ -7707,7 +7722,10 @@ class BrowserNavigation extends BrowserPageReader {
         );
   }
 
-  protected async navigateHistory(state: TargetState, direction: "back" | "forward"): Promise<void> {
+  protected async navigateHistory(
+    state: TargetState,
+    direction: "back" | "forward",
+  ): Promise<void> {
     if (this.engine === "lightpanda") {
       // Pinned Lightpanda mixes subframe loads into its session-wide history
       // and traverses every entry in the main frame. The CDP entries omit
