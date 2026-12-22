@@ -12,7 +12,8 @@ import { executeMigrationFile } from "../src/migrate";
 // is installed, and keeps doing so after pgvector moves to another schema.
 const FILE = "2113_knowledge_ann_projection.sql";
 const source = readFileSync(join(import.meta.dir, "../drizzle", FILE), "utf8");
-const PROBE_INDEX = "knowledge_entry_vectors_ann_probe";
+// Built by migration 2114 when the shared template runs the full ledger.
+const ANN_INDEX = "knowledge_entry_vectors_ann";
 let shared: SharedTestDatabase;
 let sql: postgres.Sql;
 
@@ -109,6 +110,19 @@ test("the function is owned like the Knowledge functions, inlinable, and not gra
   });
 }, 60_000);
 
+test("the full ledger builds 2114's HNSW index over the projection", async () => {
+  const [index] = await sql<{ valid: boolean; definition: string }[]>`
+    SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS definition
+    FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+    WHERE c.relname = ${ANN_INDEX}`;
+  expect(index!.valid).toBe(true);
+  expect(index!.definition).toContain("ON public.knowledge_entry_vectors USING hnsw");
+  expect(index!.definition).toContain(
+    "knowledge_ann_v1(model, dimensions, embedding))::halfvec(1024)",
+  );
+  expect(index!.definition).toContain("halfvec_cosine_ops) WITH (m='16', ef_construction='64')");
+}, 60_000);
+
 test("only text-embedding-3 rows of at least 1,024 dimensions are projected", async () => {
   for (const row of rows) {
     const [result] = await sql.unsafe(
@@ -156,7 +170,7 @@ function catalogOnlyConnection() {
   });
 }
 
-test("the index and its writes keep working after pgvector moves, without recreating the function", async () => {
+test("2114's index and its writes keep working after pgvector moves, without recreating the function", async () => {
   const schema = await dataSchema();
   expect(await installedVectorSchema()).toBe("public");
   const created = await functionOid(schema);
@@ -165,10 +179,6 @@ test("the index and its writes keep working after pgvector moves, without recrea
   for (const [chunk, row] of rows.slice(0, 8).entries()) {
     await sql.unsafe(insertStatement(schema, "public", row, chunk));
   }
-  await sql.unsafe(`DROP INDEX IF EXISTS ${schema}.${PROBE_INDEX}`);
-  await sql.unsafe(`CREATE INDEX CONCURRENTLY ${PROBE_INDEX} ON ${schema}.knowledge_entry_vectors
-    USING hnsw ((knowledge_ann_v1(model, dimensions, embedding)::halfvec(1024)) halfvec_cosine_ops)
-    WITH (m = 16, ef_construction = 64)`);
 
   let inserted = 8;
   for (const layout of ["ext", '"Vector-Ext"', "public"]) {
@@ -211,7 +221,7 @@ test("the index and its writes keep working after pgvector moves, without recrea
         );
         return { plan: plan.map((line) => Object.values(line)[0]).join("\n"), found };
       });
-      expect(walked.plan).toContain(PROBE_INDEX);
+      expect(walked.plan).toContain(ANN_INDEX);
       expect(walked.plan).toContain("CASE WHEN");
       expect(walked.plan).not.toContain("knowledge_ann_v1(");
       expect([walked.found[0]!.model, walked.found[0]!.dimensions]).toEqual([
@@ -229,7 +239,7 @@ test("the index and its writes keep working after pgvector moves, without recrea
 
 test("created on a database whose pgvector is in a quoted schema off the path", async () => {
   const schema = await dataSchema();
-  await sql.unsafe(`DROP INDEX IF EXISTS ${schema}.${PROBE_INDEX};
+  await sql.unsafe(`DROP INDEX IF EXISTS ${schema}.${ANN_INDEX};
     DROP FUNCTION ${schema}.knowledge_ann_v1;
     CREATE SCHEMA IF NOT EXISTS "Vector-Ext";
     ALTER EXTENSION vector SET SCHEMA "Vector-Ext";`);

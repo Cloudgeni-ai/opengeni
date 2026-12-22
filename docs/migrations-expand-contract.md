@@ -228,6 +228,24 @@ runner's short lock waits (below). A failed or interrupted concurrent build is n
 treated as applied: the next attempt drops an invalid index concurrently and
 rebuilds it before the migration receipt is written. No reader is cancelled.
 
+**Concurrent-index settings.** Two more settings apply to the concurrent
+statement only, and the runner restores both, with `lock_timeout`, before the
+next file:
+
+- `search_path`: an index statement may name pgvector's types and operator
+  classes (`halfvec`, `halfvec_cosine_ops`), and a file cannot know which schema
+  holds the extension. When that schema is not already on the path, which
+  happens only after `ALTER EXTENSION vector SET SCHEMA`, the runner appends it,
+  quoted, as the last entry, so it never shadows a name the path resolves.
+  Ordinary files keep the runner's path unchanged.
+- `maintenance_work_mem`: an optional `maintenance-work-mem=<n>kB|MB|GB` after
+  the lock timeout (`-- opengeni:concurrent-index lock-timeout=5s
+  maintenance-work-mem=2GB`) sets it for that build. Without it, the build uses
+  the migration connection's value, which an operator can raise for one release
+  through the connection's startup options. An HNSW build is fast only while
+  its graph fits in this memory, and pgvector's parallel build allocates it as
+  shared memory.
+
 **Ordinary migrations retry short lock waits.** An ordinary file runs as one
 transaction with its ledger row. Each lock waits at most 300 ms; a file that
 times out on a lock (`55P03`) or is aborted as a deadlock victim (`40P01`) has

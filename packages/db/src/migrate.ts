@@ -132,7 +132,8 @@ async function pendingMigrationSource(
   const source = replacement !== undefined && shipped.has(replacement) ? replacement : file;
   return await readFile(join(migrationsDir, source), "utf8");
 }
-const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
+const concurrentIndexDirective =
+  /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))(?: maintenance-work-mem=(\d+(?:kB|MB|GB)))?$/;
 const concurrentIndexStatement =
   /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s*\.\s*)?/is;
 export interface ConcurrentIndexMigration {
@@ -144,6 +145,11 @@ export interface ConcurrentIndexMigration {
   tableSchema: string | null;
   /** Historical directive metadata; concurrent builds must wait for old snapshots. */
   lockTimeout: string;
+  /**
+   * `maintenance_work_mem` for this build only, when the directive sets it; the
+   * connection's own value otherwise.
+   */
+  maintenanceWorkMem: string | null;
   statement: string;
 }
 
@@ -218,6 +224,10 @@ function assertIdentifier(name: string, value: string): string {
  *   -- opengeni:concurrent-index lock-timeout=5s
  *   CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...;
  *
+ * An optional ` maintenance-work-mem=<n>kB|MB|GB` after the lock timeout sets
+ * maintenance_work_mem for that build only (an HNSW build is fast only while
+ * its graph fits in it).
+ *
  * The directive is deliberately not a generic "no transaction" escape hatch:
  * only one idempotent concurrent-index statement is accepted, and an invalid
  * artifact left by a failed concurrent build
@@ -278,6 +288,7 @@ export function parseConcurrentIndexMigration(
         ? parsedStatement[4].replaceAll('""', '"')
         : (parsedStatement[5]?.toLowerCase() ?? null),
     lockTimeout,
+    maintenanceWorkMem: directive[2] ?? null,
     statement,
   };
 }
@@ -463,14 +474,35 @@ export async function executeMigrationFile(
     }
   }
 
-  const [priorSettings] = await sql<{ lock_timeout: string }[]>`
-    select current_setting('lock_timeout') as lock_timeout
+  const [priorSettings] = await sql<
+    { lock_timeout: string; search_path: string; maintenance_work_mem: string }[]
+  >`
+    select current_setting('lock_timeout') as lock_timeout,
+      current_setting('search_path') as search_path,
+      current_setting('maintenance_work_mem') as maintenance_work_mem
   `;
   // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
   // of completing a valid index, not failure to acquire an exclusive DDL lock.
   // Aborting those waits rebuilds the same index on every deploy retry.
   await sql`select set_config('lock_timeout', '0', false)`;
   try {
+    // An index statement may name pgvector's types and operator classes, and
+    // a file cannot know which schema the extension is in. When that schema
+    // is off the path (an extension moved with ALTER EXTENSION ... SET
+    // SCHEMA), append it, last, so it never shadows a name the path resolves.
+    const [vectorSchema] = await sql<{ quoted: string }[]>`
+      select pg_catalog.quote_ident(n.nspname) as quoted
+        from pg_catalog.pg_extension e
+        join pg_catalog.pg_namespace n on n.oid = e.extnamespace
+       where e.extname = 'vector'
+         and n.nspname <> all (pg_catalog.current_schemas(false))
+    `;
+    if (vectorSchema) {
+      await sql`select set_config('search_path', ${`${priorSettings!.search_path}, ${vectorSchema.quoted}`}, false)`;
+    }
+    if (concurrentIndex.maintenanceWorkMem !== null) {
+      await sql`select set_config('maintenance_work_mem', ${concurrentIndex.maintenanceWorkMem}, false)`;
+    }
     // A failed build leaves an invalid index in its table's schema, which is
     // not always the current one (opengeni_private's tables).
     const [existing] = await sql<Array<{ valid: boolean; ready: boolean }>>`
@@ -491,7 +523,9 @@ export async function executeMigrationFile(
     }
     await sql.unsafe(concurrentIndex.statement);
   } finally {
-    await sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
+    await sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false),
+      set_config('search_path', ${priorSettings!.search_path}, false),
+      set_config('maintenance_work_mem', ${priorSettings!.maintenance_work_mem}, false)`;
   }
 }
 
