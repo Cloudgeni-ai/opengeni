@@ -1,7 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import { ConnectionMetadata } from "./index";
+import { ConnectionMetadata } from "./connections/connections";
 import { ConnectorDocumentDestination } from "./connector-destinations";
 
 export const ATLASSIAN_PROVIDER_DOMAIN = "api.atlassian.com" as const;

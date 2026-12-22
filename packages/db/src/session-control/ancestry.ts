@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { Param, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
 import { SessionControlInvariantError, SessionMissingFromWorkspaceError } from "./errors";
@@ -11,14 +11,25 @@ import {
 
 type AncestryNode = Omit<AncestryRow, "targetId" | "depth" | "cycle">;
 
-export function targetValues(sessionIds: string[]) {
+/** The rows of a `targets(id)` CTE: one statement text for any number of ids. */
+export function targetRows(sessionIds: string[]) {
   if (sessionIds.length === 0) {
     throw new SessionControlInvariantError("At least one target session is required");
   }
-  return sql.join(
-    sessionIds.map((id) => sql`(${id}::uuid)`),
-    sql`, `,
-  );
+  return sql`select unnest(${new Param(sessionIds)}::uuid[])`;
+}
+
+/**
+ * Each target's session, by key. OFFSET keeps it one probe per target: joined
+ * plainly, a workspace much larger than the average one was read whole.
+ */
+export function targetSessions(workspaceId: string) {
+  return sql`targets target
+      cross join lateral (
+        select * from ${schema.sessions} keyed
+        where keyed.workspace_id = ${workspaceId} and keyed.id = target.id
+        offset 0
+      ) session`;
 }
 
 // Who can read a session and who it controls are separate. A paused Only-me
@@ -143,7 +154,7 @@ async function queryTargetAncestryRows(
   sessionIds: string[],
 ): Promise<AncestryRow[]> {
   return await db.execute<AncestryRow>(sql`
-    with recursive targets(id) as (values ${targetValues(sessionIds)}),
+    with recursive targets(id) as (${targetRows(sessionIds)}),
     ancestry as (
       select
         target.id as target_id,
@@ -160,9 +171,7 @@ async function queryTargetAncestryRows(
         0::integer as depth,
         array[session.id]::uuid[] as path,
         false as cycle
-      from targets target
-      join ${schema.sessions} session
-        on session.workspace_id = ${workspaceId} and session.id = target.id
+      from ${targetSessions(workspaceId)}
       union all
       select
         child.target_id,
@@ -211,20 +220,22 @@ async function queryAncestryNodes(
   sessionIds: string[],
 ): Promise<Map<string, AncestryNode>> {
   const rows = await db.execute<AncestryNode>(sql`
-    with recursive targets(id) as (values ${targetValues(sessionIds)}),
+    with recursive targets(id) as (${targetRows(sessionIds)}),
     ancestry_ids(id) as (
       select session.id
-      from targets target
-      join ${schema.sessions} session
-        on session.workspace_id = ${workspaceId} and session.id = target.id
+      from ${targetSessions(workspaceId)}
       union
       select parent.id
       from ancestry_ids child
-      join ${schema.sessions} current
-        on current.workspace_id = ${workspaceId} and current.id = child.id
-      join ${schema.sessions} parent
-        on parent.workspace_id = current.workspace_id
-       and parent.id = current.parent_session_id
+      cross join lateral (
+        select current.parent_session_id from ${schema.sessions} current
+        where current.workspace_id = ${workspaceId} and current.id = child.id offset 0
+      ) current
+      cross join lateral (
+        select parent.id from ${schema.sessions} parent
+        where parent.workspace_id = ${workspaceId}
+          and parent.id = current.parent_session_id offset 0
+      ) parent
     )
     select
       session.id as "sessionId",
@@ -238,8 +249,10 @@ async function queryAncestryNodes(
       session.direct_control_reason as "directControlReason",
       session.direct_control_changed_at as "directControlChangedAt"
     from ancestry_ids ancestry
-    join ${schema.sessions} session
-      on session.workspace_id = ${workspaceId} and session.id = ancestry.id
+    cross join lateral (
+      select * from ${schema.sessions} session
+      where session.workspace_id = ${workspaceId} and session.id = ancestry.id offset 0
+    ) session
   `);
   return new Map(rows.map((row: AncestryNode) => [row.sessionId, row]));
 }

@@ -1,3 +1,4 @@
+import { markEventLoopStep } from "@opengeni/observability";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context as ActivityContext } from "@temporalio/activity";
 import type { Observability } from "@opengeni/observability";
@@ -43,6 +44,7 @@ const runningActivity = new AsyncLocalStorage<Running>();
 export function markActivityPhase(phase: string): void {
   const entry = runningActivity.getStore();
   if (!entry || !ACTIVITY_PHASE_PATTERN.test(phase)) return;
+  markEventLoopStep(phase);
   entry.sample();
   entry.phase = phase;
 }
@@ -132,6 +134,8 @@ export function createActivityMemoryTelemetry(input: {
   const interceptor: ActivityInterceptorsFactory = (ctx: ActivityContext) => ({
     inbound: {
       async execute(activityInput, next) {
+        // Activity types are code-registered names.
+        markEventLoopStep(ctx.info.activityType);
         const start = rss();
         if (start === null) return await next(activityInput);
         const info = ctx.info;

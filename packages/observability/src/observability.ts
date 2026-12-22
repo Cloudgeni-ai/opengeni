@@ -160,7 +160,14 @@ export class Observability {
       deployment_revision: settings.deploymentRevision ?? "dev",
     });
     if (settings.observabilityMetricsEnabled) {
-      collectDefaultMetrics({ register: this.registry, prefix: "opengeni_" });
+      collectDefaultMetrics({
+        register: this.registry,
+        prefix: "opengeni_",
+        // The event loop delay timer wakes the process this often (ms). At 50 it
+        // costs an idle process about a third of what the default 10 does. Long
+        // blocks stay visible; a free loop reads as about 50 ms.
+        eventLoopMonitoringPrecision: 50,
+      });
       dropBunUnsuitableDefaultMetrics(this.registry, "opengeni_");
       this.setGauge({
         name: "opengeni_build_info",

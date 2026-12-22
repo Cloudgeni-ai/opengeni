@@ -16,6 +16,7 @@ import {
   withDatabaseAuthenticationRetry,
 } from "../database-credentials";
 import { traceQuery, traceTransaction } from "../database-spans";
+import { planFamilyBeingOpened } from "../plan-affinity";
 import {
   type SessionListChangeSource,
   createSessionListChangeSource,
@@ -744,6 +745,16 @@ async function retryingStalePreparedResults<T>(
   }
 }
 
+type DriverMethod = (...args: unknown[]) => unknown;
+
+/** The pool's `begin`, told which family's connection the transaction prefers. */
+function beginInPlanFamily(pool: unknown, begin: DriverMethod): DriverMethod {
+  const family = planFamilyBeingOpened();
+  if (!family) return begin;
+  // Drizzle passes the callback alone; the driver takes the family third.
+  return (callback) => begin.call(pool, "", callback, family);
+}
+
 /**
  * Drizzle sends every query through `sql.unsafe(text, params)`, and postgres-js
  * never prepares `unsafe` queries unless asked per call, whatever the pool's
@@ -796,8 +807,12 @@ function preparingUnsafe<T extends PostgresSql>(
         };
       }
       if (property === "begin" || property === "savepoint") {
-        const method = Reflect.get(base, property) as unknown;
-        if (typeof method !== "function") return method;
+        const native = Reflect.get(base, property) as unknown;
+        if (typeof native !== "function") return native;
+        const method =
+          property === "begin" && !reserved
+            ? beginInPlanFamily(base, native as DriverMethod)
+            : native;
         // Only the pool's own BEGIN repeats a transaction; a savepoint's
         // failure belongs to its enclosing transaction, which it reports to.
         const repeatable = (

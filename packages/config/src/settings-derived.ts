@@ -1,4 +1,4 @@
-import type { Settings } from "./index";
+import type { Settings } from "./settings/schema";
 
 /** Distinct inputs whose result a process keeps, per derived table. */
 const RECENT_RESULTS = 16;

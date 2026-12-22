@@ -5,7 +5,8 @@ import {
   HIDDEN_ANCESTOR_DISPLAY_NAME,
   readOutsideViewerVisibility,
   sessionsHiddenFromViewer,
-  targetValues,
+  targetRows,
+  targetSessions,
 } from "./ancestry";
 import { SessionControlInvariantError, SessionMissingFromWorkspaceError } from "./errors";
 import {
@@ -109,7 +110,7 @@ export async function evaluateSessionDiscoveryControls(
 
   const readRows = async () => [
     ...(await db.execute<SessionDiscoveryControlRow>(sql`
-    with recursive targets(id) as (values ${targetValues(uniqueIds)}),
+    with recursive targets(id) as (${targetRows(uniqueIds)}),
     ancestry as (
       select
         target.id as target_id,
@@ -121,9 +122,7 @@ export async function evaluateSessionDiscoveryControls(
         session.direct_pause_revision,
         session.subtree_run_override_revision,
         0::integer as depth
-      from targets target
-      join ${schema.sessions} session
-        on session.workspace_id = ${workspaceId} and session.id = target.id
+      from ${targetSessions(workspaceId)}
       union all
       select
         child.target_id,
