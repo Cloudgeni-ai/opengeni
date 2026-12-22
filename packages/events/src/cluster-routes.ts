@@ -147,13 +147,16 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
         // process saw, so it may be stale (a cluster scaled down without
         // restarting the survivors); the configured size is never doubted.
         if (peak > configured && partitionCatchUps >= MAX_PARTITION_CATCH_UPS) {
-          options.warn("NATS servers missing this long are taken as removed from the cluster", {
-            label: "event-bus",
-            servers: advertised.size,
-            expected: expected(),
-          });
+          const seen = peak;
           peak = advertised.size;
-          if (advertised.size >= configured) return;
+          if (advertised.size >= configured) {
+            options.warn("NATS servers missing this long are taken as removed from the cluster", {
+              label: "event-bus",
+              servers: advertised.size,
+              expected: seen,
+            });
+            return;
+          }
         }
         armPartition();
       },

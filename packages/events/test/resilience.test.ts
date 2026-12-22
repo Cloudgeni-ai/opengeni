@@ -512,6 +512,37 @@ describe("a cluster route change recovers like a reconnect", () => {
     await fixture.bus.close();
   });
 
+  test("a most-seen count above the configured size is given up after 40", async () => {
+    const FOUR = ["10.0.0.1:4222", "10.0.0.2:4222", "10.0.0.3:4222", "10.0.0.4:4222"];
+    const removed = (fixture: { warnings: Array<{ message: string }> }) =>
+      fixture.warnings.filter((warning) => warning.message.includes("taken as removed"));
+    const partitions = (fixture: { causes: string[] }) =>
+      fixture.causes.filter((cause) => cause === "partition").length;
+    // Four seen, three configured and three left: after 40 the fourth is
+    // taken as removed and the catch-ups stop.
+    const scaledDown = await routeBus(
+      { cluster: "opengeni", connect_urls: FOUR },
+      { partitionMs: 1, clusterSize: 3 },
+    );
+    await scaledDown.advertise(FOUR.slice(0, 3));
+    await waitFor(() => partitions(scaledDown) >= 40, 3_000);
+    await Bun.sleep(60);
+    expect(partitions(scaledDown)).toBe(40);
+    expect(removed(scaledDown)).toHaveLength(1);
+    await scaledDown.bus.close();
+
+    // Two left, below the configured three: the catch-ups go on, and nothing
+    // is taken as removed.
+    const short = await routeBus(
+      { cluster: "opengeni", connect_urls: FOUR },
+      { partitionMs: 1, clusterSize: 3 },
+    );
+    await short.advertise(FOUR.slice(0, 2));
+    await waitFor(() => partitions(short) > 41, 3_000);
+    expect(removed(short)).toHaveLength(0);
+    await short.bus.close();
+  });
+
   test("closing the bus cancels pending route and partition recoveries", async () => {
     const fixture = await routeBus(undefined, { partitionMs: 15 });
     await fixture.advertise(["10.0.0.1:4222"]);

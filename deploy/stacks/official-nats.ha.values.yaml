@@ -80,6 +80,7 @@ container:
       valueFrom:
         fieldRef:
           fieldPath: status.podIP
+    # 4222 is the client port; change it with config.nats.port.
     NATS_CLIENT_ADVERTISE: '"[$(NATS_ADVERTISE_IP)]:4222"'
 # Auth callout needs no change: every server carries the same auth-callout
 # configuration, and each callout request names the server that asked.
