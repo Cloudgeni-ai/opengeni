@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { HTTPException } from "hono/http-exception";
 import { ControlRequest, ErrorCode as AgentErrorCode } from "@opengeni/agent-proto";
 import {
@@ -34,6 +31,7 @@ import {
   runConcurrentChannelAReads,
   shouldEvictChannelAHandleAfterError,
 } from "../src/sandbox/channel-a/handle-cache";
+import { moduleSource, sourceUnit } from "./helpers/module-source";
 
 // P4.4 route-discipline guards for all Channel-A structured-service routes (a
 // complement to the real-box runtime test + the docker e2e). The invariants the
@@ -48,9 +46,8 @@ import {
 //   (4) CORRECT PERMISSION: FS reads/Git ride files:read, FS mutations ride
 //       files:write, Terminal exec + PTY ride terminal:attach.
 
-const here = dirname(fileURLToPath(import.meta.url));
-const sessionsRoute = readFileSync(resolve(here, "..", "src", "routes", "sessions.ts"), "utf8");
-const channelASeam = readFileSync(resolve(here, "..", "src", "sandbox", "channel-a.ts"), "utf8");
+const sessionsRoute = moduleSource("routes/sessions");
+const channelASeam = moduleSource("sandbox/channel-a");
 
 test("pending synchronous commands preserve their original handle and never refresh/replay", async () => {
   const pending = new SynchronousCommandOutcomeUnknownError(31, {
@@ -858,11 +855,8 @@ describe("ephemeral controller callback replay fence", () => {
   }
 
   test("uncached browser placement carries the persisted ephemeral mode into Channel-A", () => {
-    const route = readFileSync(resolve(here, "..", "src", "routes", "browser-sessions.ts"), "utf8");
-    const active = route.slice(
-      route.indexOf("async function withActiveBrowserController"),
-      route.indexOf("async function browserControllerGone"),
-    );
+    const route = moduleSource("routes/browser-sessions");
+    const active = sourceUnit(route, "async function withActiveBrowserControllerReads");
     const uncached = active.slice(active.indexOf("return await withBrowserPlacement("));
     expect(uncached).toContain('browserSessionStorageMode(record.session) !== "ephemeral_context"');
     expect(uncached).toContain(
@@ -873,10 +867,7 @@ describe("ephemeral controller callback replay fence", () => {
         'if (browserSessionStorageMode(record.session) === "ephemeral_context") return await use();',
       ),
     ).toBeLessThan(uncached.indexOf("withControllerTransportRecovery({"));
-    const placement = route.slice(
-      route.indexOf("async function withBrowserPlacement"),
-      route.indexOf("async function withActiveBrowserController"),
-    );
+    const placement = sourceUnit(route, "async function withBrowserPlacement");
     expect(placement).toContain("allowOperationReplay,");
     expect(channelASeam).toContain("allowOperationReplay: ctx.allowOperationReplay");
   });

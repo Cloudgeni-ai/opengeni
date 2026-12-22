@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { AccessGrant } from "@opengeni/contracts";
 import { stampDelegatedHumanAuthorization } from "@opengeni/core";
 import { viewerInteractionAgeFor } from "../src/sandbox/viewer";
+import { moduleSource } from "./helpers/module-source";
 
 // Interaction a viewer reports may keep a viewer-only box past the idle window
 // (docs/run-lifecycle.md, "Boxes held only by viewers"). Only a person's own
@@ -75,8 +73,7 @@ describe("viewer interaction reports by credential", () => {
   });
 
   test("both viewer routes pass reported interaction through the credential filter", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const sessionsRoute = readFileSync(resolve(here, "..", "src", "routes", "sessions.ts"), "utf8");
+    const sessionsRoute = moduleSource("routes/sessions");
     expect(
       sessionsRoute.match(
         /viewerInteractionAgeFor\(c\.req\.raw, grant, parsed\.lastInteractionAgeMs\)/g,

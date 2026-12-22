@@ -1,16 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { AttachedBrowserDeviceNotFoundError } from "@opengeni/db";
 import { Hono } from "hono";
 
 import { registeredApiRoutes } from "../../../scripts/public-api/action-catalog";
 import surface from "../../../scripts/public-api/surface.gen.json";
+import { moduleSource, sourceUnit } from "./helpers/module-source";
 import { connectedInteractionRouteSession } from "../src/connected-interaction-route";
 import { computerRouteError } from "../src/routes/computer-sessions/requests";
 import { registerComputerSessionRoutes } from "../src/routes/computer-sessions";
 
-const routeUrl = new URL("../src/routes/computer-sessions.ts", import.meta.url);
 const computerSessionRoot = "/v1/workspaces/:workspaceId/computer-sessions";
 type Route = { method: string; path: string };
 
@@ -92,10 +91,8 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("authenticates before parsing and derives physical facts only from controller output", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const start = source.indexOf('app.post("/v1/workspaces/:workspaceId/computer-sessions"');
-    const end = source.indexOf("app.get(", start);
-    const create = source.slice(start, end);
+    const source = moduleSource("routes/computer-sessions");
+    const create = sourceUnit(source, 'app.post("/v1/workspaces/:workspaceId/computer-sessions"');
     expect(create.indexOf("requireAccessGrant")).toBeGreaterThanOrEqual(0);
     expect(create.indexOf("requireAccessGrant")).toBeLessThan(
       create.indexOf("parseJsonBody(context, CreateComputerSessionRequest)"),
@@ -117,8 +114,8 @@ describe("ComputerSession route discipline", () => {
   test("restarts a parked chat sandbox with the object storage holding its archive", async () => {
     // The first computer or browser call after a chat's own sandbox parked
     // starts it again from its workspace archive, which lives in object storage.
-    for (const route of ["computer-sessions.ts", "browser-sessions.ts"]) {
-      const source = await readFile(new URL(`../src/routes/${route}`, import.meta.url), "utf8");
+    for (const route of ["computer-sessions", "browser-sessions"]) {
+      const source = moduleSource(`routes/${route}`);
       const services = source.slice(
         source.indexOf("const channelServices = {"),
         source.indexOf("};", source.indexOf("const channelServices = {")),
@@ -128,29 +125,27 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("admits every active operation through the exact durable controller and lease fence", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const active = source.slice(source.indexOf("async function withActiveComputerController"));
+    const source = moduleSource("routes/computer-sessions");
+    const active = sourceUnit(
+      source,
+      "async function withActiveComputerController<",
+      "async function withActiveComputerControllerReads<",
+    );
     expect(active.indexOf("touchComputerSessionController(deps.db")).toBeLessThan(
       active.indexOf("return await withComputerPlacement("),
     );
     expect(source).toContain("holderId: interactionHolderId(computerSessionId)");
     expect(source).toContain("return `computer-session:${computerSessionId}`");
     expect(source).toContain("expectedPlacementInstanceId");
-    const holder = source.slice(
-      source.indexOf("async function ensureInteractionHolder"),
-      source.indexOf("async function releaseInteractionHolder"),
-    );
+    const holder = sourceUnit(source, "async function ensureInteractionHolder");
     expect(holder).toContain('imagePolicy: "new_creates_only"');
     expect(holder).toContain("expectedEpoch: placement.lease.leaseEpoch");
     expect(holder).toContain("rigVersionId: sourceSession.rigVersionId");
   });
 
   test("routes attached-device ComputerSessions through the exact connected agent fence", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const placement = source.slice(
-      source.indexOf("async function withComputerPlacement"),
-      source.indexOf("async function withActiveComputerController"),
-    );
+    const source = moduleSource("routes/computer-sessions");
+    const placement = sourceUnit(source, "async function withComputerPlacement");
     expect(placement).toContain('expectedPlacement?.kind === "attached_device"');
     expect(placement).toContain("getAttachedBrowserDevice(deps.db");
     expect(placement).toContain("getLiveEnrollmentConnection(");
@@ -167,14 +162,12 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("keeps a Desktop its task left on another machine, with a final 409 that says where it is", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const placement = source.slice(
-      source.indexOf("async function withComputerPlacement"),
-      source.indexOf("async function withActiveComputerController"),
-    );
-    const active = source.slice(
-      source.indexOf("async function withActiveComputerController"),
-      source.indexOf("async function ensureInteractionHolder"),
+    const source = moduleSource("routes/computer-sessions");
+    const placement = sourceUnit(source, "async function withComputerPlacement");
+    const active = sourceUnit(
+      source,
+      "async function withActiveComputerController<",
+      "async function withActiveComputerControllerReads<",
     );
     // Using it while the task runs elsewhere must not end or retire it: the
     // task gets it back when it returns to that machine.
@@ -212,11 +205,8 @@ describe("ComputerSession route discipline", () => {
       connectedInteractionRouteSession(mac, opener, { ...child, activeSandboxId: "other" }),
     ).toBeNull();
     expect(connectedInteractionRouteSession(mac, opener, null)).toBeNull();
-    const source = await readFile(routeUrl, "utf8");
-    const active = source.slice(
-      source.indexOf("async function withActiveComputerControllerReads"),
-      source.indexOf("async function ensureInteractionHolder"),
-    );
+    const source = moduleSource("routes/computer-sessions");
+    const active = sourceUnit(source, "async function withActiveComputerControllerReads");
     // The routed chat is authorized for the request and carries it.
     expect(active).toContain("connectedInteractionRouteSession(machineId, sourceSession, caller)");
     // The calling agent chat is read even while the opener works there.
@@ -229,11 +219,8 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("reports a request for another machine before the routed machine's desktop state", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const placement = source.slice(
-      source.indexOf("async function withComputerPlacement"),
-      source.indexOf("async function withActiveComputerController"),
-    );
+    const source = moduleSource("routes/computer-sessions");
+    const placement = sourceUnit(source, "async function withComputerPlacement");
     const routed = placement.slice(placement.indexOf("handle.routingSession.prime()"));
     // A locked or display-less routed machine must not answer for the machine
     // the request named.
@@ -247,11 +234,8 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("resolves a routed Connected Machine with the turn's machine authority, not the agent grant", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const placement = source.slice(
-      source.indexOf("async function withComputerPlacement"),
-      source.indexOf("async function withActiveComputerController"),
-    );
+    const source = moduleSource("routes/computer-sessions");
+    const placement = sourceUnit(source, "async function withComputerPlacement");
     const routed = placement.slice(placement.indexOf("handle.routingSession.prime()"));
     // The machine this request pinned was already resolved under the turn's
     // machine authority; any other routed machine is looked up the same way.
@@ -260,10 +244,7 @@ describe("ComputerSession route discipline", () => {
     expect(routed.indexOf("routedMachineConnection(")).toBeLessThan(
       routed.indexOf("assertConnectedMachineComputerAccess("),
     );
-    const lookup = source.slice(
-      source.indexOf("async function routedMachineConnection"),
-      source.indexOf("async function withComputerPlacement"),
-    );
+    const lookup = sourceUnit(source, "async function routedMachineConnection");
     // An agent's tool calls carry a worker subject. A personal (Only me)
     // machine is visible only to the person who started the turn, so the
     // routed lookup must use the same authority as routing itself.
@@ -275,14 +256,8 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("dispatches lifecycle authority before physical mutation and preserves unknown outcomes", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const create = source.slice(
-      source.indexOf('app.post("/v1/workspaces/:workspaceId/computer-sessions"'),
-      source.indexOf(
-        "app.get(",
-        source.indexOf('app.post("/v1/workspaces/:workspaceId/computer-sessions"'),
-      ),
-    );
+    const source = moduleSource("routes/computer-sessions");
+    const create = sourceUnit(source, 'app.post("/v1/workspaces/:workspaceId/computer-sessions"');
     expect(create.indexOf("ensureDispatchedGeneration")).toBeLessThan(
       create.indexOf("client.createComputerSession"),
     );
@@ -294,9 +269,9 @@ describe("ComputerSession route discipline", () => {
       create.indexOf("if (rethrowAfterFailure) throw error"),
     );
 
-    const end = source.slice(
-      source.indexOf('"/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/end"'),
-      source.indexOf("async function withComputerPlacement"),
+    const end = sourceUnit(
+      source,
+      '"/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/end"',
     );
     const dispatched = end.slice(end.indexOf("dispatchComputerSessionOperation"));
     expect(dispatched.indexOf("dispatchComputerSessionOperation")).toBeLessThan(
@@ -308,10 +283,10 @@ describe("ComputerSession route discipline", () => {
   });
 
   test("ends a computer in a Chrome profile nobody here can reach in the control plane", async () => {
-    const source = await readFile(routeUrl, "utf8");
-    const route = source.slice(
-      source.indexOf('"/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/end"'),
-      source.indexOf("async function withComputerPlacement"),
+    const source = moduleSource("routes/computer-sessions");
+    const route = sourceUnit(
+      source,
+      '"/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/end"',
     );
     const gone = route.indexOf("interactionControllerGone(");
     expect(gone).toBeGreaterThan(route.indexOf("const binding = record.session.controller"));

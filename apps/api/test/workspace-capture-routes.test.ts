@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { WorkspaceCaptureRow } from "@opengeni/db";
 import type { WorkspaceCaptureManifest } from "@opengeni/contracts";
 import { WORKSPACE_CAPTURE_MANIFEST_MAX_BYTES } from "@opengeni/contracts";
@@ -14,6 +11,7 @@ import {
   WorkspaceCaptureManifestCache,
   type CaptureStoragePort,
 } from "../src/routes/workspace-capture";
+import { moduleSource } from "./helpers/module-source";
 
 // M2 capture-read routes. Two layers of coverage, both hermetic:
 //
@@ -26,8 +24,7 @@ import {
 //       delegate to, driven with an in-memory storage + fabricated rows — every
 //       branch ({available:false}, inline vs signed, file resolve / marker / 404).
 
-const here = dirname(fileURLToPath(import.meta.url));
-const sessionsRoute = readFileSync(resolve(here, "..", "src", "routes", "sessions.ts"), "utf8");
+const sessionsRoute = moduleSource("routes/sessions");
 
 function routeRegex(method: string, path: string): RegExp {
   // Wrap-tolerant: the formatter may break a long registration across lines, so

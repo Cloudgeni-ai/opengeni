@@ -1,7 +1,6 @@
 import { waitFor } from "@opengeni/testing/process";
 import { readSessionResponsePair } from "../src/routes/session-response-reads";
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { parseSync } from "oxc-parser";
 import { currentTraceContext, withTraceContext, type Span } from "@opengeni/observability";
 import { measureSessionCreatePhase } from "../src/session-create-observability";
@@ -17,6 +16,7 @@ import {
   sessionCreationMetadata,
   withSiteSessionOrigin,
 } from "../../../packages/core/src/site-session-origin";
+import { moduleSource } from "./helpers/module-source";
 
 const parent = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
 
@@ -53,7 +53,7 @@ function observer(end?: Span["end"]) {
 }
 
 function productionRoute() {
-  const source = readFileSync(new URL("../src/routes/sessions.ts", import.meta.url), "utf8");
+  const source = moduleSource("routes/sessions");
   const parsed = parseSync("sessions.ts", source);
   expect(parsed.errors).toEqual([]);
   let handler: any;

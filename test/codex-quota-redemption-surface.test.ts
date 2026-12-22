@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { moduleSource } from "../apps/api/test/helpers/module-source";
 
 const repo = join(import.meta.dir, "..");
 
@@ -49,9 +50,13 @@ describe("Codex quota human-only reset-credit surface", () => {
 
     // Scheduled/background API code lives outside the MCP/core roots. Scan the
     // entire API source tree and allow the irreversible markers only in the one
-    // reviewed human route adapter.
+    // reviewed human route adapter and the module that registers it.
+    const routeFiles = [
+      "apps/api/src/routes/codex.ts",
+      "apps/api/src/routes/codex/reset-credits.ts",
+    ];
     for (const file of await sourceFiles("apps/api/src")) {
-      if (file === "apps/api/src/routes/codex.ts" || file === ORGANIZATION_MCP_CATALOG) continue;
+      if (routeFiles.includes(file) || file === ORGANIZATION_MCP_CATALOG) continue;
       const content = await readFile(join(repo, file), "utf8");
       for (const marker of forbidden) {
         expect(content.includes(marker), `${file} must not contain ${marker}`).toBe(false);
@@ -60,7 +65,7 @@ describe("Codex quota human-only reset-credit surface", () => {
   });
 
   test("the mutation exists only at the API route and bespoke browser API seam", async () => {
-    const route = await readFile(join(repo, "apps/api/src/routes/codex.ts"), "utf8");
+    const route = moduleSource("routes/codex");
     const browser = await readFile(join(repo, "apps/web/src/api.ts"), "utf8");
     expect(route).toContain("consumeCodexRateLimitResetCredit");
     expect(route).toContain("/reset-credits/prepare");
