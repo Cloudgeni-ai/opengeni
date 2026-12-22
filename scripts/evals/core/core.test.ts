@@ -1,11 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { CreateSessionRequest } from "@opengeni/contracts";
+import type { OpengeniApi } from "../../integration-eval/api";
 import { parseReceipts, type EventLike } from "../../integration-eval/receipts";
 import { parseArms } from "./arms";
 import { gradeTranscript, hostingWrites } from "./grading";
 import { latestRecords, renderSummary, summarize } from "./report";
 import { countFlag, planJobs, selectCases, usdMicros } from "./runner";
-import { isResting, lastAnswer, stoppedAtUsageLimit, transcriptOf, trialRequest } from "./session";
+import {
+  isResting,
+  isSettled,
+  lastAnswer,
+  settleChat,
+  stoppedAtUsageLimit,
+  transcriptOf,
+  trialRequest,
+} from "./session";
 import { bootstrapMeanInterval } from "./stats";
 import type { Arm, EvalCase, Grade, Suite, Transcript, TrialRecord } from "./types";
 
@@ -195,24 +204,51 @@ describe("transcripts", () => {
   });
 
   test("a chat that will wake on its own is not finished", () => {
-    expect(isResting({ status: "idle", activeTurnId: null })).toBe(true);
-    expect(isResting({ status: "idle", activeTurnId: null, inputWait: null })).toBe(true);
+    const idle = { status: "idle", activeTurnId: null };
+    expect(isResting(idle)).toBe(true);
+    expect(isResting({ ...idle, inputWait: null })).toBe(true);
     expect(isResting({ status: "running", activeTurnId: "t" })).toBe(false);
     // The agent called wait_for_input: its turn ended, but it will continue.
     const wait = { deadlineAt: "2026-12-22T17:51:30.929Z", reason: "Waiting for the build." };
-    expect(isResting({ status: "idle", activeTurnId: null, inputWait: wait })).toBe(false);
-    // A background command's result wakes the chat.
+    expect(isResting({ ...idle, inputWait: wait })).toBe(false);
+    // Without a held wait a command's result cannot wake the chat: the answer is final.
     const running = { state: "running", count: 1 };
-    expect(
-      isResting({ status: "idle", activeTurnId: null, backgroundCommandActivity: running }),
-    ).toBe(false);
-    expect(
-      isResting({
+    expect(isResting({ ...idle, backgroundCommandActivity: running })).toBe(true);
+  });
+
+  test("a chat with any command still running or stopping is not settled", () => {
+    const idle = { status: "idle", activeTurnId: null };
+    expect(isSettled(idle)).toBe(true);
+    expect(isSettled({ ...idle, backgroundCommandActivity: { state: "running", count: 1 } })).toBe(
+      false,
+    );
+    // "stopping" is reported even while another command still runs.
+    expect(isSettled({ ...idle, backgroundCommandActivity: { state: "stopping", count: 2 } })).toBe(
+      false,
+    );
+    const wait = { deadlineAt: "2026-12-22T17:51:30.929Z", reason: "Waiting for the build." };
+    expect(isSettled({ ...idle, inputWait: wait })).toBe(false);
+  });
+
+  test("settling cancels a chat whose commands keep running, and stays open while they do", async () => {
+    const posts: string[] = [];
+    let commands: { state: string; count: number } | undefined = { state: "stopping", count: 2 };
+    const api = {
+      session: async () => ({
         status: "idle",
         activeTurnId: null,
-        backgroundCommandActivity: { state: "stopping", count: 1 },
+        backgroundCommandActivity: commands,
       }),
-    ).toBe(true);
+      post: async (path: string) => {
+        posts.push(path);
+        return {};
+      },
+      events: async () => ({ events: [], cursor: 0, complete: true, exact: true }),
+    } as unknown as OpengeniApi;
+    expect(await settleChat(api, "w", "s", 0, 3)).toBeNull();
+    expect(posts).toEqual(["/v1/workspaces/w/sessions/s/control"]);
+    commands = undefined;
+    expect(await settleChat(api, "w", "s", 0, 3)).not.toBeNull();
   });
 
   test("a chat whose last turn stopped at its usage limit says so", () => {

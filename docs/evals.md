@@ -97,7 +97,10 @@ The chat client and event parsing are shared with the integration eval
    `usageLimitMicros`.
 3. **Watch it.** The framework polls the session's events. It refuses every
    approval and skips every human-input question, so a trial never waits for
-   a person, and it cancels the chat at the trial deadline. The deadline
+   a person, and it cancels the chat at the trial deadline. The answer is
+   final once no turn is running or queued and the agent holds no
+   `wait_for_input`: a background command's result wakes the chat only
+   while such a wait is held. The deadline
    aborts any poll still in flight and its retry waits, so a slow request
    never holds the cancel back.
 4. **Read the transcript** from the events and store it under `transcripts/`,
@@ -150,9 +153,10 @@ attempt whose result line was cut is open again and replayed with its key.
   key): the run stops with that attempt still open and the server's
   reason, to be resumed with the credential and settings the run started
   with, or left behind with a new `--out`.
-- An attempt is `settled` once its chat has stopped and its whole history
-  was read afterwards: a turn's charge is published on its terminal event,
-  which can come after a cancel is accepted. A chat that does not stop
+- An attempt is `settled` once its chat has stopped, with no background
+  command left running or stopping (otherwise it is cancelled), and its
+  whole history was read afterwards: a turn's charge is published on its
+  terminal event, which can come after a cancel is accepted. A chat that does not stop
   within a few polls, a history that cannot be read in full, a deleted chat
   and a create whose answer was lost all leave the attempt unsettled; an
   unread charge is never counted as zero. Resume settles every such chat

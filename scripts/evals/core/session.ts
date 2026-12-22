@@ -216,23 +216,29 @@ async function watchChat(
   }
 }
 
+type ChatSnapshot = { status: string; activeTurnId?: string | null; [key: string]: unknown };
+
 /**
- * Nothing will continue the chat on its own: no turn is running or queued,
- * the agent is not holding a `wait_for_input`, and no background command it
- * started is still running (its result wakes the chat).
+ * Nothing will continue the chat on its own, so its answer is final: no turn
+ * is running or queued and the agent holds no `wait_for_input`. A background
+ * command's result wakes the chat only while such a wait is held.
  */
-export function isResting(snapshot: {
-  status: string;
-  activeTurnId?: string | null;
-  [key: string]: unknown;
-}): boolean {
-  const commands = snapshot.backgroundCommandActivity as { state?: unknown } | null | undefined;
+export function isResting(snapshot: ChatSnapshot): boolean {
   return (
     !snapshot.activeTurnId &&
     !["running", "queued", "requires_action", "recovering"].includes(snapshot.status) &&
-    !snapshot.inputWait &&
-    commands?.state !== "running"
+    !snapshot.inputWait
   );
+}
+
+/**
+ * Resting, and no background command is left running or stopping, so the
+ * chat spends nothing more and the next trial cannot overlap it. The server
+ * reports one activity for all commands, `stopping` even while another still
+ * runs, so any activity at all means not settled.
+ */
+export function isSettled(snapshot: ChatSnapshot): boolean {
+  return isResting(snapshot) && !snapshot.backgroundCommandActivity;
 }
 
 /**
@@ -255,7 +261,7 @@ export async function settleChat(
     if (poll > 0) await sleep(pollMs);
     try {
       const snapshot = await api.session(workspaceId, sessionId);
-      if (!isResting(snapshot)) {
+      if (!isSettled(snapshot)) {
         if (!cancelled && !(await cancelChat(api, workspaceId, sessionId, "eval settle"))) {
           return null;
         }
