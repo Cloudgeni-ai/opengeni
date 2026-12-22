@@ -807,7 +807,7 @@ function knowledgeIndexSetting(env: string, min: number, max: number) {
 /** Every object storage backend a deployment can configure. */
 export const OBJECT_STORAGE_BACKENDS = ["s3-compatible", "aws-s3", "azure-blob", "gcs"] as const;
 
-const SettingsSchema = z.object({
+const platformServiceFields = {
   serviceName: z.string().default("opengeni"),
   environment: z.string().default("local"),
   deploymentRevision: z.string().default("dev"),
@@ -918,6 +918,9 @@ const SettingsSchema = z.object({
   startupDependencyRetryAttempts: z.coerce.number().int().positive().default(30),
   startupDependencyRetryInitialDelayMs: z.coerce.number().int().positive().default(1000),
   startupDependencyRetryMaxDelayMs: z.coerce.number().int().positive().default(5000),
+};
+
+const workerAndObservabilityFields = {
   turnWorkerConcurrencyMode: z.enum(["fixed", "resource-based"]).default("fixed"),
   turnWorkerMaxConcurrentTurns: z.coerce.number().int().positive().max(2_000).default(16),
   turnWorkerTargetCpuUsage: z.coerce.number().positive().max(1).default(0.8),
@@ -960,6 +963,9 @@ const SettingsSchema = z.object({
   observabilityTrustIncomingTraceContext: EnvBoolean.default(false),
   observabilityDiagnosticsEndpoint: z.string().url().optional(),
   observabilityDiagnosticsHeaders: z.string().default(""),
+};
+
+const publicPresenceFields = {
   analyticsEnabled: EnvBoolean.default(false),
   analyticsConsentRequired: EnvBoolean.default(true),
   analyticsReoClientId: z
@@ -1100,6 +1106,9 @@ const SettingsSchema = z.object({
   // a click. The agent applies an update only at an idle point, so this never
   // interrupts accepted work; a busy machine is retried until it can apply.
   agentAutoUpdate: EnvBoolean.default(true),
+};
+
+const accessAndLimitsFields = {
   productAccessMode: ProductAccessMode.default("local"),
   billingMode: BillingMode.default("disabled"),
   // Explicit launch gate for the one-time $10 verified self-service signup grant.
@@ -1169,6 +1178,9 @@ const SettingsSchema = z.object({
       "Proton Pass CLI path must be absolute",
     )
     .optional(),
+};
+
+const integrationFields = {
   integrationsEnabled: EnvBoolean.default(false),
   // Operator gate for unverified Gmail/Drive OAuth acquisition; sign-in and refresh are independent.
   googleConnectorSetupEnabled: EnvBoolean.default(true),
@@ -1392,6 +1404,9 @@ const SettingsSchema = z.object({
   nangoApiBaseUrl: z.string().url().default("https://api.nango.dev"),
   // Environment Settings > Webhooks > Signing key; required to accept webhooks.
   nangoWebhookSigningKey: z.string().trim().min(1).optional(),
+};
+
+const agentRunFields = {
   // Session goal guard rails. Goals are designed for runs that legitimately
   // span days, so length is bounded by explicit completion/pause and budget
   // exhaustion, never by count. goalMaxAutoContinuations is therefore UNSET
@@ -1515,6 +1530,9 @@ const SettingsSchema = z.object({
   // rest by offset. The request-time safety truncation adds Codex's 1.2x
   // serialization allowance on top, so it never cuts a result within this.
   modelToolOutputTruncationTokens: z.coerce.number().int().positive().default(25_000),
+};
+
+const apiFields = {
   authRequired: EnvBoolean.default(false),
   accessKey: z.string().optional(),
   authAllowHealth: EnvBoolean.default(true),
@@ -1550,6 +1568,9 @@ const SettingsSchema = z.object({
   // cookies. Grants credentialed CORS on that one read-only path only; empty
   // (the default) disables it. Never widens `corsAllowOriginRegex`.
   landingOrigins: z.string().optional(),
+};
+
+const mediaFields = {
   openaiProvider: z.enum(["openai", "azure"]).default("openai"),
   openaiApiKey: z.string().optional(),
   openaiBaseUrl: z.string().optional(),
@@ -1624,6 +1645,9 @@ const SettingsSchema = z.object({
     .positive()
     .max(10_000_000)
     .default(350_000),
+};
+
+const voiceFields = {
   // Native composer voice input (browser MediaRecorder → API transcription).
   // Provider credentials stay server-side; ClientConfig only projects availability
   // and hard ceilings. Selection happens once before audio is sent — never retry
@@ -1854,6 +1878,9 @@ const SettingsSchema = z.object({
   // deployment-funded provider without any pricing is not offered at all.
   voiceInputOpenaiPricingJson: z.string().optional(),
   voiceInputAzurePricingJson: z.string().optional(),
+};
+
+const modelCatalogFields = {
   /** Deployment-wide override for every credit price calculated from a provider rate. */
   creditMarginBpsOverride: z.coerce.number().int().min(0).max(10_000).optional(),
   modelPricingJson: z.string().default("{}"),
@@ -1957,6 +1984,9 @@ const SettingsSchema = z.object({
       ),
     )
     .optional(),
+};
+
+const modelServingFields = {
   // Codex (ChatGPT) subscription: when enabled, a per-workspace connected
   // subscription is injected as a synthetic "codex-subscription" registry
   // provider whose models route through the ChatGPT backend (@opengeni/codex).
@@ -2235,6 +2265,9 @@ const SettingsSchema = z.object({
   azureClientSecret: z.string().trim().min(1).optional(),
   azureAuthorityHost: z.string().trim().url().optional(),
   disableOpenaiTracing: EnvBoolean.default(false),
+};
+
+const sandboxProviderFields = {
   sandboxBackend: SandboxBackend.default("docker"),
   /**
    * The deployment's configured default backend (`OPENGENI_SANDBOX_BACKEND`),
@@ -2529,6 +2562,9 @@ const SettingsSchema = z.object({
   // How long a create waits for the sandbox's agent to connect, and how long
   // a request to an unreachable sandbox keeps waking and retrying it.
   computeAgentReadyTimeoutMs: z.coerce.number().int().min(1_000).max(900_000).default(120_000),
+};
+
+const sandboxRuntimeFields = {
   // --- sandbox ownership inversion (P1.2 rollout flag, default OFF) ---
   // The keystone flag for the stateless resume-by-id model. When FALSE the
   // agent-turn path is BYTE-FOR-BYTE today's build-and-discard behavior (no
@@ -2912,6 +2948,9 @@ const SettingsSchema = z.object({
   // Comma-separated image references a workspace may select as its default
   // sandbox image. Empty keeps every workspace on the deployment image.
   sandboxImageAllowlist: z.string().default(""),
+};
+
+const objectStorageFields = {
   objectStorageEndpoint: z.string().url().optional(),
   objectStorageInternalEndpoint: z.string().url().optional(),
   objectStorageSandboxEndpoint: z.string().url().optional(),
@@ -2940,6 +2979,9 @@ const SettingsSchema = z.object({
   objectStorageGcsCredentialsJson: z.string().optional(),
   objectStorageGcsKeyFilename: z.string().optional(),
   objectStorageGcsApiEndpoint: z.string().url().optional(),
+};
+
+const documentFields = {
   documentParser: z.string().min(1).default("liteparse"),
   documentChunkSize: z.coerce.number().int().positive().default(1200),
   documentChunkOverlap: z.coerce.number().int().nonnegative().default(160),
@@ -2992,6 +3034,9 @@ const SettingsSchema = z.object({
     0,
     MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
   ).default(DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE),
+};
+
+const siteFields = {
   // Site SQL: optional per-Site Cloudflare storage (one SQLite Durable Object
   // per Site, docs/site-data.md). Off unless enabled here, the gateway's
   // internal origin is set and the published Sites gateway secret is
@@ -3183,6 +3228,9 @@ const SettingsSchema = z.object({
   sitesHostMapTtlSeconds: z.coerce.number().int().min(60).max(86_400).default(300),
   // Google Web Risk scanning of URLs in Site HTML on publish; off without a key.
   sitesWebRiskApiKey: z.string().min(1).optional(),
+};
+
+const documentCurationFields = {
   // Explicit commercial cutover. Existing queued revisions remain unpriced;
   // only jobs created at or after this instant may enter the paid rail.
   documentEmbeddingCreditsActivatedAt: z.iso.datetime().optional(),
@@ -3193,6 +3241,9 @@ const SettingsSchema = z.object({
   documentCurationModel: z.string().min(1).default("gpt-4o-mini"),
   documentCurationApiKey: z.string().optional(),
   documentCurationBaseUrl: z.string().url().optional(),
+};
+
+const gitHubFields = {
   gitAuthorName: z.string().optional(),
   gitAuthorEmail: z.string().optional(),
   gitCommitterName: z.string().optional(),
@@ -3250,6 +3301,9 @@ const SettingsSchema = z.object({
   // its own fallback; the browser still loads images only from the origins
   // its Content-Security-Policy lists.
   remoteImageFetchEnabled: EnvBoolean.default(true),
+};
+
+const signInFields = {
   signupChallengeEnabled: EnvBoolean.default(false),
   /**
    * Email sign-in also requires the signup challenge (credential stuffing).
@@ -3461,6 +3515,9 @@ const SettingsSchema = z.object({
   // confirmation keeps query transport fail closed until that separate sink is
   // proven sanitized.
   organizationUserSetupQueryEdgeSanitizationConfirmed: EnvBoolean.default(false),
+};
+
+const emailFields = {
   // Managed mode sends sign-up verification, organization user setup and sign-in
   // method notices by email. "disabled" is an explicit operator choice for
   // deployments that provision accounts another way: nothing is ever sent, and
@@ -3548,6 +3605,9 @@ const SettingsSchema = z.object({
     .min(5_000, "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
     .max(90_000, "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
     .default(60_000),
+};
+
+const billingFields = {
   stripeSecretKey: z.string().optional(),
   stripeAccountDeletionOtherModeSecretKey: z.string().optional(),
   billingAutoTopUpEnabled: EnvBoolean.default(false),
@@ -3609,6 +3669,30 @@ const SettingsSchema = z.object({
   // the priced Gateway image tool replaces OpenAI hosted image generation on
   // the deployment key. False restores free hosted search and images.
   paidHostedToolsCreditBilling: EnvBoolean.default(true),
+};
+
+const SettingsSchema = z.object({
+  ...platformServiceFields,
+  ...workerAndObservabilityFields,
+  ...publicPresenceFields,
+  ...accessAndLimitsFields,
+  ...integrationFields,
+  ...agentRunFields,
+  ...apiFields,
+  ...mediaFields,
+  ...voiceFields,
+  ...modelCatalogFields,
+  ...modelServingFields,
+  ...sandboxProviderFields,
+  ...sandboxRuntimeFields,
+  ...objectStorageFields,
+  ...documentFields,
+  ...siteFields,
+  ...documentCurationFields,
+  ...gitHubFields,
+  ...signInFields,
+  ...emailFields,
+  ...billingFields,
   mcpServers: z
     .array(
       z.object({
@@ -19942,6 +20026,21 @@ function withinOperatorHostedTools(
 /** While set, `applyLiveModelDefinition` collects problems here instead of logging them. */
 let liveDefinitionProblemSink: string[] | null = null;
 
+/** Runs `read` and returns its result with the live definition problems it met. */
+function collectingLiveDefinitionProblems<Result>(read: () => Result): {
+  result: Result;
+  problems: string[];
+} {
+  const problems: string[] = [];
+  const previous = liveDefinitionProblemSink;
+  liveDefinitionProblemSink = problems;
+  try {
+    return { result: read(), problems };
+  } finally {
+    liveDefinitionProblemSink = previous;
+  }
+}
+
 /**
  * Every problem of the deployment's live definitions, as `<model id>:
  * <problem>`: each definition that applies to a model of the configured
@@ -19953,14 +20052,7 @@ export function modelDefinitionProblems(
   settings: Settings,
   source: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  const problems: string[] = [];
-  const previous = liveDefinitionProblemSink;
-  liveDefinitionProblemSink = problems;
-  try {
-    configuredModels(settings, source);
-  } finally {
-    liveDefinitionProblemSink = previous;
-  }
+  const { problems } = collectingLiveDefinitionProblems(() => configuredModels(settings, source));
   for (const key of Object.keys(configuredModelDefinitions(settings))) {
     if (!key.startsWith(CLAUDE_MODEL_DEFINITION_KEY_PREFIX)) continue;
     const upstreamModelId = key.slice(CLAUDE_MODEL_DEFINITION_KEY_PREFIX.length);
@@ -20087,17 +20179,11 @@ function catalogRouteDefinitionProblems(
       ...(model.definition ? { definition: model.definition } : {}),
     },
   ]);
-  const problems: string[] = [];
-  const previous = liveDefinitionProblemSink;
-  liveDefinitionProblemSink = problems;
-  let added: string[];
-  try {
-    added = configuredModels(candidate)
+  const { result: added, problems } = collectingLiveDefinitionProblems(() =>
+    configuredModels(candidate)
       .map((configured) => configured.id)
-      .filter((id) => !existing.has(id));
-  } finally {
-    liveDefinitionProblemSink = previous;
-  }
+      .filter((id) => !existing.has(id)),
+  );
   return problems.flatMap((problem) => {
     const id = added.find((candidateId) => problem.startsWith(`${candidateId}: `));
     return id === undefined ? [] : [problem.slice(id.length + 2)];
