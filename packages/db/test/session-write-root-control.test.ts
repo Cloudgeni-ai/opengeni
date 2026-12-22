@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Database } from "../src/database";
-import {
-  evaluateSessionWriteAdmissionControl,
-  type WorkspaceControlRow,
-} from "../src/session-control";
+import { evaluateSessionWriteAdmissionControl } from "../src/session-control/write-admission";
+import { type WorkspaceControlRow } from "../src/session-control/types";
 
 type Locked = NonNullable<
   NonNullable<Parameters<typeof evaluateSessionWriteAdmissionControl>[3]>["lockedSession"]

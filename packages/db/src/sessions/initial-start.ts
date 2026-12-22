@@ -33,7 +33,8 @@ import {
   rememberNewSessionSelectionInTransaction,
   seedNewSessionDraftInTransaction,
 } from "../new-session-drafts";
-import { evaluateSessionControl, lockSessionEventWriteRows } from "../session-control";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendGoalReportRequirements } from "../session-goal-reports";
 import { insertSessionTurn } from "../session-turn-creation";
 import { mapSessionTurn, parsedPersonalConnectionDelegations } from "../session-turn-mapping";

@@ -32,7 +32,7 @@ import {
   SESSION_DISCOVERY_CONTROL_TITLE_MAX_CHARS,
   type SessionDiscoveryControl,
   evaluateSessionDiscoveryControls,
-} from "../session-control";
+} from "../session-control/discovery-control";
 import { excludeUnclaimedHumanPromptEventFilter } from "../session-prompt-visibility";
 import { normalizeSessionActivityRevision } from "./list-cursors";
 import {

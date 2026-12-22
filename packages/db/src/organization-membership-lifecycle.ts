@@ -66,7 +66,7 @@ import {
   type SignupMailSignal,
   type SignupNetworkSource,
 } from "./managed-user-setup";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";
 
 export async function createManagedOrganization(

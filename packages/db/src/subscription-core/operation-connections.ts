@@ -47,10 +47,10 @@ import {
   type SubscriptionCoreProvider,
 } from "./provider";
 import {
-  decodeSubscriptionQuota,
   readSubscriptionSessionBinding,
   type SubscriptionOperationKind,
 } from "../subscription-core-repository";
+import { decodeSubscriptionQuota } from "./quota-codec";
 
 export type SubscriptionCoreOperationCandidate = {
   connectionId: string;

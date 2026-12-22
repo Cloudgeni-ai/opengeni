@@ -35,11 +35,9 @@ import { fromPostgresLosslessText } from "../lossless-json";
 import { readOrgAgentKeysInTransaction } from "../organization-agent-runtime";
 import { projectSessionAdmissionBlock } from "../session-admission-block";
 import { sessionRetentionFromRow } from "../session-archive";
-import {
-  type WorkspaceControlRow,
-  evaluateSessionControls,
-  serializeEffectiveSessionControl,
-} from "../session-control";
+import { type WorkspaceControlRow } from "../session-control/types";
+import { evaluateSessionControls } from "../session-control/effective-control";
+import { serializeEffectiveSessionControl } from "../session-control/discovery-control";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import { requireSessionSkills, sessionSkillsColumn } from "../session-skill-sets";
 import { anyOf } from "../sql-arrays";

@@ -14,7 +14,7 @@ import { type Database, setSubjectRlsContext, withRlsContext } from "./database"
 import {
   subscriptionCoreClaudeCustomModelAdmitted,
   type SubscriptionCoreClaudeAdmissionCarrier,
-} from "./subscription-core-claude-reads";
+} from "./subscription-core-claude-admission";
 import { decryptEnvironmentValue } from "./environment-crypto";
 import { canonicalJson, defaultModelRequestHash, sameModelDefinition } from "./model-catalog";
 import * as schema from "./schema";

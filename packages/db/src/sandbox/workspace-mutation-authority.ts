@@ -12,7 +12,7 @@ import {
   sessionMayAwaitQuiescenceSql,
   sessionQuiescenceCandidateAttemptIdsSql,
 } from "../session-attempt-writers";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 
 // §4.8b — persist the /workspace snapshot archive onto the lease BEFORE the
 // reaper terminates a drained box (sandbox-file-persistence). The reaper, after
