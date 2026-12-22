@@ -815,7 +815,9 @@ function preparingUnsafe<T extends PostgresSql>(
             : native;
         // Only the pool's own BEGIN repeats a transaction; a savepoint's
         // failure belongs to its enclosing transaction, which it reports to.
-        const repeatable = (run: (refusals: StaleResultRefusals | undefined) => Promise<unknown>) =>
+        const repeatable = (
+          run: (refusals: StaleResultRefusals | undefined) => Promise<unknown>,
+        ) =>
           property === "begin" && !reserved && staleResultAttempts > 1
             ? retryingStalePreparedResults(staleResultAttempts, run)
             : run(staleRefusals);
