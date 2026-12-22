@@ -3,8 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   STOCK_COLOR_TOKENS,
+  contrastRatio,
+  hostTextContrastStyle,
   hostSurfaceStyle,
   hostTokenOverrides,
+  parseTokenColor,
   parseComputedColor,
   resolveHostTheme,
   resolveHostThemeState,
@@ -166,5 +169,82 @@ describe("review regressions", () => {
     expect(state.style?.["--og-color-fg"]).toBe("#f5f5f5");
     expect(state.style?.["--og-color-accent"]).toBe("#7c3aed");
     expect(state.style?.["--og-session-chrome-surface"]).toContain("--og-color-surface-2");
+  });
+});
+
+describe("secondary text on blended host surfaces", () => {
+  type Rgb = { r: number; g: number; b: number };
+  const mix = (top: Rgb, percent: number, bottom: Rgb): Rgb => ({
+    r: Math.round((top.r * percent + bottom.r * (100 - percent)) / 100),
+    g: Math.round((top.g * percent + bottom.g * (100 - percent)) / 100),
+    b: Math.round((top.b * percent + bottom.b * (100 - percent)) / 100),
+  });
+  // canvas, bg, surface-1 and surface-2: the grounds text sits on.
+  const groundMix = { dark: [0, 0, 5, 8], light: [0, 0, 0, 5] } as const;
+  const textTokens = ["--og-color-fg-label", "--og-color-fg-muted", "--og-color-fg-subtle"];
+
+  function worstContrast(theme: "dark" | "light", background: Rgb, ink: Rgb): number {
+    const fg = parseTokenColor(STOCK_COLOR_TOKENS["--og-color-fg"]![theme === "dark" ? 0 : 1])!;
+    return Math.min(
+      ...groundMix[theme].map((percent) => contrastRatio(ink, mix(fg, percent, background))),
+    );
+  }
+
+  test("every secondary step meets AA on any background the theme blends from", () => {
+    for (let level = 0; level <= 255; level += 3) {
+      for (const tint of [
+        { r: level, g: level, b: level },
+        { r: level, g: Math.max(0, level - 2), b: Math.max(0, level - 4) },
+        { r: Math.max(0, level - 20), g: Math.max(0, level - 12), b: level },
+      ]) {
+        const theme = themeForBackground(tint);
+        const style = hostTextContrastStyle(theme, tint);
+        for (const token of textTokens) {
+          const ink = parseTokenColor(
+            style[token as `--${string}`] ?? STOCK_COLOR_TOKENS[token]![theme === "dark" ? 0 : 1]!,
+          )!;
+          const fg = parseTokenColor(
+            STOCK_COLOR_TOKENS["--og-color-fg"]![theme === "dark" ? 0 : 1],
+          )!;
+          // Only where the theme's own text can reach AA there at all.
+          if (worstContrast(theme, tint, fg) < 4.5) continue;
+          const ratio = worstContrast(theme, tint, ink);
+          expect([theme, tint, token, ratio >= 4.5]).toEqual([theme, tint, token, true]);
+        }
+      }
+    }
+  });
+
+  test("a warm dark host lifts the subtle step just enough and leaves the rest", () => {
+    const style = hostTextContrastStyle("dark", { r: 42, g: 40, b: 38 });
+    expect(Object.keys(style)).toEqual(["--og-color-fg-subtle"]);
+    const subtle = parseTokenColor(style["--og-color-fg-subtle"]!)!;
+    const ratio = worstContrast("dark", { r: 42, g: 40, b: 38 }, subtle);
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+    expect(ratio).toBeLessThan(4.7);
+    // Still a quieter step than muted.
+    const muted = parseTokenColor(STOCK_COLOR_TOKENS["--og-color-fg-muted"]![0])!;
+    expect(contrastRatio(subtle, { r: 42, g: 40, b: 38 })).toBeLessThan(
+      contrastRatio(muted, { r: 42, g: 40, b: 38 }),
+    );
+  });
+
+  test("stock-like hosts keep the stock steps, and a host's own step is kept", () => {
+    expect(hostTextContrastStyle("dark", { r: 20, g: 20, b: 20 })).toEqual({});
+    expect(hostTextContrastStyle("light", { r: 255, g: 255, b: 255 })).toEqual({});
+    expect(
+      hostTextContrastStyle("dark", { r: 42, g: 40, b: 38 }, { "--og-color-fg-subtle": "#777777" }),
+    ).toEqual({});
+  });
+
+  test("the resolved host theme carries the lifted step", () => {
+    const embed = mount(
+      `<div style="background-color: rgb(42, 40, 38)"><div data-embed></div></div>`,
+    );
+    const state = resolveHostThemeState(embed, "auto", "host");
+    expect(state.style?.["--og-color-fg-subtle"]).toMatch(/^rgb\(\d+ \d+ \d+\)$/);
+    expect(resolveHostThemeState(embed, "auto", "theme").style?.["--og-color-fg-subtle"]).toBe(
+      undefined,
+    );
   });
 });
