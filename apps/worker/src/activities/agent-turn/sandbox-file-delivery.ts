@@ -11,7 +11,7 @@ import {
   materializeSandboxFileDownloads,
   sandboxFileDownloadFailureNote,
 } from "@opengeni/runtime";
-import { recordTurnStartupPhase } from "../../observability-metrics";
+import { recordTurnStartupPhase } from "../../observability-metrics/turn-startup";
 import type { RunAgentTurnInput, TurnActivityServices as ActivityServices } from "../types";
 import type { ClaimTurnOk } from "./claim";
 import {

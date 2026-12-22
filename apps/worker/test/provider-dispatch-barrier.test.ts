@@ -17,7 +17,7 @@ import {
   activeRouteSessionForBoundary,
   checkpointHistoryBeforeProviderDispatch,
 } from "../src/activities/agent-turn/provider-dispatch-barrier";
-import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors";
+import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors/sandbox-failures";
 
 function routedSession() {
   let pointer = { activeSandboxId: null as string | null, activeEpoch: 0 };

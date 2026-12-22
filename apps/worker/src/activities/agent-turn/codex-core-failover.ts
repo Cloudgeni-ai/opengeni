@@ -10,8 +10,8 @@
  */
 import { countSubscriptionCoreCodexTurnRefusals } from "@opengeni/db";
 import type { RunAgentTurnResult } from "../types";
-import type { CodexCredentialFailure } from "./errors";
-import type { TurnFailureDeps } from "./failure-settlement";
+import type { CodexCredentialFailure } from "./errors/codex-credentials";
+import type { TurnFailureDeps } from "./failure-settlement/deps";
 import {
   coreFailoverDisposition,
   failOverCoreSubscriptionTurn,

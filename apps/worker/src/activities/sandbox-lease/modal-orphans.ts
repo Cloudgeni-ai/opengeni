@@ -14,12 +14,12 @@ import {
   modalAppHasRunningSandboxes,
   sweepModalOrphanSandboxes,
 } from "@opengeni/runtime/sandbox";
+import { recordModalProviderCreateRecovery } from "../../observability-metrics/sandbox-drains";
 import {
-  recordModalProviderCreateRecovery,
   recordModalSandboxInventoryGauges,
   recordSandboxInventoryProjectionFailure,
   recordSandboxInventoryProjectionSuccess,
-} from "../../observability-metrics";
+} from "../../observability-metrics/sandbox-fleet";
 import type { ControlActivityServices as ActivityServices } from "../types";
 import { forEachWithConcurrency } from "./sweep-support";
 

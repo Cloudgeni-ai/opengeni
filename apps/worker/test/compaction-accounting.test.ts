@@ -9,7 +9,7 @@ import {
   createModelResponseEventState,
   modelResponseContextSignal,
   processModelResponseTerminalEvent,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/response-terminal";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();

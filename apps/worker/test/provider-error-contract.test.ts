@@ -13,11 +13,9 @@ import {
   ProviderCommandInputOutcomeUnknownError,
 } from "@opengeni/runtime";
 import { ResponsesStreamingTerminalError } from "../../../packages/runtime/src/responses-terminal-error";
-import {
-  agentRunFailurePayload,
-  providerRetryAfterMs,
-  postClaimDatabaseRecoveryFailure,
-} from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { providerRetryAfterMs } from "../src/activities/agent-turn/errors/provider-errors";
+import { postClaimDatabaseRecoveryFailure } from "../src/activities/agent-turn/errors/database";
 import { failedSessionCopy } from "../../../packages/react/src/app/lib/failed-session-copy";
 import { summarizeSessionFailure } from "../../../packages/react/src/app/lib/events";
 

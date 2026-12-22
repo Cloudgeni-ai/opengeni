@@ -11,7 +11,7 @@ import {
   deleteModalCheckpointSnapshot,
   resolveModalCheckpointProviderBindingForLiveSandbox,
 } from "@opengeni/runtime/sandbox";
-import { recordSandboxCheckpointArtifactOutcome } from "../../observability-metrics";
+import { recordSandboxCheckpointArtifactOutcome } from "../../observability-metrics/sandbox-checkpoints";
 import type { ControlActivityServices as ActivityServices } from "../types";
 import { SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, forEachWithConcurrency } from "./sweep-support";
 

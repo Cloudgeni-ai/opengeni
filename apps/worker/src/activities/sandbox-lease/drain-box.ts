@@ -50,14 +50,16 @@ import {
 import type { ObjectStorage } from "@opengeni/storage";
 import {
   type SandboxDrainSkipReason,
-  recordCreditMicros,
   recordSandboxCommandContainment,
   recordSandboxDrainCaptureFailure,
   recordSandboxDrainCaptureFallback,
+} from "../../observability-metrics/sandbox-drains";
+import { recordCreditMicros } from "../../observability-metrics/model-usage";
+import {
   recordSandboxProviderGoneAfterSave,
   recordSandboxProviderMissingBeforeCapture,
-  runtimeMetricsHooksForObservability,
-} from "../../observability-metrics";
+} from "../../observability-metrics/sandbox-checkpoints";
+import { runtimeMetricsHooksForObservability } from "../../observability-metrics/runtime-hooks";
 import {
   createWorkspaceArchiveTransferTally,
   persistWorkspaceArchiveCandidate,

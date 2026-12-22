@@ -29,7 +29,7 @@ import {
   createScheduledTask,
 } from "../src/index";
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
-import { createScheduledTaskActivities } from "../../../apps/worker/src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../../../apps/worker/src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../../../apps/worker/src/activities/types";
 import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
 import {

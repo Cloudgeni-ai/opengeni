@@ -1,5 +1,5 @@
 import { RoutingSandboxSession } from "@opengeni/runtime";
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 
 /** Where a mid-turn copy for the agent's own shell is written. */
 export type ShellPlacement = {

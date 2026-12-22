@@ -26,10 +26,12 @@ import {
 } from "@opengeni/runtime";
 import {
   type ResponseUsageStepPhase,
+  recordModelStepPhase,
+} from "../../../observability-metrics/streaming";
+import {
   modelCallAccountContext,
   recordModelInputTokens,
-  recordModelStepPhase,
-} from "../../../observability-metrics";
+} from "../../../observability-metrics/model-usage";
 import { TurnAttemptFencedError } from "../../turn-attempt-fenced";
 import type { TurnActivityServices as ActivityServices } from "../../types";
 import { type TurnEventPublisher, promptCacheObservation } from "./events";

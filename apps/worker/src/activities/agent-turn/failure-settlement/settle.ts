@@ -55,30 +55,34 @@ import { failOverCoreCodexTurn } from "../codex-core-failover";
 import type { createCoreCodexRequests } from "../codex-core-requests";
 import { recordCoreCodexRefusal } from "../codex-core-settlement";
 import { CodexCredentialLeaseLostError } from "../credential-leases";
+import { PROVIDER_OVERLOAD_RECOVERY_CODE } from "../errors";
+import { SANDBOX_CAPACITY_UNAVAILABLE_CODE } from "../errors/failure-codes";
+import { agentRunFailurePayload, agentRunRecoveryFailurePayload } from "../errors/failure-payload";
 import {
-  PROVIDER_OVERLOAD_RECOVERY_CODE,
-  SANDBOX_CAPACITY_UNAVAILABLE_CODE,
-  agentRunFailurePayload,
-  agentRunRecoveryFailurePayload,
   automaticRecoveryUnavailableFailure,
-  classifyCodexCredentialFailure,
-  codexUsageLimitFailurePayload,
-  escapedMcpTimeoutRecoveryFailure,
-  isProviderUnreachableFailure,
-  isWorkerShutdownCancellation,
   modelSocketFallbackRecoveryLimit,
-  postClaimDatabaseRecoveryFailure,
-  preClaimAdmissionFailure,
-  providerRecoveryCode,
   providerRecoveryExhaustedFailure,
   providerRecoveryLimit,
   providerRecoveryResult,
+  withModelRoutePresentation,
+} from "../errors/provider-recovery";
+import {
+  classifyCodexCredentialFailure,
+  codexUsageLimitFailurePayload,
+} from "../errors/codex-credentials";
+import { escapedMcpTimeoutRecoveryFailure } from "../errors/mcp-connectors";
+import {
+  isProviderUnreachableFailure,
+  providerRecoveryCode,
   providerRetryAfterMs,
-  safeErrorDiagnostic,
+} from "../errors/provider-errors";
+import { isWorkerShutdownCancellation, safeErrorDiagnostic } from "../errors/diagnostics";
+import { postClaimDatabaseRecoveryFailure } from "../errors/database";
+import { preClaimAdmissionFailure } from "../errors/pre-claim";
+import {
   sandboxLifecycleTransitionDiagnostic,
   sandboxRouteTransitionCode,
-  withModelRoutePresentation,
-} from "../errors";
+} from "../errors/sandbox-failures";
 import { attributedTurnRecoveryCause } from "../failure-attribution";
 import { selectRejectedProviderArtifactHistoryIds } from "../history";
 import { reportSessionPersistenceFailure } from "../persistence-diagnostic";

@@ -37,9 +37,9 @@ import {
   recordCreditMicros,
   recordModelCacheTokens,
   recordModelCreditsCharged,
-} from "../../../observability-metrics";
+} from "../../../observability-metrics/model-usage";
 import type { TurnActivityServices as ActivityServices } from "../../types";
-import { safeErrorDiagnostic } from "../errors";
+import { safeErrorDiagnostic } from "../errors/diagnostics";
 import {
   holdSessionUsageReceipt,
   releaseHeldSessionUsageReceiptMeteredByEvent,

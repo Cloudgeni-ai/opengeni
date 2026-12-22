@@ -50,7 +50,7 @@ import {
   recordSandboxIdleInteractionRelease,
   recordSandboxOrphanSweepFailure,
   recordSandboxOrphansTerminated,
-} from "../observability-metrics";
+} from "../observability-metrics/sandbox-drains";
 import { warnSandboxDrainFailure } from "../retained-process-diagnostics";
 import { retireSandboxArchives } from "../sandbox-archive-retirement";
 import {
@@ -63,7 +63,7 @@ import {
   sandboxIdleCheckpointWorkflowId,
 } from "../sandbox-reaper-contract";
 import { assertSandboxDrainInputTiming, sandboxDrainTiming } from "../sandbox-reaper-timeout";
-import { maybePersistWarmWorkspaceSnapshot } from "../sandbox-resume";
+import { maybePersistWarmWorkspaceSnapshot } from "../sandbox-resume/workspace-snapshot";
 import { browserCheckpointPrerequisites } from "./browser-deadline-checkpoint";
 import { reconcilePendingParentSystemUpdates } from "./parent-wake";
 import { boundComputeBoundedWarmBoxes, observeUnpaidSandboxFleet } from "./sandbox-compute-bounds";

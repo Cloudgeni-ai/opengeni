@@ -6,10 +6,10 @@ import {
 } from "@opengeni/db";
 import {
   isSandboxMachineReplacing,
-  safeErrorDiagnostic,
   sandboxCapacityRefusal,
   sandboxLifecycleTransitionDiagnostic,
-} from "../errors";
+} from "../errors/sandbox-failures";
+import { safeErrorDiagnostic } from "../errors/diagnostics";
 import { SandboxBoxNotSavedError } from "../sandbox-setup-agent-failure";
 import type { AttemptIdentityState } from "../turn-context";
 import type { TurnFailureDeps } from "./deps";

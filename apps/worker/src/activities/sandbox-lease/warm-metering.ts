@@ -6,7 +6,7 @@ import {
   listAsleepMeteredWarmLeaseGroups,
   listMeterableWarmLeases,
 } from "@opengeni/db";
-import { recordCreditMicros } from "../../observability-metrics";
+import { recordCreditMicros } from "../../observability-metrics/model-usage";
 import type { ControlActivityServices as ActivityServices } from "../types";
 import { refreshQueueLeaseAndCreditGauges } from "./gauges";
 import { SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, forEachWithConcurrency } from "./sweep-support";

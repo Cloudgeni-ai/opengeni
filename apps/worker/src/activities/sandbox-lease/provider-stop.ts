@@ -33,11 +33,9 @@ import {
   workspaceSizeFromArchiveDescriptor,
 } from "@opengeni/runtime/sandbox";
 import { randomUUID } from "node:crypto";
-import {
-  recordSandboxDockerWorkspaceRelease,
-  recordSandboxDrainCaptureFallback,
-  recordSandboxWorkspaceSnapshotSize,
-} from "../../observability-metrics";
+import { recordSandboxDockerWorkspaceRelease } from "../../observability-metrics/sandbox-fleet";
+import { recordSandboxDrainCaptureFallback } from "../../observability-metrics/sandbox-drains";
+import { recordSandboxWorkspaceSnapshotSize } from "../../observability-metrics/sandbox-checkpoints";
 import type { startModalTarReader } from "../../sandbox-archive-storage";
 import { warnDrainSnapshotFailure } from "../../sandbox-snapshot-diagnostics";
 import type { ControlActivityServices as ActivityServices } from "../types";

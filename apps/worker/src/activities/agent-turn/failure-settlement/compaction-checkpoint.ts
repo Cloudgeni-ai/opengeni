@@ -4,8 +4,8 @@ import {
   compactionFailureReason,
   compactionFailureReasonFromError,
   compactionFailureTurnEventPayload,
-  safeErrorDiagnostic,
-} from "../errors";
+} from "../errors/compaction";
+import { safeErrorDiagnostic } from "../errors/diagnostics";
 import type { TurnFailureDeps } from "./deps";
 
 /**

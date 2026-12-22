@@ -51,7 +51,7 @@ import {
   createTurnCredentialLeases,
   type TurnCredentialLeaseDeps,
 } from "../src/activities/agent-turn/credential-leases";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { CodexIncludedUsageExhaustedError } from "../src/activities/agent-turn/codex-credit-policy";
 import {
   coreCodexFailoverDisposition,

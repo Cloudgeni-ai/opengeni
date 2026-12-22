@@ -23,14 +23,10 @@ import {
 } from "../src/activities/agent-turn/antigravity-core";
 import type { CapacityPhaseDeps } from "../src/activities/agent-turn/codex-capacity";
 import { createTurnCredentialLeases } from "../src/activities/agent-turn/credential-leases";
-import {
-  classifyAntigravityProviderError,
-  shouldRecoverCompactionProviderFailure,
-} from "../src/activities/agent-turn/errors";
-import {
-  ownInterruptedCoreRequestRecovery,
-  settleTurnFailure,
-} from "../src/activities/agent-turn/failure-settlement";
+import { classifyAntigravityProviderError } from "../src/activities/agent-turn/errors/provider-errors";
+import { shouldRecoverCompactionProviderFailure } from "../src/activities/agent-turn/errors/compaction-recovery";
+import { ownInterruptedCoreRequestRecovery } from "../src/activities/agent-turn/failure-settlement/interrupted-response";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { finalizeTurnAttempt } from "../src/activities/agent-turn/finalization";
 import { revalidatePlacedSubscriptionCore } from "../src/activities/agent-turn/subscription-core-placed";
 import {

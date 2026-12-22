@@ -13,7 +13,7 @@ import {
   assertSandboxReaperActivityTimeout,
   sandboxDrainTiming,
 } from "../src/sandbox-reaper-timeout";
-import { sandboxDrainCaptureId } from "../src/activities/sandbox-lease";
+import { sandboxDrainCaptureId } from "../src/activities/sandbox-lease/drain-capture";
 import {
   SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
   SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS,

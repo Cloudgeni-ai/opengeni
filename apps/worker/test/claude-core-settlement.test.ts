@@ -8,8 +8,8 @@ import {
 } from "@opengeni/runtime";
 import { XaiSubscriptionStreamIdleTimeoutError } from "@opengeni/xai-subscription";
 import * as parentWake from "../src/activities/parent-wake";
-import { classifyClaudeProviderError } from "../src/activities/agent-turn/errors";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { classifyClaudeProviderError } from "../src/activities/agent-turn/errors/codex-credentials";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   claudeResponseInspector,
   claudeCoreRefusal,

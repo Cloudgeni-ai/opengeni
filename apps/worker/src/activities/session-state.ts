@@ -1,5 +1,5 @@
 import { isDependencyWait } from "./agent-turn/provider-recovery-policy";
-import { settleRecordedModelUsage } from "./agent-turn/model-usage";
+import { settleRecordedModelUsage } from "./agent-turn/model-usage/settlement";
 import {
   settleSessionAttemptInterruptions,
   appliedSessionAttemptInterruptionDecision,
@@ -37,15 +37,16 @@ import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { currentActivityContext } from "./streaming";
 import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./parent-wake";
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
-import { recordTurnsQueuedGauge, recordWorkerDeathRecoveryMetrics } from "../observability-metrics";
+import { recordTurnsQueuedGauge } from "../observability-metrics/turn-queue";
+import { recordWorkerDeathRecoveryMetrics } from "../observability-metrics/worker-outcomes";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
   PROVIDER_BACKPRESSURE_DELAY_MS,
-  SANDBOX_CAPACITY_UNAVAILABLE_CODE,
   providerRecoveryCountFromMetadata,
   providerRecoveryLimit,
   providerRecoveryJitterMs,
-} from "./agent-turn/errors";
+} from "./agent-turn/errors/provider-recovery";
+import { SANDBOX_CAPACITY_UNAVAILABLE_CODE } from "./agent-turn/errors/failure-codes";
 import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   validProviderOverloadRecoveryDelay,

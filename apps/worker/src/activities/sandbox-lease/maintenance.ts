@@ -9,7 +9,7 @@ import {
   sandboxProviderInstanceIdFromEnvelope,
 } from "@opengeni/runtime/sandbox";
 import { CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES } from "../../concurrency";
-import type { SandboxDrainSkipReason } from "../../observability-metrics";
+import type { SandboxDrainSkipReason } from "../../observability-metrics/sandbox-drains";
 import type { SandboxDrainActivityInput } from "../../sandbox-reaper-contract";
 import { drainClosedComputeOrganizations } from "../sandbox-compute-bounds";
 import type { ControlActivityServices as ActivityServices } from "../types";

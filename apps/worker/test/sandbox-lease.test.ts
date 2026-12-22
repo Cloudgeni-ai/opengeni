@@ -110,14 +110,16 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   createSandboxLeaseActivities,
   sandboxLeaseTelemetryKey,
+} from "../src/activities/sandbox-lease";
+import {
   type SweepModalOrphansFn,
   type TerminateBoxFn,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/types";
 import {
   maybePersistWarmWorkspaceSnapshot,
   persistSandboxDeadlineRotationCheckpoint,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+} from "../src/sandbox-resume/workspace-snapshot";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import type { ActivityServices } from "../src/activities/types";
 
 const TEST_SANDBOX_CREATE_ADMISSION = {

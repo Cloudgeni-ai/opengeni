@@ -8,15 +8,19 @@ import { testSettings } from "@opengeni/testing/settings";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 import {
   createCompactionModelUsageEventState,
-  createModelResponseEventState,
   createSessionTitleModelUsageEventState,
-  emitModelCallUsage,
   processCompactionModelUsageEvent,
-  processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
-  recordAuthoritativeModelCallFact,
+} from "../src/activities/agent-turn/model-usage/auxiliary-calls";
+import {
+  createModelResponseEventState,
+  processModelResponseTerminalEvent,
+} from "../src/activities/agent-turn/model-usage/response-terminal";
+import {
+  emitModelCallUsage,
   servedRouteProcessingResidency,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/settlement";
+import { recordAuthoritativeModelCallFact } from "../src/activities/agent-turn/model-usage/metrics";
 useNoSessionUsageLimitForFakeDatabases();
 
 // Every model call records where the route that served it processes data, on

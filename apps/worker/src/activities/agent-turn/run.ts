@@ -37,13 +37,16 @@ import { createModelCheckpointMemoryCollector } from "../../model-checkpoint-mem
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import {
   makeMachineOpObserver,
-  measureTurnStartupPhase,
-  recordCompanyBrainContributions,
-  recordResponsesTransportDiagnostic,
-  recordTurnStartupPhase,
   runtimeMetricsHooksForObservability,
-} from "../../observability-metrics";
-import { lazyProvisionEnabled, routingEnabled } from "../../sandbox-routing";
+} from "../../observability-metrics/runtime-hooks";
+import {
+  measureTurnStartupPhase,
+  recordTurnStartupPhase,
+} from "../../observability-metrics/turn-startup";
+import { recordCompanyBrainContributions } from "../../observability-metrics/model-usage";
+import { recordResponsesTransportDiagnostic } from "../../observability-metrics/model-requests";
+import { lazyProvisionEnabled } from "../../sandbox-routing/enablement";
+import { routingEnabled } from "../../sandbox-routing/wrap-turn-box";
 import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createTurnEndGoalStep } from "../goals";
 import { currentActivityContext, startActivityHeartbeat } from "../streaming";
@@ -70,15 +73,16 @@ import { assertTurnModelConnection, prepareCoreCodexTurnEntitlements } from "./c
 import { providerRequestIdPrefix } from "./codex-core-requests";
 import { prepareCompaction, runPostAgentCompaction } from "./compaction-prep";
 import { createTurnCredentialLeases } from "./credential-leases";
-import { assertProviderOverloadRecoveryActive, sandboxRouteTransitionCode } from "./errors";
-import { settleTurnFailure } from "./failure-settlement";
+import { assertProviderOverloadRecoveryActive } from "./errors/provider-recovery";
+import { sandboxRouteTransitionCode } from "./errors/sandbox-failures";
+import { settleTurnFailure } from "./failure-settlement/settle";
 import { finalizeTurnAttempt } from "./finalization";
 import { applyTurnGitHubRepositoryBindings } from "./github-repository-bindings";
 import { prepareGovernanceAndModel } from "./governance-model";
 import { createTurnHistorySink } from "./history-sink";
 import { settingsWithTurnInferenceResidency } from "./inference-residency-gate";
 import { createTurnMediaArtifacts } from "./media-artifacts";
-import type { TurnEventPublisher } from "./model-usage";
+import type { TurnEventPublisher } from "./model-usage/events";
 import { dropUnavailableOptionalRepositories } from "./optional-repositories";
 import { orgAgentEndUserSubject, resolveOrgAgentToolLogins } from "./org-agent-tool-logins";
 import { createEagerOwnedSandboxSetup, hasEagerOwnedSandboxSetup } from "./owned-sandbox-setup";
@@ -106,7 +110,8 @@ import { createAttemptVaultAccess } from "./secret-resolver";
 import { sessionTitlePromptFor } from "./session-title";
 import { runTurnStreamAttempt } from "./stream-attempt";
 import { selectServingTurnCapacity } from "./subscription-serving-capacity";
-import { prepareTurnToolPolicy, prepareTurnToolRuntime } from "./tool-environment";
+import { prepareTurnToolPolicy } from "./tool-environment/policy";
+import { prepareTurnToolRuntime } from "./tool-environment/runtime";
 import { ToolResultStore } from "./tool-result-store";
 import { type EventingState, createTurnContext } from "./turn-context";
 import { attendanceChangeNote } from "./unattended";

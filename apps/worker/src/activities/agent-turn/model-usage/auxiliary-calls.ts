@@ -5,7 +5,7 @@ import type {
   PromptCacheRequestFingerprint,
 } from "@opengeni/contracts";
 import { type ModelResponseUsage, normalizeModelCallUsage } from "@opengeni/runtime";
-import { modelCallAccountContext } from "../../../observability-metrics";
+import { modelCallAccountContext } from "../../../observability-metrics/model-usage";
 import type { TurnActivityServices as ActivityServices } from "../../types";
 import {
   type CompactionModelUsageEventState,

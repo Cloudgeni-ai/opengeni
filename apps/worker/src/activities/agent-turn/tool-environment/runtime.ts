@@ -96,11 +96,10 @@ import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { buildGitHubRestMcpForTurn } from "../../../github-rest-mcp";
 import {
   recordMcpToolListCacheLookup,
-  recordSkillCheckout,
-  recordSkillRead,
   recordToolPreparationPhase,
-  recordTurnStartupPhase,
-} from "../../../observability-metrics";
+} from "../../../observability-metrics/tool-preparation";
+import { recordSkillCheckout, recordSkillRead } from "../../../observability-metrics/skills";
+import { recordTurnStartupPhase } from "../../../observability-metrics/turn-startup";
 import { CodemodeAttemptDispatcher } from "../../codemode-dispatcher";
 import { mergeResourceRefs } from "../../common";
 import { materializeConnectorAttachmentsInChannel } from "../../connector-attachments";
@@ -136,13 +135,13 @@ import {
   type UnavailableMcpConnector,
   unavailableMcpConnectorReasonText,
   unavailableMcpOperationalContext,
-} from "../errors";
+} from "../errors/mcp-connectors";
 import { objectStorageForSandboxDownloads } from "../file-resources";
 import type { GovernanceModelOk } from "../governance-model";
 import { createListModelsAttemptToolDefinition } from "../list-models";
 import { createOperationReadAttemptToolDefinition } from "../mcp-operation-read-tool";
 import type { createTurnMediaArtifacts } from "../media-artifacts";
-import { publishStartupProgress } from "../model-usage";
+import { publishStartupProgress } from "../model-usage/events";
 import {
   createPrivacyFactsAttemptToolDefinition,
   loadPrivacyFactsLive,

@@ -23,30 +23,36 @@ import {
 } from "@opengeni/db";
 import {
   type SandboxInventoryProjectionDomain,
-  recordActiveUserGauges,
-  recordAutomationInventoryGauges,
-  recordCapacityWaitingTurnGauges,
-  recordCreditBalanceGauges,
-  recordCreditGrantGauges,
-  recordCreditLedgerTotalsCheck,
-  recordExpiredDrainingSandboxLeaseGauges,
   recordInteractionOnlyLeaseGauges,
-  recordManagedAuthNewSignupsSwitchGauge,
-  recordQueuedTurnHoldGauges,
-  recordRetainedProcessInventoryGauges,
-  recordSandboxCheckpointArtifactGauges,
-  recordSandboxCheckpointStalenessGauges,
   recordSandboxInventoryProjectionFailure,
   recordSandboxInventoryProjectionSuccess,
   recordSandboxLeaseGauges,
   recordSandboxRecoveryObservationGauges,
   recordSandboxRotationBacklogGauges,
+} from "../../observability-metrics/sandbox-fleet";
+import {
+  recordActiveUserGauges,
+  recordCreditBalanceGauges,
+  recordCreditGrantGauges,
+  recordCreditLedgerTotalsCheck,
+  recordManagedAuthNewSignupsSwitchGauge,
   recordSessionTurnCreditTotalsCheck,
-  recordTurnsQueuedGauge,
   recordVerifiedSignupTrialDeploymentFlagGauge,
   recordVerifiedSignupTrialSwitchGauge,
   sampleAccountIds,
-} from "../../observability-metrics";
+} from "../../observability-metrics/accounts";
+import {
+  recordAutomationInventoryGauges,
+  recordCapacityWaitingTurnGauges,
+  recordQueuedTurnHoldGauges,
+  recordTurnsQueuedGauge,
+} from "../../observability-metrics/turn-queue";
+import { recordExpiredDrainingSandboxLeaseGauges } from "../../observability-metrics/sandbox-drains";
+import { recordRetainedProcessInventoryGauges } from "../../observability-metrics/retained-processes";
+import {
+  recordSandboxCheckpointArtifactGauges,
+  recordSandboxCheckpointStalenessGauges,
+} from "../../observability-metrics/sandbox-checkpoints";
 import type { ControlActivityServices as ActivityServices } from "../types";
 
 export async function refreshQueueLeaseAndCreditGauges(

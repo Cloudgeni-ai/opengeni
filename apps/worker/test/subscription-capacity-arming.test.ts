@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
 import * as eventBus from "@opengeni/events";
 import { DrizzleQueryError } from "drizzle-orm";
-import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors";
+import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors/database";
 import {
   subscriptionCapacityArmingDiagnostic,
   subscriptionCapacityArmingFailure,

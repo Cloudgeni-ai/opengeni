@@ -42,7 +42,7 @@ import {
   createSessionArchiveActivities,
   type ArchiveIdleSessionsResult,
 } from "../src/activities/session-archive";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 let shared: SharedTestDatabase;

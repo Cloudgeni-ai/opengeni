@@ -14,7 +14,7 @@ import {
   startMaintenanceWorkflowOnce,
 } from "../src/internal-maintenance";
 import { startMaintenanceCadences, type MaintenanceCadence } from "../src/maintenance-cadence";
-import { modalOrphanSweepMayHaveWork } from "../src/activities/sandbox-lease";
+import { modalOrphanSweepMayHaveWork } from "../src/activities/sandbox-lease/modal-orphans";
 import { browserDeadlineCheckpointTaskQueue } from "../src/browser-deadline-checkpoint-contract";
 import { sessionWorkflowWakeDispatchRequestedSignal } from "../src/workflows/workflow-wake";
 import { deferred, flushTelemetry, telemetryClock } from "./fixtures/telemetry-clock";

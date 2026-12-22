@@ -17,7 +17,7 @@ import { mergeResourceRefs } from "../../common";
 import { withFirstPartyTools } from "../../goals";
 import type { RunAgentTurnInput, TurnActivityServices as ActivityServices } from "../../types";
 import type { ClaimTurnOk } from "../claim";
-import type { UnavailableMcpConnector } from "../errors";
+import type { UnavailableMcpConnector } from "../errors/mcp-connectors";
 import { runtimeResourcesForTurn } from "../file-resources";
 import type { GovernanceModelOk } from "../governance-model";
 

@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import {
   RETAINED_PROCESS_BINDING_QUARANTINE_AFTER_ATTEMPTS,
   RETAINED_PROCESS_BINDING_QUARANTINE_RETRY_MS,
-  retainedProcessReconciliationDeferral,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/limits";
+import { retainedProcessReconciliationDeferral } from "../src/activities/sandbox-lease/retained-processes";
 
 const settings = { sandboxLeaseReaperPeriodMs: 30_000 };
 

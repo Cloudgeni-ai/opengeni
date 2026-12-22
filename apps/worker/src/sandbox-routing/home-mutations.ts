@@ -17,7 +17,7 @@ import {
   isInSandboxSupervisedProcess,
   resolveModalCheckpointProviderBindingForSession,
 } from "@opengeni/runtime";
-import { sandboxLeaseHolderIdForAttempt } from "../sandbox-resume";
+import { sandboxLeaseHolderIdForAttempt } from "../sandbox-resume/services";
 import type { RoutingWiringIds, RoutingWiringServices } from "./wiring";
 
 const retainWorkspaceProviderCommand = createProviderCommandRetainer(

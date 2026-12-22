@@ -8,8 +8,8 @@ import {
   isHomeSandboxTurnTransitionError,
   sandboxLifecycleTransitionDiagnostic,
   sandboxRouteTransitionCode,
-} from "../src/activities/agent-turn/errors";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+} from "../src/activities/agent-turn/errors/sandbox-failures";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   isLazySandboxProvisionRetryable,
   ORGANIZATION_SANDBOX_CAPACITY_RETRY_MS,

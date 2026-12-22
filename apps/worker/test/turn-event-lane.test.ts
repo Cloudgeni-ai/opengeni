@@ -10,7 +10,7 @@ import {
   publishStartupProgress,
   type TurnBackgroundEventPublisher,
   type TurnEventPublisher,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/events";
 import { withSandboxStartupPhases } from "../src/activities/agent-turn/sandbox-startup-phase";
 
 function gate() {

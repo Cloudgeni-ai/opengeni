@@ -1,5 +1,5 @@
 import { CodexStreamingTerminalError } from "@opengeni/codex";
-import { agentRunFailurePayload } from "../errors";
+import { agentRunFailurePayload } from "../errors/failure-payload";
 import type { CodexSubscriptionCoreTurn } from "../turn-context";
 import { findInCauseChain, hasErrorCodeInCauseChain } from "./error-causes";
 

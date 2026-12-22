@@ -1,4 +1,4 @@
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";

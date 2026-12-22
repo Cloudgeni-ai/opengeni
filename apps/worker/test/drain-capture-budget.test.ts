@@ -32,12 +32,10 @@ import * as workspaceArchives from "@opengeni/runtime/sandbox";
 import type { ObjectStorage } from "@opengeni/storage";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  SandboxProviderCaptureTimeoutError,
-  createSandboxLeaseActivities,
-  terminateProviderBox,
-  type TerminateBoxFn,
-} from "../src/activities/sandbox-lease";
+import { SandboxProviderCaptureTimeoutError } from "../src/activities/sandbox-lease/drain-capture";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { terminateProviderBox } from "../src/activities/sandbox-lease/provider-stop";
+import { type TerminateBoxFn } from "../src/activities/sandbox-lease/types";
 import type { ActivityServices } from "../src/activities/types";
 import * as dbModule from "@opengeni/db";
 import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";

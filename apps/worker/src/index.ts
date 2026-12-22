@@ -100,16 +100,18 @@ import {
 import { controlSignedEventBusOptions } from "./control-signing";
 import {
   initializeContextCompactionMetrics,
-  initializeKnowledgeIndexMetrics,
-  initializeWorkerOutcomeMetrics,
-  observabilityEventBusOptions,
   startContextCompactionPendingMonitor,
-  startSessionRecoveryMonitor,
+} from "./observability-metrics/compaction";
+import { initializeKnowledgeIndexMetrics } from "./observability-metrics/knowledge-index";
+import { initializeWorkerOutcomeMetrics } from "./observability-metrics/worker-outcomes";
+import { observabilityEventBusOptions } from "./observability-metrics/runtime-hooks";
+import { startSessionRecoveryMonitor } from "./observability-metrics/session-recovery";
+import {
   startTurnCapacityMonitor,
   type TurnTaskQueueStats,
   type TurnTaskQueueReadOptions,
   type TurnTaskQueueIdentity,
-} from "./observability-metrics";
+} from "./observability-metrics/turn-queue";
 import {
   configureBillingLegacyAccounts,
   resolveCatalogSettings,

@@ -12,7 +12,7 @@ import {
 } from "@opengeni/runtime";
 import { retainedImageWorkspaceQuotaBytes, type Settings } from "@opengeni/config";
 import type { RetainedSessionScreenshotKind } from "@opengeni/contracts";
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 import type { SharedActivityServices } from "../types";
 import {
   assertGeneratedImageHistoryRetained,
@@ -26,17 +26,21 @@ import {
 import {
   collectRetainedScreenshotReceipts,
   compactRetainedScreenshotRunState,
+} from "../retained-screenshots/run-state";
+import {
   materializeRetainedScreenshotHistory,
-  omitOlderHistoryImages,
   retainComputerScreenshot,
+  unavailableRetainedSessionImage,
+} from "../retained-screenshots/history";
+import { omitOlderHistoryImages } from "../retained-screenshots/history-omission";
+import {
   toolOutputContainsInlineImage,
   typedScreenshotFromToolOutput,
-  unavailableRetainedSessionImage,
   type RetainedImageReceipts,
-} from "../retained-screenshots";
+} from "../retained-screenshots/inline-images";
 import { objectStorageForSandboxDownloads } from "./file-resources";
 import { resolveShellPlacement } from "./shell-placement";
-import type { TurnEventPublisher } from "./model-usage";
+import type { TurnEventPublisher } from "./model-usage/events";
 
 export type NativeImageGenerationRetention = {
   providerId: string;

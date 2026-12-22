@@ -5,13 +5,13 @@ import type { XaiSubscriptionRequestContext } from "@opengeni/xai-subscription";
 import {
   modelRequestLifecycleMetricsFor,
   recordModelRequestPhase,
-  recordTurnStartupPhase,
-} from "../../../observability-metrics";
+} from "../../../observability-metrics/model-requests";
+import { recordTurnStartupPhase } from "../../../observability-metrics/turn-startup";
 import type { RunAgentTurnInput, TurnActivityServices as ActivityServices } from "../../types";
 import { type XaiTurnRequestContextOptions, xaiTurnRequestContext } from "../../xai-auth";
 import type { ClaimTurnOk } from "../claim";
-import { providerRecoveryCountAfterModelRequestPhase } from "../errors";
-import { logIncompleteModelRequest, publishModelRequestAudit } from "../model-usage";
+import { providerRecoveryCountAfterModelRequestPhase } from "../errors/provider-recovery";
+import { logIncompleteModelRequest, publishModelRequestAudit } from "../model-usage/events";
 import type { TurnStreamAttemptDeps } from "../stream-attempt";
 import type { CoreSubscriptionRequests } from "../subscription-core-requests";
 import type { EventingState } from "../turn-context";

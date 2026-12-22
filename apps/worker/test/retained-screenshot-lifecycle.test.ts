@@ -25,17 +25,17 @@ import {
   createRetainedScreenshotMaintenanceActivities,
   type RetainedScreenshotMaintenanceActivityOptions,
 } from "../src/activities/retained-screenshot-reaper";
+import { compactRetainedScreenshotHistory } from "../src/activities/retained-screenshots/run-state";
+import { inlineImagesFromToolResultItem } from "../src/activities/retained-screenshots/inline-images";
 import {
-  compactRetainedScreenshotHistory,
-  inlineImagesFromToolResultItem,
   materializeRetainedScreenshotHistory,
   RETAINED_SCREENSHOT_INCOMPLETE_READ_RETRY_DELAYS_MS,
   RETAINED_SCREENSHOT_READ_CONCURRENCY,
   retainComputerScreenshot,
   retainSessionScreenshot,
-  validateComputerScreenshot,
-} from "../src/activities/retained-screenshots";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+} from "../src/activities/retained-screenshots/history";
+import { validateComputerScreenshot } from "../src/activities/retained-screenshots/validation";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { RetainedAttachmentUnavailableError } from "../src/activities/retained-image-unavailable";
 import type { ActivityServices } from "../src/activities/types";
 

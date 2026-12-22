@@ -173,14 +173,14 @@ import { preemptSandboxTurnForDeadlineRotation } from "../src/activities/agent-t
 import {
   connectedMcpConnectors,
   unavailableMcpConnectorsForPolicy,
-} from "../src/activities/agent-turn/tool-environment";
+} from "../src/activities/agent-turn/tool-environment/policy";
 import { mcpAccountsNeedingReconnect } from "@opengeni/core";
 import {
   SandboxExecReadinessTimeoutError,
   SandboxProvisionStageError,
   SandboxSiblingWarmingTimeoutError,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+} from "../src/sandbox-resume/readiness";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import { startGitCredentialRenewalLoop } from "../src/activities/git-credential-renewal";
 import {
   attachPendingUpdatesBeforePreparingModelInput,

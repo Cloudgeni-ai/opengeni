@@ -19,11 +19,11 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import {
-  createScheduledTaskActivities,
   scheduledClockNextFireAt,
   scheduledFireNominalTime,
-} from "../src/activities/scheduled-tasks";
+} from "../src/activities/scheduled-tasks/occurrence";
 import type { ActivityServices } from "../src/activities/types";
 
 /**

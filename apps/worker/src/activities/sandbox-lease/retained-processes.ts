@@ -24,7 +24,7 @@ import { isExecSessionLostBanner, stripExecBanner } from "@opengeni/runtime/sand
 import {
   type RetainedProcessReconciliationOutcome,
   recordRetainedProcessReconciliation,
-} from "../../observability-metrics";
+} from "../../observability-metrics/retained-processes";
 import {
   warnRetainedProcessObservationFailure,
   warnRetainedProcessProofFailure,

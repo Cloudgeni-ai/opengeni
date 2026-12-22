@@ -11,7 +11,7 @@ import {
   workspaceTransferRemoveScript,
   workspaceTransferSettleScript,
 } from "@opengeni/runtime/sandbox";
-import { recordRetainedProcessReconciliation } from "../../observability-metrics";
+import { recordRetainedProcessReconciliation } from "../../observability-metrics/retained-processes";
 import type { ControlActivityServices as ActivityServices } from "../types";
 import { type RetainedProcessProbeSession, withRetainedProcessProbeTimeout } from "./probe-session";
 import type { WorkspaceTransferSettler } from "./types";

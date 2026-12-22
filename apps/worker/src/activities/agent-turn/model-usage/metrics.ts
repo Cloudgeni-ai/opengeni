@@ -26,9 +26,9 @@ import { randomUUID } from "node:crypto";
 import {
   recordModelResponseUsage,
   recordPromptCacheDiagnostics,
-} from "../../../observability-metrics";
+} from "../../../observability-metrics/model-usage";
 import type { TurnActivityServices as ActivityServices } from "../../types";
-import { safeErrorDiagnostic } from "../errors";
+import { safeErrorDiagnostic } from "../errors/diagnostics";
 import { modelMetricProductId, modelUsageSourceKey } from "./identity";
 import {
   type UnreportedUsageCalibration,

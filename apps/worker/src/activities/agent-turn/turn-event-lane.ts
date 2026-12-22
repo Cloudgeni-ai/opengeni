@@ -20,7 +20,7 @@
  * awaited append (the model-request audit at the latest), because fencing is
  * durable and every append checks it.
  */
-import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
+import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage/events";
 
 export type TurnEventLane = {
   /** Runs an awaited append after the background receipts issued before it. */

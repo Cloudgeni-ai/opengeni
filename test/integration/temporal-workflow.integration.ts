@@ -11,7 +11,7 @@ import {
 } from "../../apps/worker/src/concurrency";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 import { CAPACITY_WAIT_RUN_HISTORY_EVENTS } from "../../apps/worker/src/workflows/session";
-import { preClaimAdmissionFailure } from "../../apps/worker/src/activities/agent-turn/errors";
+import { preClaimAdmissionFailure } from "../../apps/worker/src/activities/agent-turn/errors/pre-claim";
 import { captureWhileIdle } from "../../apps/worker/src/activities/workspace-capture";
 import {
   addSessionSystemUpdate,
@@ -3473,7 +3473,7 @@ describe("Temporal workflow integration", () => {
   test("exhausted scheduled and event dispatches record failed runs and notify the owner once", async () => {
     const { createControlActivities } = await import("../../apps/worker/src/activities-control");
     const { createScheduledTaskActivities } =
-      await import("../../apps/worker/src/activities/scheduled-tasks");
+      await import("../../apps/worker/src/activities/scheduled-tasks/activities");
     const { reviewScheduledTaskBlockerInventory } =
       await import("../../apps/api/src/scheduled-task-blockers");
     const {

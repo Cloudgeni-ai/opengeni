@@ -34,14 +34,13 @@ import {
 } from "@opengeni/config";
 import { createRuntimeBatcher, currentActivityContext } from "../streaming";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
-import { maybePersistWarmWorkspaceSnapshot, type ResumedTurnSandbox } from "../../sandbox-resume";
-import {
-  recordCreditMicros,
-  runtimeMetricsHooksForObservability,
-} from "../../observability-metrics";
+import { maybePersistWarmWorkspaceSnapshot } from "../../sandbox-resume/workspace-snapshot";
+import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
+import { recordCreditMicros } from "../../observability-metrics/model-usage";
+import { runtimeMetricsHooksForObservability } from "../../observability-metrics/runtime-hooks";
 import { ChannelAPartialMutationError } from "@opengeni/runtime/sandbox";
 
-import { safeErrorDiagnostic } from "./errors";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 import {
   shouldStartPeriodicWorkspaceSnapshot,
   releaseTurnSandboxAfterWriterDrain,
