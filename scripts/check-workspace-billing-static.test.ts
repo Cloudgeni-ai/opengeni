@@ -15,7 +15,7 @@ async function findingsFor(file: string, source: string): Promise<Finding[]> {
 }
 
 describe("GitHub App webhook advertising guard", () => {
-  const manifestFile = "packages/github/src/index.ts";
+  const manifestFile = "packages/github/src/app-manifest.ts";
   const receiverPath = ["/v1", "webhooks", "github"].join("/");
   const manifest = `manifest.hook_attributes = { url: \`\${base}${receiverPath}\`, active: true };`;
   const baseVariable = `\${base}`;
