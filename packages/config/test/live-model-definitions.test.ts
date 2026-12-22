@@ -6,8 +6,10 @@ import {
   customModelDefinitionProblems,
   getSettings,
   modelDefinitionProblems,
+  modelCatalogStorageDocument,
   ModelDefinitionSchema,
   parseManagedModelsJson,
+  parseModelCatalogDocument,
   resolveTurnExecutionPolicyV1,
   validateModelCatalogSettings,
   withClaudeConnectionCatalog,
@@ -320,6 +322,30 @@ test("the deployment catalog carries definitions and refuses invalid ones", () =
     validateModelCatalogSettings(invalid, process.env, { refuseInvalidModelDefinitions: true }),
   ).toThrow(/Invalid live model definitions/u);
   expect(() => validateModelCatalogSettings(invalid)).not.toThrow();
+});
+
+test("a catalog is stored without an empty definitions map, so older releases still read it", () => {
+  const legacy = { schemaVersion: 1, builtInModels: ["gpt-5.6-sol"] };
+  const parsed = parseModelCatalogDocument(legacy);
+  expect(parsed.modelDefinitions).toEqual({});
+  const stored = modelCatalogStorageDocument(parsed);
+  // Releases before live definitions refuse any key they don't know.
+  expect(Object.keys(stored).sort()).toEqual([
+    "builtInModels",
+    "gatewayModels",
+    "modelNotes",
+    "openrouterModels",
+    "opperModels",
+    "registryProviders",
+    "schemaVersion",
+  ]);
+  expect(parseModelCatalogDocument(stored)).toEqual(parsed);
+
+  const defining = parseModelCatalogDocument({
+    ...legacy,
+    modelDefinitions: { "gpt-5.6-sol": { label: "Sol (live)" } },
+  });
+  expect(modelCatalogStorageDocument(defining)).toEqual(defining);
 });
 
 test("boot keeps running when a stored definition stops fitting a compiled profile", () => {

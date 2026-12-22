@@ -1984,6 +1984,43 @@ describe("custom model live definitions", () => {
       conversationSystemMessages: true,
     });
 
+    // A retry may send the same capabilities with their keys in another order.
+    const reversedKeys = (value: unknown): unknown =>
+      Array.isArray(value)
+        ? value.map(reversedKeys)
+        : value && typeof value === "object"
+          ? Object.fromEntries(
+              Object.entries(value)
+                .reverse()
+                .map(([key, item]) => [key, reversedKeys(item)]),
+            )
+          : value;
+    const capabilitiesBody = {
+      operationId: crypto.randomUUID(),
+      upstreamModelId: `${upstreamModelId}-capabilities`,
+      definition: { capabilities: resolved!.capabilities },
+    };
+    const withCapabilities = await request(
+      path,
+      { method: "POST", body: capabilitiesBody },
+      publicApp,
+    );
+    expect(withCapabilities.status).toBe(201);
+    const capabilitiesModel = await withCapabilities.json();
+    const reordered = await request(
+      path,
+      {
+        method: "POST",
+        body: {
+          ...capabilitiesBody,
+          definition: { capabilities: reversedKeys(resolved!.capabilities) },
+        },
+      },
+      publicApp,
+    );
+    expect(reordered.status).toBe(201);
+    expect((await reordered.json()).id).toBe(capabilitiesModel.id);
+
     const definitionPath = `${path}/${model.id}/definition`;
     const stale = await request(
       definitionPath,

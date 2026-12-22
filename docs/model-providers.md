@@ -1475,6 +1475,16 @@ window minus the output limit, so a new output limit alone doesn't move it.
   Bedrock multiplier). In database mode, update it with the version-checked
   `bun run model-catalog:upsert`; running processes read the new document
   without a restart.
+
+  Releases before live definitions refuse a catalog that has the
+  `modelDefinitions` key: database-mode API and worker readiness fails, and
+  code mode refuses to boot. The upsert stores the key only when it defines at
+  least one model, so an ordinary catalog update stays readable by them during
+  a rolling deploy or after a rollback. Once a deployment catalog defines
+  models, roll back past live definitions only after upserting it without
+  them (from the current release), and remove `modelDefinitions` from
+  `OPENGENI_MANAGED_MODELS_JSON` before running an older image. A Helm
+  rollback restores the older values with the older image.
 - **Organization and workspace custom models.** A custom model may carry its
   own `definition` (every field above except `pricing`):
   - create it with `definition` on
