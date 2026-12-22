@@ -926,16 +926,15 @@ function extensionWaitReason(
   installed: string | null,
   waitingBehind: string | undefined,
 ): string | null {
-  const upgrade = `extension ${requirement.extension} ${requirement.minimumVersion} or later`;
+  // The blocking file may need a newer version than this one does, so this
+  // notice names no version: the blocking file's own notice has the right one.
   if (waitingBehind) {
-    return (
-      `left unapplied behind ${waitingBehind}, which waits for ${upgrade}; ` +
-      "the first migration run after that upgrade applies both"
-    );
+    return `left unapplied behind ${waitingBehind}; see its notice for the blocking requirement`;
   }
   if (installed !== null && compareExtensionVersions(installed, requirement.minimumVersion) >= 0) {
     return null;
   }
+  const upgrade = `extension ${requirement.extension} ${requirement.minimumVersion} or later`;
   return (
     `left unapplied until ${upgrade} is installed (installed: ${installed ?? "none"}); ` +
     "the first migration run after that upgrade applies it"
@@ -960,7 +959,7 @@ interface ExtensionWaits {
  * reached, because an earlier pending file (a fresh database's baseline) may
  * install it.
  */
-function extensionWaits(
+export function extensionWaits(
   sources: ReadonlyMap<string, string>,
   installed: ReadonlyMap<string, string>,
 ): ExtensionWaits {

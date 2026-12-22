@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseBatchedBackfillMigration, parseConcurrentIndexMigration } from "../src/migrate";
+import {
+  extensionWaits,
+  parseBatchedBackfillMigration,
+  parseConcurrentIndexMigration,
+} from "../src/migrate";
 import { compareExtensionVersions, migrationExtensionRequirement } from "../src/migration-phases";
 import { analyzeMigrationDeploymentMode } from "../../../scripts/migration-deployment-mode";
 
@@ -84,6 +88,26 @@ describe("requires-extension", () => {
         `-- deployment-mode: maintenance\n${requirement}-- maintenance-justification: a probe file with a long enough reason to pass the justification check\nSELECT 1;\n`,
       ),
     ).toContain("invalid-extension-requirement");
+  });
+
+  test("a file waiting behind another names it, not its own version as the upgrade target", () => {
+    const guarded = (version: string) =>
+      `-- deployment-mode: rolling\n-- opengeni:requires-extension pg_trgm>=${version}\nSELECT 1;\n`;
+    const waits = extensionWaits(
+      new Map([
+        ["9001_needs_newer.sql", guarded("1.6")],
+        ["9002_needs_installed.sql", guarded("1.5")],
+      ]),
+      new Map([["pg_trgm", "1.5"]]),
+    );
+    expect([...waits.waiting.keys()]).toEqual(["9001_needs_newer.sql", "9002_needs_installed.sql"]);
+    // The blocking file's notice carries the version to upgrade to.
+    expect(waits.waiting.get("9001_needs_newer.sql")).toContain("pg_trgm 1.6 or later");
+    // The later file's own requirement is already met, so its notice must not
+    // offer 1.5 as what the earlier file waits for.
+    const behind = waits.waiting.get("9002_needs_installed.sql")!;
+    expect(behind).toContain("9001_needs_newer.sql");
+    expect(behind).not.toContain("1.5");
   });
 
   test("migration 2113 waits for pgvector 0.8.0", () => {
