@@ -501,7 +501,7 @@ async function main() {
   for await (const batch of passagesAt(corpusPath, (position) => relevantSet.has(position)))
     for (const passage of batch) relevantContent.set(passage.id, passage.text);
 
-  const responses = options.saveResponses ? Bun.file(options.saveResponses).writer() : null;
+  let responses: Bun.FileSink | null = null;
   const target = await openTarget(`knowledge-beir-${options.dataset}`, {}, options.timeoutMs);
   // Saves and indexing; searches use their own connections, which stop at the timeout.
   const client = createDb(target.appUrl, {
@@ -515,6 +515,8 @@ async function main() {
   const runs: ModeRun[] = [];
   const loads: Record<string, unknown>[] = [];
   try {
+    // Opened here so a path that cannot be written still releases the target.
+    responses = options.saveResponses ? Bun.file(options.saveResponses).writer() : null;
     const accountId = crypto.randomUUID();
     const workspaceId = crypto.randomUUID();
     await target.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Knowledge BEIR eval')`;
@@ -713,6 +715,8 @@ async function main() {
                 `${JSON.stringify({
                   dataset: options.dataset,
                   corpus: size,
+                  // Keyword search does not depend on the vector size.
+                  dimensions: mode === "keyword" ? null : dimensions,
                   mode,
                   query: id,
                   relevant: entries.flatMap((entry) => {
@@ -755,11 +759,14 @@ async function main() {
       }
     }
   } finally {
-    await responses?.end();
-    await searchClient.close();
-    await client.close();
-    await target.release();
-    cache.close();
+    try {
+      await responses?.end();
+    } finally {
+      await searchClient.close();
+      await client.close();
+      await target.release();
+      cache.close();
+    }
   }
 
   const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();

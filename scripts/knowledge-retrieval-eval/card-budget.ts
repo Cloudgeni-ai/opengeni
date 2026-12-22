@@ -23,7 +23,13 @@ import {
   projectKnowledgeToolResultForModel,
   type KnowledgeCardBudget,
 } from "../../packages/runtime/src/knowledge-model-projection";
-import { modelCardShownTexts, shownCharacters, type Range, type ShownText } from "./scoring";
+import {
+  contractShownTexts,
+  modelCardShownTexts,
+  shownCharacters,
+  type Range,
+  type ShownText,
+} from "./scoring";
 
 type Project = (
   identity: AttemptToolIdentity,
@@ -35,6 +41,8 @@ type Relevant = { entryId: string; content: string; range?: Range; answer?: stri
 type ResponseRecord = {
   dataset: string;
   corpus?: number;
+  /** The embedding size searched; absent or null where it does not apply (keyword). */
+  dimensions?: number | null;
   mode: string;
   query: string;
   relevant: Relevant[];
@@ -126,6 +134,19 @@ function coveredIn(range: Range, shown: readonly ShownText[]): number {
   return shownCharacters(clipped);
 }
 
+/**
+ * What one entry of a projected response shows. A projection can return the
+ * complete contract (the "complete response" row, or a response the projection
+ * left unchanged); its entries carry `revision`, and their excerpts and preview
+ * are placed by the contract's own offsets, the preview at the start.
+ */
+function shownTexts(content: string, card: { id?: string }): ShownText[] {
+  const revision = (card as { revision?: unknown }).revision;
+  return revision && typeof revision === "object"
+    ? contractShownTexts(content, card as Parameters<typeof contractShownTexts>[1])
+    : modelCardShownTexts(content, card);
+}
+
 type Row = {
   candidate: string;
   questions: number;
@@ -173,7 +194,7 @@ function evaluate(
       const card = cards.find((item) => item.id === relevant.entryId);
       if (!card) continue;
       found = true;
-      const shown = modelCardShownTexts(relevant.content, card);
+      const shown = shownTexts(relevant.content, card);
       unlocated += shown.filter((item) => item.range === null).length;
       const range = relevant.range ?? { start: 0, end: relevant.content.length };
       best = Math.max(best, coveredIn(range, shown) / Math.max(1, range.end - range.start));
@@ -221,7 +242,10 @@ for (const file of options.responses)
 
 const groups = new Map<string, ResponseRecord[]>();
 for (const record of records) {
-  const key = `${record.dataset}${record.corpus ? ` ${record.corpus}` : ""} ${record.mode}`;
+  // One group per embedding size: a query searched at three sizes is three runs.
+  const key = `${record.dataset}${record.corpus ? ` ${record.corpus}` : ""} ${record.mode}${
+    record.dimensions ? ` ${record.dimensions} dimensions` : ""
+  }`;
   groups.set(key, [...(groups.get(key) ?? []), record]);
 }
 

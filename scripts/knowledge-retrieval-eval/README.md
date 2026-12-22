@@ -473,6 +473,9 @@ bun scripts/knowledge-retrieval-eval/card-budget.ts --responses /tmp/synthetic.j
 
 Each line of a responses file is one search: its complete response and the relevant
 entries it returned (with the expected range and answer for the synthetic corpus).
+A BEIR line also records the embedding size it searched, and the script reports each
+dataset, corpus size, mode and embedding size as its own group, so a query searched at
+three sizes is never counted three times in one row.
 For every candidate the script reports, among the queries whose relevant entry is in
 the first `--page` results, how often the cards show at least half and all of the
 relevant text (the expected range, or the whole BEIR passage), and the size of the

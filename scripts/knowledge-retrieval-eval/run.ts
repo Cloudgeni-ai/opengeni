@@ -165,8 +165,10 @@ if (!shared)
     "The Knowledge retrieval eval needs a disposable PostgreSQL with pgvector: start Docker, or set OPENGENI_TEST_PG_URL or OPENGENI_TEST_PG_NATIVE=1 (see README.md).",
   );
 const client = createDb(shared.appUrl, { max: 4 });
-const responses = options.saveResponses ? Bun.file(options.saveResponses).writer() : null;
+let responses: Bun.FileSink | null = null;
 try {
+  // Opened here so a path that cannot be written still releases the database.
+  responses = options.saveResponses ? Bun.file(options.saveResponses).writer() : null;
   const accountId = crypto.randomUUID();
   const workspaceId = crypto.randomUUID();
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Knowledge retrieval eval')`;
@@ -353,7 +355,10 @@ try {
   console.log(report);
   console.error(`Wrote ${join(options.out, "report.md")} and results.json`);
 } finally {
-  await responses?.end();
-  await client.close();
-  await shared.release();
+  try {
+    await responses?.end();
+  } finally {
+    await client.close();
+    await shared.release();
+  }
 }
