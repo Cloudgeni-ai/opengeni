@@ -3545,6 +3545,44 @@ describe("GitHub event sources", () => {
     expect(kept[0]!.last_error.length).toBeGreaterThan(0);
   });
 
+  test("a failing metrics sink doesn't hold back deliveries the processor claimed", async () => {
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
+      intake: {
+        idlePollMs: 60_000,
+        observability: {
+          error: () => undefined,
+          warn: () => undefined,
+          incrementCounter: () => undefined,
+          setGauge: () => {
+            throw new Error("metrics sink down");
+          },
+        },
+      },
+    });
+    const installationId = installation();
+    await f.bind(installationId, [646]);
+    const { source } = await f.json(await f.addSource());
+    const id = crypto.randomUUID();
+    await shared.admin`
+      insert into github_webhook_intake (delivery_id, installation_id, event, body, received_at, available_at)
+      values (${id}, ${installationId}, 'pull_request',
+        convert_to(${pullRequestOpened(installationId, 646)}, 'UTF8'), now(), now())`;
+    const stop = f.intake!.start({ onVerified: async () => undefined });
+    try {
+      // Recorded at once, not after the 60 s idle poll.
+      await waitFor(
+        async () => {
+          const [row] = await shared.admin<{ count: number }[]>`
+            select count(*)::int as count from event_deliveries where source_id = ${source.id}`;
+          return row!.count === 1;
+        },
+        { timeoutMs: 10_000 },
+      );
+    } finally {
+      await stop();
+    }
+  });
+
   test("a kept delivery that fails is retried for as long as GitHub keeps deliveries, then given up", async () => {
     const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
       intake: { idlePollMs: 60_000 },

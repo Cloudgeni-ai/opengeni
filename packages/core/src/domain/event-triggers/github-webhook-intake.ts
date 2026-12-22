@@ -94,6 +94,11 @@ const RETRY_MAX_MS = 60 * 60_000;
 /** At most this many of one installation's deliveries per claim. */
 const PER_INSTALLATION = 4;
 const IDLE_POLL_MS = 15_000;
+/**
+ * After a claim that found deliveries, one that finds none looks again this
+ * soon: another replica may only have been holding the next ones.
+ */
+const RECHECK_MS = 1_000;
 /** After finding no table, look again this much later. */
 const UNAVAILABLE_MS = 60_000;
 const GAUGE_EVERY_MS = 30_000;
@@ -122,6 +127,12 @@ export function createGitHubWebhookIntake(
   let inline = 0;
   let unavailableUntil = 0;
   let wake: (() => void) | undefined;
+  /** A delivery was kept while the processor wasn't resting: don't rest next. */
+  let wakePending = false;
+  const nudge = () => {
+    if (wake) wake();
+    else wakePending = true;
+  };
   /** Bookkeeping of deliveries answered over budget, still recording. */
   const lateWork = new Set<Promise<unknown>>();
 
@@ -170,7 +181,7 @@ export function createGitHubWebhookIntake(
       const queued = await enqueue(webhook, 0);
       if (queued !== "unavailable") {
         count("queued");
-        wake?.();
+        nudge();
         return { outcome: "queued" };
       }
       return { outcome: "received", deliveries: await record() };
@@ -211,7 +222,7 @@ export function createGitHubWebhookIntake(
         () => finishGitHubWebhook(queueDb, deliveryId),
         (error: unknown) =>
           releaseGitHubWebhook(queueDb, { deliveryId, error: errorMessage(error) }).then(() =>
-            wake?.(),
+            nudge(),
           ),
       )
       .catch((error: unknown) =>
@@ -250,7 +261,9 @@ export function createGitHubWebhookIntake(
     let prunedAt = Date.now();
     /** Claimed deliveries no lane has taken yet. */
     const ready: QueuedGitHubWebhook[] = [];
-    let claiming: Promise<boolean> | undefined;
+    /** The claim in flight: how long to rest after it (0: it found some). */
+    let claiming: Promise<number> | undefined;
+    let productive = false;
     let idle: Promise<void> | undefined;
 
     const recordQueued = async (row: QueuedGitHubWebhook) => {
@@ -352,10 +365,14 @@ export function createGitHubWebhookIntake(
       }
     };
 
-    /** Until a delivery is kept (`wake`) or the idle poll; shared by the lanes. */
-    const rest = () =>
-      (idle ??= new Promise<void>((resolve) => {
-        const timer = setTimeout(done, idlePollMs);
+    /** Until a delivery is kept (`nudge`) or `ms` pass; shared by the lanes. */
+    const rest = (ms: number) => {
+      if (wakePending) {
+        wakePending = false;
+        return Promise.resolve();
+      }
+      return (idle ??= new Promise<void>((resolve) => {
+        const timer = setTimeout(done, ms);
         function done() {
           clearTimeout(timer);
           wake = undefined;
@@ -364,6 +381,7 @@ export function createGitHubWebhookIntake(
         }
         wake = done;
       }));
+    };
 
     /**
      * The next claimed delivery. When none is left, one lane claims more
@@ -377,20 +395,32 @@ export function createGitHubWebhookIntake(
         if (row || stopped) return row;
         claiming ??= (async () => {
           try {
-            const found = await claim();
-            await housekeeping();
-            return found;
-          } catch (error) {
-            observability?.error("GitHub webhook processor claim failed; it will retry", {
-              op: "github_webhook_intake",
-              error: errorMessage(error),
-            });
-            return false;
+            let found = false;
+            try {
+              found = await claim();
+            } catch (error) {
+              observability?.error("GitHub webhook processor claim failed; it will retry", {
+                op: "github_webhook_intake",
+                error: errorMessage(error),
+              });
+            }
+            try {
+              await housekeeping();
+            } catch (error) {
+              observability?.warn("GitHub webhook processor housekeeping failed", {
+                op: "github_webhook_intake",
+                error: errorMessage(error),
+              });
+            }
+            const restMs = found ? 0 : productive ? RECHECK_MS : idlePollMs;
+            productive = found;
+            return restMs;
           } finally {
             claiming = undefined;
           }
         })();
-        if (!(await claiming) && !stopped) await rest();
+        const restMs = await claiming;
+        if (restMs > 0 && !stopped && ready.length === 0) await rest(restMs);
       }
     };
 

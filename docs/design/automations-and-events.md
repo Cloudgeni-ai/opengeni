@@ -389,9 +389,8 @@ has.
     least 12 times, then it is kept with `dead_at` for 7 days. To record it,
     `update github_webhook_intake set dead_at = null, attempts = 0,
     available_at = now() where delivery_id = '<id>'` gives it to the
-    processor again; a redelivery from the App's settings also records it
-    (while GitHub waits, unless it lands in a burst), and the dead row then
-    stays until it expires. Its
+    processor again for at least 12 more tries (GitHub no longer keeps it to
+    redeliver). Its
     `last_error` says why it failed, and logs name it by `correlationId`.
     A delivery over budget goes on recording in its request and its
     row waits a minute first, so the processor takes it only if that
