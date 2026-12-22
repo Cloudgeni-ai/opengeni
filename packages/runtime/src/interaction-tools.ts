@@ -1261,6 +1261,8 @@ export type CreateInteractionAttemptToolsInput = {
   ephemeralBrowserContexts?: boolean;
 };
 
+type ResumedTabs = z.infer<typeof BrowserTargetListResponse>;
+
 /** The sessions on the placement this chat runs on now. One left on a
  * machine the chat has since moved away from is used only when named, as
  * computer_open and browser_open reuse. The person's own Chrome and an
@@ -1689,7 +1691,6 @@ export function createInteractionAttemptToolDefinitions(
   // reloaded pages the call's caller had not seen when it chose the call.
   let browserEventCount = 0;
   const resumeFailures = new WeakSet<Error>();
-  type ResumedTabs = z.infer<typeof BrowserTargetListResponse>;
   /** Resumes in flight, shared by concurrent calls on the same browser. */
   const resumesInFlight = new Map<string, Promise<ResumedTabs | null>>();
   /** Each browser's latest resume that may have reloaded its tabs, with the
