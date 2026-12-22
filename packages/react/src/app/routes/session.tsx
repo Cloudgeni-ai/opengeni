@@ -48,6 +48,7 @@ import {
   withApprovalTitle,
   type ApprovalTitles,
 } from "../lib/needs-you-approval";
+import { useSessionReadReceipt } from "../lib/session-read-receipt";
 import { appViewerKey } from "../lib/viewer-key";
 import { useWorkspaceMachines } from "../lib/use-workspace-machines";
 import {
@@ -964,14 +965,11 @@ export function SessionRoute({
     setConnectionState: setContextConnectionState,
     sessionEventFeedStore,
   } = sessionRouteAppState(placement, context, panelEventFeed, onSessionChange);
-  const acknowledgedProjectionRef = useRef<string | null>(null);
   const confirmedProjectionRef = useRef<string | null>(null);
-  const retriedProjectionRef = useRef<string | null>(null);
   const [foreground, setForeground] = useState(() => ({
     documentVisible: document.visibilityState === "visible",
     windowFocused: document.hasFocus(),
   }));
-  const [attentionRetryRevision, setAttentionRetryRevision] = useState(0);
   const reconciledSessionRead = useRef<{
     sessionId: string;
     revision: number;
@@ -1100,79 +1098,32 @@ export function SessionRoute({
     sessionId,
     workspaceId,
   ]);
-  const acknowledgementSessionId = session?.id ?? null;
-  const acknowledgementEligible = shouldAcknowledgeActiveSession({
-    activeSessionId: sessionId,
-    workspaceId,
-    session: routeUnreadProjection,
-    ...foreground,
-  });
-  // Same-value list/focus projections must not invalidate an in-flight retry.
-  useEffect(() => {
-    const projectionKey = activeReadProjectionKey;
-    if (
-      !acknowledgementSessionId ||
-      !projectionKey ||
-      acknowledgedProjectionRef.current === projectionKey ||
-      !acknowledgementEligible
-    ) {
-      return;
-    }
-    let active = true;
-    const acceptedTransition = captureWorkspaceInvocation(workspaceId);
-    if (!acceptedTransition) return;
-    acknowledgedProjectionRef.current = projectionKey;
-    void client
-      .updateSessionAttention(workspaceId, acknowledgementSessionId, {
-        unread: false,
-        acknowledgedThroughSequence: readThroughSequence,
-      })
-      .then((updated) => {
-        if (!ownsWorkspaceInvocation(workspaceId, acceptedTransition)) return;
-        confirmedProjectionRef.current = projectionKey;
-        // The rail owns separately polled page objects. Keep this exact
-        // frontier result there so a stale list poll cannot resurrect or
-        // prematurely clear the unread dot.
-        projectSessionAttention(updated);
-      })
-      .catch(() => {
-        // Retry one transient failure for this exact frontier. Keeping the
-        // receipt after the second failure prevents a permanent 4xx/5xx from
-        // becoming an unbounded request and log loop.
-        if (
-          active &&
-          ownsWorkspaceInvocation(workspaceId, acceptedTransition) &&
-          acknowledgedProjectionRef.current === projectionKey &&
-          retriedProjectionRef.current !== projectionKey
-        ) {
-          retriedProjectionRef.current = projectionKey;
-          acknowledgedProjectionRef.current = null;
-          setAttentionRetryRevision((revision) => revision + 1);
-          return;
-        }
-        // A transient failure must never resurrect a dot the user already
-        // cleared. Release the attempt receipt so a later focus/navigation
-        // can retry this exact frontier; a reload still reads durable truth
-        // if both attempts failed.
-        if (acknowledgedProjectionRef.current === projectionKey) {
-          acknowledgedProjectionRef.current = null;
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [
-    acknowledgementEligible,
-    acknowledgementSessionId,
-    attentionRetryRevision,
-    activeReadProjectionKey,
-    captureWorkspaceInvocation,
+  // The rail owns separately polled page objects. Keep this exact frontier
+  // result there so a stale list poll cannot resurrect or prematurely clear
+  // the unread dot.
+  const confirmSessionRead = useCallback(
+    (updated: Parameters<typeof projectSessionAttention>[0], frontier: string) => {
+      confirmedProjectionRef.current = frontier;
+      projectSessionAttention(updated);
+    },
+    [projectSessionAttention],
+  );
+  useSessionReadReceipt({
     client,
-    ownsWorkspaceInvocation,
-    projectSessionAttention,
-    readThroughSequence,
     workspaceId,
-  ]);
+    sessionId: session?.id ?? null,
+    frontier: activeReadProjectionKey,
+    throughSequence: readThroughSequence,
+    eligible: shouldAcknowledgeActiveSession({
+      activeSessionId: sessionId,
+      workspaceId,
+      session: routeUnreadProjection,
+      ...foreground,
+    }),
+    captureWorkspaceInvocation,
+    ownsWorkspaceInvocation,
+    onRead: confirmSessionRead,
+  });
   useEffect(() => {
     setContextConnectionState(connectionState);
   }, [connectionState, setContextConnectionState]);

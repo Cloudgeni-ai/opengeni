@@ -31,6 +31,7 @@ export default defineConfig({
     "src/composer.ts",
     "src/session.ts",
     "src/session-app.ts",
+    "src/session-list.ts",
     "src/connect.ts",
     "src/sites.ts",
     "src/native-previews.ts",

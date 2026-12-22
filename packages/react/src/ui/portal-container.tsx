@@ -35,7 +35,12 @@ export function usePortalContainer(): PortalTarget | null {
  * them, they keep the host's theme, and the host's layout never clips them.
  * Inside an app that already provides a container, that container is used.
  */
-export function StandaloneOverlayRoot(props: { source: HTMLElement | null; children?: ReactNode }) {
+export function StandaloneOverlayRoot(props: {
+  source: HTMLElement | null;
+  /** Scope classes the overlays need beside `og-root`. */
+  className?: string | undefined;
+  children?: ReactNode;
+}) {
   const enclosing = usePortalContainer();
   const style = usePortalTokenStyle(enclosing ? null : props.source);
   const [layer, setLayer] = useState<HTMLDivElement | null>(null);
@@ -45,7 +50,12 @@ export function StandaloneOverlayRoot(props: { source: HTMLElement | null; child
       {typeof document === "undefined"
         ? null
         : createPortal(
-            <div ref={setLayer} className="og-root" data-og-overlays="" style={style} />,
+            <div
+              ref={setLayer}
+              className={props.className ? `og-root ${props.className}` : "og-root"}
+              data-og-overlays=""
+              style={style}
+            />,
             document.body,
           )}
       <PortalContainerProvider container={layer}>{props.children}</PortalContainerProvider>

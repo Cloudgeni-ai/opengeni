@@ -70,6 +70,49 @@ test("memory navigation replaces its own query, never the page's", async () => {
 
 const ContainedPopoverPortal = containedPortal(Popover.Portal);
 
+test("a host that decides takes the person's navigations, and moves the embed itself", async () => {
+  const { opened, locations, options } = navigationOptions();
+  const asked: string[] = [];
+  const rendered = await renderHook(
+    () =>
+      useMemoryNavigation({
+        ...options,
+        onNavigate: (location) => void asked.push(location.pathname),
+        linkHref: (location) => `https://host.example/chat${location.pathname}`,
+      }),
+    undefined,
+  );
+  const { Link, page, useNavigate: useGo } = rendered.result.current;
+  let go: ReturnType<typeof useGo> | undefined;
+  function Links() {
+    go = useGo();
+    return (
+      <Link to="/workspaces/$workspaceId/sessions" params={{ workspaceId: "w1" }}>
+        Chats
+      </Link>
+    );
+  }
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  await act(async () => root.render(<Links />));
+  const link = container.querySelector("a")!;
+  expect(link.getAttribute("href")).toBe(`https://host.example/chat${SESSIONS}`);
+  await act(async () => link.click());
+  await act(async () => void go!({ to: `${SESSIONS}/s1` }));
+  expect(asked).toEqual([SESSIONS, `${SESSIONS}/s1`]);
+  expect(locations).toEqual([]);
+
+  // Pages outside the embed still open through the host.
+  await act(async () => void go!({ to: "/workspaces/w1/settings" }));
+  expect(opened).toEqual(["https://app.example.com/workspaces/w1/settings"]);
+  await actRun(() => page.assign(`${SESSIONS}/s2`));
+  expect(locations).toEqual([`${SESSIONS}/s2`]);
+  expect(asked).toHaveLength(2);
+  await act(async () => root.unmount());
+  container.remove();
+  await rendered.unmount();
+});
+
 test("overlays render inside their own app's container", async () => {
   const first = document.createElement("div");
   const second = document.createElement("div");

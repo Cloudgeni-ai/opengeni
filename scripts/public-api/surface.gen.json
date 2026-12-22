@@ -48219,6 +48219,10 @@
       "loadSessionFeedback": "value",
       "turnRatingsFromFeedback": "value"
     },
+    "@opengeni/react/session-list": {
+      "SessionListPanel": "value",
+      "SessionListPanelProps": "type"
+    },
     "@opengeni/react/session-list-model": {
       "applySessionPinToLists": "value",
       "compareSessionActivity": "value",
