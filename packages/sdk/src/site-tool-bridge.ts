@@ -615,11 +615,13 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
       if (decision.alwaysAllow) readinessChanged();
     } catch (error) {
       // Choosing an account was all this call needed.
-      if (!(
-        error instanceof OpenGeniApiError &&
-        error.status === 422 &&
-        /tool_does_not_require_human_approval/u.test(error.message + error.body)
-      ))
+      if (
+        !(
+          error instanceof OpenGeniApiError &&
+          error.status === 422 &&
+          /tool_does_not_require_human_approval/u.test(error.message + error.body)
+        )
+      )
         throw error;
       // "Always allow" still remembered the account chosen for this Site.
       if (decision.alwaysAllow) readinessChanged();
