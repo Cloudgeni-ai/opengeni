@@ -10,6 +10,8 @@ const COMMAND_READ_MAX_WAIT_SECONDS = 50;
 /** The least time one live refresh gets, so a read that asked for no wait
  * (or has under this left) still refreshes a machine that answers. */
 const MIN_REFRESH_BUDGET_MS = 5_000;
+/** How often the commands are refreshed while an API read is held. */
+const REFRESH_INTERVAL_MS = 1_000;
 
 /** A live refresh still going when its budget ran out. */
 const REFRESH_TIMED_OUT = Symbol("refresh timed out");
@@ -45,120 +47,228 @@ async function refreshWithin(
   }
 }
 
+type RefreshCommand = (commandId: string) => Promise<boolean>;
+
+/** The live refreshes of one read: whose output is known not to be fresh, and
+ * the one time bound they all share. */
+class CommandRefreshes {
+  private readonly failed = new Set<string>();
+  private readonly answered = new Set<string>();
+  /** The refresh under way: since when, and the commands it holds up. */
+  private pending: { since: number; commandIds: readonly string[] } | undefined;
+
+  constructor(
+    private readonly refresh: RefreshCommand,
+    /** The refreshes all end by the caller's deadline, or a few seconds in for
+     * a shorter wait, however many commands there are, so several slow ones
+     * cannot add up past it. */
+    private readonly deadline: number,
+    private readonly signal: AbortSignal | undefined,
+    /** A refresh without an answer for this long is an unanswered one. */
+    private readonly unansweredMs: number,
+  ) {}
+
+  /** Refreshes each command once. Returns those this turn owns, or `null`
+   * once the time ran out or `signal` aborted. */
+  async pass(
+    commandIds: readonly string[],
+    signal: AbortSignal | undefined = this.signal,
+  ): Promise<string[] | null> {
+    const owned: string[] = [];
+    for (const [index, commandId] of commandIds.entries()) {
+      this.pending = { since: Date.now(), commandIds: commandIds.slice(index) };
+      try {
+        const refreshed = await refreshWithin(
+          this.refresh,
+          commandId,
+          this.deadline - Date.now(),
+          signal,
+        );
+        if (refreshed === REFRESH_TIMED_OUT) {
+          for (const stale of this.heldUp()) this.failed.add(stale);
+          return null;
+        }
+        this.answered.add(commandId);
+        this.failed.delete(commandId);
+        if (refreshed) owned.push(commandId);
+      } catch (error) {
+        if (signal?.aborted || !isTransientRefreshFailure(error)) throw error;
+        // A failed live refresh must not hide durable output, which the API
+        // reauthorizes before it answers. Within the caller's own wait the next
+        // pass refreshes the same retained command again exactly like a quiet
+        // refresh; that is a read only, never a Start or stdin replay.
+        this.failed.add(commandId);
+        owned.push(commandId);
+      } finally {
+        this.pending = undefined;
+      }
+    }
+    return owned;
+  }
+
+  /** Refreshes the commands once a second until `over`, no more of them owned,
+   * or out of time: not again just before `until`, when the read ends anyway.
+   * Rejects when a refresh fails closed. */
+  async keepRefreshing(
+    commandIds: readonly string[],
+    until: number,
+    over: AbortSignal,
+  ): Promise<void> {
+    let owned: string[] | null = [...commandIds];
+    while (owned && owned.length > 0) {
+      await sleepUnless(over, REFRESH_INTERVAL_MS);
+      if (over.aborted || until - Date.now() < REFRESH_INTERVAL_MS / 2) return;
+      owned = await this.pass(owned, over);
+    }
+  }
+
+  /** The commands whose last refresh failed or is held up. */
+  unavailable(): ReadonlySet<string> {
+    return new Set([...this.failed, ...this.heldUp()]);
+  }
+
+  /** The commands the refresh under way leaves without fresh output: like after
+   * a transient failure, the retained output stands, marked as not fresh. The
+   * wait ending during a refresh says nothing about a machine that answered
+   * before; only a refresh unanswered for long does. */
+  private heldUp(): readonly string[] {
+    if (!this.pending) return [];
+    const { since, commandIds } = this.pending;
+    return Date.now() - since >= this.unansweredMs
+      ? commandIds
+      : commandIds.filter((commandId) => !this.answered.has(commandId));
+  }
+}
+
 /** First-party execution edge only. API reads authorize before provider access
- * and remain the sole terminal-observation authority. No background poller.
- * Like the API wait, it returns once the commands settle (all, or any for
- * `waitFor: "any"`), at the deadline, or when the API reports a yield; new
- * output alone does not end it. */
+ * and remain the sole terminal-observation authority. No background poller:
+ * the refreshes live exactly as long as this read.
+ *
+ * One API call holds the caller's whole wait, and the live refreshes run beside
+ * it. The API sees what a refresh recorded, reauthorizes every second, and
+ * answers once the commands settle (all, or any for `waitFor: "any"`), at the
+ * deadline, or on a yield; new output alone does not end it. Asking again every
+ * second instead would set up and authorize a whole request each time. */
 export async function executeCommandReadWithRefresh(input: {
   toolName: string;
   args: Record<string, unknown>;
   signal?: AbortSignal;
-  refresh: (commandId: string) => Promise<boolean>;
-  call: (args: Record<string, unknown>) => Promise<AttemptToolResult>;
+  refresh: RefreshCommand;
+  /** `signal` ends a held read whose refresh failed closed. */
+  call: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<AttemptToolResult>;
+  /** Whether a held read ended because its connection did. Such a read changed
+   * nothing and is asked again. */
+  connectionLost?: (error: unknown) => boolean;
   /** The least time the live refreshes get in all; tests shorten it. */
   minRefreshBudgetMs?: number;
 }): Promise<AttemptToolResult> {
+  const { args, signal } = input;
   const seconds =
-    input.args.waitSeconds ??
+    args.waitSeconds ??
     (input.toolName === "command_wait"
       ? COMMAND_WAIT_DEFAULT_SECONDS
       : COMMAND_READ_DEFAULT_SECONDS);
-  const multi = Array.isArray(input.args.commandIds);
+  const multi = Array.isArray(args.commandIds);
   if (
     (multi
-      ? !(input.args.commandIds as unknown[]).every((id) => typeof id === "string")
-      : typeof input.args.commandId !== "string") ||
+      ? !(args.commandIds as unknown[]).every((id) => typeof id === "string")
+      : typeof args.commandId !== "string") ||
     typeof seconds !== "number" ||
     !Number.isInteger(seconds) ||
     seconds < 0 ||
     seconds > COMMAND_READ_MAX_WAIT_SECONDS
   )
-    return await input.call(input.args);
-  const waitFor = input.args.waitFor === "any" ? "any" : "all";
+    return await input.call(args, signal);
+  const waitFor = args.waitFor === "any" ? "any" : "all";
   const started = Date.now();
   const deadline = started + seconds * 1000;
-  // The refreshes all end by the caller's deadline, or a few seconds in for a
-  // shorter wait: one bound for the whole read, however many commands it
-  // refreshes, so several slow refreshes cannot add up past it.
-  const refreshDeadline = Math.max(
-    deadline,
-    started + (input.minRefreshBudgetMs ?? MIN_REFRESH_BUDGET_MS),
+  const secondsLeft = () => Math.max(0, Math.round((deadline - Date.now()) / 1000));
+  const minRefreshBudgetMs = input.minRefreshBudgetMs ?? MIN_REFRESH_BUDGET_MS;
+  const refreshes = new CommandRefreshes(
+    input.refresh,
+    Math.max(deadline, started + minRefreshBudgetMs),
+    signal,
+    minRefreshBudgetMs,
   );
-  const finish = (
-    result: AttemptToolResult,
-    unavailable: ReadonlySet<string> = new Set(),
-    deadlineReached = false,
-  ) => finishReceipt(result, started, seconds, waitFor, unavailable, deadlineReached);
-  let result = await input.call({ ...input.args, waitSeconds: 0 });
+  const readNow = async () => await input.call({ ...args, waitSeconds: 0 }, signal);
+  const finish = (result: AttemptToolResult, deadlineReached = false) =>
+    finishReceipt(result, started, seconds, waitFor, refreshes.unavailable(), deadlineReached);
+
+  let result = await readNow();
   while (true) {
     const snapshot = commandSnapshot(result, waitFor);
-    if (!snapshot || snapshot.settled || snapshot.yielded || input.signal?.aborted)
-      return finish(result);
-    let refreshedOwner = false;
-    const unavailable = new Set<string>();
-    let outOfTime = false;
-    for (const [index, commandId] of snapshot.running.entries()) {
-      // Bounded by what is left of the read's refresh time, so an unanswering
-      // machine cannot stretch a 50-second wait to minutes.
-      try {
-        const refreshed = await refreshWithin(
-          input.refresh,
-          commandId,
-          refreshDeadline - Date.now(),
-          input.signal,
-        );
-        if (refreshed === REFRESH_TIMED_OUT) {
-          // Unanswered within the wait: like a transient failure, the retained
-          // output stands, marked as not fresh, as it does for the commands
-          // this pass did not get to.
-          refreshedOwner = true;
-          for (const skipped of snapshot.running.slice(index)) unavailable.add(skipped);
-          outOfTime = true;
-          break;
-        }
-        if (refreshed) refreshedOwner = true;
-      } catch (error) {
-        if (input.signal?.aborted || !isTransientRefreshFailure(error)) throw error;
-        // A failed live refresh must not hide durable output. The reread below
-        // reauthorizes rather than serving a cached receipt after authority
-        // changed. Within the caller's own wait, the next iteration refreshes
-        // the same retained command again exactly like a quiet refresh; that is
-        // a read only, never a Start or stdin replay.
-        refreshedOwner = true;
-        unavailable.add(commandId);
-      }
-    }
-    if (outOfTime) {
-      if (input.signal?.aborted) return finish(result, unavailable);
-      // The wait is spent: one last reread without waiting, which reauthorizes
+    if (!snapshot) return result;
+    if (snapshot.settled || snapshot.yielded || signal?.aborted) return finish(result);
+    const owned = await refreshes.pass(snapshot.running);
+    if (owned === null) {
+      // The wait is spent: one last read without waiting, which reauthorizes
       // and picks up anything the command recorded meanwhile.
-      const last = await input.call({ ...input.args, waitSeconds: 0 });
-      return finish(last, unavailable, true);
+      return signal?.aborted ? finish(result) : finish(await readNow(), true);
     }
-    if (!refreshedOwner) {
-      return finish(
-        await input.call({
-          ...input.args,
-          waitSeconds: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)),
-        }),
-      );
+    if (secondsLeft() === 0) return finish(await readNow(), true);
+    const heldAt = Date.now();
+    try {
+      result = await holdRead(input, secondsLeft(), deadline, refreshes, owned);
+    } catch (error) {
+      if (signal?.aborted || !input.connectionLost?.(error)) throw error;
+      result = await readNow();
     }
-    // One reread per refresh: the API's one-second wait checks for the finish
-    // before it sleeps, reauthorizes, and returns at once when the command
-    // settled; under a second before the deadline it reads without waiting.
-    result = await input.call({
-      ...input.args,
-      waitSeconds: deadline - Date.now() >= 1000 ? 1 : 0,
-    });
-    const refreshed = commandSnapshot(result, waitFor);
-    if (!refreshed) return result;
-    if (refreshed.settled || refreshed.yielded || input.signal?.aborted) {
-      return finish(result, unavailable);
+    const held = commandSnapshot(result, waitFor);
+    if (held && !held.settled && !held.yielded) {
+      if (secondsLeft() === 0) return finish(result, true);
+      // The wait ended early, as when the API process behind it is being
+      // replaced: hold the rest of it on another one, never in a burst.
+      await sleepUnless(signal, heldAt + REFRESH_INTERVAL_MS - Date.now());
     }
-    // Under a second left: that read was the last, not the start of a burst.
-    if (Date.now() >= deadline - 1000) return finish(result, unavailable, true);
   }
+}
+
+/** One API read that waits `waitSeconds` while the owned commands are
+ * refreshed. A refresh that fails closed ends it with that failure. */
+async function holdRead(
+  input: Pick<Parameters<typeof executeCommandReadWithRefresh>[0], "args" | "signal" | "call">,
+  waitSeconds: number,
+  /** When the caller's wait ends. The API waits whole seconds, so its read may
+   * end a little later; the refreshes do not. */
+  deadline: number,
+  refreshes: CommandRefreshes,
+  owned: readonly string[],
+): Promise<AttemptToolResult> {
+  const refused = new AbortController();
+  const over = new AbortController();
+  const holding = input.call(
+    { ...input.args, waitSeconds },
+    input.signal ? AbortSignal.any([input.signal, refused.signal]) : refused.signal,
+  );
+  const refreshing = refreshes.keepRefreshing(
+    owned,
+    Math.min(deadline, Date.now() + waitSeconds * 1000),
+    over.signal,
+  );
+  // Whichever is given up settles unobserved: never an unhandled rejection.
+  holding.catch(() => undefined);
+  refreshing.catch(() => undefined);
+  try {
+    return await Promise.race([holding, refreshing.then(() => holding)]);
+  } catch (error) {
+    refused.abort(error);
+    throw error;
+  } finally {
+    over.abort();
+  }
+}
+
+async function sleepUnless(signal: AbortSignal | undefined, ms: number): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
 }
 
 /** Fail closed for unknown faults, fencing, consent, and integrity errors.

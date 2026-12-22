@@ -502,28 +502,27 @@ export function registerMachineRoutes(app: Hono, deps: ApiRouteDeps): void {
     assertSelfhostedEnabled();
     const sessionId = c.req.param("sessionId");
     // Registered before the session route module, so its authorization
-    // middleware does not cover this path: an agent attempt must pass the
-    // core seam (including the 0426 agent-access scope) before it may repoint
-    // another session's compute.
-    if (grantHasAgentAttemptAuthority(grant)) {
-      try {
-        await requireSessionAuthorization(deps, grant, {
-          sessionId,
-          operation: "session.control",
-          surface: "http",
-        });
-      } catch (error) {
-        if (error instanceof SessionAuthorizationDeniedError) {
-          throw new HTTPException(404, { message: "session not found", cause: error });
-        }
-        if (error instanceof SessionAuthorizationUnavailableError) {
-          throw new HTTPException(503, {
-            message: "session authorization is unavailable",
-            cause: error,
-          });
-        }
-        throw error;
+    // middleware does not cover this path: every caller must pass the core
+    // seam (private-chat ownership, the host's policy and, for an agent
+    // attempt, the 0426 agent-access scope) before it may repoint the chat's
+    // compute.
+    try {
+      await requireSessionAuthorization(deps, grant, {
+        sessionId,
+        operation: "session.control",
+        surface: "http",
+      });
+    } catch (error) {
+      if (error instanceof SessionAuthorizationDeniedError) {
+        throw new HTTPException(404, { message: "session not found", cause: error });
       }
+      if (error instanceof SessionAuthorizationUnavailableError) {
+        throw new HTTPException(503, {
+          message: "session authorization is unavailable",
+          cause: error,
+        });
+      }
+      throw error;
     }
     const body = await parseRequestJson(c, SwapActiveSandboxRequest);
     // An agent moves its own chat for the person who started its turn, exactly

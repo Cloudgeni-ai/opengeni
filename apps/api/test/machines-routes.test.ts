@@ -719,6 +719,56 @@ describe("M10 GET /machines — dashboard list + states + metrics", () => {
     });
   }, 60_000);
 
+  // The route is registered before the session middleware, so it authorizes
+  // every caller itself: a person whom the host denies control of the chat is
+  // refused before the move.
+  test("a person's swap passes session authorization before the move", async () => {
+    if (!available) return;
+    const { accountId, workspaceId, session, enrollment, sandbox, bus } = await seed({
+      sandboxBackend: "none",
+    });
+    await admin`update enrollments set workspace_root = '/home/user/project'
+      where id = ${enrollment.id}`;
+    const asked: Array<{ operation: string; actor: unknown; target: unknown }> = [];
+    let allowed = false;
+    const app = appFor(bus, {
+      sessionAuthorization: {
+        authorizeSession: async ({ operation, actor, target }) => {
+          asked.push({ operation, actor, target });
+          return allowed ? { allowed: true } : { allowed: false, reason: "forbidden" };
+        },
+      },
+    });
+    const auth = `Bearer ${await bearer(accountId, workspaceId, ["sessions:control"])}`;
+    const swap = async () => {
+      const response = await app.request(
+        `/v1/workspaces/${workspaceId}/sessions/${session.id}/active-sandbox`,
+        {
+          method: "POST",
+          headers: { authorization: auth, "content-type": "application/json" },
+          body: JSON.stringify({ target: sandbox.id }),
+        },
+      );
+      return { status: response.status, body: (await response.json()) as unknown };
+    };
+    expect((await swap()).status).toBe(404);
+    expect(asked).toMatchObject([
+      {
+        operation: "session.control",
+        actor: { kind: "subject", subjectId: "user-m10" },
+        target: { sessionId: session.id },
+      },
+    ]);
+    const [unmoved] = await admin<Array<{ activeSandboxId: string | null }>>`
+      select active_sandbox_id as "activeSandboxId" from sessions where id = ${session.id}`;
+    expect(unmoved!.activeSandboxId).not.toBe(sandbox.id);
+    allowed = true;
+    expect(await swap()).toMatchObject({
+      status: 200,
+      body: { swapped: true, activeSandboxId: sandbox.id },
+    });
+  }, 60_000);
+
   test("a backend:none session exposes its machine fleet without a synthetic home", async () => {
     if (!available) return;
     const { accountId, workspaceId, session, sandbox, bus } = await seed({

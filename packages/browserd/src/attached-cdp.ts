@@ -1,484 +1,109 @@
+import { InteractionControllerError, InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { randomUUID } from "node:crypto";
+import { AttachedBrowserBridgeError } from "./attached-bridge";
 import {
-  InteractionControllerError,
-  InteractionDefiniteDriverError,
-  InteractionOutcomeUnknownDriverError,
-} from "@opengeni/interaction";
+  type AttachedBrowserBridgeTransport,
+  type AttachedTab,
+  type BridgeDebuggerEvent,
+  type EventListener,
+  attachmentScope,
+  debuggerHolders,
+  holderKey,
+} from "./attached-cdp/bridge";
 import {
-  AttachedBrowserBridgeClient,
-  AttachedBrowserBridgeError,
-  type AttachedBrowserBridgeOptions,
-} from "./attached-bridge";
+  type FoundDownload,
+  boundedInteger,
+  boundedString,
+  boundedTimeout,
+  boundedUrl,
+  eventKey,
+  listenerCount,
+  mayChangePageContent,
+  nestedSessionId,
+  parseDebuggerEvent,
+  parseFoundDownloads,
+  profileReconnectedError,
+  requireTab,
+  requireTabs,
+  requireTargetId,
+} from "./attached-cdp/events";
 import {
-  AgentBrowserDriver,
-  isBlankTabUrl,
-  PERMISSION_OPENED_TABS_ONLY,
-  type AgentBrowserDriverOptions,
-  type BrowserCdpConnection,
-  type BrowserCommandRunner,
-} from "./cdp-driver";
-import { MAX_CLOSED_BLANK_TABS, type AttachedTabLedger } from "./attached-tab-ledger";
+  EndedAttachmentRefusal,
+  attachRefusal,
+  chromeDetachedDuringCommand,
+  chromeFrameRefusal,
+  chromeNotAttached,
+  chromeProtocolRefusal,
+  closeTabFailure,
+  commandFrameRefusal,
+  mapBridgeError,
+} from "./attached-cdp/refusals";
+import {
+  attachedChromePageRestriction,
+  restrictedPageError,
+} from "./attached-cdp/restricted-pages";
+import {
+  ATTACHED_SITE_PERMISSIONS,
+  SITE_PERMISSIONS_OUTDATED,
+  SITE_PERMISSION_TAB_CHANGED,
+  SITE_PERMISSION_UNSUPPORTED,
+  sitePermissionRefusal,
+} from "./attached-cdp/site-permissions";
+import { requireRecord } from "./attached-cdp/values";
 import {
   CdpCommandTimeoutError,
+  type CdpEvent,
   CdpProtocolError,
   CdpSessionDetachedError,
   CdpTransportError,
-  type CdpEvent,
 } from "./cdp";
+import type { BrowserCdpConnection, BrowserCommandRunner } from "./cdp-driver/types";
 
 const POLL_INTERVAL_MS = 50;
+
 // A connection nobody has used for a while (an open session waiting for its
 // next instruction) polls slowly: each poll is a native-messaging round trip
 // into the person's browser. Polling stays fast while a command or event wait
 // is running, any new one wakes an idle wait at once, and flushes still wait
 // for the next batch, so actions never see the slower interval.
 const POLL_IDLE_INTERVAL_MS = 1_000;
+
 const POLL_ACTIVE_WINDOW_MS = 2_000;
+
 const POLL_LIMIT = 1_000;
+
 // Bound on waiting for events the extension already holds to reach listeners.
 // Polling normally delivers them within one interval; this only stops a
 // stalled bridge from holding an action open.
 const EVENT_FLUSH_LIMIT_MS = 1_000;
+
 const MAX_EVENT_LISTENERS = 16_384;
+
 // Chrome reports the debugger detach that ends a refused navigation on its own
 // event stream, usually just before or after the failed command's reply.
 const REFUSED_NAVIGATION_DETACH_WAIT_MS = 1_000;
+
 // A page command's deadline when its caller sets none, as on a direct CDP
 // connection: a page that stops answering (a dialog it opened before the
 // debugger attached blocks it) must fail the command, not hold it forever.
 const PAGE_COMMAND_TIMEOUT_MS = 30_000;
-// A live page answers attaching in well under a second; one that has not
-// answered after this is blocked or hung.
-const ATTACH_TIMEOUT_MS = 10_000;
+
 // Retry bounds while the event stream is re-established after it broke.
 const RESYNC_RETRY_MIN_MS = 100;
+
 const RESYNC_RETRY_MAX_MS = 5_000;
+
 // A tab's download events name the download but not the file Chrome saved;
 // the extension finds that in Chrome's download list. A download is looked up
 // among those of its address started shortly before its event arrived, and
 // Chrome may list it as complete a moment after reporting it complete.
 const DOWNLOAD_START_SLACK_MS = 5_000;
+
 const DOWNLOAD_FIND_ATTEMPTS = 10;
+
 const DOWNLOAD_FIND_RETRY_MS = 200;
+
 const MAX_TRACKED_DOWNLOADS = 1_000;
-// The site permissions Chrome lets an extension set, by the descriptor names
-// `Browser.setPermission` carries, as the extension's `permissions.set` names
-// them. The others it cannot set.
-const ATTACHED_SITE_PERMISSIONS = new Map([
-  ["camera", "camera"],
-  ["microphone", "microphone"],
-  ["geolocation", "geolocation"],
-  ["notifications", "notifications"],
-]);
-const SITE_PERMISSION_UNSUPPORTED =
-  "In the person's own Chrome, only camera, microphone, geolocation and notifications permissions can be set.";
-const SITE_PERMISSIONS_OUTDATED =
-  "The browser extension in the person's Chrome is too old to set site permissions; Chrome updates it on its own.";
-const SITE_PERMISSION_CONSENT_REQUIRED =
-  "The person must allow site permissions once in their Chrome first. A tab asking them to is open there; ask them to allow it, then try again.";
-const SITE_PERMISSION_CONSENT_DECLINED =
-  "The person has not allowed site permissions in their Chrome. Ask them to allow it in the browser extension's popup, then try again.";
-const SITE_PERMISSION_TAB_CHANGED =
-  "The tab left this site before the permission was set; observe the tab again.";
-const SITE_PERMISSION_UNSUPPORTED_SITE =
-  "In the person's own Chrome, permissions can be set only for http and https sites with a plain host name or IP address.";
-const SITE_PERMISSION_LIMIT_REACHED =
-  "Agents have already set 1,000 site permissions in the person's Chrome; set ones no longer needed back to prompt, or ask the person to remove some in the extension's popup.";
-const SITE_PERMISSION_REFUSED =
-  "The browser extension in the person's Chrome refused this permission request; nothing was set.";
-
-/** What the agent is told when the extension does not set a permission.
- * Anything else (Chrome's own refusal, a lost connection) is reported as for
- * any other command. */
-function sitePermissionRefusal(error: AttachedBrowserBridgeError): Error {
-  // The extension could not read the request: nothing reached Chrome.
-  if (error.code === "invalid_request")
-    return new InteractionDefiniteDriverError("invalid_action", SITE_PERMISSION_REFUSED);
-  if (error.code !== "driver_rejected") return error;
-  switch (error.extensionCode) {
-    case "consent_required":
-      return new InteractionDefiniteDriverError(
-        "permission_denied",
-        SITE_PERMISSION_CONSENT_REQUIRED,
-      );
-    case "consent_declined":
-      return new InteractionDefiniteDriverError(
-        "permission_denied",
-        SITE_PERMISSION_CONSENT_DECLINED,
-      );
-    case "not_opened_by_agent":
-      return new InteractionDefiniteDriverError("permission_denied", PERMISSION_OPENED_TABS_ONLY);
-    case "tab_changed":
-      return new InteractionDefiniteDriverError(
-        "document_stale",
-        SITE_PERMISSION_TAB_CHANGED,
-        true,
-      );
-    case "unsupported_site":
-      return new InteractionDefiniteDriverError("unsupported", SITE_PERMISSION_UNSUPPORTED_SITE);
-    case "limit_reached":
-      return new InteractionDefiniteDriverError("invalid_action", SITE_PERMISSION_LIMIT_REACHED);
-    default:
-      return error;
-  }
-}
-
-const EXTENSION_RESTRICTED_SCHEMES = [
-  "about:",
-  "chrome:",
-  "chrome-extension:",
-  "devtools:",
-  "edge:",
-  "view-source:",
-] as const;
-
-/** Chrome's limit on which pages an extension may control, mirrored from the
- * extension's tab policy (a parity test keeps the two identical). Checking it
- * before a tab is created or navigated means a refused page never strands a
- * tab or takes the user's tab out of control. */
-export function attachedChromePageRestriction(url: string): string | null {
-  const lower = url.toLowerCase();
-  if (EXTENSION_RESTRICTED_SCHEMES.some((scheme) => lower.startsWith(scheme))) {
-    return "Chrome does not permit extensions to control this browser page";
-  }
-  if (
-    lower.startsWith("https://chromewebstore.google.com/") ||
-    lower.startsWith("https://chrome.google.com/webstore/")
-  ) {
-    return "Chrome does not permit extensions to control the Chrome Web Store";
-  }
-  return null;
-}
-
-function restrictedPageError(reason: string): InteractionDefiniteDriverError {
-  return new InteractionDefiniteDriverError(
-    "unsupported",
-    `${reason}; the connected browser cannot open it`,
-  );
-}
-
-const MAX_TAB_URL_LENGTH = 65_536;
-
-type AttachedTab = {
-  id: string;
-  title: string;
-  url: string | null;
-  active: boolean;
-  controllable: boolean;
-  /** Null when the extension does not say. */
-  windowId: number | null;
-  /** Whether Chrome unloaded the tab's page to save memory. */
-  discarded: boolean;
-};
-
-type BridgeDebuggerEvent = {
-  sequence: number;
-  tabId: string;
-  sessionId: string | null;
-  method: string;
-  params: Record<string, unknown>;
-};
-
-type EventListener = (event: CdpEvent) => void;
-
-export type AttachedBrowserBridgeTransport = Pick<AttachedBrowserBridgeClient, "request" | "close">;
-
-/** Opens one bridge connection to an attached browser profile. Tests
- * substitute a bridge to a fixture browser. */
-export type AttachedBrowserBridgeConnector = (
-  options: AttachedBrowserBridgeOptions,
-) => Promise<AttachedBrowserBridgeTransport & { readonly closed?: boolean }>;
-
-export const connectAttachedBrowserBridge: AttachedBrowserBridgeConnector = async (options) =>
-  await AttachedBrowserBridgeClient.connect(options);
-
-/**
- * Chrome keeps one debugger attachment per tab for the extension, whichever
- * session asked for it, and detaching it ends it for every session. Each
- * connection in this process records the tabs it holds here, so releasing a
- * tab detaches Chrome's debugger only once no other session still holds it.
- * Keyed by browser profile connection (device and connection generation).
- * Controllers of other workspaces run in processes of their own; the agent,
- * which relays every controller's requests, does the same across them.
- */
-const debuggerHolders = new Map<string, Set<AttachedChromeCdpConnection>>();
-
-function holderKey(scope: string, tabId: string): string {
-  return `${scope}\u0000${tabId}`;
-}
-
-function attachmentScope(deviceId: string, connectionGeneration: string): string {
-  return `${deviceId}\u0000${connectionGeneration}`;
-}
-
-/** Whether a live session in this process holds Chrome's debugger on a tab. */
-export function attachedDebuggerHeld(
-  deviceId: string,
-  connectionGeneration: string,
-  tabId: string,
-): boolean {
-  const holders = debuggerHolders.get(
-    holderKey(attachmentScope(deviceId, connectionGeneration), tabId),
-  );
-  return holders !== undefined && holders.size > 0;
-}
-
-/** One owner-local bridge connection that outlives a lost socket. A request
- * in flight when the socket closed still fails, since its effect is unknown;
- * the next request reconnects under the same profile fence. A profile that
- * reconnected under a new generation is refused by that fence. */
-export class ReconnectingAttachedBridge implements AttachedBrowserBridgeTransport {
-  private client: Promise<AttachedBrowserBridgeTransport & { readonly closed?: boolean }> | null;
-  private stopped = false;
-
-  private constructor(
-    private readonly options: AttachedBrowserBridgeOptions,
-    first: AttachedBrowserBridgeTransport & { readonly closed?: boolean },
-    private readonly connector: AttachedBrowserBridgeConnector,
-  ) {
-    this.client = Promise.resolve(first);
-  }
-
-  static async connect(
-    options: AttachedBrowserBridgeOptions,
-    connector: AttachedBrowserBridgeConnector = connectAttachedBrowserBridge,
-  ): Promise<ReconnectingAttachedBridge> {
-    return new ReconnectingAttachedBridge(options, await connector(options), connector);
-  }
-
-  async request<T = unknown>(
-    payload: Readonly<Record<string, unknown>>,
-    options: { timeoutMs?: number } = {},
-  ): Promise<T> {
-    if (this.stopped)
-      throw new AttachedBrowserBridgeError(
-        "transport_failed",
-        "attached browser bridge closed by browserd",
-        true,
-      );
-    const pending = (this.client ??= this.connector(this.options));
-    let client: AttachedBrowserBridgeTransport & { readonly closed?: boolean };
-    try {
-      client = await pending;
-    } catch (error) {
-      if (this.client === pending) this.client = null;
-      throw error;
-    }
-    // Closed while reconnecting: nothing may be dispatched after close.
-    if (this.stopped) {
-      client.close();
-      throw new AttachedBrowserBridgeError(
-        "transport_failed",
-        "attached browser bridge closed by browserd",
-        true,
-      );
-    }
-    try {
-      return await client.request<T>(payload, options);
-    } catch (error) {
-      if (client.closed && this.client === pending) this.client = null;
-      throw error;
-    }
-  }
-
-  close(): void {
-    this.stopped = true;
-    const pending = this.client;
-    this.client = null;
-    void pending?.then(
-      (client) => client.close(),
-      () => undefined,
-    );
-  }
-}
-
-export type AttachedChromeDriverOptions = AttachedBrowserBridgeOptions & {
-  browserName: string;
-  browserVersion: string;
-  connectBridge?: AttachedBrowserBridgeConnector;
-  /** Debugger attachments an earlier runtime of the session left in Chrome;
-   * this connection releases them as its own. */
-  inheritedAttachments?: readonly string[];
-  /** Called whenever the tabs this connection holds Chrome's debugger on change. */
-  onAttachmentsChange?: (tabs: readonly string[]) => void;
-};
-
-/** Build the runner + CDP transport consumed by the existing semantic browser
- * driver. Browserd therefore keeps one action/observation implementation for
- * managed Chromium and attached Chrome; only lifecycle and transport differ. */
-export async function createAttachedChromeTransport(options: AttachedChromeDriverOptions): Promise<{
-  runner: BrowserCommandRunner;
-  connection: AttachedChromeCdpConnection;
-}> {
-  const bridge = await ReconnectingAttachedBridge.connect(
-    {
-      deviceId: options.deviceId,
-      connectionGeneration: options.connectionGeneration,
-      ...(options.authorityFile ? { authorityFile: options.authorityFile } : {}),
-      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    },
-    options.connectBridge,
-  );
-  const connection = new AttachedChromeCdpConnection(bridge, {
-    browserName: options.browserName,
-    browserVersion: options.browserVersion,
-    attachments: {
-      deviceId: options.deviceId,
-      connectionGeneration: options.connectionGeneration,
-      ...(options.inheritedAttachments ? { inherited: options.inheritedAttachments } : {}),
-      ...(options.onAttachmentsChange ? { onChange: options.onAttachmentsChange } : {}),
-    },
-  });
-  return {
-    connection,
-    runner: new AttachedChromeRunner(bridge, connection),
-  };
-}
-
-/** The semantic driver for one session on an attached Chrome transport. */
-export function createAttachedChromeDriver(
-  session: { browserSessionId: string; controllerGeneration: string },
-  transport: { runner: BrowserCommandRunner; connection: AttachedChromeCdpConnection },
-  resolveWorkspaceFiles?: (
-    operationId: string,
-    workspaceFileIds: readonly string[],
-  ) => Promise<readonly string[]>,
-  downloadEvents?: AgentBrowserDriverOptions["downloadEvents"],
-  ownedTabs: NonNullable<AgentBrowserDriverOptions["ownedTabs"]> = {},
-): AgentBrowserDriver {
-  return new AgentBrowserDriver({
-    browserSessionId: session.browserSessionId,
-    controllerGeneration: session.controllerGeneration,
-    runner: transport.runner,
-    targetLifecycle: "cdp",
-    // The browser is the person's own: whatever ends this runtime closes the
-    // tabs the session opened and left blank, unless another session is
-    // using one of them now.
-    ownedTabs: {
-      inUseElsewhere: (tabId) => transport.connection.debuggerHeldElsewhere(tabId),
-      ...ownedTabs,
-    },
-    connect: async () => transport.connection,
-    engine: "chrome",
-    // Permissions go through the extension (see setSitePermission), which
-    // sets only some of them and only once the person allowed it to, and
-    // only in a tab this session opened: every other tab is the person's.
-    permissionControl: "opened_tabs",
-    // Agent tabs open in the background so the user's foreground stays
-    // theirs; focus emulation keeps them rendering and taking input.
-    focusEmulation: true,
-    // A dialog a page opened before Chrome's debugger attached blocks it and
-    // can be neither read nor answered: a tab whose page does not answer says
-    // so quickly, and handle_dialog dismiss hides the tab for a moment, which
-    // makes Chrome close it.
-    attachTimeoutMs: ATTACH_TIMEOUT_MS,
-    personDialogs: {
-      inFront: async (tabId) => await transport.connection.tabInFront(tabId),
-      hideForAMoment: async (tabId) => await transport.connection.hideTabForAMoment(tabId),
-    },
-    ...(resolveWorkspaceFiles ? { resolveWorkspaceFiles } : {}),
-    // Chrome saves downloads in the person's own downloads folder; the
-    // session keeps a copy of each one its tabs start.
-    ...(downloadEvents ? { downloadEvents, downloadsSavedByPerson: true } : {}),
-  });
-}
-
-/**
- * Clean up after a session runtime that went away without doing so itself (a
- * crashed controller, or a cleanup that could not reach the browser): close
- * the tabs it opened that are still blank and release the debugger
- * attachments it held. A tab that shows a page, or that a live session in
- * this process holds, stays. A tab Chrome reports without an address yet
- * (just created, or still loading) is neither: it stays recorded for a later
- * sweep. Returns the record to keep; it is settled when nothing is left to
- * do. A profile that reconnected under another generation
- * can no longer be addressed with these tab ids, so its record settles as is.
- * Any other failure throws, for a later retry.
- */
-export async function settleAttachedTabLedger(
-  ledger: AttachedTabLedger,
-  connectBridge: AttachedBrowserBridgeConnector,
-  now: number,
-): Promise<AttachedTabLedger> {
-  const unaddressable: AttachedTabLedger = {
-    ...ledger,
-    settled: true,
-    createdTabs: [],
-    attachedTabs: [],
-    updatedAt: now,
-  };
-  const fenced = (error: unknown) =>
-    error instanceof AttachedBrowserBridgeError && error.code === "fenced";
-  let bridge: AttachedBrowserBridgeTransport;
-  try {
-    bridge = await connectBridge({
-      deviceId: ledger.deviceId,
-      connectionGeneration: ledger.connectionGeneration,
-      ...(ledger.authorityFile ? { authorityFile: ledger.authorityFile } : {}),
-    });
-  } catch (error) {
-    if (fenced(error)) return unaddressable;
-    throw error;
-  }
-  const held = (tabId: string) =>
-    attachedDebuggerHeld(ledger.deviceId, ledger.connectionGeneration, tabId);
-  try {
-    const listed = await bridge.request<{ tabs: unknown }>({ type: "tabs.list" });
-    const tabs = new Map(requireTabs(listed.tabs).map((tab) => [tab.id, tab]));
-    let settled = true;
-    const createdTabs: string[] = [];
-    const closedBlankTabs = [...ledger.closedBlankTabs];
-    const closed = new Set<string>();
-    for (const tabId of ledger.createdTabs) {
-      const tab = tabs.get(tabId);
-      if (!tab) continue;
-      if (tab.url === null) {
-        // Whether it ends up blank or showing a page is not known yet.
-        createdTabs.push(tabId);
-        settled = false;
-        continue;
-      }
-      if (!isBlankTabUrl(tab.url) || held(tabId)) {
-        createdTabs.push(tabId);
-        continue;
-      }
-      try {
-        // Closing a tab also ends Chrome's debugger attachment to it.
-        await bridge.request({ type: "tabs.close", tabId });
-        closed.add(tabId);
-        closedBlankTabs.push(tabId);
-      } catch (error) {
-        if (fenced(error)) throw error;
-        createdTabs.push(tabId);
-        settled = false;
-      }
-    }
-    const attachedTabs: string[] = [];
-    for (const tabId of ledger.attachedTabs) {
-      if (!tabs.has(tabId) || closed.has(tabId) || held(tabId)) continue;
-      try {
-        await bridge.request({ type: "debugger.detach", tabId });
-      } catch (error) {
-        if (fenced(error)) throw error;
-        attachedTabs.push(tabId);
-        settled = false;
-      }
-    }
-    return {
-      ...ledger,
-      settled,
-      createdTabs,
-      attachedTabs,
-      closedBlankTabs: [...new Set(closedBlankTabs)].slice(-MAX_CLOSED_BLANK_TABS),
-      updatedAt: now,
-    };
-  } catch (error) {
-    if (fenced(error)) return unaddressable;
-    throw error;
-  } finally {
-    bridge.close();
-  }
-}
 
 export class AttachedChromeRunner implements BrowserCommandRunner {
   async terminate(): Promise<void> {
@@ -1606,61 +1231,6 @@ export class AttachedChromeCdpConnection implements BrowserCdpConnection {
   }
 }
 
-/** The profile's extension reconnected under a new connection generation, so
- * this session's tab attachments and event stream belong to a connection that
- * no longer exists. Retrying cannot help; a new session binds the new one. */
-function profileReconnectedError(): InteractionControllerError {
-  return new InteractionControllerError(
-    "resource_unavailable",
-    "The browser profile reconnected to Opengeni, so this browser session can no longer control it; open a new browser session",
-    false,
-  );
-}
-
-function parseDebuggerEvent(value: unknown): BridgeDebuggerEvent {
-  const record = requireRecord(value, "debugger event");
-  return {
-    sequence: boundedInteger(record.sequence, 1, Number.MAX_SAFE_INTEGER, "event sequence"),
-    tabId: requireTargetId(record.tabId),
-    sessionId:
-      record.sessionId === null
-        ? null
-        : boundedString(record.sessionId, 1, 512, "debugger session id"),
-    method: boundedString(record.method, 3, 256, "debugger event method"),
-    params: requireRecord(record.params, "debugger event parameters"),
-  };
-}
-
-function requireTabs(value: unknown): AttachedTab[] {
-  if (!Array.isArray(value) || value.length > 100_000) {
-    throw new CdpTransportError("attached Chrome returned an invalid tab list");
-  }
-  return value.map(requireTab);
-}
-
-function requireTab(value: unknown): AttachedTab {
-  const tab = requireRecord(value, "attached Chrome tab");
-  return {
-    id: requireTargetId(tab.id),
-    title: boundedString(tab.title, 0, 8_192, "tab title"),
-    url: tabUrl(tab.url),
-    active: requireBoolean(tab.active, "tab active state"),
-    controllable: requireBoolean(tab.controllable, "tab controllability"),
-    windowId: Number.isSafeInteger(tab.windowId) ? (tab.windowId as number) : null,
-    discarded: tab.discarded === true,
-  };
-}
-
-/** A tab's address as Chrome reports it, or null when it reports none yet.
- * One tab's unusual address never fails a listing or a session's start:
- * Chrome reports a tab it has just created, or one still loading, with an
- * empty address, and a page's own address (a large data: URL) can be far
- * longer than anything we need to read of it. */
-function tabUrl(value: unknown): string | null {
-  if (typeof value !== "string" || value.length === 0) return null;
-  return value.length > MAX_TAB_URL_LENGTH ? value.slice(0, MAX_TAB_URL_LENGTH) : value;
-}
-
 /** A bridge reply waited for no longer than the caller allowed, whichever
  * bridge carries it. The command may still arrive or finish in Chrome. */
 async function withinTimeout<T>(reply: Promise<T>, timeoutMs: number | undefined): Promise<T> {
@@ -1681,324 +1251,6 @@ async function withinTimeout<T>(reply: Promise<T>, timeoutMs: number | undefined
     clearTimeout(timer);
     reply.catch(() => undefined);
   }
-}
-
-function mapBridgeError(method: string, error: unknown, sessionId?: string): Error {
-  if (error instanceof InteractionControllerError) return error;
-  if (error instanceof InteractionDefiniteDriverError) return error;
-  if (error instanceof InteractionOutcomeUnknownDriverError) return error;
-  if (
-    error instanceof CdpProtocolError ||
-    error instanceof CdpTransportError ||
-    error instanceof CdpSessionDetachedError
-  )
-    return error;
-  if (error instanceof AttachedBrowserBridgeError) {
-    if (error.code === "timeout" && sessionId) return new CdpCommandTimeoutError(method, sessionId);
-    if (error.code === "fenced") return profileReconnectedError();
-    if (error.code === "debugger_unavailable")
-      return new InteractionControllerError(
-        "resource_unavailable",
-        "Browser tab debugging unavailable; observe the tab again",
-        true,
-      );
-    if (error.code === "invalid_request")
-      return new CdpProtocolError(method, -32_601, error.message);
-    if (error.code !== "driver_rejected") return new CdpTransportError(error.message);
-    const refusal = chromeProtocolRefusal(error);
-    return refusal
-      ? new CdpProtocolError(method, refusal.code, refusal.message)
-      : new CdpProtocolError(method, -32_000, error.message);
-  }
-  return new CdpTransportError(error instanceof Error ? error.message : "attached Chrome failed");
-}
-
-/** Why closing a tab failed. Chrome names a tab that is already gone; a
- * connection that ended before the extension answered leaves the close
- * unknown, since the extension may have closed the tab first. */
-function closeTabFailure(error: unknown): unknown {
-  if (!(error instanceof AttachedBrowserBridgeError)) return error;
-  if (error.code === "driver_rejected" && /^No tab with id\b/u.test(error.message.trim()))
-    return new InteractionDefiniteDriverError("target_not_found", "browser target does not exist");
-  if (
-    error.code === "resource_unavailable" ||
-    error.code === "transport_failed" ||
-    error.code === "bridge_failed" ||
-    error.code === "timeout"
-  )
-    return new InteractionOutcomeUnknownDriverError(
-      "outcome_unknown",
-      "The browser profile's connection ended while closing this tab, so whether it closed is unknown; list the tabs again once the profile is connected",
-      false,
-    );
-  return error;
-}
-
-// Chrome's refusal to debug a tab while it holds another extension's page,
-// as older extensions relay it unchanged.
-const OTHER_EXTENSION_FRAME_REFUSAL = "chrome-extension://";
-const ATTACH_REFUSAL_REASON_MAX_BYTES = 300;
-
-/** Why Chrome or the extension would not let this session debug a tab. A
- * refusal is the reply to this attach, so nothing is left in flight, and it
- * stays the same until the page or the browser changes: report it as a
- * definite failure that says what to do, never as a read to retry. */
-function attachRefusal(error: unknown): unknown {
-  if (!(error instanceof AttachedBrowserBridgeError) || error.code !== "driver_rejected")
-    return error;
-  const reason = error.message.trim();
-  // chrome.debugger reports a gone tab as "No tab with given id 7." and
-  // chrome.tabs as "No tab with id: 7.".
-  if (/^No (?:tab|target) with (?:given )?id\b/u.test(reason))
-    return new InteractionDefiniteDriverError("target_not_found", "browser target does not exist");
-  // Another debugger (DevTools, or a second attach racing this one) can let
-  // go of the tab, so this one is worth retrying, unlike other refusals.
-  if (/^Another debugger is already attached\b/u.test(reason))
-    return new InteractionControllerError(
-      "operation_conflict",
-      "Another debugger is attached to this tab, so the Opengeni Browser extension cannot " +
-        "control it right now. Try again in a moment; if it keeps happening, close DevTools " +
-        "for this tab or use another tab",
-      true,
-    );
-  // The extension's own explanation (for example, a password manager that
-  // keeps adding its frame) already says what to do.
-  if (error.extensionCode === "tab_unavailable" && reason.length > 0)
-    return new InteractionControllerError(
-      "resource_unavailable",
-      boundedReason(reason, 1_024),
-      false,
-    );
-  if (reason.includes(OTHER_EXTENSION_FRAME_REFUSAL)) return otherExtensionFrameError();
-  return new InteractionControllerError(
-    "resource_unavailable",
-    `Chrome would not let the Opengeni Browser extension control this tab (${boundedReason(
-      reason || "no reason given",
-      ATTACH_REFUSAL_REASON_MAX_BYTES,
-    )}); retrying will not help until that changes. Use another tab or a managed browser`,
-    false,
-  );
-}
-
-function otherExtensionFrameError(): InteractionControllerError {
-  return new InteractionControllerError(
-    "resource_unavailable",
-    "Another browser extension has added its own frame to this page (password managers do " +
-      "this for their inline menu), and Chrome does not let the Opengeni Browser extension " +
-      "control a tab while it has one. Update the Opengeni Browser extension, turn off that " +
-      "extension's inline menu for this site, or use a managed browser",
-    false,
-  );
-}
-
-/** Chrome can keep a tab attached while it holds another extension's page as
- * a frame (it attached while the frame was still loading), but then refuses
- * every command with the same words as a refused attach, without running it.
- * The extension removes such frames and sends the command again; when it
- * could not (or is older), the tab stays refused until the page changes.
- * Null for any other failure. */
-function commandFrameRefusal(error: unknown): InteractionControllerError | null {
-  if (!(error instanceof AttachedBrowserBridgeError) || error.code !== "driver_rejected")
-    return null;
-  const reason = error.message.trim();
-  if (error.extensionCode === "tab_unavailable" && reason.length > 0)
-    return new InteractionControllerError(
-      "resource_unavailable",
-      boundedReason(reason, 1_024),
-      false,
-    );
-  return chromeFrameRefusal(error) ? otherExtensionFrameError() : null;
-}
-
-/** Chrome's own refusal of a command because of another extension's frame,
- * as relayed by an extension that did not (or could not) remove it. */
-function chromeFrameRefusal(error: unknown): boolean {
-  return (
-    error instanceof AttachedBrowserBridgeError &&
-    error.code === "driver_rejected" &&
-    error.extensionCode !== "tab_unavailable" &&
-    error.message.trim().startsWith(`Cannot access a ${OTHER_EXTENSION_FRAME_REFUSAL}`)
-  );
-}
-
-/** At most `maxBytes` UTF-8 bytes of `text`, cut on a code point, with an
- * ellipsis when cut. */
-function boundedReason(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text) <= maxBytes) return text;
-  let kept = "";
-  let bytes = 0;
-  const limit = maxBytes - Buffer.byteLength("…");
-  for (const character of text) {
-    const size = Buffer.byteLength(character);
-    if (bytes + size > limit) break;
-    kept += character;
-    bytes += size;
-  }
-  return `${kept}…`;
-}
-
-/** chrome.debugger rejects the commands it was still handling when Chrome
- * ended the tab's attachment with exactly this message. */
-function chromeDetachedDuringCommand(error: unknown): boolean {
-  return (
-    error instanceof AttachedBrowserBridgeError &&
-    error.code === "driver_rejected" &&
-    error.message.trim() === "Detached while handling command."
-  );
-}
-
-/** chrome.debugger refuses a command for a tab it is not attached to with
- * "Debugger is not attached to the tab with id: 7.", without sending it. */
-function chromeNotAttached(error: unknown): boolean {
-  return (
-    error instanceof AttachedBrowserBridgeError &&
-    error.code === "driver_rejected" &&
-    /^Debugger is not attached to the \w+ with id\b/u.test(error.message.trim())
-  );
-}
-
-/** A command Chrome refused because the attachment it was sent on had already
- * ended; carried from the bridge call to where the session is ended. */
-class EndedAttachmentRefusal extends Error {}
-
-/** chrome.debugger rejects a command the browser refused with the protocol's
- * own error object serialized as the message, for example
- * {"code":-32000,"message":"Not allowed"}. Unwrap it so attached Chrome
- * reports the same protocol errors as a direct CDP connection. */
-export function chromeProtocolRefusal(error: unknown): { code: number; message: string } | null {
-  if (!(error instanceof AttachedBrowserBridgeError) || error.code !== "driver_rejected")
-    return null;
-  const text = error.message.trim();
-  if (!text.startsWith("{")) return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (!Number.isSafeInteger(record.code) || typeof record.message !== "string") return null;
-  return { code: record.code as number, message: record.message };
-}
-
-function nestedSessionId(sessionId: string): string | undefined {
-  return sessionId.startsWith("attached:") ? undefined : sessionId;
-}
-
-// Only audited read/setup commands may survive without an uncertain-effect
-// fence. Unknown methods are conservative: a late queued command must never
-// run underneath a replacement attachment to the same tab.
-const READ_ONLY_TAB_METHODS = new Set([
-  "Accessibility.disable",
-  "Accessibility.enable",
-  "Accessibility.getFullAXTree",
-  "Accessibility.getPartialAXTree",
-  "DOM.enable",
-  "DOM.describeNode",
-  "DOM.getBoxModel",
-  "DOM.getDocument",
-  "DOM.querySelectorAll",
-  "DOM.resolveNode",
-  "Emulation.clearDeviceMetricsOverride",
-  "DOMSnapshot.captureSnapshot",
-  "Emulation.setFocusEmulationEnabled",
-  "Inspector.enable",
-  "Log.enable",
-  "Network.enable",
-  "Page.captureScreenshot",
-  "Page.createIsolatedWorld",
-  "Page.enable",
-  "Page.getFrameTree",
-  "Page.getLayoutMetrics",
-  "Page.getNavigationHistory",
-  "Runtime.enable",
-  "Runtime.getProperties",
-  "Runtime.releaseObject",
-  "Runtime.releaseObjectGroup",
-]);
-
-function mayChangePageContent(method: string): boolean {
-  return !READ_ONLY_TAB_METHODS.has(method);
-}
-
-type FoundDownload = { id: number; filePath: string; sizeBytes: number };
-
-function parseFoundDownloads(value: unknown): FoundDownload[] {
-  if (!Array.isArray(value))
-    throw new CdpTransportError("attached Chrome listed downloads invalidly");
-  return value.map((entry) => {
-    const record = requireRecord(entry, "found download");
-    const { id, filePath, sizeBytes } = record;
-    if (
-      typeof id !== "number" ||
-      !Number.isSafeInteger(id) ||
-      typeof filePath !== "string" ||
-      filePath.length === 0 ||
-      filePath.length > 32_768 ||
-      typeof sizeBytes !== "number" ||
-      !Number.isSafeInteger(sizeBytes) ||
-      sizeBytes < 0
-    ) {
-      throw new CdpTransportError("attached Chrome listed a download invalidly");
-    }
-    return { id, filePath, sizeBytes };
-  });
-}
-
-function eventKey(method: string, sessionId: string | null): string {
-  return `${sessionId ?? ""}\0${method}`;
-}
-
-function listenerCount(listeners: Map<string, Set<EventListener>>): number {
-  let count = 0;
-  for (const values of listeners.values()) count += values.size;
-  return count;
-}
-
-function requireTargetId(value: unknown): string {
-  const id = boundedString(value, 1, 32, "browser target id");
-  if (!/^[1-9][0-9]*$/u.test(id)) throw new CdpTransportError("browser target id is invalid");
-  return id;
-}
-
-function boundedUrl(value: unknown): string {
-  const url = boundedString(value, 1, 16_384, "browser URL");
-  try {
-    return new URL(url).href;
-  } catch {
-    throw new CdpTransportError("browser URL must be absolute");
-  }
-}
-
-function boundedString(value: unknown, minimum: number, maximum: number, label: string): string {
-  if (typeof value !== "string" || value.length < minimum || value.length > maximum) {
-    throw new CdpTransportError(`${label} is invalid`);
-  }
-  return value;
-}
-
-function boundedInteger(value: unknown, minimum: number, maximum: number, label: string): number {
-  if (!Number.isSafeInteger(value) || (value as number) < minimum || (value as number) > maximum) {
-    throw new CdpTransportError(`${label} is invalid`);
-  }
-  return value as number;
-}
-
-function boundedTimeout(value: number): number {
-  return boundedInteger(value, 1, 10 * 60_000, "CDP timeout");
-}
-
-function requireBoolean(value: unknown, label: string): boolean {
-  if (typeof value !== "boolean") throw new CdpTransportError(`${label} is invalid`);
-  return value;
-}
-
-function requireRecord(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new CdpTransportError(`${label} must be an object`);
-  }
-  return value as Record<string, unknown>;
 }
 
 /** A page command's result, or CdpCommandTimeoutError once its deadline

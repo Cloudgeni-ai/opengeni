@@ -1333,3 +1333,81 @@ test("a reduced save names the left-out folders; an ordinary shutdown says nothi
     }),
   ]);
 });
+
+describe("text streamed without a message id whose completion names it", () => {
+  const answers = (events: SessionEvent[]) =>
+    buildTimeline(englishText, events).flatMap((item) =>
+      item.kind === "agent-message" ? [{ text: item.text, streaming: item.streaming }] : [],
+    );
+  const streamed = [
+    event(1, "turn.started"),
+    event(2, "agent.message.delta", { text: "All " }),
+    event(3, "agent.message.delta", { text: "good" }),
+  ];
+
+  test("shows the answer once from its completion on", () => {
+    const completed = [
+      ...streamed,
+      event(4, "agent.message.completed", {
+        messageId: "answer",
+        phase: "final_answer",
+        text: "All good now",
+      }),
+    ];
+    const once = [{ text: "All good now", streaming: false }];
+    expect(answers(completed)).toEqual(once);
+    expect(answers([...completed, event(5, "turn.completed", { output: "All good now" })])).toEqual(
+      once,
+    );
+  });
+
+  test("still finds it after a tool call", () => {
+    expect(
+      answers([
+        ...streamed,
+        event(4, "agent.toolCall.created", { id: "search", name: "web_search", arguments: {} }),
+        event(5, "agent.message.completed", { messageId: "answer", text: "All good" }),
+      ]),
+    ).toEqual([{ text: "All good", streaming: false }]);
+  });
+
+  test("keeps every message of a turn apart, also when two say the same", () => {
+    const note = { messageId: "note", phase: "commentary", text: "All good" };
+    const events = [
+      ...streamed,
+      event(4, "agent.message.completed", note),
+      event(5, "agent.message.delta", { text: "All good" }),
+      event(6, "agent.message.completed", { ...note, messageId: "answer", phase: "final_answer" }),
+      event(7, "agent.message.completed", { messageId: "unstreamed", text: "All good again" }),
+    ];
+    expect(answers(events).map((answer) => answer.text)).toEqual([
+      "All good",
+      "All good",
+      "All good again",
+    ]);
+  });
+
+  test("never takes over different text, a named message or another turn's text", () => {
+    expect(
+      answers([
+        ...streamed,
+        event(4, "agent.message.completed", { messageId: "other", text: "Something else" }),
+      ]).map((answer) => answer.text),
+    ).toEqual(["All good", "Something else"]);
+    expect(
+      answers([
+        event(1, "turn.started"),
+        event(2, "agent.message.delta", { messageId: "first", text: "All" }),
+        event(3, "agent.message.completed", { messageId: "second", text: "All good" }),
+      ]).map((answer) => answer.text),
+    ).toEqual(["All", "All good"]);
+    expect(
+      answers([
+        ...streamed,
+        event(4, "turn.superseded", { reason: "steer" }),
+        event(5, "turn.started", {}, "turn-2"),
+        event(6, "agent.message.completed", { messageId: "next", text: "All good" }, "turn-2"),
+      ]).map((answer) => answer.text),
+    ).toEqual(["All good", "All good"]);
+  });
+});

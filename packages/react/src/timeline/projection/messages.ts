@@ -242,6 +242,7 @@ export function onAgentMessageDelta(
   timeline.items.push(item);
   timeline.unsettledStreamedMessages.add(item);
   if (messageKey) timeline.identifiedMessages.set(messageKey, item);
+  else timeline.unidentifiedStreamedMessages.set(turnId, item);
   rememberAgentResponse(timeline, turnId, item, false);
 }
 
@@ -257,6 +258,18 @@ export function onAgentMessageCompleted(
   const messageId = stringValue(payload.messageId);
   const messageKey = messageId ? JSON.stringify([turnId, messageId]) : null;
   const phase = assistantMessagePhase(payload.phase);
+  // A completion that names its message for the first time settles the
+  // unnamed text it continues; otherwise the answer would show twice.
+  const unidentified = timeline.unidentifiedStreamedMessages.get(turnId);
+  if (
+    messageKey &&
+    !timeline.identifiedMessages.has(messageKey) &&
+    unidentified &&
+    timeline.unsettledStreamedMessages.has(unidentified) &&
+    text.startsWith(unidentified.text)
+  ) {
+    timeline.identifiedMessages.set(messageKey, unidentified);
+  }
   // Reconcile the most recent same-turn agent message — even when
   // activity (tool calls, reasoning) landed after its deltas — so the
   // completed text never duplicates the streamed one.
