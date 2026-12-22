@@ -28,7 +28,7 @@ import {
 } from "@opengeni/db";
 import { type EventBus, publishDurableSessionEvents } from "@opengeni/events";
 import { HTTPException } from "hono/http-exception";
-import { requirePermission } from "../../access";
+import { requirePermission } from "../../access/index";
 import type { ApiRouteDeps } from "../../dependencies";
 import {
   grantHasAgentAttemptAuthority,

@@ -3,7 +3,8 @@ import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createDb, createSession, getSession } from "@opengeni/db";
-import { acceptSessionUserMessageWithOutcome, setSessionUnattended } from "../src/domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions/accept-message";
+import { setSessionUnattended } from "../src/domain/sessions/profile";
 
 // A person who writes in a chat an automation started ends its unattended
 // default; an explicit choice (create option, the chat's switch, a task's

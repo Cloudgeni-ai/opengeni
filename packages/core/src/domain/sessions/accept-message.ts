@@ -52,7 +52,7 @@ import { recordUserMessageAccepted } from "../../product-usage-metrics";
 import { requireSessionAuthorization } from "../../session-authorization";
 import { requireSessionUsageLimitAllows } from "../../session-usage-limits";
 import { resolveTurnSurface } from "../../turn-surface";
-import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import { reportOmittedConnectionAccounts } from "../connections-needing-reconnect";
 import {
   fileOwnerContextForAccess,

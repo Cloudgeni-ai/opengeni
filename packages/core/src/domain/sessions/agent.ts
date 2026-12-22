@@ -36,7 +36,7 @@ import {
   legacySessionAgentCapabilities,
   withAgentConfigHttpErrors,
 } from "../agent-config-resolution";
-import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import { availableToolRefs, withWorkspaceDefaultMcpTools } from "../resources";
 import { workspaceSessionToolPolicyDefaultServerIdsFor } from "../session-tool-policy";
 import { withFirstPartyTools } from "./first-party-tools";

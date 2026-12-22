@@ -7,7 +7,7 @@ import type {
 import { HTTPException } from "hono/http-exception";
 import { personalConnectionDelegationSourceForGrant } from "../personal-connection-delegations";
 import { scheduledTaskTimeZoneName, scheduledTaskTimeZoneProblem } from "../scheduled-task-clock";
-import { creationInitiatorForGrant } from "../sessions";
+import { creationInitiatorForGrant } from "../sessions/initiator";
 
 /**
  * An organization/workspace API key or the deployment's configured key is a

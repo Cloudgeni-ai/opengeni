@@ -54,7 +54,7 @@ import { requirePersonalWorkspaceOpenToNewWork } from "../../application/organiz
 import { resolveTurnBillingOrigin } from "../../billing-origin";
 import type { ObjectStorageDependency } from "../../dependencies";
 import { currentSiteSessionOrigin, withSiteOriginMetadata } from "../../site-session-origin";
-import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import {
   validateScheduledTaskEvents,
   writeScheduledTaskEvents,
@@ -82,11 +82,9 @@ import {
   workspaceRunCreatorPermissions,
 } from "../scheduled-task-run-as";
 import { withPersonCreatorLabel } from "../session-creator-label";
-import {
-  type FrozenCreationInitiator,
-  resolveFirstPartyMcpToolsForCreate,
-  settingsWithSessionMcpServerMetadata,
-} from "../sessions";
+import { type FrozenCreationInitiator } from "../sessions/initiator";
+import { resolveFirstPartyMcpToolsForCreate } from "../sessions/first-party-tools";
+import { settingsWithSessionMcpServerMetadata } from "../sessions/mcp-servers";
 import {
   type ScheduledTaskSlackChannelVerifier,
   validateScheduledTaskSlackChannel,

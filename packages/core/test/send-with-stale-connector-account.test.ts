@@ -22,7 +22,7 @@ import { getHumanComposerDraft, saveHumanComposerDraft } from "../src/applicatio
 import { connectionNeedsReauthNoticeKey } from "../src/domain/connections-needing-reconnect";
 import { listOwnConnectionAccountsForGrant } from "../src/domain/personal-connection-delegations";
 import { resolveContinuedConnectionAccounts } from "../src/domain/session-connection-accounts";
-import { createSessionForRequest } from "../src/domain/sessions";
+import { createSessionForRequest } from "../src/domain/sessions/create";
 
 /*
  * Regression: a chat left open keeps the account list it loaded when it

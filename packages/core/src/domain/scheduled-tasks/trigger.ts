@@ -16,7 +16,7 @@ import { isDeveloperSetupGrant } from "../../access";
 import { fundedBillingOrigin, resolveTurnBillingOrigin } from "../../billing-origin";
 import type { SessionWorkflowClient } from "../../dependencies";
 import { assertOwnerlessRunsWithinMemberAllowance } from "../scheduled-task-run-as";
-import { creationInitiatorForGrant } from "../sessions";
+import { creationInitiatorForGrant } from "../sessions/initiator";
 import { assertScheduledTaskMutationOwner } from "./task-authority";
 
 export const SCHEDULED_TASK_PAUSED_TRIGGER_MESSAGE =

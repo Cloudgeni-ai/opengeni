@@ -135,7 +135,7 @@ import {
   resolveAgentPersonalGitHubRepositoryResources,
 } from "../agent-personal-github-resources";
 import { agentSetupChatPermissions } from "../agent-setups";
-import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import { reportOmittedConnectionAccounts } from "../connections-needing-reconnect";
 import { externalCreationMetadata } from "../external-creation-attribution";
 import {

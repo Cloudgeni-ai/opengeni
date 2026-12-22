@@ -35,7 +35,7 @@ import type { AccessGrantAuthorization } from "../../access";
 import { prepareExternalLinkTaskAdmission } from "../../application/external-link-work-admission";
 import type { ObjectStorageDependency } from "../../dependencies";
 import { SITE_ORIGIN_METADATA_KEY, withSiteOriginMetadata } from "../../site-session-origin";
-import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import {
   rearmScheduledTaskEventsOnResume,
   scheduledTaskFinishedOnce,
@@ -67,8 +67,8 @@ import {
 import {
   assertWorkspaceModelPolicyAllows,
   canonicalConfiguredModel,
-  settingsWithSessionMcpServerMetadata,
-} from "../sessions";
+} from "../sessions/model-policy";
+import { settingsWithSessionMcpServerMetadata } from "../sessions/mcp-servers";
 import {
   type ScheduledTaskSlackChannelVerifier,
   validateScheduledTaskSlackChannel,

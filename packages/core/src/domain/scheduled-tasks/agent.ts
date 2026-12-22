@@ -39,7 +39,7 @@ import {
   agentPersonalGitHubRepositoryServices,
   resolveAgentPersonalGitHubRepositoryResources,
 } from "../agent-personal-github-resources";
-import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "../file-owner";
 import { assertMcpCredentialContentFlowAllowed } from "../mcp-credential-content-flow";
 import {
@@ -57,9 +57,11 @@ import {
   assertWorkspaceModelPolicyAllows,
   canonicalConfiguredModel,
   modelUnavailableHttpException,
+} from "../sessions/model-policy";
+import {
   settingsWithSessionMcpServerInputs,
   validateSessionMcpServersForCreate,
-} from "../sessions";
+} from "../sessions/mcp-servers";
 import {
   hasReservedOpenGeniSlackBotSessionMetadata,
   validateOpenGeniSlackBotConnectionSelection,

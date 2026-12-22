@@ -409,7 +409,7 @@ export type AppDependencies = {
    */
   mcpAutoConnectFetch?: typeof fetch;
   /** Injectable bounded MCP initialization/tools-list probe for Connect tests. */
-  mcpCapabilityProbe?: import("./domain/capabilities").McpCapabilityProbe;
+  mcpCapabilityProbe?: import("./domain/capabilities/mcp-probe").McpCapabilityProbe;
   atlassianFetch?: typeof fetch;
   /** Injectable Microsoft sign-in transport for Teams self-serve setup tests. */
   teamsAdminSignInFetch?: typeof fetch;

@@ -5,8 +5,8 @@ import type {
   ConnectionMetadata,
 } from "@opengeni/contracts";
 import { ConnectionAccountSelectionError } from "../src/domain/personal-connection-delegations";
-import { applyCapabilityEnablement } from "../src/domain/capabilities";
-import { settingsWithSessionMcpServerMetadata } from "../src/domain/sessions";
+import { applyCapabilityEnablement } from "../src/domain/capabilities/enablement";
+import { settingsWithSessionMcpServerMetadata } from "../src/domain/sessions/mcp-servers";
 import {
   mcpAccountBindingsFromVisibleConnections,
   mcpAccountRouteId,

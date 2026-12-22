@@ -50,7 +50,7 @@ import {
 } from "../../session-authorization";
 import { applySessionAgentConfigWriteThrough } from "../agent-config-resolution";
 import { agentSetupChatPermissions } from "../agent-setups";
-import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import { assertOrgAgentApprovalPolicyNarrows } from "../org-agents";
 import { lapsedPersonalCarriedConnectors } from "../personal-workspace-connectors";
 import {

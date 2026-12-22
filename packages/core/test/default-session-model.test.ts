@@ -39,7 +39,7 @@ import {
   withAgentReasoningEffort,
   selectDefaultSessionModel,
 } from "../src/default-session-model";
-import { createSessionForRequest } from "../src/domain/sessions";
+import { createSessionForRequest } from "../src/domain/sessions/create";
 import { resolveWorkspaceModelSelection } from "../src/model-catalog";
 
 test("scoped grants choose a funded credit model without overriding saved choices", () => {
