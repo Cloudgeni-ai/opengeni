@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { moduleSource } from "@opengeni/testing/module-source";
+import { moduleFiles, moduleSource } from "@opengeni/testing/module-source";
 import { parseSync, type Node } from "oxc-parser";
 
 test("every agent reconstruction reads durable recovery truth before building inference instructions", () => {
@@ -68,21 +68,14 @@ test("both worker claim and same-attempt attachment opt into the warning-aware m
 });
 
 test("all six ordinary/recovery/continuation claim returns pass the same INSERT boundary", () => {
-  const source = readFileSync(
-    new URL("../../../packages/db/src/sessions/claim.ts", import.meta.url),
-    "utf8",
-  );
-  const parsed = parseSync("claim.ts", source);
-  const claim = parsed.program.body.find(
-    (node) =>
-      node.type === "ExportNamedDeclaration" &&
-      node.declaration?.type === "FunctionDeclaration" &&
-      node.declaration.id?.name === "claimSessionWorkForAttempt",
-  );
-  if (claim?.type !== "ExportNamedDeclaration" || claim.declaration?.type !== "FunctionDeclaration")
-    throw new Error("Missing canonical claim");
+  const files = moduleFiles("packages/db/src/sessions/claim");
+  expect(
+    files
+      .filter(({ text }) => text.includes("registerSessionTurnAttemptClaim("))
+      .map(({ path }) => path),
+  ).toEqual(["packages/db/src/sessions/claim/register-attempt.ts"]);
   let paths = 0;
-  const visit = (node: Node): void => {
+  const visit = (source: string, node: Node): void => {
     if (node.type === "BlockStatement") {
       node.body.forEach((statement, index) => {
         if (statement.type !== "ReturnStatement" || statement.argument?.type !== "ObjectExpression")
@@ -117,11 +110,11 @@ test("all six ordinary/recovery/continuation claim returns pass the same INSERT 
     for (const value of Object.values(node)) {
       if (Array.isArray(value))
         for (const child of value) {
-          if (child && typeof child === "object" && "type" in child) visit(child as Node);
+          if (child && typeof child === "object" && "type" in child) visit(source, child as Node);
         }
-      else if (value && typeof value === "object" && "type" in value) visit(value as Node);
+      else if (value && typeof value === "object" && "type" in value) visit(source, value as Node);
     }
   };
-  visit(claim.declaration);
+  for (const { path, text } of files) visit(text, parseSync(path, text).program as unknown as Node);
   expect(paths).toBe(6);
 });
