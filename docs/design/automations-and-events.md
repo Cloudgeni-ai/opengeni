@@ -373,6 +373,26 @@ has.
   - Events: issues, issue and review comments, pull requests, reviews, pushes,
     check runs and suites, workflow runs, releases. The logins of the
     deployment's own Apps (`<slug>[bot]`) mark own events.
+  - **A burst is answered fast and recorded in the background.** A replica
+    records a verified delivery while GitHub waits, as before, for up to 8
+    deliveries at a time and 3 s each. Beyond that it keeps the delivery in
+    `github_webhook_intake` (migration 2112, one row per
+    `X-GitHub-Delivery`) and answers 202. Each API replica's processor, on
+    5 connections of its own, claims kept deliveries with `FOR UPDATE SKIP
+    LOCKED`, taking turns between installations (the oldest of each first,
+    at most 4 of one per claim), records 4 at a time as the request would
+    have and deletes each. A failure is retried with backoff (5 s, doubling, at most
+    10 minutes); after 12 attempts it is kept with `dead_at` for 7 days, and
+    GitHub sending it again (a redelivery from the App's settings) queues it
+    afresh. A delivery over budget goes on recording in its request and its
+    row waits a minute first, so the processor takes it only if that
+    request fails or its replica dies. Recording twice is harmless: a source
+    skips a delivery id it has. Without the table (before migration 2112)
+    every delivery is recorded while GitHub waits. The body is kept only
+    until the delivery is recorded; Postgres compresses bodies over about
+    2 kB. Metrics: `opengeni_github_webhook_intake_total{outcome}` (inline,
+    queued, late, processed, retried, dead) and
+    `opengeni_github_webhook_intake_deliveries{state}` (waiting, dead).
   - **Missed deliveries are asked for again.** GitHub does not retry a
     failed webhook by itself; it keeps every delivery attempt of an App for
     three days and redelivers one on request, with its original

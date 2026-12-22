@@ -889,6 +889,7 @@ export * from "./event-triggers";
 export * from "./mcp-event-subscriptions";
 export * from "./event-source-feeds";
 export * from "./github-webhook-reconciliations";
+export * from "./github-webhook-intake";
 export * from "./automation-templates";
 export * from "./organization-model-providers";
 export * from "./organization-compatible-model-endpoints";

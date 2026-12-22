@@ -1579,8 +1579,8 @@ and a turn worker, steady state):
 | Item | Measured |
 | --- | --- |
 | Orchestrator work per turn | About 17 statements, 6.4 KB of WAL and 175 shared blocks per turn, including the message's signal and the NOTIFY hint statements; no `Lock:object` waits (hints are sent after commit). The application's own turn statements (events, messages) come on top. |
-| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 3, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds and the API's readiness connection (open from its first readiness probe). Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process, one readiness connection per API process (open from its first readiness probe) and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
-| Database connections per process, default (Temporal) mode | API 4, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 4, control 7, turn 5), counting the API's readiness connection. |
+| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 3, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds and the API's readiness connection (open from its first readiness probe); one more per API process where the GitHub App's webhooks reach event sources (its webhook processor). Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process, one readiness connection and up to 5 GitHub webhook connections per API process, and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
+| Database connections per process, default (Temporal) mode | API 4, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 4, control 7, turn 5), counting the API's readiness connection; one more per API process where the GitHub App's webhooks reach event sources. |
 | Parked and idle sessions | Cost nothing: no lease, no renewal and no read until their timer is due or a signal arrives. |
 | Autovacuum | Default settings kept up at 500 active sessions: `orchestrator_sessions` was vacuumed about every 2 minutes and each `orchestrator_turn_dispatches` vacuum touched about 1.3% of its pages. No per-table overrides are needed at that scale. |
 | `max_connections` | Sum of the pool maxima and LISTEN connections of all API and worker pods, plus migrations and operators. The chart's Postgres keeps the image default (100) unless you set `postgres.parameters.max_connections`; the Postgres-only single-node example suggests 200 in a comment. |
@@ -4554,8 +4554,10 @@ the application pools would send it to the server as a setting.
 
 Budget PostgreSQL connections across processes, not just current activity:
 each API has a runtime pool (`OPENGENI_API_DATABASE_POOL_MAX`, default 32), a
-separate managed-auth pool (maximum 10) and one readiness connection; each
-worker has the default runtime pool (10) plus one readiness connection. Web and relay do not open SQL pools.
+separate managed-auth pool (maximum 10), one readiness connection and up to 5
+connections that keep and record GitHub App webhook deliveries in the
+background; each worker has the default runtime pool (10) plus one readiness
+connection. Web and relay do not open SQL pools.
 Include each deployment's independent surge, old terminating pods that are
 still draining, Temporal's per-service default and visibility pools, one-shot
 migration/provisioning jobs, catalog import (default pool 10), and operator

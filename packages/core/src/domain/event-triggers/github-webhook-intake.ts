@@ -1,0 +1,349 @@
+import type { Settings } from "@opengeni/config";
+import { errorMessage } from "@opengeni/contracts/values";
+import {
+  claimGitHubWebhooks,
+  countGitHubWebhooks,
+  enqueueGitHubWebhook,
+  finishGitHubWebhook,
+  pruneGitHubWebhooks,
+  releaseGitHubWebhook,
+  retryGitHubWebhook,
+  type Database,
+  type QueuedGitHubWebhook,
+} from "@opengeni/db";
+import type { Observability } from "@opengeni/observability";
+import {
+  acceptGitHubWebhook,
+  githubWebhooksReachSources,
+  recordGitHubWebhook,
+  restoreGitHubWebhook,
+  type AcceptedGitHubWebhook,
+  type GitHubWebhookIntakeResult,
+  type VerifiedGitHubDelivery,
+} from "./github-source";
+
+/**
+ * Fast acknowledgement for the deployment's GitHub App webhooks.
+ *
+ * A verified delivery is recorded while GitHub waits, as before, by up to
+ * `inlineConcurrency` requests at a time per replica and for up to
+ * `inlineBudgetMs` each. Beyond that the delivery is kept in
+ * github_webhook_intake (one row per X-GitHub-Delivery) and answered 202,
+ * and this replica's processor, or any other's, records it in the background
+ * on a small pool of its own. A burst then holds at most `inlineConcurrency`
+ * of the shared pool's connections per replica, and GitHub gets its answer
+ * within the budget whatever the database does.
+ *
+ * A delivery over budget goes on recording in its request; its row waits a
+ * lease first, so the processor takes it only if that request fails or its
+ * replica dies. Recording twice is harmless: sources skip a delivery id they
+ * have. Without the table (a database before migration 2112) every delivery
+ * is recorded while GitHub waits.
+ */
+export type GitHubWebhookIntake = {
+  receive(input: {
+    /** The shared pool, as for any request. */
+    db: Database;
+    headers: Headers;
+    body: Uint8Array;
+    onVerified: (delivery: VerifiedGitHubDelivery) => Promise<void>;
+  }): Promise<GitHubWebhookIntakeResult | { outcome: "queued" }>;
+  /** Run the processor until the returned stop resolves. */
+  start(input: {
+    onVerified: (delivery: VerifiedGitHubDelivery) => Promise<void>;
+  }): () => Promise<void>;
+};
+
+export type GitHubWebhookIntakeOptions = {
+  /** A small pool of its own: queue writes and the processor. */
+  queueDb: Database;
+  settings: Settings;
+  observability?: Pick<Observability, "error" | "warn" | "incrementCounter" | "setGauge">;
+  inlineConcurrency?: number;
+  inlineBudgetMs?: number;
+  processConcurrency?: number;
+  idlePollMs?: number;
+};
+
+export const GITHUB_WEBHOOK_INLINE_CONCURRENCY = 8;
+export const GITHUB_WEBHOOK_INLINE_BUDGET_MS = 3_000;
+export const GITHUB_WEBHOOK_PROCESS_CONCURRENCY = 4;
+/** How long a claimed or still-recording delivery is left to its holder. */
+const LEASE_MS = 60_000;
+/** Claims per delivery before it is given up (kept with dead_at). */
+export const GITHUB_WEBHOOK_MAX_ATTEMPTS = 12;
+const RETRY_BASE_MS = 5_000;
+const RETRY_MAX_MS = 10 * 60_000;
+/** At most this many of one installation's deliveries per claim. */
+const PER_INSTALLATION = 4;
+const IDLE_POLL_MS = 15_000;
+/** After finding no table, look again this much later. */
+const UNAVAILABLE_MS = 60_000;
+const GAUGE_EVERY_MS = 30_000;
+const PRUNE_EVERY_MS = 60 * 60_000;
+/** Given-up deliveries are kept as long as delivery bodies are. */
+const DEAD_RETENTION_MS = 7 * 24 * 60 * 60_000;
+
+const COUNTER = "opengeni_github_webhook_intake_total";
+const COUNTER_HELP = "GitHub App webhook deliveries by how they were recorded.";
+
+export function githubWebhookRetryInMs(attempts: number): number {
+  return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1));
+}
+
+export function createGitHubWebhookIntake(
+  options: GitHubWebhookIntakeOptions,
+): GitHubWebhookIntake {
+  const { queueDb, settings, observability } = options;
+  const inlineConcurrency = options.inlineConcurrency ?? GITHUB_WEBHOOK_INLINE_CONCURRENCY;
+  const inlineBudgetMs = options.inlineBudgetMs ?? GITHUB_WEBHOOK_INLINE_BUDGET_MS;
+  const processConcurrency = Math.max(
+    1,
+    options.processConcurrency ?? GITHUB_WEBHOOK_PROCESS_CONCURRENCY,
+  );
+  const idlePollMs = options.idlePollMs ?? IDLE_POLL_MS;
+  let inline = 0;
+  let unavailableUntil = 0;
+  let wake: (() => void) | undefined;
+
+  const count = (outcome: string, amount = 1) =>
+    observability?.incrementCounter({
+      name: COUNTER,
+      help: COUNTER_HELP,
+      labels: { outcome },
+      amount,
+    });
+  const unavailable = () => {
+    unavailableUntil = Date.now() + UNAVAILABLE_MS;
+  };
+  const enqueue = async (webhook: AcceptedGitHubWebhook, availableInMs: number) => {
+    const result = await enqueueGitHubWebhook(queueDb, {
+      deliveryId: webhook.deliveryId!,
+      installationId: webhook.delivery.installationId!,
+      event: webhook.delivery.event,
+      body: webhook.body,
+      receivedAt: webhook.delivery.receivedAt,
+      availableInMs,
+    });
+    if (result === "unavailable") unavailable();
+    return result;
+  };
+
+  const receive: GitHubWebhookIntake["receive"] = async (input) => {
+    const accepted = acceptGitHubWebhook({
+      settings,
+      headers: input.headers,
+      body: input.body,
+      onVerified: true,
+    });
+    if (accepted.outcome !== "accepted") return accepted;
+    const { webhook } = accepted;
+    const record = () =>
+      recordGitHubWebhook({ db: input.db, settings, webhook, onVerified: input.onVerified });
+    const queueable =
+      webhook.deliveryId !== null &&
+      webhook.delivery.installationId !== null &&
+      githubWebhooksReachSources(settings) &&
+      Date.now() >= unavailableUntil;
+    if (!queueable) return { outcome: "received", deliveries: await record() };
+
+    if (inline >= inlineConcurrency) {
+      const queued = await enqueue(webhook, 0);
+      if (queued !== "unavailable") {
+        count("queued");
+        wake?.();
+        return { outcome: "queued" };
+      }
+      return { outcome: "received", deliveries: await record() };
+    }
+
+    inline += 1;
+    const work = record().finally(() => {
+      inline -= 1;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => resolve("late"), inlineBudgetMs);
+    });
+    try {
+      const first = await Promise.race([work, late]);
+      if (first !== "late") {
+        count("inline");
+        return { outcome: "received", deliveries: first };
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    // Over budget: keep it, in case this request never finishes, and answer.
+    const queued = await enqueue(webhook, LEASE_MS).catch((error: unknown) => {
+      observability?.warn("Could not keep a slow GitHub webhook delivery; still recording it", {
+        op: "github_webhook_intake",
+        error: errorMessage(error),
+      });
+      return "unavailable" as const;
+    });
+    if (queued === "unavailable") {
+      return { outcome: "received", deliveries: await work };
+    }
+    count("late");
+    const deliveryId = webhook.deliveryId!;
+    void work
+      .then(
+        () => finishGitHubWebhook(queueDb, deliveryId),
+        (error: unknown) =>
+          releaseGitHubWebhook(queueDb, { deliveryId, error: errorMessage(error) }).then(() =>
+            wake?.(),
+          ),
+      )
+      .catch((error: unknown) =>
+        observability?.warn(
+          "GitHub webhook delivery bookkeeping failed; the processor retries it",
+          {
+            op: "github_webhook_intake",
+            error: errorMessage(error),
+          },
+        ),
+      );
+    return { outcome: "queued" };
+  };
+
+  const start: GitHubWebhookIntake["start"] = ({ onVerified }) => {
+    let stopped = false;
+    let after = -1;
+    let gaugedAt = 0;
+    let prunedAt = Date.now();
+
+    const recordQueued = async (row: QueuedGitHubWebhook) => {
+      const restored = restoreGitHubWebhook({
+        headers: new Headers({ "x-github-event": row.event, "x-github-delivery": row.deliveryId }),
+        body: row.body,
+        receivedAt: row.receivedAt,
+      });
+      try {
+        if (restored.outcome !== "accepted") throw new Error(restored.reason);
+        await recordGitHubWebhook({ db: queueDb, settings, webhook: restored.webhook, onVerified });
+        await finishGitHubWebhook(queueDb, row.deliveryId);
+        count("processed");
+      } catch (error) {
+        const dead = restored.outcome !== "accepted" || row.attempts >= GITHUB_WEBHOOK_MAX_ATTEMPTS;
+        const message = errorMessage(error);
+        await retryGitHubWebhook(queueDb, {
+          deliveryId: row.deliveryId,
+          attempts: row.attempts,
+          error: message,
+          retryInMs: githubWebhookRetryInMs(row.attempts),
+          dead,
+        });
+        count(dead ? "dead" : "retried");
+        const report = dead ? observability?.error : observability?.warn;
+        report?.call(
+          observability,
+          dead
+            ? "Gave up recording a GitHub webhook delivery; it is kept for an operator to requeue"
+            : "Recording a GitHub webhook delivery failed; it is retried later",
+          {
+            op: "github_webhook_intake",
+            deliveryId: row.deliveryId,
+            installationId: row.installationId,
+            attempts: row.attempts,
+            error: message,
+          },
+        );
+      }
+    };
+
+    /** One claim and its recording; whether it found any, so more may wait. */
+    const pass = async (): Promise<boolean> => {
+      if (Date.now() < unavailableUntil) return false;
+      const limit = processConcurrency * 2;
+      let claimed = await claimGitHubWebhooks(queueDb, {
+        limit,
+        perInstallation: PER_INSTALLATION,
+        leaseMs: LEASE_MS,
+        afterInstallationId: after,
+      });
+      if (claimed !== "unavailable" && claimed.length === 0 && after !== -1) {
+        after = -1;
+        claimed = await claimGitHubWebhooks(queueDb, {
+          limit,
+          perInstallation: PER_INSTALLATION,
+          leaseMs: LEASE_MS,
+          afterInstallationId: after,
+        });
+      }
+      if (claimed === "unavailable") {
+        unavailable();
+        return false;
+      }
+      // A short claim reached the last installation waiting: start over next.
+      after =
+        claimed.length === limit ? Math.max(...claimed.map((row) => row.installationId)) : -1;
+      let next = 0;
+      const lanes = Array.from(
+        { length: Math.min(processConcurrency, claimed.length) },
+        async () => {
+          while (next < claimed.length) await recordQueued(claimed[next++]!);
+        },
+      );
+      await Promise.all(lanes);
+      return claimed.length > 0;
+    };
+
+    const housekeeping = async () => {
+      const now = Date.now();
+      if (now - gaugedAt >= GAUGE_EVERY_MS && observability) {
+        gaugedAt = now;
+        const counts = await countGitHubWebhooks(queueDb);
+        if (counts !== "unavailable") {
+          for (const [state, value] of Object.entries(counts)) {
+            observability.setGauge({
+              name: "opengeni_github_webhook_intake_deliveries",
+              help: "GitHub App webhook deliveries kept to record later, waiting or given up.",
+              labels: { state },
+              value,
+            });
+          }
+        }
+      }
+      if (now - prunedAt >= PRUNE_EVERY_MS) {
+        prunedAt = now;
+        await pruneGitHubWebhooks(queueDb, { retentionMs: DEAD_RETENTION_MS });
+      }
+    };
+
+    const loop = (async () => {
+      for (;;) {
+        // `stopped` is set by the returned stop function.
+        if (stopped) break;
+        let more = false;
+        try {
+          more = await pass();
+          await housekeeping();
+        } catch (error) {
+          observability?.error("GitHub webhook processor pass failed; it will retry", {
+            op: "github_webhook_intake",
+            error: errorMessage(error),
+          });
+        }
+        if (more || stopped) continue;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, idlePollMs);
+          function done() {
+            clearTimeout(timer);
+            wake = undefined;
+            resolve();
+          }
+          wake = done;
+        });
+      }
+    })();
+
+    return async () => {
+      stopped = true;
+      wake?.();
+      await loop;
+    };
+  };
+
+  return { receive, start };
+}

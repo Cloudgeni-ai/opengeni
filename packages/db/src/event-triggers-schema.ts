@@ -417,3 +417,26 @@ export const githubWebhookRedeliveryStates = pgTable(
     latest: index("github_webhook_redelivery_states_latest_idx").on(table.appId, table.latestAt),
   }),
 );
+
+// Migration 2112: verified GitHub App deliveries the API acknowledged before
+// it recorded them, until it does (or, after the last attempt, dead_at),
+// deployment-wide. One row per X-GitHub-Delivery.
+export const githubWebhookIntake = pgTable(
+  "github_webhook_intake",
+  {
+    deliveryId: text("delivery_id").notNull().primaryKey(),
+    installationId: bigint("installation_id", { mode: "number" }).notNull(),
+    event: text("event").notNull(),
+    body: bytea("body").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    deadAt: timestamp("dead_at", { withTimezone: true }),
+  },
+  (table) => ({
+    turn: index("github_webhook_intake_turn_idx")
+      .on(table.installationId, table.availableAt)
+      .where(sql`dead_at IS NULL`),
+  }),
+);

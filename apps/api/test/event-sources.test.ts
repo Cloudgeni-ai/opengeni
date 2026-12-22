@@ -5,10 +5,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { WEBHOOK_FORMAT_PRESETS, type ScheduledTask } from "@opengeni/contracts";
 import type { EventOccurrenceToStart } from "@opengeni/db";
 import {
+  createGitHubWebhookIntake,
   eventRouteSecret,
   reconcileGitHubWebhookDeliveries,
   signStandardWebhook,
   type ApiRouteDeps,
+  type GitHubWebhookIntake,
+  type GitHubWebhookIntakeOptions,
   type GitHubWebhookRedeliveryPort,
   type SessionWorkflowClient,
 } from "@opengeni/core";
@@ -113,6 +116,7 @@ async function fixture(options: {
   eventSourceFetch?: typeof fetch;
   webhookBaseUrl?: string;
   nangoSecretKey?: string;
+  intake?: Partial<Omit<GitHubWebhookIntakeOptions, "settings">>;
 }) {
   const [account] =
     await shared.admin`insert into managed_accounts (name) values ('Event source fixture') returning id`;
@@ -153,6 +157,9 @@ async function fixture(options: {
       : {}),
   });
   const bus = new MemoryEventBus();
+  const intake: GitHubWebhookIntake | undefined = options.intake
+    ? createGitHubWebhookIntake({ queueDb: db.db, settings, ...options.intake })
+    : undefined;
   const dependencies = {
     db: db.db,
     bus,
@@ -170,6 +177,7 @@ async function fixture(options: {
     managedAuth: null,
     ...(options.github ? { githubAppApi: options.github.api } : {}),
     ...(options.eventSourceFetch ? { eventSourceFetch: options.eventSourceFetch } : {}),
+    ...(intake ? { githubWebhookIntake: intake } : {}),
   } as unknown as AppDependencies;
   const app = createApp(dependencies);
   const source = "example:instance";
@@ -244,6 +252,7 @@ async function fixture(options: {
     dependencies,
     bus,
     settings,
+    intake,
     workspace,
     service,
     owner,
@@ -3215,7 +3224,11 @@ describe("GitHub event sources", () => {
 
   async function githubFixture(
     app: { api: AppDependencies["githubAppApi"] },
-    options: { webhookBaseUrl?: string; enabled?: boolean } = {},
+    options: {
+      webhookBaseUrl?: string;
+      enabled?: boolean;
+      intake?: Partial<Omit<GitHubWebhookIntakeOptions, "settings">>;
+    } = {},
   ) {
     const { enabled = true, ...rest } = options;
     const f = await fixture({
@@ -3430,6 +3443,157 @@ describe("GitHub event sources", () => {
     await makeDue(f.workspace.id);
     await dispatch();
     expect(started).toHaveLength(2);
+  });
+
+  test("a burst beyond what a replica records while GitHub waits is answered at once and recorded once", async () => {
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
+      // One installation's burst drains without waiting for an idle poll.
+      intake: { inlineConcurrency: 1, inlineBudgetMs: 1_000, idlePollMs: 60_000 },
+    });
+    const installationId = installation();
+    await f.bind(installationId, [641]);
+    const { source } = await f.json(await f.addSource());
+    const body = pullRequestOpened(installationId, 641);
+    // An edit holds the source, so recording a delivery waits for it.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const holds = new Promise<void>((resolve) => (locked = resolve));
+    const edit = shared.admin.begin(async (tx) => {
+      await tx`select id from event_sources where id = ${source.id} for update`;
+      locked();
+      await released;
+    });
+    await holds;
+    const ids = Array.from({ length: 5 }, () => crypto.randomUUID());
+    const sent = Date.now();
+    const answers = await Promise.all(
+      ids.map(async (id) => {
+        const response = await f.app.request(
+          "/v1/webhooks/github",
+          signed(body, "pull_request", id),
+        );
+        return { status: response.status, after: Date.now() - sent, body: await response.json() };
+      }),
+    );
+    // One records while GitHub waits, up to its budget; the rest are kept at once.
+    expect(answers.map((answer) => answer.status)).toEqual([202, 202, 202, 202, 202]);
+    expect(answers.every((answer) => answer.body.queued === true)).toBe(true);
+    expect(answers.filter((answer) => answer.after < 800)).toHaveLength(4);
+    expect(Math.max(...answers.map((answer) => answer.after))).toBeLessThan(3_000);
+    release();
+    await edit;
+    const stop = f.intake!.start({ onVerified: async () => undefined });
+    const recorded = async () => {
+      const [row] = await shared.admin<{ deliveries: number; kept: number }[]>`
+        select (select count(*)::int from event_deliveries where source_id = ${source.id}) as deliveries,
+          (select count(*)::int from github_webhook_intake where delivery_id in ${shared.admin(ids)}) as kept`;
+      return row!;
+    };
+    try {
+      await waitFor(async () => {
+        const now = await recorded();
+        return now.deliveries === 5 && now.kept === 0;
+      });
+    } finally {
+      await stop();
+    }
+    // GitHub sending one again records nothing new.
+    const again = await f.app.request("/v1/webhooks/github", signed(body, "pull_request", ids[0]));
+    expect(again.status).toBe(200);
+    expect(await recorded()).toEqual({ deliveries: 5, kept: 0 });
+    const [kept] = await shared.admin<{ duplicates: number }[]>`
+      select sum(duplicate_count)::int as duplicates from event_deliveries where source_id = ${source.id}`;
+    expect(kept!.duplicates).toBe(1);
+  });
+
+  test("a kept delivery that can't be read is given up without holding back the next one", async () => {
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
+      intake: { idlePollMs: 100 },
+    });
+    const installationId = installation();
+    await f.bind(installationId, [644]);
+    const { source } = await f.json(await f.addSource());
+    const broken = crypto.randomUUID();
+    const good = crypto.randomUUID();
+    await shared.admin`
+      insert into github_webhook_intake (delivery_id, installation_id, event, body, received_at, available_at)
+      values
+        (${broken}, ${installationId}, 'pull_request', convert_to('{not json', 'UTF8'), now(), now() - interval '1 second'),
+        (${good}, ${installationId}, 'pull_request',
+          convert_to(${pullRequestOpened(installationId, 644)}, 'UTF8'), now(), now())`;
+    const stop = f.intake!.start({ onVerified: async () => undefined });
+    try {
+      await waitFor(async () => {
+        const [row] = await shared.admin<{ deliveries: number; waiting: number }[]>`
+          select (select count(*)::int from event_deliveries where source_id = ${source.id}) as deliveries,
+            (select count(*)::int from github_webhook_intake
+              where delivery_id in (${broken}, ${good}) and dead_at is null) as waiting`;
+        return row!.deliveries === 1 && row!.waiting === 0;
+      });
+    } finally {
+      await stop();
+    }
+    const kept = await shared.admin<
+      { delivery_id: string; attempts: number; last_error: string }[]
+    >`
+      select delivery_id, attempts, last_error from github_webhook_intake
+      where delivery_id in (${broken}, ${good})`;
+    // Kept for an operator, after one try: an unreadable body never gets better.
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ delivery_id: broken, attempts: 1 });
+    expect(kept[0]!.last_error.length).toBeGreaterThan(0);
+  });
+
+  test("within its budget a delivery is recorded while GitHub waits, as before", async () => {
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
+      intake: { inlineConcurrency: 1, inlineBudgetMs: 5_000 },
+    });
+    const installationId = installation();
+    await f.bind(installationId, [642]);
+    await f.addSource();
+    const id = crypto.randomUUID();
+    const response = await f.app.request(
+      "/v1/webhooks/github",
+      signed(pullRequestOpened(installationId, 642), "pull_request", id),
+    );
+    expect(response.status).toBe(200);
+    expect(await f.json(response)).toEqual({ deliveries: 1 });
+    const [kept] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from github_webhook_intake where delivery_id = ${id}`;
+    expect(kept!.count).toBe(0);
+  });
+
+  test("without the intake table every delivery is recorded while GitHub waits, as before", async () => {
+    // A database before migration 2112.
+    const missing = Object.assign(new Error('relation "github_webhook_intake" does not exist'), {
+      code: "42P01",
+    });
+    const before = {
+      execute: async () => {
+        throw missing;
+      },
+    } as unknown as GitHubWebhookIntakeOptions["queueDb"];
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
+      intake: { queueDb: before, inlineConcurrency: 0 },
+    });
+    const installationId = installation();
+    await f.bind(installationId, [643]);
+    await f.addSource();
+    const answers = await Promise.all(
+      [1, 2, 3].map(async () => {
+        const response = await f.app.request(
+          "/v1/webhooks/github",
+          signed(pullRequestOpened(installationId, 643), "pull_request"),
+        );
+        return [response.status, await response.json()];
+      }),
+    );
+    expect(answers).toEqual([
+      [200, { deliveries: 1 }],
+      [200, { deliveries: 1 }],
+      [200, { deliveries: 1 }],
+    ]);
   });
 
   test("the source follows the workspace's GitHub connection", async () => {
