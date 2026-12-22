@@ -5,7 +5,10 @@ import { createObservability } from "@opengeni/observability";
 import {
   createManagedEmailTransport,
   InMemoryManagedEmailTransport,
+  MANAGED_EMAIL_RECIPIENT_REFUSED,
   managedEmailSenderDomain,
+  reservedRecipientDomain,
+  resendErrorField,
   SesManagedEmailTransport,
   type ManagedEmailObservability,
 } from "../src/auth/managed-email";
@@ -55,7 +58,7 @@ function resendSettings(overrides: Partial<Settings> = {}): Settings {
 const resetMessage = (from: string) => ({
   kind: "password_reset" as const,
   from,
-  to: "person@recipient.test",
+  to: "person@recipient.opengeni.ai",
   subject: "Reset your password",
   text: `Reset: ${BEARER_LINK}`,
   html: `<a href="${BEARER_LINK}">Reset</a>`,
@@ -77,7 +80,7 @@ function answerResendWith(status: number, body: unknown): void {
 }
 
 function expectNoSecrets(text: string): void {
-  expect(text).not.toContain("person@recipient.test");
+  expect(text).not.toContain("person@recipient.opengeni.ai");
   expect(text).not.toContain("PRIVATE_RESET_TOKEN");
   expect(text).not.toContain(RESEND_KEY);
 }
@@ -87,7 +90,7 @@ describe("managed email failure diagnostics", () => {
     answerResendWith(403, {
       statusCode: 403,
       name: "validation_error",
-      message: "The mail.opengeni.ai domain is not verified for person@recipient.test",
+      message: "The mail.opengeni.ai domain is not verified for person@recipient.opengeni.ai",
     });
     const observability = recordingObservability();
     const transport = createManagedEmailTransport(
@@ -136,7 +139,9 @@ describe("managed email failure diagnostics", () => {
   });
 
   test("a free-form provider error name never reaches the log", async () => {
-    const freeForm = "Refused for person@recipient.test because PRIVATE_RESET_TOKEN ".repeat(4);
+    const freeForm = "Refused for person@recipient.opengeni.ai because PRIVATE_RESET_TOKEN ".repeat(
+      4,
+    );
     answerResendWith(422, { statusCode: 422, name: freeForm, message: "refused" });
     const observability = recordingObservability();
     const transport = createManagedEmailTransport(
@@ -232,7 +237,7 @@ describe("managed email failure diagnostics", () => {
     answerResendWith(403, {
       statusCode: 403,
       name: "validation_error",
-      message: "The domain is not verified for person@recipient.test",
+      message: "The domain is not verified for person@recipient.opengeni.ai",
     });
     const printed: string[] = [];
     console.error = (...args: unknown[]) => printed.push(args.map(String).join(" "));
@@ -343,7 +348,7 @@ describe("managed email transport", () => {
       ],
       [
         { kind: "answered", statusCode: 429, errorName: "TooManyRequestsException" },
-        { status: "failed", errorClass: "toomanyrequestsexception" },
+        { status: "failed", errorClass: "provider_throttled" },
       ],
       [
         { kind: "answered", statusCode: 500, errorName: null },
@@ -368,7 +373,7 @@ describe("managed email transport", () => {
       expect(sent).toHaveLength(notAccepted ? 3 : 1);
       expect(sent[0]).toEqual({
         from,
-        to: "person@recipient.test",
+        to: "person@recipient.opengeni.ai",
         subject: "Reset your password",
         text: `Reset: ${BEARER_LINK}`,
         html: `<a href="${BEARER_LINK}">Reset</a>`,
@@ -640,5 +645,229 @@ describe("managed email transport", () => {
       frozenPayloadDigest: keyless.payloadDigest,
     });
     expect(frozenBeforeKey).toEqual(keyless);
+  });
+});
+
+// Resend's documented refusal for a bad recipient names the field in
+// backticks and can quote the address; only the allowlisted field is kept.
+const RESEND_INVALID_TO =
+  "Invalid `to` field. The email address needs to follow the `email@example.com` or `Name <email@example.com>` format. Got `person@recipient.opengeni.ai`.";
+
+describe("managed email provider refusals", () => {
+  test("only an allowlisted field name is taken from a Resend message", () => {
+    expect(resendErrorField(RESEND_INVALID_TO)).toBe("to");
+    expect(resendErrorField("Invalid `from` field. Use `Name <x@y.z>`")).toBe("from");
+    expect(resendErrorField("The `reply_to` field is invalid")).toBe("reply_to");
+    expect(resendErrorField("`person@recipient.opengeni.ai` is not allowed")).toBeNull();
+    expect(resendErrorField("Missing `attachments` field")).toBeNull();
+    expect(resendErrorField("You can only send testing emails to your own address")).toBeNull();
+    expect(resendErrorField(undefined)).toBeNull();
+    expect(resendErrorField({ field: "to" })).toBeNull();
+  });
+
+  for (const status of [400, 422]) {
+    test(`a Resend ${status} refusal of the recipient is permanent and logs only the field`, async () => {
+      answerResendWith(status, {
+        statusCode: status,
+        name: "validation_error",
+        message: RESEND_INVALID_TO,
+      });
+      const observability = recordingObservability();
+      const transport = createManagedEmailTransport(resendSettings(), observability);
+      observability.lines.length = 0; // the startup warning is covered separately
+
+      const result = await transport.send(resetMessage(DEFAULT_MANAGED_EMAIL_FROM));
+
+      expect(result).toEqual({ status: "failed", errorClass: MANAGED_EMAIL_RECIPIENT_REFUSED });
+      expect(observability.lines).toHaveLength(1);
+      const [line] = observability.lines;
+      expect(line!.attributes).toMatchObject({
+        deliveryOutcome: "failed",
+        deliveryErrorClass: "recipient_refused",
+        status,
+        providerErrorName: "validation_error",
+        providerErrorField: "to",
+        builtInSender: true,
+      });
+      expect(line!.message).toContain(`Resend answered ${status} validation_error on field to`);
+      // The recipient is not the sender's fault: no sender hint, even for
+      // the built-in sender.
+      expect(line!.message).not.toContain("OPENGENI_EMAIL_FROM");
+      expectNoSecrets(JSON.stringify(line));
+      expect(JSON.stringify(line)).not.toContain("follow the");
+      expect(JSON.stringify(line)).not.toContain("email@example.com");
+    });
+  }
+
+  test("a Resend refusal of another field stays an ordinary refusal", async () => {
+    answerResendWith(422, {
+      statusCode: 422,
+      name: "validation_error",
+      message: "The `subject` field must be a string",
+    });
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(
+      resendSettings({ emailFrom: "auth@mail.opengeni.ai" }),
+      observability,
+    );
+    expect(await transport.send(resetMessage("auth@mail.opengeni.ai"))).toEqual({
+      status: "failed",
+      errorClass: "validation_error",
+    });
+    expect(observability.lines[0]!.attributes).toMatchObject({ providerErrorField: "subject" });
+  });
+
+  test("the built-in sender hint appears only for sender and domain refusals", async () => {
+    const cases: Array<[number, Record<string, unknown>, boolean]> = [
+      [403, { name: "validation_error", message: "The domain is not verified" }, true],
+      [422, { name: "invalid_from_address", message: "Invalid sender" }, true],
+      [422, { name: "validation_error", message: "Invalid `from` field." }, true],
+      [422, { name: "validation_error", message: RESEND_INVALID_TO }, false],
+      [403, { name: "invalid_api_key", message: "API key is invalid" }, false],
+      [422, { name: "invalid_parameter", message: "Invalid `tags` field." }, false],
+    ];
+    for (const [status, body, hinted] of cases) {
+      answerResendWith(status, { statusCode: status, ...body });
+      const observability = recordingObservability();
+      const transport = createManagedEmailTransport(resendSettings(), observability);
+      observability.lines.length = 0;
+      await transport.send(resetMessage(DEFAULT_MANAGED_EMAIL_FROM));
+      expect({
+        status,
+        body,
+        hinted: observability.lines[0]!.message.includes("set OPENGENI_EMAIL_FROM"),
+      }).toEqual({
+        status,
+        body,
+        hinted,
+      });
+    }
+  });
+
+  test("a throttled Resend send is outcome_unknown provider_throttled", async () => {
+    answerResendWith(429, {
+      statusCode: 429,
+      name: "rate_limit_exceeded",
+      message: "Too many requests",
+    });
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(
+      resendSettings({ emailFrom: "auth@mail.opengeni.ai" }),
+      observability,
+    );
+    expect(await transport.send(resetMessage("auth@mail.opengeni.ai"))).toEqual({
+      status: "outcome_unknown",
+      errorClass: "provider_throttled",
+    });
+    expect(observability.lines[0]!.attributes).toMatchObject({
+      status: 429,
+      providerErrorName: "rate_limit_exceeded",
+    });
+  });
+
+  test("reserved documentation and test domains are recognized", () => {
+    for (const address of [
+      "a@example.com",
+      "a@EXAMPLE.ORG",
+      "a@mail.example.net",
+      "a@example.com.",
+      "a@host.test",
+      "a@test",
+      "a@x.example",
+      "a@passkey.invalid",
+      "a@app.localhost",
+      "Name <a@example.com>",
+    ]) {
+      expect({ address, reserved: reservedRecipientDomain(address) }).toEqual({
+        address,
+        reserved: true,
+      });
+    }
+    for (const address of [
+      "a@example.co.uk",
+      "a@notexample.com",
+      "a@example.com.au",
+      "a@mytest",
+      "a@testing.dev",
+      "a@gmail.com",
+      "not-an-address",
+    ]) {
+      expect({ address, reserved: reservedRecipientDomain(address) }).toEqual({
+        address,
+        reserved: false,
+      });
+    }
+  });
+
+  test("Resend never sends to a reserved domain, and the warning names no address", async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ id: "sent" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(
+      resendSettings({ emailFrom: "auth@mail.opengeni.ai" }),
+      observability,
+    );
+    const result = await transport.send({
+      ...resetMessage("auth@mail.opengeni.ai"),
+      to: "someone@example.com",
+    });
+    expect(result).toEqual({ status: "failed", errorClass: MANAGED_EMAIL_RECIPIENT_REFUSED });
+    expect(calls).toBe(0);
+    expect(observability.lines).toHaveLength(1);
+    expect(observability.lines[0]!.level).toBe("warn");
+    expect(JSON.stringify(observability.lines[0])).not.toContain("someone@");
+    expect(JSON.stringify(observability.lines[0])).not.toContain("example.com");
+  });
+
+  test("SES skips reserved domains only for the real endpoint", async () => {
+    const sesFor = (skipReservedRecipients: boolean) => {
+      const sent: unknown[] = [];
+      const transport = new SesManagedEmailTransport(
+        {
+          send: async (email) => {
+            sent.push(email);
+            return { kind: "sent", messageId: "m-1" };
+          },
+        },
+        "Opengeni <opengeni@mail.opengeni.ai>",
+        "eu-west-1",
+        undefined,
+        recordingObservability(),
+        { retryDelaysMs: [0, 0], skipReservedRecipients },
+      );
+      return { transport, sent };
+    };
+    const reserved = { ...resetMessage("Opengeni <opengeni@mail.opengeni.ai>"), to: "a@x.test" };
+    const real = sesFor(true);
+    expect(await real.transport.send(reserved)).toEqual({
+      status: "failed",
+      errorClass: MANAGED_EMAIL_RECIPIENT_REFUSED,
+    });
+    expect(real.sent).toHaveLength(0);
+    const emulator = sesFor(false);
+    expect(await emulator.transport.send(reserved)).toMatchObject({ status: "sent" });
+    expect(emulator.sent).toHaveLength(1);
+
+    // The factory turns the skip on unless a custom endpoint is configured.
+    const settings = {
+      ...testSettings(),
+      environment: "production" as const,
+      managedEmailDelivery: "ses" as const,
+      sesRegion: "eu-west-1",
+      emailFrom: "Opengeni <opengeni@mail.opengeni.ai>",
+    };
+    expect(
+      await createManagedEmailTransport(settings, recordingObservability()).send(reserved),
+    ).toEqual({ status: "failed", errorClass: MANAGED_EMAIL_RECIPIENT_REFUSED });
+  });
+
+  test("the in-memory capture used in local and test still takes reserved addresses", async () => {
+    const transport = new InMemoryManagedEmailTransport();
+    expect(
+      await transport.send({ ...resetMessage(transport.sender), to: "dev@example.com" }),
+    ).toMatchObject({ status: "sent" });
   });
 });
