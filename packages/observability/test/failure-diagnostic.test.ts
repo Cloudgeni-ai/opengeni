@@ -252,16 +252,33 @@ test("every reviewed source file exists, so a moved module cannot silently drop 
 });
 
 test("stack frames in modules split out of the API entry points keep their reviewed source", () => {
+  // #9244 moved app.ts and mcp/server.ts code into http/, mcp/ and these modules.
+  const splitOutOfApp = [
+    "apps/api/src/managed-auth-handler.ts",
+    "apps/api/src/routes/client-config.ts",
+    "apps/api/src/routes/organization-mcp.ts",
+    "apps/api/src/routes/workspace-mcp.ts",
+    "apps/api/src/routes/workspace-tool-gateway.ts",
+  ];
+  const moved = [
+    "apps/api/src/http/request-errors.ts",
+    "apps/api/src/mcp/goal-tools.ts",
+    ...splitOutOfApp,
+  ];
   const error = new Error(sentinel);
   error.stack = [
     `Error: ${sentinel}`,
-    "    at handler (/srv/opengeni/apps/api/src/http/request-errors.ts:12:3)",
-    "    at tool (/srv/opengeni/apps/api/src/mcp/goal-tools.ts:34:5)",
-    "    at route (/srv/opengeni/apps/api/src/routes/workspace-mcp.ts:56:7)",
+    ...moved.map((file, line) => `    at fn (/srv/opengeni/${file}:${line + 1}:3)`),
   ].join("\n");
+  const diagnostic = failureDiagnostic({
+    code: "http_request_failed",
+    stage: "http.request",
+    error,
+  });
+  expect(diagnostic.causes[0]!.frames.map(({ source }) => source)).toEqual(moved);
   expect(fatalErrorLogCause(error, new Map()).frames).toEqual([
-    "apps/api/src/http/request-errors.ts:12:3",
-    "apps/api/src/mcp/goal-tools.ts:34:5",
-    "apps/api/src/routes/workspace-mcp.ts:56:7",
+    "apps/api/src/http/request-errors.ts:1:3",
+    "apps/api/src/mcp/goal-tools.ts:2:3",
+    "apps/api/src/managed-auth-handler.ts:3:3",
   ]);
 });

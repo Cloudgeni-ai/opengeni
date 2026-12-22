@@ -11,7 +11,8 @@ import { stripCreditUsageForRelayedBrowsers } from "../src/http/credit-usage-aud
 // the app the server builds, not from source text.
 
 const SESSION_AUTHORIZATION = "/v1/workspaces/:workspaceId/sessions/:sessionId/*";
-const TARGET_SESSION_ROUTE = /^\/v1\/workspaces\/:[^/]+\/sessions\/:[^/]+(?:\/|$)/u;
+// A parameter or wildcard in the workspace and session positions.
+const TARGET_SESSION_ROUTE = /^\/v1\/workspaces\/(?::[^/]+|\*)\/sessions\/(?::[^/]+|\*)(?:\/|$)/u;
 const SAMPLE_ID = "11111111-1111-4111-8111-111111111111";
 
 /**
@@ -49,26 +50,40 @@ function label({ method, path }: Registration): string {
   return `${method} ${path}`;
 }
 
-/** Whether Hono would run a middleware registered at `pattern` for a request to `path`. */
-function covers(pattern: string, path: string): boolean {
+function samplePath(path: string): string {
+  return path.replace(/:\w+(?:\{[^}]*\})?\??/gu, SAMPLE_ID).replaceAll("*", "x");
+}
+
+/** Whether Hono would run a handler registered at `pattern` for a request to `pathname`. */
+function matches(pattern: string, pathname: string): boolean {
   const router = new TrieRouter<true>();
   router.add("ALL", pattern, true);
-  const sample = path.replace(/:\w+(?:\{[^}]*\})?\??/gu, SAMPLE_ID).replaceAll("*", "x");
-  return router.match("GET", sample)[0].length > 0;
+  return router.match("GET", pathname)[0].length > 0;
+}
+
+/** Whether a middleware registered at `pattern` runs for requests to the route at `path`. */
+function covers(pattern: string, path: string): boolean {
+  return matches(pattern, samplePath(path));
 }
 
 function sessionAuthorization(routes: Registration[]): Registration {
-  const matches = routes.filter(
+  const found = routes.filter(
     (route) =>
       route.method === "ALL" &&
       route.path === SESSION_AUTHORIZATION &&
       route.handler.name === "authorizeSessionHttp",
   );
-  expect(matches).toHaveLength(1);
-  return matches[0]!;
+  expect(found).toHaveLength(1);
+  return found[0]!;
 }
 
-/** The target-session routes that the app registers before the session middleware. */
+/**
+ * The routes registered before the session middleware that can answer a
+ * target-session request: those naming a target session (a parameter or
+ * wildcard in its position), and any other non-ALL route whose pattern matches
+ * a target-session path, such as a broad wildcard. Earlier broad middleware
+ * (method ALL) continues to the routes and is not counted.
+ */
 function routesBeforeSessionAuthorization(app: Hono): Registration[] {
   const routes = registrations(app);
   const middleware = sessionAuthorization(routes);
@@ -80,7 +95,13 @@ function routesBeforeSessionAuthorization(app: Hono): Registration[] {
       true,
     );
   }
-  return targets.filter((route) => route.index < middleware.index);
+  const samples = targets.map((route) => samplePath(route.path));
+  return routes.filter(
+    (route) =>
+      route.index < middleware.index &&
+      (TARGET_SESSION_ROUTE.test(route.path) ||
+        (route.method !== "ALL" && samples.some((sample) => matches(route.path, sample)))),
+  );
 }
 
 function apiApp(): Hono {
@@ -115,6 +136,25 @@ describe("session middleware registration order", () => {
     ]);
     expect(routesBeforeSessionAuthorization(probe).map(label)).toEqual([
       "GET /v1/workspaces/:workspaceId/sessions/:sessionId/early",
+    ]);
+  });
+
+  test("wildcard and broad routes that can answer a session request count as registered before it", () => {
+    const probe = new Hono();
+    const pass = async (_c: unknown, next: () => Promise<void>) => await next();
+    probe.use("/v1/*", pass);
+    probe.get("/v1/workspaces/:workspaceId/sessions/search", (c) => c.text("search"));
+    probe.get("/v1/workspaces/:workspaceId/sessions/*", (c) => c.text("wildcard"));
+    probe.get("/v1/*", (c) => c.text("broad"));
+    probe.all("/v1/workspaces/*/sessions/:sessionId/export", (c) => c.text("export"));
+    probe.use(SESSION_AUTHORIZATION, async function authorizeSessionHttp(_c, next) {
+      await next();
+    });
+    probe.get("/v1/workspaces/:workspaceId/sessions/:sessionId/events", (c) => c.text("events"));
+    expect(routesBeforeSessionAuthorization(probe).map(label)).toEqual([
+      "GET /v1/workspaces/:workspaceId/sessions/*",
+      "GET /v1/*",
+      "ALL /v1/workspaces/*/sessions/:sessionId/export",
     ]);
   });
 
