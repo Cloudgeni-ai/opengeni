@@ -15,7 +15,7 @@
 4. The worker prepares credentials, runtime, tools and history. Before transport,
    live dispatch gates, history checkpoints and the request audit still commit.
 
-The canonical startup milestones in `packages/db/src/index.ts` start at turn
+The canonical startup milestones in `packages/db/src/sessions/turn-startup-milestones.ts` start at turn
 creation. **`queue` ends at `turn.started`, not atomic claim**, so adding queue
 and `claim_and_policy` double-counts work. `provider_dispatch` uses the first
 `agent.model.request` started-event timestamp, before its audit commit; the

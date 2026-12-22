@@ -368,7 +368,7 @@ skips sandbox enrollments, and machine routes list machines only.
 - **Idle**: when the last holder releases a compute lease, nothing is
   captured or deleted. Compute sleeps the sandbox by its own rules and
   keeps memory and disk; Opengeni never drains a compute lease for being idle
-  (migration 0859 and the drain points in `packages/db/src/index.ts`). The
+  (migration 0859 and the drain points in `packages/db/src/sandbox/compute-groups.ts`). The
   next turn finds the same sandbox and its first request wakes it.
   Compute's own rules release the memory of a sleeping box: it stays paused
   in host RAM until the host needs that memory, or until three idle days

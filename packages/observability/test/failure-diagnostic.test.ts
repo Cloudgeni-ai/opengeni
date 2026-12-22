@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { DATABASE_SOURCE_FILES } from "../src/database-source-files";
 import { failureDiagnostic } from "../src/failure-diagnostic";
 import { createObservability } from "../src";
 
@@ -122,7 +125,7 @@ test("reviewed source locations and PostgreSQL function lines remain actionable 
     name: "PostgresError",
     where: `PL/pgSQL function admit_session_attempt_personal_resources(uuid,uuid) line 113 at SQL statement\nSQL statement ${sentinel}\nPL/pgSQL function ${sentinel}() line 99 at RAISE`,
   });
-  source.stack = `PostgresError: ${sentinel}\n at ${sentinel} (/app/packages/db/src/index.ts:123:4)\n at secret (/app/${sentinel}.ts:222:8)`;
+  source.stack = `PostgresError: ${sentinel}\n at ${sentinel} (/app/packages/db/src/sessions/claim.ts:123:4)\n at secret (/app/${sentinel}.ts:222:8)`;
   const record = failureDiagnostic({
     code: "db_failure",
     stage: "session_attempts.claim",
@@ -133,7 +136,7 @@ test("reviewed source locations and PostgreSQL function lines remain actionable 
     { functionName: "admit_session_attempt_personal_resources", line: 113 },
   ]);
   expect(record.causes[1]!.frames[0]).toMatchObject({
-    source: "packages/db/src/index.ts",
+    source: "packages/db/src/sessions/claim.ts",
     line: 123,
     column: 4,
   });
@@ -210,4 +213,15 @@ test("statement identity is reviewed and never includes SQL values or arbitrary 
     expect(inspect(query).databaseStatement).toBeUndefined();
     expect(JSON.stringify(inspect(query))).not.toContain(sentinel);
   }
+});
+
+test("the reviewed database sources are exactly the modules of the database domain folders", () => {
+  const directory = fileURLToPath(new URL("../../db/src/", import.meta.url));
+  const onDisk = readdirSync(directory, { recursive: true, encoding: "utf8" })
+    .map((name) => name.replaceAll("\\", "/"))
+    .filter((name) => /^(?!subscription-core\/).+\/(?!index\.ts$)[^/]+\.ts$/.test(name))
+    .map((name) => `packages/db/src/${name}`);
+  const listed = DATABASE_SOURCE_FILES.filter((file) => file.split("/").length > 4);
+  // Add a new module's path to packages/observability/src/database-source-files.ts.
+  expect([...listed].sort()).toEqual(onDisk.sort());
 });

@@ -3,7 +3,7 @@ import { stableJson, type KnowledgeMemoryKind } from "@opengeni/contracts";
 
 // Workspace Memory V1 — pure domain logic (gates + render + canonical prompt
 // text). No database access: everything here is unit-testable in isolation and
-// the db service fns (packages/db/src/index.ts) call into it. The prompt
+// the db service fns (packages/db/src/memory/) call into it. The prompt
 // constants live here in ONE module so staging iteration is single-file; treat
 // any wording change as a versioned decision, not a drive-by edit.
 

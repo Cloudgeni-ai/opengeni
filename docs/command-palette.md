@@ -32,8 +32,8 @@ Code wins over this doc. The canonical sources are:
   `POST .../context/compact` endpoints.
 - `packages/contracts/src/index.ts` — `ClearSessionContextRequest` and
   `CompactSessionContextRequest`.
-- `packages/db/src/index.ts` — `clearSessionContext` (the audited DB clear),
-  `requestSessionCompaction` / `consumeSessionCompactionRequest`.
+- `packages/db/src/sessions/context-compaction.ts` — `clearSessionContext` (the audited DB clear),
+  and `packages/db/src/sessions/compaction-requests.ts` — `requestSessionCompaction`.
 - `packages/db/src/schema.ts` — the `sessions.compact_requested` column.
 
 This palette lives in the **shared** `@opengeni/react` `ChatComposer`, so both
@@ -171,7 +171,7 @@ precheck and the history rewrite. The client instructs the operator to Pause and
 wait for settlement before retrying.
 
 **Audit-preserving — nothing is deleted.** `clearSessionContext`
-(`packages/db/src/index.ts:2305-2366`) runs one transaction that:
+(`packages/db/src/sessions/context-compaction.ts`) runs one transaction that:
 
 1. **Supersedes** every active history row (`active: true → false`) — the full
    transcript survives as an audit trail (same pattern as compaction).

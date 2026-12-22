@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getSystemErrorMap } from "node:util";
 import { SessionEventType } from "@opengeni/contracts";
+import { DATABASE_SOURCE_FILES } from "./database-source-files";
 
 const CODES = [
   "operational_failure",
@@ -97,7 +98,7 @@ export const DIAGNOSTIC_SOURCE_FILES = [
   "apps/worker/src/activities/session-state.ts",
   "apps/worker/src/activities/sandbox-lease.ts",
   "apps/worker/dist/process/index.js",
-  "packages/db/src/index.ts",
+  ...DATABASE_SOURCE_FILES,
   "packages/db/src/persistence-errors.ts",
   "packages/storage/src/index.ts",
   "packages/observability/src/index.ts",

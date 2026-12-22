@@ -71,10 +71,10 @@ test("both worker claim and same-attempt attachment opt into the warning-aware m
 
 test("all six ordinary/recovery/continuation claim returns pass the same INSERT boundary", () => {
   const source = readFileSync(
-    new URL("../../../packages/db/src/index.ts", import.meta.url),
+    new URL("../../../packages/db/src/sessions/claim.ts", import.meta.url),
     "utf8",
   );
-  const parsed = parseSync("index.ts", source);
+  const parsed = parseSync("claim.ts", source);
   const claim = parsed.program.body.find(
     (node) =>
       node.type === "ExportNamedDeclaration" &&

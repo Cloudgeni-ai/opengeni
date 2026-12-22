@@ -17,7 +17,7 @@ over this summary. Canonical sources:
   continueAsNew.
 - `apps/worker/src/activities/agent-turn/` — the turn activity, the
   conversation-truth reconcile, `historyRowsToAppend`, `modelUsageSourceKey`.
-- `packages/db/src/index.ts` — `orphanedResultRowIndicesForRepair`,
+- `packages/db/src/sessions/` — `orphanedResultRowIndicesForRepair`,
   `claimNextSessionExecution`, the reusable-session locked update.
 - `packages/core/src/domain/scheduled-tasks.ts` — the manual-trigger idempotency
   helpers and `assertReusableSessionRevivable`.

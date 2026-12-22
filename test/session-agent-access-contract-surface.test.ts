@@ -239,11 +239,12 @@ describe("agent-access scope stays enforced at every session entry point", () =>
     ]) {
       expect(route).toContain(marker);
     }
-    const db = await read("packages/db/src/index.ts");
-    const helper = db.slice(
-      db.indexOf("export async function searchSessionMessagesForSubject("),
-      db.indexOf("export async function listSessionsForSubject("),
-    );
+    const db = await read("packages/db/src/sessions/search.ts");
+    const helperStart = db.indexOf("export async function searchSessionMessagesForSubject(");
+    const helperEnd = db.indexOf("\n}\n", helperStart);
+    expect(helperStart).toBeGreaterThan(0);
+    expect(helperEnd).toBeGreaterThan(helperStart);
+    const helper = db.slice(helperStart, helperEnd);
     for (const marker of [
       "withWorkspaceSubjectRls(",
       "lockSessionPersonalStateShared(",
@@ -387,7 +388,7 @@ describe("agent-access scope stays enforced at every session entry point", () =>
     expect(seam).toContain(
       "return viewer ? agentAccessListScopeForViewer(viewer, hostScope) : hostScope;",
     );
-    const db = await read("packages/db/src/index.ts");
+    const db = await read("packages/db/src/sessions/list-filters.ts");
     expect(db).toContain("export function sessionAgentAccessViewerFilter(");
     expect(db).toContain(
       "? and(hostScope, sessionAgentAccessViewerFilter(scope.agentAccessViewer))!",

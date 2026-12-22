@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { sandboxArchiveCaptureTimeoutMs, sandboxLifecycleTransitionWaitMs } from "@opengeni/config";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
 import type { ActivityServices } from "../src/activities/types";
@@ -142,10 +143,13 @@ describe("sandbox reaper per-box timeout contract", () => {
     );
     expect(waitCallCount).toBe(9);
 
-    const dbSource = readFileSync(
-      fileURLToPath(new URL("../../../packages/db/src/index.ts", import.meta.url)),
-      "utf8",
+    const dbSandboxDirectory = fileURLToPath(
+      new URL("../../../packages/db/src/sandbox/", import.meta.url),
     );
+    const dbSource = readdirSync(dbSandboxDirectory)
+      .filter((name) => name.endsWith(".ts"))
+      .map((name) => readFileSync(join(dbSandboxDirectory, name), "utf8"))
+      .join("\n");
     expect(dbSource.match(/archive_capture_deadline_at - clock_timestamp\(\)/gu)).toHaveLength(2);
     expect(
       dbSource.match(/new SandboxTransitionWaitBudget\(captureWaitMs, startedAt\)/gu),

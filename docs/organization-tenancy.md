@@ -497,7 +497,7 @@ is added. Workspace deletion and access-management routes do not use this
 exception. The web's matching owner affordance uses the current server-issued
 membership tuple; it is not API authorization.
 
-`getWorkspaceGrant` (`packages/db/src/index.ts`) is a bare
+`getWorkspaceGrant` (`packages/db/src/workspaces/people.ts`) is a bare
 `workspace_memberships` join. Because a managed personal workspace deliberately
 has no row there, it returns `null` for the one human who always belongs. Any
 seam that re-derives "does this subject still hold workspace authority here"
@@ -507,7 +507,7 @@ from that join denies the owner inside their own private workspace.
 (`packages/db/src/workspace-authority.ts`) models both halves - the membership
 row whose owning organization membership is active, and the active
 organization membership whose `personal_workspace_id` pointer is exactly this
-workspace. `namedSubjectHasLiveWorkspaceAuthority` (`packages/db/src/index.ts`)
+workspace. `namedSubjectHasLiveWorkspaceAuthority` (`packages/db/src/workspaces/authority.ts`)
 is the exported scope-setting wrapper over that canonical implementation.
 Predicate-style authority probes should use the appropriate variant rather
 than re-deriving the rule.
@@ -657,11 +657,12 @@ of this connection change. They deny the owner rather than leaking to anyone
 else, so each is a broken feature, not an authority hole:
 
 - `listWorkspaceMembers` / `listWorkspacesForSubject`
-  (`packages/db/src/index.ts`) - empty roster; the workspace-list fallback is
+  (`packages/db/src/workspace-membership-access.ts`,
+  `packages/db/src/workspaces/workspaces.ts`) - empty roster; the workspace-list fallback is
   latent only because `managedPersonalWorkspacePermissions` carries
   `workspace:read`.
 - `withCodexAppsRequestAuthorization`, `designateCodexAppsCredential`,
-  `clearCodexAppsCredential` (`packages/db/src/index.ts`) and
+  `clearCodexAppsCredential` and
   `resolveCodexAppsCredentialIdForRun`
   (`packages/core/src/domain/capabilities.ts`) - Codex Apps designation and
   execution.

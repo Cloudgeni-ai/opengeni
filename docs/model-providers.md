@@ -1114,7 +1114,7 @@ Canonical: `packages/contracts/src/direct-model-provider.ts`,
 `apps/web/src/components/models/vertex-ai-connect.tsx` for the
 [Google Vertex AI](#google-vertex-ai) step,
 `withDirectModelProviders` in `packages/config/src/index.ts`,
-`loadDirectModelProviderConnection` in `packages/db/src/index.ts`, and the direct
+`loadDirectModelProviderConnection` in `packages/db/src/connections/credentials.ts`, and the direct
 provider form in `apps/web/src/components/direct-model-provider-connection.tsx`
 (onboarding); on the Models page, `ConnectPickerPage` in
 `apps/web/src/components/models/workspace-models-page.tsx` and a workspace's

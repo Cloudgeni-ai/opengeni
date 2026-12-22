@@ -577,7 +577,7 @@ canonical PostgreSQL locks, but neither becomes an admission fence for the
 other. Ending or expiring the owner commits `session.realtime.ended`; an expired
 lease is also cleaned up lazily during a normal claim. The lifecycle is
 canonical in
-`packages/db/src/session-realtime.ts`, `packages/db/src/index.ts`, and
+`packages/db/src/session-realtime.ts`, `packages/db/src/sessions/claim.ts`, and
 `apps/worker/src/workflows/session.ts`.
 
 The ordinary web session composes this durable mode through one lifecycle

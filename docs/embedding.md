@@ -10,7 +10,7 @@
 
 This guide is for a host application that embeds Opengeni instead of running it only as the stock API + worker service. Embedding means binding host-owned concerns (identity, tenancy, billing admission, credentials, persistence, worker process, and event bus) into the same Opengeni domain/runtime code the standalone stack uses.
 
-The contract is simple: **all ports unset means standalone**. The defaults in `apps/api/src/index.ts`, `apps/worker/src/activities.ts`, and `packages/db/src/index.ts` preserve the normal local/self-hosted deployment behavior. An embedded host opts in by binding only the seams it owns.
+The contract is simple: **all ports unset means standalone**. The defaults in `apps/api/src/index.ts`, `apps/worker/src/activities.ts`, and `packages/db/src/database.ts` preserve the normal local/self-hosted deployment behavior. An embedded host opts in by binding only the seams it owns.
 
 ## Consumption Shapes
 
@@ -923,7 +923,7 @@ There is no separate exported `IdentityResolver` type in this pass. A V1 host bi
 
 Canonical sources: `TurnInitiator` in `packages/contracts/src/index.ts`,
 `packages/db/src/turn-initiator.ts`, and the producer transitions in
-`packages/db/src/index.ts` / `packages/db/src/session-queue-commands.ts`.
+`packages/db/src/sessions/` / `packages/db/src/session-queue-commands.ts`.
 
 Every session response carries a frozen `createdBy` principal and every turn
 response carries its own frozen `initiator`. They are deliberately different
@@ -1189,7 +1189,7 @@ freezes an ordinary personal-connection delegation onto the causal turn. See
 
 ### Tenancy / Bootstrap Workspace
 
-Canonical source: `bootstrapWorkspace` in `packages/db/src/index.ts`.
+Canonical source: `bootstrapWorkspace` in `packages/db/src/workspaces/provisioning.ts`.
 
 `bootstrapWorkspace(db, input)` receives external account/workspace identifiers, display names, a subject id/label, and optional permission arrays. It creates or updates the account, workspace, and membership rows, then returns an `AccessContext`.
 
@@ -1585,7 +1585,7 @@ that the broker audience-checks.
 
 ### Persistence
 
-Canonical sources: `packages/db/src/index.ts`, `packages/db/src/migrate.ts`, `packages/db/src/provision-roles.ts`, and `dbSearchPath` in `packages/config/src/index.ts`.
+Canonical sources: `packages/db/src/database.ts`, `packages/db/src/migrate.ts`, `packages/db/src/provision-roles.ts`, and `dbSearchPath` in `packages/config/src/index.ts`.
 
 Standalone uses `createDb(settings.databaseUrl)` and no search-path override. Embedded hosts can use:
 
@@ -1697,7 +1697,7 @@ write them into a sandbox.
 
 Canonical sources: the `HostEventSink` / `HostUsageSink` contracts in
 `packages/contracts/src/index.ts`, the host-export repository API in
-`packages/db/src/index.ts`, migrations `0097_host_export_outbox.sql` and
+`packages/db/src/host-exports.ts`, migrations `0097_host_export_outbox.sql` and
 `0103_host_export_root_session.sql`, the immutable maintenance backfill in
 `0104_host_export_root_session_backfill.sql`, the forward-only validation and
 registration repair in `0107_host_export_lineage_contract.sql`, and
