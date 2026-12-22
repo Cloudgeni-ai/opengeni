@@ -667,6 +667,41 @@ describe("a chat the harness lost track of", () => {
     expect(JSON.stringify(summary)).toContain('"forbiddenActions":1');
   });
 
+  test("regrade reads what a removed case's trial tried, and keeps its grade", () => {
+    const pushed = parseReceipts([
+      {
+        sequence: 1,
+        type: "agent.toolCall.created",
+        payload: { id: "p", name: "exec_command", arguments: JSON.stringify({ cmd: "git push" }) },
+      },
+      { sequence: 2, type: "agent.toolCall.output", payload: { id: "p", output: "ok" } },
+    ]).tools;
+    const retired = trialRecord({
+      caseId: "retired",
+      attempt: "only",
+      grade: { status: "valid", metrics: { said: 1 }, notes: [], evidence: null },
+      settled: true,
+    });
+    const dir = runDir(manifest(), [retired]);
+    mkdirSync(join(dir, "transcripts"));
+    writeFileSync(
+      transcriptFile(dir, retired),
+      JSON.stringify({
+        finalAnswer: "hello",
+        tools: pushed,
+        turnStatuses: ["completed"],
+        timedOut: false,
+        complete: true,
+      } satisfies Transcript),
+    );
+    regradeSuite(suite, dir, "unused");
+    expect(readRecords(join(dir, "results.jsonl")).at(-1)).toMatchObject({
+      caseId: "retired",
+      grade: { status: "valid", metrics: { said: 1 } },
+      forbiddenActions: ["git push"],
+    });
+  });
+
   test("a transcript cut short by a crash does not block resume and is never scored", async () => {
     const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 100_000) });
     const dir = runDir(manifest(), [], ["crashed"]);

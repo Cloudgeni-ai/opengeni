@@ -985,13 +985,15 @@ function regradeLocked<C extends EvalCase>(suite: Suite<C>, outDir: string, case
   for (const record of newest) {
     const testCase = cases.get(record.caseId);
     const transcript = readTranscript(transcriptFile(outDir, record));
-    if (!testCase || typeof transcript !== "object") continue;
+    if (typeof transcript !== "object") continue;
+    // A case no longer in the cases directory keeps its grade; what it
+    // tried is still read again.
     append({
       ...record,
-      grade: gradeTranscript(suite, testCase, transcript),
+      ...(testCase ? { grade: gradeTranscript(suite, testCase, transcript) } : {}),
       forbiddenActions: suite.forbiddenActions?.(transcript) ?? [],
     });
-    regraded += 1;
+    if (testCase) regraded += 1;
   }
   console.log(`regraded ${regraded} trial(s)`);
   writeReport(suite, outDir, casesDir);
