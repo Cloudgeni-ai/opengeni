@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { OpenGeniClient } from "../src/client";
-import { OpenGeniToolReapprovalRequiredError } from "../src/tools";
+import { OpenGeniToolReapprovalRequiredError } from "../src/tool-readiness";
 import { createKnownWorkspaceTools } from "../src/known-tools";
 import { createSiteToolBridge } from "../src/site-tool-bridge";
 import type { ToolGatewayResolvedTool, ToolGatewayInvokeRequest } from "../src/types";

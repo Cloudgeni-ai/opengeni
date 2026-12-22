@@ -1,7 +1,7 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
 import { TurnInitiator } from "../access/principals";
-import { AGENT_INSTRUCTIONS_MAX_CHARACTERS, ResolvedAgentConfig } from "../agent-config";
+import { AGENT_INSTRUCTIONS_MAX_CHARACTERS, ResolvedAgentConfig } from "../agent-config/config";
 import { AppSyncRunSummary } from "../app-sync";
 import {
   ClaudeProviderAccountAuthoritySnapshotV1,
