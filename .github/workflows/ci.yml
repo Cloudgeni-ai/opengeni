@@ -499,7 +499,7 @@ jobs:
           echo "integration_count=$(jq '.integrationTests | length' impact-plan.json)" >> "$GITHUB_OUTPUT"
           echo "e2e_count=$(jq '.e2eTests | length' impact-plan.json)" >> "$GITHUB_OUTPUT"
           echo "browser_lane_count=$(jq '.browserAcceptanceLanes | length' impact-plan.json)" >> "$GITHUB_OUTPUT"
-          echo "browserd_real_e2e=$(jq -r '(.mode == "full") or any(.changedFiles[]; test("^(packages/(browserd|interaction)/|packages/contracts/src/interaction\\.ts$|packages/runtime/src/(interaction-tools|browser-action-json-schema)\\.ts$|packages/runtime/src/sandbox/browser-control-client\\.ts$|apps/api/src/routes/browser-sessions\\.ts$|packages/sdk/src/(interaction|client)\\.ts$)"))' impact-plan.json)" >> "$GITHUB_OUTPUT"
+          echo "browserd_real_e2e=$(jq -r '(.mode == "full") or any(.changedFiles[]; test("^(packages/(browserd|interaction)/|packages/contracts/src/interaction(/.*)?\\.ts$|packages/runtime/src/interaction-tools(/.*)?\\.ts$|packages/runtime/src/sandbox/browser-control-client(/.*)?\\.ts$|apps/api/src/routes/browser-sessions(/.*)?\\.ts$|packages/sdk/src/(interaction|client)(/.*)?\\.ts$)"))' impact-plan.json)" >> "$GITHUB_OUTPUT"
           artifact_runtime_required="$(jq -r .artifactRuntimeRequired impact-plan.json)"
           echo "fault_injection=$(jq -r .faultInjectionRequired impact-plan.json)" >> "$GITHUB_OUTPUT"
           bake_images=false
