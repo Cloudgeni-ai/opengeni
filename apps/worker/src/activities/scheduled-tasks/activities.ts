@@ -31,6 +31,15 @@ import {
   scheduledOccurrencePayloadUtf8Bytes,
   stableJson,
 } from "@opengeni/contracts";
+import type { Settings } from "@opengeni/config";
+import type {
+  Permission,
+  Rig,
+  SandboxBackend,
+  Session,
+  ToolRef,
+  Workspace,
+} from "@opengeni/contracts";
 import { PERSONAL_GITHUB_CONNECTION_SURFACE_ID } from "@opengeni/contracts/personal-github";
 import {
   AGENT_LIST_CHATS_TOOL,
@@ -195,7 +204,1058 @@ import {
 } from "./session-policy";
 import { seedScheduledGeneratedSessionRoute } from "./session-route";
 
+/** The clock evidence every receipt of this occurrence carries. */
+type AdmissionClock = { clockRevision?: number };
+
+/** Records why this occurrence does not run, or follows a delivery that was accepted first. */
+type RefuseAdmission = (
+  reason: ScheduledTaskAdmissionRefusalReason,
+  retryable: boolean,
+  detail: string,
+) => Promise<DispatchScheduledTaskRunResult>;
+
+type OccurrenceConnections = Extract<
+  Awaited<ReturnType<typeof resolveOccurrenceConnections>>,
+  { exit: null }
+>;
+
+type OccurrenceExecution = Extract<
+  Awaited<ReturnType<typeof resolveOccurrenceExecution>>,
+  { exit: null }
+>;
+
 const KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR = "knowledge_source_sync_retired";
+
+/** An occurrence delivered again answers from the run its first delivery accepted. */
+async function replayEarlierDelivery({
+  input,
+  baseService,
+  db,
+  bus,
+  wakeSessionWorkflow,
+  settingsForTask,
+  stableProducerKey,
+}: {
+  input: DispatchScheduledTaskRunInput;
+  baseService: ControlActivityServices;
+  db: Database;
+  bus: ControlActivityServices["bus"];
+  wakeSessionWorkflow: ControlActivityServices["wakeSessionWorkflow"];
+  settingsForTask: (
+    task: ScheduledTask,
+    retainedProductModelId?: string | null,
+  ) => Promise<Settings>;
+  stableProducerKey: string;
+}): Promise<{ exit: DispatchScheduledTaskRunResult | null }> {
+  const priorRun = await getScheduledTaskRunByProducerKey(db, {
+    workspaceId: input.workspaceId,
+    taskId: input.taskId,
+    triggerType: input.triggerType,
+    producerKey: stableProducerKey,
+  });
+  if (priorRun?.error === SCHEDULED_TASK_DISPATCH_EXHAUSTED) {
+    return { exit: scheduledRunTerminalResult(priorRun.error) };
+  }
+  // An App data sync runs no model: the run is queued for the API's
+  // executor, which calls the tool and writes the App's data.
+  if (priorRun?.actionKind === "app_sync") {
+    if (priorRun.status === "queued" || priorRun.status === "dispatched") {
+      await enqueueAppSyncRun(db, {
+        accountId: priorRun.accountId,
+        workspaceId: priorRun.workspaceId,
+        taskId: priorRun.taskId,
+        runId: priorRun.id,
+      });
+      return { exit: { action: "handed_off", runId: priorRun.id } };
+    }
+    return { exit: scheduledRunTerminalResult(priorRun.error) };
+  }
+  if (priorRun?.actionKind === "agent_turn") {
+    if (priorRun.admissionDiagnostic || priorRun.admissionRefusal) {
+      return { exit: scheduledAdmissionRefusalResult(priorRun) };
+    }
+    const acceptedExecution = await getScheduledTaskRunAcceptedExecution(db, {
+      workspaceId: input.workspaceId,
+      runId: priorRun.id,
+    });
+    if (!acceptedExecution) {
+      if (
+        priorRun.status === "succeeded" ||
+        priorRun.status === "failed" ||
+        priorRun.status === "skipped"
+      ) {
+        return { exit: scheduledRunTerminalResult(priorRun.error) };
+      }
+      throw new Error("scheduled agent run is missing accepted execution truth");
+    }
+    // A queued run accepted for a Knowledge source sync schedule (removed)
+    // settles failed once instead of recovering a session.
+    if (
+      priorRun.status === "queued" &&
+      (acceptedExecution.task.action.kind !== "agent_turn" ||
+        acceptedExecution.task.agentConfig.knowledgeSource)
+    ) {
+      await markScheduledTaskRunFailedIfQueued(
+        db,
+        priorRun.workspaceId,
+        priorRun.id,
+        KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR,
+      );
+      return { exit: scheduledRunTerminalResult(KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR) };
+    }
+    await recordScheduledTaskFiredUsage(db, acceptedExecution, priorRun);
+    if (priorRun.status === "dispatched") {
+      return {
+        exit: await replayScheduledTaskDispatch({
+          db,
+          wakeSessionWorkflow,
+          task: acceptedExecution.task,
+          run: priorRun,
+          acceptedExecution,
+        }),
+      };
+    }
+    if (priorRun.status === "queued") {
+      const acceptedPolicy = acceptedExecution.turnExecutionPolicy
+        ? TurnExecutionPolicyV1.parse(acceptedExecution.turnExecutionPolicy)
+        : null;
+      const settings = await settingsForTask(
+        acceptedExecution.task,
+        acceptedPolicy?.productModelId ??
+          acceptedExecution.targetSessionExecution?.model ??
+          acceptedExecution.resolvedModel,
+      );
+      try {
+        return {
+          exit: await recoverBoundScheduledTaskDispatch({
+            db,
+            observability: baseService.observability,
+            bus,
+            settings,
+            wakeSessionWorkflow,
+            run: priorRun,
+            acceptedExecution,
+            input,
+          }),
+        };
+      } catch (error) {
+        const terminalError = scheduledRunRecoveryTerminalError(error);
+        if (!terminalError) throw error;
+        await markScheduledTaskRunFailedIfQueued(
+          db,
+          priorRun.workspaceId,
+          priorRun.id,
+          terminalError.code,
+        );
+        return { exit: scheduledRunTerminalResult(terminalError.code) };
+      }
+    }
+    if (priorRun.status === "succeeded") {
+      if (!priorRun.sessionId || !priorRun.triggerEventId) {
+        throw new Error("succeeded scheduled run is missing its delivery identity");
+      }
+      return {
+        exit: {
+          action: acceptedExecution.task.runMode === "new_session_per_run" ? "start" : "signal",
+          accountId: acceptedExecution.task.accountId,
+          workspaceId: acceptedExecution.task.workspaceId,
+          sessionId: priorRun.sessionId,
+          triggerEventId: priorRun.triggerEventId,
+          workflowId: workflowIdForSession(priorRun.sessionId),
+          workflowWakeRevision: null,
+        },
+      };
+    }
+    if (priorRun.status === "failed" || priorRun.status === "skipped") {
+      return { exit: scheduledRunTerminalResult(priorRun.error) };
+    }
+  }
+  return { exit: null };
+}
+
+/** The agent a run's new chat is with: its configuration, instructions, tools and memory. */
+async function resolveOccurrenceAgent({
+  db,
+  task,
+  refuseAdmission,
+  onlyMeRunChat,
+  settings,
+  runTools,
+  taskTools,
+  creatorPolicy,
+  firstPartyMcpTools,
+  resolvedAgentConfig,
+  resolvedAgentInstructions,
+  agentFirstPartyAdditions,
+  firstPartyMcpPermissions,
+  generatedTarget,
+}: {
+  db: Database;
+  task: ScheduledTask;
+  refuseAdmission: RefuseAdmission;
+  onlyMeRunChat: boolean;
+  settings: Settings;
+  runTools: ToolRef[];
+  taskTools: ToolRef[];
+  creatorPolicy: Awaited<ReturnType<typeof getScheduledTaskCreatorPolicy>>;
+  firstPartyMcpTools: FirstPartyMcpToolName[];
+  resolvedAgentConfig: ResolvedAgentConfig | null;
+  resolvedAgentInstructions: string | undefined;
+  agentFirstPartyAdditions: FirstPartyMcpToolName[];
+  firstPartyMcpPermissions: Permission[];
+  generatedTarget: boolean;
+}) {
+  if (generatedTarget) {
+    // An agent's run is a chat with that agent: its Memory guidance and
+    // tools are part of what the run accepts, which the database checks
+    // the run's chat against when the run binds it.
+    const runAgent = task.agentConfig.agentId
+      ? await getAgent(
+          db,
+          { accountId: task.accountId, workspaceId: task.workspaceId },
+          task.agentConfig.agentId,
+        )
+      : null;
+    const runMemoryAccess = runAgent?.memoryEnabled
+      ? agentMemoryAccess(runAgent, {
+          private: onlyMeRunChat,
+          ownerSubjectId: task.ownerSubjectId,
+          memoryOff: false,
+        })
+      : null;
+    try {
+      const agentResolution = resolveSessionAgentConfigForCreate({
+        settings,
+        creator: "scheduled",
+        request: task.agentConfig.agent,
+        instructions: undefined,
+        workspaceSettings: (await requireWorkspace(db, task.workspaceId)).settings,
+        parent: null,
+        goal: task.agentConfig.goal !== undefined,
+      });
+      resolvedAgentConfig = agentResolution.config;
+      // As in an app chat with the agent, the list-chats tool joins a
+      // selection that follows the defaults, under the deployment's
+      // ceiling, when the run's permissions can admit it; an explicit
+      // creator selection stays as chosen. The agent's Can use still
+      // narrows it below. A run whose owner can't be reached keeps an
+      // exact list instead of following the defaults (see
+      // `unreachableHuman`); the tool is in that list under the same
+      // ceiling and narrowing, since listing chats notifies nobody.
+      if (
+        runMemoryAccess?.listChats &&
+        !creatorPolicy?.firstPartyMcpTools &&
+        resolveFirstPartyMcpToolPolicy(settings).allowed.includes(AGENT_LIST_CHATS_TOOL) &&
+        agentListChatsToolPermitted(firstPartyMcpPermissions)
+      ) {
+        agentFirstPartyAdditions = [AGENT_LIST_CHATS_TOOL];
+        firstPartyMcpTools = [...new Set([...firstPartyMcpTools, AGENT_LIST_CHATS_TOOL])];
+      }
+      const written = applySessionAgentConfigWriteThrough({
+        config: resolvedAgentConfig,
+        firstPartyMcpTools,
+        tools: taskTools,
+        toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+        productServerIds: runTools.map((tool) => tool.id),
+      });
+      firstPartyMcpTools = written.firstPartyMcpTools;
+      taskTools = newSessionKnowledgeSearchTools(
+        written.tools,
+        resolvedAgentConfig,
+        firstPartyMcpTools,
+        settings.mcpServers,
+      );
+      // The guidance names the list-chats tool only when the chat has it.
+      resolvedAgentInstructions = runMemoryAccess
+        ? scheduledAgentRunInstructions(
+            agentResolution.instructions,
+            agentMemoryGuidance(runMemoryAccess, {
+              listChatsTool: agentListChatsToolAvailable(
+                firstPartyMcpTools,
+                firstPartyMcpPermissions,
+              ),
+            }),
+          )
+        : agentResolution.instructions;
+    } catch (error) {
+      const status =
+        error instanceof Error ? (error as Error & { status?: unknown }).status : undefined;
+      if (!(error instanceof Error) || status !== 422) throw error;
+      return {
+        exit: await refuseAdmission(
+          "scheduled_authority_unavailable",
+          false,
+          `scheduled agent configuration is not admissible: ${error.message}`,
+        ),
+      };
+    }
+  }
+  return {
+    exit: null,
+    taskTools,
+    firstPartyMcpTools,
+    resolvedAgentConfig,
+    resolvedAgentInstructions,
+    agentFirstPartyAdditions,
+  };
+}
+
+/** The connector accounts this occurrence uses, leaving out a pinned account that stopped working unless the schedule requires it. */
+async function resolveOccurrenceConnections({
+  input,
+  db,
+  stableProducerKey,
+  task,
+  clock,
+  taskAuthoritySubjectId,
+  followAcceptedDelivery,
+  acceptedTargetSessionId,
+  targetSessionExecutionBase,
+  settings,
+  taskTools,
+}: {
+  input: DispatchScheduledTaskRunInput;
+  db: Database;
+  stableProducerKey: string;
+  task: ScheduledTask;
+  clock: AdmissionClock;
+  taskAuthoritySubjectId: string | null;
+  followAcceptedDelivery: () => Promise<DispatchScheduledTaskRunResult>;
+  acceptedTargetSessionId: string | null;
+  targetSessionExecutionBase: Awaited<ReturnType<typeof getScheduledTargetSessionExecution>>;
+  settings: Settings;
+  taskTools: ToolRef[];
+}) {
+  // A fresh occurrence resolves the immutable owner's current accounts.
+  // Retry/recovery above uses the already accepted occurrence snapshot.
+  const connectionSettings = await settingsWithEnabledCapabilityMcpServers(
+    db,
+    task.workspaceId,
+    settings,
+    taskAuthoritySubjectId ? { subjectId: taskAuthoritySubjectId } : {},
+  );
+  const connectionTarget =
+    acceptedTargetSessionId && targetSessionExecutionBase
+      ? await requireSession(db, task.workspaceId, acceptedTargetSessionId)
+      : null;
+  const toolWorkspaceSettings = (await requireWorkspace(db, task.workspaceId)).settings;
+  let connectionTools = await scheduledConnectionTools(
+    db,
+    task.workspaceId,
+    connectionSettings,
+    connectionTarget,
+    taskTools,
+    taskAuthoritySubjectId ?? undefined,
+  );
+  // Connector accounts resolve live at each fresh occurrence: every
+  // connector uses the owner's current accounts. Only an account a person
+  // pinned on a schedule that starts its own session narrows its
+  // connector. An existing-chat schedule never pins; that chat supplies
+  // its connectors and the owner's current accounts.
+  let runPins: McpConnectionAccountSelection[] =
+    task.runMode === "existing_session" ? [] : [...(task.agentConfig.pinnedAccounts ?? [])];
+  const resolveTaskConnections = () =>
+    freezeConnectionAccounts({
+      db,
+      accountId: task.accountId,
+      workspaceId: task.workspaceId,
+      settings: connectionTarget
+        ? settingsWithSessionMcpServerMetadata(connectionSettings, connectionTarget.mcpServers)
+        : connectionSettings,
+      tools: connectionTools,
+      resources: mergeResourceRefs(connectionTarget?.resources ?? [], task.agentConfig.resources),
+      source: taskAuthoritySubjectId
+        ? { kind: "subject", subjectId: taskAuthoritySubjectId, accountId: task.accountId }
+        : { kind: "none" },
+      authoritySelections: runPins,
+    }).catch((error: unknown) => {
+      if (error instanceof ConnectionAccountSelectionError) return error;
+      throw error;
+    });
+  let taskConnections = await resolveTaskConnections();
+  // A pinned account that can no longer be used is never replaced by
+  // another account. Unless the schedule requires its pinned accounts,
+  // the occurrence goes ahead without that connector and records what it
+  // ran without, so its owner can be told; a connector keeps any of its
+  // pins that still work.
+  const degradedAccounts: ScheduledTaskDegradedAccount[] = [];
+  while (
+    taskConnections instanceof ConnectionAccountSelectionError &&
+    task.agentConfig.pinnedAccountsRequired !== true
+  ) {
+    const failure: ConnectionAccountSelectionError = taskConnections;
+    const stale = scheduledStalePins(runPins, failure);
+    // A personal repository pin is bound to the schedule's repository
+    // resources; there is no connector to leave out, so it cannot degrade.
+    if (
+      stale.length === 0 ||
+      stale.some((pin) => pin.serverId === PERSONAL_GITHUB_CONNECTION_SURFACE_ID)
+    ) {
+      break;
+    }
+    degradedAccounts.push(...stale);
+    const staleKeys = new Set(stale.map(scheduledPinKey));
+    const staleServerIds = new Set(stale.map((pin) => pin.serverId));
+    runPins = runPins.filter((pin) => !staleKeys.has(scheduledPinKey(pin)));
+    const droppedServerIds = new Set(
+      [...staleServerIds].filter((serverId) => !runPins.some((pin) => pin.serverId === serverId)),
+    );
+    connectionTools = connectionTools.filter(
+      (tool) => !(tool.kind === "mcp" && droppedServerIds.has(tool.id)),
+    );
+    taskTools = taskTools.filter((tool) => !(tool.kind === "mcp" && droppedServerIds.has(tool.id)));
+    taskConnections = await resolveTaskConnections();
+  }
+  if (taskConnections instanceof ConnectionAccountSelectionError) {
+    const receipt = await recordScheduledTaskAdmissionFailure(db, {
+      ...clock,
+      workspaceId: task.workspaceId,
+      taskId: task.id,
+      taskAuthorityRevision: task.authorityRevision,
+      taskExecutionDigest: task.executionDigest,
+      triggerType: input.triggerType,
+      producerKey: stableProducerKey,
+      diagnostic: taskConnections.diagnostic,
+    });
+    if (!receipt.admissionDiagnostic) {
+      // A concurrent delivery accepted this producer first. Follow the
+      // existing exact-receipt recovery path, never replace its outcome.
+      return { exit: await followAcceptedDelivery() };
+    }
+    return { exit: scheduledAdmissionRefusalResult(receipt) };
+  }
+  const {
+    personalConnectionDelegations: taskPersonalConnectionDelegations,
+    mcpAccountBindings: taskMcpAccountBindings,
+    connectionAccountIntent: taskConnectionAccountIntent,
+  } = taskConnections;
+  return {
+    exit: null,
+    connectionSettings,
+    connectionTarget,
+    toolWorkspaceSettings,
+    connectionTools,
+    degradedAccounts,
+    taskPersonalConnectionDelegations,
+    taskMcpAccountBindings,
+    taskConnectionAccountIntent,
+    taskTools,
+  };
+}
+
+/** Where a new chat runs and under which nesting policy, or how the chat this schedule continues runs. */
+async function resolveOccurrenceExecution({
+  db,
+  task,
+  taskAuthoritySubjectId,
+  refuseAdmission,
+  targetSessionExecutionBase,
+  settings,
+  model,
+  sandboxBackend,
+  sandboxOs,
+  generatedTarget,
+  connectionSettings,
+  connectionTarget,
+  toolWorkspaceSettings,
+  connectionTools,
+  taskPersonalConnectionDelegations,
+}: {
+  db: Database;
+  task: ScheduledTask;
+  taskAuthoritySubjectId: string | null;
+  refuseAdmission: RefuseAdmission;
+  targetSessionExecutionBase: Awaited<ReturnType<typeof getScheduledTargetSessionExecution>>;
+  settings: Settings;
+  model: string;
+  sandboxBackend: SandboxBackend;
+  sandboxOs: "linux" | "macos" | "windows";
+  generatedTarget: boolean;
+  connectionSettings: Settings;
+  connectionTarget: Session | null;
+  toolWorkspaceSettings: Workspace["settings"];
+  connectionTools: ToolRef[];
+  taskPersonalConnectionDelegations: OccurrenceConnections["taskPersonalConnectionDelegations"];
+}) {
+  let acceptedPersonalMachine = false;
+  let resolvedMachineTarget = task.agentConfig.machineTarget ?? null;
+  if (generatedTarget && task.agentConfig.executionTarget === "workspace_default") {
+    const workspace = await requireWorkspace(db, task.workspaceId);
+    let target;
+    try {
+      target = resolveWorkspaceDefaultExecutionTarget(workspace.settings);
+    } catch {
+      return {
+        exit: await refuseAdmission(
+          "machine_target_unavailable",
+          false,
+          "workspace default machine setting is invalid",
+        ),
+      };
+    }
+    if (
+      target?.kind === "managed" &&
+      (settings.sandboxBackend === "none" || settings.sandboxBackend === "selfhosted")
+    ) {
+      return {
+        exit: await refuseAdmission(
+          "machine_target_unavailable",
+          false,
+          "Managed sandbox is not available in this deployment",
+        ),
+      };
+    }
+    resolvedMachineTarget =
+      target?.kind === "machine" ? { targetSandboxId: target.targetSandboxId } : null;
+  }
+  if (generatedTarget && resolvedMachineTarget) {
+    if (
+      task.agentConfig.executionTarget === "workspace_default" &&
+      (!settings.sandboxOwnershipEnabled || !settings.sandboxSelfhostedEnabled)
+    ) {
+      return {
+        exit: await refuseAdmission(
+          "machine_target_unavailable",
+          false,
+          "Connected Machines are not enabled in this deployment",
+        ),
+      };
+    }
+    const access = {
+      accountId: task.accountId,
+      workspaceId: task.workspaceId,
+      subjectId: taskAuthoritySubjectId ?? task.createdBy.subjectId,
+    };
+    const machine = await getSandbox(db, access, resolvedMachineTarget.targetSandboxId);
+    if (machine?.scope === "user" && task.agentConfig.executionTarget === "workspace_default") {
+      // Following a default never counts as consent to run unattended on a
+      // personal machine; the automation has to choose it.
+      return {
+        exit: await refuseAdmission(
+          "machine_target_unavailable",
+          false,
+          WORKSPACE_DEFAULT_PERSONAL_MACHINE_SCHEDULE_MESSAGE,
+        ),
+      };
+    }
+    // A personal machine runs only its owner's schedules, Only me or shared:
+    // a schedule runs as its owner. The scoped lookup returns a personal
+    // machine to its owner alone, and every attempt re-proves the owner's
+    // membership, workspace access and grant in the database before the
+    // machine is used.
+    if (
+      !machine ||
+      machine.kind !== "selfhosted" ||
+      !machine.enrollmentId ||
+      (machine.scope === "user" && !personalMachineScheduleOwner(task, access.subjectId))
+    ) {
+      return {
+        exit: await refuseAdmission(
+          "machine_target_unavailable",
+          false,
+          "scheduled Connected Machine target is unavailable",
+        ),
+      };
+    }
+    const enrollment = await getEnrollment(db, access, machine.enrollmentId);
+    if (!enrollment) {
+      return {
+        exit: await refuseAdmission(
+          "machine_target_unavailable",
+          false,
+          "scheduled Connected Machine enrollment is gone",
+        ),
+      };
+    }
+    if (enrollment.status !== "active") {
+      // A paused/suspended enrollment can be re-activated; skip this
+      // occurrence rather than failing the schedule.
+      return {
+        exit: await refuseAdmission(
+          "machine_enrollment_inactive",
+          true,
+          `scheduled Connected Machine enrollment is ${enrollment.status}`,
+        ),
+      };
+    }
+    sandboxBackend = "selfhosted";
+    sandboxOs = enrollment.os;
+    acceptedPersonalMachine = machine.scope === "user";
+  } else if (generatedTarget && sandboxBackend === "selfhosted") {
+    return {
+      exit: await refuseAdmission(
+        "machine_target_unavailable",
+        false,
+        "self-hosted scheduled task has no Connected Machine target",
+      ),
+    };
+  }
+  const generatedSessionDepthPolicy = generatedTarget
+    ? await (async () => {
+        const workspace = await requireWorkspace(db, task.workspaceId);
+        const deployment = await getNestedAgentDepthDeploymentPolicy(db);
+        const taskOverride = task.agentConfig.maxNestedAgentDepth ?? null;
+        const workspaceOverride =
+          typeof workspace.settings.maxNestedAgentDepth === "number"
+            ? workspace.settings.maxNestedAgentDepth
+            : null;
+        return taskOverride !== null
+          ? {
+              effectiveMaxNestedAgentDepth: taskOverride,
+              nestedAgentDepthPolicySource: "session" as const,
+              codexCompactionMode: isCodexBilledModel(model)
+                ? resolveWorkspaceCodexCompactionDefault(workspace.settings)
+                : ("portable" as const),
+            }
+          : workspaceOverride !== null
+            ? {
+                effectiveMaxNestedAgentDepth: workspaceOverride,
+                nestedAgentDepthPolicySource: "workspace" as const,
+                codexCompactionMode: isCodexBilledModel(model)
+                  ? resolveWorkspaceCodexCompactionDefault(workspace.settings)
+                  : ("portable" as const),
+              }
+            : {
+                effectiveMaxNestedAgentDepth: deployment.maxNestedAgentDepth,
+                nestedAgentDepthPolicySource: deployment.policySource,
+                codexCompactionMode: isCodexBilledModel(model)
+                  ? resolveWorkspaceCodexCompactionDefault(workspace.settings)
+                  : ("portable" as const),
+              };
+      })()
+    : null;
+  const targetSessionExecution = targetSessionExecutionBase
+    ? await (async () => {
+        const apiIntegrationServerIds = await listInstalledApiIntegrationServerIdsForDelegations(
+          db,
+          task.workspaceId,
+          taskPersonalConnectionDelegations,
+        );
+        const availableMcpServerIds = new Set([
+          ...connectionSettings.mcpServers.map((server) => server.id),
+          ...apiIntegrationServerIds,
+        ]);
+        for (const id of targetSessionExecutionBase.mcpServerIds) {
+          availableMcpServerIds.add(id);
+        }
+        const effective = resolveSessionToolPolicy({
+          toolPolicy: targetSessionExecutionBase.toolPolicy,
+          sessionTools: targetSessionExecutionBase.tools,
+          availableMcpServerIds,
+          defaultMcpServerIds: [
+            ...connectionTools.map((tool) => tool.id),
+            ...apiIntegrationServerIds,
+          ],
+        });
+        return {
+          ...targetSessionExecutionBase,
+          effectiveFirstPartyMcpTools: resolveSessionFirstPartyMcpTools(
+            settings,
+            {
+              ...targetSessionExecutionBase,
+              ...(connectionTarget ? { agent: connectionTarget.agent } : {}),
+            },
+            toolWorkspaceSettings,
+          ),
+          effectiveMcpServerIds: [
+            ...new Set(
+              effective.toolRefs.flatMap((tool) => (tool.kind === "mcp" ? [tool.id] : [])),
+            ),
+          ].sort(),
+        };
+      })()
+    : null;
+  return {
+    exit: null,
+    acceptedPersonalMachine,
+    resolvedMachineTarget,
+    generatedSessionDepthPolicy,
+    targetSessionExecution,
+    sandboxBackend,
+    sandboxOs,
+  };
+}
+
+/** The sandbox environment a new chat is bound to, and whether an incident responder has the telemetry it needs. */
+async function admitOccurrenceRig({
+  db,
+  task,
+  structuredAlertOccurrence,
+  alertOccurrence,
+  alertResponderSessionCreateIdempotencyKey,
+  incidentDeclaration,
+  taskAuthoritySubjectId,
+  refuseAdmission,
+  settings,
+  taskTools,
+  firstPartyMcpTools,
+  firstPartyMcpPermissions,
+  generatedTarget,
+  taskPersonalConnectionDelegations,
+  targetSessionExecution,
+}: {
+  db: Database;
+  task: ScheduledTask;
+  structuredAlertOccurrence: ReturnType<typeof scheduledAlertOccurrenceIdentity>;
+  alertOccurrence: ReturnType<typeof scheduledAlertOccurrenceIdentity>;
+  alertResponderSessionCreateIdempotencyKey: string | null;
+  incidentDeclaration: ReturnType<typeof incidentTelemetryPreflightDeclaration>;
+  taskAuthoritySubjectId: string | null;
+  refuseAdmission: RefuseAdmission;
+  settings: Settings;
+  taskTools: ToolRef[];
+  firstPartyMcpTools: FirstPartyMcpToolName[];
+  firstPartyMcpPermissions: Permission[];
+  generatedTarget: boolean;
+  taskPersonalConnectionDelegations: OccurrenceConnections["taskPersonalConnectionDelegations"];
+  targetSessionExecution: OccurrenceExecution["targetSessionExecution"];
+}) {
+  const acceptedRig =
+    generatedTarget && task.rigId
+      ? await getRig(
+          db,
+          {
+            accountId: task.accountId,
+            workspaceId: task.workspaceId,
+            subjectId: taskAuthoritySubjectId ?? task.createdBy.subjectId,
+          },
+          task.rigId,
+        )
+      : null;
+  if (generatedTarget && task.rigId && (!acceptedRig || !acceptedRig.activeVersion)) {
+    return {
+      exit: await refuseAdmission(
+        "rig_version_unavailable",
+        false,
+        `sandbox environment has no active version to bind: ${task.rigId}`,
+      ),
+    };
+  }
+  let incidentPreflightRequired = incidentDeclaration.action === "required";
+  if (incidentPreflightRequired) {
+    const existingSessionId =
+      task.runMode === "existing_session" ? task.targetSessionId : task.reusableSessionId;
+    const canonicalAlertSession =
+      task.runMode === "new_session_per_run" && alertOccurrence
+        ? await getSessionByCreateIdempotencyKey(
+            db,
+            task.workspaceId,
+            alertResponderSessionCreateIdempotencyKey!,
+          )
+        : null;
+    const responderSession = existingSessionId
+      ? await requireSession(db, task.workspaceId, existingSessionId)
+      : canonicalAlertSession;
+    const responder = await resolveIncidentTelemetryResponderMetadata({
+      db,
+      settings,
+      task,
+      session: responderSession,
+      personalConnectionDelegations: taskPersonalConnectionDelegations,
+      plannedTools: taskTools,
+      personalResourceAuthoritySubjectId: taskAuthoritySubjectId,
+      executionPolicy: targetSessionExecution
+        ? {
+            tools: targetSessionExecution.tools,
+            firstPartyMcpTools:
+              targetSessionExecution.effectiveFirstPartyMcpTools ??
+              targetSessionExecution.firstPartyMcpTools,
+            firstPartyMcpPermissions: targetSessionExecution.firstPartyMcpPermissions,
+            rigId: targetSessionExecution.rigId,
+            rigVersionId: targetSessionExecution.rigVersionId,
+            toolPolicy: targetSessionExecution.toolPolicy,
+            mcpServerIds: targetSessionExecution.mcpServerIds,
+            toolPolicyVersion: targetSessionExecution.toolPolicyVersion,
+          }
+        : {
+            tools: taskTools,
+            firstPartyMcpTools,
+            firstPartyMcpPermissions,
+            rigId: acceptedRig?.id ?? null,
+            rigVersionId: acceptedRig?.activeVersion?.id ?? null,
+            toolPolicy: responderSession?.toolPolicy ?? {
+              mode: "explicit",
+              inheritedFromSessionId: null,
+            },
+            mcpServerIds: [],
+            toolPolicyVersion: responderSession?.toolPolicyVersion ?? null,
+          },
+    });
+    const preflight = evaluateIncidentTelemetryPreflight({
+      agentConfig: task.agentConfig,
+      incidentTriggered: structuredAlertOccurrence !== null,
+      alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
+      responder,
+    });
+    if (preflight.action === "blocked") return { exit: preflight };
+    incidentPreflightRequired = preflight.action === "ready";
+  }
+  return { exit: null, acceptedRig, incidentPreflightRequired };
+}
+
+/** Whose subscription, Slack bot and personal resources the run uses, and whether credits and limits allow it now. */
+async function admitOccurrenceAuthority({
+  input,
+  baseService,
+  db,
+  task,
+  taskRevisionAuthority,
+  taskAuthoritySubjectId,
+  refuseAdmission,
+  acceptedTargetSessionId,
+  targetSessionExecutionBase,
+  settings,
+  model,
+  firstPartyMcpTools,
+  generatedTarget,
+  acceptedPersonalMachine,
+  targetSessionExecution,
+  acceptedRig,
+}: {
+  input: DispatchScheduledTaskRunInput;
+  baseService: ControlActivityServices;
+  db: Database;
+  task: ScheduledTask;
+  taskRevisionAuthority: Awaited<ReturnType<typeof getScheduledTaskRevisionAuthority>>;
+  taskAuthoritySubjectId: string | null;
+  refuseAdmission: RefuseAdmission;
+  acceptedTargetSessionId: string | null;
+  targetSessionExecutionBase: Awaited<ReturnType<typeof getScheduledTargetSessionExecution>>;
+  settings: Settings;
+  model: string;
+  firstPartyMcpTools: FirstPartyMcpToolName[];
+  generatedTarget: boolean;
+  acceptedPersonalMachine: boolean;
+  targetSessionExecution: OccurrenceExecution["targetSessionExecution"];
+  acceptedRig: Rig | null;
+}) {
+  const taskXaiProviderAccountAuthoritySnapshot =
+    await getScheduledTaskXaiProviderAccountAuthoritySnapshot(db, task.workspaceId, task.id);
+  const taskClaudeProviderAccountAuthoritySnapshot =
+    await getScheduledTaskClaudeProviderAccountAuthoritySnapshot(db, task.workspaceId, task.id);
+  // Codex v2 (M3 PR 3b, EP-T15): the task's value frozen at creation,
+  // copied by every firing; empty when another person authorized the
+  // current revision. Never recomputed from current membership.
+  const taskSubscriptionAuthority = await getScheduledTaskSubscriptionAuthority(db, {
+    workspaceId: task.workspaceId,
+    taskId: task.id,
+    revisionAuthorizerSubjectId: taskRevisionAuthority?.subjectId ?? null,
+    taskAuthorityRevision: task.authorityRevision,
+  });
+  // A scheduled bot selection was authorized when the task was written,
+  // but connection status and tenant/role binding are mutable. Revalidate
+  // before any session/model cost and never fall back to a personal Slack
+  // OAuth grant when the selected bot has been revoked or changed.
+  const slackBotConnection = task.agentConfig.slackBotConnectionId
+    ? await requireOpenGeniSlackBotConnection(
+        db,
+        task.workspaceId,
+        task.agentConfig.slackBotConnectionId,
+      )
+    : null;
+  const slackBotMetadata = slackBotConnection
+    ? openGeniSlackBotMetadata(slackBotConnection.metadata)
+    : null;
+  if (slackBotConnection && !slackBotMetadata) {
+    throw new Error("Opengeni Slack bot connection metadata is invalid");
+  }
+  const xaiAuthoritySubjectId =
+    taskXaiProviderAccountAuthoritySnapshot.scope === "user" && task.createdBy.kind === "subject"
+      ? task.createdBy.subjectId
+      : null;
+  if (taskXaiProviderAccountAuthoritySnapshot.scope === "user" && !xaiAuthoritySubjectId) {
+    return {
+      exit: await refuseAdmission(
+        "scheduled_authority_unavailable",
+        false,
+        "scheduled user-scoped xAI authority has no causal human",
+      ),
+    };
+  }
+  if (
+    xaiAuthoritySubjectId &&
+    taskAuthoritySubjectId &&
+    xaiAuthoritySubjectId !== taskAuthoritySubjectId
+  ) {
+    return {
+      exit: await refuseAdmission(
+        "scheduled_authority_unavailable",
+        false,
+        "scheduled authority classes have different causal humans",
+      ),
+    };
+  }
+  const claudeAuthoritySubjectId =
+    taskClaudeProviderAccountAuthoritySnapshot.scope === "user" && task.ownerSubjectId
+      ? task.ownerSubjectId
+      : null;
+  if (taskClaudeProviderAccountAuthoritySnapshot.scope === "user" && !claudeAuthoritySubjectId) {
+    return {
+      exit: await refuseAdmission(
+        "scheduled_authority_unavailable",
+        false,
+        "scheduled user-scoped Claude authority has no causal human",
+      ),
+    };
+  }
+  if (
+    claudeAuthoritySubjectId &&
+    taskAuthoritySubjectId &&
+    claudeAuthoritySubjectId !== taskAuthoritySubjectId
+  ) {
+    return {
+      exit: await refuseAdmission(
+        "scheduled_authority_unavailable",
+        false,
+        "scheduled authority classes have different causal humans",
+      ),
+    };
+  }
+  const causalHumanSubjectId =
+    taskAuthoritySubjectId ?? xaiAuthoritySubjectId ?? claudeAuthoritySubjectId;
+  // A chat started for a task nobody owns has no person to notify or
+  // call, so it is not offered those tools. Its session keeps this exact
+  // list instead of following the defaults again at each turn.
+  const unreachableHuman = generatedTarget && !causalHumanSubjectId;
+  if (unreachableHuman)
+    firstPartyMcpTools = firstPartyMcpTools.filter(
+      (tool) => FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool] !== "notifications",
+    );
+  if (
+    xaiAuthoritySubjectId &&
+    claudeAuthoritySubjectId &&
+    xaiAuthoritySubjectId !== claudeAuthoritySubjectId
+  )
+    return {
+      exit: await refuseAdmission(
+        "scheduled_authority_unavailable",
+        false,
+        "scheduled subscription pools have different causal humans",
+      ),
+    };
+  // Workspace/organization Rigs run through ordinary
+  // workspace authority; only a user-owned resource needs the exact frozen
+  // human, and the database admission fence re-proves the same rule for
+  // existing/warm targets.
+  // A personal machine additionally needs that human to be the machine's owner.
+  const personalResourceSelected = acceptedRig?.scope === "user" || acceptedPersonalMachine;
+  if (
+    (personalResourceSelected && !causalHumanSubjectId) ||
+    (acceptedPersonalMachine && causalHumanSubjectId !== task.ownerSubjectId)
+  ) {
+    return {
+      exit: await refuseAdmission(
+        "scheduled_authority_unavailable",
+        false,
+        "scheduled personal-resource execution has no causal human",
+      ),
+    };
+  }
+  const admissionDenial = await agentRunAdmissionDenial(
+    { ...baseService, settings },
+    {
+      accountId: task.accountId,
+      workspaceId: task.workspaceId,
+      model: targetSessionExecution?.model ?? model,
+      requestedAgentRuns: input.agentRunUsageIdempotencyKey ? 0 : 1,
+      initiatingHumanSubjectId: causalHumanSubjectId,
+      // Runs are billed as whoever set the task up.
+      // An internal (legacy) account stays app even for a task it can't see.
+      billingOrigin: async () =>
+        fundedBillingOrigin(
+          task.accountId,
+          await readScheduledTaskBillingOrigin(db, {
+            accountId: task.accountId,
+            workspaceId: task.workspaceId,
+            taskId: task.id,
+          }),
+        ),
+    },
+  );
+  if (admissionDenial) {
+    if (admissionDenial === "account_denied") {
+      // Skipped, never failed: the task keeps its status and runs again
+      // as soon as the decision is reversed.
+      return {
+        exit: await refuseAdmission(
+          "account_denied",
+          true,
+          "the organization is denied after a review",
+        ),
+      };
+    }
+    if (admissionDenial === "subscription_unavailable") {
+      return {
+        exit: await refuseAdmission(
+          "scheduled_model_unavailable",
+          false,
+          "The selected subscription model is unavailable to this person.",
+        ),
+      };
+    }
+    if (admissionDenial === "subscription_api_unavailable") {
+      return {
+        exit: await refuseAdmission(
+          "scheduled_model_unavailable",
+          false,
+          "Connected subscriptions are unavailable for API use; choose a credit-billed model.",
+        ),
+      };
+    }
+    // Credits and monthly limits clear on their own (top-up, new period):
+    // skip this occurrence visibly; a later one is admitted normally.
+    // A run receipt records API work without credits, an own key
+    // without paid credit for its fee, and an own subscription without a
+    // paid plan, as out of credits.
+    return {
+      exit: await refuseAdmission(
+        admissionDenial === "api_credits_required" ||
+          admissionDenial === "byok_paid_credit_required" ||
+          admissionDenial === "byok_upgrade_required" ||
+          admissionDenial === "subscription_plan_required"
+          ? "insufficient_credits"
+          : admissionDenial,
+        true,
+        "agent run admission denied",
+      ),
+    };
+  }
+  if (acceptedTargetSessionId && targetSessionExecutionBase) {
+    // An occurrence that targets an existing task tree counts against
+    // that task's usage limit. A reached limit skips the occurrence
+    // visibly (no message, turn or wake is appended) until a person raises
+    // or clears the limit; an unreadable state throws for activity retry,
+    // never admitting as unlimited.
+    const usageLimit = await checkSessionUsageLimitAdmission(db, {
+      accountId: task.accountId,
+      workspaceId: task.workspaceId,
+      sessionId: acceptedTargetSessionId,
+      runtime: true,
+    });
+    if (!usageLimit.allowed) {
+      return {
+        exit: await refuseAdmission(
+          "session_usage_limit",
+          true,
+          "the target task reached its usage limit",
+        ),
+      };
+    }
+  }
+  return {
+    exit: null,
+    taskXaiProviderAccountAuthoritySnapshot,
+    taskClaudeProviderAccountAuthoritySnapshot,
+    taskSubscriptionAuthority,
+    slackBotConnection,
+    slackBotMetadata,
+    xaiAuthoritySubjectId,
+    claudeAuthoritySubjectId,
+    causalHumanSubjectId,
+    unreachableHuman,
+    firstPartyMcpTools,
+  };
+}
 
 export function createScheduledTaskActivities(services: () => Promise<ControlActivityServices>) {
   const activities = {
@@ -223,123 +1283,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           )
         ).settings;
       const stableProducerKey = scheduledTaskRunProducerKey(input);
-      const priorRun = await getScheduledTaskRunByProducerKey(db, {
-        workspaceId: input.workspaceId,
-        taskId: input.taskId,
-        triggerType: input.triggerType,
-        producerKey: stableProducerKey,
+      const replayEarlierDeliveryResult = await replayEarlierDelivery({
+        input,
+        baseService,
+        db,
+        bus,
+        wakeSessionWorkflow,
+        settingsForTask,
+        stableProducerKey,
       });
-      if (priorRun?.error === SCHEDULED_TASK_DISPATCH_EXHAUSTED) {
-        return scheduledRunTerminalResult(priorRun.error);
-      }
-      // An App data sync runs no model: the run is queued for the API's
-      // executor, which calls the tool and writes the App's data.
-      if (priorRun?.actionKind === "app_sync") {
-        if (priorRun.status === "queued" || priorRun.status === "dispatched") {
-          await enqueueAppSyncRun(db, {
-            accountId: priorRun.accountId,
-            workspaceId: priorRun.workspaceId,
-            taskId: priorRun.taskId,
-            runId: priorRun.id,
-          });
-          return { action: "handed_off", runId: priorRun.id };
-        }
-        return scheduledRunTerminalResult(priorRun.error);
-      }
-      if (priorRun?.actionKind === "agent_turn") {
-        if (priorRun.admissionDiagnostic || priorRun.admissionRefusal) {
-          return scheduledAdmissionRefusalResult(priorRun);
-        }
-        const acceptedExecution = await getScheduledTaskRunAcceptedExecution(db, {
-          workspaceId: input.workspaceId,
-          runId: priorRun.id,
-        });
-        if (!acceptedExecution) {
-          if (
-            priorRun.status === "succeeded" ||
-            priorRun.status === "failed" ||
-            priorRun.status === "skipped"
-          ) {
-            return scheduledRunTerminalResult(priorRun.error);
-          }
-          throw new Error("scheduled agent run is missing accepted execution truth");
-        }
-        // A queued run accepted for a Knowledge source sync schedule (removed)
-        // settles failed once instead of recovering a session.
-        if (
-          priorRun.status === "queued" &&
-          (acceptedExecution.task.action.kind !== "agent_turn" ||
-            acceptedExecution.task.agentConfig.knowledgeSource)
-        ) {
-          await markScheduledTaskRunFailedIfQueued(
-            db,
-            priorRun.workspaceId,
-            priorRun.id,
-            KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR,
-          );
-          return scheduledRunTerminalResult(KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR);
-        }
-        await recordScheduledTaskFiredUsage(db, acceptedExecution, priorRun);
-        if (priorRun.status === "dispatched") {
-          return await replayScheduledTaskDispatch({
-            db,
-            wakeSessionWorkflow,
-            task: acceptedExecution.task,
-            run: priorRun,
-            acceptedExecution,
-          });
-        }
-        if (priorRun.status === "queued") {
-          const acceptedPolicy = acceptedExecution.turnExecutionPolicy
-            ? TurnExecutionPolicyV1.parse(acceptedExecution.turnExecutionPolicy)
-            : null;
-          const settings = await settingsForTask(
-            acceptedExecution.task,
-            acceptedPolicy?.productModelId ??
-              acceptedExecution.targetSessionExecution?.model ??
-              acceptedExecution.resolvedModel,
-          );
-          try {
-            return await recoverBoundScheduledTaskDispatch({
-              db,
-              observability: baseService.observability,
-              bus,
-              settings,
-              wakeSessionWorkflow,
-              run: priorRun,
-              acceptedExecution,
-              input,
-            });
-          } catch (error) {
-            const terminalError = scheduledRunRecoveryTerminalError(error);
-            if (!terminalError) throw error;
-            await markScheduledTaskRunFailedIfQueued(
-              db,
-              priorRun.workspaceId,
-              priorRun.id,
-              terminalError.code,
-            );
-            return scheduledRunTerminalResult(terminalError.code);
-          }
-        }
-        if (priorRun.status === "succeeded") {
-          if (!priorRun.sessionId || !priorRun.triggerEventId) {
-            throw new Error("succeeded scheduled run is missing its delivery identity");
-          }
-          return {
-            action: acceptedExecution.task.runMode === "new_session_per_run" ? "start" : "signal",
-            accountId: acceptedExecution.task.accountId,
-            workspaceId: acceptedExecution.task.workspaceId,
-            sessionId: priorRun.sessionId,
-            triggerEventId: priorRun.triggerEventId,
-            workflowId: workflowIdForSession(priorRun.sessionId),
-            workflowWakeRevision: null,
-          };
-        }
-        if (priorRun.status === "failed" || priorRun.status === "skipped") {
-          return scheduledRunTerminalResult(priorRun.error);
-        }
-      }
+      if (replayEarlierDeliveryResult.exit !== null) return replayEarlierDeliveryResult.exit;
       const task = await getScheduledTask(db, input.workspaceId, input.taskId);
       // Deleting a schedule is authoritative. A fire workflow that was already
       // created may still start afterward; completing it as a no-op prevents an
@@ -422,17 +1375,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         taskAuthorityRevision: task.authorityRevision,
       });
       const taskAuthoritySubjectId = task.ownerSubjectId;
+      /** Another delivery accepted this occurrence first: answer from its receipt. */
+      const followAcceptedDelivery = async (): Promise<DispatchScheduledTaskRunResult> =>
+        await createScheduledTaskActivities(services).dispatchScheduledTaskRun(input);
       // Every pre-admission refusal below is recorded as a visible run receipt
       // under this producer identity instead of throwing (which unnecessarily
       // retries dispatch) or returning a bare blocked result. Terminal refusals are
       // deterministic for this task revision and digest; transient ones
       // (`retryable`) are skipped and a later occurrence is admitted normally.
       // Redelivery replays the same receipt, so no occurrence gets two runs.
-      const refuseAdmission = async (
-        reason: ScheduledTaskAdmissionRefusalReason,
-        retryable: boolean,
-        detail: string,
-      ): Promise<DispatchScheduledTaskRunResult> => {
+      const refuseAdmission: RefuseAdmission = async (reason, retryable, detail) => {
         console.warn(
           `[scheduled-task] refused occurrence of ${task.id} (revision ${task.authorityRevision}): ${reason}: ${detail}`,
         );
@@ -450,7 +1402,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         if (!receipt.admissionRefusal) {
           // A concurrent delivery accepted this producer first. Follow the
           // existing exact-receipt recovery path, never replace its outcome.
-          return createScheduledTaskActivities(services).dispatchScheduledTaskRun(input);
+          return await followAcceptedDelivery();
         }
         return scheduledAdmissionRefusalResult(receipt);
       };
@@ -627,650 +1579,134 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           unservedSandboxBackendMessage(settings, taskSandboxBackend),
         );
       }
-      if (generatedTarget) {
-        // An agent's run is a chat with that agent: its Memory guidance and
-        // tools are part of what the run accepts, which the database checks
-        // the run's chat against when the run binds it.
-        const runAgent = task.agentConfig.agentId
-          ? await getAgent(
-              db,
-              { accountId: task.accountId, workspaceId: task.workspaceId },
-              task.agentConfig.agentId,
-            )
-          : null;
-        const runMemoryAccess = runAgent?.memoryEnabled
-          ? agentMemoryAccess(runAgent, {
-              private: onlyMeRunChat,
-              ownerSubjectId: task.ownerSubjectId,
-              memoryOff: false,
-            })
-          : null;
-        try {
-          const agentResolution = resolveSessionAgentConfigForCreate({
-            settings,
-            creator: "scheduled",
-            request: task.agentConfig.agent,
-            instructions: undefined,
-            workspaceSettings: (await requireWorkspace(db, task.workspaceId)).settings,
-            parent: null,
-            goal: task.agentConfig.goal !== undefined,
-          });
-          resolvedAgentConfig = agentResolution.config;
-          // As in an app chat with the agent, the list-chats tool joins a
-          // selection that follows the defaults, under the deployment's
-          // ceiling, when the run's permissions can admit it; an explicit
-          // creator selection stays as chosen. The agent's Can use still
-          // narrows it below. A run whose owner can't be reached keeps an
-          // exact list instead of following the defaults (see
-          // `unreachableHuman`); the tool is in that list under the same
-          // ceiling and narrowing, since listing chats notifies nobody.
-          if (
-            runMemoryAccess?.listChats &&
-            !creatorPolicy?.firstPartyMcpTools &&
-            resolveFirstPartyMcpToolPolicy(settings).allowed.includes(AGENT_LIST_CHATS_TOOL) &&
-            agentListChatsToolPermitted(firstPartyMcpPermissions)
-          ) {
-            agentFirstPartyAdditions = [AGENT_LIST_CHATS_TOOL];
-            firstPartyMcpTools = [...new Set([...firstPartyMcpTools, AGENT_LIST_CHATS_TOOL])];
-          }
-          const written = applySessionAgentConfigWriteThrough({
-            config: resolvedAgentConfig,
-            firstPartyMcpTools,
-            tools: taskTools,
-            toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
-            productServerIds: runTools.map((tool) => tool.id),
-          });
-          firstPartyMcpTools = written.firstPartyMcpTools;
-          taskTools = newSessionKnowledgeSearchTools(
-            written.tools,
-            resolvedAgentConfig,
-            firstPartyMcpTools,
-            settings.mcpServers,
-          );
-          // The guidance names the list-chats tool only when the chat has it.
-          resolvedAgentInstructions = runMemoryAccess
-            ? scheduledAgentRunInstructions(
-                agentResolution.instructions,
-                agentMemoryGuidance(runMemoryAccess, {
-                  listChatsTool: agentListChatsToolAvailable(
-                    firstPartyMcpTools,
-                    firstPartyMcpPermissions,
-                  ),
-                }),
-              )
-            : agentResolution.instructions;
-        } catch (error) {
-          const status =
-            error instanceof Error ? (error as Error & { status?: unknown }).status : undefined;
-          if (!(error instanceof Error) || status !== 422) throw error;
-          return await refuseAdmission(
-            "scheduled_authority_unavailable",
-            false,
-            `scheduled agent configuration is not admissible: ${error.message}`,
-          );
-        }
-      }
-      // A fresh occurrence resolves the immutable owner's current accounts.
-      // Retry/recovery above uses the already accepted occurrence snapshot.
-      const connectionSettings = await settingsWithEnabledCapabilityMcpServers(
+      const occurrenceAgentResult = await resolveOccurrenceAgent({
         db,
-        task.workspaceId,
+        task,
+        refuseAdmission,
+        onlyMeRunChat,
         settings,
-        taskAuthoritySubjectId ? { subjectId: taskAuthoritySubjectId } : {},
-      );
-      const connectionTarget =
-        acceptedTargetSessionId && targetSessionExecutionBase
-          ? await requireSession(db, task.workspaceId, acceptedTargetSessionId)
-          : null;
-      const toolWorkspaceSettings = (await requireWorkspace(db, task.workspaceId)).settings;
-      let connectionTools = await scheduledConnectionTools(
+        runTools,
+        taskTools,
+        creatorPolicy,
+        firstPartyMcpTools,
+        resolvedAgentConfig,
+        resolvedAgentInstructions,
+        agentFirstPartyAdditions,
+        firstPartyMcpPermissions,
+        generatedTarget,
+      });
+      if (occurrenceAgentResult.exit !== null) return occurrenceAgentResult.exit;
+      taskTools = occurrenceAgentResult.taskTools;
+      firstPartyMcpTools = occurrenceAgentResult.firstPartyMcpTools;
+      resolvedAgentConfig = occurrenceAgentResult.resolvedAgentConfig;
+      resolvedAgentInstructions = occurrenceAgentResult.resolvedAgentInstructions;
+      agentFirstPartyAdditions = occurrenceAgentResult.agentFirstPartyAdditions;
+      const occurrenceConnectionsResult = await resolveOccurrenceConnections({
+        input,
         db,
-        task.workspaceId,
+        stableProducerKey,
+        task,
+        clock,
+        taskAuthoritySubjectId,
+        followAcceptedDelivery,
+        acceptedTargetSessionId,
+        targetSessionExecutionBase,
+        settings,
+        taskTools,
+      });
+      if (occurrenceConnectionsResult.exit !== null) return occurrenceConnectionsResult.exit;
+      const {
         connectionSettings,
         connectionTarget,
-        taskTools,
-        taskAuthoritySubjectId ?? undefined,
-      );
-      // Connector accounts resolve live at each fresh occurrence: every
-      // connector uses the owner's current accounts. Only an account a person
-      // pinned on a schedule that starts its own session narrows its
-      // connector. An existing-chat schedule never pins; that chat supplies
-      // its connectors and the owner's current accounts.
-      let runPins: McpConnectionAccountSelection[] =
-        task.runMode === "existing_session" ? [] : [...(task.agentConfig.pinnedAccounts ?? [])];
-      const resolveTaskConnections = () =>
-        freezeConnectionAccounts({
-          db,
-          accountId: task.accountId,
-          workspaceId: task.workspaceId,
-          settings: connectionTarget
-            ? settingsWithSessionMcpServerMetadata(connectionSettings, connectionTarget.mcpServers)
-            : connectionSettings,
-          tools: connectionTools,
-          resources: mergeResourceRefs(
-            connectionTarget?.resources ?? [],
-            task.agentConfig.resources,
-          ),
-          source: taskAuthoritySubjectId
-            ? { kind: "subject", subjectId: taskAuthoritySubjectId, accountId: task.accountId }
-            : { kind: "none" },
-          authoritySelections: runPins,
-        }).catch((error: unknown) => {
-          if (error instanceof ConnectionAccountSelectionError) return error;
-          throw error;
-        });
-      let taskConnections = await resolveTaskConnections();
-      // A pinned account that can no longer be used is never replaced by
-      // another account. Unless the schedule requires its pinned accounts,
-      // the occurrence goes ahead without that connector and records what it
-      // ran without, so its owner can be told; a connector keeps any of its
-      // pins that still work.
-      const degradedAccounts: ScheduledTaskDegradedAccount[] = [];
-      while (
-        taskConnections instanceof ConnectionAccountSelectionError &&
-        task.agentConfig.pinnedAccountsRequired !== true
-      ) {
-        const failure: ConnectionAccountSelectionError = taskConnections;
-        const stale = scheduledStalePins(runPins, failure);
-        // A personal repository pin is bound to the schedule's repository
-        // resources; there is no connector to leave out, so it cannot degrade.
-        if (
-          stale.length === 0 ||
-          stale.some((pin) => pin.serverId === PERSONAL_GITHUB_CONNECTION_SURFACE_ID)
-        ) {
-          break;
-        }
-        degradedAccounts.push(...stale);
-        const staleKeys = new Set(stale.map(scheduledPinKey));
-        const staleServerIds = new Set(stale.map((pin) => pin.serverId));
-        runPins = runPins.filter((pin) => !staleKeys.has(scheduledPinKey(pin)));
-        const droppedServerIds = new Set(
-          [...staleServerIds].filter(
-            (serverId) => !runPins.some((pin) => pin.serverId === serverId),
-          ),
-        );
-        connectionTools = connectionTools.filter(
-          (tool) => !(tool.kind === "mcp" && droppedServerIds.has(tool.id)),
-        );
-        taskTools = taskTools.filter(
-          (tool) => !(tool.kind === "mcp" && droppedServerIds.has(tool.id)),
-        );
-        taskConnections = await resolveTaskConnections();
-      }
-      if (taskConnections instanceof ConnectionAccountSelectionError) {
-        const receipt = await recordScheduledTaskAdmissionFailure(db, {
-          ...clock,
-          workspaceId: task.workspaceId,
-          taskId: task.id,
-          taskAuthorityRevision: task.authorityRevision,
-          taskExecutionDigest: task.executionDigest,
-          triggerType: input.triggerType,
-          producerKey: stableProducerKey,
-          diagnostic: taskConnections.diagnostic,
-        });
-        if (!receipt.admissionDiagnostic) {
-          // A concurrent delivery accepted this producer first. Follow the
-          // existing exact-receipt recovery path, never replace its outcome.
-          return createScheduledTaskActivities(services).dispatchScheduledTaskRun(input);
-        }
-        return scheduledAdmissionRefusalResult(receipt);
-      }
-      const {
-        personalConnectionDelegations: taskPersonalConnectionDelegations,
-        mcpAccountBindings: taskMcpAccountBindings,
-        connectionAccountIntent: taskConnectionAccountIntent,
-      } = taskConnections;
+        toolWorkspaceSettings,
+        connectionTools,
+        degradedAccounts,
+        taskPersonalConnectionDelegations,
+        taskMcpAccountBindings,
+        taskConnectionAccountIntent,
+      } = occurrenceConnectionsResult;
+      taskTools = occurrenceConnectionsResult.taskTools;
       const taskConnectionAuthoritySubjectId =
         taskPersonalConnectionDelegations.length > 0 ? taskAuthoritySubjectId : null;
       const creatorSessionPolicy = scheduledCreatorSessionPolicyInput(
         creatorPolicy?.sessionPolicy ?? null,
       );
-      let acceptedPersonalMachine = false;
-      let resolvedMachineTarget = task.agentConfig.machineTarget ?? null;
-      if (generatedTarget && task.agentConfig.executionTarget === "workspace_default") {
-        const workspace = await requireWorkspace(db, task.workspaceId);
-        let target;
-        try {
-          target = resolveWorkspaceDefaultExecutionTarget(workspace.settings);
-        } catch {
-          return await refuseAdmission(
-            "machine_target_unavailable",
-            false,
-            "workspace default machine setting is invalid",
-          );
-        }
-        if (
-          target?.kind === "managed" &&
-          (settings.sandboxBackend === "none" || settings.sandboxBackend === "selfhosted")
-        ) {
-          return await refuseAdmission(
-            "machine_target_unavailable",
-            false,
-            "Managed sandbox is not available in this deployment",
-          );
-        }
-        resolvedMachineTarget =
-          target?.kind === "machine" ? { targetSandboxId: target.targetSandboxId } : null;
-      }
-      if (generatedTarget && resolvedMachineTarget) {
-        if (
-          task.agentConfig.executionTarget === "workspace_default" &&
-          (!settings.sandboxOwnershipEnabled || !settings.sandboxSelfhostedEnabled)
-        ) {
-          return await refuseAdmission(
-            "machine_target_unavailable",
-            false,
-            "Connected Machines are not enabled in this deployment",
-          );
-        }
-        const access = {
-          accountId: task.accountId,
-          workspaceId: task.workspaceId,
-          subjectId: taskAuthoritySubjectId ?? task.createdBy.subjectId,
-        };
-        const machine = await getSandbox(db, access, resolvedMachineTarget.targetSandboxId);
-        if (machine?.scope === "user" && task.agentConfig.executionTarget === "workspace_default") {
-          // Following a default never counts as consent to run unattended on a
-          // personal machine; the automation has to choose it.
-          return await refuseAdmission(
-            "machine_target_unavailable",
-            false,
-            WORKSPACE_DEFAULT_PERSONAL_MACHINE_SCHEDULE_MESSAGE,
-          );
-        }
-        // A personal machine runs only its owner's schedules, Only me or shared:
-        // a schedule runs as its owner. The scoped lookup returns a personal
-        // machine to its owner alone, and every attempt re-proves the owner's
-        // membership, workspace access and grant in the database before the
-        // machine is used.
-        if (
-          !machine ||
-          machine.kind !== "selfhosted" ||
-          !machine.enrollmentId ||
-          (machine.scope === "user" && !personalMachineScheduleOwner(task, access.subjectId))
-        ) {
-          return await refuseAdmission(
-            "machine_target_unavailable",
-            false,
-            "scheduled Connected Machine target is unavailable",
-          );
-        }
-        const enrollment = await getEnrollment(db, access, machine.enrollmentId);
-        if (!enrollment) {
-          return await refuseAdmission(
-            "machine_target_unavailable",
-            false,
-            "scheduled Connected Machine enrollment is gone",
-          );
-        }
-        if (enrollment.status !== "active") {
-          // A paused/suspended enrollment can be re-activated; skip this
-          // occurrence rather than failing the schedule.
-          return await refuseAdmission(
-            "machine_enrollment_inactive",
-            true,
-            `scheduled Connected Machine enrollment is ${enrollment.status}`,
-          );
-        }
-        sandboxBackend = "selfhosted";
-        sandboxOs = enrollment.os;
-        acceptedPersonalMachine = machine.scope === "user";
-      } else if (generatedTarget && sandboxBackend === "selfhosted") {
-        return await refuseAdmission(
-          "machine_target_unavailable",
-          false,
-          "self-hosted scheduled task has no Connected Machine target",
-        );
-      }
-      const generatedSessionDepthPolicy = generatedTarget
-        ? await (async () => {
-            const workspace = await requireWorkspace(db, task.workspaceId);
-            const deployment = await getNestedAgentDepthDeploymentPolicy(db);
-            const taskOverride = task.agentConfig.maxNestedAgentDepth ?? null;
-            const workspaceOverride =
-              typeof workspace.settings.maxNestedAgentDepth === "number"
-                ? workspace.settings.maxNestedAgentDepth
-                : null;
-            return taskOverride !== null
-              ? {
-                  effectiveMaxNestedAgentDepth: taskOverride,
-                  nestedAgentDepthPolicySource: "session" as const,
-                  codexCompactionMode: isCodexBilledModel(model)
-                    ? resolveWorkspaceCodexCompactionDefault(workspace.settings)
-                    : ("portable" as const),
-                }
-              : workspaceOverride !== null
-                ? {
-                    effectiveMaxNestedAgentDepth: workspaceOverride,
-                    nestedAgentDepthPolicySource: "workspace" as const,
-                    codexCompactionMode: isCodexBilledModel(model)
-                      ? resolveWorkspaceCodexCompactionDefault(workspace.settings)
-                      : ("portable" as const),
-                  }
-                : {
-                    effectiveMaxNestedAgentDepth: deployment.maxNestedAgentDepth,
-                    nestedAgentDepthPolicySource: deployment.policySource,
-                    codexCompactionMode: isCodexBilledModel(model)
-                      ? resolveWorkspaceCodexCompactionDefault(workspace.settings)
-                      : ("portable" as const),
-                  };
-          })()
-        : null;
-      const targetSessionExecution = targetSessionExecutionBase
-        ? await (async () => {
-            const apiIntegrationServerIds =
-              await listInstalledApiIntegrationServerIdsForDelegations(
-                db,
-                task.workspaceId,
-                taskPersonalConnectionDelegations,
-              );
-            const availableMcpServerIds = new Set([
-              ...connectionSettings.mcpServers.map((server) => server.id),
-              ...apiIntegrationServerIds,
-            ]);
-            for (const id of targetSessionExecutionBase.mcpServerIds) {
-              availableMcpServerIds.add(id);
-            }
-            const effective = resolveSessionToolPolicy({
-              toolPolicy: targetSessionExecutionBase.toolPolicy,
-              sessionTools: targetSessionExecutionBase.tools,
-              availableMcpServerIds,
-              defaultMcpServerIds: [
-                ...connectionTools.map((tool) => tool.id),
-                ...apiIntegrationServerIds,
-              ],
-            });
-            return {
-              ...targetSessionExecutionBase,
-              effectiveFirstPartyMcpTools: resolveSessionFirstPartyMcpTools(
-                settings,
-                {
-                  ...targetSessionExecutionBase,
-                  ...(connectionTarget ? { agent: connectionTarget.agent } : {}),
-                },
-                toolWorkspaceSettings,
-              ),
-              effectiveMcpServerIds: [
-                ...new Set(
-                  effective.toolRefs.flatMap((tool) => (tool.kind === "mcp" ? [tool.id] : [])),
-                ),
-              ].sort(),
-            };
-          })()
-        : null;
-      const acceptedRig =
-        generatedTarget && task.rigId
-          ? await getRig(
-              db,
-              {
-                accountId: task.accountId,
-                workspaceId: task.workspaceId,
-                subjectId: taskAuthoritySubjectId ?? task.createdBy.subjectId,
-              },
-              task.rigId,
-            )
-          : null;
-      if (generatedTarget && task.rigId && (!acceptedRig || !acceptedRig.activeVersion)) {
-        return await refuseAdmission(
-          "rig_version_unavailable",
-          false,
-          `sandbox environment has no active version to bind: ${task.rigId}`,
-        );
-      }
-      let incidentPreflightRequired = incidentDeclaration.action === "required";
-      if (incidentPreflightRequired) {
-        const existingSessionId =
-          task.runMode === "existing_session" ? task.targetSessionId : task.reusableSessionId;
-        const canonicalAlertSession =
-          task.runMode === "new_session_per_run" && alertOccurrence
-            ? await getSessionByCreateIdempotencyKey(
-                db,
-                task.workspaceId,
-                alertResponderSessionCreateIdempotencyKey!,
-              )
-            : null;
-        const responderSession = existingSessionId
-          ? await requireSession(db, task.workspaceId, existingSessionId)
-          : canonicalAlertSession;
-        const responder = await resolveIncidentTelemetryResponderMetadata({
-          db,
-          settings,
-          task,
-          session: responderSession,
-          personalConnectionDelegations: taskPersonalConnectionDelegations,
-          plannedTools: taskTools,
-          personalResourceAuthoritySubjectId: taskAuthoritySubjectId,
-          executionPolicy: targetSessionExecution
-            ? {
-                tools: targetSessionExecution.tools,
-                firstPartyMcpTools:
-                  targetSessionExecution.effectiveFirstPartyMcpTools ??
-                  targetSessionExecution.firstPartyMcpTools,
-                firstPartyMcpPermissions: targetSessionExecution.firstPartyMcpPermissions,
-                rigId: targetSessionExecution.rigId,
-                rigVersionId: targetSessionExecution.rigVersionId,
-                toolPolicy: targetSessionExecution.toolPolicy,
-                mcpServerIds: targetSessionExecution.mcpServerIds,
-                toolPolicyVersion: targetSessionExecution.toolPolicyVersion,
-              }
-            : {
-                tools: taskTools,
-                firstPartyMcpTools,
-                firstPartyMcpPermissions,
-                rigId: acceptedRig?.id ?? null,
-                rigVersionId: acceptedRig?.activeVersion?.id ?? null,
-                toolPolicy: responderSession?.toolPolicy ?? {
-                  mode: "explicit",
-                  inheritedFromSessionId: null,
-                },
-                mcpServerIds: [],
-                toolPolicyVersion: responderSession?.toolPolicyVersion ?? null,
-              },
-        });
-        const preflight = evaluateIncidentTelemetryPreflight({
-          agentConfig: task.agentConfig,
-          incidentTriggered: structuredAlertOccurrence !== null,
-          alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
-          responder,
-        });
-        if (preflight.action === "blocked") return preflight;
-        incidentPreflightRequired = preflight.action === "ready";
-      }
-      const taskXaiProviderAccountAuthoritySnapshot =
-        await getScheduledTaskXaiProviderAccountAuthoritySnapshot(db, task.workspaceId, task.id);
-      const taskClaudeProviderAccountAuthoritySnapshot =
-        await getScheduledTaskClaudeProviderAccountAuthoritySnapshot(db, task.workspaceId, task.id);
-      // Codex v2 (M3 PR 3b, EP-T15): the task's value frozen at creation,
-      // copied by every firing; empty when another person authorized the
-      // current revision. Never recomputed from current membership.
-      const taskSubscriptionAuthority = await getScheduledTaskSubscriptionAuthority(db, {
-        workspaceId: task.workspaceId,
-        taskId: task.id,
-        revisionAuthorizerSubjectId: taskRevisionAuthority?.subjectId ?? null,
-        taskAuthorityRevision: task.authorityRevision,
+      const occurrenceExecutionResult = await resolveOccurrenceExecution({
+        db,
+        task,
+        taskAuthoritySubjectId,
+        refuseAdmission,
+        targetSessionExecutionBase,
+        settings,
+        model,
+        sandboxBackend,
+        sandboxOs,
+        generatedTarget,
+        connectionSettings,
+        connectionTarget,
+        toolWorkspaceSettings,
+        connectionTools,
+        taskPersonalConnectionDelegations,
       });
-      // A scheduled bot selection was authorized when the task was written,
-      // but connection status and tenant/role binding are mutable. Revalidate
-      // before any session/model cost and never fall back to a personal Slack
-      // OAuth grant when the selected bot has been revoked or changed.
-      const slackBotConnection = task.agentConfig.slackBotConnectionId
-        ? await requireOpenGeniSlackBotConnection(
-            db,
-            task.workspaceId,
-            task.agentConfig.slackBotConnectionId,
-          )
-        : null;
-      const slackBotMetadata = slackBotConnection
-        ? openGeniSlackBotMetadata(slackBotConnection.metadata)
-        : null;
-      if (slackBotConnection && !slackBotMetadata) {
-        throw new Error("Opengeni Slack bot connection metadata is invalid");
-      }
-      const xaiAuthoritySubjectId =
-        taskXaiProviderAccountAuthoritySnapshot.scope === "user" &&
-        task.createdBy.kind === "subject"
-          ? task.createdBy.subjectId
-          : null;
-      if (taskXaiProviderAccountAuthoritySnapshot.scope === "user" && !xaiAuthoritySubjectId) {
-        return await refuseAdmission(
-          "scheduled_authority_unavailable",
-          false,
-          "scheduled user-scoped xAI authority has no causal human",
-        );
-      }
-      if (
-        xaiAuthoritySubjectId &&
-        taskAuthoritySubjectId &&
-        xaiAuthoritySubjectId !== taskAuthoritySubjectId
-      ) {
-        return await refuseAdmission(
-          "scheduled_authority_unavailable",
-          false,
-          "scheduled authority classes have different causal humans",
-        );
-      }
-      const claudeAuthoritySubjectId =
-        taskClaudeProviderAccountAuthoritySnapshot.scope === "user" && task.ownerSubjectId
-          ? task.ownerSubjectId
-          : null;
-      if (
-        taskClaudeProviderAccountAuthoritySnapshot.scope === "user" &&
-        !claudeAuthoritySubjectId
-      ) {
-        return await refuseAdmission(
-          "scheduled_authority_unavailable",
-          false,
-          "scheduled user-scoped Claude authority has no causal human",
-        );
-      }
-      if (
-        claudeAuthoritySubjectId &&
-        taskAuthoritySubjectId &&
-        claudeAuthoritySubjectId !== taskAuthoritySubjectId
-      ) {
-        return await refuseAdmission(
-          "scheduled_authority_unavailable",
-          false,
-          "scheduled authority classes have different causal humans",
-        );
-      }
-      const causalHumanSubjectId =
-        taskAuthoritySubjectId ?? xaiAuthoritySubjectId ?? claudeAuthoritySubjectId;
-      // A chat started for a task nobody owns has no person to notify or
-      // call, so it is not offered those tools. Its session keeps this exact
-      // list instead of following the defaults again at each turn.
-      const unreachableHuman = generatedTarget && !causalHumanSubjectId;
-      if (unreachableHuman)
-        firstPartyMcpTools = firstPartyMcpTools.filter(
-          (tool) => FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool] !== "notifications",
-        );
-      if (
-        xaiAuthoritySubjectId &&
-        claudeAuthoritySubjectId &&
-        xaiAuthoritySubjectId !== claudeAuthoritySubjectId
-      )
-        return await refuseAdmission(
-          "scheduled_authority_unavailable",
-          false,
-          "scheduled subscription pools have different causal humans",
-        );
-      // Workspace/organization Rigs run through ordinary
-      // workspace authority; only a user-owned resource needs the exact frozen
-      // human, and the database admission fence re-proves the same rule for
-      // existing/warm targets.
-      // A personal machine additionally needs that human to be the machine's owner.
-      const personalResourceSelected = acceptedRig?.scope === "user" || acceptedPersonalMachine;
-      if (
-        (personalResourceSelected && !causalHumanSubjectId) ||
-        (acceptedPersonalMachine && causalHumanSubjectId !== task.ownerSubjectId)
-      ) {
-        return await refuseAdmission(
-          "scheduled_authority_unavailable",
-          false,
-          "scheduled personal-resource execution has no causal human",
-        );
-      }
-      const admissionDenial = await agentRunAdmissionDenial(
-        { ...baseService, settings },
-        {
-          accountId: task.accountId,
-          workspaceId: task.workspaceId,
-          model: targetSessionExecution?.model ?? model,
-          requestedAgentRuns: input.agentRunUsageIdempotencyKey ? 0 : 1,
-          initiatingHumanSubjectId: causalHumanSubjectId,
-          // Runs are billed as whoever set the task up.
-          // An internal (legacy) account stays app even for a task it can't see.
-          billingOrigin: async () =>
-            fundedBillingOrigin(
-              task.accountId,
-              await readScheduledTaskBillingOrigin(db, {
-                accountId: task.accountId,
-                workspaceId: task.workspaceId,
-                taskId: task.id,
-              }),
-            ),
-        },
-      );
-      if (admissionDenial) {
-        if (admissionDenial === "account_denied") {
-          // Skipped, never failed: the task keeps its status and runs again
-          // as soon as the decision is reversed.
-          return await refuseAdmission(
-            "account_denied",
-            true,
-            "the organization is denied after a review",
-          );
-        }
-        if (admissionDenial === "subscription_unavailable") {
-          return await refuseAdmission(
-            "scheduled_model_unavailable",
-            false,
-            "The selected subscription model is unavailable to this person.",
-          );
-        }
-        if (admissionDenial === "subscription_api_unavailable") {
-          return await refuseAdmission(
-            "scheduled_model_unavailable",
-            false,
-            "Connected subscriptions are unavailable for API use; choose a credit-billed model.",
-          );
-        }
-        // Credits and monthly limits clear on their own (top-up, new period):
-        // skip this occurrence visibly; a later one is admitted normally.
-        // A run receipt records API work without credits, an own key
-        // without paid credit for its fee, and an own subscription without a
-        // paid plan, as out of credits.
-        return await refuseAdmission(
-          admissionDenial === "api_credits_required" ||
-            admissionDenial === "byok_paid_credit_required" ||
-            admissionDenial === "byok_upgrade_required" ||
-            admissionDenial === "subscription_plan_required"
-            ? "insufficient_credits"
-            : admissionDenial,
-          true,
-          "agent run admission denied",
-        );
-      }
-      if (acceptedTargetSessionId && targetSessionExecutionBase) {
-        // An occurrence that targets an existing task tree counts against
-        // that task's usage limit. A reached limit skips the occurrence
-        // visibly (no message, turn or wake is appended) until a person raises
-        // or clears the limit; an unreadable state throws for activity retry,
-        // never admitting as unlimited.
-        const usageLimit = await checkSessionUsageLimitAdmission(db, {
-          accountId: task.accountId,
-          workspaceId: task.workspaceId,
-          sessionId: acceptedTargetSessionId,
-          runtime: true,
-        });
-        if (!usageLimit.allowed) {
-          return await refuseAdmission(
-            "session_usage_limit",
-            true,
-            "the target task reached its usage limit",
-          );
-        }
-      }
+      if (occurrenceExecutionResult.exit !== null) return occurrenceExecutionResult.exit;
+      const {
+        acceptedPersonalMachine,
+        resolvedMachineTarget,
+        generatedSessionDepthPolicy,
+        targetSessionExecution,
+      } = occurrenceExecutionResult;
+      sandboxBackend = occurrenceExecutionResult.sandboxBackend;
+      sandboxOs = occurrenceExecutionResult.sandboxOs;
+      const occurrenceRigResult = await admitOccurrenceRig({
+        db,
+        task,
+        structuredAlertOccurrence,
+        alertOccurrence,
+        alertResponderSessionCreateIdempotencyKey,
+        incidentDeclaration,
+        taskAuthoritySubjectId,
+        refuseAdmission,
+        settings,
+        taskTools,
+        firstPartyMcpTools,
+        firstPartyMcpPermissions,
+        generatedTarget,
+        taskPersonalConnectionDelegations,
+        targetSessionExecution,
+      });
+      if (occurrenceRigResult.exit !== null) return occurrenceRigResult.exit;
+      const { acceptedRig, incidentPreflightRequired } = occurrenceRigResult;
+      const occurrenceAuthorityResult = await admitOccurrenceAuthority({
+        input,
+        baseService,
+        db,
+        task,
+        taskRevisionAuthority,
+        taskAuthoritySubjectId,
+        refuseAdmission,
+        acceptedTargetSessionId,
+        targetSessionExecutionBase,
+        settings,
+        model,
+        firstPartyMcpTools,
+        generatedTarget,
+        acceptedPersonalMachine,
+        targetSessionExecution,
+        acceptedRig,
+      });
+      if (occurrenceAuthorityResult.exit !== null) return occurrenceAuthorityResult.exit;
+      const {
+        taskXaiProviderAccountAuthoritySnapshot,
+        taskClaudeProviderAccountAuthoritySnapshot,
+        taskSubscriptionAuthority,
+        slackBotConnection,
+        slackBotMetadata,
+        xaiAuthoritySubjectId,
+        claudeAuthoritySubjectId,
+        causalHumanSubjectId,
+        unreachableHuman,
+      } = occurrenceAuthorityResult;
+      firstPartyMcpTools = occurrenceAuthorityResult.firstPartyMcpTools;
       const acceptedModel = targetSessionExecution?.model ?? model;
       const acceptedReasoningEffort = targetSessionExecution?.reasoningEffort ?? reasoningEffort;
       const acceptedLatencyMode = targetSessionExecution?.latencyMode ?? "standard";
