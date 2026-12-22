@@ -66,6 +66,20 @@ config:
         # Require and verify a peer certificate on every route, both ways.
         verify: true
         ca_file: /etc/nats-certs/cluster/ca.crt
+  merge:
+    # Advertise one client address per server, the pod IP, so the number of
+    # servers clients see is the number of servers (by default a server
+    # advertises every address it has, two on dual-stack nodes). The brackets
+    # parse for IPv4 and IPv6 alike.
+    client_advertise: << $NATS_CLIENT_ADVERTISE >>
+container:
+  env:
+    # Sorted before NATS_CLIENT_ADVERTISE, which refers to it.
+    NATS_ADVERTISE_IP:
+      valueFrom:
+        fieldRef:
+          fieldPath: status.podIP
+    NATS_CLIENT_ADVERTISE: '"[$(NATS_ADVERTISE_IP)]:4222"'
 # Auth callout needs no change: every server carries the same auth-callout
 # configuration, and each callout request names the server that asked.
 # Websocket clients reach any server through the same ingress. The Opengeni

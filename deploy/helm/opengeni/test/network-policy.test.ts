@@ -217,6 +217,15 @@ describe("platform stack NetworkPolicies", () => {
     });
     // nats-server rejects unknown websocket keys, so the overlay sets none.
     expect(overlay.config.websocket).toBeUndefined();
+    // One advertised client address per server (the pod IP, bracketed so
+    // IPv6 parses too), so clients count servers, not addresses.
+    expect(overlay.config.merge.client_advertise).toBe("<< $NATS_CLIENT_ADVERTISE >>");
+    const env = Object.keys(overlay.container.env);
+    expect(env).toEqual([...env].sort());
+    expect(overlay.container.env.NATS_ADVERTISE_IP.valueFrom.fieldRef.fieldPath).toBe(
+      "status.podIP",
+    );
+    expect(overlay.container.env.NATS_CLIENT_ADVERTISE).toBe('"[$(NATS_ADVERTISE_IP)]:4222"');
     expect(overlay.podDisruptionBudget.enabled).toBe(true);
     const [antiAffinity, ...rest] =
       overlay.podTemplate.merge.spec.affinity.podAntiAffinity

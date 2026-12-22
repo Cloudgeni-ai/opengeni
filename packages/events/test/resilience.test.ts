@@ -533,6 +533,17 @@ describe("a cluster route change recovers like a reconnect", () => {
     expect(partitions(fresh)).toBe(settled);
     await fresh.bus.close();
 
+    // A configured size is never taken as stale: catch-ups go on past 40.
+    const lasting = await routeBus(
+      { cluster: "opengeni", connect_urls: ["10.0.0.1:4222", "10.0.0.2:4222"] },
+      { partitionMs: 1, clusterSize: 3 },
+    );
+    await waitFor(() => partitions(lasting) > 41, 3_000);
+    expect(lasting.warnings.some((warning) => warning.message.includes("taken as removed"))).toBe(
+      false,
+    );
+    await lasting.bus.close();
+
     // A fourth server seen briefly (old and new pod during a replacement)
     // doesn't make a healthy three-server cluster look partitioned.
     const sized = await routeBus(

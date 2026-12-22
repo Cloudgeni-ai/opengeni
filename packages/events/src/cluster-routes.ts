@@ -29,17 +29,25 @@ export type ClusterRouteWatchOptions = {
   clusterSize?: number | undefined;
   /** First settle after a change; it doubles per flapping window, up to 16 times. */
   settleMs: number;
-  /** Base interval of catch-ups while peers are missing; each waits 1-2 times it. */
+  /**
+   * Base interval of catch-ups while peers are missing; each waits 1-2 times
+   * it, and after the first few the wait doubles, up to 8 times.
+   */
   partitionRecoveryMs: number;
   /** Jitter source in [0, 1), so processes on one server don't read at once. */
   random: () => number;
 };
 
 const MAX_SETTLE_BACKOFF = 16;
-// Partition catch-ups before the missing servers are taken as gone for good
-// (a cluster scaled down without restarting the survivors): 40 at 15-30 s is
-// 10 to 20 minutes, well past any drain or upgrade.
+// Without a configured cluster size, partition catch-ups before the missing
+// servers are taken as gone for good (a cluster scaled down without
+// restarting the survivors): about one to two hours of them, well past any
+// drain or upgrade. A configured size is never second-guessed.
 const MAX_PARTITION_CATCH_UPS = 40;
+// Catch-ups at the base interval before a lasting shortfall backs off, and
+// the most it backs off: 2 to 4 minutes at the 15 s production base.
+const PARTITION_CATCH_UPS_BEFORE_BACKOFF = 4;
+const MAX_PARTITION_BACKOFF = 8;
 // A drain misses one server until its replacement joins, so a shortfall is
 // logged as a warning only once it outlasts that many catch-ups (1-2 minutes).
 const PARTITION_WARN_AFTER_CATCH_UPS = 4;
@@ -116,6 +124,10 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
   // Set once the catch-ups gave up; a new change or reconnect starts afresh.
   let partitionExhausted = false;
   const armPartition = () => {
+    const backoff = Math.min(
+      2 ** Math.max(0, partitionCatchUps - PARTITION_CATCH_UPS_BEFORE_BACKOFF + 1),
+      MAX_PARTITION_BACKOFF,
+    );
     partitionTimer = setTimeout(
       () => {
         partitionTimer = null;
@@ -129,7 +141,7 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
             expected: expected(),
           });
         }
-        if (partitionCatchUps >= MAX_PARTITION_CATCH_UPS) {
+        if (options.clusterSize === undefined && partitionCatchUps >= MAX_PARTITION_CATCH_UPS) {
           options.warn("NATS servers missing this long are taken as removed from the cluster", {
             label: "event-bus",
             servers: advertised.size,
@@ -141,7 +153,7 @@ export function createClusterRouteWatch(options: ClusterRouteWatchOptions) {
         }
         armPartition();
       },
-      options.partitionRecoveryMs * (1 + options.random()),
+      options.partitionRecoveryMs * backoff * (1 + options.random()),
     );
     (partitionTimer as { unref?: () => void }).unref?.();
   };

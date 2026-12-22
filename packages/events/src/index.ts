@@ -360,7 +360,8 @@ export const NATS_ROUTE_RECOVERY_SETTLE_MS = 1_000;
  * (or than this process has seen it advertise), routes to peers are missing
  * and messages to and from them are dropped for as long as that lasts. The bus
  * then catches up every 1-2 times this interval (jittered) until the peers
- * return, for at most 40 catch-ups per shortfall.
+ * return, backing off to 8 times it while the shortfall lasts. Without a
+ * configured cluster size it gives up after 40 catch-ups.
  */
 export const NATS_PARTITION_RECOVERY_MS = 15_000;
 
