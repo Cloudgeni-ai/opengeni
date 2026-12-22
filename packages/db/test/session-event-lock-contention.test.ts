@@ -632,7 +632,7 @@ test("a custody crash terminates only its own write, never another connection wa
           () => "completed",
           (error: unknown) => errorCode(error),
         );
-      const sleepDecoy = sleepSql`select pg_sleep(30) as session_background_commands`.then(
+      const sleepDecoy = sleepSql`select pg_sleep(60) as session_background_commands`.then(
         () => "completed",
         (error: unknown) => errorCode(error),
       );
@@ -659,6 +659,10 @@ test("a custody crash terminates only its own write, never another connection wa
       expect(await sleepDecoy).toBe("57014");
       expect([...(await sleepSql`select 1 as ok`)]).toEqual([{ ok: 1 }]);
     } finally {
+      // A waiting backend does not notice its client closing, so end the
+      // decoys (and only them) here too.
+      await admin`select pg_terminate_backend(pid) from pg_stat_activity
+        where application_name = ${decoyName}`;
       await Promise.all(
         [holderSql, lockSql, sleepSql].map((connection) => connection.end({ timeout: 0 })),
       );
