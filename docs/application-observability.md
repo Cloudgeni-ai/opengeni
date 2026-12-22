@@ -203,8 +203,19 @@ the wall time of each sub-read and write by fixed phase name (`git_status`,
 adds its call count and longest call (`file_read=5300ms/42max2100ms`), and a
 phase still in flight is marked `(running)`, such as the read that held a
 capture to its deadline. The working and branch diffs run concurrently, so
-their times overlap. The lists carry only durations and counts, never paths,
-refs or content.
+their times overlap. These lines and the `workspace capture degraded — … reason=…`
+line then add content-free diagnostics: `host[…]` with the box's pressure
+stall averages (`cpuSome10`, `ioSome10`, `memorySome10`, …), `memAvailableMiB`,
+`load1`, `load5` and `cpus` when the capture started (`host[unavailable]` where
+`/proc` does not expose them), `discovery=ok` or the bounded discovery degraded
+reason, and per repository, by position (`repo1[…]`), how it read its index
+(`index=private`, or why it read the user's index such as `split_index`) and
+Git's own trace timings: `statusRead`, `statusRefresh`, `statusWorktrees`,
+`statusIndex` and `statusUntracked`, whether status saved its refresh
+(`statusIndexWritten`), and `tracked`, `changed` and `untracked` counts. A capture that failed at its
+deadline logs a second `workspace capture reads settled after its deadline`
+line once the reads that held it finish, with their final timings. The lists
+carry only durations, counts and fixed labels, never paths, refs or content.
 `opengeni_workspace_archive_object_bytes_total{backend,purpose}` counts
 workspace archive bytes moved to or from object storage (`upload`,
 `upload_readback`, `reuse_verify`, `restore`; `backend` is the storage

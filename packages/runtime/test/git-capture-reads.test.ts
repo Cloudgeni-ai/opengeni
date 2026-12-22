@@ -1,0 +1,415 @@
+// The review capture's untracked reader and private index, run for real.
+//
+// The single-process reader must write exactly what the portable shell loop
+// writes for the same tree (the shell loop stays as the fallback, and old and
+// new workers must produce interchangeable rows), keep its confinement, and
+// start a fixed number of programs however many files are untracked.
+
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { SandboxChannelAService, untrackedSnapshotCommand } from "../src/sandbox/channel-a";
+import {
+  CAPTURE_READER_UNSUPPORTED_EXIT,
+  parsePrivateGitIndexClose,
+  parsePrivateGitIndexOpen,
+  untrackedSnapshotReaderScript,
+} from "../src/sandbox/git-capture-reads";
+import { parseHostPressure } from "../src/sandbox/channel-a";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function temporary(prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  roots.push(root);
+  return root;
+}
+
+// Host tools by absolute path, so a task-level wrapper on PATH is never used.
+const SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin";
+function hostTool(name: string): string {
+  const path = Bun.which(name, { PATH: SYSTEM_PATH });
+  if (!path) throw new Error(`test requires ${name}`);
+  return path;
+}
+const PYTHON = hostTool("python3");
+
+function sh(cwd: string, script: string, env: Record<string, string> = {}) {
+  const result = spawnSync("/bin/bash", ["-c", script], {
+    cwd,
+    env: { ...process.env, PATH: `${SYSTEM_PATH}:${process.env.PATH ?? ""}`, ...env },
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr.toString() };
+}
+
+function initRepo(root: string): void {
+  const result = sh(
+    root,
+    [
+      "git init -q -b main",
+      "git config user.email test@opengeni.local",
+      "git config user.name Opengeni",
+      "git config commit.gpgsign false",
+      "printf 'tracked\\n' > tracked.txt",
+      "printf 'ignored/\\n*.log\\n' > .gitignore",
+      "git add -A",
+      "git commit -q -m base",
+    ].join(" && "),
+  );
+  if (result.status !== 0) throw new Error(result.stderr);
+}
+
+/** Every awkward untracked entry the reader must reproduce byte for byte. */
+function trickyTree(root: string, outside: string): void {
+  initRepo(root);
+  writeFileSync(join(outside, "secret.txt"), "outside secret\n");
+  writeFileSync(join(root, "plain.txt"), "one\ntwo\n");
+  writeFileSync(join(root, "no-newline.txt"), "last line without newline");
+  writeFileSync(join(root, "crlf.txt"), "a\r\nb\r\n");
+  writeFileSync(join(root, "empty.txt"), "");
+  writeFileSync(join(root, "only-newlines.txt"), "\n\n\n");
+  writeFileSync(join(root, "with space.txt"), "space\n");
+  writeFileSync(join(root, "new\nline.txt"), "newline in name\n");
+  writeFileSync(join(root, "tab\tname.txt"), "tab\n");
+  writeFileSync(join(root, "ünïcødé-日本.txt"), "unicode ✓\n");
+  writeFileSync(
+    Buffer.concat([
+      Buffer.from(`${root}/`),
+      Buffer.from([0x62, 0x61, 0x64, 0xff, 0xfe, 0x2e, 0x74]),
+    ]),
+    "invalid utf-8 name\n",
+  );
+  writeFileSync(join(root, "-leading-dash.txt"), "dash\n");
+  const random = Buffer.alloc(20_000);
+  for (let i = 0; i < random.length; i++) random[i] = (i * 7919 + 13) % 256;
+  writeFileSync(join(root, "binary.bin"), random);
+  writeFileSync(join(root, "medium.txt"), "medium line\n".repeat(200));
+  mkdirSync(join(root, "deep/er/still"), { recursive: true });
+  writeFileSync(join(root, "deep/er/still/file.txt"), "deep\n");
+  mkdirSync(join(root, "ignored"));
+  writeFileSync(join(root, "ignored/hidden.txt"), "ignored\n");
+  writeFileSync(join(root, "debug.log"), "ignored\n");
+  symlinkSync("plain.txt", join(root, "link-inside"));
+  symlinkSync(join(outside, "secret.txt"), join(root, "link-outside"));
+  symlinkSync("does-not-exist", join(root, "link-broken"));
+  symlinkSync("deep", join(root, "link-to-dir"));
+  // A registered submodule is a tracked gitlink, never untracked content.
+  const sub = join(outside, "sub");
+  mkdirSync(sub);
+  initRepo(sub);
+  const added = sh(
+    root,
+    `git -c protocol.file.allow=always submodule add -q ${JSON.stringify(sub)} vendored && git commit -q -m sub`,
+  );
+  if (added.status !== 0) throw new Error(added.stderr);
+}
+
+function runSnapshot(
+  root: string,
+  reader: "auto" | "shell",
+  maxBytesPerFile: number,
+  pathspec = "",
+  env: Record<string, string> = {},
+) {
+  return sh(root, untrackedSnapshotCommand(pathspec, maxBytesPerFile, reader), env);
+}
+
+describe("untracked snapshot — single-process reader matches the shell loop", () => {
+  for (const max of [8, 1024, 10 * 1024 * 1024]) {
+    test(`byte-identical frame for a tricky tree at maxBytesPerFile=${max}`, () => {
+      const root = temporary("opengeni-untracked-diff-");
+      const outside = temporary("opengeni-untracked-outside-");
+      trickyTree(root, outside);
+      const shell = runSnapshot(root, "shell", max);
+      const auto = runSnapshot(root, "auto", max);
+      expect(shell.status).toBe(0);
+      expect(auto.status).toBe(0);
+      expect(Buffer.compare(auto.stdout, shell.stdout)).toBe(0);
+      const text = auto.stdout.toString("latin1");
+      expect(text).not.toContain("outside secret");
+      expect(text).not.toContain("ignored/hidden.txt");
+      expect(text).not.toContain("vendored");
+      expect(text).toContain("new\nline.txt");
+      expect(auto.stdout.includes(Buffer.from([0x62, 0x61, 0x64, 0xff, 0xfe, 0x2e, 0x74, 0]))).toBe(
+        true,
+      );
+    }, 60_000);
+  }
+
+  test("a file over the limit keeps its first 8 KiB, sizes and line counts", () => {
+    const root = temporary("opengeni-untracked-large-");
+    initRepo(root);
+    writeFileSync(join(root, "large.txt"), "0123456789abcdef\n".repeat(70_000));
+    writeFileSync(join(root, "large-binary.bin"), Buffer.alloc(1_200_000, 0));
+    const shell = runSnapshot(root, "shell", 1024 * 1024);
+    const auto = runSnapshot(root, "auto", 1024 * 1024);
+    expect(shell.status).toBe(0);
+    expect(Buffer.compare(auto.stdout, shell.stdout)).toBe(0);
+    expect(auto.stdout.toString("latin1")).toContain(
+      ["large.txt", "1190000", "70000", "8192", ""].join("\u0000"),
+    );
+  }, 60_000);
+
+  test("pathspecs select the same entries", () => {
+    const root = temporary("opengeni-untracked-pathspec-");
+    const outside = temporary("opengeni-untracked-outside-");
+    trickyTree(root, outside);
+    const pathspec = " -- 'deep' 'plain.txt' 'link-outside'";
+    const shell = runSnapshot(root, "shell", 1024, pathspec);
+    const auto = runSnapshot(root, "auto", 1024, pathspec);
+    expect(shell.status).toBe(0);
+    expect(Buffer.compare(auto.stdout, shell.stdout)).toBe(0);
+  }, 60_000);
+
+  test("an embedded repository fails the same way in both readers", () => {
+    const root = temporary("opengeni-untracked-nested-");
+    initRepo(root);
+    mkdirSync(join(root, "nested"));
+    initRepo(join(root, "nested"));
+    writeFileSync(join(root, "plain.txt"), "plain\n");
+    const shell = runSnapshot(root, "shell", 1024);
+    const auto = runSnapshot(root, "auto", 1024);
+    expect(shell.status).toBe(66);
+    expect(auto.status).toBe(66);
+  }, 60_000);
+
+  test("falls back to the shell loop when the interpreter cannot run the reader", () => {
+    const root = temporary("opengeni-untracked-fallback-");
+    const outside = temporary("opengeni-untracked-outside-");
+    trickyTree(root, outside);
+    const expected = runSnapshot(root, "shell", 1024);
+    // The reader's own capability check rejects this interpreter.
+    const command = untrackedSnapshotCommand("", 1024, "auto").replace(
+      "def supported():\n    try:\n",
+      "def supported():\n    return False\n    try:\n",
+    );
+    expect(command).toContain("return False");
+    const fallback = sh(root, command);
+    expect(fallback.status).toBe(0);
+    expect(Buffer.compare(fallback.stdout, expected.stdout)).toBe(0);
+    expect(CAPTURE_READER_UNSUPPORTED_EXIT).toBe(75);
+  }, 60_000);
+});
+
+describe("untracked snapshot — reader confinement", () => {
+  function readList(root: string, entries: Buffer[], max = 1024) {
+    const list = join(root, "..", `${root.split("/").pop()}.list`);
+    roots.push(list);
+    writeFileSync(list, Buffer.concat(entries.flatMap((entry) => [entry, Buffer.from([0])])));
+    const result = spawnSync(
+      PYTHON,
+      ["-I", "-S", "-c", untrackedSnapshotReaderScript(), list, String(max)],
+      {
+        cwd: root,
+        timeout: 10_000,
+      },
+    );
+    return { status: result.status, stdout: result.stdout };
+  }
+
+  test("a symlinked directory component is refused before reading", () => {
+    const root = temporary("opengeni-reader-dirlink-");
+    const outside = temporary("opengeni-reader-outside-");
+    writeFileSync(join(outside, "secret.txt"), "outside secret\n");
+    symlinkSync(outside, join(root, "escape"));
+    const result = readList(root, [Buffer.from("escape/secret.txt")]);
+    expect(result.status).toBe(67);
+    expect(result.stdout.toString()).not.toContain("outside secret");
+  });
+
+  test("dot segments are refused", () => {
+    const root = temporary("opengeni-reader-dots-");
+    mkdirSync(join(root, "a"));
+    writeFileSync(join(root, "a/file"), "x");
+    for (const entry of ["../etc/passwd", "a/../a/file", "./a/file", "a//file", "/etc/passwd"]) {
+      expect(readList(root, [Buffer.from(entry)]).status).toBe(67);
+    }
+  });
+
+  test("a leaf symlink reports only its link text", () => {
+    const root = temporary("opengeni-reader-leaflink-");
+    const outside = temporary("opengeni-reader-outside-");
+    writeFileSync(join(outside, "secret.txt"), "outside secret\n");
+    symlinkSync(join(outside, "secret.txt"), join(root, "link"));
+    const result = readList(root, [Buffer.from("link")]);
+    expect(result.status).toBe(0);
+    expect(result.stdout.toString()).toContain(join(outside, "secret.txt"));
+    expect(result.stdout.toString()).not.toContain("outside secret");
+  });
+
+  test("a FIFO, a directory and a missing file fail without hanging", () => {
+    const root = temporary("opengeni-reader-special-");
+    expect(spawnSync("mkfifo", [join(root, "pipe")]).status).toBe(0);
+    mkdirSync(join(root, "dir"));
+    expect(readList(root, [Buffer.from("pipe")]).status).toBe(66);
+    expect(readList(root, [Buffer.from("dir")]).status).toBe(66);
+    expect(readList(root, [Buffer.from("dir/")]).status).toBe(66);
+    expect(readList(root, [Buffer.from("missing")]).status).toBe(66);
+  });
+});
+
+describe("untracked snapshot — programs started per untracked file", () => {
+  // Every external program the readers could start is wrapped and logged. The
+  // runtime interpreter is looked up on a fixed system PATH and is not counted.
+  const TOOLS = [
+    "git",
+    "mktemp",
+    "readlink",
+    "wc",
+    "tr",
+    "od",
+    "tail",
+    "head",
+    "cat",
+    "rm",
+    "stat",
+    "sed",
+    "awk",
+    "dirname",
+    "basename",
+    "realpath",
+    "ls",
+  ];
+
+  function countingService(root: string) {
+    const bin = temporary("opengeni-counting-bin-");
+    const log = join(bin, "log");
+    writeFileSync(log, "");
+    for (const tool of TOOLS) {
+      const real = Bun.which(tool, { PATH: SYSTEM_PATH });
+      if (!real) continue;
+      writeFileSync(
+        join(bin, tool),
+        `#!/bin/bash\nprintf '${tool}\\n' >> ${JSON.stringify(log)}\nexec ${JSON.stringify(real)} "$@"\n`,
+      );
+      chmodSync(join(bin, tool), 0o755);
+    }
+    const svc = new SandboxChannelAService({
+      workspaceRoot: root,
+      session: {
+        exec: async (args: { cmd: string }) => {
+          const child = Bun.spawn(["/bin/bash", "-c", args.cmd], {
+            cwd: root,
+            env: { ...process.env, PATH: `${bin}:${SYSTEM_PATH}` },
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [stdout, stderr, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+          ]);
+          return { stdout, stderr, exitCode };
+        },
+      },
+    });
+    const started = () => readFileSync(log, "utf8").split("\n").filter(Boolean).length;
+    return { svc, started };
+  }
+
+  async function programsFor(untracked: number): Promise<number> {
+    const root = temporary("opengeni-untracked-count-");
+    initRepo(root);
+    for (let i = 0; i < untracked; i++) writeFileSync(join(root, `new-${i}.txt`), `file ${i}\n`);
+    const { svc, started } = countingService(root);
+    const before = started();
+    const diff = await svc.gitDiff({
+      path: "",
+      staged: false,
+      includeUntracked: true,
+      fromRef: "HEAD",
+      pathspec: [],
+      contextLines: 3,
+      maxBytesPerFile: 1024 * 1024,
+    });
+    expect(diff.files.filter((file) => file.status === "untracked")).toHaveLength(untracked);
+    return started() - before;
+  }
+
+  test("the number of programs does not grow with the number of untracked files", async () => {
+    const few = await programsFor(5);
+    const many = await programsFor(60);
+    expect(many).toBe(few);
+  }, 120_000);
+});
+
+describe("capture diagnostics parsing", () => {
+  test("host pressure keeps only known numbers", () => {
+    expect(
+      parseHostPressure(
+        " cpu.some avg10=1.50 avg60=0.75 avg300=0.10 total=123; io.some avg10=40.00 avg60=12.25 avg300=1 total=9; io.full avg10=20.00 avg60=1 avg300=1 total=1; memory.some avg10=0.00 avg60=0 avg300=0 total=0; memory.full avg10=0.00 avg60=0 avg300=0 total=0; memavailable_kb=2097152; load1=7.25 load5=3.10; cpus=8; name=/secret/path;",
+      ),
+    ).toEqual({
+      cpuSome10: 1.5,
+      cpuSome60: 0.75,
+      ioSome10: 40,
+      ioSome60: 12.25,
+      ioFull10: 20,
+      memorySome10: 0,
+      memoryFull10: 0,
+      memAvailableMiB: 2048,
+      load1: 7.25,
+      load5: 3.1,
+      cpus: 8,
+    });
+    expect(parseHostPressure("")).toBeNull();
+    expect(parseHostPressure(" load1=/etc load5=-1;")).toBeNull();
+  });
+
+  test("private index receipts are strict", () => {
+    const frame = "__OPENGENI_GIT_PRIVATE_INDEX_V1__";
+    const good = `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234567\t2049:12345\n`;
+    expect(parsePrivateGitIndexOpen(good)).toEqual({
+      directory: "/tmp/opengeni-capture-index.0123456789abcdef01234567",
+      identity: "2049:12345",
+    });
+    for (const bad of [
+      `${frame}/tmp/../etc/opengeni-capture-index.0123456789abcdef01234567\t1:2`,
+      `${frame}/tmp/opengeni-capture-index.0123\t1:2`,
+      `${frame}relative/opengeni-capture-index.0123456789abcdef01234567\t1:2`,
+      `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234567\tx:2`,
+      `${frame}/tmp/opengeni-capture-index.0123456789abcdef01234567\t1:2\textra`,
+      "",
+    ]) {
+      expect(parsePrivateGitIndexOpen(bad)).toBeNull();
+    }
+    const report = "__OPENGENI_GIT_PRIVATE_INDEX_REPORT_V1__";
+    expect(
+      parsePrivateGitIndexClose(
+        `${report}{"trackedFiles": 80000.4, "statusRefreshMs": 1234.6, "statusTraced": true, "statusReadMs": "x", "path": "/secret"}\n`,
+      ),
+    ).toEqual({
+      removed: true,
+      report: {
+        trackedFiles: 80000,
+        untrackedFiles: null,
+        changedFiles: null,
+        statusReadMs: null,
+        statusRefreshMs: 1235,
+        statusWorktreesMs: null,
+        statusIndexMs: null,
+        statusUntrackedMs: null,
+        statusIndexWritten: false,
+      },
+    });
+    expect(parsePrivateGitIndexClose("__OPENGENI_GIT_PRIVATE_INDEX_GONE_V1__\n")).toEqual({
+      removed: true,
+      report: null,
+    });
+    expect(parsePrivateGitIndexClose("")).toBeNull();
+  });
+});

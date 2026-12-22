@@ -1,0 +1,6 @@
+---
+"@opengeni/runtime": patch
+"@opengeni/worker-bundle": patch
+---
+
+The turn-end review capture reads repositories faster and within its deadline. Untracked files are read by one runtime interpreter process instead of a shell loop that started about twenty programs per file; the output is byte for byte the same, and the shell loop remains where that interpreter cannot run. Each repository read now uses a private copy of its Git index: status refreshes it once and the working and branch diffs reuse that refresh, even while another Git process holds the repository's `index.lock` (which made every diff hash the whole repository again). The user's index and lock are only read, and the copy is removed on every path, including a cancelled or timed-out capture. The slow, failed and degraded capture log lines now add content-free diagnostics: box pressure and load at the start, the discovery outcome, and per repository Git's own index read, refresh, worktree and untracked timings with tracked, changed and untracked counts. `SandboxChannelAService.gitStatus` and `gitDiff` take an optional second argument, and `detectReposDetailed` an optional `hostPressure` request; existing callers are unchanged.

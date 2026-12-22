@@ -666,6 +666,12 @@ export {
   type FsWriteFilesResponse,
   type RepositoryDiscoveryDegradedReason,
   type RepositoryDiscoveryResult,
+  type HostPressure,
+  type GitCaptureReadOptions,
+  type PrivateGitIndex,
+  type PrivateGitIndexOpenResult,
+  type PrivateGitIndexReport,
+  type PrivateGitIndexSkipReason,
   type NumstatEntry,
 } from "./channel-a";
 // Settling an internal file transfer job once its process is gone: the
