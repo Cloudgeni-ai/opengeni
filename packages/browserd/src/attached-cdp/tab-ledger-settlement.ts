@@ -1,6 +1,6 @@
 import { AttachedBrowserBridgeError } from "../attached-bridge";
 import { type AttachedTabLedger, MAX_CLOSED_BLANK_TABS } from "../attached-tab-ledger";
-import { isBlankTabUrl } from "../cdp-driver";
+import { isBlankTabUrl } from "../cdp-driver/tabs";
 import {
   type AttachedBrowserBridgeConnector,
   type AttachedBrowserBridgeTransport,

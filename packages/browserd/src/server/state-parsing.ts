@@ -3,7 +3,7 @@ import {
   BrowserRevisionMaterialization,
 } from "@opengeni/contracts";
 import { isRecord } from "@opengeni/contracts/values";
-import type { BrowserStateCaptureInput, BrowserStateRestoreInput } from "../supervisor";
+import type { BrowserStateCaptureInput, BrowserStateRestoreInput } from "../supervisor/types";
 import {
   assertOnlyKeys,
   requireCanonicalBase64,

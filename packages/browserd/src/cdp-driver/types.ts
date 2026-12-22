@@ -18,7 +18,7 @@ import type { HeadlessSessionCookies } from "../headless-session-cookies";
 import type { LatestBrowserFrameSubscription, NormalizedBrowserFrameStreamOptions } from "../media";
 import type { TrackedRequest } from "../network-idle";
 import type { BrowserPasskeyManager } from "../passkeys";
-import type { AgentBrowserJsonCommand, OwnedManagedBrowserProcess } from "../runner";
+import type { AgentBrowserJsonCommand, OwnedManagedBrowserProcess } from "../runner/types";
 import type { BrowserWindowParkingStatus } from "../window-parking";
 import type { HitTargetGuard, HitTargetVerdict } from "./hit-target-guard";
 

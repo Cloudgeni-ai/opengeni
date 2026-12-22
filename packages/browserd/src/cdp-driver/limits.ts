@@ -1,7 +1,7 @@
 import { BROWSER_LOCATOR_WAIT_MS } from "@opengeni/contracts";
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { CdpProtocolError } from "../cdp";
-import type { OwnedManagedBrowserProcess } from "../runner";
+import type { OwnedManagedBrowserProcess } from "../runner/types";
 import type { BrowserCdpConnection, MainFrame, PageFrameTree } from "./types";
 
 export const TARGET_CLOSE_SETTLE_TIMEOUT_MS = 2_000;

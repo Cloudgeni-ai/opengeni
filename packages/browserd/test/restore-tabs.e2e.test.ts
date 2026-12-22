@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { BrowserObservation, InteractionSemanticNodeValue } from "@opengeni/contracts";
 import { AgentBrowserDriver, ManagedBrowserRunner, restoreTabs } from "../src";
 import { CdpConnection } from "../src/cdp";
-import { managedChromeArguments } from "../src/runner";
+import { managedChromeArguments } from "../src/runner/chrome-arguments";
 
 const e2e =
   process.env.OPENGENI_BROWSERD_E2E === "1" || process.env.OPENGENI_BROWSERD_HEADED_E2E === "1"

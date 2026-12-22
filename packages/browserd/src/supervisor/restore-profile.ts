@@ -1,9 +1,9 @@
 import { InteractionControllerError } from "@opengeni/interaction";
 import { chmod, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { BrowserRuntimeSnapshot } from "../cdp-driver";
+import type { BrowserRuntimeSnapshot } from "../cdp-driver/types";
 import type { HeadlessSessionCookies } from "../headless-session-cookies";
-import { browserProfileCryptoPolicy } from "../runner";
+import { browserProfileCryptoPolicy } from "../runner/types";
 import { type BrowserProfileManifest, restoreEncryptedBrowserProfile } from "../state-artifact";
 import { BrowserStateDownloadError, downloadBrowserStateArtifact } from "../state-download";
 import { BROWSER_DRIVER_ID, BROWSER_DRIVER_SCHEMA_VERSION } from "./limits";

@@ -13,7 +13,7 @@ import {
   encodeBrowserFrameMessage,
 } from "../protocol";
 import { RfbClientFilter } from "../rfb-client-filter";
-import type { BrowserSessionReference } from "../supervisor";
+import type { BrowserSessionReference } from "../supervisor/types";
 import { requireToken } from "./access";
 import {
   binding,

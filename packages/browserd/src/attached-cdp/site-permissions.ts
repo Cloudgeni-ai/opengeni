@@ -1,6 +1,6 @@
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 import type { AttachedBrowserBridgeError } from "../attached-bridge";
-import { PERMISSION_OPENED_TABS_ONLY } from "../cdp-driver";
+import { PERMISSION_OPENED_TABS_ONLY } from "../cdp-driver/permissions";
 
 // The site permissions Chrome lets an extension set, by the descriptor names
 // `Browser.setPermission` carries, as the extension's `permissions.set` names

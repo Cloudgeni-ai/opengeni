@@ -61,9 +61,6 @@ import { ControlServerSessions } from "./server/sessions";
 import type { BrowserControlServerOptions, BrowserServer } from "./server/types";
 import { summarizeUpdateBlockers } from "./update-admission";
 
-export { BROWSER_READ_RETRY_PAUSE_MS } from "./server/responses";
-export type { BrowserControlServerOptions, ControllerFailureContext } from "./server/types";
-
 /**
  * An action request answers only once its action or batch finished, which
  * its declared waits may let run past the server's idle timeout; the server

@@ -1,10 +1,7 @@
 import type { AttachedBrowserBridgeOptions } from "../attached-bridge";
 import { AttachedChromeCdpConnection, AttachedChromeRunner } from "../attached-cdp";
-import {
-  AgentBrowserDriver,
-  type AgentBrowserDriverOptions,
-  type BrowserCommandRunner,
-} from "../cdp-driver";
+import { AgentBrowserDriver } from "../cdp-driver";
+import { type AgentBrowserDriverOptions, type BrowserCommandRunner } from "../cdp-driver/types";
 import { type AttachedBrowserBridgeConnector, ReconnectingAttachedBridge } from "./bridge";
 
 // A live page answers attaching in well under a second; one that has not

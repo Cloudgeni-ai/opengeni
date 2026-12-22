@@ -12,7 +12,7 @@ import {
 } from "@opengeni/interaction";
 import { chmod, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { BrowserRuntimeSnapshot } from "../cdp-driver";
+import type { BrowserRuntimeSnapshot } from "../cdp-driver/types";
 import { UnsettledCleanupError } from "../cleanup-error";
 import { reportUnexpectedDispatchError } from "../controller-diagnostics";
 import { writeDetachedBrowserRecord } from "../detached-browsers";
@@ -22,7 +22,7 @@ import { SqliteBrowserOperationJournal } from "../journal";
 import { BrowserPasskeyManager } from "../passkeys";
 import { browserLeasePath, handOffProcessLease } from "../process-lease";
 import { markProfileExitedCleanly } from "../profile-exit-state";
-import type { OwnedManagedBrowserProcess } from "../runner";
+import type { OwnedManagedBrowserProcess } from "../runner/types";
 import type { BrowserProfileManifest } from "../state-artifact";
 import { SqliteBrowserStateTransferJournal } from "../state-journal";
 import {

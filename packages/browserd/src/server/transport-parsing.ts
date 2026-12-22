@@ -1,5 +1,5 @@
 import { isRecord } from "@opengeni/contracts/values";
-import type { BrowserSupervisorSessionOptions } from "../supervisor";
+import type { BrowserSupervisorSessionOptions } from "../supervisor/types";
 import {
   assertOnlyKeys,
   requireBoolean,

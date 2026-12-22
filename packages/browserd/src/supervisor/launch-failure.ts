@@ -1,5 +1,5 @@
 import { InteractionControllerError, InteractionDefiniteDriverError } from "@opengeni/interaction";
-import { AgentBrowserCommandError } from "../runner";
+import { AgentBrowserCommandError } from "../runner/types";
 import { boundedFailureCode } from "../working-runtime-journal";
 
 export function isUuid(value: string): boolean {

@@ -10,7 +10,10 @@ import {
 } from "@opengeni/contracts";
 import { isRecord } from "@opengeni/contracts/values";
 import { BROWSER_CONTROL_MAX_JSON_BYTES } from "../protocol";
-import type { BrowserStateRestoreInput, BrowserSupervisorSessionOptions } from "../supervisor";
+import type {
+  BrowserStateRestoreInput,
+  BrowserSupervisorSessionOptions,
+} from "../supervisor/types";
 import { requireToken } from "./access";
 import { MAX_TOKEN_GENERATION } from "./limits";
 import {

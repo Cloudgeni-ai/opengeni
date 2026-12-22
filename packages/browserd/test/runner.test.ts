@@ -15,22 +15,24 @@ import {
   symlink,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { ManagedBrowserRunner } from "../src/runner";
 import {
-  ManagedBrowserRunner,
   assertManagedBrowserProfileUnused,
+  reapManagedBrowserProcesses,
+  stopEndedManagedBrowserProcess,
+  inspectOwnedManagedBrowserProcess,
+} from "../src/runner/managed-processes";
+import {
   browserLaunchArguments,
-  browserProfileCryptoPolicy,
-  browserScopeEntry,
   linuxHeadlessChromeArguments,
   macosOffscreenChromeArguments,
   MANAGED_CHROME_DISABLED_FEATURES_ARGUMENT,
-  parseMacosDisplayGeometry,
-  reapManagedBrowserProcesses,
-  reapOrphanedAgentBrowserDaemons,
-  stopEndedManagedBrowserProcess,
-  inspectOwnedManagedBrowserProcess,
   managedChromeArguments,
-} from "../src/runner";
+} from "../src/runner/chrome-arguments";
+import { browserProfileCryptoPolicy } from "../src/runner/types";
+import { browserScopeEntry } from "../src/runner/browser-scope";
+import { parseMacosDisplayGeometry } from "../src/runner/display";
+import { reapOrphanedAgentBrowserDaemons } from "../src/runner/agent-browser-daemons";
 
 describe("managed browser profile cryptography", () => {
   test("a browser scope is requested from the user manager, and Chrome keeps the launch's own bus", async () => {

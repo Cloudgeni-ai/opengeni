@@ -5,8 +5,8 @@ import {
 import { InteractionControllerError } from "@opengeni/interaction";
 import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
-import type { BrowserRuntimeSnapshot } from "../cdp-driver";
-import { browserProfileCryptoPolicy } from "../runner";
+import type { BrowserRuntimeSnapshot } from "../cdp-driver/types";
+import { browserProfileCryptoPolicy } from "../runner/types";
 import type { BrowserProfileManifest } from "../state-artifact";
 import { validateDownloadAuthority } from "../state-download";
 import {

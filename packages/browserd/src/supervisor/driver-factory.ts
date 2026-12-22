@@ -4,9 +4,8 @@ import { join } from "node:path";
 import {
   type AttachedBrowserBridgeConnector,
   connectAttachedBrowserBridge,
-  createAttachedChromeDriver,
-  createAttachedChromeTransport,
-} from "../attached-cdp";
+} from "../attached-cdp/bridge";
+import { createAttachedChromeDriver, createAttachedChromeTransport } from "../attached-cdp/launch";
 import { AttachedTabLedgerRecorder } from "../attached-tab-ledger";
 import { CdpConnection } from "../cdp";
 import { AgentBrowserDriver } from "../cdp-driver";
@@ -14,7 +13,8 @@ import { ExternalProviderCdpRunner } from "../external-provider-runner";
 import { type VerifiedHeadlessShell, selectManagedChromiumExecutable } from "../headless-shell";
 import type { ResolvedLightpandaBinary } from "../lightpanda-binary";
 import { LightpandaRunner } from "../lightpanda-runner";
-import { AgentBrowserCommandError, ManagedBrowserRunner } from "../runner";
+import { AgentBrowserCommandError } from "../runner/types";
+import { ManagedBrowserRunner } from "../runner";
 import { BROWSER_WINDOW_PARK_IDLE_MS } from "../window-parking";
 import { unavailable as workingRuntimeUnavailable } from "../working-runtime-journal";
 import type { BrowserSupervisorDriver, BrowserSupervisorDriverContext } from "./types";

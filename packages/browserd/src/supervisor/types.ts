@@ -19,12 +19,12 @@ import type {
   BrowserInteractionController,
   BrowserInteractionDriver,
 } from "@opengeni/interaction";
-import type { AttachedBrowserBridgeConnector } from "../attached-cdp";
+import type { AttachedBrowserBridgeConnector } from "../attached-cdp/bridge";
 import type {
   BrowserFrameStreamHealth,
   BrowserRuntimeSnapshot,
   BrowserTabNavigationOptions,
-} from "../cdp-driver";
+} from "../cdp-driver/types";
 import type { uploadBrowserDownload } from "../download-upload";
 import type { BrowserDownloadStore } from "../downloads";
 import type { HeadlessSessionCookies } from "../headless-session-cookies";
@@ -39,12 +39,12 @@ import type {
 } from "../media";
 import type { BrowserPasskeyManager } from "../passkeys";
 import type { BrowserRecording } from "../recording";
+import type { OwnedManagedBrowserProcess } from "../runner/types";
 import type {
-  OwnedManagedBrowserProcess,
   assertManagedBrowserProfileUnused,
   inspectOwnedManagedBrowserProcess,
   stopEndedManagedBrowserProcess,
-} from "../runner";
+} from "../runner/managed-processes";
 import type { BrowserStateDownloadAuthority } from "../state-download";
 import type { SqliteBrowserStateTransferJournal } from "../state-journal";
 import type { BrowserStateUploadAuthority } from "../state-upload";

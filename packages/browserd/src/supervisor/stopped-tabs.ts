@@ -1,5 +1,5 @@
 import type { BrowserTarget } from "@opengeni/contracts";
-import type { BrowserRuntimeSnapshot, BrowserTabNavigationOptions } from "../cdp-driver";
+import type { BrowserRuntimeSnapshot, BrowserTabNavigationOptions } from "../cdp-driver/types";
 import { restoredTabUrl } from "../restored-tab-url";
 import {
   type BrowserRelaunchReason,

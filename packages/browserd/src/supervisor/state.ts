@@ -6,20 +6,23 @@ import {
 import { errorMessage } from "@opengeni/contracts/values";
 import { InteractionControllerError } from "@opengeni/interaction";
 import { join, resolve } from "node:path";
-import { type AttachedBrowserBridgeConnector, connectAttachedBrowserBridge } from "../attached-cdp";
+import {
+  type AttachedBrowserBridgeConnector,
+  connectAttachedBrowserBridge,
+} from "../attached-cdp/bridge";
 import { discardBrowserCaches, sweepStoppedBrowserCaches } from "../browser-cache";
 import type { EphemeralChromiumContextPool } from "../chromium-context-pool";
 import { readDetachedBrowserRecord, writeDetachedBrowserRecord } from "../detached-browsers";
 import { uploadBrowserDownload } from "../download-upload";
 import { BROWSER_LEASE_TTL_MS, browserLeasePath, extendProcessLease } from "../process-lease";
 import type { RecordingFrameSource } from "../recording";
+import { type OwnedManagedBrowserProcess } from "../runner/types";
 import {
-  type OwnedManagedBrowserProcess,
   assertManagedBrowserProfileUnused,
   inspectOwnedManagedBrowserProcess,
   managedProfileUseInventory,
   stopEndedManagedBrowserProcess,
-} from "../runner";
+} from "../runner/managed-processes";
 import { type BrowserStateUploadAuthority, uploadBrowserStateArtifact } from "../state-upload";
 import { writeLiveBrowserTabs, writeStoppedBrowserTabs } from "../stopped-browser-tabs";
 import { RECENT_USE_UPDATE_HOLD_MS, type UpdateBlocker } from "../update-admission";

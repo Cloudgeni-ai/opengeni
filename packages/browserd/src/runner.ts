@@ -65,31 +65,6 @@ import {
 } from "./runner/types";
 import type { ManagedBrowserLaunch } from "./runner/values";
 
-export { reapOrphanedAgentBrowserDaemons } from "./runner/agent-browser-daemons";
-export { browserScopeEntry, type LinuxUserScopeLauncher } from "./runner/browser-scope";
-export * from "./runner/chrome-arguments";
-export { type ManagedBrowserDisplay, managedBrowserDisplay } from "./runner/chrome-launch";
-export { type MacosDisplayGeometry, parseMacosDisplayGeometry } from "./runner/display";
-export {
-  reapManagedBrowserProcesses,
-  type LinuxProcessCommandLines,
-  managedProfileUseInventory,
-  inspectOwnedManagedBrowserProcess,
-  validateOwnedCdpEndpoint,
-  stopEndedManagedBrowserProcess,
-  assertManagedBrowserProfileUnused,
-} from "./runner/managed-processes";
-export {
-  AgentBrowserCommandError,
-  type AgentBrowserRunOptions,
-  type AgentBrowserJsonCommand,
-  type ManagedBrowserRunnerOptions,
-  type OwnedManagedBrowserProcess,
-  type BrowserProfileCryptoPolicy,
-  browserProfileCryptoPolicy,
-  type ManagedBrowserProxyCredentials,
-} from "./runner/types";
-
 /** How often a launch checks for Chrome's DevToolsActivePort. */
 const DEVTOOLS_PORT_POLL_MS = 20;
 

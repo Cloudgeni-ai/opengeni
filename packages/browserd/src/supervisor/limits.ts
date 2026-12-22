@@ -1,5 +1,5 @@
 import type { BrowserTarget } from "@opengeni/contracts";
-import type { BrowserRuntimeSnapshot } from "../cdp-driver";
+import type { BrowserRuntimeSnapshot } from "../cdp-driver/types";
 import type { Runtime } from "./types";
 
 export const BROWSER_DRIVER_ID = "opengeni.cdp.v1";

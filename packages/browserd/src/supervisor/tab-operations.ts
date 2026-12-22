@@ -29,7 +29,7 @@ import {
   InteractionControllerError,
 } from "@opengeni/interaction";
 import { join } from "node:path";
-import type { BrowserFrameStreamHealth } from "../cdp-driver";
+import type { BrowserFrameStreamHealth } from "../cdp-driver/types";
 import type { CompletedBrowserDownloadFile } from "../downloads";
 import type {
   BrowserFrameStreamOptions,

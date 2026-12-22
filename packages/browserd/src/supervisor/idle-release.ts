@@ -1,6 +1,6 @@
 import { errorMessage } from "@opengeni/contracts/values";
 import { join } from "node:path";
-import { settleAttachedTabLedger } from "../attached-cdp";
+import { settleAttachedTabLedger } from "../attached-cdp/tab-ledger-settlement";
 import {
   processRunning,
   readAttachedTabLedger,
@@ -9,7 +9,7 @@ import {
 } from "../attached-tab-ledger";
 import { CdpConnection } from "../cdp";
 import { readDetachedBrowserRecords, removeDetachedBrowserRecord } from "../detached-browsers";
-import type { OwnedManagedBrowserProcess } from "../runner";
+import type { OwnedManagedBrowserProcess } from "../runner/types";
 import { downloadInProgress, idleReleasable, idleSince } from "./idle-rules";
 import { SupervisorRuntimes } from "./runtimes";
 import { ATTACHED_LEFTOVER_RETRY_MS, HANDED_OFF_CLOSE_TIMEOUT_MS } from "./types";

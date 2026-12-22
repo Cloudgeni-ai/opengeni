@@ -4,14 +4,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { readAttachedTabLedger, removeAttachedTabLedger } from "./attached-tab-ledger";
-import type { BrowserRuntimeSnapshot } from "./cdp-driver";
+import type { BrowserRuntimeSnapshot } from "./cdp-driver/types";
 import { EphemeralChromiumContextPool } from "./chromium-context-pool";
 import { removeDetachedBrowserRecord } from "./detached-browsers";
-import {
-  ManagedBrowserRunner,
-  reapManagedBrowserProcesses,
-  reapOrphanedAgentBrowserDaemons,
-} from "./runner";
+import { ManagedBrowserRunner } from "./runner";
+import { reapManagedBrowserProcesses } from "./runner/managed-processes";
+import { reapOrphanedAgentBrowserDaemons } from "./runner/agent-browser-daemons";
 import { captureEncryptedBrowserProfile } from "./state-artifact";
 import {
   type BrowserStateCaptureReceipt,
@@ -43,30 +41,6 @@ import type {
 } from "./supervisor/types";
 import { SupervisorWorkingCopies } from "./supervisor/working-copies";
 import { unavailable as workingRuntimeUnavailable } from "./working-runtime-journal";
-
-export {
-  managedChromiumLaunchExecutable,
-  linuxGraphicalDisplay,
-} from "./supervisor/driver-factory";
-export { waitHoldEnds, idleSince, type WaitHold } from "./supervisor/idle-rules";
-export { browserLaunchFailure } from "./supervisor/launch-failure";
-export { BROWSER_IDLE_RELEASE_MS } from "./supervisor/limits";
-export { engineContinuesProfile } from "./supervisor/restore-authority";
-export { restoreTabs } from "./supervisor/stopped-tabs";
-export type {
-  BrowserSessionReference,
-  BrowserSupervisorCreation,
-  BrowserSupervisorSessionOptions,
-  BrowserSupervisorNetworkRoute,
-  BrowserSupervisorTransport,
-  BrowserStateRestoreInput,
-  BrowserSupervisorSession,
-  BrowserStateCaptureInput,
-  BrowserObservationNoticeOptions,
-  BrowserSupervisorDriver,
-  BrowserSupervisorDriverContext,
-  BrowserSupervisorOptions,
-} from "./supervisor/types";
 
 /** One placement-local authority hosting many independently fenced browser sessions. */
 export class BrowserSupervisor extends SupervisorWorkingCopies {

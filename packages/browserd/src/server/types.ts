@@ -3,7 +3,8 @@ import type { ComputerFrameStreamOptions, ComputerFrameSubscription } from "../c
 import type { ComputerSessionReference, ComputerSupervisor } from "../computer-supervisor";
 import type { BrowserFrameStreamOptions, BrowserFrameSubscription } from "../media";
 import type { RfbClientFilter } from "../rfb-client-filter";
-import type { BrowserSessionReference, BrowserSupervisor } from "../supervisor";
+import type { BrowserSessionReference } from "../supervisor/types";
+import type { BrowserSupervisor } from "../supervisor";
 
 export type ViewGrant = {
   id: string;

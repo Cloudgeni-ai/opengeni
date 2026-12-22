@@ -1,6 +1,6 @@
 import { BROWSER_SESSION_NO_OBSERVATION_PARAMETER } from "@opengeni/contracts";
 import type { ComputerSupervisorSessionOptions } from "../computer-supervisor";
-import type { BrowserSupervisorSessionOptions } from "../supervisor";
+import type { BrowserSupervisorSessionOptions } from "../supervisor/types";
 import type { BrowserWorkingCopyAuthorityInput } from "../working-copy-adoption";
 import { requireToken, sameDigest, sameRfbScope, tokenDigest } from "./access";
 import { MAX_TOKEN_GENERATION } from "./limits";

@@ -29,7 +29,8 @@ import {
 } from "../src/working-runtime-journal";
 import { RECENT_USE_UPDATE_HOLD_MS } from "../src/update-admission";
 import { BROWSER_WAIT_HOLD_MAX_MS } from "@opengeni/contracts";
-import { engineContinuesProfile, offscreenBrowserNotice } from "../src/supervisor";
+import { engineContinuesProfile } from "../src/supervisor/restore-authority";
+import { offscreenBrowserNotice } from "../src/supervisor";
 import type { SqliteInteractionOperationJournal } from "../src/operation-journal";
 import {
   adoptionPaths,

@@ -1,6 +1,6 @@
 import { BrowserDiagnosticKind } from "@opengeni/contracts";
 import type { ComputerSessionReference } from "../computer-supervisor";
-import type { BrowserSessionReference } from "../supervisor";
+import type { BrowserSessionReference } from "../supervisor/types";
 import { ProtocolError } from "./responses";
 import type { ComputerSessionAuthority, SessionAuthority } from "./types";
 

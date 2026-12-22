@@ -49,10 +49,6 @@ import {
   weakerCommit,
 } from "./wire";
 
-export { menuBarStep, menuRefusal } from "./backend/menu-bar";
-export { ambiguityForRefs, namedOperation, toggleWanted } from "./backend/named-steps";
-export * from "./backend/pixel-windows";
-
 /** How long a click stays the point typing goes to (see typeAtClick). The
  * window can change meanwhile by means this process never sees (the
  * person, a device's own tools), and a click sent again at an old point
