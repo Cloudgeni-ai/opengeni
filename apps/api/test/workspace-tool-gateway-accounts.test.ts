@@ -104,12 +104,10 @@ mock.module("@opengeni/db", () => ({
     };
   },
 }));
-const {
-  prepareWorkspaceToolGatewayForGrant,
-  prepareMcpOAuthWorkspaceToolGateway,
-  callWorkspaceToolGateway,
-  approveWorkspaceToolGatewayCall,
-} = await import("../src/workspace-tool-gateway");
+const { prepareWorkspaceToolGatewayForGrant, prepareMcpOAuthWorkspaceToolGateway } =
+  await import("../src/workspace-tool-gateway/prepare");
+const { callWorkspaceToolGateway, approveWorkspaceToolGatewayCall } =
+  await import("../src/workspace-tool-gateway/call");
 
 afterAll(() => mock.restore());
 const accountId = "11111111-1111-4111-8111-111111111111";

@@ -6,6 +6,7 @@ import {
   canonicalOrgAgentDefinitionJson,
   OrgAgentDefinition,
   type OrgAgentResponse,
+  UpdateOrgAgentRequest,
 } from "@opengeni/contracts/organization-agents";
 
 /**
@@ -21,6 +22,7 @@ export const FAKE_API_ROUTES = [
   { method: "GET", suffix: "/by-key/:key", permission: "agents:read" },
   { method: "PUT", suffix: "/by-key/:key/apply", permission: "agents:manage" },
   { method: "GET", suffix: "/:agentId", permission: "agents:read" },
+  { method: "PATCH", suffix: "/:agentId", permission: "agents:manage" },
 ] as const;
 
 type Recorded = { method: string; url: string; headers: Record<string, string>; body: unknown };
@@ -74,18 +76,38 @@ type StoredAgent = {
   id: string;
   versions: { hash: string; definition: unknown }[];
   published: number | null;
+  /** Row version (`rowVersion`, `expectedVersion`); every write bumps it. */
+  rowVersion: number;
+  /** Available in (`workspaceIds`). */
+  workspaceIds: string[];
 };
 
 /**
  * An in-memory organization agents API with the real routes and error
  * envelope. `permissions` are the key's; when set, each route refuses a key
  * without its permission as the API does (403 `missing_permission`).
+ * `workspaces` are the organization's team workspaces (PATCH refuses others
+ * with 422 `workspace_not_found`, like the API). Before each of the next
+ * `concurrentEdits` PATCHes, someone else adds a workspace in Console first,
+ * so that PATCH fails with `agent_version_conflict`. `outOfScope` are
+ * workspaces outside a workspace-limited key (PATCH naming one is refused with
+ * a plain 403, as the API does). `archived`
+ * agents aren't found by `GET by-key`, but a deploy finds them, as in the API.
  */
 export function fakeApi(
-  options: { managedInConsole?: string[]; permissions?: readonly string[] } = {},
+  options: {
+    managedInConsole?: string[];
+    permissions?: readonly string[];
+    workspaces?: readonly string[];
+    concurrentEdits?: number;
+    outOfScope?: readonly string[];
+    archived?: readonly string[];
+  } = {},
 ) {
   const requests: Recorded[] = [];
   const agents = new Map<string, StoredAgent>();
+  let concurrentEdits = options.concurrentEdits ?? 0;
+  const consoleEdits: string[] = [];
 
   const agentResponse = (key: string, record: StoredAgent): OrgAgentResponse => {
     const latest = record.versions.length;
@@ -111,13 +133,13 @@ export function fakeApi(
         managedBy: "code",
         publishedVersion: record.published,
         latestVersion: latest,
-        rowVersion: 1,
+        rowVersion: record.rowVersion,
         archivedAt: null,
         createdAt: "2026-11-19T10:00:00.000Z",
         updatedAt: "2026-11-19T10:00:00.000Z",
         published: record.published ? versionOf(record.published) : null,
         draft: record.published === latest ? null : versionOf(latest),
-        workspaceIds: [],
+        workspaceIds: [...record.workspaceIds],
       },
     } as OrgAgentResponse;
   };
@@ -128,7 +150,8 @@ export function fakeApi(
   > = {
     "/by-key/:key": (params) => {
       const record = agents.get(params.key!);
-      if (!record) return apiError(404, "agent_not_found", "Agent not found.");
+      if (!record || options.archived?.includes(params.key!))
+        return apiError(404, "agent_not_found", "Agent not found.");
       return Response.json(agentResponse(params.key!, record));
     },
     "/by-key/:key/apply": (params, body) => {
@@ -154,9 +177,16 @@ export function fakeApi(
       const outcome = !existing ? "created" : same >= 0 ? "unchanged" : "updated";
       const version: number = same >= 0 ? same + 1 : (existing?.versions.length ?? 0) + 1;
       if (!dryRun) {
-        const record = existing ?? { id: crypto.randomUUID(), versions: [], published: null };
+        const record = existing ?? {
+          id: crypto.randomUUID(),
+          versions: [],
+          published: null,
+          rowVersion: 1,
+          workspaceIds: [],
+        };
         if (same < 0) record.versions.push({ hash, definition });
         if (publish) record.published = version;
+        if (existing && (same < 0 || publish)) record.rowVersion += 1;
         agents.set(key, record);
       }
       const response: ApplyOrgAgentResponse = {
@@ -168,7 +198,8 @@ export function fakeApi(
         published: dryRun
           ? publish || existing?.published === version
           : agents.get(key)?.published === version,
-        agent: null,
+        // Like the API: the agent after the deploy (as it is, for a dry run); none for a new one in a dry run.
+        agent: agents.has(key) ? agentResponse(key, agents.get(key)!).agent : null,
         operation: null,
       };
       return Response.json(response, { status: outcome === "created" && !dryRun ? 201 : 200 });
@@ -180,6 +211,48 @@ export function fakeApi(
       if (!found) return apiError(404, "agent_not_found", "Agent not found.");
       return Response.json(agentResponse(found[0], found[1]));
     },
+  };
+  // PATCH shares the GET route's suffix, so it has its own handler.
+  const patchAgent = (params: Record<string, string>, body: unknown): Response => {
+    if (!UUID.test(params.agentId!)) return apiError(422, "validation_failed", "invalid agentId");
+    const found = [...agents].find(([, record]) => record.id === params.agentId!.toLowerCase());
+    if (!found) return apiError(404, "agent_not_found", "Agent not found.");
+    const [key, record] = found;
+    const parsed = UpdateOrgAgentRequest.safeParse(body);
+    if (!parsed.success) return apiError(422, null, "Request validation failed.");
+    if (parsed.data.workspaceIds?.some((id) => options.outOfScope?.includes(id.toLowerCase()))) {
+      return apiError(403, null, "workspace is outside organization key scope");
+    }
+    if (concurrentEdits > 0) {
+      // Someone adds a workspace in Console between the CLI's read and write.
+      concurrentEdits -= 1;
+      const edit = crypto.randomUUID();
+      consoleEdits.push(edit);
+      record.workspaceIds.push(edit);
+      record.rowVersion += 1;
+    }
+    if (parsed.data.expectedVersion !== record.rowVersion) {
+      return apiError(
+        409,
+        { code: "agent_version_conflict", currentVersion: record.rowVersion },
+        "The agent was changed; reload it and try again.",
+      );
+    }
+    if (parsed.data.workspaceIds !== undefined) {
+      const known = new Set([...(options.workspaces ?? []), ...consoleEdits]);
+      const ids = [...new Set(parsed.data.workspaceIds.map((id) => id.toLowerCase()))];
+      const missing = ids.filter((id) => !known.has(id));
+      if (missing.length > 0) {
+        return apiError(
+          422,
+          { code: "workspace_not_found", missing },
+          "An agent can be made available only in this organization's shared workspaces.",
+        );
+      }
+      record.workspaceIds = ids;
+    }
+    record.rowVersion += 1;
+    return Response.json(agentResponse(key, record));
   };
 
   const fetch = async (input: string, init?: RequestInit): Promise<Response> => {
@@ -203,9 +276,11 @@ export function fakeApi(
           "You don't have permission to do that.",
         );
       }
-      return handlers[route.suffix](params, body);
+      return route.method === "PATCH"
+        ? patchAgent(params, body)
+        : handlers[route.suffix](params, body);
     }
     return apiError(404, null, "Not found.");
   };
-  return { fetch, requests, agents };
+  return { fetch, requests, agents, consoleEdits };
 }

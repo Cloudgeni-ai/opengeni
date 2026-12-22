@@ -78,7 +78,7 @@ The implementation lives in:
   remote v2 retain/rebuild helpers, and the typed compaction signal.
 - `packages/runtime/src/prepared-compaction-request.ts`: retains the actual prepared request prefix at the model dispatch boundary. Pre-turn/operator and mid-turn portable compaction on every wire API (Responses, Claude and Chat Completions) stops there before ordinary inference; no prefix is rebuilt from the original Agent. A missing prepared request fails closed. Remote v2 preserves all prepared model settings; portable Responses preserves the prepared tools and instructions while applying its summary-specific output limit and provider safety settings; Claude and Chat Completions preserve every cache-relevant field (see below).
 - `apps/worker/src/activities/run-input.ts`: operator compaction loads canonical history through ordinary input preparation without a synthetic message or required update batch.
-- `packages/runtime/src/index.ts`: portable summarizer + `requestRemoteCompactionV2`.
+- `packages/runtime/src/compaction/remote-compaction.ts`: portable summarizer + `requestRemoteCompactionV2`.
 - `apps/worker/src/activities/context-compaction.ts`: mode branch, summarizer
   bounded remote overflow retry, remote fail-closed path, fenced durable replacement.
 - `apps/worker/src/activities/agent-turn/compaction-prep.ts`: pre-call and same-turn recovery;

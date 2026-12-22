@@ -27,7 +27,7 @@ import {
   type SlackInteraction,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { createOpenGeniSlackBotInteractionClient } from "./slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
 import { runSlackFileUpload, SlackFileUploadClaimLostError } from "./slack-file-upload-flow";
 
 export const SLACK_TASK_FILE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;

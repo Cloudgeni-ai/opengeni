@@ -5,7 +5,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { waitFor } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
-import { startSlackInteractionPump } from "../src/integrations/slack-interactions";
+import { startSlackInteractionPump } from "../src/integrations/slack-interactions/pump";
 import { startTemporalScheduleCleanupPump } from "../src/temporal-schedule-cleanup";
 
 // The API's delivery pumps claimed every second on every replica, mostly

@@ -22,11 +22,18 @@ inputs:
     description: Show what would change without saving (true or false).
     required: false
     default: "false"
+  workspaces:
+    description: >-
+      Team workspace ids to make every deployed agent available in, separated by spaces, commas or
+      new lines. Adds only; workspaces added in Console stay. Needs an opengeni version newer than
+      6.61.1 and agents:read on the key.
+    required: false
+    default: ""
   organization-id:
     description: Opengeni organization id.
     required: true
   api-key:
-    description: Organization API key with agents:manage, plus agents:read for dry-run. Pass it from a secret.
+    description: Organization API key with agents:manage, plus agents:read for dry-run and workspaces. Pass it from a secret.
     required: true
   base-url:
     description: Opengeni API URL.
@@ -50,6 +57,7 @@ runs:
         AGENTS_PUBLISH: ${{ inputs.publish }}
         AGENTS_MOVE_RUNNING_CHATS: ${{ inputs.move-running-chats }}
         AGENTS_DRY_RUN: ${{ inputs.dry-run }}
+        AGENTS_WORKSPACES: ${{ inputs.workspaces }}
         OPENGENI_CLI_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
@@ -57,4 +65,9 @@ runs:
         [ "$AGENTS_PUBLISH" = "true" ] && flags+=(--publish)
         [ "$AGENTS_MOVE_RUNNING_CHATS" = "true" ] && flags+=(--move-running-chats)
         [ "$AGENTS_DRY_RUN" = "true" ] && flags+=(--dry-run)
+        set -f # workspace ids are split on spaces and commas, never globbed
+        for workspace in ${AGENTS_WORKSPACES//,/ }; do
+          flags+=(--workspace "$workspace")
+        done
+        set +f
         npx --yes "opengeni@${OPENGENI_CLI_VERSION}" agents deploy "$AGENTS_DIRECTORY" ${flags[@]+"${flags[@]}"}

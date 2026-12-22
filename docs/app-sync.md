@@ -21,7 +21,7 @@ in the automation's run history with its status, error and a `syncSummary`
 - The worker's scheduled-task dispatch (`apps/worker/src/activities/scheduled-tasks.ts`)
   records the run and enqueues it in `app_sync_queue`, returning
   `handed_off`. It starts no session and no model.
-- The API's sync executor (`apps/api/src/app-sync/service.ts`,
+- The API's sync executor (`apps/api/src/app-sync/run.ts`,
   `startAppSyncPump`, every 5 seconds on each replica) claims queued runs with
   a lease, calls the tool through the ordinary workspace tool gateway as the
   person the run is for, and writes through the ordinary Site Data write path
@@ -219,7 +219,7 @@ upserted by `keyColumn` (it must be the table's primary key or unique; the
 gateway's `insert` with `onConflict: "update"` runs
 `INSERT … ON CONFLICT (key) DO UPDATE` for the mapped columns only, so other
 columns keep their values). Objects and lists are stored as JSON text. Writes
-go through `apps/api/src/site-sql/service.ts` (`upsertSiteSqlRowsForSync`,
+go through `apps/api/src/site-sql/run.ts` (`upsertSiteSqlRowsForSync`,
 `deleteSiteSqlRowsForSync`) with the app's SQL limits and metering, and paging
 and `removeMissing` work the same. A sync fills either a `collection` or a
 `target`; personal syncs need a collection. Saving a table sync where Site
@@ -298,7 +298,7 @@ frame. Errors use the Site Data error envelope.
 ## Export and install
 
 [App packages](app-packages.md) use two functions from
-`apps/api/src/app-sync/service.ts`:
+`apps/api/src/app-sync/`:
 
 - `listAppSyncDefinitions(deps, scope, siteId)`: the Site's syncs as plain
   `AppSyncDefinition`s (name, collection or `target`, mode, tool, arguments,

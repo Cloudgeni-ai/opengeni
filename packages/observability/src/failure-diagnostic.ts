@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getSystemErrorMap } from "node:util";
 import { SessionEventType } from "@opengeni/contracts";
+import { API_SOURCE_FILES } from "./api-source-files";
 import { DATABASE_SOURCE_FILES } from "./database-source-files";
 
 const CODES = [
@@ -79,9 +80,7 @@ export const DIAGNOSTIC_SOURCE_FILES = [
   "apps/api/src/index.ts",
   "apps/api/src/app.ts",
   "apps/api/src/fatal-process-boundary.ts",
-  "apps/api/src/mcp/server.ts",
-  "apps/api/src/mcp/orchestration-failure-diagnostic.ts",
-  "apps/api/src/mcp/request-abort.ts",
+  ...API_SOURCE_FILES,
   "apps/api/src/sandbox/command-completion.ts",
   "apps/api/src/sandbox/metrics-ingestion.ts",
   "apps/api/src/sandbox/operation-inventory.ts",
@@ -101,7 +100,34 @@ export const DIAGNOSTIC_SOURCE_FILES = [
   ...DATABASE_SOURCE_FILES,
   "packages/db/src/persistence-errors.ts",
   "packages/storage/src/index.ts",
+  "packages/storage/src/azure-access.ts",
+  "packages/storage/src/azure-blob.ts",
+  "packages/storage/src/contract.ts",
+  "packages/storage/src/gcs.ts",
+  "packages/storage/src/multipart.ts",
+  "packages/storage/src/object-values.ts",
+  "packages/storage/src/provider-sdks.ts",
+  "packages/storage/src/s3-metadata-probe.ts",
+  "packages/storage/src/s3.ts",
+  "packages/storage/src/uploads.ts",
   "packages/observability/src/index.ts",
+  "packages/observability/src/default-metrics.ts",
+  "packages/observability/src/interaction-metrics.ts",
+  "packages/observability/src/observability.ts",
+  "packages/observability/src/otlp.ts",
+  "packages/observability/src/public-email-diagnostics.ts",
+  "packages/observability/src/public-http-diagnostics.ts",
+  "packages/observability/src/public-snapshot-diagnostics.ts",
+  "packages/observability/src/public-telemetry-policy.ts",
+  "packages/observability/src/public-telemetry.ts",
+  "packages/observability/src/sandbox-operation-metrics.ts",
+  "packages/observability/src/span-errors.ts",
+  "packages/observability/src/startup-dependencies.ts",
+  "packages/observability/src/telemetry-keys.ts",
+  "packages/observability/src/tenancy-compatibility.ts",
+  "packages/observability/src/values.ts",
+  "packages/observability/src/workflow-wake-metrics.ts",
+  "packages/observability/src/workspace-insights-metrics.ts",
 ] as const;
 
 export const DIAGNOSTIC_POSTGRES_FUNCTIONS = [

@@ -27,7 +27,8 @@ import {
 import { updateManagedHumanSessionVisibility, type ApiRouteDeps } from "@opengeni/core";
 import { teamsRouteId } from "../src/integrations/teams-protocol";
 import { createApp } from "../src/app";
-import { drainTeamsBotOnce, teamsChatPersonalWorkspace } from "../src/integrations/teams-bot";
+import { drainTeamsBotOnce } from "../src/integrations/teams-bot/pump";
+import { teamsChatPersonalWorkspace } from "../src/integrations/teams-bot/route-authority";
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 beforeAll(async () => {

@@ -472,7 +472,7 @@ document branch's checkout. These are source findings, not production tests.
 
 | Area | Current behavior / code |
 | --- | --- |
-| Portable storage | `packages/db/src/schema.ts`: `capability_skill_facets` and `capability_skill_files`; relative paths and text in Postgres |
+| Portable storage | `packages/db/src/schema/capabilities.ts`: `capability_skill_facets` and `capability_skill_files`; relative paths and text in Postgres |
 | Installation | `packages/db/src/capabilities/portable-skills.ts`: `installPortableSkill`; immutable plugin versions, installations and ownership |
 | Import | `packages/core/src/domain/skill-imports.ts`: `resolveSkillImport` resolves supplied URLs; this is not ecosystem search |
 | File limits | `packages/contracts/src/skill-files.ts`: 1,024 files, 2 MiB per file, 8 MiB total; imports strictly decode UTF-8 |

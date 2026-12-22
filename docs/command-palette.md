@@ -28,13 +28,13 @@ Code wins over this doc. The canonical sources are:
 - `packages/sdk/src/client/session-control.ts` / `packages/sdk/src/types/sessions.ts` —
   `clearSessionContext`, `compactSessionContext`, `CompactSessionContextResult`,
   and the `session.context.cleared` event type.
-- `apps/api/src/routes/sessions.ts` — the `POST .../context/clear` and
+- `apps/api/src/routes/sessions/` — the `POST .../context/clear` and
   `POST .../context/compact` endpoints.
 - `packages/contracts/src/index.ts` — `ClearSessionContextRequest` and
   `CompactSessionContextRequest`.
 - `packages/db/src/sessions/context-compaction.ts` — `clearSessionContext` (the audited DB clear),
   and `packages/db/src/sessions/compaction-requests.ts` — `requestSessionCompaction`.
-- `packages/db/src/schema.ts` — the `sessions.compact_requested` column.
+- `packages/db/src/schema/sessions.ts` — the `sessions.compact_requested` column.
 
 This palette lives in the **shared** `@opengeni/react` `ChatComposer`, so both
 the Opengeni web console and the Geni product app get it from one component.
@@ -160,7 +160,7 @@ audit.
 `{ confirm: true }` on the wire, and the API rejects any POST whose body isn't
 literally `{ confirm: true }` with a 400. An empty/accidental POST cannot wipe
 context (`registry.ts:188-202`; `client.ts` `clearSessionContext`;
-`apps/api/src/routes/sessions.ts:152-158`;
+`apps/api/src/routes/sessions/`;
 `ClearSessionContextRequest = z.object({ confirm: z.literal(true) })`,
 `contracts/src/index.ts:616-618`).
 
@@ -233,7 +233,7 @@ That's it — the palette, filter, arg-hint footer, and `/help` all pick it up.
 When a command needs the backend, add the surface in three layers, then one
 registry entry:
 
-1. **API** — a route in `apps/api/src/routes/sessions.ts`, gated with
+1. **API** — a route in `apps/api/src/routes/sessions/`, gated with
    `requireAccessGrant(c, deps, workspaceId, "<permission>")`. Validate the body
    with a Zod schema in `packages/contracts/src/index.ts`. Emit a session event
    if it changes session state.

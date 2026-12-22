@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AFTER_KEY_EFFECTS_EXPRESSION } from "../src/cdp-driver";
+import { AFTER_KEY_EFFECTS_EXPRESSION } from "../src/cdp-driver/keys";
 
 /**
  * Runs the wait between typed keys on a fake page. Like a split one-time-code

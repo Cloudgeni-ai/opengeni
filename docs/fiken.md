@@ -71,7 +71,7 @@ delegation-snapshot lane exists for them.
 ## Tools
 
 Registered on the first-party `opengeni` MCP surface
-(`apps/api/src/mcp/server.ts`, `registerFikenTools`). Like the other connector
+(`apps/api/src/mcp/fiken-tools.ts`, `registerFikenTools`). Like the other connector
 surfaces (`social_*`, `slack_bot_*`), `fiken_*` tools are **explicit-only**:
 they are excluded from `DEFAULT_FIRST_PARTY_MCP_TOOLS` and must be selected by
 the session's tool policy, and they are independently permission-gated.

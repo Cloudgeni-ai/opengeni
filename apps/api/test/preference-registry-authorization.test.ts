@@ -13,7 +13,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { authorizePreferenceRegistryScopeMutation } from "../src/routes/preference-registry";
 import { authorizeSkillScopeMutation } from "../src/routes/skill-content";
-import { requireWorkspaceIntegrationAdministration } from "../src/routes/connections";
+import { requireWorkspaceIntegrationAdministration } from "../src/routes/connections/rules";
 
 const accountId = "11111111-1111-4111-8111-111111111111";
 const otherAccountId = "22222222-2222-4222-8222-222222222222";

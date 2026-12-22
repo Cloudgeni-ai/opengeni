@@ -103,7 +103,7 @@ import {
   RUNNING_LIMIT_RETRY_AFTER_SECONDS,
   sandboxComputeRefusalRetryAfterSeconds,
 } from "./compute-bounds";
-import { establishCachedChannelAHandle } from "./channel-a";
+import { establishCachedChannelAHandle } from "./channel-a/handle-cache";
 import { errorMessage } from "@opengeni/contracts/values";
 
 /** The minimal services a viewer op needs: the DB + settings (lease cadence +

@@ -13,20 +13,21 @@ import { getAppServerManifest, WorkspaceArtifactOperationError } from "@opengeni
 import { errorMessage } from "@opengeni/contracts/values";
 import {
   AppServerChecksUnavailableError,
-  AppServerError,
   appServerAccountRouteBindings,
-  appServerAvailable,
   appServerBoundConnector,
   appServerDeclaredTools,
-  appServerManifestOf,
   appServerPackageDeployer,
   appServerPackageInventory,
   isAppServerAccountRoute,
+} from "../app-server/tool-routes";
+import { AppServerError, type AppServerDeps } from "../app-server/context";
+import {
+  appServerAvailable,
+  appServerManifestOf,
   readAppServerBundle,
   requireAppServerPublishable,
   storeAppServerFiles,
-  type AppServerDeps,
-} from "../app-server/service";
+} from "../app-server/publish";
 import { readSiteToolAccountInventory, type SiteToolAccountInventory } from "../site-tool-routing";
 
 /**

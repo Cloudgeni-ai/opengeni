@@ -566,6 +566,8 @@ const expectedControlPlaneChildOutboxWrappers: Record<string, string[]> = {
 };
 
 const DEV_SEED_PATH = "scripts/dev-seed-design-preview.ts";
+/** The seed's safety gate: it refuses at import, before the seed writes anything. */
+const DEV_SEED_STACK_PATH = "scripts/dev-seed-design-preview/stack.ts";
 const DEV_SEED_CONVERSATION_WRITER = `${DEV_SEED_PATH}#seedConversations`;
 // Links finished preview sessions to their seeded schedule runs (metadata only).
 
@@ -583,9 +585,11 @@ const DISPOSABLE_BENCH_EVENT_WRITERS: Record<string, string> = {
 
 /** The DEV-only seed may only write to this worktree's loopback dev stack. */
 function expectDevSeedGuards(source: string): void {
-  expect(source).toContain('if (!flag("--yes"))');
-  expect(source).toContain("if (!LOOPBACK.has(url.hostname)) fail(");
-  expect(source).toContain("if (url.port !== runtime.OPENGENI_API_PORT)");
+  expect(source).toContain('from "./dev-seed-design-preview/stack";');
+  const stack = readFileSync(join(repoRoot, DEV_SEED_STACK_PATH), "utf8");
+  expect(stack).toContain('if (!flag("--yes"))');
+  expect(stack).toContain("if (!LOOPBACK.has(url.hostname)) fail(");
+  expect(stack).toContain("if (url.port !== runtime.OPENGENI_API_PORT)");
   expect(source).toContain("set_config('opengeni.session_activity_gate_state', 'finalized', true)");
 }
 
@@ -740,7 +744,7 @@ const expectedTenancyCascadeRootDeletes: Record<string, string[]> = {
   "scripts/operator/bench-knowledge-scale-seed.ts#deleteBenchmarkOrganization": [
     "managed_accounts",
   ],
-  "scripts/operator/turn-density-profile.ts#deleteDensityProfileAccount": ["managed_accounts"],
+  "scripts/operator/turn-density-profile/seed.ts#deleteDensityProfileAccount": ["managed_accounts"],
 };
 
 const expectedTenancyCascadeRootFenceCalls: Record<string, string> = {
@@ -749,7 +753,7 @@ const expectedTenancyCascadeRootFenceCalls: Record<string, string> = {
   "packages/db/src/sandbox/compute-groups.ts#forgetColdSandboxOfArchivedChats": "withRlsContext",
   "scripts/operator/bench-knowledge-scale-seed.ts#deleteBenchmarkOrganization":
     "holdWorkspaceTenancyFences",
-  "scripts/operator/turn-density-profile.ts#deleteDensityProfileAccount": "withWorkspaceRls",
+  "scripts/operator/turn-density-profile/seed.ts#deleteDensityProfileAccount": "withWorkspaceRls",
 };
 
 /** Resolve the actual table object, not the provider label or a guessed table name. */

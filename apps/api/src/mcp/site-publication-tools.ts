@@ -14,7 +14,7 @@ import { contractToolInput } from "./contract-input";
 import { siteDataHttpError } from "../routes/site-data";
 import { siteSqlHttpError } from "../routes/site-sql";
 import { applySitePublishWarningFix, SiteFixTargetMissing } from "../site-publishing/readiness";
-import { SiteSqlError } from "../site-sql/service";
+import { SiteSqlError } from "../site-sql/access";
 import {
   requireSiteManager,
   requireSitesDomain,

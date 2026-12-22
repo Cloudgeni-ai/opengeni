@@ -49,14 +49,9 @@ import {
   readSiteToolAccountInventory,
   type SiteToolAccountInventory,
 } from "../src/site-tool-routing";
-import {
-  createAppSyncFromDefinition,
-  drainAppSyncRuns,
-  listAppSyncDefinitions,
-  runAppSyncNow,
-  type AppSyncDeps,
-  type AppSyncToolCaller,
-} from "../src/app-sync/service";
+import { createAppSyncFromDefinition, listAppSyncDefinitions } from "../src/app-sync/manage";
+import { drainAppSyncRuns, runAppSyncNow } from "../src/app-sync/run";
+import { type AppSyncDeps, type AppSyncToolCaller } from "../src/app-sync/context";
 import { readSiteSharedSyncTools } from "../src/workspace-tool-target";
 import {
   keepSyncToolDataMarked,

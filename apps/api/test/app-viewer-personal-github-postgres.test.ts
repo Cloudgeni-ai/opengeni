@@ -28,8 +28,9 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
 import { readPersonalGitHubToolsAuthority } from "../src/personal-github-tools";
-import { appServerPrincipalGrant, routeAppServerTool } from "../src/app-server/service";
-import { callAppSyncToolThroughGateway } from "../src/app-sync/service";
+import { appServerPrincipalGrant } from "../src/app-server/authority";
+import { routeAppServerTool } from "../src/app-server/tool-routes";
+import { callAppSyncToolThroughGateway } from "../src/app-sync/tool-routes";
 import { markToolData, requireToolDataReader, siteToolDataTarget } from "../src/site-tool-data";
 import { readSiteToolAccountInventory } from "../src/site-tool-routing";
 import {

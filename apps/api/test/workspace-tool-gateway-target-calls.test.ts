@@ -191,14 +191,14 @@ mock.module("../src/mcp/server", () => ({
   },
 }));
 const {
-  callWorkspaceToolGatewayForCaller,
   prepareAttestedWorkspaceToolGateway,
   prepareWorkspaceToolGatewayForGrant,
   prepareWorkspaceToolGateway,
-  ToolReviewAuthNeededError,
   workspaceToolGatewayAttestationScope,
-  workspaceToolGatewayServerTiming,
-} = await import("../src/workspace-tool-gateway");
+} = await import("../src/workspace-tool-gateway/prepare");
+const { callWorkspaceToolGatewayForCaller, workspaceToolGatewayServerTiming } =
+  await import("../src/workspace-tool-gateway/call");
+const { ToolReviewAuthNeededError } = await import("../src/workspace-tool-gateway/errors");
 const { createWorkspaceToolGatewayCatalogAttestations } =
   await import("../src/workspace-tool-gateway-attestations");
 const {

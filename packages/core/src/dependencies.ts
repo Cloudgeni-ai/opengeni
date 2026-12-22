@@ -324,6 +324,20 @@ export type AppDependencies = {
    */
   userPresence?: UserPresenceRecorder | null;
   readinessChecks?: Partial<Record<"db" | "nats" | "temporal", () => Promise<void> | void>>;
+  /**
+   * A handle on the process's own small database pool for readiness probes.
+   * Probes on the shared pool queue behind requests, so a saturated pool (a
+   * burst of slow requests) failed every replica's probe at once and took the
+   * whole API out of the load balancer although the database was fine.
+   * Unset → probes use `db`, as before.
+   */
+  readinessDb?: Database;
+  /**
+   * Acknowledges the GitHub App's webhooks fast under load and records the
+   * rest in the background (createGitHubWebhookIntake). Without it every
+   * delivery is recorded while GitHub waits.
+   */
+  githubWebhookIntake?: import("./domain/event-triggers").GitHubWebhookIntake;
   /** The browser-state signing secret, or a ring whose first entry signs. */
   githubStateSecret?: VerificationSecrets;
   /**

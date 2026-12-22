@@ -5,7 +5,9 @@ import {
   LatencyMode,
   McpPersonalConnectionDelegations,
   ReasoningEffort,
+  type BillingOrigin,
   type SessionRealtimeMode,
+  type TurnExecutionPolicyV1,
 } from "@opengeni/contracts";
 import { isNoReplyText } from "@opengeni/contracts/no-reply";
 import {
@@ -14,7 +16,11 @@ import {
 } from "./mcp-account-bindings";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 
-import type { Database, SessionActivityDatabase } from "./database";
+import {
+  withSessionActivitySavepoint,
+  type Database,
+  type SessionActivityDatabase,
+} from "./database";
 import {
   fromPostgresLosslessJson,
   fromPostgresLosslessText,
@@ -37,6 +43,11 @@ import {
   mirrorSessionRealtimeContextInTransaction,
   renderRealtimeAgentInboxContext,
 } from "./session-realtime-mirror";
+import { materializeRealtimeWorkWait } from "./session-realtime-work-wait";
+import {
+  realtimeDelegationRefusalText,
+  realtimeVoiceMayNameModel,
+} from "./session-realtime-work-wording";
 
 export const SESSION_REALTIME_LEDGER_MAX_BATCH = 64;
 export const SESSION_REALTIME_LEDGER_MAX_TEXT_BYTES = 131_072;
@@ -199,7 +210,40 @@ export type SyncSessionRealtimeLedgerResult = {
   workflowWakeRevision: number | null;
 };
 
+/**
+ * What the caller's settings and access decided for the delegations of one
+ * sync, as a typed message is decided before its own transaction. `selection`
+ * is what the person has picked for their next message in this chat.
+ */
+export type SessionRealtimeDelegationAdmission = {
+  selection: { model: string; reasoningEffort: ReasoningEffort; latencyMode: LatencyMode };
+} & (
+  | { refusal: string }
+  | ({
+      turnExecutionPolicy: TurnExecutionPolicyV1;
+      billingOrigin: BillingOrigin;
+    } & Pick<
+      Parameters<typeof submitHumanPromptInTransaction>[1],
+      "beforeFreshPromptCommit" | "captureTurnAuthority"
+    >)
+);
+
+/**
+ * Thrown by an admission's own transaction checks to refuse one delegation.
+ * The delegation is undone and the voice is told `message`, or a neutral text
+ * where it may not name the model; any other error
+ * fails the sync, which the client retries.
+ */
+export class SessionRealtimeDelegationRefusedError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SessionRealtimeDelegationRefusedError";
+  }
+}
+
 export type SyncSessionRealtimeLedgerHooks = {
+  /** Absent for low-level callers: delegations then run on the chat's settings. */
+  delegationAdmission?: SessionRealtimeDelegationAdmission | undefined;
   /** Test-only failure injection after both durable admission rows exist. */
   afterDelegationAdmission?:
     | ((admission: { entryId: string; turnId: string }) => void | Promise<void>)
@@ -1123,7 +1167,7 @@ async function delegationModelContextMatches(
   return turn?.modelContext === modelContext;
 }
 
-async function appendInvalidDelegationFailure(
+async function appendDelegationFailure(
   db: Database,
   input: Pick<
     SyncSessionRealtimeLedgerInput,
@@ -1131,7 +1175,7 @@ async function appendInvalidDelegationFailure(
   >,
   accountId: string,
   incoming: SessionRealtimeInboundEntryInput,
-  failure: NonNullable<ReturnType<typeof delegationCallFailure>>,
+  failure: { code: string; message: string },
   sequence: number,
   now: Date,
 ): Promise<void> {
@@ -1173,6 +1217,7 @@ async function admitRealtimeDelegationInTransaction(
   incoming: SessionRealtimeInboundEntryInput,
   entryId: string,
   modelContext: string | null,
+  admission: Exclude<SessionRealtimeDelegationAdmission, { refusal: string }> | undefined,
 ): Promise<{ turnId: string; eventIds: string[]; wakeRevision: number }> {
   const [session] = await db
     .select()
@@ -1239,9 +1284,24 @@ async function admitRealtimeDelegationInTransaction(
     },
     mirrorToRealtime: false,
     resources: [],
-    model: policy.model,
-    reasoningEffort: ReasoningEffort.parse(policy.reasoningEffort),
-    latencyMode: LatencyMode.parse(policy.latencyMode),
+    model: admission?.selection.model ?? policy.model,
+    reasoningEffort:
+      admission?.selection.reasoningEffort ?? ReasoningEffort.parse(policy.reasoningEffort),
+    latencyMode: admission?.selection.latencyMode ?? LatencyMode.parse(policy.latencyMode),
+    ...(admission
+      ? {
+          turnExecutionPolicy: admission.turnExecutionPolicy,
+          // Admitted against the run limit, so it counts toward it.
+          recordAgentRunUsage: true,
+          billingOrigin: admission.billingOrigin,
+          ...(admission.beforeFreshPromptCommit
+            ? { beforeFreshPromptCommit: admission.beforeFreshPromptCommit }
+            : {}),
+          ...(admission.captureTurnAuthority
+            ? { captureTurnAuthority: admission.captureTurnAuthority }
+            : {}),
+        }
+      : {}),
     reasoningEffortFallback: ReasoningEffort.parse(session.reasoningEffort),
     turnMetadata: {
       realtimeDelegation: {
@@ -1292,7 +1352,8 @@ const REALTIME_DELEGATION_WORKING_TURN_STATUSES = [
  * Admitting it as a Steer would supersede that turn before it could answer;
  * a voice that heard nothing back then delegated the same words again, and
  * the work restarted each time. Exact equality only: different words, new
- * speech, another model context or finished work admit a new turn as before.
+ * speech, another model context, another picked model, effort or speed, or
+ * finished work admit a new turn as before.
  */
 async function repeatedRealtimeDelegationTurnId(
   db: Database,
@@ -1300,6 +1361,7 @@ async function repeatedRealtimeDelegationTurnId(
   incoming: SessionRealtimeInboundEntryInput,
   modelContext: string | null,
   sequence: number,
+  selection: SessionRealtimeDelegationAdmission["selection"] | undefined,
 ): Promise<{ turnId: string; callId: string } | null> {
   const inputTranscript = incoming.payload?.inputTranscript;
   if (typeof inputTranscript !== "string" || inputTranscript.trim().length === 0) return null;
@@ -1342,7 +1404,13 @@ async function repeatedRealtimeDelegationTurnId(
   // Locked: settlement updates this row before it routes the turn's result
   // through its call, so the result reaches whichever call holds the link.
   const [turn] = await db
-    .select({ status: schema.sessionTurns.status, modelContext: schema.sessionTurns.modelContext })
+    .select({
+      status: schema.sessionTurns.status,
+      modelContext: schema.sessionTurns.modelContext,
+      model: schema.sessionTurns.model,
+      reasoningEffort: schema.sessionTurns.reasoningEffort,
+      latencyMode: schema.sessionTurns.latencyMode,
+    })
     .from(schema.sessionTurns)
     .where(
       and(
@@ -1356,6 +1424,10 @@ async function repeatedRealtimeDelegationTurnId(
   if (
     !turn ||
     turn.modelContext !== modelContext ||
+    (selection &&
+      (turn.model !== selection.model ||
+        turn.reasoningEffort !== selection.reasoningEffort ||
+        turn.latencyMode !== selection.latencyMode)) ||
     !(REALTIME_DELEGATION_WORKING_TURN_STATUSES as readonly string[]).includes(turn.status)
   ) {
     return null;
@@ -1480,7 +1552,7 @@ export async function syncSessionRealtimeLedgerInTransaction(
   // order before owner proof locks the session row. The prefix is shared while
   // the session branch is active; the delegation Steer below re-enters the same
   // admission helper and observes this already-held prefix.
-  await lockWorkspaceInferenceControlForAdmission(db, {
+  const controlLock = await lockWorkspaceInferenceControlForAdmission(db, {
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
     resumePausedBranch: true,
@@ -1511,7 +1583,9 @@ export async function syncSessionRealtimeLedgerInTransaction(
   if (!modeRow) throw new Error("Realtime mode disappeared while syncing ledger");
 
   let nextSequence = await nextLedgerSequence(db, input.realtimeId);
-  let providerStartupAcknowledged = connection.startupAcknowledgedAt !== null;
+  let providerStartedAt = connection.startupAcknowledgedAt
+    ? new Date(connection.startupAcknowledgedAt)
+    : null;
   const eventIds: string[] = [];
   let workflowWakeRevision: number | null = null;
   const now = input.now ?? new Date();
@@ -1555,11 +1629,12 @@ export async function syncSessionRealtimeLedgerInTransaction(
         );
       }
     }
-    providerStartupAcknowledged = true;
+    providerStartedAt ??= now;
   }
+  const { delegationAdmission } = hooks;
   const accepted: SyncSessionRealtimeLedgerResult["accepted"] = [];
   for (const incoming of input.entries ?? []) {
-    if (incoming.kind === "delegation_call" && !providerStartupAcknowledged) {
+    if (incoming.kind === "delegation_call" && !providerStartedAt) {
       throw new SessionRealtimeConflictError(
         "REALTIME_PROVIDER_NOT_STARTED",
         "Realtime provider startup proof is required before delegation",
@@ -1645,7 +1720,7 @@ export async function syncSessionRealtimeLedgerInTransaction(
     if (incoming.kind === "delegation_call") {
       const failure = delegationCallFailure(incoming);
       if (failure) {
-        await appendInvalidDelegationFailure(
+        await appendDelegationFailure(
           db,
           input,
           modeRow.accountId,
@@ -1661,6 +1736,7 @@ export async function syncSessionRealtimeLedgerInTransaction(
           incoming,
           modelContext,
           entry.sequence,
+          delegationAdmission?.selection,
         );
         if (repeated) {
           // The running turn now answers through this newest call, as the
@@ -1678,28 +1754,69 @@ export async function syncSessionRealtimeLedgerInTransaction(
           if (!linked) throw new Error("Failed to bind a repeated realtime delegation");
           entry = linked;
         } else {
-          const admission = await admitRealtimeDelegationInTransaction(
-            db,
-            input,
-            modeRow.accountId,
-            incoming,
-            entry.id,
-            modelContext,
-          );
-          // Human prompt admission can mirror a provider-out context row into this
-          // ledger. Continue after that canonical append instead of reusing its
-          // sequence for the next provider-in entry in this batch.
-          nextSequence = await nextLedgerSequence(db, input.realtimeId);
-          const [linked] = await db
-            .update(schema.sessionRealtimeEntries)
-            .set({ turnId: admission.turnId, updatedAt: now })
-            .where(eq(schema.sessionRealtimeEntries.id, entry.id))
-            .returning();
-          if (!linked) throw new Error("Failed to link realtime delegation turn");
-          entry = linked;
-          eventIds.push(...admission.eventIds);
-          workflowWakeRevision = Math.max(workflowWakeRevision ?? 0, admission.wakeRevision);
-          await hooks.afterDelegationAdmission?.({ entryId: entry.id, turnId: admission.turnId });
+          const callEntryId = entry.id;
+          let refusal =
+            delegationAdmission && "refusal" in delegationAdmission
+              ? delegationAdmission.refusal
+              : null;
+          let admission: Awaited<ReturnType<typeof admitRealtimeDelegationInTransaction>> | null =
+            null;
+          if (refusal === null) {
+            const policy =
+              delegationAdmission && "refusal" in delegationAdmission
+                ? undefined
+                : delegationAdmission;
+            const admit = (scoped: SessionActivityDatabase) =>
+              admitRealtimeDelegationInTransaction(
+                scoped,
+                input,
+                modeRow.accountId,
+                incoming,
+                callEntryId,
+                modelContext,
+                policy,
+              );
+            try {
+              // A refusal inside the admission undoes only this delegation, so
+              // the call stays recorded and the voice hears why.
+              admission = policy ? await withSessionActivitySavepoint(db, admit) : await admit(db);
+            } catch (error) {
+              if (!(error instanceof SessionRealtimeDelegationRefusedError)) throw error;
+              refusal = error.message;
+            }
+          }
+          if (!admission) {
+            await appendDelegationFailure(
+              db,
+              input,
+              modeRow.accountId,
+              incoming,
+              {
+                code: "delegation_refused",
+                message: realtimeDelegationRefusalText(
+                  refusal ?? "",
+                  await realtimeVoiceMayNameModel(db, input),
+                ),
+              },
+              nextSequence++,
+              now,
+            );
+          } else {
+            // Human prompt admission can mirror a provider-out context row into this
+            // ledger. Continue after that canonical append instead of reusing its
+            // sequence for the next provider-in entry in this batch.
+            nextSequence = await nextLedgerSequence(db, input.realtimeId);
+            const [linked] = await db
+              .update(schema.sessionRealtimeEntries)
+              .set({ turnId: admission.turnId, updatedAt: now })
+              .where(eq(schema.sessionRealtimeEntries.id, entry.id))
+              .returning();
+            if (!linked) throw new Error("Failed to link realtime delegation turn");
+            entry = linked;
+            eventIds.push(...admission.eventIds);
+            workflowWakeRevision = Math.max(workflowWakeRevision ?? 0, admission.wakeRevision);
+            await hooks.afterDelegationAdmission?.({ entryId: entry.id, turnId: admission.turnId });
+          }
         }
       }
     }
@@ -1768,6 +1885,19 @@ export async function syncSessionRealtimeLedgerInTransaction(
         ),
       );
   }
+  // After this sync's acknowledgments: a notice they settle is known, not lost.
+  await materializeRealtimeWorkWait(db, {
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    accountId: modeRow.accountId,
+    realtimeId: input.realtimeId,
+    connectionEpoch: input.connectionEpoch,
+    providerStartedAt,
+    // The admission keeps the shared lock exactly when nothing is paused.
+    mayBePaused: controlLock.mode === "update",
+    allocateSequence: () => nextSequence++,
+    now,
+  });
   const outbound = await db
     .select()
     .from(schema.sessionRealtimeEntries)

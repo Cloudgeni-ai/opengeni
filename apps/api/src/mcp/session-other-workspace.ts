@@ -3,7 +3,7 @@ import { ToolGatewayInvokeResponse } from "@opengeni/contracts";
 import type { Database, WorkspaceContentFlowEnd } from "@opengeni/db";
 import * as z4 from "zod/v4";
 
-import { runOrganizationAction } from "../organization-mcp";
+import { runOrganizationAction } from "../organization-mcp/run";
 import type { SessionAdminReach } from "./session-admin-access-tools";
 import {
   otherWorkspaceContentRefusal,

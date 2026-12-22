@@ -35,7 +35,7 @@ import {
   sendSlackAgentUpdatePreview,
   SlackAgentUpdatePreviewUnavailableError,
 } from "../integrations/slack-agent-updates";
-import { SlackBotProviderError } from "../integrations/slack-bot";
+import { SlackBotProviderError } from "../integrations/slack-bot/api";
 
 /** The Slack installation a connection is, as seen from a workspace it is available in. */
 async function installationFor(

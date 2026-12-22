@@ -125,6 +125,7 @@ import {
   subscriptionAuthorityV2OrEmpty,
 } from "./subscription-core-acceptance-authority";
 import { insertSessionTurn } from "./session-turn-creation";
+import { pendingSteerPromptId } from "./sessions/turn-additions";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "./user-resource-authority";
 import {
@@ -968,14 +969,15 @@ export type WaitingSteerResolution = {
 };
 
 /**
- * A Steer accepted while the current turn was running waits for that turn's
- * next model step. If the turn stops in an ownerless wait first (an approval,
- * a structured question or a capacity wait), there is no next model step to
- * hand over at, so the waiting Steer replaces the wait now, exactly as a Steer
- * accepted after the wait began would: unexecuted approvals and questions are
- * closed and the Steer runs next. The worker calls this right after it
- * settles such a wait. Returns null when no Steer is waiting, the turn moved
- * on, or the session is paused (the Steer then stays first in line).
+ * A Steer accepted while the current turn was running, or while it was still
+ * queued and about to start, waits for that turn's next model step. If the turn
+ * stops in an ownerless wait first (an approval, a structured question or a
+ * capacity wait), there is no next model step to hand over at, so the waiting
+ * Steer replaces the wait now, exactly as a Steer accepted after the wait began
+ * would: unexecuted approvals and questions are closed and the Steer runs next.
+ * The worker calls this right after it settles such a wait. Returns null when
+ * no Steer is waiting, the turn moved on, or the session is paused (the Steer
+ * then stays first in line).
  */
 export async function resolveWaitingSteerInTransaction(
   db: SessionActivityDatabase,
@@ -1023,13 +1025,13 @@ export async function resolveWaitingSteerInTransaction(
     return null;
   }
   const rows = await loadQueuedTurns(db, input.workspaceId, input.sessionId, true);
-  const waiting = rows.find((row) => {
-    const metadata = row.metadata as Record<string, unknown> | null;
-    return (
-      metadata?.delivery === "steer" &&
-      (metadata.deferredUntilModelStep === true || metadata.deferredUntilCompaction === true)
-    );
-  });
+  const waitingId = await pendingSteerPromptId(
+    db,
+    input.workspaceId,
+    input.sessionId,
+    input.turnId,
+  );
+  const waiting = rows.find((row) => row.id === waitingId);
   const [agentSteer] = waiting
     ? []
     : await db
