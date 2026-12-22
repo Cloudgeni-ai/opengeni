@@ -230,10 +230,20 @@ test.each([390, 900])(
               const range = document.createRange();
               range.selectNodeContents(node);
               const boxes = [...range.getClientRects()].filter((box) => box.width > 0);
+              // One line can have boxes of several heights: a character the font
+              // lacks ("…") comes from another. A new line starts below the last.
+              let lines = 0;
+              let lineBottom = -Infinity;
+              for (const box of boxes.toSorted((a, b) => a.top - b.top)) {
+                if (box.top >= lineBottom - 1) {
+                  lines += 1;
+                  lineBottom = box.bottom;
+                }
+              }
               return {
                 top: Math.min(...boxes.map((box) => box.top)),
                 bottom: Math.max(...boxes.map((box) => box.bottom)),
-                lines: new Set(boxes.map((box) => Math.round(box.top))).size,
+                lines,
               };
             };
             const cut = (node: Element) =>
