@@ -852,7 +852,7 @@ describe("managed email provider refusals", () => {
       "a@example.com.au",
       "a@mytest",
       "a@testing.dev",
-      "a@gmail.com",
+      "a@opengeni.ai",
       "not-an-address",
     ]) {
       expect({ address, reserved: reservedRecipientDomain(address) }).toEqual({
