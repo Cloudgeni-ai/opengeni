@@ -152,6 +152,9 @@ describe("pre-claim admission failure wire classification", () => {
         }),
       );
     expect(preClaimFailureDetail(wrap(detail))).toEqual(detail);
+    const named = { ...detail, turnIds: ["turn-1", "turn-2"] };
+    expect(preClaimFailureDetail(wrap(named))).toEqual(named);
+    expect(preClaimFailureDetail(wrap({ ...detail, turnIds: [1] }))).toEqual(detail);
     for (const value of [
       { ...detail, sqlState: "SECRET" },
       { ...detail, retryPolicy: "automatic" },

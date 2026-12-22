@@ -4895,7 +4895,13 @@ them. A wait ends when the commands settle, at its deadline, on a pending Steer
 for the caller's turn, or on abort, never on new output alone; finish events are
 live hints rather than command-state authority, and waits recheck durable
 command state (reauthorizing) once a second if a hint is missed. The output is
-read once at the end. A read without a cursor that exceeds the byte budget
+read once at the end. For a command of the turn's own sandbox, the worker first
+reads it (which authorizes), refreshes it from the sandbox, then holds one API
+request for the whole wait and refreshes the command once a second beside it
+(`packages/runtime/src/command-read-refresh.ts`). A refresh that fails closed
+ends the held request with that failure. An API process that starts shutting
+down ends its held waits with the current read, and the worker holds the rest of
+the wait on another one. A read without a cursor that exceeds the byte budget
 returns its start (half the budget) as `chunks`, its end as `tail`, and the
 approximate size and cursor of the omitted middle as `omitted`; head and tail
 together stay within one 64-row page, so very many small frames show at most
@@ -5422,9 +5428,11 @@ same invocation safe. A `command_read` or `command_wait` keeps its requested
 wait (ending, like the API wait, when the commands settle or the API reports a
 yield, not on new output) and refreshes each still-running command again on its
 ordinary one-second cadence; that is a read, never
-a Start or stdin replay. A still-running result whose latest refresh failed
-reports `freshness.status: "refresh_unavailable"` and `retryable: true`; this is
-a freshness warning, not proof of command failure or completion. Authorization,
+a Start or stdin replay. A still-running result whose latest refresh failed,
+or went unanswered for five seconds, reports `freshness.status:
+"refresh_unavailable"` and `retryable: true`; a refresh cut off only because the
+wait ended does not count once the machine has answered during it. This is a
+freshness warning, not proof of command failure or completion. Authorization,
 consent, fencing, integrity, unclassified errors, and observation failures that
 do not permit another read (for example, a provider that discarded the
 invocation's observation state) still fail closed.
@@ -6250,7 +6258,9 @@ recovery replays the stored bytes. The instructions never contain a clock.
    `apps/worker/src/activities/agent-turn/tool-result-read-tool.ts`.
    The same per-caller seam applies model-only projections:
    a model call to `knowledge_search` or `knowledge_prepare_save` receives a
-   compact copy without bookkeeping or repeated preview text, and its history
+   compact copy without bookkeeping or repeated preview text (search cards show
+   the first results' best passages whole within a bounded response budget and
+   mark a shortened snippet `truncated`), and its history
    item and event record that copy, while Codemode receives the exact executor
    result. See
    [model-visible discovery results](knowledge.md#model-visible-discovery-results).

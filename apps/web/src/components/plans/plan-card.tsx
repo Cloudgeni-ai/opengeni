@@ -42,6 +42,7 @@ export function planFeatures(plan: Plan, options: { ownSubscriptions: boolean })
  */
 export function PlanCard({
   plan,
+  priceMicros,
   current = false,
   ownSubscriptions = true,
   note,
@@ -51,6 +52,8 @@ export function PlanCard({
   ...props
 }: {
   plan: Plan;
+  /** Shown instead of the plan's price (an older price a subscriber keeps); what the plan includes still follows the plan. */
+  priceMicros?: number | null | undefined;
   current?: boolean | undefined;
   /** Whether this interface offers connecting your own AI subscriptions. */
   ownSubscriptions?: boolean | undefined;
@@ -64,6 +67,7 @@ export function PlanCard({
   "data-testid"?: string | undefined;
 }) {
   const features = planFeatures(plan, { ownSubscriptions });
+  const price = priceMicros ?? plan.monthlyPriceMicros;
   const Heading = headingLevel === 2 ? "h2" : "h3";
   return (
     <div
@@ -81,12 +85,12 @@ export function PlanCard({
         {current ? <MetaChip variant="outline">Current</MetaChip> : null}
       </div>
       <p className="mt-2 flex items-baseline gap-1 text-fg">
-        {plan.monthlyPriceMicros === null ? (
+        {price === null ? (
           <span className="text-2xl leading-8 font-semibold tracking-[-0.5px]">Custom</span>
         ) : (
           <>
             <span className="text-2xl leading-8 font-semibold tracking-[-0.5px] tabular-nums">
-              {planPrice(plan.monthlyPriceMicros)}
+              {planPrice(price)}
             </span>
             <span className="text-sm text-fg-muted">/ month</span>
           </>

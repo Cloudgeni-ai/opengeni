@@ -7,7 +7,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "../schema";
 import type { Database } from "../database";
-import { canonicalSessionCommandHash } from "../session-control";
+import { canonicalSessionCommandHash } from "../session-control/command-receipts";
 import {
   FRESH_WORKSPACE_RECOVERY_KEY,
   type FreshWorkspaceRecoveryMarker,

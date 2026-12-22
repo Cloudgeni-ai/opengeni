@@ -15,7 +15,7 @@ import {
 import {
   decodeSubscriptionCoreClaudeQuota,
   type SubscriptionCoreClaudeCredential,
-} from "../src/subscription-core-claude-adapter";
+} from "../src/subscription-core-claude-quota";
 import { requestSubscriptionCoreClaudeLimitResetClaim } from "../src/subscription-core-claude-limit-resets";
 import {
   fetchSubscriptionCoreClaudeUsage,
@@ -23,7 +23,7 @@ import {
   SUBSCRIPTION_CORE_CLAUDE_USAGE_URL,
   subscriptionCoreClaudeUsageEndsClaimedBlock,
 } from "../src/subscription-core-claude-usage";
-import { decodeSubscriptionQuota } from "../src/subscription-core-repository";
+import { decodeSubscriptionQuota } from "../src/subscription-core/quota-codec";
 
 const realFetch = globalThis.fetch;
 const denied: string[] = [];

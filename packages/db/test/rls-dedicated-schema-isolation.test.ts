@@ -46,7 +46,7 @@ import {
 } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture";
+import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture/retiring-features";
 
 // The decisive migration-replay and RLS-isolation proof that the existing
 // suites do NOT cover: a NON-OWNER role (`opengeni_app`) under FORCE RLS, in a

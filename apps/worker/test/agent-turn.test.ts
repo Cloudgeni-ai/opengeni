@@ -6478,6 +6478,7 @@ describe("transient provider error classifier", () => {
           attempts: 1,
           retryOutcome: "not_retryable",
           database: {},
+          turnIds: ["turn-refused"],
         },
         Object.assign(new Error(message), { code: "42501" }),
       );
@@ -6490,7 +6491,7 @@ describe("transient provider error classifier", () => {
     ] as const) {
       const failure = preClaimAdmissionFailure(refusal(message));
       expect(failure).toMatchObject({
-        details: [{ disposition: "blocked", sqlState: "42501", reason }],
+        details: [{ disposition: "blocked", sqlState: "42501", reason, turnIds: ["turn-refused"] }],
       });
       // The database's words stay out of workflow history.
       expect(JSON.stringify(failure)).not.toContain(message);

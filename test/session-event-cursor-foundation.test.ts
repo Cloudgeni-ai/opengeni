@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { sourceUnit } from "../packages/testing/src/module-source";
 
 const repo = join(import.meta.dir, "..");
 
@@ -23,11 +24,11 @@ function batchOrder(helper: string, from: number, calls: string[]): number[] {
 
 describe("session event cursor foundation", () => {
   test("places the narrow cursor in the canonical writer lock prefix", async () => {
-    const source = await readFile(join(repo, "packages/db/src/session-control.ts"), "utf8");
-    const helper = source.slice(
-      source.indexOf("export async function lockSessionEventWriteRows"),
-      source.indexOf("export async function registerSessionTurnAttemptClaim"),
+    const source = await readFile(
+      join(repo, "packages/db/src/session-control/write-lock.ts"),
+      "utf8",
     );
+    const helper = sourceUnit(source, "export async function lockSessionEventWriteRows");
     const sessionLock = helper.indexOf(".from(schema.sessions)");
     expect(sessionLock).toBeGreaterThanOrEqual(0);
     expect(helperTable(helper, "lockCursors")).toBe("sessionEventCursors");

@@ -8,10 +8,8 @@ import {
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import * as schema from "../schema";
-import {
-  cancelTurnInteractionInterventionsInTransaction,
-  settleSessionMaintenanceInTransaction,
-} from "../browser-auth";
+import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth/interventions";
+import { settleSessionMaintenanceInTransaction } from "../browser-auth/maintenance-settlement";
 import { UUID_PATTERN } from "../column-values";
 import { type Database, rawRows, retrySessionActivityRls } from "../database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
@@ -20,11 +18,9 @@ import {
   sessionAttemptPendingWritersSql,
   sessionPendingWriterAttemptIdsSql,
 } from "../session-attempt-writers";
-import {
-  SessionControlInvariantError,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import { projectSessionRealtimeDelegationTerminalInTransaction } from "../session-realtime-ledger";
@@ -504,7 +500,7 @@ export async function settleSessionWorkBeforeAttemptClaim(
           const { batch: queuedBatch } = await selectQueuedSessionClaimBatch(
             tx as unknown as Database,
             session,
-            Boolean(pendingAgentSteer),
+            pendingAgentSteer?.id ?? null,
           );
           if (queuedBatch.length > 0) {
             turn = queuedBatch.at(-1) ?? null;

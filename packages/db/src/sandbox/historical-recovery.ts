@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { lockWorkspaceInferenceControl } from "../session-control";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { recoveryStateFromLeaseRow } from "./lease-rows";
 import type { LeaseRow } from "./lease-types";
 import { portableSelectionId } from "./portable-selection";

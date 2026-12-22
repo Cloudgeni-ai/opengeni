@@ -7,8 +7,8 @@ import {
   rawRows,
   withSessionActivityRlsContext,
 } from "../database";
-import { settleSessionBackgroundCommandForRetainedProcessInTransaction } from "../session-background-commands";
-import { lockSessionEventWriteRows } from "../session-control";
+import { settleSessionBackgroundCommandForRetainedProcessInTransaction } from "../session-background-commands/settlement";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { backgroundCommandTerminalMutation } from "../sessions/background-command-settlement";
 import { wakeSandboxLifecycleWaitersTx } from "../sessions/turn-metadata";
 import {

@@ -1,8 +1,9 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import { Session } from "./index";
-import type { SessionEventType } from "./index";
+import { Session } from "./sessions/sessions";
+export { SessionImportedArchive } from "./sessions/imported-archive";
+import type { SessionEventType } from "./sessions/event-types";
 
 /** Import is a server-side migration boundary, not an execution/history API. */
 export const SESSION_HISTORY_IMPORT_MAX_EVENTS = 100;
@@ -31,17 +32,6 @@ export const ARCHIVED_SESSION_IMPORT_EVENT_TYPES = [
   "goal.resumed",
   "goal.cleared",
 ] as const satisfies readonly SessionEventType[];
-
-export const SessionImportedArchive = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      importId: z.string().min(1).max(200),
-      importedAt: z.iso.datetime({ offset: true }),
-      readOnly: z.literal(true),
-    })
-    .strict(),
-);
-export type SessionImportedArchive = z.infer<typeof SessionImportedArchive>;
 
 /** JS/SQL session seams preserve millisecond precision; never silently truncate. */
 const sourceTimestamp = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>

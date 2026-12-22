@@ -79,6 +79,9 @@ export function preClaimAdmissionFailure(error: unknown): ApplicationFailure {
               sqlState: persistenceFailure.details.sqlState,
               reason: preClaimBlockReason(persistenceFailure),
               retryPolicy: "explicit_recheck" as const,
+              ...(persistenceFailure.details.turnIds
+                ? { turnIds: persistenceFailure.details.turnIds }
+                : {}),
             }
           : {}),
         ...(!persistenceFailure && !retryableCode && errorClass ? { errorClass } : {}),

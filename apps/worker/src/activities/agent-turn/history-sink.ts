@@ -1,3 +1,4 @@
+import { markEventLoopStep } from "@opengeni/observability";
 import {
   activeSessionHistoryCompactionPressure,
   addActiveSessionHistoryFootprint,
@@ -220,6 +221,7 @@ export class TurnHistorySink {
   constructor(private readonly deps: TurnHistorySinkDeps) {}
 
   reconcileConversationTruth = (options: HistoryCheckpointOptions = {}): Promise<void> => {
+    markEventLoopStep("history checkpoint");
     // The provider loop and the stream consumer checkpoint independently.
     // Serialize the complete read/write/acknowledgment boundary, not just the
     // database write: each caller must read history against the latest durable
