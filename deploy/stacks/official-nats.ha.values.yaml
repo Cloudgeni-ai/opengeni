@@ -1,0 +1,66 @@
+# Optional highly available overlay for the upstream NATS chart (reviewed with
+# chart 2.14.4, https://nats-io.github.io/k8s/helm/charts). Apply it last,
+# after official-nats.values.yaml, any auth-callout values and
+# official-nats.production.values.yaml. Nothing applies it by default: one
+# server stays the default for small and self-hosted installs.
+#
+# One server means every node drain or upgrade restarts NATS, and every
+# client waits about a minute for it to come back. Three servers on three
+# nodes let a drain move one server at a time while clients reconnect to the
+# other two.
+#
+# Requirements:
+#  - at least three schedulable nodes (the anti-affinity below is hard), and
+#    the route rule in opengeni-platform-networkpolicies.yaml (port 6222
+#    between the NATS pods) applied before this overlay;
+#  - Opengeni API and workers from a release that detects cluster route
+#    changes. Core NATS drops messages across a broken route between servers
+#    without disconnecting anyone; the servers announce each route change to
+#    their clients, and Opengeni catches up from Postgres on it
+#    (opengeni_nats_recoveries_total{cause="route_change"}).
+#
+# Switching an existing single server to this overlay, or back, restarts NATS
+# once: every client reconnects once, as in a node drain today.
+config:
+  cluster:
+    enabled: true
+    replicas: 3
+    # Advertise peers to clients. Servers then tell clients when a route to a
+    # peer is lost or restored, which is how Opengeni notices a broken route.
+    noAdvertise: false
+    merge:
+      # One route connection per peer instead of a pool: losing any route then
+      # changes the peer list clients see. With a pool, one lost pooled
+      # connection drops its share of messages and announces nothing.
+      pool_size: -1
+      # Notice a silently broken route within about 30 seconds, not the
+      # default 2 minutes per ping.
+      ping_interval: 10s
+      ping_max: 3
+# Websocket and auth callout need no change: every server carries the same
+# auth-callout configuration and serves the websocket behind the same ingress.
+# Machines are also told the servers' internal websocket addresses; the
+# Opengeni agent does not depend on them, because after any disconnect it
+# dials its configured public URL again.
+
+# One server down at a time for voluntary disruptions such as node drains.
+podDisruptionBudget:
+  enabled: true
+
+podTemplate:
+  merge:
+    metadata:
+      annotations:
+        # Replaces the single-server overlay's "false": with three servers and
+        # the budget above, the autoscaler may move one server at a time.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+    spec:
+      affinity:
+        podAntiAffinity:
+          # Never two servers on one node, so one node drain moves at most one.
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  $tplYaml: |
+                    {{ include "nats.selectorLabels" $ }}

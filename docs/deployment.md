@@ -1101,8 +1101,8 @@ Postgres/NATS/Temporal dependency report, so the outage is still visible to
 operators. Losing Postgres fails both readiness paths.
 
 After the machine reboots, every service starts at once, and the API and
-workers listen only once Postgres, NATS and Temporal answer. The single-node
-profile gives them startup probes (up to 5 minutes) so liveness doesn't
+workers listen only once Postgres, NATS and Temporal answer. The chart gives
+them startup probes (up to 5 minutes, every profile) so liveness doesn't
 restart them with growing back-off while they wait, and the chart's Temporal
 waits for Postgres with a short connect timeout: right after boot the Postgres
 Service may not be routed yet, and Temporal's own single check could hang for
@@ -4481,7 +4481,10 @@ existing-platform, upgrade, and uninstall guidance lives in
 For managed cloud profiles, the generated stack plan includes:
 
 - upstream NATS from `https://nats-io.github.io/k8s/helm/charts`, release
-  `opengeni-nats` in namespace `opengeni-platform`;
+  `opengeni-nats` in namespace `opengeni-platform`, one server by default;
+  `deploy/stacks/official-nats.ha.values.yaml`, applied last, runs three
+  servers on three nodes so node drains move one at a time (see
+  [Clustered NATS](#clustered-nats));
 - upstream Temporal from `https://go.temporal.io/helm-charts`, release
   `opengeni-temporal` in namespace `opengeni-platform`;
 - `deploy/stacks/opengeni-platform-networkpolicies.yaml`, which keeps those
@@ -4886,6 +4889,31 @@ Credits are granted only once Stripe reports the Checkout payment `paid`: at
 without Opengeni metadata (another product sharing the Stripe account) and
 Opengeni sessions for an account this deployment does not hold (another
 Opengeni deployment sharing the account) are acknowledged and ignored.
+
+### Clustered NATS
+
+One NATS server restarts with every drain or upgrade of its node, and every
+client waits for it (about a minute). The optional overlay
+`deploy/stacks/official-nats.ha.values.yaml` runs three servers with hard
+hostname anti-affinity and a PodDisruptionBudget of one, so a drain moves one
+server while clients reconnect to the other two. Websocket and auth callout
+work unchanged across the servers.
+
+Core NATS drops the messages that cross a broken route between two servers
+without disconnecting anyone. The overlay has servers advertise their peers
+(`noAdvertise: false`) with one route connection per peer (`pool_size: -1`),
+so each server tells its clients when a route to a peer is lost or restored.
+The API and workers then catch up from Postgres exactly as after a reconnect:
+open session and workspace streams replay what they missed, machine op
+streams re-attach and pending control requests are resent. Each catch-up
+counts in `opengeni_nats_recoveries_total` by `cause` (`reconnect` or
+`route_change`). A clustered server that hides its peers is logged once as a
+warning, because route loss would then go unnoticed.
+
+Apply the route rule from `deploy/stacks/opengeni-platform-networkpolicies.yaml`
+(port 6222 between the NATS pods) first, and run an Opengeni release that
+includes route-change recovery. Switching between one server and three
+restarts NATS once; clients reconnect once, as in a node drain.
 
 ### Sandbox backend and the Modal box image
 
@@ -6229,7 +6257,7 @@ and storage objects, so it proves deeper behavior but is not a liveness probe.
 Service endpoints:
 
 - API: `GET /healthz` on `OPENGENI_API_PORT` (default `8000`); `GET /traffic-readyz` checks Postgres for traffic routing, while `GET /readyz` reports Postgres, NATS, and Temporal with bounded timeouts. `GET /metrics` is served on `OPENGENI_API_METRICS_PORT` when it is set, and then never on `OPENGENI_API_PORT`, so an ingress that forwards every path to the API cannot publish it. Without it, `/metrics` stays on `OPENGENI_API_PORT` (the local and Docker Compose default). The Helm chart sets it from `api.metricsPort` (default `9464`) behind a separate always-ClusterIP `<release>-api-metrics` Service that the ServiceMonitor, scrape annotations, and bundled collector use; do not route it through an Ingress. The ServiceMonitor relabels those series back to the public API Service's `service`/`job` identity, so alerts keyed on `service="<release>-api"` keep matching; annotation-based scrapers see the new Service name. `api.metricsPort: null` restores the legacy single-port layout.
-- Worker: `GET /metrics`, `GET /healthz`, and `GET /readyz` on `OPENGENI_WORKER_HTTP_PORT` (default `8001`); readiness requires lifecycle state `ready` plus healthy Postgres, NATS, and Temporal checks. The standalone worker reserves a one-connection Postgres probe pool so ordinary activity-pool saturation cannot create false readiness failures. A draining worker stays live but becomes unready before polling stops.
+- Worker: `GET /metrics`, `GET /healthz`, and `GET /readyz` on `OPENGENI_WORKER_HTTP_PORT` (default `8001`); readiness requires lifecycle state `ready` plus healthy Postgres, NATS, and Temporal checks. The NATS check tolerates a reconnect of up to 2 minutes (a broker restart on a drained node takes about one): worker readiness routes no traffic and gates only the worker PodDisruptionBudgets and rollouts, so failing it for every worker at once would stall the drain. The standalone worker reserves a one-connection Postgres probe pool so ordinary activity-pool saturation cannot create false readiness failures. A draining worker stays live but becomes unready before polling stops.
 - Relay: `GET /healthz` on `OPENGENI_RELAY_BIND` (the wss port, default `8443`) when the relay is enabled. `GET /metrics` is served on `OPENGENI_RELAY_METRICS_BIND` (a `host:port`) when it is set, and then never on the wss port, so an ingress that forwards every path of the relay host cannot publish it. Without it, `/metrics` stays on the wss port (the local development default, where the relay binds loopback). The relay refuses to start when both binds share a port. The Helm chart sets it from `relay.metricsPort` (default `9464`) behind a separate always-ClusterIP `<release>-relay-metrics` Service that the relay ServiceMonitor and scrape annotations use; do not route it through an Ingress. The ServiceMonitor relabels those series back to the public relay Service's `service`/`job` identity; annotation-based scrapers see the new `<release>-relay-metrics` Service name. The default needs a relay image from the same release or later; `relay.metricsPort: null` restores the legacy single-port layout, including for an older pinned relay image.
 - Bundled Temporal (`temporal.enabled`): Temporal's own Prometheus metrics (`service_latency`, `service_errors`, `persistence_latency` and the rest for frontend, history and matching) on `temporal.metrics.port` (default `9090`) of the `<release>-temporal` Service, port name `metrics`. The chart renders a ServiceMonitor for it with `observability.serviceMonitor.enabled`, and `networkPolicy.monitoring` admits the scraper. These tell a slow Temporal server apart from a slow client: a workflow start or signal that is slow at the client but fast in `service_latency` points at the network or client, and a slow `persistence_latency` at the database. `temporal.metrics.port: null` turns the endpoint off.
 

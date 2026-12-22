@@ -58,6 +58,16 @@ export type EventBusOptions = {
    * sink is ignored.
    */
   onSubscriptionTerminated?: (termination: NatsSubscriptionTermination) => void;
+  /**
+   * Metrics seam: called once for every recovery signal the bus sends its
+   * subscribers (see {@link natsRecoveryCounter}). A throwing sink is ignored.
+   */
+  onRecovery?: (recovery: NatsRecovery) => void;
+  /**
+   * Test seam for how long a cluster route change settles before it signals
+   * recovery; production uses {@link NATS_ROUTE_RECOVERY_SETTLE_MS}.
+   */
+  routeRecoverySettleMs?: number;
   /** Test seam for the responder resubscribe backoff; production uses {@link natsResubscribeDelayMs}. */
   resubscribeDelayMs?: (attempt: number) => number;
   /**
@@ -284,6 +294,49 @@ export function natsSubscriptionTerminationCounter(sink: {
       name: NATS_SUBSCRIPTION_TERMINATIONS_METRIC,
       help: "NATS subscriptions that ended without being unsubscribed, by subscription kind and recovery path.",
       labels: { kind, recovery },
+    });
+  };
+}
+
+/**
+ * Why the bus told its subscribers to recover (closed label set):
+ *
+ *  - `reconnect`: this process's own connection came back after a disconnect.
+ *  - `route_change`: the NATS server this process is connected to lost or
+ *    regained a route to another server in its cluster. Core NATS drops the
+ *    cross-server messages of a broken route without disconnecting any client,
+ *    so this is the only sign that live delivery between processes on
+ *    different servers had a gap.
+ */
+export const NATS_RECOVERY_CAUSES = ["reconnect", "route_change"] as const;
+export type NatsRecoveryCause = (typeof NATS_RECOVERY_CAUSES)[number];
+export type NatsRecovery = { cause: NatsRecoveryCause };
+
+/** Prometheus counter name for {@link natsRecoveryCounter}. */
+export const NATS_RECOVERIES_METRIC = "opengeni_nats_recoveries_total";
+
+/**
+ * How long a cluster route change settles before the bus signals recovery.
+ * A server announces a new route to its clients right after it sends its own
+ * subscription interest over it, but the peer applies that interest a moment
+ * later; catching up after the settle covers anything published before then.
+ * It also bounds route-change recoveries to one per process per second when a
+ * route flaps.
+ */
+export const NATS_ROUTE_RECOVERY_SETTLE_MS = 1_000;
+
+/**
+ * Adapt a counter sink (the API/worker `Observability`) into the `onRecovery`
+ * hook. The only label is the closed cause set.
+ */
+export function natsRecoveryCounter(sink: {
+  incrementCounter(input: { name: string; help?: string; labels?: Record<string, string> }): void;
+}): (recovery: NatsRecovery) => void {
+  return ({ cause }) => {
+    sink.incrementCounter({
+      name: NATS_RECOVERIES_METRIC,
+      help: "Recovery signals the NATS event bus sent its subscribers (each runs one durable catch-up), by cause.",
+      labels: { cause },
     });
   };
 }
@@ -715,6 +768,12 @@ export type EventBus = {
    */
   getOpStreamConnection?: () => OpStreamConnection;
   isConnected?: () => boolean;
+  /**
+   * How long the bus has been continuously disconnected from its broker, in
+   * milliseconds: 0 while connected, Infinity once closed. Optional for
+   * embedding buses; readiness that tolerates a reconnect window uses it.
+   */
+  disconnectedForMs?: () => number;
   close: () => Promise<void>;
 };
 
@@ -738,34 +797,95 @@ export async function createNatsEventBus(
     connectOptions.pass = auth.pass;
   }
   const nc = await (options.connect ?? connect)(withReconnectDefaults(connectOptions));
-  let connected = true;
-  let reconnectGeneration = 0;
+  const warn = options.logger?.warn ?? silentLogger.warn;
+  let disconnectedSince: number | null = null;
+  let closing = false;
+  // One generation counter for every recovery signal: SSE streams, op-stream
+  // re-attach and resending requests all catch up from durable state once per
+  // generation, whatever the cause.
+  let recoveryGeneration = 0;
   const reconnectSubscribers = new Set<(generation: number) => void>();
   const requestObservers = new Set<(status: Status) => void>();
+  const requestRecoveries = new Set<() => void>();
+  const signalRecovery = (cause: NatsRecoveryCause) => {
+    if (closing) return;
+    recoveryGeneration += 1;
+    for (const subscriber of reconnectSubscribers) {
+      try {
+        subscriber(recoveryGeneration);
+      } catch (error) {
+        warn("NATS recovery observer failed", {
+          label: "event-bus",
+          cause,
+          recoveryGeneration,
+          error: errorMessage(error),
+        });
+      }
+    }
+    for (const resend of requestRecoveries) {
+      try {
+        resend();
+      } catch {
+        // A resend failure settles its own request.
+      }
+    }
+    try {
+      options.onRecovery?.({ cause });
+    } catch {
+      // A metrics sink must never affect recovery.
+    }
+  };
+  // A route change is signalled once it settles (see NATS_ROUTE_RECOVERY_SETTLE_MS);
+  // changes inside that window share one signal.
+  const routeRecoverySettleMs = options.routeRecoverySettleMs ?? NATS_ROUTE_RECOVERY_SETTLE_MS;
+  let routeRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleRouteRecovery = () => {
+    if (closing || routeRecoveryTimer) return;
+    routeRecoveryTimer = setTimeout(() => {
+      routeRecoveryTimer = null;
+      signalRecovery("route_change");
+    }, routeRecoverySettleMs);
+    (routeRecoveryTimer as { unref?: () => void }).unref?.();
+  };
+  let warnedUnadvertisedCluster = false;
+  const checkClusterAdvertisement = () => {
+    // A clustered server that does not advertise its peers (cluster
+    // no_advertise) sends no route changes, so a broken route between servers
+    // would go unnoticed. Say so once rather than fail: a cluster may be
+    // deliberately configured that way.
+    const info = nc.info as { cluster?: unknown; connect_urls?: unknown } | undefined;
+    if (warnedUnadvertisedCluster || !info?.cluster) return;
+    if (Array.isArray(info.connect_urls) && info.connect_urls.length > 0) return;
+    warnedUnadvertisedCluster = true;
+    warn("NATS cluster does not advertise its servers; cross-server route loss is undetectable", {
+      label: "event-bus",
+      remedy: "set cluster no_advertise: false (deploy/stacks/official-nats.ha.values.yaml)",
+    });
+  };
+  checkClusterAdvertisement();
   logConnectionStatus(nc, "event-bus", options.logger, (type, status) => {
     for (const observer of requestObservers) observer(status);
-    if (
-      type === "disconnect" ||
-      type === "reconnecting" ||
-      type === "staleConnection" ||
-      type === "error"
-    ) {
-      connected = false;
+    // An "error" status (for example one subscription's permissions violation)
+    // leaves the connection up; only these mean it is down.
+    if (type === "disconnect" || type === "reconnecting" || type === "staleConnection") {
+      disconnectedSince ??= Date.now();
     } else if (type === "connect" || type === "reconnect") {
-      connected = true;
+      disconnectedSince = null;
     }
     if (type === "reconnect") {
-      reconnectGeneration += 1;
-      for (const subscriber of reconnectSubscribers) {
-        try {
-          subscriber(reconnectGeneration);
-        } catch (error) {
-          (options.logger?.warn ?? silentLogger.warn)("NATS reconnect observer failed", {
-            label: "event-bus",
-            reconnectGeneration,
-            error: errorMessage(error),
-          });
-        }
+      checkClusterAdvertisement();
+      signalRecovery("reconnect");
+    } else if (type === "update") {
+      const update = status.data as { added?: unknown; deleted?: unknown } | undefined;
+      const added = Array.isArray(update?.added) ? update.added.length : 0;
+      const deleted = Array.isArray(update?.deleted) ? update.deleted.length : 0;
+      if (added + deleted > 0) {
+        warn("NATS cluster routes changed; catching up from durable state", {
+          label: "event-bus",
+          serversAdded: added,
+          serversRemoved: deleted,
+        });
+        scheduleRouteRecovery();
       }
     }
   });
@@ -787,9 +907,15 @@ export async function createNatsEventBus(
             subject,
             payload,
             { ...opts, ...(headers ? { headers } : {}) },
-            (observer) => {
-              requestObservers.add(observer);
-              return () => requestObservers.delete(observer);
+            {
+              statuses: (observer) => {
+                requestObservers.add(observer);
+                return () => requestObservers.delete(observer);
+              },
+              recoveries: (resend) => {
+                requestRecoveries.add(resend);
+                return () => requestRecoveries.delete(resend);
+              },
             },
           )
         : requestReply(nc, subject, payload, opts.timeout, headers);
@@ -924,9 +1050,19 @@ export async function createNatsEventBus(
       subscribeAgentEvents(nc, subject, handler, options, subscriptionOptions),
     getRequestConnection: () => requestConnection,
     getOpStreamConnection: () => opStreamConnection,
-    isConnected: () => connected && !nc.isClosed() && !nc.isDraining(),
+    isConnected: () => disconnectedSince === null && !nc.isClosed() && !nc.isDraining(),
+    disconnectedForMs: () => {
+      if (nc.isClosed() || nc.isDraining()) return Number.POSITIVE_INFINITY;
+      return disconnectedSince === null ? 0 : Math.max(0, Date.now() - disconnectedSince);
+    },
     close: async () => {
+      closing = true;
+      if (routeRecoveryTimer) {
+        clearTimeout(routeRecoveryTimer);
+        routeRecoveryTimer = null;
+      }
       reconnectSubscribers.clear();
+      requestRecoveries.clear();
       await nc.drain();
     },
   };

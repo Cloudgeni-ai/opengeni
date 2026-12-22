@@ -32,6 +32,16 @@ spec:
           port: 4222
         - protocol: TCP
           port: 8222
+    # Cluster routes between the NATS servers themselves
+    # (official-nats.ha.values.yaml). A single server never listens here.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nats
+              app.kubernetes.io/instance: opengeni-nats
+      ports:
+        - protocol: TCP
+          port: 6222
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

@@ -96,19 +96,31 @@ describe("recovery after a machine boots", () => {
     }
   });
 
-  test("other profiles keep their probes unless they turn startup probes on", async () => {
+  test("by default a replacement API or worker outlasts a NATS restart before liveness applies", async () => {
+    // A node drain restarts NATS for about a minute; a replacement pod that
+    // starts meanwhile must not be liveness-killed while it waits to connect.
     const manifests = await render([]);
     for (const name of [
       "boot-opengeni-api",
       "boot-opengeni-worker-control",
       "boot-opengeni-worker-turns",
+    ]) {
+      const probe = container(manifests, name).startupProbe;
+      expect(probe?.httpGet?.path).toBe("/healthz");
+      expect(startupWindowSeconds(probe)).toBeGreaterThanOrEqual(300);
+      expect(probe?.periodSeconds).toBeLessThanOrEqual(2);
+    }
+    const disabled = await render([
+      "--set",
+      "worker.probes.startup.enabled=false",
+      "--set",
+      "api.probes.startup.enabled=false",
+    ]);
+    for (const name of [
+      "boot-opengeni-api",
+      "boot-opengeni-worker-control",
+      "boot-opengeni-worker-turns",
     ])
-      expect(container(manifests, name).startupProbe).toBeUndefined();
-    const enabled = await render(["--set", "worker.probes.startup.enabled=true"]);
-    expect(container(enabled, "boot-opengeni-worker-turns").startupProbe).toMatchObject({
-      httpGet: { path: "/healthz" },
-      periodSeconds: 5,
-      failureThreshold: 30,
-    });
+      expect(container(disabled, name).startupProbe).toBeUndefined();
   });
 });

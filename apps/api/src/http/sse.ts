@@ -628,6 +628,7 @@ export async function sseWorkspaceControlStream(
   let unsubscribe: (() => void) | null = null;
   let delivery: LatestWinsDelivery<WorkspaceControlEvent> | null = null;
   let stopReauthorization = () => {};
+  let stopRecoveryObservation = () => {};
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let detachAbortListener = () => {};
   let closeMetrics = () => {};
@@ -635,6 +636,8 @@ export async function sseWorkspaceControlStream(
     closeMetrics();
     detachAbortListener();
     stopReauthorization();
+    stopRecoveryObservation();
+    stopRecoveryObservation = () => {};
     if (heartbeatTimer) {
       clearTimeout(heartbeatTimer);
       heartbeatTimer = null;
@@ -714,6 +717,58 @@ export async function sseWorkspaceControlStream(
     lastSent = event.sequence;
   };
   delivery = createLatestWinsDelivery(send, fail);
+  // After the bus recovers (its connection came back, or its cluster route
+  // changed), live control fanout may have dropped events. `send` backfills
+  // any gap before an event it delivers, but a dropped tail has no later event
+  // to trigger that, so hand it the newest durable event after the cursor.
+  // One bounded read per recovery generation; a burst collapses into one.
+  let newestRecoveryGeneration = 0;
+  let recoveryPending = false;
+  let recoveryRunning = false;
+  const catchUpDurableTail = async () => {
+    for (;;) {
+      const from = lastSent;
+      const page = await listWorkspaceControlEvents(
+        db,
+        workspaceId,
+        from,
+        WORKSPACE_CONTROL_REPLAY_PAGE_SIZE,
+      );
+      const newest = page.reduce<WorkspaceControlEvent | null>(
+        (latest, candidate) =>
+          !latest || candidate.sequence > latest.sequence ? candidate : latest,
+        null,
+      );
+      if (!newest || channel.stopped()) return;
+      delivery?.publish([newest]);
+      await delivery?.whenIdle();
+      if (page.length < WORKSPACE_CONTROL_REPLAY_PAGE_SIZE || lastSent <= from) return;
+    }
+  };
+  const drainRecovery = () => {
+    if (bootstrapping || recoveryRunning || !recoveryPending || channel.stopped()) return;
+    recoveryRunning = true;
+    void (async () => {
+      while (recoveryPending && !channel.stopped()) {
+        recoveryPending = false;
+        await catchUpDurableTail();
+      }
+    })()
+      .catch((error) => {
+        if (!(error instanceof SseStreamStoppedError)) fail(error);
+      })
+      .finally(() => {
+        recoveryRunning = false;
+        drainRecovery();
+      });
+  };
+  stopRecoveryObservation =
+    bus.sessionEventDurableFanout?.subscribeRecovery((generation) => {
+      if (generation <= newestRecoveryGeneration || channel.stopped()) return;
+      newestRecoveryGeneration = generation;
+      recoveryPending = true;
+      drainRecovery();
+    }) ?? (() => {});
 
   void (async () => {
     const release = await bus.subscribeWorkspaceControl(
@@ -746,6 +801,7 @@ export async function sseWorkspaceControlStream(
     await writeFrame(": connected\n\n");
     scheduleHeartbeat();
     bootstrapping = false;
+    drainRecovery();
     const buffered = newestBuffered;
     newestBuffered = null;
     if (buffered) delivery.publish([buffered]);

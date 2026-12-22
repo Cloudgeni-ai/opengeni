@@ -25,6 +25,7 @@ import {
 import {
   createWorkerHttpHandler,
   dbReadyCheck,
+  NATS_READINESS_GRACE_MS,
   natsReadyCheck,
   type ReadinessChecks,
   type WorkerLifecycleState,
@@ -213,6 +214,28 @@ describe("embedded worker lifecycle contract", () => {
     expect(() => natsReadyCheck({ isConnected: () => true } as never)()).toThrow(
       "sessionEventDurableFanout v1",
     );
+  });
+
+  test("worker readiness rides out a NATS restart but reports a lasting outage", () => {
+    let disconnectedForMs = 0;
+    const bus = Object.assign(new MemoryEventBus(), {
+      isConnected: () => disconnectedForMs === 0,
+      disconnectedForMs: () => disconnectedForMs,
+    });
+    const check = natsReadyCheck(bus);
+    expect(() => check()).not.toThrow();
+    // A node drain restarts the broker for about a minute. Readiness gates only
+    // the worker PDBs and rollouts here, so it stays ready through that.
+    disconnectedForMs = 65_000;
+    expect(() => check()).not.toThrow();
+    disconnectedForMs = NATS_READINESS_GRACE_MS + 1;
+    expect(() => check()).toThrow("NATS has been disconnected for 120s");
+    disconnectedForMs = Number.POSITIVE_INFINITY;
+    expect(() => check()).toThrow("NATS is closed");
+    // An embedding bus without the timer keeps the strict connected check.
+    expect(() =>
+      natsReadyCheck(Object.assign(new MemoryEventBus(), { isConnected: () => false }))(),
+    ).toThrow("NATS is not connected");
   });
 
   test("turn workers reject the control-only workflow artifact override", async () => {

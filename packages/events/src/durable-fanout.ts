@@ -7,6 +7,9 @@
  * notify consumers after transport subscriptions have been restored so an
  * already-open SSE stream can run one bounded Postgres catch-up. A bus that can
  * never disconnect may implement this as a listener registry that never fires.
+ * A clustered broker can also lose messages between its servers without
+ * disconnecting anyone; such a bus notifies consumers after that delivery path
+ * changes too (the NATS bus does on a cluster route change).
  */
 export const SESSION_EVENT_DURABLE_FANOUT_CAPABILITY_VERSION = 1 as const;
 

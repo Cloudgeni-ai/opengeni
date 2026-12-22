@@ -172,4 +172,50 @@ describe("platform stack NetworkPolicies", () => {
       ).toEqual(new Set(["all"]));
     }
   });
+
+  test("the clustered NATS servers reach each other's routes, and only they do", async () => {
+    const nats = parseDocuments(await readFile(file, "utf8")).find(
+      (policy) => policy.metadata.name === "opengeni-nats-ingress",
+    )!;
+    // Labels of the upstream chart's StatefulSet pods for release opengeni-nats.
+    const server = {
+      "app.kubernetes.io/name": "nats",
+      "app.kubernetes.io/instance": "opengeni-nats",
+      "app.kubernetes.io/component": "nats",
+    };
+    expect(
+      admittedPorts(nats, { namespace: "opengeni-platform", labels: server }, "opengeni-platform"),
+    ).toEqual(new Set([6222]));
+    // The same labels in another namespace are not the cluster's servers.
+    expect(
+      admittedPorts(nats, { namespace: "opengeni", labels: server }, "opengeni-platform").size,
+    ).toBe(0);
+  });
+
+  test("the optional NATS HA overlay clusters three servers that clients can watch", async () => {
+    const overlay = Bun.YAML.parse(
+      await readFile(
+        resolve(import.meta.dir, "../../../stacks/official-nats.ha.values.yaml"),
+        "utf8",
+      ),
+    ) as any;
+    const cluster = overlay.config.cluster;
+    expect(cluster).toMatchObject({ enabled: true, replicas: 3, noAdvertise: false });
+    // One route per peer, so any lost route is announced to clients.
+    expect(cluster.merge.pool_size).toBe(-1);
+    // nats-server rejects unknown websocket keys, so the overlay sets none.
+    expect(overlay.config.websocket).toBeUndefined();
+    expect(overlay.podDisruptionBudget.enabled).toBe(true);
+    const [antiAffinity, ...rest] =
+      overlay.podTemplate.merge.spec.affinity.podAntiAffinity
+        .requiredDuringSchedulingIgnoredDuringExecution;
+    expect(rest).toEqual([]);
+    expect(antiAffinity.topologyKey).toBe("kubernetes.io/hostname");
+    expect(antiAffinity.labelSelector.matchLabels.$tplYaml).toContain("nats.selectorLabels");
+    // The single-server default stays unclustered.
+    const base = Bun.YAML.parse(
+      await readFile(resolve(import.meta.dir, "../../../stacks/official-nats.values.yaml"), "utf8"),
+    ) as any;
+    expect(base.config.cluster.enabled).toBe(false);
+  });
 });

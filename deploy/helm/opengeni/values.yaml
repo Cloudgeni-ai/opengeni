@@ -462,11 +462,15 @@ api:
       periodSeconds: 20
       timeoutSeconds: 2
       failureThreshold: 3
+    # The API listens only once Postgres, NATS and Temporal answer. A
+    # replacement pod that starts while one of them restarts (NATS takes about
+    # a minute when its node drains) waits up to 5 minutes instead of being
+    # restarted by liveness with growing back-off.
     startup:
-      enabled: false
+      enabled: true
       path: /healthz
-      periodSeconds: 5
-      failureThreshold: 30
+      periodSeconds: 2
+      failureThreshold: 150
   podDisruptionBudget:
     enabled: true
     minAvailable: 1
@@ -690,12 +694,14 @@ worker:
       timeoutSeconds: 2
       failureThreshold: 3
     # The worker listens only once Postgres, NATS and Temporal answer. A
-    # startup probe keeps liveness from killing it while it waits for them.
+    # startup probe keeps liveness from killing it while it waits for them, for
+    # example while NATS restarts on a drained node (about a minute): up to 5
+    # minutes, checked every 2 seconds so it starts as soon as they answer.
     startup:
-      enabled: false
+      enabled: true
       path: /healthz
-      periodSeconds: 5
-      failureThreshold: 30
+      periodSeconds: 2
+      failureThreshold: 150
   service:
     type: ClusterIP
     port: 8001

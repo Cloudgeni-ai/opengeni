@@ -1034,6 +1034,52 @@ test("workspace-control SSE reconnects across a legitimate sparse revision gap",
   await reader.cancel();
 });
 
+test("workspace-control SSE catches up a dropped tail when the bus recovers", async () => {
+  // Core NATS drops control events while a route between servers is down (or
+  // this process is disconnected). With no later event to expose the gap, the
+  // stream must catch up from Postgres on the bus's recovery signal.
+  durableControlEvents = [controlEvent(1)];
+  durableControlReads.length = 0;
+  let recover: ((generation: number) => void) | null = null;
+  let recoveryReleased = 0;
+  const bus = sessionEventBus({ subscribeWorkspaceControl: async () => () => {} }, (listener) => {
+    recover = listener;
+    return () => {
+      recoveryReleased += 1;
+    };
+  });
+  const response = await sseWorkspaceControlStream(
+    fakeDb as never,
+    bus,
+    WORKSPACE_ID,
+    0,
+    new AbortController().signal,
+    { ...allControl, heartbeatIntervalMs: 1_000, stallTimeoutMs: 100 },
+  );
+  const reader = response.body!.getReader();
+  expect((await readControlEvents(reader, 1)).map((entry) => entry.sequence)).toEqual([1]);
+
+  durableControlEvents = [controlEvent(1), controlEvent(2), controlEvent(3)];
+  recover!(1);
+  expect((await readControlEvents(reader, 2)).map((entry) => entry.sequence)).toEqual([2, 3]);
+  expect(durableControlReads).toEqual([
+    { after: 0, limit: 100 },
+    { after: 1, limit: 100 },
+    { after: 1, limit: 2 },
+  ]);
+
+  // A repeated generation reads nothing; a recovery with nothing new reads once.
+  recover!(1);
+  recover!(2);
+  await waitFor(() => durableControlReads.length === 4);
+  expect(durableControlReads.at(-1)).toEqual({ after: 3, limit: 100 });
+  await Bun.sleep(20);
+  expect(durableControlReads).toHaveLength(4);
+
+  await reader.cancel();
+  expect(recoveryReleased).toBe(1);
+});
+
 test("workspace-control live fanout rechecks durable actor visibility and never forwards a private bus payload", async () => {
   durableControlEvents = [];
   let publish: ((event: WorkspaceControlEvent) => void) | undefined;
