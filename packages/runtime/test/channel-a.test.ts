@@ -3863,6 +3863,8 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     const svc = new SandboxChannelAService({
       session: modalLike.session,
       workspaceRoot: root,
+      // The swap hooks `cat`, which only the portable shell reader runs.
+      untrackedSnapshotReader: "shell",
     });
 
     const diff = await svc.gitDiff({
@@ -3958,6 +3960,8 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     const svc = new SandboxChannelAService({
       session: macLike.session,
       workspaceRoot: root,
+      // Exercises the portable shell reader on a BSD command surface.
+      untrackedSnapshotReader: "shell",
     });
 
     const diff = await svc.gitDiff({

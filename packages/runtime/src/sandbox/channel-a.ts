@@ -22,6 +22,20 @@
 
 import { createHash } from "node:crypto";
 import { gitCommandCapture } from "./git-command-capture";
+import {
+  GIT_UNTRACKED_CAPTURE_FRAME,
+  CAPTURE_STATUS_EXTRA_MAX_BYTES,
+  newPrivateGitIndexName,
+  captureStatusCommand,
+  parseCaptureStatus,
+  parsePrivateGitIndexClose,
+  privateGitIndexCloseCommand,
+  privateGitIndexEnvironment,
+  untrackedSnapshotReaderInvocation,
+  type PrivateGitIndexLocation,
+  type PrivateGitIndexReport,
+  type PrivateGitIndexSkipReason,
+} from "./git-capture-reads";
 import { confinedFileReadCommand, parseConfinedFileRead } from "./confined-file-read";
 import { constants as zlibConstants, createGunzip } from "node:zlib";
 import type {
@@ -544,6 +558,10 @@ export type SandboxChannelAServiceOptions = {
   // e2b/runloop/blaxel/vercel throw on runAs (SDK survey). Default off — the
   // local/docker test backends are single-user.
   runAs?: string;
+  /** Which reader captures untracked files. `auto` (default) uses the
+   * single-process reader where the runtime interpreter runs and the portable
+   * shell loop elsewhere; `shell` always uses the shell loop (tests). */
+  untrackedSnapshotReader?: "auto" | "shell";
 };
 
 export const REPOSITORY_DISCOVERY_LIMIT = 256;
@@ -555,7 +573,43 @@ export type RepositoryDiscoveryResult = {
   repos: string[];
   complete: boolean;
   degradedReason: RepositoryDiscoveryDegradedReason | null;
+  /** Box load when discovery started, when requested and readable. */
+  hostPressure?: HostPressure | null;
 };
+
+/** Content-free box load: Linux pressure stall averages (percent of time),
+ * available memory and load averages. Absent fields were not readable (for
+ * example on macOS or where /proc/pressure is not exposed). */
+export type HostPressure = {
+  cpuSome10?: number;
+  cpuSome60?: number;
+  ioSome10?: number;
+  ioSome60?: number;
+  ioFull10?: number;
+  memorySome10?: number;
+  memoryFull10?: number;
+  memAvailableMiB?: number;
+  load1?: number;
+  load5?: number;
+  cpus?: number;
+};
+
+/** A repository's private, refreshed copy of its index for one capture read,
+ * issued by {@link SandboxChannelAService.gitCaptureStatus}. */
+export type PrivateGitIndex = { readonly location: PrivateGitIndexLocation };
+/** The capture's status of one repository. `index` says which index status
+ * read: the user's (no other Git process held its lock), a private copy (the
+ * diffs must then use `privateIndex` and close it), or why no copy was made
+ * while the lock was held. */
+export type GitCaptureStatusResult = {
+  status: GitStatusResponse;
+  privateIndex: PrivateGitIndex | null;
+  index: "private" | "user" | PrivateGitIndexSkipReason;
+  report: PrivateGitIndexReport | null;
+};
+export type { PrivateGitIndexReport, PrivateGitIndexSkipReason };
+/** Options for one capture read of a repository. */
+export type GitCaptureReadOptions = { privateIndex?: PrivateGitIndex | null };
 
 const REPOSITORY_DISCOVERY_TRUNCATED_SENTINEL = "__OPENGENI_REPOSITORY_DISCOVERY_TRUNCATED__";
 
@@ -831,12 +885,12 @@ const GIT_COMMAND_CHUNK_BYTES = 512 * 1024;
 // per-file truncation contract without making every small Modal diff pay a
 // second control-plane round trip.
 const GIT_COMBINED_DIFF_MAX_BYTES = 32 * 1024 * 1024;
-const GIT_UNTRACKED_CAPTURE_FRAME = "__OPENGENI_GIT_UNTRACKED_V1__";
 const GIT_METADATA_MAX_BYTES = 2 * 1024 * 1024;
 const GIT_MEASURE_FRAME = "__OPENGENI_GIT_MEASURE_V1__";
 const GIT_CHUNK_FRAME = "__OPENGENI_GIT_CHUNK_V1__";
 const GIT_CHUNK_FRAME_END = "__OPENGENI_GIT_CHUNK_END_V1__";
 const GIT_STATUS_REPO_FRAME = "__OPENGENI_GIT_STATUS_REPO_V1__";
+const GIT_STATUS_COMMAND = `if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then printf '${GIT_STATUS_REPO_FRAME}\\0'; git status --porcelain=v2 --branch -z; else printf '${GIT_STATUS_REPO_FRAME}not-repo\\0'; fi`;
 // Keep Channel-A's remote hashing aligned with the existing git-credential
 // wrapper portability contract: GNU coreutils on managed Linux boxes, stock
 // shasum on macOS/BSD Connected Machines, then OpenSSL as the final common
@@ -966,6 +1020,11 @@ export class SandboxChannelAService {
   private revision: number;
   private readonly emit?: ChannelAEmitter | undefined;
   private readonly runAs?: string | undefined;
+  private readonly untrackedSnapshotReader: "auto" | "shell";
+  // Only indexes this service opened may steer its Git commands or be removed.
+  /** Issued private indexes and the repository each was opened in, where its
+   * close runs too (the temporary directory may be relative). */
+  private readonly privateIndexes = new WeakMap<PrivateGitIndex, string>();
 
   constructor(opts: SandboxChannelAServiceOptions) {
     this.session = opts.session;
@@ -1003,6 +1062,7 @@ export class SandboxChannelAService {
     this.revision = opts.revision ?? 0;
     this.emit = opts.emit;
     this.runAs = opts.runAs;
+    this.untrackedSnapshotReader = opts.untrackedSnapshotReader ?? "auto";
   }
 
   private assertFileSystemRoute(route: FileSystemRouteIdentity | undefined): void {
@@ -3575,68 +3635,101 @@ export class SandboxChannelAService {
     ].join("; ");
   }
 
-  /** Capture every untracked after-image in one provider operation. The frame
-   * is length-delimited, so arbitrary file bytes cannot be mistaken for control
-   * data. Regular files retain the same descriptor/inode confinement as the
-   * per-file fallback; symlinks expose only their link text. */
-  private combinedUntrackedSnapshotCommand(pathspec: string, maxBytesPerFile: number): string {
-    return [
-      PORTABLE_REALPATH_EXISTING_FUNCTION,
-      PORTABLE_DESCRIPTOR_FUNCTIONS,
-      'list=$(mktemp "${TMPDIR:-/tmp}/opengeni-untracked-list.XXXXXX") || exit 70',
-      'snap=""',
-      'cleanup_untracked() { rm -f "$list"; if [ -n "$snap" ]; then rm -f "$snap"; fi; }',
-      "trap cleanup_untracked EXIT",
-      `git -c core.quotePath=false ls-files --others --exclude-standard -z${pathspec} >"$list" || exit 66`,
-      `printf '${GIT_UNTRACKED_CAPTURE_FRAME}\\0'`,
-      'while IFS= read -r -d "" target; do',
-      '  file="./$target"',
-      '  snap=$(mktemp "${TMPDIR:-/tmp}/opengeni-untracked-snapshot.XXXXXX") || exit 70',
-      '  if [ -L "$file" ]; then',
-      "    kind=L",
-      '    readlink -n "$file" >"$snap" || exit 66',
-      '    size=$(wc -c <"$snap" | tr -d " \\n")',
-      "    line_count=0",
-      '  elif [ -f "$file" ]; then',
-      "    kind=F",
-      '    exec 3<"$file" || exit 66',
-      '    exec 4<"$file" || exit 66',
-      '    exec 5<"$file" || exit 66',
-      "    root=$(pwd -P) || exit 66",
-      '    target_path=$(opengeni_realpath_existing "$file") || exit 66',
-      '    case "$target_path" in "$root"|"${root%/}/"*) ;; *) exit 67 ;; esac',
-      '    test ! -L "$file" && test -f "$file" || exit 66',
-      "    opened3_identity=$(opengeni_fd_identity 3) || exit 66",
-      "    opened4_identity=$(opengeni_fd_identity 4) || exit 66",
-      "    opened5_identity=$(opengeni_fd_identity 5) || exit 66",
-      '    path_identity=$(opengeni_path_identity "$target_path") || exit 66',
-      '    test "$opened3_identity" = "$opened4_identity" || exit 66',
-      '    test "$opened3_identity" = "$opened5_identity" || exit 66',
-      '    test "$opened3_identity" = "$path_identity" || exit 66',
-      "    size=$(opengeni_fd_size 3) || exit 66",
-      "    line_count=$(wc -l <&3) || exit 66",
-      '    if [ "$size" -gt 0 ]; then last_byte=$(tail -c 1 <&4 | od -An -tu1 | tr -d " \\n") || exit 66; if [ "$last_byte" != "10" ]; then line_count=$((line_count + 1)); fi; fi',
-      `    capture_bytes="$size"; if [ "$size" -gt ${maxBytesPerFile} ]; then capture_bytes=8192; if [ "$size" -lt "$capture_bytes" ]; then capture_bytes="$size"; fi; fi`,
-      '    if [ "$capture_bytes" -gt 0 ]; then head -c "$capture_bytes" <&5 >"$snap" || exit 66; else : >"$snap"; fi',
-      "    exec 3<&- 4<&- 5<&-",
-      "  else",
-      "    exit 66",
-      "  fi",
-      '  body_bytes=$(wc -c <"$snap" | tr -d " \\n")',
-      '  printf "%s\\0%s\\0%s\\0%s\\0%s\\0" "$kind" "$target" "$size" "$line_count" "$body_bytes"',
-      '  cat "$snap"',
-      '  rm -f "$snap"',
-      '  snap=""',
-      'done <"$list"',
-      'printf "E\\0"',
-    ].join("\n");
+  /** The capture read's private index steers the read's diffs. */
+  private gitReadCommand(command: string, options: GitCaptureReadOptions | undefined): string {
+    const index = options?.privateIndex;
+    if (!index) return command;
+    if (!this.privateIndexes.has(index)) {
+      throw new ChannelAValidationError("unknown private Git index");
+    }
+    return `${privateGitIndexEnvironment(index.location)}; ${command}`;
+  }
+
+  /**
+   * The capture's status of one repository, in one provider operation. When
+   * another Git process holds the repository's index lock, status could not
+   * save its refresh and every diff would refresh the whole repository again,
+   * so status then refreshes a private copy of the index that the diffs reuse
+   * (the user's index and lock are never written); the caller must
+   * {@link closePrivateGitIndex} a returned `privateIndex` on every path.
+   * Without a lock, status reads and refreshes the user's index as
+   * {@link gitStatus} does. Also returns Git's content-free status timings.
+   */
+  async gitCaptureStatus(path: string): Promise<GitCaptureStatusResult> {
+    const repo = assertSafeRelPathOrRoot(path, this.workspaceRoot);
+    if (this.signal?.aborted) throw new TurnSandboxCommandCancelledError(this.signal.reason);
+    // The name is chosen here, so a transport retry reuses the same directory
+    // and anything the operation may have left can be removed by name.
+    const name = newPrivateGitIndexName();
+    let parsed: ReturnType<typeof parseCaptureStatus> = null;
+    try {
+      const read = await this.readConfinedCommandBytes(
+        repo,
+        captureStatusCommand(name, GIT_STATUS_COMMAND),
+        GIT_METADATA_MAX_BYTES + CAPTURE_STATUS_EXTRA_MAX_BYTES,
+      );
+      parsed = read.truncated ? null : parseCaptureStatus(read.bytes, name);
+      // Status itself keeps the same limit as gitStatus.
+      if (read.truncated || (parsed && parsed.status.byteLength > GIT_METADATA_MAX_BYTES)) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git metadata exceeded the safe capture limit. Retry with a narrower path.",
+        );
+      }
+      if (!parsed) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      const status = this.parseGitStatusBytes(parsed.status);
+      if (typeof parsed.index === "string") {
+        // A copy Git used that cannot be named here is removed by name.
+        if (parsed.unnamed) await this.discardPrivateGitIndex(repo, name);
+        return { status, privateIndex: null, index: parsed.index, report: parsed.report };
+      }
+      const privateIndex: PrivateGitIndex = Object.freeze({
+        location: Object.freeze({ ...parsed.index }),
+      });
+      this.privateIndexes.set(privateIndex, repo);
+      return { status, privateIndex, index: "private", report: parsed.report };
+    } catch (error) {
+      await this.discardPrivateGitIndex(repo, name);
+      throw error;
+    }
+  }
+
+  /** Best-effort removal of whatever a failed read may have left under its
+   * name. Never throws. */
+  private async discardPrivateGitIndex(repo: string, name: string): Promise<void> {
+    try {
+      await this.runInConfinedDirectory(repo, {
+        cmd: privateGitIndexCloseCommand(name, null),
+        maxOutputTokens: 1_024,
+      });
+    } catch {
+      // Nothing more can be done without a reachable sandbox.
+    }
+  }
+
+  /** Remove a private index. Runs even after the read was cancelled: cleanup
+   * is not new work. Returns whether removal was confirmed. */
+  async closePrivateGitIndex(index: PrivateGitIndex): Promise<boolean> {
+    const repo = this.privateIndexes.get(index);
+    if (repo === undefined) {
+      throw new ChannelAValidationError("unknown private Git index");
+    }
+    this.privateIndexes.delete(index);
+    const result = await this.runInConfinedDirectory(repo, {
+      cmd: privateGitIndexCloseCommand(index.location.name, index.location.identity),
+      maxOutputTokens: 1_024,
+    });
+    return result.exitCode === 0 && parsePrivateGitIndexClose(result.stdout);
   }
 
   async gitStatus(req: GitStatusRequest): Promise<GitStatusResponse> {
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
     const status = await this.readConfinedCommandBytes(
       repo,
-      `if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then printf '${GIT_STATUS_REPO_FRAME}\\0'; git status --porcelain=v2 --branch -z; else printf '${GIT_STATUS_REPO_FRAME}not-repo\\0'; fi`,
+      GIT_STATUS_COMMAND,
       GIT_METADATA_MAX_BYTES,
     );
     if (status.truncated) {
@@ -3644,9 +3737,13 @@ export class SandboxChannelAService {
         "Workspace Git metadata exceeded the safe capture limit. Retry with a narrower path.",
       );
     }
+    return this.parseGitStatusBytes(status.bytes);
+  }
+
+  private parseGitStatusBytes(bytes: Buffer): GitStatusResponse {
     const repoFrame = Buffer.from(`${GIT_STATUS_REPO_FRAME}${NUL}`);
     const notRepoFrame = Buffer.from(`${GIT_STATUS_REPO_FRAME}not-repo${NUL}`);
-    if (status.bytes.equals(notRepoFrame)) {
+    if (bytes.equals(notRepoFrame)) {
       return {
         isRepo: false,
         head: null,
@@ -3659,19 +3756,22 @@ export class SandboxChannelAService {
         revision: this.revision,
       };
     }
-    if (!status.bytes.subarray(0, repoFrame.byteLength).equals(repoFrame)) {
+    if (!bytes.subarray(0, repoFrame.byteLength).equals(repoFrame)) {
       throw new ChannelAUnavailableError(
         "Workspace Git data is temporarily unavailable. Retry the operation.",
       );
     }
     return {
-      ...parsePorcelainV2(decodeGitMetadataUtf8(status.bytes.subarray(repoFrame.byteLength))),
+      ...parsePorcelainV2(decodeGitMetadataUtf8(bytes.subarray(repoFrame.byteLength))),
       revision: this.revision,
     };
   }
 
-  async gitDiff(req: GitDiffRequest): Promise<GitDiffResponse> {
+  async gitDiff(req: GitDiffRequest, options?: GitCaptureReadOptions): Promise<GitDiffResponse> {
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
+    // Validate a private index once before starting any provider operation.
+    const scoped = (command: string) => this.gitReadCommand(command, options);
+    scoped(":");
     const ctx = req.contextLines;
     // Selector precedence: refs > staged > worktree.
     let range = "";
@@ -3698,7 +3798,7 @@ export class SandboxChannelAService {
       }
     } else if (req.staged) range = "--cached";
     const pathspec = req.pathspec.length ? ` -- ${req.pathspec.map(shellQuote).join(" ")}` : "";
-    const gitCommand = (command: string) => `${rangeSetup}${command}`;
+    const gitCommand = (command: string) => scoped(`${rangeSetup}${command}`);
 
     // Capture tracked metadata, the complete ordinary patch, and all untracked
     // after-images concurrently. A normal review now completes in one provider
@@ -3721,7 +3821,9 @@ export class SandboxChannelAService {
       req.includeUntracked
         ? this.readConfinedCommandBytes(
             repo,
-            this.combinedUntrackedSnapshotCommand(pathspec, req.maxBytesPerFile),
+            scoped(
+              untrackedSnapshotCommand(pathspec, req.maxBytesPerFile, this.untrackedSnapshotReader),
+            ),
             GIT_COMBINED_DIFF_MAX_BYTES,
           )
         : Promise.resolve(null),
@@ -3934,7 +4036,9 @@ export class SandboxChannelAService {
         untrackedFilesPromise = (async () => {
           const listing = await this.readConfinedCommandBytes(
             repo,
-            `git -c core.quotePath=false ls-files --others --exclude-standard -z${pathspec}`,
+            scoped(
+              `git -c core.quotePath=false ls-files --others --exclude-standard -z${pathspec}`,
+            ),
             GIT_METADATA_MAX_BYTES,
           );
           if (listing.truncated) {
@@ -4056,7 +4160,11 @@ export class SandboxChannelAService {
    * wrapper remains for capability negotiation, where the best available list
    * is preferable to failing the whole capabilities document.
    */
-  async detectReposDetailed(): Promise<RepositoryDiscoveryResult> {
+  async detectReposDetailed(options?: {
+    /** Also report box load when discovery starts (content-free numbers). */
+    hostPressure?: boolean;
+  }): Promise<RepositoryDiscoveryResult> {
+    const withPressure = options?.hostPressure === true;
     try {
       const discovery = [
         "find . -xdev",
@@ -4080,6 +4188,7 @@ export class SandboxChannelAService {
       // Its stdio is detached so cancelling a fast discovery cannot leave the
       // watchdog's `sleep` holding the provider output pipe open.
       const command = [
+        ...(withPressure ? [HOST_PRESSURE_READ] : []),
         'results_file=$(mktemp "${TMPDIR:-/tmp}/opengeni-repository-discovery.XXXXXX") || exit 70',
         'timeout_file="${results_file}.timed-out"',
         "discovery_pid=",
@@ -4111,6 +4220,7 @@ export class SandboxChannelAService {
         `if [ "$status" -eq 0 ]; then awk 'NR <= ${REPOSITORY_DISCOVERY_LIMIT} { print } NR == ${
           REPOSITORY_DISCOVERY_LIMIT + 1
         } { print "${REPOSITORY_DISCOVERY_TRUNCATED_SENTINEL}" }' "$results_file"; fi`,
+        ...(withPressure ? [`printf '\\n${HOST_PRESSURE_PREFIX}%s\\n' "$host_pressure"`] : []),
         `printf '\\n${REPOSITORY_DISCOVERY_STATUS_PREFIX}%s\\n' "$status"`,
         'exit "$status"',
       ].join("\n");
@@ -4134,16 +4244,31 @@ export class SandboxChannelAService {
       // of which is authoritative discovery even if exec reports exit 0.
       const status =
         Number.isInteger(embeddedStatus) && embeddedStatus === exitCode ? embeddedStatus : null;
+      const pressureLine = withPressure
+        ? stdout.split("\n").find((line) => line.startsWith(HOST_PRESSURE_PREFIX))
+        : undefined;
+      const hostPressure = withPressure
+        ? {
+            hostPressure: pressureLine
+              ? parseHostPressure(pressureLine.slice(HOST_PRESSURE_PREFIX.length))
+              : null,
+          }
+        : {};
       if (status === 124) {
-        return { repos: [], complete: false, degradedReason: "command_timed_out" };
+        return { repos: [], complete: false, degradedReason: "command_timed_out", ...hostPressure };
       }
       if (status !== 0) {
-        return { repos: [], complete: false, degradedReason: "command_failed" };
+        return { repos: [], complete: false, degradedReason: "command_failed", ...hostPressure };
       }
       const lines = stdout
         .split("\n")
         .map((l) => l.trim())
-        .filter((line) => Boolean(line) && !line.startsWith(REPOSITORY_DISCOVERY_STATUS_PREFIX));
+        .filter(
+          (line) =>
+            Boolean(line) &&
+            !line.startsWith(REPOSITORY_DISCOVERY_STATUS_PREFIX) &&
+            !(withPressure && line.startsWith(HOST_PRESSURE_PREFIX)),
+        );
       const truncated = lines.includes(REPOSITORY_DISCOVERY_TRUNCATED_SENTINEL);
       const repos = [
         ...new Set(
@@ -4156,9 +4281,15 @@ export class SandboxChannelAService {
         repos,
         complete: !truncated,
         degradedReason: truncated ? "result_limit_exceeded" : null,
+        ...hostPressure,
       };
     } catch {
-      return { repos: [], complete: false, degradedReason: "command_failed" };
+      return {
+        repos: [],
+        complete: false,
+        degradedReason: "command_failed",
+        ...(withPressure ? { hostPressure: null } : {}),
+      };
     }
   }
 
@@ -5288,6 +5419,136 @@ const PORTABLE_REALPATH_EXISTING_FUNCTION = [
  * marker protocol is private control data; profile output must not corrupt it. */
 function internalBashCommand(script: string): string {
   return `env -u BASH_ENV bash --noprofile --norc -c ${shellQuote(script)}`;
+}
+
+/**
+ * Capture every untracked after-image in one provider operation. The frame is
+ * length-delimited, so arbitrary file bytes cannot be mistaken for control
+ * data. Regular files keep descriptor/inode confinement; symlinks expose only
+ * their link text.
+ *
+ * `auto` reads all files in one interpreter process; the shell loop below
+ * starts about twenty programs per file and is kept, byte-identical, where
+ * that interpreter cannot run (and as `shell` for tests).
+ */
+export function untrackedSnapshotCommand(
+  pathspec: string,
+  maxBytesPerFile: number,
+  reader: "auto" | "shell" = "auto",
+): string {
+  return [
+    PORTABLE_REALPATH_EXISTING_FUNCTION,
+    PORTABLE_DESCRIPTOR_FUNCTIONS,
+    'list=$(mktemp "${TMPDIR:-/tmp}/opengeni-untracked-list.XXXXXX") || exit 70',
+    'snap=""',
+    'cleanup_untracked() { rm -f "$list"; if [ -n "$snap" ]; then rm -f "$snap"; fi; }',
+    "trap cleanup_untracked EXIT",
+    `git -c core.quotePath=false ls-files --others --exclude-standard -z${pathspec} >"$list" || exit 66`,
+    ...(reader === "auto" ? untrackedSnapshotReaderInvocation(maxBytesPerFile) : []),
+    `printf '${GIT_UNTRACKED_CAPTURE_FRAME}\\0'`,
+    'while IFS= read -r -d "" target; do',
+    '  file="./$target"',
+    '  snap=$(mktemp "${TMPDIR:-/tmp}/opengeni-untracked-snapshot.XXXXXX") || exit 70',
+    '  if [ -L "$file" ]; then',
+    "    kind=L",
+    '    readlink -n "$file" >"$snap" || exit 66',
+    '    size=$(wc -c <"$snap" | tr -d " \\n")',
+    "    line_count=0",
+    '  elif [ -f "$file" ]; then',
+    "    kind=F",
+    '    exec 3<"$file" || exit 66',
+    '    exec 4<"$file" || exit 66',
+    '    exec 5<"$file" || exit 66',
+    "    root=$(pwd -P) || exit 66",
+    '    target_path=$(opengeni_realpath_existing "$file") || exit 66',
+    '    case "$target_path" in "$root"|"${root%/}/"*) ;; *) exit 67 ;; esac',
+    '    test ! -L "$file" && test -f "$file" || exit 66',
+    "    opened3_identity=$(opengeni_fd_identity 3) || exit 66",
+    "    opened4_identity=$(opengeni_fd_identity 4) || exit 66",
+    "    opened5_identity=$(opengeni_fd_identity 5) || exit 66",
+    '    path_identity=$(opengeni_path_identity "$target_path") || exit 66',
+    '    test "$opened3_identity" = "$opened4_identity" || exit 66',
+    '    test "$opened3_identity" = "$opened5_identity" || exit 66',
+    '    test "$opened3_identity" = "$path_identity" || exit 66',
+    "    size=$(opengeni_fd_size 3) || exit 66",
+    "    line_count=$(wc -l <&3) || exit 66",
+    '    if [ "$size" -gt 0 ]; then last_byte=$(tail -c 1 <&4 | od -An -tu1 | tr -d " \\n") || exit 66; if [ "$last_byte" != "10" ]; then line_count=$((line_count + 1)); fi; fi',
+    `    capture_bytes="$size"; if [ "$size" -gt ${maxBytesPerFile} ]; then capture_bytes=8192; if [ "$size" -lt "$capture_bytes" ]; then capture_bytes="$size"; fi; fi`,
+    '    if [ "$capture_bytes" -gt 0 ]; then head -c "$capture_bytes" <&5 >"$snap" || exit 66; else : >"$snap"; fi',
+    "    exec 3<&- 4<&- 5<&-",
+    "  else",
+    "    exit 66",
+    "  fi",
+    '  body_bytes=$(wc -c <"$snap" | tr -d " \\n")',
+    '  printf "%s\\0%s\\0%s\\0%s\\0%s\\0" "$kind" "$target" "$size" "$line_count" "$body_bytes"',
+    '  cat "$snap"',
+    '  rm -f "$snap"',
+    '  snap=""',
+    'done <"$list"',
+    'printf "E\\0"',
+  ].join("\n");
+}
+
+const HOST_PRESSURE_PREFIX = "__OPENGENI_HOST_PRESSURE__:";
+
+/** Read box load into "$host_pressure" without starting a program per file:
+ * only shell builtins over /proc, plus one `getconf`. Missing files are
+ * skipped, so macOS and restricted containers report nothing. */
+const HOST_PRESSURE_READ = [
+  "host_pressure=",
+  "for host_kind in cpu io memory; do",
+  '  if [ -r "/proc/pressure/$host_kind" ]; then',
+  '    while read -r host_scope host_rest; do host_pressure="$host_pressure $host_kind.$host_scope $host_rest;"; done < "/proc/pressure/$host_kind"',
+  "  fi",
+  "done",
+  "if [ -r /proc/meminfo ]; then",
+  '  while read -r host_key host_value host_rest; do if [ "$host_key" = "MemAvailable:" ]; then host_pressure="$host_pressure memavailable_kb=$host_value;"; fi; done < /proc/meminfo',
+  "fi",
+  'if [ -r /proc/loadavg ]; then read -r host_l1 host_l5 host_rest < /proc/loadavg; host_pressure="$host_pressure load1=$host_l1 load5=$host_l5;"; fi',
+  'host_cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null) && host_pressure="$host_pressure cpus=$host_cpus;"',
+].join("\n");
+
+/** Keep only known numeric fields; anything else is dropped. */
+export function parseHostPressure(line: string): HostPressure | null {
+  const pressure: HostPressure = {};
+  const number = (text: string | undefined): number | undefined => {
+    if (text === undefined || !/^\d{1,12}(?:\.\d{1,4})?$/.test(text)) return undefined;
+    const value = Number(text);
+    return Number.isFinite(value) ? value : undefined;
+  };
+  for (const part of line.split(";")) {
+    const trimmed = part.trim();
+    const psi = /^(cpu|io|memory)\.(some|full) avg10=(\S+) avg60=(\S+)/.exec(trimmed);
+    if (psi) {
+      const [, kind, scope, avg10, avg60] = psi;
+      const ten = number(avg10);
+      const sixty = number(avg60);
+      if (kind === "cpu" && scope === "some") {
+        if (ten !== undefined) pressure.cpuSome10 = ten;
+        if (sixty !== undefined) pressure.cpuSome60 = sixty;
+      } else if (kind === "io" && scope === "some") {
+        if (ten !== undefined) pressure.ioSome10 = ten;
+        if (sixty !== undefined) pressure.ioSome60 = sixty;
+      } else if (kind === "io" && scope === "full") {
+        if (ten !== undefined) pressure.ioFull10 = ten;
+      } else if (kind === "memory" && scope === "some") {
+        if (ten !== undefined) pressure.memorySome10 = ten;
+      } else if (kind === "memory" && scope === "full") {
+        if (ten !== undefined) pressure.memoryFull10 = ten;
+      }
+      continue;
+    }
+    for (const field of trimmed.split(" ")) {
+      const [key, text] = field.split("=");
+      const value = number(text);
+      if (value === undefined) continue;
+      if (key === "memavailable_kb") pressure.memAvailableMiB = Math.round(value / 1024);
+      else if (key === "load1") pressure.load1 = value;
+      else if (key === "load5") pressure.load5 = value;
+      else if (key === "cpus") pressure.cpus = value;
+    }
+  }
+  return Object.keys(pressure).length > 0 ? pressure : null;
 }
 
 /** Some provider exec streams drop newline bytes. Header, base64 body, and
