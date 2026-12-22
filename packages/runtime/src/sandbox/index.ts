@@ -158,7 +158,6 @@ export {
 } from "./provider-capacity";
 export {
   WORKSPACE_ARCHIVE_DESCRIPTOR_VERSION,
-  WorkspaceArchiveIntegrityError,
   captureVerifiedWorkspaceArchive,
   decodeNativeSnapshotRef,
   encodeNativeSnapshotRef,
@@ -175,9 +174,12 @@ export {
   type TarWorkspaceArchiveDescriptor,
   type VerifiedWorkspaceArchive,
   type WorkspaceArchiveDescriptor,
-  type WorkspaceArchiveIntegrityCode,
   type WorkspaceTreeFingerprint,
 } from "./workspace-archive";
+export {
+  WorkspaceArchiveIntegrityError,
+  type WorkspaceArchiveIntegrityCode,
+} from "./workspace-archive-integrity";
 export {
   ToolCallCommandNotStartedError,
   toolCallCommandNotStartedCallIds,
@@ -524,7 +526,7 @@ export {
 // (FileSystem + Git + Terminal) over a live, resumed-by-id session handle. The
 // API constructs one per request around the box it just resumed; no ownership.
 // Agent-loop-free, so the API-direct control plane imports it from this leaf.
-export { SynchronousCommandOutcomeUnknownError } from "./synchronous-command";
+export { SynchronousCommandOutcomeUnknownError } from "./errors";
 export { SandboxChannelAService } from "./channel-a";
 export {
   parseExecBannerSessionId,

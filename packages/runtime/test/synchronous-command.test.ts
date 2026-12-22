@@ -5,8 +5,8 @@ import {
   executeSynchronousCommand,
   observeSynchronousCommand,
   synchronousCommandPage,
-  SynchronousCommandOutcomeUnknownError,
 } from "../src/sandbox/synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../src/sandbox/errors";
 import { cancellableSynchronousShellCommand } from "../src/sandbox/turn-tool-cancellation/shell-scripts";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 import { mcpToolErrorOutput } from "../src/index";

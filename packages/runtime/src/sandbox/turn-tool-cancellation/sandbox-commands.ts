@@ -12,11 +12,11 @@ import {
   isRoutingMutationOutputRejectedError,
 } from "../routing/routing-session/errors";
 import {
-  SynchronousCommandOutcomeUnknownError,
   type SynchronousCommandResult,
   observeSynchronousCommand,
   synchronousCommandPage,
 } from "../synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../errors";
 import {
   appendBoundedOutput,
   cancellationError,

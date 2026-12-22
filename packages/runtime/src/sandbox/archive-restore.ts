@@ -4,7 +4,8 @@ import type {
   TarWorkspaceArchiveDescriptor,
   WorkspaceArchiveObjectRef,
 } from "@opengeni/contracts";
-import { type VerifiedWorkspaceArchive, WorkspaceArchiveIntegrityError } from "./workspace-archive";
+import { type VerifiedWorkspaceArchive } from "./workspace-archive";
+import { WorkspaceArchiveIntegrityError } from "./workspace-archive-integrity";
 
 type ModalNativeWorkspacePersistence = "snapshot_filesystem" | "snapshot_directory";
 

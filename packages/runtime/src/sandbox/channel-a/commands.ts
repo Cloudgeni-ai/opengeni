@@ -17,11 +17,8 @@ import {
   relativeConnectedMachinePath,
   resolveConnectedMachinePath,
 } from "../selfhosted/workspace-path";
-import {
-  SynchronousCommandOutcomeUnknownError,
-  type SynchronousCommandResult,
-  executeSynchronousCommand,
-} from "../synchronous-command";
+import { type SynchronousCommandResult, executeSynchronousCommand } from "../synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../errors";
 import { TurnSandboxCommandCancelledError } from "../turn-tool-cancellation/types";
 import {
   ChannelAFileSystemRouteChangedError,

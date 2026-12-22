@@ -33,11 +33,11 @@ import {
 } from "../../secret-delivery";
 import { sandboxBackendForSdkBackendId } from "../../select";
 import {
-  SynchronousCommandOutcomeUnknownError,
   type SynchronousCommandPage,
   type SynchronousCommandResult,
   executeSynchronousCommand,
 } from "../../synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../../errors";
 import { noteRoutedCallRouteResolved } from "../routed-call-scope";
 import { RoutingDispatch } from "./dispatch";
 import {

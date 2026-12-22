@@ -10,10 +10,8 @@ import {
   RoutingMutationOutputRejectedError,
 } from "../src/sandbox/routing/routing-session/errors";
 import { type RoutingRetainedProcess } from "../src/sandbox/routing/routing-session/types";
-import {
-  executeSynchronousCommand,
-  SynchronousCommandOutcomeUnknownError,
-} from "../src/sandbox/synchronous-command";
+import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../src/sandbox/errors";
 import { WorkspaceTransferJobs, workspaceTransferStep } from "./support/workspace-transfer-fake";
 
 function deferred() {

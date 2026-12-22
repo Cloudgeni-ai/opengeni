@@ -17,7 +17,7 @@ import {
   isRoutingMutationOutputRejectedError,
   renderRoutingMutationOutcomeUnknownToolResult,
 } from "../sandbox";
-import { SynchronousCommandOutcomeUnknownError } from "../sandbox/synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../sandbox/errors";
 import {
   createToolFailureLoopGuard,
   installToolFailureLoopGuard,

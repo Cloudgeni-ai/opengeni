@@ -3,10 +3,8 @@ import type { ModalRouterProviderCommand } from "@opengeni/contracts";
 import type { ChannelASession } from "../src/sandbox/channel-a/types";
 import { withProviderCommandHandle } from "../src/sandbox/provider-command-session";
 import { installModalCommandSession } from "../src/sandbox/providers/modal-command-session";
-import {
-  executeSynchronousCommand,
-  SynchronousCommandOutcomeUnknownError,
-} from "../src/sandbox/synchronous-command";
+import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../src/sandbox/errors";
 import {
   withNativeSynchronousCommandCollection,
   withoutNativeSynchronousCommandCollection,

@@ -14,10 +14,8 @@ import { CloudflareSandboxSession } from "@openai/agents-extensions/sandbox/clou
 import type { ChannelASession } from "./channel-a/types";
 import type { ProviderCommandOutput } from "./provider-command-session";
 import { parseExecResponseBanner } from "./exec-banner";
-import {
-  SynchronousCommandOutcomeUnknownError,
-  type SynchronousCommandPage,
-} from "./synchronous-command";
+import { type SynchronousCommandPage } from "./synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "./errors";
 import { collectCloudflareCommandOutput } from "./cloudflare-command-output";
 import { boundDaytonaCommandProcess } from "./providers/daytona-command-binding";
 import { DaytonaFramedCommand } from "./providers/daytona-framed-command";

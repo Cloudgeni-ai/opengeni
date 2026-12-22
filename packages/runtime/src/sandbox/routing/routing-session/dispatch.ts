@@ -12,7 +12,7 @@ import {
   ModalCommandStartNotDispatchedError,
   ModalCommandStartPreDispatchUnavailableError,
 } from "../../providers/modal-command-router-wire";
-import { SynchronousCommandOutcomeUnknownError } from "../../synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../../errors";
 import { noteRoutedCallRouteResolved } from "../routed-call-scope";
 import {
   RoutingBackendRecoveryRequiredError,

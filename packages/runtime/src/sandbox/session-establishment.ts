@@ -46,13 +46,13 @@ import type { ModalCreateIntent } from "./providers/modal-create-boundary";
 import { deserializeSandboxSessionStateEnvelope } from "./session-state-entry";
 import {
   type WorkspaceArchiveDescriptor,
-  WorkspaceArchiveIntegrityError,
   readVerifiedWorkspaceArchive,
   verifyRestoredWorkspace,
   verifyRestoredWorkspaceContents,
   workspaceArchiveExcludedPaths,
   workspaceArchiveHydrationFailureSummary,
 } from "./workspace-archive";
+import { WorkspaceArchiveIntegrityError } from "./workspace-archive-integrity";
 import {
   hydrateWorkspaceTarStreamFromSpool,
   readWorkspaceArchiveSpool,

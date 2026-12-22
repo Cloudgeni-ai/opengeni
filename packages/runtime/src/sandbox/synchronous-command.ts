@@ -5,6 +5,7 @@ import {
   isExecSessionLostBanner,
   parseExecResponseBanner,
 } from "./exec-banner";
+import { SynchronousCommandOutcomeUnknownError } from "./errors";
 
 export type SynchronousCommandResult = {
   stdout: string;
@@ -29,25 +30,6 @@ export type SynchronousCommandPage = {
     next: { stdout: number; stderr: number };
   };
 };
-
-/** Observation failure is not operation failure or permission to start again.
- * The message reaches agents as a tool error. Its `sessionId` is an internal
- * provider locator, never a session background command, so the text must not
- * suggest a running command the agent could read. */
-export class SynchronousCommandOutcomeUnknownError extends Error {
-  readonly code = "synchronous_command_outcome_unknown";
-  constructor(
-    readonly sessionId: number | null,
-    readonly output: { stdout: string; stderr: string },
-    cause?: unknown,
-  ) {
-    super(
-      "The outcome of an internal filesystem step is unknown, and it was not repeated. It is not a background command and has no handle to read; check the affected files before relying on this result.",
-      { cause },
-    );
-    this.name = "SynchronousCommandOutcomeUnknownError";
-  }
-}
 
 /** Snapshot before routing commits/acknowledges the raw provider receipt. The
  * protocol must consume complete separate streams, not a human-facing tail. */
