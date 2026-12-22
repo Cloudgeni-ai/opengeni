@@ -1,6 +1,6 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
-import { WorkspaceAgentDefaults } from "../agent-config";
+import { WorkspaceAgentDefaults } from "../agent-config/config";
 import { defineSchema } from "../define-schema";
 import { WorkspaceDefaultExecutionTarget } from "../machines/default-target";
 import { WorkspaceModelCompactionThresholdsPatch } from "../models/compaction-thresholds";

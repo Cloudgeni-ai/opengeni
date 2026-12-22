@@ -49723,6 +49723,9 @@
       "text",
       "turnId"
     ],
+    "CodexRealtimeGenerationError": [
+      "name"
+    ],
     "ComputerClipboardResource": [
       "read"
     ],

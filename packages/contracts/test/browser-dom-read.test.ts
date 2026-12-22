@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BrowserDomReadRequest } from "../src/interaction";
+import { BrowserDomReadRequest } from "../src/interaction/browser-dom-reads";
 
 const fences = {
   expectedTargetGeneration: "target-1",
