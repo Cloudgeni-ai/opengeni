@@ -83,8 +83,14 @@ const LEASE_MS = 60_000;
  * long as a 5xx answer's redeliveries would have.
  */
 const GIVE_UP_AFTER_MS = GITHUB_DELIVERY_RETENTION_MS;
+/**
+ * Tries a delivery gets before it can be given up, so one an operator
+ * requeues (attempts back to 0) is tried again for a while, not once.
+ */
+const GIVE_UP_AFTER_ATTEMPTS = 12;
 const RETRY_BASE_MS = 5_000;
-const RETRY_MAX_MS = 10 * 60_000;
+/** Hourly at most: about 80 tries in 3 days for a delivery that always fails. */
+const RETRY_MAX_MS = 60 * 60_000;
 /** At most this many of one installation's deliveries per claim. */
 const PER_INSTALLATION = 4;
 const IDLE_POLL_MS = 15_000;
@@ -261,7 +267,8 @@ export function createGitHubWebhookIntake(
       } catch (error) {
         const dead =
           restored.outcome !== "accepted" ||
-          Date.now() - row.receivedAt.getTime() >= GIVE_UP_AFTER_MS;
+          (Date.now() - row.receivedAt.getTime() >= GIVE_UP_AFTER_MS &&
+            row.attempts >= GIVE_UP_AFTER_ATTEMPTS);
         const message = errorMessage(error);
         try {
           await retryGitHubWebhook(queueDb, {

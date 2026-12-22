@@ -384,9 +384,9 @@ has.
     at most 4 of one per claim), records 4 at a time as the request would
     have, each lane taking the next as soon as it is done, and deletes each.
     A failure is retried with backoff (5 s, doubling, at most
-    10 minutes) for as long as GitHub keeps deliveries (3 days from receipt;
-    GitHub got a 202, so the redelivery reconciler won't ask for it), then it
-    is kept with `dead_at` for 7 days. To record it,
+    an hour) for as long as GitHub keeps deliveries (3 days from receipt;
+    GitHub got a 202, so the redelivery reconciler won't ask for it) and at
+    least 12 times, then it is kept with `dead_at` for 7 days. To record it,
     `update github_webhook_intake set dead_at = null, attempts = 0,
     available_at = now() where delivery_id = '<id>'` gives it to the
     processor again; a redelivery from the App's settings also records it

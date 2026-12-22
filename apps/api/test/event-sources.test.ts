@@ -3554,14 +3554,19 @@ describe("GitHub event sources", () => {
     await f.addSource();
     const fresh = crypto.randomUUID();
     const stale = crypto.randomUUID();
+    const requeued = crypto.randomUUID();
     const body = pullRequestOpened(installationId, 645);
-    // GitHub keeps deliveries 3 days: one received 4 days ago is past it.
+    // GitHub keeps deliveries 3 days: one received 4 days ago and tried 11
+    // times is past it; one an operator requeued (attempts 0) is tried again.
     await shared.admin`
-      insert into github_webhook_intake (delivery_id, installation_id, event, body, received_at, available_at)
+      insert into github_webhook_intake
+        (delivery_id, installation_id, event, body, received_at, available_at, attempts)
       values
-        (${fresh}, ${installationId}, 'pull_request', convert_to(${body}, 'UTF8'), now(), now()),
+        (${fresh}, ${installationId}, 'pull_request', convert_to(${body}, 'UTF8'), now(), now(), 0),
         (${stale}, ${installationId}, 'pull_request', convert_to(${body}, 'UTF8'),
-          now() - interval '4 days', now())`;
+          now() - interval '4 days', now(), 11),
+        (${requeued}, ${installationId}, 'pull_request', convert_to(${body}, 'UTF8'),
+          now() - interval '4 days', now(), 0)`;
     const stop = f.intake!.start({
       onVerified: async () => {
         throw new Error("handler down");
@@ -3572,15 +3577,16 @@ describe("GitHub event sources", () => {
         { delivery_id: string; attempts: number; dead: boolean; last_error: string | null }[]
       >`
         select delivery_id, attempts, dead_at is not null as dead, last_error
-        from github_webhook_intake where delivery_id in (${fresh}, ${stale})
-        order by delivery_id = ${fresh}`;
+        from github_webhook_intake where delivery_id in (${fresh}, ${stale}, ${requeued})
+        order by delivery_id = ${stale} desc, delivery_id = ${requeued} desc`;
     try {
       await waitFor(async () => (await rows()).every((row) => row.last_error !== null));
     } finally {
       await stop();
     }
-    const [given, retried] = await rows();
-    expect(given).toMatchObject({ delivery_id: stale, attempts: 1, dead: true });
+    const [given, again, retried] = await rows();
+    expect(given).toMatchObject({ delivery_id: stale, attempts: 12, dead: true });
+    expect(again).toMatchObject({ delivery_id: requeued, attempts: 1, dead: false });
     expect(retried).toMatchObject({ delivery_id: fresh, attempts: 1, dead: false });
     expect(retried!.last_error).toContain("handler down");
   });
