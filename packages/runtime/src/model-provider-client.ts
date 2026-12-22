@@ -317,6 +317,18 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
 }
 
 /**
+ * The transport for a Claude Messages provider. A subscription presents itself
+ * as Claude Code, which offers only HTTP/1.1 and sends no warm-up requests, so
+ * it uses the runtime's ordinary fetch. API-key providers share the warm
+ * HTTP/2 connections.
+ */
+export function anthropicMessagesFetch(provider: ResolvedModelProvider): typeof globalThis.fetch {
+  return provider.anthropic?.auth === "oauth"
+    ? globalThis.fetch
+    : withModelProviderConnections(globalThis.fetch);
+}
+
+/**
  * The transport for a workspace's own OpenAI-compatible endpoint (see
  * modelEndpointFetch): DNS-pinned, redirect-refusing, public HTTPS only
  * unless the deployment allows private model endpoints, and a localhost

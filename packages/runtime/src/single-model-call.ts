@@ -1,10 +1,9 @@
 import type { Model, ModelRequest, ModelResponse } from "@openai/agents";
 import type { ClaudeNativeModelProfile, ResolvedModelProvider } from "@opengeni/config";
 import type { ReasoningEffort } from "@opengeni/contracts";
-import { withModelProviderConnections } from "@opengeni/network";
 import type OpenAI from "openai";
 import { AnthropicMessagesModel } from "./anthropic-messages";
-import { instrumentedModelFetch } from "./model-provider-client";
+import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
 import type { InferenceResidencyRequirement } from "./inference-residency";
 import { failedResponsesRefusal } from "./responses-terminal-error";
 import { modelResponseUsageFromResponse, type ModelResponseUsage } from "./run-events";
@@ -122,12 +121,7 @@ export async function runSingleModelCall(
       new AnthropicMessagesModel(
         provider,
         modelId,
-        instrumentedModelFetch(
-          provider.id,
-          withModelProviderConnections(globalThis.fetch),
-          false,
-          residency,
-        ),
+        instrumentedModelFetch(provider.id, anthropicMessagesFetch(provider), false, residency),
         claudeProfile,
       ),
       request,
