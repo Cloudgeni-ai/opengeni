@@ -1732,7 +1732,8 @@ is active, not admission-blocked, the message is not waiting for a machine owner
 and either a turn is active or a runnable queued turn is about to start; in that
 "just starting" case the Steer is ordered behind the first runnable turn (and any
 Steers already behind it) so that turn claims first and hands over at its first
-model step. Otherwise it is a plain Send: an idle session starts a turn and a
+model step, or as soon as it stops in an approval, question or capacity wait
+before one. Otherwise it is a plain Send: an idle session starts a turn and a
 paused one queues without being resumed. Only the resolved `steer` or `send` is
 recorded on the event, turn and routing; the request hash keeps `steer_or_send`,
 so an exact retry replays the first decision and the same key with another
