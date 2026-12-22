@@ -1624,6 +1624,39 @@ remain pending and do not advance the provider recheck timer. See
 [Run lifecycle](run-lifecycle.md) for the exact-turn resume and notification rules.
 
 Steer inserts ahead of every queued Send and replaces the current direction.
+The newest direction wins: a Steer takes over from the current turn only when it
+was given after that turn's own message, on the session's event sequence: its
+latest `session.control.steer_requested` event, otherwise its `turn.queued`
+event. Steers waiting together are claimed in the order they were given, whatever
+their queue position (`selectQueuedSessionClaimBatch`, `steer-order.ts`): a run of plain
+ones in one claim on the last one's policy, and any other (a voice delegation, a
+message with files or from another person) as its own turn, which hands over to
+the next before its first model request. So the newest Steer decides with every
+earlier one in its history, and none runs after it. An Agent Steer follows the
+same rule; one given before a turn that takes no session updates in stays pending
+and runs after it.
+Two kinds of Steer cannot start, and neither holds that order up: the claim of a
+newer one that can run reads them first, in the order given
+(`earlier-messages.ts`). One waits for the personal machine's owner. The other was
+refused at claim (a grant is missing, its sender lost access) and carries
+`metadata.claimRefusal: "refused"`; reading a message needs none of what refused
+it. Their turns end `superseded` in the claim transaction, like any earlier
+Steer's. When a claim is refused while a newer Steer that can run already waits,
+the chat is not blocked: the workflow claims that one next. Only the turns the
+failed claim names are refused, so recording it again changes nothing
+(`blockSessionWorkBeforeAttemptClaim`). A message of either kind whose sender has
+provably left the workspace by then is not read. Proof is the organization's own
+record of them, giving no access here (`namedSubjectLeftWorkspace`); someone it
+has no record of, known only from a host's signed token, has not provably left.
+Its turn ends `cancelled` with reason `authority_changed` and a
+`session.queue.changed` delete, as a Stop ends a waiting message it cannot give
+back. A model, credit or usage limit never refuses a claim; that turn starts and
+enters its capacity wait. When the newer Steer fails for good before its claim,
+nothing newer took effect: the older one stays queued and refused, is next again,
+and runs if access has returned when it is tried. That failure also fails the
+chat, so access returning later does not start it by itself; the next Steer reads
+it first, or someone sends it now. Refused Steers with nothing newer run in order
+when access returns.
 An ownerless current turn (approval, human input, recovery or capacity wait) is
 superseded at once. A live running attempt is not interrupted: Steer writes no
 `session_attempt_interruptions` row, records `deferredUntilModelStep` on the

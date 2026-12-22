@@ -20,6 +20,7 @@ import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";
 import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
+import { CLAIM_REFUSAL_METADATA_KEY } from "../steer-order";
 import { TURN_ADDITION_TARGET_METADATA_KEY } from "../turn-additions";
 import { QueueCommandConflictError } from "./errors";
 import { loadQueuedTurns, normalizeQueuePositions } from "./queue-order";
@@ -270,6 +271,7 @@ export async function steerQueuedTurnInTransaction(
       deferredUntilCompaction: _previousCompactionDeferral,
       deferredUntilModelStep: _previousModelStepDeferral,
       [TURN_ADDITION_TARGET_METADATA_KEY]: _previousAdditionTarget,
+      [CLAIM_REFUSAL_METADATA_KEY]: _previousClaimRefusal,
       ...rowMetadata
     } = row.metadata;
     await db

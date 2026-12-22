@@ -484,6 +484,7 @@ describe("failSessionAttempt child-terminal identity", () => {
           sqlState: "42501",
           reason: "database_claim_rejected",
           retryPolicy: "explicit_recheck",
+          turnIds: ["turn-refused"],
         },
       }),
     ).toEqual({ action: "blocked" });
@@ -491,6 +492,7 @@ describe("failSessionAttempt child-terminal identity", () => {
       fence,
       attemptId: "attempt",
       sqlState: "42501",
+      turnIds: ["turn-refused"],
     });
     expect(wake).not.toHaveBeenCalled();
     expect(terminal).not.toHaveBeenCalled();
