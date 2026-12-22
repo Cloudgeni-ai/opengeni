@@ -143,6 +143,7 @@ import {
 } from "./tool-outcomes";
 import {
   exactMcpLifecycleError,
+  isMcpConnectionLostError,
   isMcpServerUnreachableError,
   markCustomerMcpServerFailure,
   mcpTransportErrorWithRetryMetadata,
@@ -1247,18 +1248,18 @@ export class PrefixedMcpServer implements MCPServer {
         throw new McpAccountParameterChoiceError(accountFill.parameter, accountFill.choices);
       }
       const providerArgs = accountFill?.arguments ?? args ?? {};
-      const dispatch = async (callArgs: Record<string, unknown>) => {
+      const dispatch = async (callArgs: Record<string, unknown>, callOptions = innerOptions) => {
         if (!exchange) {
           return this.inner.callToolResult
-            ? await this.inner.callToolResult(unprefixed, callArgs, meta, innerOptions)
+            ? await this.inner.callToolResult(unprefixed, callArgs, meta, callOptions)
             : mcpContentAsResult(
-                await this.inner.callTool(unprefixed, callArgs, meta, innerOptions),
+                await this.inner.callTool(unprefixed, callArgs, meta, callOptions),
               );
         }
         let inputRequired: McpInputRequiredOption = mcpInputRequiredOption(exchange);
         for (let stateRetries = 0; ; stateRetries += 1) {
           const projected = await this.inner.callToolResult!(unprefixed, callArgs, meta, {
-            ...innerOptions,
+            ...callOptions,
             inputRequired,
           });
           if (!isMcpInputRequiredResult(projected)) return projected;
@@ -1273,7 +1274,8 @@ export class PrefixedMcpServer implements MCPServer {
         }
       };
       const physicalCall = toolCallObservation
-        ? (callArgs: Record<string, unknown>) => toolCallObservation.run(() => dispatch(callArgs))
+        ? (callArgs: Record<string, unknown>, callOptions = innerOptions) =>
+            toolCallObservation.run(() => dispatch(callArgs, callOptions))
         : dispatch;
       const projectedOutput =
         this.refreshOwnedCommand && (unprefixed === "command_read" || unprefixed === "command_wait")
@@ -1282,8 +1284,16 @@ export class PrefixedMcpServer implements MCPServer {
               args: args ?? {},
               ...(options?.signal ? { signal: options.signal } : {}),
               refresh: this.refreshOwnedCommand,
-              call: async (callArgs) =>
-                AttemptToolResult.parse(unwrapSdkMcpResultProjection(await physicalCall(callArgs))),
+              connectionLost: isMcpConnectionLostError,
+              call: async (callArgs, signal) =>
+                AttemptToolResult.parse(
+                  unwrapSdkMcpResultProjection(
+                    await physicalCall(callArgs, {
+                      ...innerOptions,
+                      ...(signal ? { signal } : {}),
+                    }),
+                  ),
+                ),
             })
           : await physicalCall(providerArgs);
       const rawOutput = unwrapSdkMcpResultProjection(projectedOutput);

@@ -278,6 +278,8 @@ function registerSessionReadTools(
   callerSessionId: string | null,
   json: JsonResult,
   helpers: SessionToolHelpers,
+  // Ends held command waits (see McpServerOptions).
+  drain: AbortSignal | undefined,
 ): void {
   const {
     chatUrlFor,
@@ -1145,6 +1147,7 @@ function registerSessionReadTools(
               subscribe: (onEvents: Parameters<typeof deps.bus.subscribe>[2]) =>
                 deps.bus.subscribe(grant.workspaceId, callerSessionId, onEvents),
               yieldTo: async () => await callerTurnSteerPending(callerSessionId),
+              ...(drain === undefined ? {} : { drain }),
             };
             if (commandIds === undefined && cursors === undefined) {
               if (commandId === undefined)
@@ -1211,10 +1214,12 @@ export function registerWorkspaceOrchestrationTools(
   sessionAdminReach: SessionAdminReach | null = null,
   // Proves organization powers a created chat gives its agent (see McpServerOptions).
   organizationAuthority?: AccessGrantAuthorization,
+  // Ends held command waits (see McpServerOptions).
+  drain?: AbortSignal,
 ): void {
   const helpers = createSessionToolHelpers(deps, grant, callerSessionId, sessionAdminReach);
   registerSessionTargetTools(server, deps, grant, can, callerSessionId, json);
-  registerSessionReadTools(server, deps, grant, can, callerSessionId, json, helpers);
+  registerSessionReadTools(server, deps, grant, can, callerSessionId, json, helpers, drain);
   registerSessionCreateTool(
     server,
     deps,

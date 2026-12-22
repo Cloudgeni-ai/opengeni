@@ -897,7 +897,8 @@ describe("BrowserControlServer", () => {
     }
     expect(source).toContain("server.timeout(request, 0)");
     expect(source).toContain("server.timeout(request, BROWSER_CONTROL_IDLE_TIMEOUT_SECONDS)");
-    expect(source).toContain("idleTimeout: BROWSER_CONTROL_IDLE_TIMEOUT_SECONDS");
+    const state = await readFile(new URL("../src/server/state.ts", import.meta.url), "utf8");
+    expect(state).toContain("idleTimeout: BROWSER_CONTROL_IDLE_TIMEOUT_SECONDS");
   });
 
   test.each([

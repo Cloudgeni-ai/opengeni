@@ -14,7 +14,7 @@ import type { CodexSubscriptions } from "@/components/codex-connection";
  * the model picker, and the new-chat notices. Production components with
  * fixtures; `?theme=dark|light`, `?desktop=macos`, `?view=connect|picker|notices`.
  */
-const PRO: OwnSubscriptionPlan = { key: "pro", label: "Pro", monthlyPriceMicros: 20_000_000 };
+const PRO: OwnSubscriptionPlan = { key: "pro", label: "Pro", monthlyPriceMicros: 100_000_000 };
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 
 function model(

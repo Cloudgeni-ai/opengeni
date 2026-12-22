@@ -398,6 +398,18 @@ export function isMcpTransportConnectivityError(error: unknown): boolean {
   );
 }
 
+/** The connection under a call ended, or a proxy lost the server behind it.
+ * Only for calls that change nothing: the server may have run this one. */
+export function isMcpConnectionLostError(error: unknown): boolean {
+  const inspection = inspectMcpTransportError(error);
+  return (
+    inspection.hasConnectivityCode ||
+    inspection.hasSetupTransportCode ||
+    inspection.hasConnectionClosed ||
+    inspection.httpStatuses.some((status) => status === 502 || status === 503 || status === 504)
+  );
+}
+
 /**
  * An MCP server that could not be reached: its transport failed to connect,
  * timed out, or carried a typed socket/DNS failure. Used to say "try again"
