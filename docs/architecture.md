@@ -2554,6 +2554,13 @@ before deliberate restarts.
 Workers supply frozen authority and durable sinks. Runtime must not invent
 tenancy/persistence authority from in-memory agent context.
 
+Runtime code is grouped by what it does: `agent/` builds the agent and its
+instructions, `runs/` prepares and streams a run, `tools/` admits, approves and
+resolves tool calls, `mcp/` owns server connections and their errors,
+`compaction/`, `repositories/` and `git/` are what they say, and
+`sandbox-setup/` prepares a box for an agent. `packages/runtime/src/index.ts`
+only exports, and the agent-loop-free leaf `sandbox/` never imports these folders.
+
 Canonical: `apps/worker/src/workflows/`,
 `apps/worker/src/activities/agent-turn/`, and `packages/runtime/src/`.
 
@@ -2805,7 +2812,7 @@ per-command pass the worker and `run_on` mint. Canonical:
 `apps/api/src/routes/personal-github-git-broker.ts`,
 `apps/api/src/routes/personal-github-gateway.ts`,
 `apps/api/src/integrations/github-gateway-requests.ts`, the `gh` wrapper in
-`packages/runtime/src/index.ts`, `packages/core/src/git-credentials/` and
+`packages/runtime/src/git/gh-gateway.ts`, `packages/core/src/git-credentials/` and
 `agent/crates/opengeni-agent-platform/src/github_gateway.rs`; see
 [`personal-github.md`](personal-github.md).
 

@@ -232,7 +232,7 @@ The single seam where a connection becomes request-auth material. Two halves:
 
 **DB-backed resolver** (mirrors the Codex pattern in `packages/db/src/codex-token-resolver.ts` exactly): decrypt-read accessor scoped for run use; refresh via OAuth `refresh_token` grant against the stored AS token endpoint; **`(id, version)` CAS** on write with `version + 1` (losers of a cross-process race re-read and adopt the winner's tokens — refresh tokens rotate and can be one-time-use); process-local single-flight keyed `id:version`.
 
-**Runtime injection** — a custom `fetch` on `MCPServerStreamableHttp`, NOT static `requestInit.headers`. Rationale: `mcpServerRequestInit` in `packages/runtime/src/index.ts` is awaited once at construction, so static headers cannot refresh mid-run; the SDK's custom-fetch seam is already proven by the Codex Apps sanitizing fetch. Contract:
+**Runtime injection** — a custom `fetch` on `MCPServerStreamableHttp`, NOT static `requestInit.headers`. Rationale: `mcpServerRequestInit` in `packages/runtime/src/mcp/request-auth.ts` is awaited once at construction, so static headers cannot refresh mid-run; the SDK's custom-fetch seam is already proven by the Codex Apps sanitizing fetch. Contract:
 
 ```ts
 type ResolveConnectionCredentialResult =

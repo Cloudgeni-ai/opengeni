@@ -1488,7 +1488,7 @@ selection, refresh, and migration behavior.
 `runCredentials` has no standalone fallback because ordinary standalone sandbox
 credentials come from `{{secret:…}}` references and existing lifecycle hooks. This port does
 **not** supply the first-party MCP delegated token: `firstPartyMcpRequestInit` in
-`packages/runtime/src/index.ts` self-mints the `ogd_` bearer with
+`packages/runtime/src/mcp/request-auth.ts` self-mints the `ogd_` bearer with
 `signDelegatedAccessToken(settings.delegationSecret, ...)`.
 
 An embedded host can narrow a root session with
