@@ -275,7 +275,8 @@ class SessionBus {
   }
 }
 
-export class MockOpenGeniClient implements SessionClientLike {
+/** Chats: messages, the queue, drafts, goals and questions for the person. @internal */
+class DemoSessions {
   private buses = new Map<string, SessionBus>();
   private queueVersions = new Map<string, number>();
   private pausedSessions = new Set<string>();
@@ -283,40 +284,40 @@ export class MockOpenGeniClient implements SessionClientLike {
   private scripted = false;
   private managerScript: Promise<void> | null = null;
   private responseQueues = new Map<string, Promise<void>>();
-  private networkRouteRevision = 1;
-  private networkRoutes = new Map<string, NetworkRoute>();
-  private siteAuthRevision = 1;
-  private siteAuthConnections = new Map<string, SiteAuthConnection>();
-  private authRuns = new Map<string, AuthRun>();
-  private interventions = new Map<string, InteractionIntervention>();
+  protected networkRouteRevision = 1;
+  protected networkRoutes = new Map<string, NetworkRoute>();
+  protected siteAuthRevision = 1;
+  protected siteAuthConnections = new Map<string, SiteAuthConnection>();
+  protected authRuns = new Map<string, AuthRun>();
+  protected interventions = new Map<string, InteractionIntervention>();
   private humanInputRequests = new Map<string, SessionHumanInputRequest>([
     [DEMO_HUMAN_INPUT_REQUEST_ID, fabricateHumanInputRequest()],
   ]);
-  private browserRevision = 1;
-  private browserIdentities = new Map<string, BrowserIdentity>([
+  protected browserRevision = 1;
+  protected browserIdentities = new Map<string, BrowserIdentity>([
     [DEMO_BROWSER_IDENTITY_ID, fabricateBrowserIdentity()],
   ]);
-  private browserIdentityRevisions = new Map<string, BrowserRevision[]>([
+  protected browserIdentityRevisions = new Map<string, BrowserRevision[]>([
     [DEMO_BROWSER_IDENTITY_ID, []],
   ]);
-  private browserSessions = new Map<string, BrowserSession>([
+  protected browserSessions = new Map<string, BrowserSession>([
     [DEMO_BROWSER_SESSION_ID, fabricateBrowserSession(MANAGER_SESSION_ID)],
   ]);
-  private browserTargets = new Map<string, BrowserTarget[]>([
+  protected browserTargets = new Map<string, BrowserTarget[]>([
     [DEMO_BROWSER_SESSION_ID, [fabricateBrowserTarget(DEMO_BROWSER_SESSION_ID)]],
   ]);
-  private browserViewports = new Map<string, { width: number; height: number }>();
-  private browserDownloads = new Map<string, BrowserDownload[]>([
+  protected browserViewports = new Map<string, { width: number; height: number }>();
+  protected browserDownloads = new Map<string, BrowserDownload[]>([
     [DEMO_BROWSER_SESSION_ID, [fabricateBrowserDownload(DEMO_BROWSER_SESSION_ID)]],
   ]);
-  private browserClipboards = new Map<string, BrowserClipboard>([
+  protected browserClipboards = new Map<string, BrowserClipboard>([
     [DEMO_BROWSER_SESSION_ID, fabricateBrowserClipboard(DEMO_BROWSER_SESSION_ID)],
   ]);
-  private computerRevision = 1;
-  private computerSessions = new Map<string, ComputerSession>([
+  protected computerRevision = 1;
+  protected computerSessions = new Map<string, ComputerSession>([
     [DEMO_COMPUTER_SESSION_ID, fabricateComputerSession(MANAGER_SESSION_ID)],
   ]);
-  private computerTargets = new Map<string, ComputerTarget[]>([
+  protected computerTargets = new Map<string, ComputerTarget[]>([
     [
       DEMO_COMPUTER_SESSION_ID,
       [
@@ -1058,6 +1059,115 @@ export class MockOpenGeniClient implements SessionClientLike {
     return this.bus(sessionId).append("user.humanInputResponse", { requestId, response });
   }
 
+  // Sessions are fabricated per read, so moves must persist here or the rail's
+  // post-move refresh would visibly snap the row back to the inbox.
+  protected sessionChannelOverrides = new Map<string, string | null>();
+
+  /** Keep the scripted narrative and interactive turns ordered per session. */
+  private queueResponse(bus: SessionBus, text: string): void {
+    const previous = this.responseQueues.get(bus.sessionId) ?? Promise.resolve();
+    const script = bus.sessionId === MANAGER_SESSION_ID ? this.managerScript : null;
+    const queued = previous
+      .catch(() => undefined)
+      .then(async () => {
+        await script?.catch(() => undefined);
+        await this.respond(bus, text);
+      });
+    this.responseQueues.set(bus.sessionId, queued);
+    void queued.then(
+      () => {
+        if (this.responseQueues.get(bus.sessionId) === queued) {
+          this.responseQueues.delete(bus.sessionId);
+        }
+      },
+      () => {
+        if (this.responseQueues.get(bus.sessionId) === queued) {
+          this.responseQueues.delete(bus.sessionId);
+        }
+      },
+    );
+  }
+
+  /** Canned manager acknowledgment for anything typed into the composer. */
+  private async respond(bus: SessionBus, text: string): Promise<void> {
+    bus.setStatus("running");
+    const turnId = `turn-${Date.now()}`;
+    await streamText(
+      bus,
+      turnId,
+      `Got it — "${text.trim().slice(0, 80)}". I'll fold that into the current plan and report back here.`,
+    );
+    bus.append("turn.completed", {}, turnId);
+    bus.setStatus("idle");
+  }
+
+  private fabricateSession(
+    sessionId: string,
+    status: SessionStatus,
+    title: string,
+    agoMinutes = 0,
+  ): Session {
+    const updatedAt = new Date(Date.now() - agoMinutes * 60_000).toISOString();
+    return {
+      id: sessionId,
+      workspaceId: WORKSPACE_ID,
+      accountId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      status,
+      initialMessage: title,
+      title: null,
+      titleSource: null,
+      instructions: null,
+      policyRole: null,
+      resources: [],
+      skills: [],
+      tools: [],
+      toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+      toolPolicyVersion: 1,
+      metadata: { title },
+      createdBy: { kind: "subject", subjectId: "user:demo" },
+      createdByContext: {},
+      model: "gpt-5.2",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "modal",
+      workingDir: null,
+      sandboxOs: "linux",
+      sandboxGroupId: sessionId,
+      activeSandboxId: null,
+      activeEpoch: 0,
+      rigId: null,
+      rigVersionId: null,
+      channelId: this.sessionChannelOverrides.get(sessionId) ?? null,
+      firstPartyMcpPermissions: null,
+      firstPartyMcpTools: [],
+      mcpServers: [],
+      parentSessionId: sessionId === WORKER_SESSION_ID ? MANAGER_SESSION_ID : null,
+      rootSessionId: sessionId === WORKER_SESSION_ID ? MANAGER_SESSION_ID : sessionId,
+      nestedAgentDepth: sessionId === WORKER_SESSION_ID ? 1 : 0,
+      maxNestedAgentDepthOverride: null,
+      effectiveMaxNestedAgentDepth: 3,
+      nestedAgentDepthPolicySource: "default",
+      nestedAgentDepthPolicySessionId: null,
+      createIdempotencyKey: null,
+      temporalWorkflowId: null,
+      activeTurnId: null,
+      queueVersion: 0,
+      queueHeadPosition: 0,
+      queueTailPosition: 0,
+      effectiveControl: this.effectiveControl(sessionId),
+      lastSequence: this.bus(sessionId).events.length,
+      codexCompactionMode: "portable",
+      pinned: false,
+      pinnedAt: null,
+      pinVersion: 0,
+      createdAt: updatedAt,
+      updatedAt,
+    };
+  }
+}
+
+/** Projects, setups, workspaces, files and the live screen of a chat. @internal */
+class DemoWorkspaces extends DemoSessions {
   private channels: Channel[] = [];
 
   async listChannels(): Promise<Channel[]> {
@@ -1116,10 +1226,6 @@ export class MockOpenGeniClient implements SessionClientLike {
     }));
     return this.channels.map((channel) => ({ ...channel }));
   }
-
-  // Sessions are fabricated per read, so moves must persist here or the rail's
-  // post-move refresh would visibly snap the row back to the inbox.
-  private sessionChannelOverrides = new Map<string, string | null>();
 
   async updateSessionChannel(
     workspaceId: string,
@@ -1533,6 +1639,28 @@ export class MockOpenGeniClient implements SessionClientLike {
     // no-op in the demo
   }
 
+  private fileAsset(workspaceId: string, overrides: Partial<FileAsset>): FileAsset {
+    const now = new Date().toISOString();
+    return {
+      id: overrides.id ?? `file-${Date.now()}`,
+      workspaceId,
+      status: "ready",
+      filename: overrides.filename ?? "file",
+      safeFilename: overrides.filename ?? "file",
+      contentType: overrides.contentType ?? "application/octet-stream",
+      sizeBytes: overrides.sizeBytes ?? 0,
+      sha256: null,
+      bucket: "mock",
+      objectKey: `mock/${overrides.id ?? "file"}`,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    };
+  }
+}
+
+/** Network routes, site sign-ins, requests for a person's help and saved browser profiles. @internal */
+class DemoSignIns extends DemoWorkspaces {
   async listNetworkRoutes(
     _workspaceId: string,
     options: NetworkRouteListOptions = {},
@@ -1698,43 +1826,6 @@ export class MockOpenGeniClient implements SessionClientLike {
     const run = this.authRuns.get(authRunId);
     if (!run) throw new Error("AuthRun not found");
     return run;
-  }
-
-  async startBrowserAuthRun(
-    _workspaceId: string,
-    browserSessionId: string,
-    request: StartAuthRunRequest,
-  ): Promise<AuthRunMutationResponse> {
-    const session = await this.getBrowserSession(WORKSPACE_ID, browserSessionId);
-    const now = new Date().toISOString();
-    const run: AuthRun = {
-      id: demoUuid(),
-      accountId: ACCOUNT_ID,
-      workspaceId: WORKSPACE_ID,
-      siteAuthConnectionId: request.siteAuthConnectionId,
-      browserSessionId,
-      targetId: request.targetId,
-      controllerGeneration: requireDemoBrowserController(session).controllerGeneration,
-      targetGeneration: request.expectedTargetGeneration,
-      documentGeneration: request.expectedDocumentGeneration,
-      purpose: request.purpose ?? "authenticate",
-      methodId: request.methodId ?? null,
-      authorityId: request.authorityId ?? null,
-      state: "discovering",
-      choices: [],
-      externalAction: null,
-      interventionId: null,
-      verifiedUrl: null,
-      failureCode: null,
-      version: 1,
-      operationId: request.operationId,
-      createdBySubjectId: "agent:demo",
-      createdAt: now,
-      updatedAt: now,
-      settledAt: null,
-    };
-    this.authRuns.set(run.id, run);
-    return { run, operationId: request.operationId, replayed: false };
   }
 
   async reportBrowserAuthRun(
@@ -1960,6 +2051,46 @@ export class MockOpenGeniClient implements SessionClientLike {
       identity: await this.getBrowserIdentity(WORKSPACE_ID, identityId),
       revisions: [...(this.browserIdentityRevisions.get(identityId) ?? [])],
     };
+  }
+}
+
+/** Browsers the demo agent uses. @internal */
+class DemoBrowsers extends DemoSignIns {
+  async startBrowserAuthRun(
+    _workspaceId: string,
+    browserSessionId: string,
+    request: StartAuthRunRequest,
+  ): Promise<AuthRunMutationResponse> {
+    const session = await this.getBrowserSession(WORKSPACE_ID, browserSessionId);
+    const now = new Date().toISOString();
+    const run: AuthRun = {
+      id: demoUuid(),
+      accountId: ACCOUNT_ID,
+      workspaceId: WORKSPACE_ID,
+      siteAuthConnectionId: request.siteAuthConnectionId,
+      browserSessionId,
+      targetId: request.targetId,
+      controllerGeneration: requireDemoBrowserController(session).controllerGeneration,
+      targetGeneration: request.expectedTargetGeneration,
+      documentGeneration: request.expectedDocumentGeneration,
+      purpose: request.purpose ?? "authenticate",
+      methodId: request.methodId ?? null,
+      authorityId: request.authorityId ?? null,
+      state: "discovering",
+      choices: [],
+      externalAction: null,
+      interventionId: null,
+      verifiedUrl: null,
+      failureCode: null,
+      version: 1,
+      operationId: request.operationId,
+      createdBySubjectId: "agent:demo",
+      createdAt: now,
+      updatedAt: now,
+      settledAt: null,
+    };
+    this.authRuns.set(run.id, run);
+    return { run, operationId: request.operationId, replayed: false };
   }
 
   async listBrowserSessions(): Promise<BrowserSessionListResponse> {
@@ -2392,7 +2523,10 @@ export class MockOpenGeniClient implements SessionClientLike {
       operation: browserLifecycleReceipt(request.operationId, browserSessionId, "end"),
     };
   }
+}
 
+/** Desktops the demo agent uses. @internal */
+class DemoComputers extends DemoBrowsers {
   async listComputerSessions(): Promise<ComputerSessionListResponse> {
     return {
       revision: this.computerRevision,
@@ -2581,7 +2715,9 @@ export class MockOpenGeniClient implements SessionClientLike {
       operation: computerLifecycleReceipt(request.operationId, computerSessionId, "end"),
     };
   }
+}
 
+export class MockOpenGeniClient extends DemoComputers implements SessionClientLike {
   async fsList(
     _workspaceId: string,
     _sessionId: string,
@@ -2999,127 +3135,6 @@ export class MockOpenGeniClient implements SessionClientLike {
 
   async terminalPtyClose(): Promise<void> {
     // no-op
-  }
-
-  private fileAsset(workspaceId: string, overrides: Partial<FileAsset>): FileAsset {
-    const now = new Date().toISOString();
-    return {
-      id: overrides.id ?? `file-${Date.now()}`,
-      workspaceId,
-      status: "ready",
-      filename: overrides.filename ?? "file",
-      safeFilename: overrides.filename ?? "file",
-      contentType: overrides.contentType ?? "application/octet-stream",
-      sizeBytes: overrides.sizeBytes ?? 0,
-      sha256: null,
-      bucket: "mock",
-      objectKey: `mock/${overrides.id ?? "file"}`,
-      createdAt: now,
-      updatedAt: now,
-      ...overrides,
-    };
-  }
-
-  /** Keep the scripted narrative and interactive turns ordered per session. */
-  private queueResponse(bus: SessionBus, text: string): void {
-    const previous = this.responseQueues.get(bus.sessionId) ?? Promise.resolve();
-    const script = bus.sessionId === MANAGER_SESSION_ID ? this.managerScript : null;
-    const queued = previous
-      .catch(() => undefined)
-      .then(async () => {
-        await script?.catch(() => undefined);
-        await this.respond(bus, text);
-      });
-    this.responseQueues.set(bus.sessionId, queued);
-    void queued.then(
-      () => {
-        if (this.responseQueues.get(bus.sessionId) === queued) {
-          this.responseQueues.delete(bus.sessionId);
-        }
-      },
-      () => {
-        if (this.responseQueues.get(bus.sessionId) === queued) {
-          this.responseQueues.delete(bus.sessionId);
-        }
-      },
-    );
-  }
-
-  /** Canned manager acknowledgment for anything typed into the composer. */
-  private async respond(bus: SessionBus, text: string): Promise<void> {
-    bus.setStatus("running");
-    const turnId = `turn-${Date.now()}`;
-    await streamText(
-      bus,
-      turnId,
-      `Got it — "${text.trim().slice(0, 80)}". I'll fold that into the current plan and report back here.`,
-    );
-    bus.append("turn.completed", {}, turnId);
-    bus.setStatus("idle");
-  }
-
-  private fabricateSession(
-    sessionId: string,
-    status: SessionStatus,
-    title: string,
-    agoMinutes = 0,
-  ): Session {
-    const updatedAt = new Date(Date.now() - agoMinutes * 60_000).toISOString();
-    return {
-      id: sessionId,
-      workspaceId: WORKSPACE_ID,
-      accountId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-      status,
-      initialMessage: title,
-      title: null,
-      titleSource: null,
-      instructions: null,
-      policyRole: null,
-      resources: [],
-      skills: [],
-      tools: [],
-      toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
-      toolPolicyVersion: 1,
-      metadata: { title },
-      createdBy: { kind: "subject", subjectId: "user:demo" },
-      createdByContext: {},
-      model: "gpt-5.2",
-      reasoningEffort: "medium",
-      latencyMode: "standard",
-      sandboxBackend: "modal",
-      workingDir: null,
-      sandboxOs: "linux",
-      sandboxGroupId: sessionId,
-      activeSandboxId: null,
-      activeEpoch: 0,
-      rigId: null,
-      rigVersionId: null,
-      channelId: this.sessionChannelOverrides.get(sessionId) ?? null,
-      firstPartyMcpPermissions: null,
-      firstPartyMcpTools: [],
-      mcpServers: [],
-      parentSessionId: sessionId === WORKER_SESSION_ID ? MANAGER_SESSION_ID : null,
-      rootSessionId: sessionId === WORKER_SESSION_ID ? MANAGER_SESSION_ID : sessionId,
-      nestedAgentDepth: sessionId === WORKER_SESSION_ID ? 1 : 0,
-      maxNestedAgentDepthOverride: null,
-      effectiveMaxNestedAgentDepth: 3,
-      nestedAgentDepthPolicySource: "default",
-      nestedAgentDepthPolicySessionId: null,
-      createIdempotencyKey: null,
-      temporalWorkflowId: null,
-      activeTurnId: null,
-      queueVersion: 0,
-      queueHeadPosition: 0,
-      queueTailPosition: 0,
-      effectiveControl: this.effectiveControl(sessionId),
-      lastSequence: this.bus(sessionId).events.length,
-      codexCompactionMode: "portable",
-      pinned: false,
-      pinnedAt: null,
-      pinVersion: 0,
-      createdAt: updatedAt,
-      updatedAt,
-    };
   }
 }
 
