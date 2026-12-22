@@ -93,15 +93,19 @@ async function sourceIdentity() {
   const head = await git("rev-parse", "HEAD");
   expect(process.env.OPENGENI_FILESYSTEM_COMPLETION_CANDIDATE_SHA).toMatch(/^[0-9a-f]{40}$/u);
   expect(head).toBe(process.env.OPENGENI_FILESYSTEM_COMPLETION_CANDIDATE_SHA!);
-  const sourcePaths = [
+  const sources = [
     "packages/runtime/src/sandbox/channel-a.ts",
+    "packages/runtime/src/sandbox/channel-a",
     "packages/runtime/src/sandbox/routing/routing-session.ts",
+    "packages/runtime/src/sandbox/routing/routing-session",
     "packages/runtime/src/sandbox/synchronous-command.ts",
     "packages/runtime/src/sandbox/turn-tool-cancellation.ts",
+    "packages/runtime/src/sandbox/turn-tool-cancellation",
     "apps/worker/src/activities/agent-turn/tool-environment.ts",
     "apps/worker/src/activities/agent-turn/skill-checkout.ts",
     "apps/worker/src/activities/agent-turn/skill-transfer.ts",
   ];
+  const sourcePaths = (await git("ls-files", "--", ...sources)).split("\n");
   expect(await git("diff", "HEAD", "--", ...sourcePaths)).toBe("");
   const hashes = await git("hash-object", ...sourcePaths);
   return { head, hashes: hashes.split("\n") };
