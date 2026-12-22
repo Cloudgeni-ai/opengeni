@@ -20,6 +20,7 @@ import {
   prepareExternalLinkTurnAdmission,
   requireAccessGrant,
   requireAccessGrantAuthorization,
+  resolveRealtimeDelegationAdmission,
   workflowIdForSession,
 } from "@opengeni/core";
 import {
@@ -967,6 +968,18 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
         { status: 422, message: "invalid realtime ledger sync request" },
       );
       try {
+        // Decided before the transaction, like a typed message's model.
+        const delegationAdmission = parsed.entries?.some(
+          (entry) => entry.kind === "delegation_call",
+        )
+          ? await resolveRealtimeDelegationAdmission(deps, authorization, {
+              workspaceId,
+              sessionId,
+              ...(captureLinked
+                ? { captureTurnAuthority: (tx, turnId) => captureLinked(tx, sessionId, turnId) }
+                : {}),
+            })
+          : undefined;
         const result = await withWorkspaceSessionActivityRls(
           db,
           workspaceId,
@@ -986,12 +999,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
                 ...parsed,
                 controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
               },
-              captureLinked
-                ? {
-                    afterDelegationAdmission: async ({ turnId }) =>
-                      captureLinked(scopedDb as unknown as Database, sessionId, turnId),
-                  }
-                : {},
+              { delegationAdmission },
             );
           },
           undefined,
