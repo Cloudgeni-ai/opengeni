@@ -127,204 +127,208 @@ const expectedWriters: Record<string, ExpectedWriter> = {
   // The shared-core waiter (M3 PR 2a; any provider since SuperGrok X1b)
   // mirrors the legacy Codex arm, reconcile and supersession lock contracts
   // exactly.
-  "packages/db/src/index.ts#armSubscriptionCoreCapacityWait": {
+  "packages/db/src/subscriptions/capacity-waits.ts#armSubscriptionCoreCapacityWait": {
     inserts: 1,
     contract: "canonical",
     requiresControlRevalidation: true,
   },
-  "packages/db/src/index.ts#supersedeSubscriptionCoreCodexCapacityWaitInTransaction": {
-    inserts: 1,
-    contract: "owned_suffix",
-  },
-  "packages/db/src/index.ts#reconcileSubscriptionCoreCapacityWait": {
+  "packages/db/src/subscriptions/capacity-waits.ts#supersedeSubscriptionCoreCodexCapacityWaitInTransaction":
+    {
+      inserts: 1,
+      contract: "owned_suffix",
+    },
+  "packages/db/src/subscriptions/capacity-waits.ts#reconcileSubscriptionCoreCapacityWait": {
     inserts: 2,
     contract: "canonical",
     requiresControlRevalidation: true,
   },
-  "packages/db/src/index.ts#reconcileCompletedSandboxSetup": {
+  "packages/db/src/sessions/turn-metadata.ts#reconcileCompletedSandboxSetup": {
     inserts: 1,
     contract: "canonical",
     requiresControlRevalidation: true,
   },
-  "packages/db/src/index.ts#applyContextCompaction": {
+  "packages/db/src/sessions/context-compaction.ts#applyContextCompaction": {
     inserts: 1,
     contract: "turn_attempt_fence",
   },
-  "packages/db/src/index.ts#recordStartedContextCompaction": {
+  "packages/db/src/sessions/context-compaction.ts#recordStartedContextCompaction": {
     inserts: 1,
     contract: "turn_attempt_fence",
   },
-  "packages/db/src/index.ts#recordSkippedContextCompaction": {
+  "packages/db/src/sessions/context-compaction.ts#recordSkippedContextCompaction": {
     inserts: 1,
     contract: "turn_attempt_fence",
   },
-  "packages/db/src/index.ts#commitWorkspaceCaptureRevision": {
+  "packages/db/src/sandbox/workspace-captures.ts#commitWorkspaceCaptureRevision": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#clearSessionGoal": {
+  "packages/db/src/sessions/goals.ts#clearSessionGoal": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#upsertSessionGoalWithEvent": {
+  "packages/db/src/sessions/goals.ts#upsertSessionGoalWithEvent": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#upsertScheduledSessionGoalForRun": {
+  "packages/db/src/sessions/goals.ts#upsertScheduledSessionGoalForRun": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#updateSessionGoalWithEvent": {
+  "packages/db/src/sessions/goals.ts#updateSessionGoalWithEvent": {
     inserts: 3,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#updateSessionTitleWithEvent": {
+  "packages/db/src/sessions/profile.ts#updateSessionTitleWithEvent": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#updateSessionCoordinationWithEvent": {
+  "packages/db/src/sessions/profile.ts#updateSessionCoordinationWithEvent": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#updateSessionProfileWithEvent": {
+  "packages/db/src/sessions/profile.ts#updateSessionProfileWithEvent": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#recordSessionGoalProgressWithEvent": {
+  "packages/db/src/sessions/goals.ts#recordSessionGoalProgressWithEvent": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#waitForSessionInputWithEvent": {
+  "packages/db/src/sessions/input-waits.ts#waitForSessionInputWithEvent": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#settleSessionInputWaitInActivity": {
+  "packages/db/src/sessions/input-wait-settlement.ts#settleSessionInputWaitInActivity": {
     inserts: 2,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#backgroundCommandTerminalMutation": {
+  "packages/db/src/sessions/background-command-settlement.ts#backgroundCommandTerminalMutation": {
     inserts: 3,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#rejectSessionGoalRevisionWithEvent": {
+  "packages/db/src/sessions/goal-revisions.ts#rejectSessionGoalRevisionWithEvent": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#setSessionGoalStatusWithEvent": {
+  "packages/db/src/sessions/goal-status.ts#setSessionGoalStatusWithEvent": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#materializeGoalContinuation": {
+  "packages/db/src/sessions/goal-continuation.ts#materializeGoalContinuation": {
     inserts: 2,
     contract: "canonical",
     requiresControlRevalidation: true,
   },
-  "packages/db/src/index.ts#initializeSessionStartAtomically": {
+  "packages/db/src/sessions/initial-start.ts#initializeSessionStartAtomically": {
     inserts: 6,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#claimSessionWorkForAttempt": {
+  "packages/db/src/sessions/claim.ts#claimSessionWorkForAttempt": {
     inserts: 5,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#failScheduledGeneratedSessionRoute": {
+  "packages/db/src/scheduled-tasks/runs.ts#failScheduledGeneratedSessionRoute": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#settleSessionWorkBeforeAttemptClaim": {
-    inserts: 1,
-    contract: "canonical",
-    requiresControlRevalidation: true,
-  },
-  "packages/db/src/index.ts#recordRetiredChildNotice": {
-    inserts: 1,
-    contract: "canonical",
-  },
-  "packages/db/src/index.ts#recoverSessionWorkFailedBeforeAttemptClaim": {
+  "packages/db/src/sessions/preclaim-failures.ts#settleSessionWorkBeforeAttemptClaim": {
     inserts: 1,
     contract: "canonical",
     requiresControlRevalidation: true,
   },
-  "packages/db/src/index.ts#recordSessionAttemptQuiescenceInTransaction": {
+  "packages/db/src/sessions/preclaim-failures.ts#recordRetiredChildNotice": {
+    inserts: 1,
+    contract: "canonical",
+  },
+  "packages/db/src/sessions/preclaim-failures.ts#recoverSessionWorkFailedBeforeAttemptClaim": {
+    inserts: 1,
+    contract: "canonical",
+    requiresControlRevalidation: true,
+  },
+  "packages/db/src/sessions/attempt-quiescence.ts#recordSessionAttemptQuiescenceInTransaction": {
     inserts: 1,
     contract: "owned_suffix",
   },
-  "packages/db/src/index.ts#projectPausedRecovery": {
+  "packages/db/src/sessions/attempt-quiescence.ts#projectPausedRecovery": {
     inserts: 1,
     contract: "owned_suffix",
   },
-  "packages/db/src/index.ts#settleSessionAttemptInterruptions": {
+  "packages/db/src/sessions/attempt-interruptions.ts#settleSessionAttemptInterruptions": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#settleSessionIdleWithParentOutbox": {
+  "packages/db/src/sessions/child-outbox.ts#settleSessionIdleWithParentOutbox": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#applySessionTurnSettlement": {
+  "packages/db/src/sessions/turn-settlement.ts#applySessionTurnSettlement": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#requestSessionTurnRecovery": {
+  "packages/db/src/sessions/turn-recovery.ts#requestSessionTurnRecovery": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#blockSessionWorkBeforeAttemptClaim": {
+  "packages/db/src/sessions/admission-blocks.ts#blockSessionWorkBeforeAttemptClaim": {
     inserts: 1,
     contract: "canonical",
   },
   // Releases an admission block after access changed: the start signal is
   // written only while effective control is still active.
-  "packages/db/src/index.ts#releaseSessionAdmissionBlocksAfterAccessChange": {
+  "packages/db/src/sessions/admission-blocks.ts#releaseSessionAdmissionBlocksAfterAccessChange": {
     inserts: 1,
     contract: "canonical",
     requiresControlRevalidation: true,
   },
-  "packages/db/src/index.ts#recoverSessionOwner": {
+  "packages/db/src/sessions/turn-recovery.ts#recoverSessionOwner": {
     inserts: 3,
     contract: "canonical",
     requiresControlRevalidation: true,
   },
-  "packages/db/src/index.ts#addSessionSystemUpdateWithSourceMutation": {
+  "packages/db/src/sessions/system-updates.ts#addSessionSystemUpdateWithSourceMutation": {
     // pending event, producer-side supersession event, consumed-on-arrival
     // cancellation, goal.resumed
     inserts: 4,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#appendSessionEvents": { inserts: 1, contract: "canonical" },
-  "packages/db/src/index.ts#acceptSessionApprovalDecision": {
+  "packages/db/src/sessions/event-append.ts#appendSessionEvents": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#acceptSessionHumanInputResponse": {
+  "packages/db/src/sessions/approvals.ts#acceptSessionApprovalDecision": {
+    inserts: 1,
+    contract: "canonical",
+  },
+  "packages/db/src/sessions/human-input.ts#acceptSessionHumanInputResponse": {
     inserts: 2,
     contract: "canonical",
   },
   // Opengeni's own secret approval card: the answer event, appended in the
   // decision update's source mutation.
-  "packages/db/src/index.ts#acceptSecretUseApprovalCardResponse": {
+  "packages/db/src/sessions/human-input.ts#acceptSecretUseApprovalCardResponse": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#persist": {
+  "packages/db/src/sessions/event-append.ts#persist": {
     inserts: 1,
     contract: "turn_attempt_fence",
   },
   // A message added to the running turn: its turn.superseded receipt, written
   // under the running turn's attempt fence.
-  "packages/db/src/index.ts#absorbPendingTurnAdditions": {
+  "packages/db/src/sessions/turn-additions.ts#absorbPendingTurnAdditions": {
     inserts: 1,
     contract: "turn_attempt_fence",
   },
-  "packages/db/src/index.ts#appendSessionEventToSandboxGroup": {
+  "packages/db/src/sessions/event-append.ts#appendSessionEventToSandboxGroup": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#appendSessionEventsAndUpdateSession": {
+  "packages/db/src/sessions/event-append.ts#appendSessionEventsAndUpdateSession": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/index.ts#appendSessionEventsWithLockedSessionUpdate": {
+  "packages/db/src/sessions/event-append.ts#appendSessionEventsWithLockedSessionUpdate": {
     inserts: 1,
     contract: "canonical",
   },
@@ -432,14 +436,14 @@ const expectedWriters: Record<string, ExpectedWriter> = {
 const genericControlWriters = new Set([
   // Preference changes do not admit inference; waiter reconciliation rechecks Pause.
   "packages/db/src/subscription-core/session-choice.ts#chooseOnce",
-  "packages/db/src/index.ts#acceptSessionApprovalDecision",
-  "packages/db/src/index.ts#acceptSessionHumanInputResponse",
-  "packages/db/src/index.ts#appendSessionEvents",
-  "packages/db/src/index.ts#appendSessionEventsAndUpdateSession",
-  "packages/db/src/index.ts#appendSessionEventToSandboxGroup",
-  "packages/db/src/index.ts#updateSessionTitleWithEvent",
-  "packages/db/src/index.ts#updateSessionCoordinationWithEvent",
-  "packages/db/src/index.ts#updateSessionProfileWithEvent",
+  "packages/db/src/sessions/approvals.ts#acceptSessionApprovalDecision",
+  "packages/db/src/sessions/human-input.ts#acceptSessionHumanInputResponse",
+  "packages/db/src/sessions/event-append.ts#appendSessionEvents",
+  "packages/db/src/sessions/event-append.ts#appendSessionEventsAndUpdateSession",
+  "packages/db/src/sessions/event-append.ts#appendSessionEventToSandboxGroup",
+  "packages/db/src/sessions/profile.ts#updateSessionTitleWithEvent",
+  "packages/db/src/sessions/profile.ts#updateSessionCoordinationWithEvent",
+  "packages/db/src/sessions/profile.ts#updateSessionProfileWithEvent",
   // Reopening an archive-cancelled chat does not admit inference: it stays
   // paused until a Resume through the control path.
   "packages/db/src/session-archive.ts#reopenArchiveStoppedSessions",
@@ -494,7 +498,7 @@ const expectedOutboxWriters: Record<
   // The one child -> parent outbox writer in index.ts; every notice kind
   // (terminal idle/failed, requires_action, resolved, capacity wait, progress)
   // routes through it under a caller-owned child-lifecycle prefix.
-  "packages/db/src/index.ts#enqueueChildLifecycleNoticeOutboxTx": {
+  "packages/db/src/sessions/child-outbox.ts#enqueueChildLifecycleNoticeOutboxTx": {
     inserts: 1,
     contract: "owned_child_lifecycle",
   },
@@ -504,7 +508,7 @@ const expectedOutboxWriters: Record<
     inserts: 1,
     contract: "owned_child_lifecycle",
   },
-  "packages/db/src/index.ts#getOrCreateSessionSystemUpdateOutbox": {
+  "packages/db/src/sessions/system-update-outbox.ts#getOrCreateSessionSystemUpdateOutbox": {
     inserts: 1,
     contract: "canonical_pair",
   },
@@ -729,10 +733,10 @@ const tenancyCascadeRootTables = {
 } as const;
 
 const expectedTenancyCascadeRootDeletes: Record<string, string[]> = {
-  "packages/db/src/index.ts#deleteSessionTreeIfQuiescent": ["sandbox_leases"],
-  "packages/db/src/index.ts#deleteWorkspace": ["workspaces"],
-  "packages/db/src/index.ts#deleteWorkspaceIfQuiescent": ["workspaces"],
-  "packages/db/src/index.ts#forgetColdSandboxOfArchivedChats": ["sandbox_leases"],
+  "packages/db/src/sessions/deletion.ts#deleteSessionTreeIfQuiescent": ["sandbox_leases"],
+  "packages/db/src/workspaces/deletion.ts#deleteWorkspace": ["workspaces"],
+  "packages/db/src/workspaces/deletion.ts#deleteWorkspaceIfQuiescent": ["workspaces"],
+  "packages/db/src/sandbox/compute-groups.ts#forgetColdSandboxOfArchivedChats": ["sandbox_leases"],
   "scripts/operator/bench-knowledge-scale-seed.ts#deleteBenchmarkOrganization": [
     "managed_accounts",
   ],
@@ -740,9 +744,9 @@ const expectedTenancyCascadeRootDeletes: Record<string, string[]> = {
 };
 
 const expectedTenancyCascadeRootFenceCalls: Record<string, string> = {
-  "packages/db/src/index.ts#deleteSessionTreeIfQuiescent": "withWorkspaceSubjectRls",
-  "packages/db/src/index.ts#deleteWorkspaceIfQuiescent": "withRlsContext",
-  "packages/db/src/index.ts#forgetColdSandboxOfArchivedChats": "withRlsContext",
+  "packages/db/src/sessions/deletion.ts#deleteSessionTreeIfQuiescent": "withWorkspaceSubjectRls",
+  "packages/db/src/workspaces/deletion.ts#deleteWorkspaceIfQuiescent": "withRlsContext",
+  "packages/db/src/sandbox/compute-groups.ts#forgetColdSandboxOfArchivedChats": "withRlsContext",
   "scripts/operator/bench-knowledge-scale-seed.ts#deleteBenchmarkOrganization":
     "holdWorkspaceTenancyFences",
   "scripts/operator/turn-density-profile.ts#deleteDensityProfileAccount": "withWorkspaceRls",
@@ -1179,7 +1183,9 @@ describe("session_events writer inventory", () => {
       const deletes = callPositions(writer.functionNode, "delete");
       expect(firstFence, key).toBeLessThan(Math.min(...deletes));
     }
-    const directWorkspaceDelete = writers.get("packages/db/src/index.ts#deleteWorkspace")!;
+    const directWorkspaceDelete = writers.get(
+      "packages/db/src/workspaces/deletion.ts#deleteWorkspace",
+    )!;
     const directSource = directWorkspaceDelete.sourceFile.source.slice(
       directWorkspaceDelete.functionNode.start,
       directWorkspaceDelete.functionNode.end,
@@ -1240,7 +1246,7 @@ describe("session_events writer inventory", () => {
   });
 
   test("session discovery keeps created-order clocks outside repeatable-read fencing", () => {
-    const source = readFileSync(join(repoRoot, "packages/db/src/index.ts"), "utf8");
+    const source = readFileSync(join(repoRoot, "packages/db/src/sessions/discovery.ts"), "utf8");
     const start = source.indexOf("export async function listSessionDiscoverySummaries");
     const end = source.indexOf("export type SessionDiscoveryAncestor", start);
     const discovery = source.slice(start, end);
@@ -1618,7 +1624,7 @@ describe("session_events writer inventory", () => {
       return definitions;
     };
 
-    const dbDefinitions = definitionsFor("packages/db/src/index.ts");
+    const dbDefinitions = definitionsFor("packages/db/src/sessions/event-append.ts");
     const genericAppend = dbDefinitions.get("appendSessionEvents");
     expect(genericAppend).toBeDefined();
     expect(functionCalls(genericAppend!, "retryWorkspaceSessionEventActivityPersistence")).toBe(

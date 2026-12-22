@@ -154,6 +154,7 @@ Media owns its modular image/video guidance. Keep adapter schemas deferred;
 empty literal-prefix listings may suggest authorized names but never restore
 disabled tools or grant execution outside the current catalog.
 
+- **Database code lives in the module that owns it**, `packages/db/src/<domain>/<module>.ts`. `packages/db/src/index.ts` and each folder's `index.ts` only export; export a function there only when another package needs it. Import siblings directly, without cycles.
 - Public clients talk only to the API.
 - Typed decision models are separate from conversational models. Tool discovery
   and code-search judgments share `@opengeni/decisions`; provider adapters must not

@@ -20,7 +20,7 @@ Canonical implementation:
 - persistence, exact-attempt mutation, and lifecycle settlement:
   `packages/db/src/work-claims.ts`, `packages/db/src/work-claims-schema.ts`, and
   the work-claim migrations in `packages/db/drizzle/`;
-- permission-first discovery query: `packages/db/src/index.ts`;
+- permission-first discovery query: `packages/db/src/sessions/discovery.ts`;
 - first-party MCP and HTTP topology surfaces: `apps/api/src/mcp/server.ts` and
   `apps/api/src/routes/sessions.ts`;
 - client surface: `OpenGeniClient.listAgentTopology` in

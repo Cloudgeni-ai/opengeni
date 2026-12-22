@@ -24,7 +24,10 @@ const SKIPPED_DIRECTORIES = new Set([
 ]);
 
 // Only lease admission issues a create admission.
-const ADMISSION_ISSUERS = new Set(["packages/config/src/index.ts", "packages/db/src/index.ts"]);
+const ADMISSION_ISSUERS = new Set([
+  "packages/config/src/index.ts",
+  "packages/db/src/sandbox/lease-acquisition.ts",
+]);
 
 // The one generic create of a provider box: establishSandboxSessionFromEnvelope.
 // Provider implementations create inside their own client.
@@ -87,7 +90,9 @@ const files = sourceFiles().map((file) => ({
 describe("sandbox create admission boundaries", () => {
   test("scans the product source", () => {
     expect(files.some(({ file }) => file === "packages/runtime/src/sandbox/index.ts")).toBe(true);
-    expect(files.some(({ file }) => file === "packages/db/src/index.ts")).toBe(true);
+    expect(files.some(({ file }) => file === "packages/db/src/sandbox/lease-acquisition.ts")).toBe(
+      true,
+    );
   });
 
   test("only lease admission issues a create admission", () => {

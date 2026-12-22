@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-const source = await Bun.file(new URL("../src/index.ts", import.meta.url)).text();
+const source = await Bun.file(new URL("../src/workspaces/deletion.ts", import.meta.url)).text();
 const functionStart = source.indexOf("export async function deleteWorkspaceIfQuiescent(");
 const functionEnd = source.indexOf("\nexport async function ", functionStart + 1);
 const deletionSource = source.slice(functionStart, functionEnd);
