@@ -10,6 +10,7 @@ import {
   LOSSLESS_JSON_STRING_PREFIX,
 } from "./lossless-json";
 import * as schema from "./schema";
+import { typedCandidateRows } from "./sessions/event-pages";
 import { excludeUnclaimedHumanPromptEventFilter } from "./session-prompt-visibility";
 
 export type SessionEventSliceOptions = ListSessionEventPageOptions & {
@@ -118,8 +119,6 @@ async function listSessionEventSlicesInternal(
   ];
   if (options.before !== undefined && options.before <= 2_147_483_647)
     predicates.push(lt(schema.sessionEvents.sequence, options.before));
-  if (filters.includeTypes.length)
-    predicates.push(inArray(schema.sessionEvents.type, filters.includeTypes));
   if (filters.excludeTypes.length)
     predicates.push(notInArray(schema.sessionEvents.type, filters.excludeTypes));
   // Losslessly encoded strings are decoded by the bounded view reader. An
@@ -175,7 +174,20 @@ async function listSessionEventSlicesInternal(
                 : asc(schema.sessionEvents.sequence),
             )
             .limit(limit + 1);
-        if (!indexedToolName && !indexedCallId) return query();
+        if (!indexedToolName && !indexedCallId) {
+          if (filters.includeTypes.length === 0) return query();
+          const candidates = typedCandidateRows({
+            scope: predicates,
+            includeTypes: filters.includeTypes,
+            descending: direction === "before",
+            limit: limit + 1,
+          });
+          return query([
+            sql`${schema.sessionEvents.id} in (select id from (${candidates}) as typed_candidates)`,
+          ]);
+        }
+        if (filters.includeTypes.length)
+          predicates.push(inArray(schema.sessionEvents.type, filters.includeTypes));
         if (indexedCallId) {
           // Literal type and byte predicates permit both partial indexes in
           // generic plans. Every branch retains scope, RLS and keyset filters.
