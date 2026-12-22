@@ -1878,14 +1878,16 @@ export function createAppComposition(
     });
   });
 
-  const readiness = readinessChecks(deps);
+  // Kept across probes; dependencies are read when a probe runs, as before.
+  const catalogReady = readinessCatalogCheck(deps);
   app.get("/readyz", async (c) => {
-    const result = await runReadinessChecks(readiness, 2_000);
+    const result = await runReadinessChecks(readinessChecks(deps, catalogReady), 2_000);
     return c.json(result, result.ok ? 200 : 503);
   });
 
   app.get("/traffic-readyz", async (c) => {
-    const result = await runReadinessChecks({ db: readiness.db }, 2_000);
+    const { db } = readinessChecks(deps, catalogReady);
+    const result = await runReadinessChecks({ db }, 2_000);
     return c.json(result, result.ok ? 200 : 503);
   });
 
@@ -3945,18 +3947,29 @@ type ReadinessChecks = Record<"db" | "nats", ReadinessCheck> &
   Partial<Record<"temporal" | "orchestrator", ReadinessCheck>>;
 type ReadinessCheckResult = { ok: boolean; error?: string };
 
-/** Built once per app: the catalog check keeps its last pass between probes. */
-function readinessChecks(deps: AppDependencies): ReadinessChecks {
+/**
+ * The catalog is the same for every probe until it changes: a pass stands as
+ * long as the runtime posture's does, and a failure is never kept. Built once
+ * per app; it reads `deps` only when a probe runs.
+ */
+function readinessCatalogCheck(deps: AppDependencies): () => Promise<void> {
+  const check = passCachedReadinessCheck(
+    () => resolveCatalogSettings(deps.readinessDb ?? deps.db, deps.settings),
+    RUNTIME_DATABASE_READINESS_TTL_MS,
+  );
+  return async () => {
+    await check();
+  };
+}
+
+function readinessChecks(
+  deps: AppDependencies,
+  catalogReady: () => Promise<void>,
+): ReadinessChecks {
   const configuredNatsCheck = deps.readinessChecks?.nats;
   // Probes read on their own pool when the host gives one (see
   // AppDependencies.readinessDb), never queued behind the requests they judge.
   const database = deps.readinessDb ?? deps.db;
-  // The catalog is the same for every probe until it changes: a pass stands
-  // as long as the runtime posture's does, and a failure is never kept.
-  const catalogReady = passCachedReadinessCheck(
-    () => resolveCatalogSettings(database, deps.settings),
-    RUNTIME_DATABASE_READINESS_TTL_MS,
-  );
   return {
     db: async () => {
       if (deps.readinessChecks?.db) {

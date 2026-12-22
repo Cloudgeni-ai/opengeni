@@ -98,6 +98,26 @@ describe("readiness with a saturated shared pool", () => {
     });
   }, 30_000);
 
+  test("an app is built without reading its readiness dependencies; a probe reads them", async () => {
+    // Hosts and tests build apps without a workflow client and hand some
+    // dependencies over later: building the app must not read them.
+    const deps: Record<string, unknown> = {
+      settings: testSettings(databaseCatalogSettings),
+      db: db.db,
+      readinessDb: readinessDb.db,
+      bus: new MemoryEventBus(),
+      managedAuth: null,
+    };
+    const api = createApp(deps as Parameters<typeof createApp>[0]);
+    deps.workflowClient = { check: async () => undefined };
+    await withDatabaseModelCatalog(shared.admin, async () => {
+      const response = await api.request("/readyz");
+      expect(await response.json()).toMatchObject({
+        checks: { db: { ok: true }, temporal: { ok: true } },
+      });
+    });
+  }, 30_000);
+
   test("traffic-readyz still fails when the catalog it serves from is broken", async () => {
     // Readiness keeps judging this binary's own catalog; only a pass is kept.
     const api = app();
