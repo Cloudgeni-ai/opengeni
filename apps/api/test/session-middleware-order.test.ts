@@ -103,11 +103,12 @@ function sessionAuthorization(routes: Registration[]): Registration {
 /**
  * The routes registered before the session middleware that can answer a
  * target-session request: those naming a target session (a parameter or
- * wildcard in its position), and any other non-ALL route whose pattern matches
- * a target-session path, such as a broad wildcard or a parameter where
- * `sessions` goes. Earlier broad middleware (method ALL, such as `/v1/` plus a
- * wildcard) cannot be told apart from a route here; it continues to the
- * routes and is not counted.
+ * wildcard in its position), and any other route whose pattern matches a
+ * target-session path, such as a broad wildcard or a parameter where
+ * `sessions` goes. An earlier broad ALL registration counts only when its
+ * handler takes no `next` and so always answers: middleware (two parameters,
+ * such as the `/v1/` plus wildcard guards) passes on to the routes and is not
+ * counted.
  */
 function routesBeforeSessionAuthorization(app: Hono): Registration[] {
   const routes = registrations(app);
@@ -129,7 +130,7 @@ function routesBeforeSessionAuthorization(app: Hono): Registration[] {
     (route) =>
       route.index < middleware.index &&
       (TARGET_SESSION_ROUTE.test(route.path) ||
-        (route.method !== "ALL" && answersSessionRequests(route))),
+        ((route.method !== "ALL" || route.handler.length < 2) && answersSessionRequests(route))),
   );
 }
 
@@ -175,6 +176,8 @@ describe("session middleware registration order", () => {
     probe.get("/v1/workspaces/:workspaceId/sessions/search", (c) => c.text("search"));
     probe.get("/v1/workspaces/:workspaceId/sessions/*", (c) => c.text("wildcard"));
     probe.get("/v1/*", (c) => c.text("broad"));
+    probe.use("/v1/workspaces/:workspaceId/*", pass);
+    probe.all("/v1/workspaces/:workspaceId/*", (c) => c.text("catch-all"));
     probe.get("/v1/workspaces/:workspaceId/:collection/:id/transcript", (c) => c.text("any"));
     probe.all("/v1/workspaces/*/sessions/:sessionId/export", (c) => c.text("export"));
     probe.use(SESSION_AUTHORIZATION, async function authorizeSessionHttp(_c, next) {
@@ -184,6 +187,7 @@ describe("session middleware registration order", () => {
     expect(routesBeforeSessionAuthorization(probe).map(label)).toEqual([
       "GET /v1/workspaces/:workspaceId/sessions/*",
       "GET /v1/*",
+      "ALL /v1/workspaces/:workspaceId/*",
       "GET /v1/workspaces/:workspaceId/:collection/:id/transcript",
       "ALL /v1/workspaces/*/sessions/:sessionId/export",
     ]);
