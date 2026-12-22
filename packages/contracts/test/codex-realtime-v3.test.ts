@@ -8,7 +8,7 @@ import {
   encodeCodexRealtimeV3DelegationContextAppend,
   encodeCodexRealtimeV3SessionContextAppend,
   parseCodexRealtimeV3Event,
-} from "../src";
+} from "../src/codex-realtime-v3";
 
 describe("Codex Frameless Bidi V3 protocol", () => {
   test("parses the proven V3 transcript, turn, audio, and session shapes", () => {
