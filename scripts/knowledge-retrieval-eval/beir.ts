@@ -711,7 +711,7 @@ async function main() {
                 );
             }
             if (responses && response)
-              responses.write(
+              await responses.write(
                 `${JSON.stringify({
                   dataset: options.dataset,
                   corpus: size,

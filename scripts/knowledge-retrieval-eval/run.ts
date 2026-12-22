@@ -281,7 +281,7 @@ try {
       const elapsedMs = performance.now() - started;
       if (responses) {
         const returned = response.entries.some((entry) => entry.id === expectedEntryId);
-        responses.write(
+        await responses.write(
           `${JSON.stringify({
             dataset: "synthetic",
             mode,
