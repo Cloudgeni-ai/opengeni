@@ -9,7 +9,7 @@ import {
   blockerForSession,
   loadAncestryNodes,
   loadTargetAncestryRows,
-  targetValues,
+  targetRows,
 } from "./ancestry";
 import { SessionControlInvariantError, SessionMissingFromWorkspaceError } from "./errors";
 import {
@@ -205,7 +205,7 @@ async function stoppingBackgroundCommandCounts(
   sessionIds: string[],
 ): Promise<Map<string, number>> {
   const rows = await db.execute<{ sessionId: string; commandCount: number | string }>(sql`
-    with recursive targets(id) as (values ${targetValues(sessionIds)}),
+    with recursive targets(id) as (${targetRows(sessionIds)}),
     stopping as materialized (
       -- session_background_commands_active_session_idx holds only running and
       -- stopping commands.
@@ -244,7 +244,7 @@ async function settlementAttemptCounts(
     interruptionPendingCount: number | string;
     quiescencePendingCount: number | string;
   }>(sql`
-    with recursive targets(id) as (values ${targetValues(sessionIds)}),
+    with recursive targets(id) as (${targetRows(sessionIds)}),
     open_interruptions as materialized (
       select
         interruption.session_id,

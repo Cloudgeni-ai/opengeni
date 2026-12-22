@@ -77,6 +77,14 @@ export async function sessionListTotalsInScope(
       ? archivedSiteConversationFilters({ ...options, siteConversations })
       : []),
   );
+  // A chat that waits for a person: for an answer no agent holds, or a card.
+  const needsPerson = (chat: "nodes" | "child") => {
+    const column = (name: string) => sql.raw(`${chat}.${name}`);
+    return sql`case when ${column("status")} = 'requires_action'
+      then not ${column("admission_blocked")}
+        and not ${sessionQuestionsWithAgentSql(workspaceId, column("id"))}
+      else ${sessionAwaitsConnectionSql(column("status"), column("awaiting_connection_since"))} end`;
+  };
   const rows = await rawRows<{
     needsYouCount: number;
     groups: SessionListTotals["groups"];
@@ -123,7 +131,9 @@ export async function sessionListTotalsInScope(
     ), visible_children as materialized (
       -- Immutable root lineage excludes trees that cannot enter this recursion.
       -- Retain each child's RLS check and materialize once, so depth cannot
-      -- multiply base-table or personal-state scans.
+      -- multiply base-table or personal-state scans. Archived and pinned trees
+      -- are in no project's summary, and hold most sub-chats of a long-used
+      -- workspace: what a pinned tree still tells is read by asking_path.
       select child.id, child.parent_session_id, child.account_id, child.status, child.active_turn_id,
         child.input_wait_until, child.input_wait_turn_id, child.awaiting_connection_since,
         child.admission_block is not null as admission_blocked,
@@ -138,7 +148,8 @@ export async function sessionListTotalsInScope(
         select * from personal_state where session_id = child.id offset 0
       ) personal on true
       where child.workspace_id = ${workspaceId} and child.parent_session_id is not null
-        and exists (select 1 from roots root where root.related and root.id = child.root_session_id)
+        and exists (select 1 from roots root where root.related
+          and not root.archived and not root.pinned and root.id = child.root_session_id)
     ), nodes(root_id, channel_id, id, parent_session_id, account_id, status, active_turn_id,
         input_wait_until, input_wait_turn_id, awaiting_connection_since, admission_blocked,
         pause_revision, pinned_path, related, acknowledged_sequence, actively_working) as (
@@ -171,19 +182,40 @@ export async function sessionListTotalsInScope(
       from nodes parent join visible_children child
         on child.parent_session_id = parent.id
       where parent.related
-    ), attention_roots as (
-      select root_id, bool_or(case when status = 'requires_action'
-        then not admission_blocked and not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
-        else ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)} end) as attention
-      from nodes group by root_id
+    ), asking as materialized (
+      -- The sub-chats of pinned trees that need a person: normally none.
+      select child.id, child.parent_session_id
+      from (
+        select id, parent_session_id, status, awaiting_connection_since,
+          admission_block is not null as admission_blocked
+        from ${schema.sessions}
+        where workspace_id = ${workspaceId} and parent_session_id is not null
+          and root_session_id in (select id from roots where related and not archived and pinned)
+          -- The two states needs_person can hold in, as plain comparisons.
+          and (status = 'requires_action' or awaiting_connection_since is not null)
+        offset 0
+      ) child
+      where ${needsPerson("child")}
+    ), asking_path(id, parent_session_id) as (
+      -- Up from each of them, through sub-chats this viewer may see, to the
+      -- root. UNION ends a legacy parent cycle that never reaches one.
+      select id, parent_session_id from asking
+      union
+      select parent.id, parent.parent_session_id
+      from asking_path path join ${schema.sessions} parent
+        on parent.workspace_id = ${workspaceId} and parent.id = path.parent_session_id
+      where parent.parent_session_id is not null
     ), root_attention as materialized (
       select root.id, not root.archived and (
         root.status = 'failed'
         or (root.status = 'requires_action' and not root.admission_blocked)
         or ${sessionAwaitsConnectionSql(sql`root.status`, sql`root.awaiting_connection_since`)}
-        or coalesce(attention.attention, false)
+        -- Read once and hashed. Joined, one row estimated for the workspace made
+        -- the planner aggregate every node again for each root.
+        or root.id in (select root_id from nodes where ${needsPerson("nodes")})
+        or root.id in (select parent_session_id from asking_path)
       ) as needs_you
-      from roots root left join attention_roots attention on attention.root_id = root.id
+      from roots root
     ), measured as (
       select nodes.*,
         root.site_conversation as root_site_conversation, root.site_id as root_site_id,
@@ -206,10 +238,7 @@ export async function sessionListTotalsInScope(
             and turn.status = 'requires_action'
         ) when ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
           then nodes.awaiting_connection_since end as attention_since,
-        case when nodes.status = 'requires_action'
-          then not nodes.admission_blocked and not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
-          else ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
-          end as needs_person,
+        ${needsPerson("nodes")} as needs_person,
         nodes.status = 'idle' and nodes.active_turn_id is null
           and nodes.input_wait_until is not null
           and nodes.input_wait_turn_id = (

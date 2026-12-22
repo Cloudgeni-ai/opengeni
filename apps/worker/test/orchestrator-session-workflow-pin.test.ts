@@ -33,7 +33,7 @@ const MIRRORED_ACTIVITY_OPTIONS = [
 ];
 
 const PINS = {
-  "workflows/session.ts": "b612caf44c143229ed19c873afa244d845de2fc83afe1c8d0b3b54d64eae4b32",
+  "workflows/session.ts": "d9e787ecb88cc707151db0cc415cfdf6d4ab6893989aeadd744ab8a7199bfbf3",
   "workflows/activities.ts (session activity options)":
     "6d1cd545d99a0a1301a086c65a38d5f44c92e12990c48676d2e71e347b961f50",
 };

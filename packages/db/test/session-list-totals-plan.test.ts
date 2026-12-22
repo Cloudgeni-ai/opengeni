@@ -17,7 +17,9 @@ let shared: SharedTestDatabase;
 let driver: postgres.Sql;
 let client: ReturnType<typeof createDb>;
 let db: Database;
-let captured: { query: string; parameters: unknown[] } | undefined;
+type Statement = { query: string; parameters: unknown[] };
+let captured: Statement | undefined;
+let statements: Statement[] = [];
 
 beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("session-list-totals-plan");
@@ -27,7 +29,8 @@ beforeAll(async () => {
   db = client.db;
   driver = (db as unknown as { $client: postgres.Sql }).$client;
   driver.options.debug = (_id, query, parameters) => {
-    if (query.includes("attention_roots as")) captured = { query, parameters };
+    statements.push({ query, parameters });
+    if (query.includes("root_attention as")) captured = { query, parameters };
   };
 }, 180_000);
 
@@ -37,11 +40,13 @@ afterAll(async () => {
 }, 60_000);
 
 type PlanNode = {
+  "Node Type": string;
   "Relation Name"?: string;
   Alias?: string;
   "CTE Name"?: string;
   "Actual Rows": number;
   "Actual Loops": number;
+  "Rows Removed by Filter"?: number;
   "Shared Hit Blocks"?: number;
   "Shared Read Blocks"?: number;
   Plans?: PlanNode[];
@@ -139,33 +144,9 @@ test("shallow workspace totals only read cursors contributing to unarchived grou
     if (!query) throw new Error("Exact totals query was not captured");
     await withWorkspaceSubjectRls(db, grant.workspaceId, grant.subjectId, async (tx) => {
       const mode = iteration % 2 === 0 ? "force_custom_plan" : "force_generic_plan";
-      await tx.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
-      await tx.execute(sql.raw(`prepare shallow_totals as ${query.query}`));
-      // EXECUTE arguments are SQL expressions, not extended-protocol bind
-      // parameters. Quote the captured scalar fixture values, never SQL text.
-      const argumentsSql = sql.raw(
-        query.parameters
-          .map((value) => {
-            if (value === null) return "NULL";
-            if (typeof value === "boolean") return value ? "true" : "false";
-            if (typeof value === "number" && Number.isFinite(value)) return String(value);
-            if (typeof value === "string") return `'${value.replaceAll("'", "''")}'`;
-            throw new Error("Unsupported prepared totals fixture parameter");
-          })
-          .join(", "),
-      );
-      let result;
-      try {
-        const totals = await tx.execute(sql`execute shallow_totals(${argumentsSql})`);
-        const groups = totals[0]?.groups as Array<{ total: number }> | undefined;
-        expect(groups?.[0]?.total).toBe(contributing);
-        result = await tx.execute(
-          sql`explain (analyze, buffers, format json) execute shallow_totals(${argumentsSql})`,
-        );
-      } finally {
-        await tx.execute(sql.raw("deallocate shallow_totals")).catch(() => undefined);
-      }
-      const plans = result[0]?.["QUERY PLAN"] as { Plan: PlanNode; "Execution Time": number }[];
+      const { rows: totals, plans } = await executePrepared(tx, mode, query);
+      const groups = totals[0]?.groups as Array<{ total: number }> | undefined;
+      expect(groups?.[0]?.total).toBe(contributing);
       if (process.env.OPENGENI_BENCH_SESSION_LIST === "1")
         console.log(JSON.stringify({ fixture: "shallow-plan", mode, plan: plans }));
       let cursorRows = 0;
@@ -173,7 +154,9 @@ test("shallow workspace totals only read cursors contributing to unarchived grou
       let childRows = 0;
       let personalRows = 0;
       let personalBlocks = 0;
+      let mostRows = 0;
       function walk(node: PlanNode) {
+        mostRows = Math.max(mostRows, node["Actual Rows"] * node["Actual Loops"]);
         if (node["Relation Name"] === "session_pins" || node["CTE Name"] === "personal_state")
           personalRows += node["Actual Rows"] * node["Actual Loops"];
         if (node["Relation Name"] === "session_pins")
@@ -198,9 +181,13 @@ test("shallow workspace totals only read cursors contributing to unarchived grou
           childRows,
           personalRows,
           personalBlocks,
+          mostRows,
           executionMs: plans[0]!["Execution Time"],
         }),
       );
+      // No step repeats the workspace once per root, an aggregate or sort over
+      // the materialized tree included.
+      expect(mostRows).toBeLessThanOrEqual(roots * (childrenPerRoot + 1) * 2);
       expect(cursorRows).toBe(contributing);
       // Root filtering must happen before materializing descendants. Archived
       // trees cannot contribute, even though their children remain visible.
@@ -211,6 +198,72 @@ test("shallow workspace totals only read cursors contributing to unarchived grou
       expect(personalBlocks).toBeLessThanOrEqual(roots * (childrenPerRoot + 1) * 8);
       expect(sessionRows).toBeLessThanOrEqual(roots * (childrenPerRoot + 1) + contributing);
     });
+  }
+  // The page's own reads take the chats it lists by key. Planned for the average
+  // workspace, a plain join or EXISTS read every sub-chat of this large one.
+  statements = [];
+  await listSessionEntriesForSubject(db, grant.workspaceId, {
+    subjectId: grant.subjectId,
+    parentSessionId: null,
+    limit: 5,
+    includePinned: false,
+  });
+  const keyed = {
+    "child probe": statements.find(({ query }) => query.includes("select listed.id")),
+    ancestry: statements.find(({ query }) => query.includes("ancestry as (")),
+  };
+  for (const [name, statement] of Object.entries(keyed)) {
+    if (!statement) throw new Error(`The page's ${name} query was not captured`);
+    await withWorkspaceSubjectRls(db, grant.workspaceId, grant.subjectId, async (tx) => {
+      const { plans } = await executePrepared(tx, "force_generic_plan", statement);
+      let sessionRows = 0;
+      const walk = (node: PlanNode) => {
+        if (node["Relation Name"] === "sessions")
+          sessionRows += node["Actual Rows"] * node["Actual Loops"];
+        node.Plans?.forEach(walk);
+      };
+      walk(plans[0]!.Plan);
+      expect({ name, sessionRows: sessionRows <= 20 }).toEqual({ name, sessionRows: true });
+    });
+  }
+  // Archived sorts every archived chat before its limit, and long pages look up
+  // many rows. No statement may reread the workspace, or this person's rows,
+  // for each chat; rows a filter throws away were read too.
+  const pages = {
+    archived: { archiveStatus: "archived", limit: 50 },
+    "50 rows": { limit: 50 },
+    "100 rows": { limit: 100 },
+    "100 rows, folded": { limit: 100, scheduledRuns: "group" },
+  } as const;
+  for (const [name, options] of Object.entries(pages)) {
+    statements = [];
+    await listSessionEntriesForSubject(db, grant.workspaceId, {
+      subjectId: grant.subjectId,
+      parentSessionId: null,
+      includePinned: false,
+      ...options,
+    });
+    const reads = statements.filter(({ query }) => /\b(?:from|join) "sessions"/.test(query));
+    expect(reads.length).toBeGreaterThan(3);
+    for (const statement of reads) {
+      await withWorkspaceSubjectRls(db, grant.workspaceId, grant.subjectId, async (tx) => {
+        const { plans } = await executePrepared(tx, "force_generic_plan", statement);
+        let most = { read: 0, node: "" };
+        const walk = (node: PlanNode) => {
+          const rows = node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0);
+          const read = rows * node["Actual Loops"];
+          if (read > most.read) most = { read, node: node.Alias ?? node["Node Type"] };
+          node.Plans?.forEach(walk);
+        };
+        walk(plans[0]!.Plan);
+        expect({
+          name,
+          query: statement.query.slice(0, 200),
+          most,
+          bounded: most.read <= roots * (childrenPerRoot + 1) * 2,
+        }).toMatchObject({ bounded: true });
+      });
+    }
   }
   if (process.env.OPENGENI_BENCH_SESSION_LIST === "1") {
     const [size] =
@@ -409,6 +462,146 @@ test("complete totals keep base-table work bounded across deep trees and populat
     activeWork: 0,
   });
 }, 180_000);
+
+test("a pinned tree tells only whether it needs a person, without reading its sub-chats", async () => {
+  const identity = crypto.randomUUID();
+  const access = await bootstrapWorkspace(db, {
+    accountExternalSource: "test",
+    accountExternalId: identity,
+    accountName: "Pinned totals",
+    workspaceExternalSource: "test",
+    workspaceExternalId: identity,
+    workspaceName: "Pinned totals",
+    subjectId: `pinned-totals-${identity}`,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const childrenPerRoot = 500;
+  // Five trees; the last sub-chat of each hangs below the one before it.
+  const node = (ordinal: string, child: string) =>
+    sql`md5(${identity} || ${sql.raw(ordinal)} || ':' || ${sql.raw(child)})::uuid`;
+  await withWorkspaceSessionActivityRls(db, grant.workspaceId, async (tx) => {
+    await tx.execute(sql`
+      insert into sessions(id, account_id, workspace_id, initial_message, model, reasoning_effort,
+        latency_mode, sandbox_backend, sandbox_group_id, tool_policy,
+        parent_session_id, root_session_id, status)
+      select ${node("ordinal", "child")}, ${grant.accountId}, ${grant.workspaceId}, 'Pinned fixture',
+        'test-model', 'medium', 'standard', 'none', ${node("ordinal", "child")},
+        jsonb_build_object('mode','explicit','inheritedFromSessionId',null),
+        case when child = 0 then null when child = ${childrenPerRoot}
+          then ${node("ordinal", "(child - 1)")} else ${node("ordinal", "0")} end,
+        ${node("ordinal", "0")}, 'idle'
+      from generate_series(1, 5) ordinal cross join generate_series(0, ${childrenPerRoot}) child
+    `);
+  });
+  await shared.admin`insert into session_pins(account_id, workspace_id, subject_id, session_id,
+      pinned, pinned_at)
+    select account_id, workspace_id, ${grant.subjectId}, id, parent_session_id is null,
+      case when parent_session_id is null then now() end
+    from sessions where workspace_id = ${grant.workspaceId}`;
+  for (const table of ["sessions", "session_pins", "session_event_cursors"])
+    await shared.admin.unsafe(`analyze ${table}`);
+  const chats = await shared.admin<{ id: string; ordinal: number }[]>`
+      select leaf.id, row_number() over (order by leaf.id)::int as ordinal
+      from sessions leaf join sessions parent on parent.id = leaf.parent_session_id
+      where leaf.workspace_id = ${grant.workspaceId} and parent.parent_session_id is not null`;
+  expect(chats).toHaveLength(5);
+  const leaf = (index: number) => chats[index]!.id;
+  const read = async () => {
+    const page = await listSessionEntriesForSubject(db, grant.workspaceId, {
+      subjectId: grant.subjectId,
+      parentSessionId: null,
+      limit: 1,
+      includeTotals: true,
+      includePinned: false,
+    });
+    expect(page.totals?.groups).toEqual([]);
+    return page.totals?.needsYouCount;
+  };
+  const change = (id: string, fields: Record<string, unknown>) =>
+    shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set ${tx(fields)} where id = ${id}`;
+    });
+  expect(await read()).toBe(0);
+  await change(leaf(0), { status: "requires_action" });
+  expect(await read()).toBe(1);
+  await change(leaf(1), { awaiting_connection_since: new Date() });
+  expect(await read()).toBe(2);
+  // A connection wait asks only while the chat is idle.
+  await change(leaf(1), { status: "running" });
+  expect(await read()).toBe(1);
+  // A blocked chat's question cannot be answered yet.
+  await change(leaf(2), {
+    status: "requires_action",
+    admission_block: shared.admin.json({
+      reason: "database_claim_rejected",
+      sqlState: null,
+      retryPolicy: "explicit_recheck",
+      blockedAt: new Date().toISOString(),
+      attemptId: crypto.randomUUID(),
+      fence: { lastSequence: 0, controlVersion: 0 },
+      previousStatus: "idle",
+    }),
+  });
+  expect(await read()).toBe(1);
+  // A corrupt legacy cycle never reaches the root, and the read still ends.
+  const [middle] = await shared.admin<{ id: string }[]>`
+    select parent_session_id as id from sessions where id = ${leaf(3)}`;
+  await change(leaf(3), { status: "requires_action" });
+  expect(await read()).toBe(2);
+  await change(middle!.id, { parent_session_id: leaf(3) });
+  expect(await read()).toBe(1);
+
+  const query = captured;
+  if (!query) throw new Error("Exact totals query was not captured");
+  await withWorkspaceSubjectRls(db, grant.workspaceId, grant.subjectId, async (tx) => {
+    const result = await tx.execute(explainStatement(query.query, query.parameters));
+    const plans = result[0]?.["QUERY PLAN"] as { Plan: PlanNode }[];
+    let sessionRows = 0;
+    const walk = (plan: PlanNode) => {
+      if (plan["Relation Name"] === "sessions")
+        sessionRows += plan["Actual Rows"] * plan["Actual Loops"];
+      plan.Plans?.forEach(walk);
+    };
+    walk(plans[0]!.Plan);
+    expect(sessionRows).toBeLessThan(200);
+  });
+}, 180_000);
+
+/** Run and explain a captured statement as a prepared one, in one plan mode. */
+async function executePrepared(
+  tx: Database,
+  mode: "force_custom_plan" | "force_generic_plan",
+  { query, parameters }: Statement,
+) {
+  await tx.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
+  await tx.execute(sql.raw(`prepare captured_statement as ${query}`));
+  // EXECUTE arguments are SQL expressions, not extended-protocol bind
+  // parameters. Quote the captured fixture values, never SQL text.
+  const literal = (value: unknown): string => {
+    if (value === null) return "NULL";
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+    if (typeof value === "string") return `'${value.replaceAll("'", "''")}'`;
+    if (Array.isArray(value)) return `array[${value.map(literal).join(", ")}]`;
+    throw new Error("Unsupported prepared fixture parameter");
+  };
+  const argumentsSql = sql.raw(
+    parameters.length > 0 ? `(${parameters.map(literal).join(", ")})` : "",
+  );
+  try {
+    const rows = await tx.execute(sql`execute captured_statement${argumentsSql}`);
+    const explained = await tx.execute(
+      sql`explain (analyze, buffers, format json) execute captured_statement${argumentsSql}`,
+    );
+    return {
+      rows,
+      plans: explained[0]?.["QUERY PLAN"] as { Plan: PlanNode; "Execution Time": number }[],
+    };
+  } finally {
+    await tx.execute(sql.raw("deallocate captured_statement")).catch(() => undefined);
+  }
+}
 
 function explainStatement(query: string, parameters: unknown[]): SQL {
   // Rebind captured parameters through Drizzle; never interpolate their bytes

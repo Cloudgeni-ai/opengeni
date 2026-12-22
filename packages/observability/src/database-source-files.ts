@@ -369,6 +369,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/creation.ts",
   "packages/db/src/sessions/deletion.ts",
   "packages/db/src/sessions/discovery.ts",
+  "packages/db/src/sessions/earlier-messages.ts",
   "packages/db/src/sessions/event-append.ts",
   "packages/db/src/sessions/event-pages.ts",
   "packages/db/src/sessions/event-projection.ts",
