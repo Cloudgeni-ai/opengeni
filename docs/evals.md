@@ -93,8 +93,9 @@ The chat client and event parsing are shared with the integration eval
    slow hour or a provider incident hits every arm alike.
 2. **Start the chat.** The framework creates a session with the suite's first
    message and resources, plus the arm (`agentId` or `instructions`) and the
-   isolation settings below. A per-trial spend limit is the chat's own
-   `usageLimitMicros`.
+   isolation settings below. `--max-usd` becomes the chat's own
+   `usageLimitMicros`: a per-trial limit on recorded model usage, not on
+   what the trial is charged (see [session usage limits](session-usage-limits.md)).
 3. **Watch it.** The framework polls the session's events. It refuses every
    approval and skips every human-input question, so a trial never waits for
    a person, and it cancels the chat at the trial deadline. The answer is

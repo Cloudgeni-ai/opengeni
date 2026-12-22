@@ -46,7 +46,7 @@ bun run eval pr-reviewer regrade --out eval-results/baseline
 
 Flags take `--name value` or `--name=value`. An unknown or repeated flag, or
 one missing its value, is refused before anything runs, so a misspelled
-spend limit never silently drops.
+usage limit or budget never silently drops.
 
 | Flag | Meaning |
 |---|---|

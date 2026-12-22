@@ -46,8 +46,8 @@ const SWITCHES = new Set(["dry-run"]);
 
 /**
  * `--name value` or `--name=value`. An unknown option, a repeated one, a
- * missing value or a stray argument is refused, so a misspelled spend limit
- * never silently runs without it.
+ * missing value or a stray argument is refused, so a misspelled usage limit
+ * or budget never silently runs without it.
  */
 export function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, string> } {
   const positional: string[] = [];
