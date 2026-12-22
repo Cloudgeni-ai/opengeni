@@ -129,6 +129,8 @@ type Behaviour = {
   usageLimits?: boolean;
   /** Runs before each create is answered; may wait. */
   beforeCreate?: () => Promise<void>;
+  /** The chat's background command activity at each session read. */
+  commands?: () => { state: string; count: number } | undefined;
 };
 
 /** An API that records every call and keeps which chats are working. */
@@ -168,9 +170,13 @@ function fakeApi(behaviour: Behaviour = {}) {
       if (behaviour.deleted?.includes(sessionId)) {
         throw new HttpFailure("GET", `/sessions/${sessionId}`, 404, "not found");
       }
-      return working.has(sessionId)
-        ? { status: "running", activeTurnId: "turn" }
-        : { status: "idle", activeTurnId: null };
+      const commands = behaviour.commands?.();
+      return {
+        ...(working.has(sessionId)
+          ? { status: "running", activeTurnId: "turn" }
+          : { status: "idle", activeTurnId: null }),
+        ...(commands ? { backgroundCommandActivity: commands } : {}),
+      };
     },
   } as Record<string, unknown>;
   // As the real client: every request stops when the signal aborts.
@@ -884,6 +890,41 @@ describe("a chat the harness lost track of", () => {
     const dir = runDir(manifest({ trials: 2 }), [timedOut]);
     await runSuite(plan(dir, api, { trials: 2, budgetMicros: 1_000_000 }));
     expect(createKeys).toEqual([]);
+  });
+
+  test("without a budget, the next trial waits for the last chat's commands to stop", async () => {
+    let busyReads = 20;
+    const startedWhileBusy: number[] = [];
+    const { api, createKeys, calls } = fakeApi({
+      events: () => finishedChat("hello", 0),
+      beforeCreate: async () => {
+        startedWhileBusy.push(busyReads);
+      },
+      commands: () => (busyReads-- > 0 ? { state: "stopping", count: 2 } : undefined),
+    });
+    const dir = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(dir, api, { trials: 2 }));
+    expect(createKeys).toHaveLength(2);
+    // The second chat started only once the first one's commands were gone.
+    expect(startedWhileBusy[1]).toBeLessThan(0);
+    expect(calls).toContain("POST /v1/workspaces/w/sessions/new-chat/control");
+    const records = readRecords(join(dir, "results.jsonl"));
+    expect(records.map((item) => [item.trial, item.settled])).toEqual([
+      [1, false],
+      [1, true],
+      [2, true],
+    ]);
+  });
+
+  test("without a budget, a chat whose commands never stop ends the run", async () => {
+    const { api, createKeys } = fakeApi({
+      events: () => finishedChat("hello", 0),
+      commands: () => ({ state: "running", count: 1 }),
+    });
+    const dir = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(dir, api, { trials: 2 }));
+    expect(createKeys).toHaveLength(1);
+    expect(readRecords(join(dir, "results.jsonl")).map((item) => item.settled)).toEqual([false]);
   });
 
   test("under a budget, a crashed attempt is settled before a fresh trial starts", async () => {

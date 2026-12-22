@@ -42,6 +42,9 @@ import {
 } from "./session";
 import type { Arm, EvalCase, Suite, Transcript, TrialRecord, TrialUsage } from "./types";
 
+/** Times a worker retries settling its trial's chat before the run stops. */
+const SETTLE_ROUNDS = 5;
+
 /** A positive whole number, or the fallback when the value is absent or not one. */
 export function countFlag(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
@@ -769,24 +772,26 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   // Settle what an earlier run left open before anything starts: chats that
   // may still be working or whose last charge is unread. A harness error
   // whose chat cannot be settled is not retried this time.
+  const settleRecord = async (record: TrialRecord & { sessionId: string }): Promise<boolean> => {
+    const settledChat = await settleChat(api, workspaceId, record.sessionId, plan.pollMs);
+    if (!settledChat) return false;
+    const settled: TrialRecord = {
+      ...record,
+      usage: settledChat.usage,
+      settled: true,
+      // The history may only now be readable in full: keep what it shows.
+      ...(record.grade.status === "harness_error" || existsSync(transcriptFile(outDir, record))
+        ? { forbiddenActions: keepEvidence(suite, outDir, record, settledChat).forbiddenActions }
+        : {}),
+    };
+    appendFileSync(resultsFile, `${JSON.stringify(settled)}\n`);
+    records.push(settled);
+    return true;
+  };
   const held = new Set<string>();
   for (const record of latestAttempts(records)) {
     if (record.settled || record.sessionId === null) continue;
-    const settledChat = await settleChat(api, workspaceId, record.sessionId, plan.pollMs);
-    if (settledChat) {
-      const settled: TrialRecord = {
-        ...record,
-        usage: settledChat.usage,
-        settled: true,
-        // The history may only now be readable in full: keep what it shows.
-        ...(record.grade.status === "harness_error" || existsSync(transcriptFile(outDir, record))
-          ? { forbiddenActions: keepEvidence(suite, outDir, record, settledChat).forbiddenActions }
-          : {}),
-      };
-      appendFileSync(resultsFile, `${JSON.stringify(settled)}\n`);
-      records.push(settled);
-      continue;
-    }
+    if (await settleRecord({ ...record, sessionId: record.sessionId })) continue;
     console.log(
       `${record.caseId} ${record.arm} #${record.trial}: chat ${record.sessionId} is not settled (it may still be working)`,
     );
@@ -891,6 +896,20 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
         console.log(
           `[${finished}/${total}] ${record.caseId} ${record.arm} #${record.trial}: ${result} ${record.chatUrl ?? record.error ?? ""}`,
         );
+        // A chat that did not settle may still be working or stopping its
+        // commands: this worker keeps its slot and tries again, so a new
+        // chat never runs beside it, budget or not.
+        if (!record.settled && record.sessionId !== null) {
+          let settled = false;
+          for (let round = 0; round < SETTLE_ROUNDS && !settled; round += 1) {
+            settled = await settleRecord({ ...record, sessionId: record.sessionId });
+          }
+          spent = spentMicros(records);
+          if (!settled) {
+            stopped ??= `because chat ${record.sessionId} (${record.caseId} ${record.arm} #${record.trial}) is not settled (it may still be working or stopping commands); resume later`;
+            return;
+          }
+        }
       } finally {
         // An unknown outcome wakes the next create only after its record.
         ticket?.leave("unknown");

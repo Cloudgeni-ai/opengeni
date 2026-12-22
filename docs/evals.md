@@ -159,7 +159,10 @@ attempt whose result line was cut is open again and replayed with its key.
   terminal event, which can come after a cancel is accepted. A chat that does not stop
   within a few polls, a history that cannot be read in full, a deleted chat
   and a create whose answer was lost all leave the attempt unsettled; an
-  unread charge is never counted as zero. Resume settles every such chat
+  unread charge is never counted as zero. The worker that ran a trial whose
+  chat did not settle keeps its slot and tries again for a while, so a new
+  chat never runs beside one still working or stopping its commands, budget
+  or not; if the chat still does not settle, the run stops there. Resume settles every such chat
   before starting anything; a harness error whose chat still cannot be
   settled is not retried that time. A trial that failed while being watched
   still keeps the history read when its chat was settled, now or on resume,
