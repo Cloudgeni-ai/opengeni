@@ -43,7 +43,7 @@ represent large histories.
   measured startup receipts keep their separate measurement boundary.
   Absorbed observations keep their delivery barrier: concurrent later appends
   and the background drain wait for the absorbing checkpoint to settle.
-- A durable immediate append returns after publication and heartbeat, without
+- A durable immediate append returns after publication, without
   scheduling an additional zero-delay timer. Database/network I/O already yields
   to the event loop; the timer contributed about 1.09 ms per measured step.
 

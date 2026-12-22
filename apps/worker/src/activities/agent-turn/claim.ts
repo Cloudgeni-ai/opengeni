@@ -918,13 +918,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     if (inputs.length > 0) {
       turnLifecycleMetricsFor(observability).progress({ attemptId: input.attemptId });
     }
-    if (!eventing.heartbeatsReleased) {
-      activityContext?.heartbeat({
-        ...heartbeatDetails,
-        phase: "events_published",
-        producerSeq,
-      });
-    }
     // The durable append and fan-out above already yielded to I/O. Returning
     // their acknowledgement needs no additional event-loop timer.
     return appended;
@@ -1049,13 +1042,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         input.sessionId,
         { turnId: attempt.turnId!, turnGeneration: attempt.executionGeneration },
       );
-    }
-    if (!eventing.heartbeatsReleased) {
-      activityContext?.heartbeat({
-        ...heartbeatDetails,
-        phase: "events_published",
-        producerSeq,
-      });
     }
     return true;
   };

@@ -348,10 +348,10 @@ test("a claim past its deadline that then fails heartbeats again while it settle
       () => activities.runAgentTurn(turnInput(ctx, crypto.randomUUID())).catch(() => undefined),
     );
     expect(scripted.calls).toBe(0);
-    // After the stalled claim throws: its own heartbeat restarts for failure
-    // settlement, then cleanup takes over with its own.
+    // After the stalled claim throws, the turn's one heartbeat starts again for
+    // failure settlement and carries on through cleanup.
     const failedAt = admissionStartedAt + 2_400;
-    expect(heartbeatTimersStartedAt.filter((at) => at >= failedAt - 50).length).toBe(2);
+    expect(heartbeatTimersStartedAt.filter((at) => at >= failedAt - 50).length).toBe(1);
   } finally {
     intervals.mockRestore();
   }
