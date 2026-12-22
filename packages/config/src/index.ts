@@ -4177,6 +4177,12 @@ export type VoiceInputPricingIssue = {
   env: string;
   reason: "malformed" | "unpriced";
   message: string;
+  /**
+   * True when no voice setting of this provider is set and it only inherited
+   * the turn model's deployment: voice input was never configured, which is
+   * not an operator error.
+   */
+  inherited: boolean;
 };
 
 /**
@@ -4196,6 +4202,7 @@ function voiceInputProviderPricing(
   env: string,
   raw: string | undefined,
   model: string,
+  inherited = false,
 ): { usable: true; pricing: VoiceInputPricing | null } | { usable: false } {
   const resolved = safeResolveVoiceInputPricing(raw, model, env);
   if (!resolved.ok) {
@@ -4204,6 +4211,7 @@ function voiceInputProviderPricing(
       env,
       reason: "malformed",
       message: resolved.error,
+      inherited,
     });
     return { usable: false };
   }
@@ -4214,6 +4222,7 @@ function voiceInputProviderPricing(
       env,
       reason: "unpriced",
       message: `${env} is required: credit billing is active and model "${model}" has no built-in voice price`,
+      inherited,
     });
     return { usable: false };
   }
@@ -4319,6 +4328,13 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
         "2025-04-01-preview";
       const apiKey = settings.voiceInputAzureApiKey ?? settings.azureOpenaiApiKey ?? null;
       const adToken = settings.voiceInputAzureAdToken ?? settings.azureOpenaiAdToken ?? null;
+      // No voice-specific Azure connection: endpoint, deployment and sign-in
+      // all come from the turn model's Azure settings.
+      const noVoiceAzureConnection =
+        !settings.voiceInputAzureEndpoint &&
+        !settings.voiceInputAzureDeployment &&
+        !settings.voiceInputAzureApiKey &&
+        !settings.voiceInputAzureAdToken;
       // Without a key or a fixed token, the deployment's own Microsoft Entra
       // identity signs in to a speech deployment named for voice input, as it
       // does for the recordings' Speech account.
@@ -4336,13 +4352,7 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
       }
       // When turn provider is OpenAI-only and no voice-specific Azure settings
       // were provided, skip ambient Azure leftovers.
-      if (
-        settings.openaiProvider !== "azure" &&
-        !settings.voiceInputAzureEndpoint &&
-        !settings.voiceInputAzureDeployment &&
-        !settings.voiceInputAzureApiKey &&
-        !settings.voiceInputAzureAdToken
-      ) {
+      if (settings.openaiProvider !== "azure" && noVoiceAzureConnection) {
         continue;
       }
       const model = settings.voiceInputAzureModel ?? deployment;
@@ -4353,6 +4363,10 @@ function voiceInputProviderRegistryWithIssues(settings: Settings): {
         "OPENGENI_VOICE_INPUT_AZURE_PRICING_JSON",
         settings.voiceInputAzurePricingJson,
         model,
+        // Only the turn model's Azure settings: voice was never set up here.
+        noVoiceAzureConnection &&
+          !settings.voiceInputAzureModel &&
+          !settings.voiceInputAzurePricingJson,
       );
       if (!priced.usable) continue;
       const pricing = priced.pricing;
@@ -13678,9 +13692,17 @@ export function resolveModelProviderForTurn(
  * The requested model cannot start new work: it is retired from new selection
  * or absent from the configured catalog. Callers that own a durable refusal
  * (for example a scheduled occurrence) record it instead of failing blindly.
+ * `code` is the stable `turn.failed` code for a turn refused this way; the
+ * message text is unchanged, as clients still recognise it.
  */
 export class TurnExecutionPolicyModelUnavailableError extends Error {
-  constructor(message: string) {
+  readonly code = "model_unavailable";
+
+  constructor(
+    message: string,
+    /** The refused model, for attribution only (never shown). */
+    readonly modelId?: string,
+  ) {
     super(message);
     this.name = "TurnExecutionPolicyModelUnavailableError";
   }
@@ -13700,12 +13722,14 @@ export function resolveTurnExecutionPolicyV1(
   if (!isModelAvailableForNewSelection(catalogSettings, productModelId)) {
     throw new TurnExecutionPolicyModelUnavailableError(
       "Turn execution policy model is retired from new selection",
+      input.modelId,
     );
   }
   const resolved = resolveModelProvider(catalogSettings, productModelId);
   if (!resolved) {
     throw new TurnExecutionPolicyModelUnavailableError(
       "Turn execution policy model is not present in the configured catalog",
+      input.modelId,
     );
   }
   if (
@@ -13763,11 +13787,20 @@ export function assertTurnServingPolicyMatchesConfigV1(
   const { policy } = TurnServingPolicyV1.parse(revision);
   // Verify the SERVING definition and mapped level, never compare with the
   // accepted model or mutate that immutable admission/authority snapshot.
-  return assertTurnExecutionPolicyMatchesConfigV1(settings, policy, {
-    modelId: policy.productModelId,
-    reasoningEffort: policy.reasoningEffort,
-    latencyMode: policy.latencyMode,
-  });
+  try {
+    return assertTurnExecutionPolicyMatchesConfigV1(settings, policy, {
+      modelId: policy.productModelId,
+      reasoningEffort: policy.reasoningEffort,
+      latencyMode: policy.latencyMode,
+    });
+  } catch (error) {
+    // A missing failover model is not the chat's model leaving the catalog:
+    // keep it the plain error, not a `model_unavailable` refusal.
+    if (error instanceof TurnExecutionPolicyModelUnavailableError) {
+      throw new Error(error.message, { cause: error });
+    }
+    throw error;
+  }
 }
 
 /** Bind an accepted snapshot to the current definition and exact turn row.
@@ -13807,16 +13840,21 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
       "Turn execution policy does not match the accepted turn model/reasoning/latency",
     );
   }
+  const executable = resolveModelProvider(catalogSettings, parsed.productModelId);
+  if (!executable) {
+    throw new TurnExecutionPolicyModelUnavailableError(
+      "Turn execution policy model is no longer configured",
+      parsed.productModelId,
+    );
+  }
+  // After the model check: a removed model runs only the standard mode, which
+  // would otherwise misreport its removal as an unrunnable latency mode.
   assertLatencyModeRunnable(catalogSettings, parsed.productModelId, parsed.latencyMode);
   if (
     parsed.requestedModelId !== null &&
     !isAcceptedProductModel(canonicalizeConfiguredModelId(catalogSettings, parsed.requestedModelId))
   ) {
     throw new Error("Turn execution policy requested model does not match its product model");
-  }
-  const executable = resolveModelProvider(catalogSettings, parsed.productModelId);
-  if (!executable) {
-    throw new Error("Turn execution policy model is no longer configured");
   }
   // The definition the policy froze, in the policy's own id form.
   const resolved = claudeForms

@@ -35,7 +35,7 @@ import {
   goalActivity,
   sessionPeekActivity,
   turnActivityForTaskQueue,
-  workflowFailureMessage,
+  workflowTurnFailure,
 } from "./activities";
 
 /**
@@ -1445,7 +1445,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         ...(admissionFence && admissionWakeRevision !== undefined ? { admissionWakeRevision } : {}),
         ...(postClaimDatabaseRecovery ? { postClaimDatabaseRecovery } : {}),
         trigger,
-        error: workflowFailureMessage(outcome.error),
+        ...workflowTurnFailure(outcome.error),
       });
       // An unclaimed or recovering attempt leaves recoverable work: wait, then
       // re-read durable state. Neither path replays model or tool side effects
