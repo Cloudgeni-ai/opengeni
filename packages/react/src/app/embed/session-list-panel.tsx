@@ -179,6 +179,8 @@ function useOpenSession(
       mergeSessionDetailReadProjection(current, data.session, authority, data.generation, accepted),
     );
   }, [authority, data]);
+  // Opening it again starts from a new read, not from what it was when it closed.
+  useEffect(() => () => setSession(null), [sessionId]);
   const seen = useRef(hint);
   useEffect(() => {
     if (seen.current === hint) return;

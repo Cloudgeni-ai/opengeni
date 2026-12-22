@@ -1,6 +1,6 @@
 // The standard chat list beside a host's own conversation: the real panel over
 // the real browser client, with only the API behind `fetch` scripted.
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, jest, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
@@ -25,6 +25,7 @@ document.hasFocus = () => inFront;
 afterEach(async () => {
   await view?.unmount();
   view = null;
+  jest.useRealTimers();
   inFront = true;
   localStorage.clear();
 });
@@ -221,6 +222,7 @@ describe("the open chat", () => {
   });
 
   test("is read again when it is opened again, and stays unread when marked so", async () => {
+    jest.useFakeTimers();
     const api = createSessionListApi();
     const receipts = () =>
       api.bodies.filter((entry) => entry.route.endsWith("/attention") && !entry.body.unread);
@@ -242,6 +244,18 @@ describe("the open chat", () => {
     await settle(30);
     expect(api.chat(LIST_CHATS.old)!.unread).toBe(true);
     expect(receipts()).toHaveLength(before);
+  });
+
+  test("is read again when another tab marked it unread while it was closed here", async () => {
+    const api = createSessionListApi();
+    const receipts = () => api.bodies.filter((entry) => entry.route.endsWith("/attention"));
+    const panel = await mountPanel(api, { sessionId: LIST_CHATS.old });
+    await panel.rerender({ sessionId: null });
+    expect(receipts()).toHaveLength(0);
+    api.update(LIST_CHATS.old, { unread: true });
+    await panel.rerender({ sessionId: LIST_CHATS.old });
+    expect(receipts()).toHaveLength(1);
+    expect(api.chat(LIST_CHATS.old)!.unread).toBe(false);
   });
 
   test("a failed receipt is sent once more, then again when the page is back in front", async () => {
@@ -442,6 +456,7 @@ describe("a proxy that allows fewer routes", () => {
   });
 
   test("a failed look at who is asking is repeated; a refused one is not", async () => {
+    jest.useFakeTimers();
     let failing = true;
     const access = "GET /v1/access/me";
     const api = createSessionListApi({ fail: (request) => failing && request === access });
@@ -449,13 +464,14 @@ describe("a proxy that allows fewer routes", () => {
     expect(row(LIST_CHATS.old)).not.toBeNull();
     expect(rowMenu(LIST_CHATS.old)).not.toContain("Archive");
     failing = false;
-    await settle(100);
+    await flush(2_000);
+    await settle();
     expect(rowMenu(LIST_CHATS.old)).toContain("Archive");
     await view!.unmount();
 
     const refused = createSessionListApi({ refuse: (request) => request === access });
     await mountPanel(refused);
-    await settle(100);
+    await flush(60_000);
     expect(refused.requests.filter((request) => request === access)).toHaveLength(1);
     expect(rowMenu(LIST_CHATS.old)).not.toContain("Archive");
   });
