@@ -23,7 +23,11 @@ import { callClockMetadata, realtimeEntryCallClockMs } from "../session-realtime
 import { renderRealtimeAgentInboxContext } from "../session-realtime-mirror";
 import { endSessionUnattendedDefaultInTransaction } from "../session-unattended";
 import { type EntryRow, SESSION_REALTIME_LEDGER_MAX_OUTBOUND, boundedPayload } from "./rows";
-import type { SessionRealtimeInboundEntryInput, SyncSessionRealtimeLedgerInput } from "./types";
+import type {
+  SessionRealtimeDelegationAdmission,
+  SessionRealtimeInboundEntryInput,
+  SyncSessionRealtimeLedgerInput,
+} from "./types";
 
 const SESSION_REALTIME_SOURCE_EVENT_IDS_MAX = 64;
 
@@ -127,7 +131,7 @@ export async function delegationModelContextMatches(
   return turn?.modelContext === modelContext;
 }
 
-export async function appendInvalidDelegationFailure(
+export async function appendDelegationFailure(
   db: Database,
   input: Pick<
     SyncSessionRealtimeLedgerInput,
@@ -135,7 +139,7 @@ export async function appendInvalidDelegationFailure(
   >,
   accountId: string,
   incoming: SessionRealtimeInboundEntryInput,
-  failure: NonNullable<ReturnType<typeof delegationCallFailure>>,
+  failure: { code: string; message: string },
   sequence: number,
   now: Date,
 ): Promise<void> {
@@ -177,6 +181,7 @@ export async function admitRealtimeDelegationInTransaction(
   incoming: SessionRealtimeInboundEntryInput,
   entryId: string,
   modelContext: string | null,
+  admission: Exclude<SessionRealtimeDelegationAdmission, { refusal: string }> | undefined,
 ): Promise<{ turnId: string; eventIds: string[]; wakeRevision: number }> {
   const [session] = await db
     .select()
@@ -243,9 +248,24 @@ export async function admitRealtimeDelegationInTransaction(
     },
     mirrorToRealtime: false,
     resources: [],
-    model: policy.model,
-    reasoningEffort: ReasoningEffort.parse(policy.reasoningEffort),
-    latencyMode: LatencyMode.parse(policy.latencyMode),
+    model: admission?.selection.model ?? policy.model,
+    reasoningEffort:
+      admission?.selection.reasoningEffort ?? ReasoningEffort.parse(policy.reasoningEffort),
+    latencyMode: admission?.selection.latencyMode ?? LatencyMode.parse(policy.latencyMode),
+    ...(admission
+      ? {
+          turnExecutionPolicy: admission.turnExecutionPolicy,
+          // Admitted against the run limit, so it counts toward it.
+          recordAgentRunUsage: true,
+          billingOrigin: admission.billingOrigin,
+          ...(admission.beforeFreshPromptCommit
+            ? { beforeFreshPromptCommit: admission.beforeFreshPromptCommit }
+            : {}),
+          ...(admission.captureTurnAuthority
+            ? { captureTurnAuthority: admission.captureTurnAuthority }
+            : {}),
+        }
+      : {}),
     reasoningEffortFallback: ReasoningEffort.parse(session.reasoningEffort),
     turnMetadata: {
       realtimeDelegation: {
@@ -296,7 +316,8 @@ const REALTIME_DELEGATION_WORKING_TURN_STATUSES = [
  * Admitting it as a Steer would supersede that turn before it could answer;
  * a voice that heard nothing back then delegated the same words again, and
  * the work restarted each time. Exact equality only: different words, new
- * speech, another model context or finished work admit a new turn as before.
+ * speech, another model context, another picked model, effort or speed, or
+ * finished work admit a new turn as before.
  */
 export async function repeatedRealtimeDelegationTurnId(
   db: Database,
@@ -304,6 +325,7 @@ export async function repeatedRealtimeDelegationTurnId(
   incoming: SessionRealtimeInboundEntryInput,
   modelContext: string | null,
   sequence: number,
+  selection: SessionRealtimeDelegationAdmission["selection"] | undefined,
 ): Promise<{ turnId: string; callId: string } | null> {
   const inputTranscript = incoming.payload?.inputTranscript;
   if (typeof inputTranscript !== "string" || inputTranscript.trim().length === 0) return null;
@@ -346,7 +368,13 @@ export async function repeatedRealtimeDelegationTurnId(
   // Locked: settlement updates this row before it routes the turn's result
   // through its call, so the result reaches whichever call holds the link.
   const [turn] = await db
-    .select({ status: schema.sessionTurns.status, modelContext: schema.sessionTurns.modelContext })
+    .select({
+      status: schema.sessionTurns.status,
+      modelContext: schema.sessionTurns.modelContext,
+      model: schema.sessionTurns.model,
+      reasoningEffort: schema.sessionTurns.reasoningEffort,
+      latencyMode: schema.sessionTurns.latencyMode,
+    })
     .from(schema.sessionTurns)
     .where(
       and(
@@ -360,6 +388,10 @@ export async function repeatedRealtimeDelegationTurnId(
   if (
     !turn ||
     turn.modelContext !== modelContext ||
+    (selection &&
+      (turn.model !== selection.model ||
+        turn.reasoningEffort !== selection.reasoningEffort ||
+        turn.latencyMode !== selection.latencyMode)) ||
     !(REALTIME_DELEGATION_WORKING_TURN_STATUSES as readonly string[]).includes(turn.status)
   ) {
     return null;

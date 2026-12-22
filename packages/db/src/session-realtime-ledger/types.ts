@@ -1,4 +1,11 @@
-import type { SessionRealtimeMode } from "@opengeni/contracts";
+import type {
+  BillingOrigin,
+  LatencyMode,
+  ReasoningEffort,
+  SessionRealtimeMode,
+  TurnExecutionPolicyV1,
+} from "@opengeni/contracts";
+import type { submitHumanPromptInTransaction } from "../session-queue-commands/submit-prompt";
 import type { AssertSessionRealtimeOwnerInput } from "../session-realtime";
 
 export type SessionRealtimeConnectionState =
@@ -155,7 +162,40 @@ export type SyncSessionRealtimeLedgerResult = {
   workflowWakeRevision: number | null;
 };
 
+/**
+ * What the caller's settings and access decided for the delegations of one
+ * sync, as a typed message is decided before its own transaction. `selection`
+ * is what the person has picked for their next message in this chat.
+ */
+export type SessionRealtimeDelegationAdmission = {
+  selection: { model: string; reasoningEffort: ReasoningEffort; latencyMode: LatencyMode };
+} & (
+  | { refusal: string }
+  | ({
+      turnExecutionPolicy: TurnExecutionPolicyV1;
+      billingOrigin: BillingOrigin;
+    } & Pick<
+      Parameters<typeof submitHumanPromptInTransaction>[1],
+      "beforeFreshPromptCommit" | "captureTurnAuthority"
+    >)
+);
+
+/**
+ * Thrown by an admission's own transaction checks to refuse one delegation.
+ * The delegation is undone and the voice is told `message`, or a neutral text
+ * where it may not name the model; any other error
+ * fails the sync, which the client retries.
+ */
+export class SessionRealtimeDelegationRefusedError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SessionRealtimeDelegationRefusedError";
+  }
+}
+
 export type SyncSessionRealtimeLedgerHooks = {
+  /** Absent for low-level callers: delegations then run on the chat's settings. */
+  delegationAdmission?: SessionRealtimeDelegationAdmission | undefined;
   /** Test-only failure injection after both durable admission rows exist. */
   afterDelegationAdmission?:
     | ((admission: { entryId: string; turnId: string }) => void | Promise<void>)
