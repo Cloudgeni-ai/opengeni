@@ -1,6 +1,6 @@
 import type { SessionEvent } from "@opengeni/contracts";
 import { canonicalizePersistedHistoryItem, omitOutputOnlyHistoryItemFields } from "@opengeni/codex";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./database";
 import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
@@ -354,6 +354,27 @@ async function callIdsStillAwaitingApproval(
 }
 
 /**
+ * Order one turn's pending calls as the model made them. All calls of a
+ * response commit in one transaction and so share `created_at`; their created
+ * events commit with them, in the model's order. A call without a created
+ * event is registered in its own transaction, so its time already places it.
+ */
+export function pendingToolCallModelOrder(): SQL[] {
+  const pending = schema.sessionPendingToolCalls;
+  // The length bound lets this use the partial session_events_tool_call_page_idx.
+  const createdSequence = sql`(
+    select min(created.sequence) from ${schema.sessionEvents} created
+    where created.workspace_id = ${pending.workspaceId}
+      and created.session_id = ${pending.sessionId}
+      and created.turn_id = ${pending.turnId}
+      and created.tool_call_id = ${pending.callId}
+      and created.type = 'agent.toolCall.created'
+      and octet_length(created.tool_call_id) <= 2048
+  )`;
+  return [asc(pending.createdAt), asc(createdSequence), asc(pending.id)];
+}
+
+/**
  * Close raw tool calls for a logical turn while its owning session/turn locks
  * are held. Recoverable transitions preserve interruption rows because those
  * rows are the exact open-suffix resume authority for a replacement attempt;
@@ -378,7 +399,7 @@ export async function closePendingSessionToolCallsInTransaction(
         eq(schema.sessionPendingToolCalls.turnId, input.turnId),
       ),
     )
-    .orderBy(asc(schema.sessionPendingToolCalls.createdAt), asc(schema.sessionPendingToolCalls.id))
+    .orderBy(...pendingToolCallModelOrder())
     .for("update");
   const pending = pendingRows
     .filter((row) => !(input.preserveInterruptionRows && row.interruptionKind !== null))
