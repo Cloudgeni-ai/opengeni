@@ -134,4 +134,5 @@ the toolchain fence. A file's weight is its own process time from bun's `Ran`
 line in Batch CI unit shard logs, lower median across the listed runs; a killed
 file has no `Ran` line and is never counted. Each shard log prints
 `[unit-shard] planning:` with the mode in use. Refresh it from recent Batch CI
-runs with `bun scripts/ci/unit-shard-profile.ts <runId>[:<attempt>] ...`.
+runs with `bun scripts/ci/unit-shard-profile.ts <runId>[:<attempt>] ...`. A
+shard starts its parallel files longest first, and the packing counts on it.
