@@ -376,6 +376,8 @@ export type PreClaimFailureDetail = {
     | "initiator_membership_required"
     | "personal_resource_grant_required";
   retryPolicy?: "explicit_recheck";
+  /** `blocked`: the queued turns the refused claim tried to start. */
+  turnIds?: string[];
   /** Class name of the underlying error (never its message), for
    * `claim_invariant` and `contract_skew`. */
   errorClass?: string;

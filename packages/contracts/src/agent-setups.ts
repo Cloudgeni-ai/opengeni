@@ -7,7 +7,7 @@ import {
   AgentRepositoryInput,
   AgentToolPermissionRule,
 } from "./agents";
-import type { CreateScheduledTaskRequest } from "./index";
+import type { CreateScheduledTaskRequest } from "./scheduled-tasks/requests";
 import { AgentSetupPosts } from "./ready-made-setup";
 
 /** What a client passes to create a trigger, as `createScheduledTask` accepts it. */

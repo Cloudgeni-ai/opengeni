@@ -98,14 +98,25 @@ export async function resolveRealtimeDelegationAdmission(
       initiator: { kind: "subject", subjectId },
     });
     await promptModel.requireFunding(initiatingHumanSubjectId);
+    // That check counted one run, before the transaction. One sync can accept
+    // several delegations, so each later one is checked again inside it, where
+    // the runs accepted before it are visible, as a typed message's check sees
+    // the messages sent before it.
+    let accepted = 0;
     return {
       selection,
       turnExecutionPolicy,
       billingOrigin,
       captureTurnAuthority: async (tx, turnId) => {
         await input.captureTurnAuthority?.(tx, turnId);
+        const afterOtherAcceptedWork = accepted++ > 0;
         await refusing(() =>
-          promptModel.requireAcceptedFunding(tx, { sessionId, turnId }, initiatingHumanSubjectId),
+          promptModel.requireAcceptedFunding(
+            tx,
+            { sessionId, turnId },
+            initiatingHumanSubjectId,
+            afterOtherAcceptedWork,
+          ),
         );
       },
       ...(model !== session.model && isWorkspaceCustomModelId(settings, model)

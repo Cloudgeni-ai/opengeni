@@ -30,7 +30,7 @@ import {
   withBillingCreditDeliveryAuthority,
   unusualCreditSpend,
 } from "../src/billing-credit-notifications";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 import { executeMigrationFile, parseBatchedBackfillMigration } from "../src/migrate";
 import {
   loadRuntimePostureBaseline,

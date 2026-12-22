@@ -12,7 +12,7 @@ import {
   withRlsContext,
   type DbClient,
 } from "../src";
-import { lockSessionEventWriteRows } from "../src/session-control";
+import { lockSessionEventWriteRows } from "../src/session-control/write-lock";
 
 let shared: SharedTestDatabase | null = null;
 let lifecycle: DbClient;

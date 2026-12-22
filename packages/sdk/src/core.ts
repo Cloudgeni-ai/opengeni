@@ -17,11 +17,8 @@ export type {
 } from "@opengeni/contracts";
 /** Backward-compatible non-artifact client surface. */
 export { OpenGeniDocumentAuthorityClient as OpenGeniCoreClient } from "./document-authority-client";
-export {
-  OpenGeniToolCallError,
-  OpenGeniToolReapprovalRequiredError,
-  OpenGeniToolsClient,
-} from "./tools";
+export { OpenGeniToolsClient } from "./tools";
+export { OpenGeniToolCallError, OpenGeniToolReapprovalRequiredError } from "./tool-readiness";
 export type {
   OpenGeniGeneratedTools,
   OpenGeniDynamicToolNode,

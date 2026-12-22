@@ -7,7 +7,7 @@ const source = (path: string) => readFileSync(resolve(repoRoot, path), "utf8");
 
 const workspaceArtifacts = source("packages/db/src/workspace-artifacts.ts");
 const sessionSchema = source("packages/db/src/schema/session-turns.ts");
-const authorizationContracts = source("packages/contracts/src/index.ts");
+const authorizationContracts = source("packages/contracts/src/sessions/authorization.ts");
 const migrationBaseline = readdirSync(resolve(repoRoot, "packages/db/drizzle"))
   .filter((name) => name.startsWith("0977_baseline_"))
   .map((name) => source(`packages/db/drizzle/${name}`))

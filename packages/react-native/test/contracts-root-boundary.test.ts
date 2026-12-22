@@ -104,7 +104,7 @@ function sourceFiles(directory: string): string[] {
 
 describe("@opengeni/contracts root boundary", () => {
   test("the walk sees an import of the root module", () => {
-    const graph = runtimeGraph([join(contractsRoot, "src/workspace-integrations.ts")]);
+    const graph = runtimeGraph([join(contractsRoot, "src/child-lifecycle-notice-protocol.ts")]);
     expect(graph.has(contractsIndex)).toBe(true);
   });
 
@@ -125,5 +125,11 @@ describe("@opengeni/contracts root boundary", () => {
     expect(graph.size).toBeGreaterThan(100);
     expect([...graph.keys()].some((file) => file.endsWith(".ios.tsx"))).toBe(true);
     expect(graph.has(contractsIndex) ? importChain(graph, contractsIndex) : null).toBeNull();
+    // The schemas live in modules of their own, so they can also arrive without the root.
+    const size = (files: string[]) =>
+      files.reduce((total, file) => total + readFileSync(file, "utf8").length, 0);
+    const contractsSource = join(contractsRoot, "src");
+    const loaded = [...graph.keys()].filter((file) => file.startsWith(contractsSource));
+    expect(size(loaded) / size(sourceFiles(contractsSource))).toBeLessThan(0.25);
   });
 });

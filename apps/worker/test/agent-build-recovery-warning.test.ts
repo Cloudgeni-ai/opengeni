@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { moduleSource } from "@opengeni/testing/module-source";
 import { parseSync, type Node } from "oxc-parser";
 
 test("every agent reconstruction reads durable recovery truth before building inference instructions", () => {
@@ -62,10 +63,7 @@ test("both worker claim and same-attempt attachment opt into the warning-aware m
   expect(warning).toContain("getSandboxRecoveryDiscontinuity");
   expect(warning).toContain("await readDiscontinuity(");
   expect(warning).toContain("[session.instructions, filesystemDiscontinuity]");
-  const database = readFileSync(
-    new URL("../../../packages/db/src/database.ts", import.meta.url),
-    "utf8",
-  );
+  const database = moduleSource("packages/db/src/database");
   expect(database).not.toContain("filesystem_discontinuity_protocol_v1");
 });
 

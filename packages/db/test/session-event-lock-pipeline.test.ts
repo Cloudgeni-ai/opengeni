@@ -9,7 +9,7 @@ import {
   createSession,
   withWorkspaceRls,
 } from "../src/index";
-import { lockSessionEventWriteRows } from "../src/session-control";
+import { lockSessionEventWriteRows } from "../src/session-control/write-lock";
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
 
 let shared: SharedTestDatabase;

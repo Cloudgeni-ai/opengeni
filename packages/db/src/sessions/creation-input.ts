@@ -28,10 +28,8 @@ import type {
 } from "@opengeni/contracts";
 import type { CodeSearchDeploymentPolicy } from "@opengeni/contracts/code-search";
 import type { Database } from "../database";
-import {
-  type SessionCommandActor,
-  assertAgentCommandAuthorityInTransaction,
-} from "../session-control";
+import { type SessionCommandActor } from "../session-control/types";
+import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
 import {
   type FrozenTurnInitiator,
   UNATTRIBUTED_LEGACY_INITIATOR,

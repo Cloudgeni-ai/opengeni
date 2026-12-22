@@ -39,7 +39,7 @@ import {
   backgroundCommandActivityForSessions,
   getSessionBackgroundCommand,
   listSessionBackgroundCommands,
-} from "../../../packages/db/src/session-background-commands";
+} from "../../../packages/db/src/session-background-commands/commands";
 import { getSettings, type Settings, admitSandboxCreate } from "@opengeni/config";
 import {
   acquireLease,
