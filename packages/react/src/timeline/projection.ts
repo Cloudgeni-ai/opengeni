@@ -264,6 +264,9 @@ export function buildTimeline(
   // Messages drawn from streamed text that no completion has settled yet. A
   // Steer that cuts the answer short leaves its unfinished text here.
   const unsettledStreamedMessages = new Set<AgentMessageItem>();
+  // Each turn's latest text streamed without a message id. Some models name a
+  // message only when it completes.
+  const unidentifiedStreamedMessages = new Map<string | null, AgentMessageItem>();
   // Steer bubbles drawn while a turn still ran, with that turn. The turn's
   // answer was written before them, so its handover keeps that answer above
   // them. A Steer accepted while no turn ran starts its own turn: everything
@@ -947,6 +950,7 @@ export function buildTimeline(
         items.push(item);
         unsettledStreamedMessages.add(item);
         if (messageKey) identifiedMessages.set(messageKey, item);
+        else unidentifiedStreamedMessages.set(turnId, item);
         rememberAgentResponse(turnId, item, false);
         break;
       }
@@ -957,6 +961,18 @@ export function buildTimeline(
         const messageId = stringValue(payload.messageId);
         const messageKey = messageId ? JSON.stringify([turnId, messageId]) : null;
         const phase = assistantMessagePhase(payload.phase);
+        // A completion that names its message for the first time settles the
+        // unnamed text it continues; otherwise the answer would show twice.
+        const unidentified = unidentifiedStreamedMessages.get(turnId);
+        if (
+          messageKey &&
+          !identifiedMessages.has(messageKey) &&
+          unidentified &&
+          unsettledStreamedMessages.has(unidentified) &&
+          text.startsWith(unidentified.text)
+        ) {
+          identifiedMessages.set(messageKey, unidentified);
+        }
         // Reconcile the most recent same-turn agent message — even when
         // activity (tool calls, reasoning) landed after its deltas — so the
         // completed text never duplicates the streamed one.
