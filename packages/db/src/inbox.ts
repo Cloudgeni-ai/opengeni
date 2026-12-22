@@ -365,19 +365,6 @@ export async function getInboxTidyPolicy(
   return row?.policy ?? "own_sessions";
 }
 
-export async function setInboxTidyPolicy(
-  db: Database,
-  input: { accountId: string; subjectId: string; policy: InboxTidyPolicyValue },
-): Promise<InboxTidyPolicyValue> {
-  const [row] = await rawRows<{ policy: InboxTidyPolicyValue }>(
-    db,
-    sql`select opengeni_private.set_inbox_settings_v1(
-      ${input.accountId}::uuid, ${input.subjectId}::text, ${input.policy}::text
-    ) as policy`,
-  );
-  return row?.policy ?? input.policy;
-}
-
 export type InboxSettingsValue = {
   tidyPolicy: InboxTidyPolicyValue;
   pausedGoals: boolean;

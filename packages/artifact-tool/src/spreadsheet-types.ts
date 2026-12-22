@@ -1,5 +1,3 @@
-import type { RangeAddress } from "./spreadsheet-address";
-
 export type CellValue = string | number | boolean | Date | null;
 export type FormulaResult = CellValue | FormulaErrorValue;
 export type FormulaErrorValue =
@@ -48,8 +46,6 @@ export type CellData = {
   format: CellFormat;
 };
 
-export type FreezePaneState = { rows: number; columns: number };
-export type MergeRegion = RangeAddress;
 export type DataValidationConfig = { rule: Record<string, unknown> };
 export type ConditionalFormatConfig = Record<string, unknown>;
 

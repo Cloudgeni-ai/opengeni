@@ -32,7 +32,6 @@ export {
   appendPersistentSessionSettings,
   appendWorkspaceMemory,
   appendCodemodeInstructions,
-  appendGenesisTitleDirective,
 } from "./session-instructions";
 export {
   GENESIS_TITLE_DIRECTIVE,

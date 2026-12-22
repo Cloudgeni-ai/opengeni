@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { rawRows, type Database, withRlsContext, withWorkspaceSubjectRls } from "./database";
+import { rawRows, type Database, withWorkspaceSubjectRls } from "./database";
 
 // Native app push storage (0639). Every access goes through the owner-run
 // functions; the application role never reads the tables directly.
@@ -102,40 +102,6 @@ export async function unregisterNativePushDevice(
 ): Promise<void> {
   await db.execute(
     sql`select opengeni_private.unregister_native_push_device_v1(${authSessionId}::text)`,
-  );
-}
-
-/**
- * Push to the person who started a session, on every device that wants
- * `rule`. Runs under the session's workspace RLS context. Returns how many
- * deliveries were queued; repeated `dedupeKey`s are ignored.
- */
-export async function enqueueNativePush(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    rule: NativePushRule;
-    dedupeKey: string;
-    title?: string | null;
-    body: string;
-    eventType?: string;
-  },
-): Promise<number> {
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scoped) => {
-      const [row] = await rawRows<{ queued: number }>(
-        scoped,
-        sql`select opengeni_private.enqueue_native_push_v1(
-          ${input.sessionId}::uuid, ${input.rule}::text, ${input.dedupeKey}::text,
-          ${input.title ?? null}::text, ${input.body}::text, ${input.eventType ?? "agent.notify"}::text
-        ) as queued`,
-      );
-      return row?.queued ?? 0;
-    },
   );
 }
 

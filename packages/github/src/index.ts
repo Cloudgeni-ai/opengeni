@@ -31,7 +31,6 @@ export {
 } from "./installation-tokens";
 export {
   type GitHubAppInstallationSummary,
-  listGitHubAppInstallationSummaries,
   getGitHubAppInstallationSummary,
 } from "./installations";
 export {

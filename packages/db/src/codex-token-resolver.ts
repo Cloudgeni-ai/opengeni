@@ -30,7 +30,6 @@ import {
   type CodexFetch,
   type CodexRateLimitResetCreditsDetails,
   type ResetCreditFetchFailureReason,
-  fetchCodexRateLimitResetCredits,
   fetchCodexUsage,
   normalizeCodexUsage,
   parseIdToken,
@@ -641,39 +640,3 @@ export type CodexRateLimitResetCreditsAccountResult =
       status: number;
       reason: ResetCreditFetchFailureReason | "needs_relogin";
     };
-
-/**
- * Fresh detailed reset-credit inventory for one exact workspace credential.
- * The token is refreshed through the same resolver as usage and never escapes
- * this server-side function. Detailed rows are returned to the route only and
- * are never persisted as redemption authority.
- */
-export async function fetchCodexRateLimitResetCreditsForAccount(
-  db: Database,
-  settings: Settings,
-  workspaceId: string,
-  credentialId: string,
-  deps: CodexAuthDeps,
-  fetchImpl: CodexFetch = fetch,
-): Promise<CodexRateLimitResetCreditsAccountResult> {
-  const resolver = buildCodexTokenResolver(db, settings, workspaceId, credentialId, deps);
-  let token: CodexTokenSnapshot;
-  try {
-    token = await resolver.getToken();
-  } catch (error) {
-    return {
-      ok: false,
-      status: 0,
-      reason: error instanceof CodexReloginRequired ? "needs_relogin" : "network_error",
-    };
-  }
-  return await fetchCodexRateLimitResetCredits(
-    {
-      accessToken: token.accessToken,
-      chatgptAccountId: token.chatgptAccountId,
-      isFedramp: token.isFedramp,
-      clientVersion: CODEX_CLIENT_VERSION,
-    },
-    fetchImpl,
-  );
-}

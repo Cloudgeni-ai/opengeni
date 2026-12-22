@@ -41,15 +41,6 @@ export type ModelCallFactAggregateRow = {
   equivalentCreditCostKnownCalls: number;
 };
 
-export type InsightsDayBucket = {
-  day: string;
-  modelCostMicros: number;
-  warmSeconds: number;
-  inputTokens: number;
-  cachedTokens: number;
-  calls: number;
-};
-
 export type WarmGroupAggregate = {
   groupId: string;
   warmSeconds: number;

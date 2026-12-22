@@ -512,7 +512,7 @@ the separate 131,072-byte prompt-composition bound is unchanged.
 
 | Author | Surface | Limit |
 | --- | --- | --- |
-| Agent | `instruction_policy_save` supplied text and resulting instruction; legacy `remember`/proposal/promotion paths | `WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS` (262,144; agent compatibility export aliases it) |
+| Agent | `instruction_policy_save` supplied text and resulting instruction; legacy `remember`/proposal paths | `WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS` (262,144; agent compatibility export aliases it) |
 | Agent | `remember` lane `preference`, `preference_propose`, `task_note_promote_preference` | `AGENT_AUTHORED_PREFERENCE_CONTENT_MAX_CHARS` (1,200) |
 | Human | Workspace State editor, HTTP/SDK policy routes | `WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS` (262,144) |
 
@@ -524,16 +524,7 @@ cannot grow the stored instruction past the common limit and no path truncates
 content. Rolling migration `0584_agent_instruction_size_parity.sql` updates the
 database check without changing exact edits, authorization, review, CAS,
 operation identity or the activation-preservation fence. Old applications may
-still enforce 600 characters until their binaries are upgraded. Task-note
-promotion is bounded in
-[`packages/db/src/company-brain-governed-writes.ts`](../packages/db/src/company-brain-governed-writes.ts)
-instead, because there the content is the note rather than a request field: a
-note is bounded only by `TASK_NOTE_TEXT_MAX_BYTES` and promotion lands in exactly
-the same destination materialization as a direct proposal, so without a check
-there the note would be a way around the cap. The promotion is rejected rather
-than truncated, before any evidence, claim, or proposal row is written; the note
-bytes stay exact evidence, and a convergent replay of a promotion that was
-already accepted is not re-checked.
+still enforce 600 characters until their binaries are upgraded.
 
 The human limit is deliberately unchanged: somebody editing a charter in the UI
 is making a deliberate, visible choice, and lowering their limit would reject

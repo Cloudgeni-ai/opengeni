@@ -77,7 +77,6 @@ export {
   readMachineMetricsSeries,
 } from "./metrics";
 export {
-  assertPersonalMachineForAttempt,
   resolvePersonalMachineConnectionForAttempt,
   resolvePersonalMachineRouteForAttempt,
   authorizePersonalMachineForAttempt,

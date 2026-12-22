@@ -190,9 +190,6 @@ export function resolveElevenLabsRealtimeLanguage(tag: string): string | null {
   return supported.includes(language) ? language : null;
 }
 
-export type AiGatewayRealtimeModel =
-  (typeof AI_GATEWAY_REALTIME_MODELS)[keyof typeof AI_GATEWAY_REALTIME_MODELS];
-
 export function resolveAiGatewayRealtimeModel(
   modelId: string,
 ): { source: "managed" | "workspace"; upstreamModelId: string } | null {

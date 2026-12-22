@@ -300,46 +300,6 @@ export async function claimSiteRuntimeReservationSweep(
   );
 }
 
-/** Statuses of a session that may still run or queue agent work. */
-const ACTIVE_SESSION_STATUSES = [
-  "queued",
-  "running",
-  "requires_action",
-  "recovering",
-  "waiting_capacity",
-];
-
-/**
- * The Site's conversations whose session may still be working, among those
- * active in the last two days (bounded: at most `limit`, newest first).
- */
-export async function listActiveSiteRuntimeConversations(
-  db: Database,
-  scope: SitePublishingScope,
-  input: {
-    siteId: string;
-    limit: number;
-  },
-): Promise<string[]> {
-  if (!UUID.test(input.siteId)) return [];
-  return await withRlsContext(db, scope, async (tx) =>
-    (
-      await rawRows<{ session_id: string }>(
-        tx,
-        sql`select c.session_id from site_runtime_conversations c
-          join sessions s on s.workspace_id = c.workspace_id and s.id = c.session_id
-          where c.workspace_id = ${scope.workspaceId} and c.site_id = ${input.siteId}
-            and c.updated_at > now() - interval '2 days'
-            and s.status in (${sql.join(
-              ACTIVE_SESSION_STATUSES.map((status) => sql`${status}`),
-              sql`, `,
-            )})
-          order by c.updated_at desc limit ${Math.max(1, Math.min(input.limit, 500))}`,
-      )
-    ).map((row) => row.session_id),
-  );
-}
-
 /** Keyset-paged lifecycle inventory; no viewer transcript or age/count cutoff. */
 export async function listSiteRuntimeCancellationCandidates(
   db: Database,

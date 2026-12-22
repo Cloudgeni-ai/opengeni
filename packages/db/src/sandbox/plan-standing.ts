@@ -2,10 +2,6 @@ import type { SandboxPlanLimit, SandboxPlanLimits } from "@opengeni/config";
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext } from "../database";
 
-/** The organization-wide count definer (1475, granted by 1479). */
-export const ORGANIZATION_WARM_SANDBOX_COUNTS_ROUTINE =
-  "opengeni_private.organization_warm_sandbox_counts_v1(uuid, text, uuid)";
-
 /** The tier of a host-provisioned organization (a configured deployment, an
  * embedding host or the SDK bootstrap); unbounded unless configured. See
  * resolveSandboxPlanTier. */
@@ -102,11 +98,6 @@ export const organizationPurchasedCreditCache = new Map<
   string,
   { at: number; value: Promise<boolean> }
 >();
-
-/** Forget cached purchase facts (tests). */
-export function resetOrganizationPurchasedCreditCache(): void {
-  organizationPurchasedCreditCache.clear();
-}
 
 /** Any positive credit top-up (a purchase, never a grant) in the ledger. Needs
  * the organization's RLS context. */
