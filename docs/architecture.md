@@ -119,10 +119,6 @@ with accepted execution. Existing sessions and accepted executions are not
 rewritten. Knowledge search discovery cards are an execution-time model-result
 projection, never a history rewrite; programmatic results remain complete.
 See [Knowledge discovery](knowledge.md#model-visible-discovery-results).
-The worker’s [Knowledge hints](../apps/worker/src/activities/agent-turn/knowledge-context.ts)
-use selected source labels, attachment and Skill counts, and at most three
-published entry pointers. They share the attempt-fenced turn snapshot transaction.
-See [turn context](run-lifecycle.md#knowledge-hints).
 After a worker claims a turn, its session RLS actor carries the canonical
 authority projection's root into preparation and execution. This lets a guest's
 worker read its own frozen attempt policies without a human identity or a
