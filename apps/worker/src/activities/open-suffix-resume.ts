@@ -21,6 +21,7 @@ import {
   type OpenSuffixPendingToolCall,
 } from "@opengeni/db";
 import {
+  failedToolCallEventOutput,
   functionCallResultItem,
   invokePreparedAgentTool,
   mcpElicitationApproval,
@@ -29,6 +30,7 @@ import {
   sanitizeHistoryItemsForModel,
   type McpInputAnswer,
   type McpInputRequest,
+  type PreparedAgentToolResult,
 } from "@opengeni/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
@@ -315,6 +317,8 @@ function memberResult(input: {
   callId: string;
   name: string;
   output: unknown;
+  /** The event's own form of the output, when it differs from the model's. */
+  eventOutput?: unknown;
   resultItem?: Record<string, unknown>;
 }): { resultItem: Record<string, unknown>; eventOutput: unknown } {
   return {
@@ -325,7 +329,7 @@ function memberResult(input: {
         name: input.name,
         output: input.output,
       }),
-    eventOutput: input.output,
+    eventOutput: Object.hasOwn(input, "eventOutput") ? input.eventOutput : input.output,
   };
 }
 
@@ -430,19 +434,20 @@ export async function resultItemForOpenSuffixMember(input: {
   }
   const invoke = async (
     mcpInputAnswer?: McpInputAnswer,
-  ): Promise<{ output: unknown } | { asked: McpInputRequest }> => {
+  ): Promise<PreparedAgentToolResult | { asked: McpInputRequest }> => {
     try {
-      const output = await invokePreparedAgentTool({
+      const result = await invokePreparedAgentTool({
         agent: input.agent,
         toolName: name,
         argumentsJson: argumentsJsonFromCallItem(input.row.callItem),
         callId: input.row.callId,
         ...(mcpInputAnswer ? { mcpInputAnswer } : {}),
       });
-      const askedAgain = mcpInputRequestOf(output);
-      return askedAgain ? { asked: askedAgain } : { output };
+      const askedAgain = mcpInputRequestOf(result.output);
+      return askedAgain ? { asked: askedAgain } : result;
     } catch (error) {
-      return { output: errorMessage(error) };
+      const output = errorMessage(error);
+      return { output, eventOutput: failedToolCallEventOutput(output) };
     }
   };
   if (payload.decision === "approve") {
@@ -450,7 +455,7 @@ export async function resultItemForOpenSuffixMember(input: {
       asked ? { request: asked, action: "accept", content: payload.content ?? {} } : undefined,
     );
     if ("asked" in outcome) return outcome;
-    return memberResult({ callId: input.row.callId, name, output: outcome.output });
+    return memberResult({ callId: input.row.callId, name, ...outcome });
   }
   if (asked && input.row.interruptionKind === "approval" && payload.decision === "reject") {
     // The server stopped mid-call to ask: it is told the person declined and
