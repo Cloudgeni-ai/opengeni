@@ -11,7 +11,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Database, SessionActivityDatabase } from "./database";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import * as schema from "./schema";
-import { submitHumanPromptInTransaction } from "./session-queue-commands";
+import { submitHumanPromptInTransaction } from "./session-queue-commands/submit-prompt";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";

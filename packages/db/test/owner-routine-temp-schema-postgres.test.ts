@@ -7,10 +7,8 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb } from "../src/database";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 // A routine the migration owner owns resolves table, view and type names in
 // the calling session's temporary schema first unless its search_path lists

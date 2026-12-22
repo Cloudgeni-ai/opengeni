@@ -7,7 +7,7 @@ import {
 import { eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceRls } from "../database";
-import { lockWorkspaceInferenceControl } from "../session-control";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { mapWorkspace, workspaceControlProjection, workspaceKindProjection } from "./rows";
 
 export async function updateWorkspace(

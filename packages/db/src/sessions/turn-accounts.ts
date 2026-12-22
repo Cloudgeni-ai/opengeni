@@ -15,7 +15,7 @@ import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
 } from "../mcp-account-bindings";
-import { SessionControlInvariantError } from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import type { FrozenXaiExecutionAuthority } from "./system-update-batches";
 

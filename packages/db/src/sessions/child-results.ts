@@ -21,10 +21,8 @@ import {
 } from "../database";
 import { fromPostgresLosslessJson } from "../lossless-json";
 import { nestedPostgresSqlState } from "../persistence-errors";
-import {
-  lockSessionEventWriteRows,
-  workspaceControlRequestLockTimeoutMs,
-} from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { workspaceControlRequestLockTimeoutMs } from "../session-control/workspace-lock";
 import {
   completeMeaningfulSessionEventSql,
   meaningfulSessionEventSql,

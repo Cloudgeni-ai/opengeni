@@ -28,10 +28,8 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 import { nestedPostgresSqlState } from "../src/persistence-errors";
 import { writerApplicationName } from "../src/application-name";
-import {
-  inspectRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 
 let fixture: OwnerMigratedTestDatabase;
 let client: DbClient;

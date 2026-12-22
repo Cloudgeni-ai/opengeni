@@ -23,7 +23,7 @@ import { freePort } from "@opengeni/testing/compose";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { runCommand, startProcess, waitFor, type StartedProcess } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
-import { findUndersizedTouchTargets } from "../../scripts/workbench-live-acceptance";
+import { findUndersizedTouchTargets } from "../../scripts/workbench-live-acceptance/accessibility";
 import {
   chromium,
   type Browser,

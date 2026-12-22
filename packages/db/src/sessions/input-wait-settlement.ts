@@ -8,7 +8,8 @@ import {
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { SessionControlInvariantError, lockSessionEventWriteRows } from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { transactionNow } from "../transaction-clock";
 import { sameSessionCausalAuthorityTx } from "./background-command-settlement";
 import { mapEvent } from "./event-rows";

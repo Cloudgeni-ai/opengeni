@@ -13,7 +13,8 @@ import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lo
 import { pauseResponseTrigger } from "../pause-response-trigger";
 import { PROVIDER_RECOVERY_SUSPENDED_AT } from "../provider-recovery-clock";
 import type { SandboxLeaseLiveness } from "../sandbox/lease-types";
-import { evaluateSessionControl, lockSessionEventWriteRows } from "../session-control";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { transactionNow } from "../transaction-clock";
 import { mapEvent } from "./event-rows";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";

@@ -16,10 +16,8 @@ import {
   type DbClient,
 } from "../src";
 import { rawRows } from "../src/database";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 let fixture: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;

@@ -1,5 +1,5 @@
 import postgres from "postgres";
-import { VAULT_RUNTIME_ROUTINES, VAULT_TABLES } from "../src/runtime-posture";
+import { VAULT_RUNTIME_ROUTINES, VAULT_TABLES } from "../src/runtime-posture/authority-routines";
 
 /** Current session adapters project 0793 audience columns even in historical
  * non-Site fixtures. Stage only nullable fields, never the later access policy.

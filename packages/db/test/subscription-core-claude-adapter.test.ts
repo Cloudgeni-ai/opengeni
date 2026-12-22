@@ -25,15 +25,17 @@ import { ClaudeSubscriptionReconnectRequired } from "../src/subscription-core-cl
 import { SUBSCRIPTION_CORE_CLAUDE_CACHE_TTL_MS } from "../src/subscription-core-claude-adapter";
 import {
   decodeSubscriptionCoreClaudeCredential,
-  decodeSubscriptionCoreClaudeQuota,
   encodeSubscriptionCoreClaudeCredential,
   SUBSCRIPTION_CORE_CLAUDE,
   SUBSCRIPTION_CORE_CLAUDE_OAUTH_FORMAT,
   SUBSCRIPTION_CORE_CLAUDE_SETUP_TOKEN_FORMAT,
   subscriptionCoreClaudeModelPolicyProviderIds,
   subscriptionCoreClaudeProvider,
-  type SubscriptionCoreClaudeCredential,
 } from "../src/subscription-core-claude-adapter";
+import {
+  decodeSubscriptionCoreClaudeQuota,
+  type SubscriptionCoreClaudeCredential,
+} from "../src/subscription-core-claude-quota";
 
 const realFetch = globalThis.fetch;
 const denied: string[] = [];

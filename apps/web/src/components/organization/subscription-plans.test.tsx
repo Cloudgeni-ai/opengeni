@@ -106,7 +106,7 @@ test("upgrade confirms proration, fresh replacement credit and targets the selec
   expect(document.body.textContent).toContain("$100 credit every month");
   expect(document.body.textContent).toContain("$500 credit every month");
   expect(document.body.querySelector('[data-slot="plan-card"][data-current]')?.textContent).toMatch(
-    /^ProCurrent\$20/,
+    /^ProCurrent\$100/,
   );
   await click("Upgrade to Max");
   expect(document.body.textContent).toContain("Stripe prorates unused time");
@@ -817,4 +817,126 @@ test("the balance sits between the current plan and the plans, and keeps its sta
   // The same input, not a remounted one: a typed promo code survives.
   expect(document.querySelector('input[aria-label="Promo code"]')).toBe(typed);
   expect(typed.value).toBe("SPRING");
+});
+
+test("a subscriber kept on an older price sees what they pay, not the plan's current price", async () => {
+  const client = clientFixture();
+  const plan = previewPlan("pro");
+  const container = await mount(
+    <SubscriptionPlans
+      client={client as unknown as ChatClient<OpenGeniBrowserClient>}
+      accountId="org-a"
+      returnUrl="https://console.example.test/workspaces/a/organization?section=billing"
+      catalog={{
+        accountId: "org-a",
+        revision: 1,
+        plans: previewPlans.map((item) =>
+          item.key === "pro" ? { ...item, monthlyPriceMicros: 100_000_000 } : item,
+        ),
+        plan,
+        subscribedMonthlyPriceMicros: 20_000_000,
+      }}
+      plan={plan}
+      canManage
+      supportEmail="support@example.test"
+      onChanged={() => {}}
+    />,
+  );
+  const summary = [...container.querySelectorAll("p")].find((p) =>
+    p.textContent?.includes(" / month · "),
+  );
+  expect(summary?.textContent).toStartWith("$20 / month · ");
+});
+
+function legacyProps(plan: ReturnType<typeof previewPlan>, catalogPlan = plan) {
+  return {
+    client: clientFixture() as unknown as ChatClient<OpenGeniBrowserClient>,
+    accountId: "org-a",
+    returnUrl: "https://console.example.test/workspaces/a/organization?section=billing",
+    catalog: {
+      accountId: "org-a",
+      revision: 1,
+      plans: previewPlans.map((item) =>
+        item.key === "pro" ? { ...item, monthlyPriceMicros: 100_000_000 } : item,
+      ),
+      plan: catalogPlan,
+      subscribedMonthlyPriceMicros: 20_000_000,
+    },
+    plan,
+    canManage: true,
+    supportEmail: "support@example.test",
+    onChanged: () => {},
+  };
+}
+function planCard(container: HTMLElement, label: string) {
+  return [...container.querySelectorAll('[data-slot="plan-card"]')].find(
+    (item) => item.querySelector("h3")?.textContent === label,
+  );
+}
+
+test("the current plan's card shows the older price too, and what new subscribers pay", async () => {
+  const container = await mount(<SubscriptionPlans {...legacyProps(previewPlan("pro"))} />);
+  const pro = planCard(container, "Pro");
+  expect(pro?.textContent).toContain("Current");
+  expect(pro?.textContent).toContain("$20/ month");
+  expect(pro?.textContent).toContain("Your price. New subscribers pay $100 / month.");
+  // Other plans keep the prices anyone pays for them.
+  expect(planCard(container, "Max")?.textContent).not.toContain("Your price");
+});
+
+test("what the current plan includes follows the plan, not the older price shown", async () => {
+  const props = legacyProps(previewPlan("pro"));
+  const container = await mount(
+    <SubscriptionPlans
+      {...props}
+      catalog={{ ...props.catalog, subscribedMonthlyPriceMicros: 15_000_000 }}
+    />,
+  );
+  const pro = planCard(container, "Pro");
+  expect(pro?.textContent).toContain("$15/ month");
+  expect(pro?.textContent).toContain("Your own AI subscriptions, no fee");
+});
+
+test("an older price read for another plan is not shown after an upgrade", async () => {
+  const container = await mount(
+    <SubscriptionPlans {...legacyProps(previewPlan("max"), previewPlan("pro"))} />,
+  );
+  const max = previewPlans.find((item) => item.key === "max")!;
+  const summary = [...container.querySelectorAll("p")].find((p) =>
+    p.textContent?.includes(" / month · "),
+  );
+  expect(summary?.textContent).toStartWith(`$${max.monthlyPriceMicros! / 1_000_000} / month · `);
+  expect(container.textContent).not.toContain("Your price");
+  expect(planCard(container, "Pro")?.textContent).toContain("$100/ month");
+});
+
+function PlanKeyGate({
+  client,
+  planKey,
+}: {
+  client: ChatClient<OpenGeniBrowserClient>;
+  planKey: string;
+}) {
+  const { catalog } = useSubscriptionCatalog(client, "org-a", "a", previewPlan(planKey));
+  return <div>{catalog ? `Catalog for ${catalog.plan?.key}` : "No catalog"}</div>;
+}
+test("a plan change reads the catalog again and keeps the old one on screen meanwhile", async () => {
+  const client = clientFixture();
+  const typed = client as unknown as ChatClient<OpenGeniBrowserClient>;
+  await mount(<PlanKeyGate client={typed} planKey="pro" />);
+  expect(document.body.textContent).toBe("Catalog for pro");
+  let resolve!: (value: Awaited<ReturnType<typeof client.getBillingSubscriptionPlans>>) => void;
+  client.getBillingSubscriptionPlans.mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  await act(async () => root!.render(<PlanKeyGate client={typed} planKey="max" />));
+  expect(client.getBillingSubscriptionPlans).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toBe("Catalog for pro");
+  await act(async () =>
+    resolve({ accountId: "org-a", revision: 1, plans: previewPlans, plan: previewPlan("max") }),
+  );
+  expect(document.body.textContent).toBe("Catalog for max");
 });

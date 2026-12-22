@@ -17,12 +17,10 @@ import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lo
 import { recoverProviderClockAfterDependencyWait } from "../provider-recovery-clock";
 import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import { sessionAttemptPendingWritersSql } from "../session-attempt-writers";
-import {
-  SessionControlInvariantError,
-  closeSessionTurnAttemptInTransaction,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { closeSessionTurnAttemptInTransaction } from "../session-control/attempts";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { liveSessionHistoryItem } from "../session-history-live";
 import { projectSessionRealtimeDelegationTerminalInTransaction } from "../session-realtime-ledger";
 import { closePendingSessionToolCallsInTransaction } from "../session-tool-call-settlement";

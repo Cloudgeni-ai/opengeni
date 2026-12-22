@@ -21,7 +21,7 @@ import {
   type Database,
 } from "./database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./lossless-json";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { acceptArchivedSessionFileAttachments } from "./session-file-attachments";
 import { subjectHasLiveWorkspaceAuthorityInScope } from "./workspace-authority";
 import * as schema from "./schema";

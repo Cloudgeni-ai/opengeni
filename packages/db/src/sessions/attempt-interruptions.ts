@@ -1,14 +1,12 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth";
+import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth/interventions";
 import { type Database, withWorkspaceSessionActivityRls } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import {
-  type SessionTurnAttemptOutcome,
-  closeSessionTurnAttemptInTransaction,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { type SessionTurnAttemptOutcome } from "../session-control/command-receipts";
+import { closeSessionTurnAttemptInTransaction } from "../session-control/attempts";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { SESSION_STOPPED_REASON } from "../session-input-hold";
 import { sessionStopReceiptForInterruptionsTx } from "../session-stop";

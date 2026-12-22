@@ -15,6 +15,10 @@ import {
   LOSSLESS_CONTENT_CODEC_VERSION,
 } from "./lossless-json";
 import { mirrorSessionRealtimeContextInTransaction } from "./session-realtime-mirror";
+import {
+  REALTIME_NEUTRAL_FAILURE_TEXT,
+  realtimeVoiceMayNameModel,
+} from "./session-realtime-work-wording";
 import * as schema from "./schema";
 
 const MAX_TEXT_BYTES = 131_072;
@@ -161,6 +165,8 @@ function terminalReference(
 
 export function buildSessionRealtimeDelegationTerminalProjection(
   input: ProjectSessionRealtimeDelegationTerminalInput,
+  /** See `realtimeVoiceMayNameModel`: an error names the model, provider or account it met. */
+  mayNameModel = true,
 ): {
   kind: "delegation_result" | "error";
   text: string;
@@ -200,6 +206,22 @@ export function buildSessionRealtimeDelegationTerminalProjection(
         terminalEventType: input.terminalEvent.type,
         terminal: terminalReference(input, terminal, answer),
       }),
+    };
+  }
+  if (!mayNameModel) {
+    return {
+      kind: "error",
+      text:
+        input.turnStatus === "failed"
+          ? REALTIME_NEUTRAL_FAILURE_TEXT
+          : `Delegated turn ${input.turnStatus}.`,
+      payload: {
+        code: `delegation_turn_${input.turnStatus}`,
+        status: input.turnStatus,
+        turnId: input.turnId,
+        terminalEventId: input.terminalEvent.id,
+        terminalEventType: input.terminalEvent.type,
+      },
     };
   }
   const code =
@@ -297,7 +319,10 @@ export async function projectSessionRealtimeDelegationTerminalInTransaction(
   if (calls.length > 1) {
     throw new Error(`Delegation turn ${input.turnId} has multiple accepted realtime calls`);
   }
-  const projected = buildSessionRealtimeDelegationTerminalProjection(input);
+  const projected = buildSessionRealtimeDelegationTerminalProjection(
+    input,
+    input.turnStatus === "completed" || (await realtimeVoiceMayNameModel(db, input)),
+  );
   const now = input.now ?? new Date();
   const call = calls[0] ?? null;
   const [mode] = call

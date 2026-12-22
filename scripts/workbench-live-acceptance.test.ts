@@ -11,65 +11,90 @@ import { englishMessages } from "../packages/react/src/messages/en";
 import {
   appMutationHeadersFrom,
   recordAppMutationHeaders,
-  sendLivePause,
-  controlFailureDetail,
   isAppApiMutation,
-  redactFailureText,
   sessionControlPath,
+  assertAcceptancePrincipalScopes,
+  sessionControlUrl,
+} from "./workbench-live-acceptance/access";
+import { sendLivePause } from "./workbench-live-acceptance/pause";
+import {
+  controlFailureDetail,
+  redactFailureText,
+} from "./workbench-live-acceptance/control-diagnostics";
+import {
   assertCancelledPredecessorEvent,
   type CancelledPredecessorFence,
-  createTerminalOutputProbe,
-  axeManualContrastSelector,
-  findUndersizedTouchTargets,
-  assertFixtureCapture,
-  assertFixtureModelPatch,
-  assertFixtureToolOutput,
-  assertDedicatedCanaryEmail,
-  assertAcceptancePrincipalScopes,
-  assertChangedFileLabelsContainRepositoryRoots,
-  assertRepositoryChangesVisible,
-  captureApiRegionalProbeEnvironment,
   classifyControlCommandMarkerEvent,
-  controlCancellationDurationMs,
-  controlCancellationTimelineMs,
-  CONTROL_FIXTURE_READY_MS,
-  controlFixturePrompt,
-  controlFixtureReadyLabel,
-  controlPaceVerdict,
-  DEFAULT_CONTROL_BUDGET_MS,
-  fixturePrompt,
-  fixtureSetupScript,
-  isDormantSandboxLiveness,
-  isExactControlExec,
-  isLiveStopSubmission,
-  isExpectedBrowserCancellation,
-  isBrowserGpuDriverDiagnostic,
   LIVE_STOPPING_STATE_PATTERN,
   LIVE_STOPPING_SURFACES,
   liveStoppingStateLocator,
-  liveStopReceiptProblem,
-  maskKnownPublicEvidenceValues,
-  openChanges,
-  openPanelTool,
-  openWorkspaceIfCollapsed,
-  parseCookieHeader,
-  parseLiveAcceptanceArgs,
-  parseProtectedEmails,
-  runCaptureApiRegionalProbe,
-  selectTreeFile,
-  sessionControlUrl,
-  STOP_FIXTURE_SLEEP_SECONDS,
-  stopFixtureCommand,
+} from "./workbench-live-acceptance/control-cancellation";
+import {
+  createTerminalOutputProbe,
+  isDormantSandboxLiveness,
   terminalOutputCommand,
-  validateCaptureApiRegionalProbeResult,
   waitForCold,
   waitForInteractiveTerminal,
   waitForSandboxLiveness,
   waitForSandboxFileViewerText,
-  workbenchAcceptanceOwnership,
   waitForWarm,
-  type CaptureApiRegionalProbeRequest,
-} from "./workbench-live-acceptance";
+} from "./workbench-live-acceptance/sandbox-state";
+import {
+  axeManualContrastSelector,
+  findUndersizedTouchTargets,
+} from "./workbench-live-acceptance/accessibility";
+import { assertFixtureCapture, assertFixtureToolOutput } from "./workbench-live-acceptance/capture";
+import {
+  assertFixtureModelPatch,
+  fixturePrompt,
+  fixtureSetupScript,
+} from "./workbench-live-acceptance/fixture";
+import {
+  assertDedicatedCanaryEmail,
+  parseCookieHeader,
+  parseLiveAcceptanceArgs,
+  parseProtectedEmails,
+} from "./workbench-live-acceptance/args";
+import {
+  assertChangedFileLabelsContainRepositoryRoots,
+  assertRepositoryChangesVisible,
+  selectTreeFile,
+} from "./workbench-live-acceptance/file-tree";
+import {
+  captureApiRegionalProbeEnvironment,
+  maskKnownPublicEvidenceValues,
+  runCaptureApiRegionalProbe,
+  validateCaptureApiRegionalProbeResult,
+} from "./workbench-live-acceptance/capture-api-probe";
+import {
+  controlCancellationDurationMs,
+  controlCancellationTimelineMs,
+} from "./workbench-live-acceptance/events";
+import {
+  CONTROL_FIXTURE_READY_MS,
+  DEFAULT_CONTROL_BUDGET_MS,
+} from "./workbench-live-acceptance/constants";
+import {
+  controlFixturePrompt,
+  controlFixtureReadyLabel,
+  controlPaceVerdict,
+} from "./workbench-live-acceptance/control-fixture";
+import { isExactControlExec } from "./workbench-live-acceptance/control-custody";
+import {
+  isLiveStopSubmission,
+  liveStopReceiptProblem,
+  STOP_FIXTURE_SLEEP_SECONDS,
+  stopFixtureCommand,
+} from "./workbench-live-acceptance/composer-stop";
+import {
+  isExpectedBrowserCancellation,
+  isBrowserGpuDriverDiagnostic,
+  openChanges,
+  openPanelTool,
+  openWorkspaceIfCollapsed,
+} from "./workbench-live-acceptance/page";
+import { workbenchAcceptanceOwnership } from "./workbench-live-acceptance";
+import { type CaptureApiRegionalProbeRequest } from "./workbench-live-acceptance/receipt";
 import { errorMessage } from "@opengeni/contracts/values";
 
 describe("workbench live acceptance preflight", () => {
@@ -207,7 +232,14 @@ describe("workbench live acceptance preflight", () => {
       "utf8",
     );
     expect(header).toContain('aria-label={inspectorOpen ? "Hide workspace" : "Open workspace"}');
-    const script = await readFile(resolve(import.meta.dir, "workbench-live-acceptance.ts"), "utf8");
+    const scriptPaths = [
+      "workbench-live-acceptance.ts",
+      ...new Bun.Glob("workbench-live-acceptance/*.ts").scanSync(import.meta.dir),
+    ];
+    expect(scriptPaths.length).toBeGreaterThan(1);
+    const script = (
+      await Promise.all(scriptPaths.map((path) => readFile(resolve(import.meta.dir, path), "utf8")))
+    ).join("\n");
     expect(script).not.toContain("Pause this workstream");
     expect(script).not.toContain("Show session panel");
   });

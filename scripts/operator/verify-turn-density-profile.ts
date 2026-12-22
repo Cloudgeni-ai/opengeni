@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import { verifyDensityProfileArtifactText } from "./turn-density-profile";
+import { verifyDensityProfileArtifactText } from "./turn-density-profile/verification";
 
 function usage(): never {
   throw new Error(
