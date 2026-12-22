@@ -1,4 +1,5 @@
-import type { SessionNotificationPostedPayload, ToolAuthNeededPayload } from "./index";
+import type { SessionNotificationPostedPayload } from "./notifications/notifications";
+import type { ToolAuthNeededPayload } from "./sessions/event-payloads";
 import { platformNotificationOrigin } from "./notification-origin";
 
 /**

@@ -52,7 +52,7 @@ If the repo is available, inspect:
 
 ```bash
 rg -n "app\\.(get|post|patch|delete|all)\\(" apps/api/src
-sed -n '1,260p' packages/contracts/src/index.ts
+ls packages/contracts/src/*/
 sed -n '1,320p' apps/web/src/api.ts
 sed -n '1,260p' apps/web/src/types.ts
 ```

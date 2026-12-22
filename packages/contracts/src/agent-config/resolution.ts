@@ -1,4 +1,4 @@
-import type { FirstPartyMcpToolName } from "../index";
+import type { FirstPartyMcpToolName } from "../tools/first-party-tools";
 import {
   AGENT_CAPABILITY_IDS,
   type AgentCapabilityId,

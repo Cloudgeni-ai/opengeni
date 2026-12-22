@@ -1,6 +1,7 @@
 import type { SessionGoalStatus, SessionStatus } from "./session-topology-primitives";
 import type { WorkDiscoveryProjection } from "./work-claims";
-import type { Session, SessionQueueSnapshot } from "./index";
+import type { Session } from "./sessions/sessions";
+import type { SessionQueueSnapshot } from "./sessions/system-updates";
 
 /** Counts used by compact monitoring; full queue previews remain a separate read. */
 export type SessionMcpQueueSummary = {

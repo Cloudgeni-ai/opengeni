@@ -14,7 +14,7 @@ import {
   AGENT_AUTHORED_COMPANY_PROFILE_SCALAR_MAX_CHARS,
   AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE,
 } from "./agent-authored-durable-text";
-import { HumanInputQuestion } from "./index";
+import { HumanInputQuestion } from "./sessions/human-input";
 
 export const COMPANY_PROFILE_SCALAR_MAX_CHARS = 2_048;
 export const COMPANY_PROFILE_ENTRY_MAX_CHARS = 1_024;

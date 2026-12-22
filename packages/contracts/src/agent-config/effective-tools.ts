@@ -2,7 +2,8 @@ import { z } from "zod";
 import * as primitives from "../primitives";
 import { CUA_DESKTOP_TOOLS } from "../cua-desktop-tools";
 import { defineSchema } from "../define-schema";
-import type { FirstPartyMcpToolName, SessionToolPolicy, ToolRef } from "../index";
+import type { FirstPartyMcpToolName } from "../tools/first-party-tools";
+import type { SessionToolPolicy, ToolRef } from "../tools/tool-refs";
 import {
   AGENT_CAPABILITY_IDS,
   AgentCapabilityId,

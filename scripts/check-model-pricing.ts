@@ -3,7 +3,7 @@
  * Compare hand-maintained debit/list comparison rates against llm-prices.com.
  *
  * Opengeni debit authority stays in `defaultModelPricing`
- * (`packages/config/src/index.ts`). llm-prices is an external ground-truth
+ * (`packages/config/src/billing/reviewed-pricing.ts`). llm-prices is an external ground-truth
  * canary for Standard short/long-context rates — never a generator or runtime
  * source. New comparison metadata stays separate in reviewedModelListPricing.
  * Fast multipliers, Fireworks, and marginBps are Opengeni-owned and
@@ -258,7 +258,7 @@ Usage:
   bun run check:model-pricing
   bun run check:model-pricing -- --fixture <path>
 
-Authority: packages/config/src/index.ts defaultModelPricing
+Authority: packages/config/src/billing/reviewed-pricing.ts defaultModelPricing
 Ground truth canary: ${LLM_PRICES_URL}
 Docs: docs/model-providers.md § Price audit`);
     return;

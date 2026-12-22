@@ -1,5 +1,6 @@
 import { isCuaDesktopModelTool } from "../cua-desktop-tools";
-import type { FirstPartyMcpToolName, SessionToolPolicy, ToolRef } from "../index";
+import type { FirstPartyMcpToolName } from "../tools/first-party-tools";
+import type { SessionToolPolicy, ToolRef } from "../tools/tool-refs";
 import {
   type AgentCapabilityId,
   type ResolvedAgentCapabilities,
