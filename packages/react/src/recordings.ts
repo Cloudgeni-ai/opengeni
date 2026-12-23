@@ -57,6 +57,7 @@ export {
   interleaveAtMoments,
   interleaveUnrecordedMarks,
   meetingImageCaption,
+  defaultModelTranscription,
   languageName,
   meetingHereStatus,
   meetingInterrupted,
