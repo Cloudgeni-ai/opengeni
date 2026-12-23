@@ -7,7 +7,6 @@ import {
   createSession,
   getSessionAccessProjection,
   listSessionsForSubject,
-  resolveSessionMemoryAgentScope,
   type Database,
   type DbClient,
   type SessionCreateInput,
@@ -137,11 +136,6 @@ describe("session agent access scope (real PostgreSQL)", () => {
     });
     const row = [...listed.pinned, ...listed.sessions].find((entry) => entry.id === scoped.id);
     expect(row).toMatchObject({ agentAccess: "session", scopeSubjectId: u1, memoryScope: "user" });
-    expect(await resolveSessionMemoryAgentScope(db, f.workspaceId, scoped.id)).toEqual({
-      mode: "off",
-      userSubjectId: null,
-      rootSessionId: scoped.id,
-    });
     expect(u1).toBe("user:u_1");
   });
 

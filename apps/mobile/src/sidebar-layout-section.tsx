@@ -40,9 +40,9 @@ export function SidebarLayoutSection(props: {
 }) {
   if (!props.sections.length) return null;
   return (
-    <View accessibilityLabel="Workspace links" style={{ marginBottom: 4 }}>
+    <View accessibilityLabel="Workspace links">
       {props.sections.map((section) => (
-        <View key={section.key} style={{ marginTop: section.heading ? 12 : 0 }}>
+        <View key={section.key} style={{ marginTop: section.heading ? 20 : 0 }}>
           {section.heading ? <Heading label={section.heading} icon={section.icon} /> : null}
           {section.rows.map((row) => (
             <Row
@@ -72,11 +72,12 @@ function Heading({ label, icon }: { label: string; icon?: NativeIconName | undef
       numberOfLines={1}
       style={{
         ...fontStyle(theme, 600),
-        fontSize: 12,
-        lineHeight: 16,
-        color: theme.colors["fg-muted"],
-        paddingHorizontal: 4,
-        marginBottom: 2,
+        fontSize: 13,
+        lineHeight: 18,
+        color: theme.colors.fg,
+        paddingHorizontal: icon ? 0 : 8,
+        flexShrink: 1,
+        marginBottom: icon ? 0 : 4,
       }}
     >
       {label}
@@ -84,8 +85,16 @@ function Heading({ label, icon }: { label: string; icon?: NativeIconName | undef
   );
   if (!icon) return text;
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 4 }}>
-      <Icon name={icon} size={12} color={theme.colors["fg-muted"]} />
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 8,
+        marginBottom: 4,
+      }}
+    >
+      <Icon name={icon} size={14} color={theme.colors["fg-muted"]} />
       {text}
     </View>
   );
@@ -124,7 +133,7 @@ function Row({
         flexDirection: "row",
         alignItems: "center",
         gap: 10,
-        minHeight: 40,
+        minHeight: 44,
         paddingVertical: 8,
         paddingHorizontal: 8,
         borderRadius: theme.radius.md,

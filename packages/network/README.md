@@ -13,6 +13,14 @@ after a body completes and destroyed after cancellation, stream failure, or a
 fetch failure. This keeps long-lived MCP SSE streams alive while preventing a
 completed or abandoned response from retaining a socket pool.
 
+A caller that reads from one server again and again can pass
+`reuseConnections: true`. After a complete response its connection is kept for
+30 seconds, at most 16 per server, and serves the next GET or HEAD request.
+Every request still resolves and checks its destination first and takes only a
+connection opened to those same vetted addresses. An aborted, abandoned or
+failed request ends its connection, and a read whose kept connection the server
+had already closed is sent once more over a new one.
+
 Callers must put credential-resolution wrappers *outside* the pinned transport:
 
 ```ts

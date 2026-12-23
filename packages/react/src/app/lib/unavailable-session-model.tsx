@@ -2,6 +2,8 @@ import type { SessionEvent } from "@opengeni/sdk";
 
 import { modelDisplayName } from "@opengeni/sdk/model-display";
 
+import { waitEventProvider } from "./usage-limit-wait";
+
 // The unavailable-model resolution is shared with native hosts.
 export {
   sessionModelMissingFromCatalog,
@@ -34,6 +36,35 @@ export function isCodexUsageLimitFailure(failureCode: string | null | undefined)
     : false;
 }
 
+/**
+ * Whether a turn's recorded failure is a Codex usage limit.
+ * `subscription_capacity_unavailable` names no provider, so the turn's own
+ * account events decide; without any, the caller's Codex model stands.
+ */
+export function turnFailedOnCodexUsage(
+  failure: { code: string | null | undefined; turnId: string | null | undefined },
+  events: readonly SessionEvent[],
+): boolean {
+  if (!isCodexUsageLimitFailure(failure.code)) return false;
+  if (failure.code !== "subscription_capacity_unavailable" || !failure.turnId) return true;
+  let latest: SessionEvent | null = null;
+  for (const event of events) {
+    if (event.turnId !== failure.turnId || !TURN_PROVIDER_EVENTS.has(event.type)) continue;
+    if (!latest || event.sequence > latest.sequence) latest = event;
+  }
+  if (!latest) return true;
+  return latest.type === "subscription.account.selected"
+    ? (latest.payload as Record<string, unknown> | null)?.provider === "codex"
+    : waitEventProvider(latest) === "codex";
+}
+
+/** Events that name the provider a turn ran on or waited for. */
+const TURN_PROVIDER_EVENTS: ReadonlySet<string> = new Set([
+  "codex.capacity.waiting",
+  "turn.capacity_waiting",
+  "subscription.account.selected",
+]);
+
 /** Turn lifecycle events after which an earlier usage-limit failure is no longer current. */
 const TURN_PROGRESS_EVENTS: ReadonlySet<string> = new Set([
   "user.message",
@@ -44,7 +75,7 @@ const TURN_PROGRESS_EVENTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The chat's latest turn ended on a usage limit (the chat itself stays idle
+ * The chat's latest turn ended on a Codex usage limit (the chat itself stays idle
  * and takes new messages). Any later message or turn makes it stale.
  */
 export function latestTurnFailedOnUsageLimit(events: readonly SessionEvent[]): boolean {
@@ -52,7 +83,10 @@ export function latestTurnFailedOnUsageLimit(events: readonly SessionEvent[]): b
     const event = events[index]!;
     if (event.type === "turn.failed") {
       const code = (event.payload as Record<string, unknown> | null)?.code;
-      return isCodexUsageLimitFailure(typeof code === "string" ? code : null);
+      return turnFailedOnCodexUsage(
+        { code: typeof code === "string" ? code : null, turnId: event.turnId },
+        events,
+      );
     }
     if (TURN_PROGRESS_EVENTS.has(event.type)) return false;
   }

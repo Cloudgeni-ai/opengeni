@@ -7,6 +7,7 @@ import {
   type SessionActivityDatabase,
 } from "./database";
 import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth/interventions";
+import { capacityWaitNoticeWithdrawal } from "./capacity-wait-attention";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
 import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands/cancellation";
@@ -265,6 +266,11 @@ export async function stopSessionWorkstreamInTransaction(
      * `StopNeedsConfirmationError` with the counts.
      */
     expectOnlyReply?: boolean;
+    /**
+     * Leave the "waiting for capacity" notices of the stopped turns open: a
+     * newer scheduled run takes the wait over (`withdrawReplacedRunWaitNotice`).
+     */
+    keepCapacityWaitNotice?: boolean;
     /** Request-scoped callers bound the control prefix wait. */
     controlLockTimeoutMs?: number;
   },
@@ -695,6 +701,20 @@ export async function stopSessionWorkstreamInTransaction(
         payload: { reason: SESSION_STOPPED_REASON, operationId: reserved.receipt.id },
         occurredAt: now,
       });
+      // A stopped reply that waited for capacity will not be answered later.
+      const waitNotice = input.keepCapacityWaitNotice
+        ? null
+        : capacityWaitNoticeWithdrawal(turn.metadata);
+      if (waitNotice) {
+        values.push({
+          accountId: session.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: session.id,
+          sequence: ++sequence,
+          ...waitNotice,
+          occurredAt: now,
+        });
+      }
     }
     const queueVersion = Number(session.queueVersion) + 1;
     for (const { turn, operation } of sessionWithdrawnQueued) {

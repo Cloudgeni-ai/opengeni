@@ -59,8 +59,8 @@ use crate::image::{Hash, ZERO, chunk_count, chunk_range};
 use crate::lanes::Lanes;
 use crate::protocol::{Id, ImageId};
 use crate::store::{
-    Archive, Claimed, FetchInto, FetchedMemory, ImageSize, MadeAt, Owned, OwnerEpoch, Prefilled,
-    Receipt, SavedFiles, Stamp, Store,
+    Archive, Claimed, FetchInto, FetchedMemory, ImageSize, MadeAt, NoSeed, Owned, OwnerEpoch,
+    Prefilled, Receipt, SavedFiles, Stamp, Store,
 };
 use crate::threads::Threads;
 use crate::working_set::{self, WakeProfile};
@@ -262,9 +262,9 @@ impl Chunked {
         parse_head(operation, &bytes).map(Some)
     }
 
-    /// The chunk hashes of `path` as it is now. `None` if it cannot be
-    /// read: fetching then downloads everything.
-    async fn seed(&self, path: &Path) -> Option<Arc<Seed>> {
+    /// The chunk hashes of `path` as it is now, or why it cannot be used:
+    /// fetching then downloads everything.
+    async fn seed(&self, path: &Path) -> Result<Arc<Seed>, NoSeed> {
         self.seeds.get(path, Seed::compute).await
     }
 
@@ -845,10 +845,14 @@ impl Store for Chunked {
         };
         let disk = async {
             let seed = match &into.seed {
-                Some(path) => self.seed(path).await,
-                None => None,
+                Ok(path) => self.seed(path).await,
+                Err(why) => Err(*why),
             };
-            self.get_file(&head.disk, &into.disk, seed.as_deref()).await
+            let filled = self
+                .get_file(&head.disk, &into.disk, seed.as_deref().ok())
+                .await?;
+            filled.report(id, seed.err());
+            Ok::<_, EngineError>(())
         };
         let profile = async {
             if let Some(reference) = &head.profile {
@@ -929,7 +933,7 @@ impl Store for Chunked {
         seed: Option<&Path>,
     ) -> Result<bool, EngineError> {
         let seed = match seed {
-            Some(seed) => self.seed(seed).await,
+            Some(seed) => self.seed(seed).await.ok(),
             None => None,
         };
         self.get_rootfs(image, path, seed.as_deref()).await
@@ -1155,6 +1159,7 @@ fn storage_error(operation: &'static str, error: StorageError) -> EngineError {
 
 mod confirmed;
 mod files;
+mod fill;
 mod packed;
 mod rootfs;
 mod seeds;
