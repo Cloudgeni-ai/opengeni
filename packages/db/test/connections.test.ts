@@ -2374,6 +2374,54 @@ describe("buildConnectionTokenResolver", () => {
     expect(counts.status).toBe(0);
   });
 
+  test.each([
+    ["the token endpoint is down", new ConnectionRefreshHttpError(503), 30_000, "ok"],
+    ["there is nothing to refresh with", new ConnectionNotRefreshableError("none"), 30_000, "ok"],
+    ["the token ran out", new ConnectionRefreshHttpError(503), -1_000, "auth_needed"],
+    [
+      "the grant is refused",
+      new ConnectionRefreshHttpError(400, "invalid_grant"),
+      30_000,
+      "auth_needed",
+    ],
+    ["the connection was revoked", new ConnectionRefreshHttpError(503), 30_000, "revoked"],
+  ] as const)(
+    "an early refresh failing because %s uses the token only while it is valid",
+    async (_, error, remainingMs, expected) => {
+      const stale = brokerCredential({
+        id: "conn_oauth",
+        providerDomain: "oauth.example.com",
+        kind: "oauth2",
+        credential: { access_token: "AC", refresh_token: "RF", token_type: "Bearer" },
+        expiresAt: new Date(Date.now() + remainingMs),
+        version: 3,
+      });
+      let current = stale;
+      const { deps, counts } = resolverDeps({
+        now: () => new Date(),
+        loadCredential: async () => current,
+        refresh: async () => {
+          counts.refresh += 1;
+          if (expected === "revoked") current = { ...stale, status: "revoked" };
+          throw error;
+        },
+      });
+      const result = await buildConnectionTokenResolver(
+        {} as Database,
+        settings,
+        deps,
+      )({
+        workspaceId: "ws_1",
+        serverId: "srv_1",
+        destinationUrl: "https://oauth.example.com/mcp",
+        connectionRef: { providerDomain: "oauth.example.com", kind: "oauth2" },
+      });
+      expect(counts.refresh).toBe(1);
+      expect(result.status).toBe(expected === "ok" ? "ok" : "auth_needed");
+      if (result.status === "ok") expect(result.headers).toEqual({ authorization: "Bearer AC" });
+    },
+  );
+
   test("a 429 from the token endpoint is transient — no needs_reauth", async () => {
     const stale = brokerCredential({
       id: "conn_oauth",

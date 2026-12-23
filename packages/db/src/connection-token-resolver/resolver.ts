@@ -433,6 +433,29 @@ export function buildConnectionTokenResolver(
   };
 
   /**
+   * The credential as stored now, when it is the one that failed to refresh
+   * and its token has not expired. Null when it was revoked, replaced or
+   * ran out while the refresh was tried.
+   */
+  const currentUnexpiredCredential = async (
+    cred: ConnectionCredentialForBroker,
+    ref: McpServerConnectionRef,
+  ): Promise<ConnectionCredentialForBroker | null> => {
+    const current = await load({
+      workspaceId: cred.workspaceId,
+      connectionRef: { ...ref, connectionId: cred.id },
+      ...(cred.subjectId ? { subjectId: cred.subjectId } : {}),
+    }).catch(() => null);
+    return current?.status === "active" &&
+      current.version === cred.version &&
+      current.authorityGeneration === cred.authorityGeneration &&
+      current.expiresAt !== null &&
+      current.expiresAt.getTime() > deps.now().getTime()
+      ? current
+      : null;
+  };
+
+  /**
    * Moves a connection whose provider refused its grant to needs_reauth (or
    * lets the provider adapter own that) and tells the owner once. True when
    * this call made the transition (or the adapter owned it).
@@ -690,7 +713,14 @@ export function buildConnectionTokenResolver(
         } else if (!(error instanceof ConnectionNotRefreshableError)) {
           options.onTransientRefreshFailure?.({ connectionId: cred.id });
         }
-        return authNeeded(ref, "refresh_failed", cred.id);
+        // The refresh starts a little early. Until the token really expires,
+        // a provider that can't refresh it right now must not fail the call.
+        const stillValid =
+          input.forceRefresh !== true && !isPermanentRefreshError(error)
+            ? await currentUnexpiredCredential(cred, ref)
+            : null;
+        if (!stillValid) return authNeeded(ref, "refresh_failed", cred.id);
+        cred = stillValid;
       }
     }
     if (
