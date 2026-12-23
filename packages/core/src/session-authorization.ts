@@ -18,6 +18,7 @@ import {
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
   isTransactionHandle,
+  type PrivateSubjectId,
   withSessionRlsActorContext,
   type Database,
   type SessionAuthorizationFacts,
@@ -257,19 +258,34 @@ export async function requireLiveAgentAttemptAuthorization(
   db: Database,
   grant: AccessGrant,
   callerSessionId: string,
-): Promise<Extract<SessionAuthorizationActor, { kind: "agent_attempt" }>> {
+): Promise<AgentAttemptActor> {
   return (await requireLiveAgentAttempt(db, grant, callerSessionId)).actor;
 }
 
-/** The same proof, with the person the live turn works for. No extra read. */
+type AgentAttemptActor = Extract<SessionAuthorizationActor, { kind: "agent_attempt" }>;
+
+export type LiveAgentAttempt = {
+  accountId: string;
+  workspaceId: string;
+  actor: AgentAttemptActor;
+  /**
+   * Whose private things this request may read, resolved by the statement that
+   * proved the attempt. `actor.initiatingHumanSubjectId` stays the person the
+   * turn works for, also after they left; never read private things by it.
+   */
+  privateSubject: PrivateSubjectId | null;
+  /** The turn works for a person who no longer has access to the workspace. */
+  personLeft: boolean;
+  /** That person, with what they may do here now; see the fact it is read from. */
+  person: TurnPerson | null;
+};
+
+/** {@link requireLiveAgentAttemptAuthorization}, for requests that read private things. */
 export async function requireLiveAgentAttempt(
   db: Database,
   grant: AccessGrant,
   callerSessionId: string,
-): Promise<{
-  actor: Extract<SessionAuthorizationActor, { kind: "agent_attempt" }>;
-  person: TurnPerson | null;
-}> {
+): Promise<LiveAgentAttempt> {
   const reads = claimSessionAuthorizationReads();
   const claims = agentAttemptClaims(grant);
   const facts = claims
@@ -279,7 +295,15 @@ export async function requireLiveAgentAttempt(
   if (actor.kind !== "agent_attempt" || actor.callerSessionId !== callerSessionId) {
     throw new SessionAuthorizationDeniedError("caller_stale");
   }
-  return { actor, person };
+  const privateSubject = facts?.caller?.turn?.privateSubject ?? null;
+  return {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    actor,
+    privateSubject,
+    personLeft: Boolean(actor.initiatingHumanSubjectId) && privateSubject === null,
+    person,
+  };
 }
 
 /**

@@ -214,3 +214,37 @@ Canonical implementation: `packages/runtime/src/operational-instructions.ts`
 `packages/core/src/session-authorization.ts`,
 `packages/db/src/session-control.ts`, `packages/db/src/sessions/list-filters.ts`,
 `apps/api/src/routes/sessions/`, and `apps/api/src/mcp/`.
+
+## When the person a turn works for has left
+
+A chat can go on after the person it works for was removed from the workspace,
+suspended, or revoked from the organization: a goal continues, or a child
+reports. The turn keeps naming that person for history, billing and
+subscriptions, but they
+[hold nothing here any more](organization-tenancy.md#what-a-turn-may-do-for-its-person),
+so the API and its tools (files, Knowledge, schedules, other chats) refuse every
+call, shared things included; `goal_complete`, `goal_pause` and `wait_for_input`
+still work. The rest of the turn goes on, and nothing in it holds the person's
+private things. The readers of private things keep this rule by themselves, also
+below the permission check:
+
+- Their personal Skills are not in the Skill index, and `skill_read`,
+  `skill_search` and `skill_checkout` don't find them.
+- Their [personal instructions](workspace-instruction-policies.md) are left out.
+- In a chat that learns for them, no Knowledge is read or written. A chat that
+  learns for the workspace holds only its shared Knowledge.
+- Their Only me files are neither listed nor opened by id. Files already in the
+  chat stay readable there, and files the chat still makes stay private to them.
+- A host or [credential provider](workspace-integrations.md) that gives the turn
+  credentials isn't told who they were, so it can't give their own. Workspace
+  credentials still work.
+
+Nothing already sent to the model changes, nothing is deleted, and everything
+applies again once the person is back.
+
+One rule decides this, in `packages/db/src/private-subject.ts`. It answers with
+the person whose private things may be read, or null, inside the statement that
+already proves the live attempt, so it costs no extra round trip and access lost
+during a turn counts from the next tool call or API request. Readers of private
+things take that answer as a `PrivateSubjectId`; the raw person id of a turn
+does not type-check there. A new reader of private things should do the same.

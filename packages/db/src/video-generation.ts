@@ -22,6 +22,7 @@ import {
   withWorkspaceRls,
   readInWorkspace,
 } from "./database";
+import { privateFileReadable } from "./file-read-authority";
 import * as schema from "./schema";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { creditDebitAttributionForTurn } from "./credit-debit-attribution";
@@ -1000,6 +1001,7 @@ export async function getGeneratedVideoArtifact(
         and(
           eq(schema.generatedVideoArtifacts.workspaceId, workspaceId),
           eq(schema.generatedVideoArtifacts.id, artifactId),
+          privateFileReadable(),
         ),
       )
       .limit(1);

@@ -8,11 +8,21 @@ import {
   withDatabaseMaintenanceLifetime,
 } from "./database";
 import * as schema from "./schema";
+import { othersPrivateSlackChatSql } from "./sessions/private-slack";
 import { modelCallTimingColumns, modelCallTimingOrNull } from "./model-call-timing";
 import { reconcileModelCallFactPage } from "./model-call-fact-reconciliation";
 
 export const INSIGHTS_WARM_GROUP_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** A chat's title, or null when it is somebody else's private Slack chat. */
+const visibleTitle = sql<string | null>`case when ${othersPrivateSlackChatSql(
+  {
+    workspaceId: sql`${schema.sessions.workspaceId}`,
+    rootSessionId: sql`${schema.sessions.rootSessionId}`,
+  },
+  "rls_actor",
+)} then null else ${schema.sessions.title} end`;
 
 export type InsightsTimeWindow = {
   since: Date;
@@ -311,7 +321,7 @@ export async function aggregateSessionDepth(
         ? await scopedDb
             .select({
               id: schema.sessions.id,
-              title: schema.sessions.title,
+              title: visibleTitle,
               depth: schema.sessions.nestedAgentDepth,
             })
             .from(schema.sessions)
@@ -362,7 +372,7 @@ export async function listFloorSessions(
     const rows = await scopedDb
       .select({
         id: schema.sessions.id,
-        title: schema.sessions.title,
+        title: visibleTitle,
         status: schema.sessions.status,
         directControlState: schema.sessions.directControlState,
         nestedAgentDepth: schema.sessions.nestedAgentDepth,

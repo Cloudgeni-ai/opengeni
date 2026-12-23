@@ -617,7 +617,11 @@ test("a turn a service started for a person follows that person", async () => {
   });
   expect((await turn.call("goal_set", goal)).isError).toBe(false);
   // The same turn, with the person the service recorded for it.
-  const person = `external_user:${crypto.randomUUID()}`;
+  const { subjectId: person } = await ensureExternalIdentity(client.db, {
+    accountId: turn.accountId,
+    source: "example:instance",
+    externalId: crypto.randomUUID(),
+  });
   await shared.admin`
     insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
     values (${turn.accountId}, ${turn.workspaceId}, ${person}, 'custom',
@@ -730,18 +734,25 @@ describe("whom the check leaves alone", () => {
   });
 
   test("an external person nobody chose permissions for keeps the host app's tools", async () => {
-    const initiator = { kind: "subject" as const, subjectId: `external_user:${id}` };
+    const place = await hostWorkspace(crypto.randomUUID());
+    const { subjectId } = await ensureExternalIdentity(client.db, {
+      accountId: place.accountId,
+      source: "example:instance",
+      externalId: crypto.randomUUID(),
+    });
+    const initiator = { kind: "subject" as const, subjectId };
     for (const defaults of [
       [...EXTERNAL_DEFAULTS],
       [...EXTERNAL_DEFAULTS, "connections:personal" as const],
     ]) {
-      const turn = await turnFor({ initiator, permissions: defaults });
+      const turn = await turnFor({ initiator, place, permissions: defaults });
       expect((await turn.call("goal_set", goal)).isError).toBe(false);
       expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
     }
     // Any other list was chosen for that person, and holds.
     const chosen = await turnFor({
       initiator,
+      place,
       permissions: [...EXTERNAL_DEFAULTS, "goals:manage"],
     });
     expect((await chosen.call("goal_set", goal)).isError).toBe(false);
@@ -813,6 +824,18 @@ describe("somebody who left the workspace", () => {
         });
       },
       "was suspended": () => change("suspend"),
+      "was suspended and still has a membership row": async () => {
+        await change("suspend");
+        await shared.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`
+            insert into workspace_memberships
+              (account_id, workspace_id, subject_id, role, permissions)
+            values (${accountId}, ${workspaceId}, ${subjectId}, 'custom', ${tx.json(MEMBER)})
+            on conflict (subject_id, workspace_id) do update
+              set permissions = excluded.permissions`;
+        });
+      },
       "was offboarded": () => change("offboard"),
       "was offboarded and their own things were deleted": async () => {
         await change("offboard");
@@ -833,6 +856,7 @@ describe("somebody who left the workspace", () => {
   for (const how of [
     "was removed from the workspace",
     "was suspended",
+    "was suspended and still has a membership row",
     "was offboarded",
     "was offboarded and their own things were deleted",
   ] as const)

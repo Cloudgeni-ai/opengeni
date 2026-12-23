@@ -98,6 +98,13 @@ export class BrowserSessionOperationConflictError extends Error {
 
 export class BrowserSessionStateError extends Error {
   readonly name = "BrowserSessionStateError";
+  /** Short code for logs and metrics; the caller only sees the message. */
+  readonly rejectionReason: string | undefined;
+
+  constructor(message: string, options: ErrorOptions & { rejectionReason?: string } = {}) {
+    super(message, options);
+    this.rejectionReason = options.rejectionReason;
+  }
 }
 
 /** A capacity save's candidate no longer qualifies; nothing was written. */
