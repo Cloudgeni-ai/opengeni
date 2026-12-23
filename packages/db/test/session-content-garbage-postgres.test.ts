@@ -229,8 +229,9 @@ async function candidatesAndCatalogReadsIn(
     );
   const start = await blocks();
   const [row] = await tx<{ candidates: string[] }[]>`
-    select candidates from opengeni_private.session_content_garbage_of_v1(
-      ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid, ${before.toISOString()}::timestamptz, 10000)`;
+    select candidates from opengeni_private.session_content_garbage_since_v1(
+      ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid, ${before.toISOString()}::timestamptz, 10000,
+      null, null, null)`;
   return { candidates: [...row!.candidates].sort(), blocks: (await blocks()) - start };
 }
 
@@ -576,13 +577,11 @@ describe("session content garbage collection", () => {
     const { stale, reused } = await replacedThenPartlyReused(scope);
 
     // Step one, as the collector runs it without the content lock.
-    const [found] = await shared.admin<
-      { candidates: string[]; seen_snapshots: unknown; seen_catalogs: unknown }[]
-    >`
-      select candidates, seen_snapshots, seen_catalogs
-      from opengeni_private.session_content_garbage_of_v1(
+    const [found] = await shared.admin<{ candidates: string[]; chosen_xmin: string }[]>`
+      select candidates, chosen_xmin::text
+      from opengeni_private.session_content_garbage_since_v1(
         ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid,
-        now() - interval '10 minutes', 10000)`;
+        now() - interval '10 minutes', 10000, null, null, null)`;
     expect([...found!.candidates].sort()).toEqual(stale);
 
     // A later request refers to some of them again and commits.
@@ -596,11 +595,9 @@ describe("session content garbage collection", () => {
     const deleted = await shared.admin.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(hashtextextended(${contentLockKey(scope)}, 0))`;
       const [row] = await tx<{ deleted: number }[]>`
-        select opengeni_private.delete_session_content_garbage_v1(
+        select opengeni_private.delete_session_content_garbage_v2(
           ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid, now() - interval '10 minutes',
-          ${tx.array(found!.candidates)}::text[],
-          ${JSON.stringify(found!.seen_snapshots)}::jsonb,
-          ${JSON.stringify(found!.seen_catalogs)}::jsonb) as deleted`;
+          ${tx.array(found!.candidates)}::text[], ${found!.chosen_xmin}::bigint) as deleted`;
       return row!.deleted;
     });
     expect(deleted).toBe(stale.length - revived.length);
@@ -829,5 +826,375 @@ chunk blob body item store write update build test check change error path type 
     expect(await blobDigests(scope)).toEqual(referenced);
     expect((await getLatestSessionModelContext(client.db, scope)).snapshot).toEqual(requests[1]!);
     expect(await getAttemptToolCatalog(client.db, scope)).toEqual(catalog);
+  });
+});
+
+/**
+ * Passes read only what was written since an earlier pass (migration 2117).
+ * Time is moved by dating back what the session wrote since its last pass, and
+ * the pass record itself. Rows an earlier pass judged stay untouched, so their
+ * versions are as old as in production.
+ */
+describe("session content garbage since an earlier pass", () => {
+  /** A request sent now. */
+  const request = (requestIndex: number, body: string): ModelContextSnapshot => ({
+    ...snapshotFixture(requestIndex, body),
+    capturedAt: new Date().toISOString(),
+  });
+
+  /**
+   * Session time goes on by `minutes`. No writer of the session ran during its
+   * passes, so others' transactions on the test server are taken out of the
+   * horizons: they only make later passes read further back.
+   */
+  async function later(scope: Scope, minutes: number) {
+    const back = `${minutes} minutes`;
+    await shared!.admin.begin(async (tx) => {
+      const [last] = await tx<{ xmax: string }[]>`
+        select coalesce(horizons->-1->>'xmax', '0') as xmax
+        from opengeni_private.session_content_collections where session_id = ${scope.sessionId}`;
+      for (const table of [
+        "session_content_blobs",
+        "session_attempt_model_context_snapshots",
+        "session_attempt_tool_catalogs",
+      ]) {
+        await tx`
+          update ${tx(table)} set created_at = created_at - ${back}::interval
+          where session_id = ${scope.sessionId} and xmin::text::bigint >= ${last?.xmax ?? "0"}`;
+      }
+      await tx`
+        update opengeni_private.session_content_collections collection
+        set collected_before = collected_before - ${back}::interval,
+          complete_at = complete_at - ${back}::interval,
+          horizons = (select jsonb_agg(value || jsonb_build_object(
+              'at', (value->>'at')::timestamptz - ${back}::interval,
+              'xmin', value->'xmax') order by place)
+            from jsonb_array_elements(horizons) with ordinality as horizon(value, place)),
+          written_by = pg_current_xact_id()
+        where session_id = ${scope.sessionId}`;
+    });
+  }
+
+  /** What a pass that judges everything would still delete. */
+  async function left(scope: Scope): Promise<string[]> {
+    const [row] = await shared!.admin<{ candidates: string[] }[]>`
+      select candidates from opengeni_private.session_content_garbage_since_v1(
+        ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid,
+        now() - interval '10 minutes', 10000, null, null, null)`;
+    return row!.candidates;
+  }
+
+  async function missing(scope: Scope): Promise<string[]> {
+    const stored = new Set(await blobDigests(scope));
+    return (await referencedDigests(scope)).filter((digest) => !stored.has(digest));
+  }
+
+  /** One pass; how many blobs it deleted. */
+  async function pass(scope: Scope): Promise<number> {
+    const [row] = await shared!.admin.begin(async (tx) => {
+      await tx`select set_config('opengeni.account_id', ${scope.accountId}, true),
+        set_config('opengeni.workspace_id', ${scope.workspaceId}, true)`;
+      return await tx<{ deleted: number }[]>`
+        select opengeni_private.collect_session_content_garbage_v1(
+          ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid, 10000) as deleted`;
+    });
+    return row!.deleted;
+  }
+
+  /**
+   * How many blocks of the session's blobs and stored reference lists choosing
+   * candidates reads: all of them, or since the oldest horizon a pass kept. The
+   * delete after it also reads rows as old as any transaction still running on
+   * the server, which here is another test's.
+   */
+  async function blocksRead(scope: Scope, from: "everything" | "horizon"): Promise<number> {
+    // The planner knows the table as it is now, not as an earlier test left it.
+    await shared!.admin`analyze session_content_blobs`;
+    // Its own connection, whose counters start at zero.
+    const own = postgres(shared!.adminUrl, { max: 1 });
+    try {
+      return await own.begin(async (tx) => {
+        await tx`
+          select found.candidates
+          from opengeni_private.session_content_collections known
+          cross join lateral (select case when ${from === "horizon"}::boolean
+            then known.horizons->0 end as horizon) chosen
+          cross join lateral opengeni_private.session_content_garbage_since_v1(
+            known.workspace_id, known.session_id, now() - interval '10 minutes', 10000,
+            (chosen.horizon->>'at')::timestamptz, (chosen.horizon->>'xmin')::bigint,
+            (chosen.horizon->>'xmax')::bigint) found
+          where known.session_id = ${scope.sessionId}`;
+        const [read] = await tx<{ blocks: string }[]>`
+          select sum(pg_stat_get_xact_blocks_fetched(oid))::text as blocks from (
+            select oid from pg_class where relname = 'session_content_blobs'
+            union all
+            select indexrelid from pg_index where indrelid = 'session_content_blobs'::regclass
+            union all
+            select reltoastrelid from pg_class where oid in (
+              'session_attempt_model_context_snapshots'::regclass,
+              'session_attempt_tool_catalogs'::regclass)
+          ) relation`;
+        return Number(read!.blocks);
+      });
+    } finally {
+      await own.end();
+    }
+  }
+
+  const completeAt = async (scope: Scope) =>
+    (
+      await shared!.admin<{ complete_at: Date }[]>`
+        select complete_at from opengeni_private.session_content_collections
+        where session_id = ${scope.sessionId}`
+    )[0]!.complete_at.getTime();
+
+  test("a later pass leaves nothing a complete pass would delete and reads a fraction", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    const [current, ...ended] = (await copyAttempts(scope, 61)) as [string, ...string[]];
+    // A long session: every ended attempt kept its last request.
+    for (const [index, attemptId] of ended.entries()) {
+      await persistModelContextSnapshot(client.db, {
+        ...scope,
+        attemptId,
+        snapshot: request(1, conversation(3_000, 0, `e${index}`)),
+      });
+    }
+    await later(scope, 600);
+    await pass(scope);
+    await later(scope, 30);
+    await pass(scope);
+    await later(scope, 5);
+
+    // The next attempt sends requests, each replacing the one before.
+    const now = { ...scope, attemptId: current };
+    let incremental = 0;
+    for (let index = 1; index <= 6; index += 1) {
+      await persistModelContextSnapshot(client.db, {
+        ...now,
+        snapshot: request(index, conversation(3_000 + index * 40, 2_980, `r${index}`)),
+      });
+      await later(scope, 30);
+      const before = await completeAt(scope);
+      incremental = Math.max(incremental, await blocksRead(scope, "horizon"));
+      const deleted = await pass(scope);
+      if (index > 1) expect(deleted).toBeGreaterThan(0);
+      expect(await completeAt(scope)).toBe(before);
+      expect(await left(scope)).toEqual([]);
+      expect(await missing(scope)).toEqual([]);
+    }
+    const complete = await blocksRead(scope, "everything");
+    console.info(`[session-content-garbage] blocks: complete ${complete}, later ${incremental}`);
+    expect(incremental * 5).toBeLessThan(complete);
+  });
+
+  test("random sessions never lose a named blob and end as a complete pass leaves them", async () => {
+    if (!shared) return;
+    let seed = 20_261_222;
+    const random = (below: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+      return Math.floor((seed / 2 ** 31) * below);
+    };
+    let passes = 0;
+    let incremental = 0;
+    for (let session = 0; session < 4; session += 1) {
+      const scope = await fixture();
+      const attempts = [scope.attemptId, ...(await copyAttempts(scope, 24))];
+      let attempt = 0;
+      let sent = 0;
+      let kept = 400;
+      let since = 0;
+      for (let step = 0; step < 40; step += 1) {
+        const action = random(10);
+        if (action < 5) {
+          // The next request: the conversation grew, and its tail changed.
+          kept += random(120);
+          sent += 1;
+          await persistModelContextSnapshot(client.db, {
+            ...scope,
+            attemptId: attempts[attempt]!,
+            snapshot: request(sent, conversation(kept + 60, kept, `s${step}`)),
+          });
+        } else if (action === 5) {
+          // Compaction rewrote the history.
+          kept = 100 + random(200);
+        } else if (action === 6 && attempt + 1 < attempts.length) {
+          attempt += 1;
+          sent = 0;
+          await persistLargeCatalog(scope, attempts[attempt]!, `t${random(3)}`, 20);
+        } else {
+          const minutes = 11 + random(90);
+          since += minutes;
+          await later(scope, minutes);
+          const before = passes ? await completeAt(scope).catch(() => 0) : 0;
+          await pass(scope);
+          passes += 1;
+          if ((await completeAt(scope)) === before) incremental += 1;
+          await later(scope, 2);
+          expect(await missing(scope)).toEqual([]);
+        }
+      }
+      expect(since).toBeLessThan(7 * 24 * 60);
+      await later(scope, 30);
+      await pass(scope);
+      expect(await missing(scope)).toEqual([]);
+      expect(await left(scope)).toEqual([]);
+    }
+    // Most passes had an earlier horizon to start from.
+    expect(incremental * 2).toBeGreaterThan(passes);
+  });
+
+  test("a blob dropped and then named or written again between two passes stays", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    const [second, third] = (await copyAttempts(scope, 2)) as [string, string];
+    const old = conversation(3_000, 3_000, "old");
+    const send = (attemptId: string, index: number, body: string) =>
+      persistModelContextSnapshot(client.db, {
+        ...scope,
+        attemptId,
+        snapshot: request(index, body),
+      });
+    const read = async () =>
+      (await getLatestSessionModelContext(client.db, scope)).snapshot!.providerRequest!.body;
+
+    await send(scope.attemptId, 1, old);
+    await later(scope, 600);
+    await pass(scope);
+    await later(scope, 30);
+
+    // Dropped, still there, and named again by a later request before the next pass.
+    await send(scope.attemptId, 2, conversation(3_000, 0, "new"));
+    await later(scope, 30);
+    expect((await left(scope)).length).toBeGreaterThan(0);
+    await send(scope.attemptId, 3, old);
+    await pass(scope);
+    expect(await missing(scope)).toEqual([]);
+    expect(await read()).toBe(old);
+
+    // Dropped, collected, and written again; then dropped and named by another attempt.
+    await later(scope, 30);
+    await send(scope.attemptId, 4, conversation(3_000, 0, "newer"));
+    await later(scope, 30);
+    expect(await pass(scope)).toBeGreaterThan(0);
+    await send(second, 5, old);
+    await later(scope, 30);
+    await pass(scope);
+    expect(await read()).toBe(old);
+    await send(second, 6, conversation(3_000, 0, "newest"));
+    await later(scope, 30);
+    await send(third, 7, old);
+    await pass(scope);
+    await later(scope, 30);
+    await pass(scope);
+    expect(await missing(scope)).toEqual([]);
+    expect(await read()).toBe(old);
+    expect(await left(scope)).toEqual([]);
+  });
+
+  test("a slow transaction that names a newer blob keeps it", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    const [slow] = (await copyAttempts(scope, 1)) as [string];
+    await persistModelContextSnapshot(client.db, {
+      ...scope,
+      snapshot: request(1, conversation(3_000, 3_000, "a")),
+    });
+    await later(scope, 600);
+    await pass(scope);
+    await later(scope, 30);
+
+    const digest = "ab".repeat(32);
+    const writer = postgres(shared.adminUrl, { max: 1 });
+    try {
+      await writer.begin(async (tx) => {
+        // Its transaction id is older than both the pass and the blob.
+        await tx`select pg_current_xact_id()`;
+        await pass(scope);
+        await shared!.admin`
+          insert into session_content_blobs (account_id, workspace_id, session_id, digest, value)
+          values (${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, ${digest}, '1')`;
+        await tx`
+          insert into session_attempt_model_context_snapshots
+          select (jsonb_populate_record(null::session_attempt_model_context_snapshots,
+            to_jsonb(named) || jsonb_build_object('attempt_id', ${slow}::uuid,
+              'created_at', clock_timestamp(),
+              'content_refs', named.content_refs || jsonb_build_object('body',
+                jsonb_build_array(${digest}::text))))).*
+          from session_attempt_model_context_snapshots named
+          where named.attempt_id = ${scope.attemptId}`;
+      });
+    } finally {
+      await writer.end();
+    }
+    // Only the clock moves: the row and the blob keep their transaction ids.
+    await shared.admin.begin(async (tx) => {
+      await tx`
+        update opengeni_private.session_content_collections
+        set collected_before = collected_before - interval '1 hour',
+          horizons = (select jsonb_agg(value || jsonb_build_object(
+              'at', (value->>'at')::timestamptz - interval '1 hour') order by place)
+            from jsonb_array_elements(horizons) with ordinality as horizon(value, place)),
+          written_by = pg_current_xact_id()
+        where session_id = ${scope.sessionId}`;
+    });
+    const [chosen] = await shared.admin<{ candidates: string[] }[]>`
+      select found.candidates
+      from opengeni_private.session_content_collections known,
+        opengeni_private.session_content_garbage_since_v1(
+          known.workspace_id, known.session_id, clock_timestamp() + interval '1 minute', 10000,
+          (known.horizons->-1->>'at')::timestamptz, (known.horizons->-1->>'xmin')::bigint,
+          (known.horizons->-1->>'xmax')::bigint) found
+      where known.session_id = ${scope.sessionId}`;
+    expect(chosen!.candidates).toEqual([]);
+    // It is judged at all: without the row that names it, it would go.
+    await shared.admin`
+      delete from session_attempt_model_context_snapshots where attempt_id = ${slow}`;
+    const [unnamed] = await shared.admin<{ candidates: string[] }[]>`
+      select found.candidates
+      from opengeni_private.session_content_collections known,
+        opengeni_private.session_content_garbage_since_v1(
+          known.workspace_id, known.session_id, clock_timestamp() + interval '1 minute', 10000,
+          (known.horizons->-1->>'at')::timestamptz, (known.horizons->-1->>'xmin')::bigint,
+          (known.horizons->-1->>'xmax')::bigint) found
+      where known.session_id = ${scope.sessionId}`;
+    expect(unnamed!.candidates).toEqual([digest]);
+  });
+
+  test("a restored record, an old complete pass and a missing record judge everything", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    await persistModelContextSnapshot(client.db, {
+      ...scope,
+      snapshot: request(1, conversation(3_000, 3_000, "a")),
+    });
+    await later(scope, 600);
+    await pass(scope);
+    await later(scope, 30);
+    await pass(scope);
+    await later(scope, 30);
+    const complete = await completeAt(scope);
+    await pass(scope);
+    expect(await completeAt(scope)).toBe(complete);
+
+    // A dump writes the row again under another transaction.
+    await later(scope, 30);
+    await shared.admin`
+      update opengeni_private.session_content_collections set updated_at = now()
+      where session_id = ${scope.sessionId}`;
+    await pass(scope);
+    const afterRestore = await completeAt(scope);
+    expect(afterRestore).toBeGreaterThan(complete);
+
+    await later(scope, 30);
+    await pass(scope);
+    await later(scope, 8 * 24 * 60);
+    const weekAgo = await completeAt(scope);
+    await pass(scope);
+    expect(await completeAt(scope)).toBeGreaterThan(weekAgo + 7 * 24 * 60 * 60_000);
+
+    await forgetCollection(scope);
+    await pass(scope);
+    expect(Date.now() - (await completeAt(scope))).toBeLessThan(60_000);
   });
 });
