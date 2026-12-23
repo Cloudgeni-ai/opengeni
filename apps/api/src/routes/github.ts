@@ -103,6 +103,8 @@ import {
   githubSuccessHtml,
   type GitHubConnectFailure,
 } from "./github-browser-pages";
+import { keepConnectCallbackResponse } from "../integrations/connect-callback-return";
+import { oauthCallbackBrowser } from "../integrations/oauth-browser-binding";
 import {
   completeGitHubAppConnect,
   isGitHubAppConnectState,
@@ -727,6 +729,8 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
         state: c.req.query("state"),
         code: c.req.query("code"),
         error: c.req.query("error"),
+        browser: await oauthCallbackBrowser(c, deps),
+        onBrowserRefused: () => keepConnectCallbackResponse(c),
         requestUrl: c.req.url,
       });
     const code = c.req.query("code");
