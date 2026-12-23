@@ -434,6 +434,55 @@ test("limit: a title's own small number next to the plain title looks like a dup
   ]);
 });
 
+test("limit: a title's own small number can take the name of a deleted duplicate", async () => {
+  if (!client) return;
+  const { sync, names } = await linkedVault();
+  const pins = (...fields: [ref: string, title: string][]) =>
+    sync([
+      item(
+        "door",
+        "Door",
+        fields.map(([ref, title]) => field(ref, title)),
+      ),
+    ]);
+  await pins(["a", "pin"], ["b", "pin (2)"]);
+  // "c" is titled "pin (2)", which the adapter lists as its duplicate.
+  await pins(["a", "pin"], ["b", "pin (2)"], ["c", "pin (2) (2)"]);
+  const own = (await names()).door!.find(([, ref]) => ref === "c")![0]!;
+  expect(own).not.toBe("pin (2)");
+  await pins(["c", "pin (2)"]);
+  expect((await names()).door).toEqual([["pin (2)", "c"]]);
+});
+
+test("duplicates are numbered up to 999, so a reorder never renames them", async () => {
+  if (!client) return;
+  const { sync, mirrored } = await linkedVault();
+  const keys = (...refs: string[]) =>
+    sync([
+      item(
+        "keys",
+        "Keys",
+        refs.map((ref, index) => field(ref, index ? `Key (${index + 1})` : "Key")),
+      ),
+    ]);
+  const byRef = async () =>
+    Object.fromEntries((await mirrored()).keys!.map(([name, ref, row]) => [ref!, [name, row]]));
+  await sync([item("keys", "Keys", [field("a", "Key (999)")])]);
+  await keys("a");
+  await keys("a", "b", "c");
+  const before = await byRef();
+  expect(Object.values(before).map(([name]) => name)).toEqual(["Key (999)", "Key (2)", "Key (3)"]);
+  await keys("a", "c", "b");
+  expect(await byRef()).toEqual(before);
+  await keys("c", "b", "a", "d");
+  expect(await byRef()).toMatchObject(before);
+  // A number a field still had before this sync is not handed on either.
+  await keys("a", "c", "e");
+  const { a, c, e } = await byRef();
+  expect([a, c]).toEqual([before.a, before.c]);
+  expect(e![0]).not.toBe("Key (2)");
+});
+
 test("titles that really are numbered keep their numbers next to the plain title", async () => {
   if (!client) return;
   // Titles that really are "key (3)" and "key (2)" keep them next to "key".

@@ -13,12 +13,19 @@
 -- stored "pin (2)" listed as "pin", or as "pin (3)" next to "pin" and
 -- "pin (2)". Any other change is a rename and names it like a new field.
 -- Limit: a listing does not say whether a number from 2 to 999 is part of the
--- title. A field titled "pin (2)" that is retitled "pin", or trades such
--- numbers next to a listed "pin", looks like renumbered duplicates and keeps
--- its name. And a field titled "pin (2)" that was stored as "pin (3)", as a
--- duplicate had its name, takes its own once no "pin" is listed. Over 108
--- characters, where the length limit can cut a number, any change of only
--- trailing numbers keeps the name. The other rules of 2133 are unchanged.
+-- title. A field retitled between "pin" and "pin (2)" while another "pin" is
+-- listed, or trading such numbers next to it, or retitled "pin (2)" to "pin",
+-- looks like renumbered duplicates and keeps its name. And a field titled
+-- "pin (2)" that was stored as "pin (3)", as a duplicate had its name, takes
+-- its own once "pin" or a lower number is no longer listed, which reordering
+-- can cause too. That name can be one a deleted duplicate had, and its old one
+-- can go to a new field. Over 108 characters (with a duplicate's number),
+-- where the length limit can cut a number, any change of only trailing numbers
+-- keeps the name.
+--
+-- Duplicates are numbered up to 999, as a higher number is always a title's
+-- own: after that, the lowest one no mirrored field has. The other rules of
+-- 2133 are unchanged.
 --
 -- Names 2133 already stored under the old comparison are corrected by the
 -- next sync that lists the vault's items. A sync skips that listing while the
@@ -331,7 +338,7 @@ BEGIN
     --    duplicate's, and numbers above all those mirrored, then the rest.
     --    When the name is taken, or others that share it were mirrored (a
     --    deleted field's name is not handed on), it takes one above the
-    --    highest number in use among them.
+    --    highest number in use among them, up to 999.
     FOR i IN 1 .. field_count LOOP
       CONTINUE WHEN final_names[i] IS NOT NULL OR in_keys[i] = ANY (claimed)
         OR NOT (in_families[i] = ANY (kept_families));
@@ -366,10 +373,10 @@ BEGIN
             END IF;
           END LOOP;
           LOOP
-            next_number := next_number + 1;
+            next_number := CASE WHEN next_number >= 999 THEN 2 ELSE next_number + 1 END;
             candidate := pg_catalog.rtrim(pg_catalog.left(in_bases[i], 120 - pg_catalog.length(' (' || next_number || ')')))
               || ' (' || next_number || ')';
-            EXIT WHEN NOT (vault_name_key(candidate) = ANY (claimed));
+            EXIT WHEN NOT (vault_name_key(candidate) = ANY (claimed || ex_keys));
           END LOOP;
           final_names[i] := candidate;
         ELSE
