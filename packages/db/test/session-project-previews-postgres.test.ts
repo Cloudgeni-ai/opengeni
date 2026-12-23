@@ -313,6 +313,14 @@ describe("newest chats of several projects in one read (real PostgreSQL + FORCE 
     );
     // Its count covers only the runs this caller may see.
     expect(named[0]).toEqual([run1, oldest]);
+    // A host may send upper-case ids, even one chat in both cases.
+    const upper = await expectParity(
+      workspace,
+      scope({ sessionIds: [run1], rootSessionIds: [run1.toUpperCase(), oldest.toUpperCase()] }),
+      all,
+      5,
+    );
+    expect(upper[0]).toEqual([run1, oldest]);
     expect(await expectParity(workspace, scope({ sessionIds: [] }), all, 5)).toEqual([
       [],
       [],

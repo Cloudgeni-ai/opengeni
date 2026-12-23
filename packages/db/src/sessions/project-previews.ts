@@ -77,7 +77,7 @@ export async function listSessionProjectPreviewsForSubject(
     throw new RangeError(
       `Project previews return 1 to ${SESSION_PROJECT_PREVIEW_MAX_CHATS} chats per project`,
     );
-  const input = { workspaceId, channelIds, limit, authority };
+  const input = { workspaceId, channelIds, limit, authority: withLowerCaseScope(authority) };
   let read = await readPreviews(db, input);
   // A chat moved or archived between the two steps leaves a gap, and the
   // cursor would step over the run that now stands for its automation.
@@ -193,6 +193,22 @@ async function readPreviews(
             : null,
       };
     }),
+  };
+}
+
+/** A host may send its scope's ids in upper case. Here they are also compared as text. */
+function withLowerCaseScope<T extends Pick<SessionProjectPreviewOptions, "authorizationScope">>(
+  authority: T,
+): T {
+  const scope = authority.authorizationScope;
+  if (scope?.kind !== "scoped") return authority;
+  return {
+    ...authority,
+    authorizationScope: {
+      ...scope,
+      rootSessionIds: scope.rootSessionIds.map((id) => id.toLowerCase()),
+      sessionIds: scope.sessionIds.map((id) => id.toLowerCase()),
+    },
   };
 }
 
