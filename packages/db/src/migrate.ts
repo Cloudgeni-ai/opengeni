@@ -94,6 +94,11 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "2100_app_data_audience_backfill.sql": {
     "opengeni.app_data_audience_backfill": "1",
   },
+  // sessions' and session_event_cursors' owner-only
+  // session_project_list_key_backfill policies (2141, 2142).
+  "2143_session_event_cursors_project_list_key_backfill.sql": {
+    "opengeni.session_project_list_key_backfill": "1",
+  },
 };
 /**
  * Shipped files whose own body must not run on a database that has not

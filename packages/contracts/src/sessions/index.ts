@@ -171,6 +171,7 @@ export {
   SessionListLatestTurn,
   SessionListEntry,
   SessionListEntryResponse,
+  SessionProjectChatsResponse,
   ListOrganizationSessionsQuery,
   OrganizationSessionListResponse,
   type LineageNode,

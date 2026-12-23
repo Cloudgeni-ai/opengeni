@@ -732,6 +732,8 @@ export type {
   SessionListEntry,
   SessionListLatestTurn,
   SessionListEntryResponse,
+  SessionProjectChats,
+  SessionProjectChatsResponse,
   SessionLineageResponse,
   SessionEffectiveToolPolicy,
   SessionQueueMutationResponse,

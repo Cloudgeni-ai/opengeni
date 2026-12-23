@@ -139,6 +139,19 @@ export function compareCodePoints(a: string, b: string): number {
 }
 
 /**
+ * Leaves out the chats this person pinned. They are few, so they are read once
+ * and compared by id: a probe per row would make the planner price every run a
+ * folded page might read.
+ */
+export function withoutPinnedSessions(workspaceId: string, subjectId: string): SQL {
+  return sql`not ${schema.sessions.id} = any(array(
+                select fold_pin.session_id from ${schema.sessionPins} fold_pin
+                where fold_pin.workspace_id = ${workspaceId}::uuid
+                  and fold_pin.subject_id = ${subjectId}
+                  and fold_pin.pinned))`;
+}
+
+/**
  * Bound on Site rows per read. Pinned rows are kept first, then by the later of
  * the newest publish and conversation activity, so Sites nobody touched for a
  * long time fall past it; the Artifacts page lists every Site.
@@ -375,7 +388,7 @@ function scheduledRunFoldSource(activity: boolean) {
  * lateral). The lateral row takes the name `sessions`, so filters written
  * against the unaliased table bind to it. Both tables keep row-level security.
  */
-function scheduledRunFoldActivityFirstSource(): SQL {
+export function scheduledRunFoldActivityFirstSource(): SQL {
   return sql`${schema.sessionEventCursors} cross join lateral (
       select ${schema.sessions}.* from ${schema.sessions}
       where ${schema.sessions.workspaceId} = ${schema.sessionEventCursors.workspaceId}
