@@ -6,7 +6,7 @@
  * job look gone. Each test here makes the helpers fail and checks that
  * nothing live is stopped, removed or reported lost.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -36,6 +36,17 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
+/** This file's own transfer root. The scripts sweep every job under the root
+ * they name, so with the box's shared one a test running at the same time could
+ * remove these jobs, or have its own removed. */
+const transferRoot = mkdtempSync(join(tmpdir(), "opengeni-transfer-root-"));
+afterAll(() => rmSync(transferRoot, { recursive: true, force: true }));
+
+/** `text` with the box's transfer root replaced by this file's own. */
+function underOwnRoot(text: string): string {
+  return text.replaceAll(WORKSPACE_TRANSFER_ROOT, transferRoot);
+}
+
 function scratch(prefix: string): string {
   const path = mkdtempSync(join(tmpdir(), prefix));
   cleanups.push(() => rmSync(path, { recursive: true, force: true }));
@@ -45,8 +56,7 @@ function scratch(prefix: string): string {
 /** A job directory for a fresh operation, removed after the test. */
 function jobDir(kind: "import" | "export" = "import"): { dir: string; operationId: string } {
   const operationId = crypto.randomUUID();
-  const dir = workspaceTransferDirectory(kind, operationId);
-  mkdirSync(WORKSPACE_TRANSFER_ROOT, { recursive: true, mode: 0o700 });
+  const dir = underOwnRoot(workspaceTransferDirectory(kind, operationId));
   cleanups.push(() => {
     rmSync(dir, { recursive: true, force: true });
     rmSync(`${dir}.launching`, { force: true });
@@ -66,7 +76,7 @@ function failingHelpers(): string {
 }
 
 function bash(script: string, helpers?: string): { exitCode: number; stdout: string } {
-  const result = Bun.spawnSync(["bash", "-c", script], {
+  const result = Bun.spawnSync(["bash", "-c", underOwnRoot(script)], {
     env: { ...process.env, PATH: helpers ? `${helpers}:${process.env.PATH}` : process.env.PATH },
     stdout: "pipe",
     stderr: "pipe",
