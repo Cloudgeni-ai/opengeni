@@ -16,6 +16,22 @@ describe("XLSX codec", () => {
     expect([...imported.worksheets.getItem("Sheet1").cellEntries()]).toEqual([]);
   });
 
+  test("keeps carriage returns, control characters and literal escapes in cell text", async () => {
+    const texts = [
+      "a\r\nb",
+      "tab\there\nnext",
+      "x\u0001\u007fy",
+      "id_x0041_z",
+      "_x000d_",
+      "_x_x0042_",
+    ];
+    const workbook = Workbook.create();
+    workbook.worksheets.add("S").getRange("A1:F1").values = [texts];
+    const exported = await SpreadsheetFile.exportXlsx(workbook);
+    const imported = await SpreadsheetFile.importXlsx(exported);
+    expect(imported.worksheets.getItem("S").getRange("A1:F1").values).toEqual([texts]);
+  });
+
   test("imports a sheet without a saved view", async () => {
     const source = new ExcelJS.Workbook();
     const sheet = source.addWorksheet("S");
@@ -88,7 +104,7 @@ describe("XLSX codec", () => {
       ["Pen", 3],
     ]);
     expect(importedSheet.tables.items.map((table) => table.name)).toEqual(["T1"]);
-    expect(imported.toJSON().comments.map(({ comments }) => comments[0]?.text)).toEqual([
+    expect(imported.toJSON().comments.map((thread) => thread.comments[0]?.text)).toEqual([
       "Check this",
     ]);
   });
