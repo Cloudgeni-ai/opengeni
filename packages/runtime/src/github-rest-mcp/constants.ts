@@ -26,4 +26,9 @@ export const LOG_SCAN_MAX_BYTES = 64 * 1024 * 1024;
 
 export const ORGANIZATION_SCAN_PAGES = 10;
 
+export const CHECKS_SCAN_PAGES = 10;
+
+/** How many check runs, and how many statuses, a checks summary lists. */
+export const CHECKS_SUMMARY_ITEMS = 50;
+
 export const CONNECTOR_OUTCOME_META_KEY = "opengeni/connectorActionOutcome";

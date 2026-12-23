@@ -174,6 +174,35 @@ describe("GitHubRestMcpServer", () => {
     }
   });
 
+  test("summarizes every check run of a commit, the ones that did not succeed first", async () => {
+    const run = (id: number, status: string, conclusion: string | null) => ({
+      id,
+      name: `check ${id}`,
+      status,
+      conclusion,
+    });
+    const runs = Array.from({ length: 130 }, (_, index) => run(index, "completed", "success"));
+    runs[70] = run(70, "completed", "failure");
+    runs[125] = run(125, "in_progress", null);
+    const server = buildServer(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/status")) {
+        return response({ state: "pending", statuses: [], total_count: 0 });
+      }
+      const size = Number(url.searchParams.get("per_page"));
+      const start = (Number(url.searchParams.get("page") ?? 1) - 1) * size;
+      return response({ total_count: 130, check_runs: runs.slice(start, start + size) });
+    });
+    const result = await server.callToolResult("checks_summary", {
+      repository: repository.fullName,
+    });
+    const data = result.structuredContent.data;
+    expect(data.checkRuns).toHaveLength(50);
+    expect(data.checkRuns.slice(0, 3).map((item: { id: number }) => item.id)).toEqual([70, 125, 0]);
+    expect(data.totalCheckRuns).toBe(130);
+    expect(data.checkRunCounts).toEqual({ success: 128, failure: 1, in_progress: 1 });
+  });
+
   test("marks a mutation rejected before I/O as not executed", async () => {
     const server = buildServer(async () => response({}));
     const result = await server.callToolResult("issue_create", {
