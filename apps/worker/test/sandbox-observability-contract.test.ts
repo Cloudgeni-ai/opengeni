@@ -331,7 +331,7 @@ describe("sandbox observability contract", () => {
     // Prometheus 3 stores that bucket as le="3.0", so the selector takes
     // both forms (sandbox-drain-alert-promtool.test.ts runs it).
     const { SANDBOX_DRAIN_CAPTURE_CONSECUTIVE_FAILURE_BUCKETS } =
-      await import("../src/observability-metrics");
+      await import("../src/observability-metrics/sandbox-drains");
     expect(SANDBOX_DRAIN_CAPTURE_CONSECUTIVE_FAILURE_BUCKETS).toContain(3);
     expect(failing).toContain(
       `opengeni_sandbox_drain_capture_consecutive_failures_count{${releaseScope}}[1h]`,

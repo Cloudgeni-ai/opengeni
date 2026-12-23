@@ -5,7 +5,7 @@ import {
   SessionVisibility,
   requireEstablishedPersonalResourceEpoch,
 } from "../access/user-resources";
-import { AgentConfigRequest } from "../agent-config";
+import { AgentConfigRequest } from "../agent-config/config";
 import { AgentLearningOverrides } from "../agent-learning";
 import { McpConnectionAccountSelections } from "../connections/mcp-accounts";
 import { defineSchema } from "../define-schema";

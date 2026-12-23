@@ -15,7 +15,7 @@ import { sandboxWarmRateMicrosPerSecond } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import type { ResourceRef } from "@opengeni/contracts";
 import { sandboxEnvironmentForRun } from "../src/activities/environment";
-import { establishSelfhostedTurnSession } from "../src/sandbox-routing";
+import { establishSelfhostedTurnSession } from "../src/sandbox-routing/selfhosted-session";
 
 const ACCOUNT_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";

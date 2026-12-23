@@ -12,7 +12,7 @@ import { HTTPException } from "hono/http-exception";
 import {
   canonicalConfiguredModel,
   modelUnavailableHttpException,
-} from "../../../packages/core/src/domain/sessions";
+} from "../../../packages/core/src/domain/sessions/model-policy";
 import { resolveMcpAccountBindings } from "../../../packages/core/src/domain/mcp-account-bindings";
 import { createApp } from "../src/app";
 import {

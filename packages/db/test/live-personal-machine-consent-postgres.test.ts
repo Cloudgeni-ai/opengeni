@@ -36,6 +36,7 @@ import {
   resolvePersonalMachineRouteForAttempt,
   resolveWaitingSteer,
   revokeSelfUserResourceGrant,
+  getActiveSessionHistoryItems,
   setActiveSandbox,
   steerAgentSessionInTransaction,
   steerQueuedTurnInTransaction,
@@ -240,7 +241,12 @@ async function submitAs(
  * The owner's message without a turn-bound approval for any machine, like an
  * API caller or an agent's own continuation sends it.
  */
-async function submitWithoutApproval(f: Fixture, sessionId: string, text: string) {
+async function submitWithoutApproval(
+  f: Fixture,
+  sessionId: string,
+  text: string,
+  delivery: "send" | "steer" = "send",
+) {
   return await withWorkspaceSubjectSessionActivityRls(client.db, f.workspaceId, f.owner, (db) =>
     db.transaction((tx) =>
       submitHumanPromptInTransaction(tx as unknown as typeof db, {
@@ -250,7 +256,7 @@ async function submitWithoutApproval(f: Fixture, sessionId: string, text: string
         subjectId: f.owner,
         actor: { type: "human", subjectId: f.owner },
         operationKey: crypto.randomUUID(),
-        delivery: "send",
+        delivery,
         text,
         resources: [],
         reasoningEffortFallback: "medium",
@@ -1582,6 +1588,131 @@ describe("messages from other people on a personal machine", () => {
     expect(
       await resolveWaitingSteer(client.db, { ...scope, turnId: ownerTurn.turn.id }),
     ).toBeNull();
+  }, 120_000);
+
+  test("a waiting Steer between two of the owner's leaves the newest in charge", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    const older = await submitAs(f, session.id, f.owner, "Owner older", "steer");
+    // The member Steers while the chat is off the machine, so that Steer
+    // stands between the owner's two in the queue.
+    const move = async (targetSandboxId: string | null, moves: number) =>
+      expect(
+        await setActiveSandbox(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          sessionId: session.id,
+          subjectId: f.owner,
+          expectedEpoch: session.activeEpoch + moves,
+          targetSandboxId,
+        }),
+      ).toMatchObject({ swapped: true });
+    await move(null, 1);
+    const waiting = await submitAs(f, session.id, f.member, "Member between", "steer");
+    await move(f.sandboxId, 2);
+    const newest = await submitAs(f, session.id, f.owner, "Owner newest", "steer");
+    const positions = await shared.admin`select id from session_turns
+      where session_id = ${session.id} and status = 'queued' order by position`;
+    expect(positions.map((row) => row.id)).toEqual([newest.turnId, waiting.turnId, older.turnId]);
+
+    const first = await claimTurn(f.workspaceId, session.id);
+    expect(first.turn.id).toBe(older.turnId);
+    expect(await pendingSteer(f, session.id, first.turn.id)).toBe(true);
+    await applySessionTurnSettlement(client.db, f.workspaceId, {
+      sessionId: session.id,
+      turnId: first.turn.id,
+      triggerEventId: first.turn.triggerEventId,
+      attemptId: first.attemptId,
+      turnStatus: "superseded",
+      sessionStatus: "queued",
+      activeTurnId: null,
+      requirePendingSteer: true,
+      events: [],
+    });
+    const last = await claimTurn(f.workspaceId, session.id);
+    expect(last.turn.id).toBe(newest.turnId);
+    expect(await pendingSteer(f, session.id, last.turn.id)).toBe(false);
+    const read = (await getActiveSessionHistoryItems(client.db, f.workspaceId, session.id)).flatMap(
+      (row) => JSON.stringify(row.item).match(/Owner older|Member between|Owner newest/g) ?? [],
+    );
+    expect(read).toEqual(["Owner older", "Member between", "Owner newest"]);
+    await completeTurn(f.workspaceId, session.id, last);
+    expect((await claimOutcome(f.workspaceId, session.id)).action).toBe("unclaimed");
+  }, 120_000);
+
+  test.each(["send", "steer"] as const)(
+    "a waiting message whose sender left is not read by the owner's %s",
+    async (delivery) => {
+      const f = await fixture();
+      const session = await chatOnOwnersMachine(f);
+      const waiting = await submitAs(f, session.id, f.member, "Member left", "send");
+      await shared.admin`delete from workspace_memberships
+        where workspace_id = ${f.workspaceId} and subject_id = ${f.member}`;
+      const own = await submitAs(f, session.id, f.owner, "Owner next", delivery);
+      const claimed = await claimTurn(f.workspaceId, session.id);
+      expect(claimed.turn.id).toBe(own.turnId);
+      const read = (
+        await getActiveSessionHistoryItems(client.db, f.workspaceId, session.id)
+      ).flatMap((row) => JSON.stringify(row.item).match(/Member left|Owner next/g) ?? []);
+      expect(read).toEqual(["Owner next"]);
+      const [ended] = await shared.admin`select status, cancel_reason from session_turns
+        where id = ${waiting.turnId}`;
+      expect(ended).toMatchObject({ status: "cancelled", cancel_reason: "authority_changed" });
+      await completeTurn(f.workspaceId, session.id, claimed);
+      expect((await claimOutcome(f.workspaceId, session.id)).action).toBe("unclaimed");
+    },
+    120_000,
+  );
+
+  test("the owner's Steer still waiting for the machine's approval is read by their newer one", async () => {
+    const f = await fixture();
+    await turnOffHere(f, f.enrollmentId);
+    const session = await chatOnOwnersMachine(f);
+    const older = await submitWithoutApproval(f, session.id, "Owner older", "steer");
+    const peek = await peekSessionWork(client.db, f.workspaceId, session.id, true);
+    if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("expected runnable");
+    expect(await rejectedClaimCause(f.workspaceId, session.id)).toMatchObject({
+      message: "personal machine use requires explicit grant",
+    });
+    expect(
+      await blockSessionWorkBeforeAttemptClaim(client.db, f.workspaceId, {
+        accountId: f.accountId,
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        attemptId: crypto.randomUUID(),
+        fence: peek.admissionFence,
+        wakeRevision: peek.admissionWakeRevision!,
+        reason: "personal_resource_grant_required",
+        sqlState: "42501",
+        turnIds: [older.turnId],
+      }),
+    ).toMatchObject({ action: "blocked" });
+    const waiting = await submitAs(f, session.id, f.member, "Member between", "steer");
+    const newest = await submitAs(f, session.id, f.owner, "Owner newest", "steer", "once");
+
+    const claimed = await claimTurn(f.workspaceId, session.id);
+    expect(claimed.turn.id).toBe(newest.turnId);
+    expect(await pendingSteer(f, session.id, newest.turnId)).toBe(false);
+    const items = (await getActiveSessionHistoryItems(client.db, f.workspaceId, session.id)).map(
+      (row) => JSON.stringify(row.item),
+    );
+    expect(
+      items.flatMap((item) => item.match(/Owner older|Member between|Owner newest/g) ?? []),
+    ).toEqual(["Owner older", "Member between", "Owner newest"]);
+    // Only the member's message says that it waited for the owner.
+    expect(items.map((item) => item.includes(WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    const read = await shared.admin`select status from session_turns
+      where id in ${shared.admin([older.turnId, waiting.turnId])}`;
+    expect(read.map((row) => row.status)).toEqual(["superseded", "superseded"]);
+    await completeTurn(f.workspaceId, session.id, claimed);
+    // Approving the machine afterwards starts nothing.
+    await turnOnHere(f, f.enrollmentId, "workspace_shared");
+    await turnOnHere(f, f.enrollmentId, "user_private");
+    expect((await claimOutcome(f.workspaceId, session.id)).action).toBe("unclaimed");
   }, 120_000);
 
   test("another member's agent cannot steer a chat on the owner's personal machine", async () => {

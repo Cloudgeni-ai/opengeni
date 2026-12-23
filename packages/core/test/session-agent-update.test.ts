@@ -4,7 +4,7 @@ import { bootstrapWorkspace, createDb, createSession } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
-import { updateSessionAgent } from "../src/domain/sessions";
+import { updateSessionAgent } from "../src/domain/sessions/agent";
 
 const settings = testSettings({
   mcpServers: [

@@ -41,12 +41,10 @@ import { createFakeVaultProvider } from "@opengeni/vaults/testing/fake-provider"
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { setCredentialProfile } from "../src/domain/credential-profiles";
-import {
-  createValidatedScheduledTask,
-  restoreScheduledTask,
-  updateScheduledTaskForApi,
-  validatedScheduledTaskUpdate,
-} from "../src/domain/scheduled-tasks";
+import { createValidatedScheduledTask } from "../src/domain/scheduled-tasks/create";
+import { restoreScheduledTask } from "../src/domain/scheduled-tasks/schedule-sync";
+import { updateScheduledTaskForApi } from "../src/domain/scheduled-tasks/update-request";
+import { validatedScheduledTaskUpdate } from "../src/domain/scheduled-tasks/update";
 import { createSecretResolver, createVaultService } from "../src/domain/vaults";
 import { noteSecretReferencesSaved } from "../src/domain/vaults/saved-references";
 import { syncLinkedProviderVault } from "../src/domain/vaults/provider-sync";

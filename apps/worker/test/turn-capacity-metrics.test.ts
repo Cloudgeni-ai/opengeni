@@ -7,7 +7,7 @@ import {
   startTurnCapacityMonitor,
   type TurnTaskQueueReadOptions,
   type TurnTaskQueueStats,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/turn-queue";
 import { deferred, flushTelemetry, telemetryClock } from "./fixtures/telemetry-clock";
 
 const identity = { temporalNamespace: "test-namespace", taskQueue: "base-turns" };

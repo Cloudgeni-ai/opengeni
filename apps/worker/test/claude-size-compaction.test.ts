@@ -15,7 +15,7 @@ import {
 import * as schema from "@opengeni/db/schema";
 import { eq } from "drizzle-orm";
 import { AnthropicSizeRecoveryExhaustedError } from "@opengeni/runtime";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import {

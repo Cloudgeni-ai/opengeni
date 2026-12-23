@@ -64,6 +64,20 @@ export async function subjectHasLiveWorkspaceAuthorityInScope(
   scopedDb: Database,
   input: { accountId: string; workspaceId: string; subjectId: string },
 ): Promise<boolean> {
+  return (await subjectWorkspaceAuthorityInScope(scopedDb, input)) === "live";
+}
+
+/**
+ * The same rule, telling two kinds of "no" apart. `ended`: the organization
+ * knows this person and gives them no access here (removed from the workspace,
+ * suspended or revoked). `unknown`: there is no record of them at all, as for
+ * someone known only from a host's signed token, so nothing says they left.
+ * Neither is live authority.
+ */
+export async function subjectWorkspaceAuthorityInScope(
+  scopedDb: Database,
+  input: { accountId: string; workspaceId: string; subjectId: string },
+): Promise<"live" | "ended" | "unknown"> {
   // CONSISTENCY CHECK, NOT AN AUTHORIZATION. This function deliberately does not
   // set `opengeni.subject_id`, so it cannot be handed a scope of its own — that
   // makes the oracle shape unrepresentable here. But the scope it inherits was
@@ -86,7 +100,7 @@ export async function subjectHasLiveWorkspaceAuthorityInScope(
       limit 1`,
   );
   if (!input.subjectId.startsWith("user:") && !input.subjectId.startsWith("external_user:")) {
-    return Boolean(membershipRow);
+    return membershipRow ? "live" : "unknown";
   }
   const [organizationMembershipResult] = await rawRows<{ result: unknown }>(
     scopedDb,
@@ -103,12 +117,15 @@ export async function subjectHasLiveWorkspaceAuthorityInScope(
     // membership row is dead while its organization membership is
     // suspended/revoked. A subject with no organization membership at all
     // (legacy/standalone) keeps its persisted row's authority.
-    return !selfOrganizationMembership || selfOrganizationMembership.status === "active";
+    return !selfOrganizationMembership || selfOrganizationMembership.status === "active"
+      ? "live"
+      : "ended";
   }
-  return (
-    selfOrganizationMembership?.status === "active" &&
+  if (!selfOrganizationMembership) return "unknown";
+  return selfOrganizationMembership.status === "active" &&
     selfOrganizationMembership.personalWorkspaceId === input.workspaceId
-  );
+    ? "live"
+    : "ended";
 }
 
 /**

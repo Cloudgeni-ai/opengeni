@@ -23,7 +23,7 @@ import {
   type SubscriptionCoreCodexTurnError,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
-import type { TurnFailureDeps } from "./failure-settlement";
+import type { TurnFailureDeps } from "./failure-settlement/deps";
 import {
   failOverCoreSubscriptionTurn,
   type CoreFailoverBinding,

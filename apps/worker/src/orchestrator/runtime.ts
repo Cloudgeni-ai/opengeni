@@ -69,7 +69,7 @@ import type {
   TurnTaskQueueIdentity,
   TurnTaskQueueReadOptions,
   TurnTaskQueueStats,
-} from "../observability-metrics";
+} from "../observability-metrics/turn-queue";
 import { createPostgresTurnTaskQueueStatsReader } from "../turn-task-queue-reader";
 import { combineWorkerRunTargets, type WorkerRunTarget } from "../worker-service-lifecycle";
 import { resolveWorkerShutdownTiming, type WorkerShutdownTiming } from "../worker-shutdown";

@@ -3,28 +3,37 @@ import { createObservability, withTraceContext } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   initializeContextCompactionMetrics,
-  ModelRequestLifecycleMetrics,
-  recordBatchFlush,
   recordContextCompaction,
   recordContextCompactionStarted,
-  recordCompanyBrainContributions,
-  recordModelInputTokens,
+} from "../src/observability-metrics/compaction";
+import {
+  ModelRequestLifecycleMetrics,
   codexRequestTransportLabel,
   recordModelRequestPhase,
+} from "../src/observability-metrics/model-requests";
+import { recordBatchFlush, StreamTimingMetrics } from "../src/observability-metrics/streaming";
+import {
+  recordCompanyBrainContributions,
+  recordModelInputTokens,
+} from "../src/observability-metrics/model-usage";
+import {
   recordSandboxLogicalProvision,
   recordSandboxProvisionAttempt,
+  recordTurnSandboxEstablishPolicy,
+} from "../src/observability-metrics/sandbox-provision";
+import {
   recordSessionEventAppendLatency,
   recordSessionEventAppendPhase,
   recordSessionEventPublishLatency,
-  recordTurnSandboxEstablishPolicy,
+  sessionEventBatchSizeClass,
+} from "../src/observability-metrics/session-events";
+import {
   recordTurnStartupMilestone,
   recordTurnStartupPhase,
-  recordToolPreparationPhase,
   recordTurnWorkerPreparationTotal,
-  StreamTimingMetrics,
-  sessionEventBatchSizeClass,
   turnStartupCountBucket,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/turn-startup";
+import { recordToolPreparationPhase } from "../src/observability-metrics/tool-preparation";
 
 // Streaming SLIs: pin that each new metric hook fires with the right series, the
 // right bounded labels, and the right value — so "streaming is sluggish" resolves

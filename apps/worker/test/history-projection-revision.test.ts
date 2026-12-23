@@ -19,7 +19,7 @@ import { projectHistoryForProvider } from "@opengeni/runtime";
 import {
   historyImagesToOmitForTurn,
   omitOlderHistoryImages,
-} from "../src/activities/retained-screenshots";
+} from "../src/activities/retained-screenshots/history-omission";
 
 type Item = Record<string, unknown>;
 

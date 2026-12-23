@@ -697,7 +697,7 @@ controlHumanSessionWorkstream(deps, context, {
 });
 ```
 
-The create/message helpers live in `packages/core/src/domain/sessions.ts` and
+The create/message helpers live in `packages/core/src/domain/sessions/` and
 expect the documented dependency slice plus an `AccessGrant`.
 `submitComposerDraftForRequest` lives in
 `packages/core/src/application/composer-submit.ts`; it is the composer-shaped
@@ -716,7 +716,7 @@ and durable session resource set atomically. This avoids a trusted draft PUT sol
 repositories or files. Terminal control lives in
 `packages/core/src/application/session-commands.ts` and uses an explicit
 authenticated command context. Scheduled-task validation/sync helpers live in
-`packages/core/src/domain/scheduled-tasks.ts`. V2 skips Hono parsing/routing,
+`packages/core/src/domain/scheduled-tasks/`. V2 skips Hono parsing/routing,
 but it does not skip Postgres, EventBus, Temporal wakeups, or worker execution.
 
 ### Host prepare → native accept → host project

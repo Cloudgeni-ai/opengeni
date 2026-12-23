@@ -8,7 +8,7 @@ import * as coreRequests from "../src/activities/agent-turn/subscription-core-re
 import * as coreSettlementSteps from "../src/activities/agent-turn/subscription-core-settlement";
 import * as coreWaits from "../src/activities/subscription-core-codex-waits";
 import { TURN_FINALIZER_STEP_TIMEOUT_MS } from "../src/activities/agent-turn/quiescence";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   finalizeTurnAttempt,
   type TurnFinalizationDeps,

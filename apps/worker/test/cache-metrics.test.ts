@@ -4,8 +4,8 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   modelCallAccountContext,
   recordModelCacheTokens,
-  stableAccountHash,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/model-usage";
+import { stableAccountHash } from "../src/observability-metrics/values";
 
 // Prompt-cache efficiency: pin that each per-call cache signal fires with the
 // right series and bounded labels, degrades safely on providers that do not

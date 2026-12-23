@@ -55,7 +55,7 @@ import {
   retainedAttachmentReadError,
   retainedAttachmentReadFailure,
 } from "./retained-image-unavailable";
-import { historyImagesToOmitForTurn } from "./retained-screenshots";
+import { historyImagesToOmitForTurn } from "./retained-screenshots/history-omission";
 import {
   projectTurnHistoryForProvider,
   settleTurnSearchRecords,

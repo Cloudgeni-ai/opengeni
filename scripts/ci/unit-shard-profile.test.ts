@@ -4,7 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { deterministicUnitTestShards, unitTestFinishedRecord } from "./run-unit-shard";
+import {
+  deterministicUnitTestShards,
+  longestFirst,
+  unitTestFinishedRecord,
+} from "./run-unit-shard";
 import { unitShardLogTimes } from "./unit-shard-profile";
 import { UNIT_SHARD_PROFILE, discoverTestFiles, unitShardWeights } from "./workspace";
 
@@ -77,6 +81,18 @@ test("unit shards are packed by measured time, so the slowest files land apart",
   } finally {
     f.close();
   }
+});
+
+test("the parallel phase starts its longest file first, so a slow file never runs alone at the end", () => {
+  const task = (path: string) => ({ files: [path], isolated: false });
+  const tasks = ["a", "b", "c"].map(task);
+  const weights = new Map([
+    ["a", 5],
+    ["b", 5],
+    ["c", 300],
+  ]);
+  expect(longestFirst(tasks, weights)).toEqual(["c", "a", "b"].map(task));
+  expect(longestFirst(tasks, null)).toEqual(tasks);
 });
 
 test("a lock change keeps the measured times, and a unit profile needs no browser runner", () => {

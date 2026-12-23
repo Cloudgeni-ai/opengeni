@@ -18,7 +18,8 @@ import { resolveTurnBillingOrigin } from "../billing-origin";
 import type { ApiRouteDeps } from "../dependencies";
 import { isWorkspaceCustomModelId } from "../model-catalog";
 import { admitPromptModel, requireActiveCustomModelAtCommit } from "./prompt-model-admission";
-import { initiatingHumanForAllowance, modelUnavailableHttpException } from "./sessions";
+import { initiatingHumanForAllowance } from "./sessions/initiator";
+import { modelUnavailableHttpException } from "./sessions/model-policy";
 
 /** The reason to tell the person when an error refuses the request; null for a fault to retry. */
 function refusalReason(error: unknown): string | null {

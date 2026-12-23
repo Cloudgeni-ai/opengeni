@@ -65,12 +65,10 @@ import {
   runCredentialModelNote,
 } from "../run-credentials";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
-import { type ResumedTurnSandbox } from "../../sandbox-resume";
-import { lazyProvisionEnabled } from "../../sandbox-routing";
-import {
-  recordTurnSandboxEstablishPolicy,
-  measureTurnStartupPhase,
-} from "../../observability-metrics";
+import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
+import { lazyProvisionEnabled } from "../../sandbox-routing/enablement";
+import { recordTurnSandboxEstablishPolicy } from "../../observability-metrics/sandbox-provision";
+import { measureTurnStartupPhase } from "../../observability-metrics/turn-startup";
 import {
   withSandboxStartupPhases,
   type sandboxStartupPhaseObserver,

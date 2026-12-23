@@ -10,8 +10,8 @@ import {
 import {
   initializeWorkerOutcomeMetrics,
   recordWorkerDeathRecoveryMetrics,
-  TurnLifecycleMetrics,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/worker-outcomes";
+import { TurnLifecycleMetrics } from "../src/observability-metrics/turn-lifecycle";
 
 function worker() {
   return createObservability(testSettings(), { component: "worker" });

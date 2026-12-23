@@ -191,7 +191,8 @@ test("a repository whose folder another resource in the chat uses doesn't count"
 });
 
 test("whether an automation's runs, as saved, have a repository: the chat they continue decides", async () => {
-  const { automationRunsHaveRepository } = await import("../src/domain/scheduled-tasks");
+  const { automationRunsHaveRepository } =
+    await import("../src/domain/scheduled-tasks/repository-sources");
   repositories = [repository(2)];
   const task = (more: Record<string, unknown>) =>
     ({

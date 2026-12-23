@@ -6,15 +6,15 @@ import * as parentWake from "../src/activities/parent-wake";
 import {
   agentRunFailurePayload,
   agentRunRecoveryFailurePayload,
-  isTransientProviderError,
-  MAX_AUTOMATIC_PROVIDER_RECOVERIES,
-  providerRetryAfterMs,
-  safeErrorDiagnostic,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/failure-payload";
 import {
-  settleTurnFailure,
-  type TurnFailureDeps,
-} from "../src/activities/agent-turn/failure-settlement";
+  isTransientProviderError,
+  providerRetryAfterMs,
+} from "../src/activities/agent-turn/errors/provider-errors";
+import { MAX_AUTOMATIC_PROVIDER_RECOVERIES } from "../src/activities/agent-turn/errors/provider-recovery";
+import { safeErrorDiagnostic } from "../src/activities/agent-turn/errors/diagnostics";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
+import { type TurnFailureDeps } from "../src/activities/agent-turn/failure-settlement/deps";
 
 function failureDeps(error: Error) {
   const settle = mock(async () => true);

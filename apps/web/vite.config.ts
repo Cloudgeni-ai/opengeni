@@ -462,7 +462,7 @@ const config = defineConfig({
               // The before-paint scrollbar entry is eager too; its shared probe
               // remains in the higher-priority ui-runtime group.
               name: "startup-sdk-runtime",
-              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:errors|types|retained-artifacts|interaction|model-display)\.tsx?|packages[\\/]contracts[\\/]src[\\/](?:browser-storage|model-display)\.tsx?|packages[\\/]react[\\/]src[\\/](?:scrollbars|lib[\\/]scrollbars)\.tsx?|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:signup-attribution|analytics-observer|integration-connect-return|secrets-route|composer-launch)\.tsx?|vite[\\/]preload-helper\.js)$/,
+              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:errors|types|retained-artifacts|interaction(?:[\\/][a-z-]+)?|model-display)\.tsx?|packages[\\/]contracts[\\/]src[\\/](?:browser-storage|model-display)\.tsx?|packages[\\/]react[\\/]src[\\/](?:scrollbars|lib[\\/]scrollbars)\.tsx?|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:signup-attribution|analytics-observer|integration-connect-return|secrets-route|composer-launch)\.tsx?|vite[\\/]preload-helper\.js)$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -694,7 +694,7 @@ const config = defineConfig({
               // merging it shares a chunk with the lazy action registry, which
               // a direct chat load then downloads for nothing.
               name: "recording-client",
-              test: /packages[\\/]sdk[\\/]src[\\/](?:recording-live|recording-owner|recordings)\.tsx?$/,
+              test: /packages[\\/]sdk[\\/]src[\\/](?:recording-live|recording-owner|recordings(?:[\\/][a-z-]+)?)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 20,
             },
@@ -755,6 +755,16 @@ const config = defineConfig({
               // page would load it and, through it, the menu primitives.
               name: "dropdown-menu",
               test: /packages[\\/]react[\\/]src[\\/]ui[\\/]dropdown-menu\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The shortcut key caps read the chord table, which shares a
+              // chunk with the command actions. Left to entry-aware merging
+              // they can join a chunk every settings page loads, and Members
+              // or Usage then downloads those actions for nothing.
+              name: "keycaps",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]command-menu[\\/]keycaps\.tsx$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -967,7 +977,7 @@ const config = defineConfig({
               // session graph. Keep these editor-only contracts behind the
               // editable-artifact routes that consume them.
               name: "editable-artifact-contracts",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:document-artifact-(?:commands|query)|presentation-artifact-(?:commands|query)|spreadsheet-artifact-(?:commands|date|query)|editable-artifact-(?:binary|causal-frontier|codec-registry|committed-transaction|live|serialized-commit|versions)|editable-artifacts)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:document-artifact-(?:commands|query)|presentation-artifact-(?:commands(?:[\\/][a-z-]+)?|query)|spreadsheet-artifact-(?:commands|date|query)|editable-artifact-(?:binary|causal-frontier|codec-registry|committed-transaction|live|serialized-commit|versions)|editable-artifacts)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -1003,7 +1013,7 @@ const config = defineConfig({
               // some schemas run before the ones they read. The small
               // vocabularies beside them would otherwise be a request each.
               name: "contracts-index",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|session-activity|session-topology-primitives|workspace-busy-send|[a-z-]+[\\/][a-z-]+)\.ts$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -1022,7 +1032,7 @@ const config = defineConfig({
               // them into a chunk with SDK read helpers that import the index,
               // a cycle in which the index may read them before they exist.
               name: "agent-config-contracts",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:agent-config|reasoning-effort|vaults)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:agent-config[\\/][a-z-]+|reasoning-effort|vaults)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },

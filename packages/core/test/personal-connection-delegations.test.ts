@@ -37,7 +37,7 @@ import {
   turnOnOwnLoginHere,
   withFrozenPersonalConnectionDelegations,
 } from "../src/domain/personal-connection-delegations";
-import { validatedScheduledTaskUpdate } from "../src/domain/scheduled-tasks";
+import { validatedScheduledTaskUpdate } from "../src/domain/scheduled-tasks/update";
 
 const personalServer = {
   id: "linear",

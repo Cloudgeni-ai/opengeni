@@ -3,7 +3,7 @@ import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import { GracefulShutdownPeriodExpiredError, NativeConnection, Worker } from "@temporalio/worker";
 import { createOpenGeniWorker } from "../src";
-import { TurnLifecycleMetrics } from "../src/observability-metrics";
+import { TurnLifecycleMetrics } from "../src/observability-metrics/turn-lifecycle";
 import { createWorkerHttpHandler } from "../src/http";
 import {
   createWorkerServiceLifecycle,
