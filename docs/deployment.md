@@ -5924,14 +5924,16 @@ Explicit `/agent/v<version>/<asset>` binary and signature requests always use
 that immutable archive release; a baked canary cannot override a version pin.
 Linux canary builds use `scripts/bake-agent.sh`, whose build identity
 (`OPENGENI_RUNTIME_BUILD_ID`) is the digest of the agent's own inputs: the
-tracked source paths `scripts/bake-agent.sh inputs --paths` lists, by content,
-plus the rustc, Cargo and Bun that compile them and any compile-affecting
-environment. A bake refuses uncommitted changes to those paths. When CI has an
+Rust workspace, scripts and pins by content, browserd as Bun bundles it (so a
+change to a shared package or dependency counts only when browserd uses it),
+the rustc, Cargo and Bun that compile them and any compile-affecting
+environment. `scripts/bake-agent.sh inputs --paths` lists the tracked paths
+involved, and a bake refuses uncommitted changes to them. When CI has an
 earlier bake of the same digest that the release key signed (kept in the
 Actions cache), it stages that bake's exact bytes instead of compiling, and the
 API image keeps the agents and their checksums in a layer of their own, so a
 commit that changes nothing the agent is built from ships the same layer
-rather than about 124 MB of new agents. Signatures stay in the closure layer and
+rather than about 185 MB of new agents. Signatures stay in the closure layer and
 are rewritten by every signing step. The release jobs install the build and signing
 tools at the exact versions pinned in `scripts/install-agent-build-tools.sh`,
 run `scripts/bake-agent.sh build` without the signing key, and give
