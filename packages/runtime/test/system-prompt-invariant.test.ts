@@ -8,6 +8,7 @@
 // over turns that each change every per-turn input in PER_TURN_INPUTS. To
 // cover a new per-turn input, add an entry: its name, and what it sets on
 // each turn.
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { renderSessionGoalContext } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
@@ -174,10 +175,18 @@ test("a missing title is requested once per agent, in the turn notice", async ()
     missingSessionTitleHint: true,
   });
   const historyItems = [{ type: "message", role: "user", content: "Hello" }];
-  const first = await prepareRunInput(agent, { kind: "message", historyItems } as never);
+  const first = await prepareRunInput(agent, {
+    toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    kind: "message",
+    historyItems,
+  } as never);
   // Input prepared again for the same agent (a nudge, a retry after
   // compaction) follows a run that already saw the request.
-  const again = await prepareRunInput(agent, { kind: "message", historyItems } as never);
+  const again = await prepareRunInput(agent, {
+    toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    kind: "message",
+    historyItems,
+  } as never);
   expect(JSON.stringify(first.input)).toContain("still needs a semantic display title");
   expect(JSON.stringify(again.input)).not.toContain("still needs a semantic display title");
   expect(JSON.stringify(agent.instructions)).not.toContain("still needs a semantic display title");

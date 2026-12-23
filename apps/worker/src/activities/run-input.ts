@@ -205,6 +205,8 @@ export type TurnInputOptions = {
    * attachment notice even when it did not come from the message payload.
    */
   mountedFileResources?: readonly ResourceRef[];
+  /** The model's tool output limit, which bounds the replayed history. */
+  toolOutputTruncationTokens: number;
   providerApi: HistoryProviderApi;
   servingProviderId?: string;
   /**
@@ -1476,17 +1478,19 @@ async function messageInput(
   internalContext: string | undefined,
   currentAttachments: UserMessageFileAttachment[] = [],
   providerApi: HistoryProviderApi = "responses",
-  projectCanonicalHistory?: ModelHistoryAttachmentProjector,
-  materializeModelHistory?: ModelHistoryMaterializer,
-  projectModelHistory?: ModelHistoryAttachmentProjector,
+  projectCanonicalHistory: ModelHistoryAttachmentProjector | undefined,
+  materializeModelHistory: ModelHistoryMaterializer | undefined,
+  projectModelHistory: ModelHistoryAttachmentProjector | undefined,
   loadActiveHistory: ActiveHistoryLoader = loadActiveHistoryForTurn,
   preparationOptions: Pick<
     TurnInputOptions,
-    "onPreparationPhase" | "servingProviderId" | "omitRemoteCompactionItems" | "searchRecords"
+    | "toolOutputTruncationTokens"
+    | "onPreparationPhase"
+    | "servingProviderId"
+    | "omitRemoteCompactionItems"
+    | "searchRecords"
   > &
-    Partial<
-      Pick<TurnInputOptions, "turnId" | "recordingMediaContext" | "loadSandboxEnvelope">
-    > = {},
+    Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext" | "loadSandboxEnvelope">>,
 ): Promise<PreparedTurnInput> {
   const currentAttachmentRefs = currentAttachments.map((attachment) => attachment.resource);
   const [activeHistory, envelope] = await Promise.all([
@@ -1629,6 +1633,7 @@ async function messageInput(
         ...(internalContext ? { internalContext } : {}),
         ...(lastOperationalNotice !== undefined ? { lastOperationalNotice } : {}),
         historyItems: historyItems as any,
+        toolOutputTruncationTokens: preparationOptions.toolOutputTruncationTokens,
         sandboxEnvelope: envelope,
         ...(projectModelHistory ? { modelInputAlreadyProjected: true } : {}),
       });
@@ -1645,6 +1650,7 @@ async function messageInput(
               rowsWithRepositorySkills(stored, turnId, index),
               false,
             )) as any,
+            toolOutputTruncationTokens: preparationOptions.toolOutputTruncationTokens,
             ...(projectModelHistory ? { modelInputAlreadyProjected: true } : {}),
           });
           return Array.isArray(withIndex.input)

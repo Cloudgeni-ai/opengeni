@@ -1617,6 +1617,40 @@ for (const wire of WIRES) {
         expect(first!.prefix.tools.some((tool) => tool.includes('"tool_result_read"'))).toBe(true);
       }, 60_000);
     }
+    // 35,000 tokens: above what the default limit of 25,000 lets through, and
+    // below the 40,000 this model allows.
+    const longOutput = Array.from({ length: 14_000 }, (_, line) =>
+      `row ${String(line).padStart(5, "0")}`.padEnd(10),
+    ).join("");
+    const sentWhole = (request: CapturedRequest) =>
+      request.prefix.items.join("\n").includes(longOutput);
+    test("an output within the model's larger limit is replayed whole on every later turn", async () => {
+      const chat = prefixChat(wire, { toolOutputTruncationTokens: 40_000 });
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+      chat.addToolResult("call-long-result", "knowledge_search", longOutput);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Use the rows." });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [second, third] = chat.requests.slice(-2);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(sentWhole(second!)).toBe(true);
+      expect(sentWhole(third!)).toBe(true);
+    }, 60_000);
+    test("an epoch that already sent the shorter copy keeps it until its next epoch", async () => {
+      const epochs = new Map<string, SessionPromptEpoch>();
+      const chat = prefixChat(wire, { toolOutputTruncationTokens: 40_000, epochs });
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+      for (const epoch of epochs.values()) epoch.historyProjectionRevision = 1;
+      chat.addToolResult("call-long-result", "knowledge_search", longOutput);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Use the rows." });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [second, third] = chat.requests.slice(-2);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(sentWhole(second!)).toBe(false);
+      expect(sentWhole(third!)).toBe(false);
+      epochs.clear();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(sentWhole(chat.requests.at(-1)!)).toBe(true);
+    }, 60_000);
   });
 }
 

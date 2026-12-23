@@ -132,8 +132,11 @@ tools that come with the repository still change the tool list once.
 ## History projection
 
 How stored history becomes model input is also part of the prefix.
-`CURRENT_HISTORY_PROJECTION_REVISION` (now 1) names the projection every
-session used when epochs were introduced, and each epoch records the revision
+`CURRENT_HISTORY_PROJECTION_REVISION` (now 2) names the current projection.
+Revision 1 is the one every session used when epochs were introduced: it cut a
+replayed tool output again at the default limit, also for a model with a larger
+one. Revision 2 replays it at the model's own limit
+(`replayedToolOutputTruncationTokens`). Each epoch records the revision
 its first request used. A later change to how an already-sent item is
 projected must add a revision and apply only to epochs on that revision or
 later (`historyProjectionRevisionAtLeast`), so sessions keep the projection

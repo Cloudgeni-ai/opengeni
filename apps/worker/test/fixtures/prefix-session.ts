@@ -78,7 +78,10 @@ import { withRecordingExcerptAudioForSdk } from "../../../../packages/runtime/sr
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
 import { portableCompactionUsesPreparedPrefix } from "../../src/activities/agent-turn/compaction-prep";
 import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
-import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
+import {
+  createPromptEpochBinding,
+  replayedToolOutputTruncationTokens,
+} from "../../src/activities/agent-turn/prompt-epoch";
 import { startTurnStartReads } from "../../src/activities/agent-turn/turn-start-reads";
 import {
   modelInputFileMediaTypesForTurn,
@@ -839,6 +842,8 @@ export function prefixChat(
     promptEpochs?: boolean;
     epochs?: Map<string, db.SessionPromptEpoch>;
     lazyToolSearch?: boolean;
+    /** The model's tool output limit, as deployment settings carry it. */
+    toolOutputTruncationTokens?: number;
     interactionTools?: boolean;
     /** The OpenAI wire runs as a workspace's own OpenAI connection. */
     directOpenAi?: boolean;
@@ -1101,6 +1106,9 @@ export function prefixChat(
     const settings: Settings = {
       ...wire.settings(),
       openaiModel: modelId,
+      ...(chatOptions.toolOutputTruncationTokens !== undefined
+        ? { modelToolOutputTruncationTokens: chatOptions.toolOutputTruncationTokens }
+        : {}),
       lazyToolSearchEnabled: chatOptions.lazyToolSearch ?? true,
       ...(chatOptions.interactionTools ? { delegationSecret: "fixture-delegation-secret" } : {}),
       allowedFirstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
@@ -1691,7 +1699,11 @@ export function prefixChat(
         now: new Date(clock),
         audioInput: recordingAudioReplayForTurn(resolvedModel),
       });
-      const prepared = await prepareRunInput(built.agent, {
+      const prepared = await prepareRunInput(built.agent, { 
+        toolOutputTruncationTokens: await replayedToolOutputTruncationTokens(
+          settings.modelToolOutputTruncationTokens,
+          promptEpoch,
+        ),
         kind: "message",
         historyItems: projectModelInputForCapabilities(await projector(materialized), {
           supportsImageInput: true,

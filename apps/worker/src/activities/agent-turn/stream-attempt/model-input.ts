@@ -20,6 +20,7 @@ import {
   unseenSandboxStopNote,
 } from "../../run-input";
 import { EarlyRead } from "../early-reads";
+import { replayedToolOutputTruncationTokens } from "../prompt-epoch";
 import { safeErrorDiagnostic } from "../errors/diagnostics";
 import type { TurnStream } from "./turn-stream";
 
@@ -138,6 +139,8 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     turn,
     trigger,
     agent,
+    promptEpoch,
+    eventing,
     providerApi,
     generatedImageHistoryProjector,
     modelHistoryProjector,
@@ -249,6 +252,10 @@ export async function prepareRunAttemptInput(run: TurnStream) {
       ...(attendanceNote ? { attendanceNote } : {}),
       ...(knowledgeSourcePreparationNote ? { knowledgeSourcePreparationNote } : {}),
       mountedFileResources: turn.resources.filter((resource) => resource.kind === "file"),
+      toolOutputTruncationTokens: await replayedToolOutputTruncationTokens(
+        eventing.modelRunSettings.modelToolOutputTruncationTokens,
+        promptEpoch,
+      ),
       providerApi,
       ...(compactionModeOptions.isCodexSubscriptionTurn !== true
         ? { omitRemoteCompactionItems: true }
