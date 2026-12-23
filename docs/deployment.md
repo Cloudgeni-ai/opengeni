@@ -1924,6 +1924,12 @@ restore the role's old password. A change in the files starts the order over
 at the first candidate, which is then the password the server still has, so
 nothing is refused until the role changes back, and each pool switches once.
 
+A rotation needs no connection to close. PostgreSQL checks a password only at
+login, so connections that are already open keep working with the old one until
+their lifetime ends. To end them earlier, for example because the old password
+leaked, restart the pods or end the role's sessions with `pg_terminate_backend`. For the same reason a change made with `ALTER ROLE ...
+SET` reaches a pool only as its connections are replaced.
+
 Change the role only after the files show both passwords. If the role changes
 first, new connections fail until the files catch up. Outside Kubernetes,
 where the files are written one at a time, write the previous file before the
@@ -4619,6 +4625,28 @@ operating system: a 32 GiB server with 8 GiB of `shared_buffers` has roughly
 estimate per-backend memory for your own workload, divide the server's used
 memory minus its idle baseline by the connection count.
 
+A turn runs the same statements every time, so a turn worker's backends grow
+fast and then level off. How fast depends on the work. In a run of 760 similar
+turns on one worker, whose connections were never replaced, the worker prepared
+290 different statements in the first 30 turns and four more after that. Its ten
+busiest backends grew like this (at 100 turns an hour):
+
+| Connection age                       | 10 min | 30 min | 1 h | 2 h | 4 h | 7 h |
+| ------------------------------------ | -----: | -----: | --: | --: | --: | --: |
+| Memory per backend, mean MB          |     60 |     78 |  94 | 102 | 106 | 110 |
+| Planning per turn, ms of its queries |    480 |    225 | 160 |  95 | 115 |  50 |
+
+A busy deployment with mixed work gets there much sooner: turn worker connections
+older than four minutes held 104 to 108 MB on average, and API connections 109 to
+116 MB within 90 seconds of a start. Budget at least 140 MB for each connection
+that stays open, and use the 223 MB above as the bound.
+
+A rollout needs the most. Old and new pods run side by side until the old turn
+workers have finished their turns, so two sets of connections are open at once.
+In one rollout of that deployment PostgreSQL's private memory reached 16.6 GB
+with 275 connections, and the available memory of the server, which also runs the
+pods, fell by about 11 GB. Leave room for that before you raise the lifetime.
+
 The application pools (API runtime, worker, readiness and editable-artifact
 service pools) bound how long a backend can accumulate. The API's managed-auth
 pool keeps its own fixed settings.
@@ -4629,14 +4657,18 @@ pool keeps its own fixed settings.
   idle backend's memory: at five minutes, staging's backends averaged about
   65 MB and its 32 GiB server ran out of memory at about 340 connections.
 - `OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS` (default 600) bounds each
-  connection's age. Each connection slot draws its lifetime once from the top
-  quarter below the bound (450-600 s by default) and keeps it for the life of
-  the process, so pools opened together do not reconnect together. A pool reuses its most recently idle connection first, so
+  connection's age in every application pool. Each connection slot draws its
+  lifetime once from the top quarter below the bound (450-600 s by default) and
+  keeps it for the life of the process, so pools opened together do not
+  reconnect together. A pool reuses its most recently idle connection first, so
   a busy one never reaches the idle timeout; the lifetime stops it collecting
-  new statements, generic plans and every arity of statements whose text varies
-  with a list's length. A replacement backend spends well under a second of
-  extra query time re-warming. An expiring connection finishes its current
-  query or transaction first.
+  new statements and generic plans. A replacement plans every statement again,
+  up to six times each before PostgreSQL keeps the plan. For a turn worker that
+  is the larger part of a turn's database time: with four hours (14400) a turn
+  reached its first model request in 771 ms instead of 980 at the median, with
+  30% less PostgreSQL CPU. Raise it only if the server has the memory above to
+  spare during a rollout. An expiring connection finishes its current query or
+  transaction first.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
