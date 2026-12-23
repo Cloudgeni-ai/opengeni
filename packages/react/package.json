@@ -226,6 +226,10 @@
       "types": "./src/testing/session-scenarios.ts",
       "default": "./src/testing/session-scenarios.ts"
     },
+    "./testing/decision-cards": {
+      "types": "./src/testing/decision-cards-fixture.ts",
+      "default": "./src/testing/decision-cards-fixture.ts"
+    },
     "./testing/meetings": {
       "types": "./src/testing/meetings-fixture.ts",
       "default": "./src/testing/meetings-fixture.ts"

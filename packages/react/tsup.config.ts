@@ -69,6 +69,7 @@ export default defineConfig({
     "src/approval-review-model.ts",
     "src/interactive-answer-model.ts",
     "src/testing/session-scenarios.ts",
+    "src/testing/decision-cards-fixture.ts",
     "src/testing/meetings-fixture.ts",
     "src/realtime.ts",
     "src/recordings.ts",

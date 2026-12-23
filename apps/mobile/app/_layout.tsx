@@ -124,6 +124,7 @@ function AppStack() {
       <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
         <Stack.Screen name="lab" />
         <Stack.Screen name="lab-call" />
+        <Stack.Screen name="lab-cards" />
         <Stack.Screen name="lab-meeting" />
         <Stack.Screen name="lab-app-review" />
       </Stack.Protected>
