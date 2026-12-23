@@ -331,6 +331,96 @@ const fileUses: Record<
       values (${on.account}, ${on.shared}, 'workspace', ${on.shared}, ${file})`,
 };
 
+async function insertSchedule(tx: postgres.TransactionSql, on: Fixture, config: object) {
+  const id = uuid();
+  await tx`insert into scheduled_tasks (id, name, schedule, temporal_schedule_id, agent_config,
+      account_id, workspace_id, execution_digest)
+    values (${id}, 'Report', '{}', ${id}, ${tx.json(config as never)}, ${on.account}, ${on.shared},
+      ${"9".repeat(64)})`;
+  return id;
+}
+
+async function insertKnowledge(
+  tx: postgres.TransactionSql,
+  on: Fixture,
+  subject: string | null,
+  file: string,
+) {
+  const entry = uuid();
+  await tx`insert into knowledge_entries (id, account_id, origin_workspace_id, scope,
+      scope_workspace_id, scope_subject_id)
+    values (${entry}, ${on.account}, ${on.shared}, ${subject ? "personal" : "workspace"},
+      ${subject ? null : on.shared}, ${subject})`;
+  // With a document the entry has no column that names the file.
+  await tx`insert into knowledge_entry_revisions (account_id, entry_id, number, body, actor)
+    values (${on.account}, ${entry}, 1, ${tx.json({
+      kind: "source",
+      source: { documentId: uuid(), fileId: file },
+    })}, '{}')`;
+}
+
+const attachment = (file: string) => [{ kind: "file", fileId: file }];
+
+/**
+ * What names a shared workspace's file in JSON alone, by what it is. `chat` is
+ * a colleague's private chat.
+ */
+const fileNames: Record<
+  string,
+  (tx: postgres.TransactionSql, on: Fixture, chat: string, file: string) => Promise<unknown>
+> = {
+  "in a colleague's chat": (tx, _on, chat, file) =>
+    tx`update sessions set resources = resources || ${tx.json(attachment(file))} where id = ${chat}`,
+  "in a colleague's message": (tx, on, chat, file) =>
+    tx`insert into session_turns (session_id, trigger_event_id, temporal_workflow_id, status,
+        position, prompt, model, reasoning_effort, sandbox_backend, account_id, workspace_id,
+        resources)
+      values (${chat}, ${uuid()}, 'workflow', 'completed', 1, 'Hello', 'm', 'medium', 'none',
+        ${on.account}, ${on.shared}, ${tx.json(attachment(file))})`,
+  "in a chat a colleague imported": async (tx, on, chat, file) => {
+    const imported = await tx<{ id: string }[]>`insert into sessions
+      select (jsonb_populate_record(original, jsonb_build_object('id', gen_random_uuid(),
+        'imported_archive_import_id', 'import', 'imported_archive_imported_at', now(),
+        'imported_archive_request_hash', ${"1".repeat(64)}::text,
+        'imported_archive_subject_id', ${on.colleague}::text, 'imported_archive_next_offset', 0,
+        'resources', '[]'::jsonb))).*
+      from sessions original where id = ${chat} returning id`;
+    await tx`insert into session_events (session_id, sequence, type, account_id, workspace_id, payload)
+      values (${imported[0]!.id}, 1, 'user.message', ${on.account}, ${on.shared},
+        ${tx.json({ attachments: { fileIds: [file] } })})`;
+  },
+  "in a colleague's schedule": (tx, on, _chat, file) =>
+    insertSchedule(tx, on, { prompt: "Summarize", resources: attachment(file.toUpperCase()) }),
+  "required by a colleague's schedule": (tx, on, _chat, file) =>
+    insertSchedule(tx, on, { incidentPolicy: { requiredResources: attachment(file) } }),
+  "in a scheduled run that waits": async (tx, on, _chat, file) => {
+    const task = await insertSchedule(tx, on, {});
+    await tx`insert into scheduled_task_runs (task_id, trigger_type, account_id, workspace_id,
+        accepted_execution_snapshot, accepted_execution_digest)
+      select ${task}, 'manual', ${on.account}, ${on.shared}, snapshot,
+        encode(sha256(convert_to(snapshot::text, 'UTF8')), 'hex')
+      from (select ${tx.json({ agentConfig: { resources: attachment(file) } })}::jsonb as snapshot) run`;
+  },
+  "in a scheduled message that waits": (tx, on, chat, file) =>
+    tx`insert into session_system_updates (account_id, workspace_id, session_id, kind, source_id,
+        dedupe_key, summary, payload)
+      values (${on.account}, ${on.shared}, ${chat}, 'scheduled_occurrence', ${uuid()}, ${uuid()},
+        'Report', ${tx.json({ type: "scheduled_occurrence", resources: attachment(file) })})`,
+  "in a colleague's unsent message": (tx, on, chat, file) =>
+    tx`insert into composer_drafts (account_id, workspace_id, session_id, subject_id, model,
+        reasoning_effort, resources)
+      values (${on.account}, ${on.shared}, ${chat}, ${on.colleague}, 'm', 'medium',
+        ${tx.json(attachment(file))})`,
+  "in a colleague's unsent new chat": (tx, on, _chat, file) =>
+    tx`insert into new_session_drafts (account_id, workspace_id, subject_id, model,
+        reasoning_effort, resources)
+      values (${on.account}, ${on.shared}, ${on.colleague}, 'm', 'medium',
+        ${tx.json(attachment(file))})`,
+  "in the workspace's Knowledge": (tx, on, _chat, file) => insertKnowledge(tx, on, null, file),
+  "in a colleague's own Knowledge": (tx, on, _chat, file) =>
+    insertKnowledge(tx, on, on.colleague, file),
+};
+
 async function insertSubscription(
   tx: postgres.TransactionSql,
   on: Fixture,
@@ -507,6 +597,7 @@ for (const posture of ownerPostures)
         const on = await provision(client);
         const privateChat = await chatOf(on, on.member, on.personal, "user_private");
         const sharedChat = await chatOf(on, on.colleague, on.shared, "workspace_shared");
+        const colleagueChat = await chatOf(on, on.colleague, on.shared, "user_private");
         const gone: Record<string, Row> = {};
         const kept: Record<string, Row> = {};
         const objects: string[] = [];
@@ -518,6 +609,16 @@ for (const posture of ownerPostures)
         let subscriptions: string[] = [];
         let machine = "";
         let connection = { id: "", authority: null as string | null };
+        // A second shared workspace, which is looked at after the first.
+        const second: Fixture = {
+          ...on,
+          shared: uuid().replace(/^.{8}/, "ffffffff") as Fixture["shared"],
+          colleague: `user:${uuid()}`,
+        };
+        await database.admin`insert into workspaces
+          select (jsonb_populate_record(original, jsonb_build_object('id', ${second.shared}::text,
+            'external_source', null, 'external_id', null))).*
+          from workspaces original where id = ${on.shared}`;
         await seed(async (tx) => {
           objects.push(...(await insertStoredObjects(tx, on, privateChat)));
           await tx`update sessions set content_archive_state = 'archived',
@@ -606,6 +707,46 @@ for (const posture of ownerPostures)
           ];
           for (const [label, use] of Object.entries(fileUses))
             await use(tx, on, sharedChat, await used(label));
+          for (const [label, name] of Object.entries(fileNames))
+            await name(tx, on, colleagueChat, await used(label));
+          const elsewhere = await insertFile(tx, on, second.shared, { owner: on.member });
+          gone["document in a second workspace"] = [
+            "documents",
+            await insertDocument(
+              tx,
+              on,
+              second.shared,
+              await file("file in use in a second workspace", elsewhere, false),
+              "member",
+            ),
+          ];
+          const secondChat = uuid();
+          await tx`insert into sessions
+            select (jsonb_populate_record(original, jsonb_build_object('id', ${secondChat}::text,
+              'workspace_id', ${second.shared}::text))).*
+            from sessions original where id = ${sharedChat}`;
+          await fileUses["sent to a colleague's private Slack thread"]!(
+            tx,
+            second,
+            secondChat,
+            elsewhere.id,
+          );
+          // What only the member wrote does not keep a file.
+          const own = await insertFile(tx, on, on.shared, { owner: on.member });
+          await documentOn(
+            "document only the member names",
+            await file("its file", own, true),
+            "member",
+          );
+          await tx`insert into composer_drafts (account_id, workspace_id, session_id, subject_id,
+              model, reasoning_effort, resources)
+            values (${on.account}, ${on.shared}, ${sharedChat}, ${on.member}, 'm', 'medium',
+              ${tx.json(attachment(own.id))})`;
+          await tx`insert into new_session_drafts (account_id, workspace_id, subject_id, model,
+              reasoning_effort, resources)
+            values (${on.account}, ${on.shared}, ${on.member}, 'm', 'medium',
+              ${tx.json(attachment(own.id))})`;
+          await insertKnowledge(tx, on, on.member, own.id);
 
           // What the member connected or set up.
           connection = await insertConnection(tx, on, "member");
@@ -642,16 +783,16 @@ for (const posture of ownerPostures)
         const result = await deleteAll(on);
 
         expect(result.finalized.deletedResources).toMatchObject({
-          documents: 16,
+          documents: 29,
           connections: 2,
           vaults: 2,
           rigs: 1,
           connectedMachinesTombstoned: 1,
           subscriptionConnections: 2,
-          files: 8,
+          files: 9,
           personalWorkspaces: 1,
         });
-        expect(shown!.resourceCount).toBe(16 + 2 + 2 + 1 + 1 + 2);
+        expect(shown!.resourceCount).toBe(29 + 2 + 2 + 1 + 1 + 2);
         expect([
           shown!.objectCount,
           result.claimed.objectCount,
@@ -704,11 +845,11 @@ for (const posture of ownerPostures)
           .filter(([, rows]) => rows !== 0);
         expect(Object.fromEntries(outside)).toEqual({
           connections: 2,
-          documents: 14,
+          documents: 27,
           enrollments: 1,
-          files: 2,
+          files: 3,
           "opengeni_private.usage_allowance_membership_changes": 1,
-          organization_user_resource_authorities: 20,
+          organization_user_resource_authorities: 33,
           rigs: 1,
           subscription_connections: 2,
           turn_connection_authority_snapshots: 1,
@@ -842,27 +983,29 @@ for (const posture of ownerPostures)
       });
     }, 180_000);
 
-    test("leaves an object that another workspace has under the same key", async () => {
-      await underOwnerPosture(database, posture, async (client) => {
-        const on = await provision(client);
-        const [both, mine, later] = [0, 0, 0].map(() => `editable-artifacts/content/${uuid()}`);
-        await seed(async (tx) => {
-          for (const key of [both!, mine!, later!])
-            await insertEditableArtifact(tx, on, on.personal, key);
-          await insertEditableArtifact(tx, on, on.shared, both!);
+    for (const place of ["the same organization", "another organization"] as const)
+      test(`leaves an object that a workspace in ${place} has under the same key`, async () => {
+        await underOwnerPosture(database, posture, async (client) => {
+          const on = await provision(client);
+          const other = place === "the same organization" ? on : await provision(client);
+          const [both, mine, later] = [0, 0, 0].map(() => `editable-artifacts/content/${uuid()}`);
+          await seed(async (tx) => {
+            for (const key of [both!, mine!, later!])
+              await insertEditableArtifact(tx, on, on.personal, key);
+            await insertEditableArtifact(tx, other, other.shared, both!);
+          });
+          await offboard(on);
+          expect(await preview(on)).toMatchObject({ objectCount: 2 });
+          const { scope } = await claim(on);
+          await finalizeOrganizationRetentionDeletion(client.db, scope);
+          // Stored again by the other workspace before the object was erased.
+          await seed(async (tx) => await insertEditableArtifact(tx, other, other.shared, later!));
+          expect(await eraseObjects(on, scope)).toEqual([mine!]);
+          expect((await completeOrganizationRetentionDeletion(client.db, scope)).outcome).toBe(
+            "completed",
+          );
         });
-        await offboard(on);
-        expect(await preview(on)).toMatchObject({ objectCount: 2 });
-        const { scope } = await claim(on);
-        await finalizeOrganizationRetentionDeletion(client.db, scope);
-        // Stored again by the other workspace before the object was erased.
-        await seed(async (tx) => await insertEditableArtifact(tx, on, on.shared, later!));
-        expect(await eraseObjects(on, scope)).toEqual([mine!]);
-        expect((await completeOrganizationRetentionDeletion(client.db, scope)).outcome).toBe(
-          "completed",
-        );
-      });
-    }, 180_000);
+      }, 180_000);
 
     test("waits for a document in the Personal workspace that is not the member's", async () => {
       for (const owner of ["organization", "colleague"] as const)
@@ -902,5 +1045,26 @@ test("every foreign key to a stored file was considered", async () => {
     "opengeni_private.session_file_attachments",
     "opengeni_private.slack_file_upload_operations",
     "retained_screenshot_artifacts",
+  ]);
+});
+
+test("every place that keeps attachments as JSON was considered", async () => {
+  // Those are not foreign keys, so retention_files_named_v1 reads them by name.
+  const columns = await database.admin<{ name: string }[]>`
+    select attribute.attrelid::regclass::text || '.' || attribute.attname as name
+    from pg_attribute attribute join pg_class relation on relation.oid = attribute.attrelid
+    where relation.relkind in ('r', 'p') and not attribute.attisdropped
+      and attribute.atttypid = 'jsonb'::regtype
+      and attribute.attname in ('resources', 'agent_config', 'accepted_execution_snapshot')
+    order by 1`;
+  expect(columns.map(({ name }) => name)).toEqual([
+    "composer_drafts.resources",
+    "new_session_drafts.resources",
+    "scheduled_task_runs.accepted_execution_snapshot",
+    "scheduled_tasks.agent_config",
+    "session_turns.resources",
+    // Which agent a chat runs as; it has no attachments.
+    "sessions.agent_config",
+    "sessions.resources",
   ]);
 });

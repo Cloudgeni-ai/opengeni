@@ -288,6 +288,87 @@ AS $function$
   ORDER BY source.object_key, source.object_kind, source.source_id
 $function$;
 
+-- Which of these files a shared workspace still names without a foreign key.
+-- Attachments and Knowledge sources are kept as JSON, so any text in these
+-- columns that is exactly a file's id counts, whoever wrote it, except the
+-- member's own unsent messages and personal Knowledge: those go with them.
+-- It reads whole columns, and only for files nothing else refers to.
+CREATE FUNCTION opengeni_private.retention_files_named_v1(
+  p_account_id uuid, p_workspace_id uuid, p_subject_id text, p_file_ids uuid[])
+RETURNS uuid[] LANGUAGE plpgsql
+SET search_path TO 'pg_catalog', %1$L, 'pg_temp'
+AS $function$
+DECLARE
+  named_files uuid[];
+  draft_files uuid[];
+  author text;
+  previous_subject text := current_setting('opengeni.subject_id', true);
+BEGIN
+  SELECT coalesce(array_agg(candidate.id), '{}') INTO named_files FROM unnest(p_file_ids) AS candidate(id)
+  WHERE candidate.id::text IN (
+    SELECT lower(named.value #>> '{}') FROM (
+      SELECT chat.resources AS content FROM sessions chat
+      WHERE chat.account_id = p_account_id AND chat.workspace_id = p_workspace_id
+        AND chat.resources <> '[]'
+      UNION ALL
+      SELECT turn.resources FROM session_turns turn
+      WHERE turn.account_id = p_account_id AND turn.workspace_id = p_workspace_id
+        AND turn.resources <> '[]'
+      UNION ALL
+      -- An imported chat names its files in its messages alone.
+      SELECT event.payload FROM sessions chat
+      JOIN session_events event
+        ON event.workspace_id = chat.workspace_id AND event.session_id = chat.id
+      WHERE chat.account_id = p_account_id AND chat.workspace_id = p_workspace_id
+        AND chat.imported_archive_import_id IS NOT NULL
+      UNION ALL
+      SELECT schedule.agent_config FROM scheduled_tasks schedule
+      WHERE schedule.account_id = p_account_id AND schedule.workspace_id = p_workspace_id
+      UNION ALL
+      SELECT run.accepted_execution_snapshot FROM scheduled_task_runs run
+      WHERE run.account_id = p_account_id AND run.workspace_id = p_workspace_id
+        AND run.accepted_execution_snapshot IS NOT NULL
+      UNION ALL
+      SELECT notice.payload FROM session_system_updates notice
+      WHERE notice.account_id = p_account_id AND notice.workspace_id = p_workspace_id
+        AND notice.kind = 'scheduled_occurrence'
+      UNION ALL
+      SELECT revision.body -> 'source' FROM knowledge_entries entry
+      JOIN knowledge_entry_revisions revision
+        ON revision.account_id = entry.account_id AND revision.entry_id = entry.id
+      WHERE entry.account_id = p_account_id
+        AND NOT (entry.scope = 'personal' AND entry.scope_subject_id = p_subject_id)
+    ) source
+    CROSS JOIN LATERAL jsonb_path_query(source.content, '$.** ? (@.type() == "string")')
+      AS named(value));
+  -- An unsent message is visible to its author alone, also for the owner.
+  FOR author IN
+    SELECT member.subject_id FROM organization_memberships member
+    WHERE member.account_id = p_account_id
+    UNION SELECT member.subject_id FROM workspace_memberships member
+    WHERE member.account_id = p_account_id AND member.workspace_id = p_workspace_id
+  LOOP
+    CONTINUE WHEN author = p_subject_id;
+    PERFORM set_config('opengeni.subject_id', author, true);
+    SELECT coalesce(array_agg(candidate.id), '{}') INTO draft_files
+    FROM unnest(p_file_ids) AS candidate(id)
+    WHERE candidate.id::text IN (
+      SELECT lower(attachment.value ->> 'fileId') FROM (
+        SELECT draft.resources FROM composer_drafts draft
+        WHERE draft.account_id = p_account_id AND draft.workspace_id = p_workspace_id
+          AND draft.subject_id = author
+        UNION ALL
+        SELECT draft.resources FROM new_session_drafts draft
+        WHERE draft.account_id = p_account_id AND draft.workspace_id = p_workspace_id
+          AND draft.subject_id = author
+      ) unsent
+      CROSS JOIN LATERAL jsonb_path_query(unsent.resources, '$[*]') AS attachment(value));
+    named_files := named_files || draft_files;
+  END LOOP;
+  PERFORM set_config('opengeni.subject_id', coalesce(previous_subject, ''), true);
+  RETURN named_files;
+END $function$;
+
 -- Which stored files go. In the Personal workspace every file does, except
 -- another person's private one. In a shared workspace only a file of the
 -- member's own documents does, and only while nothing else refers to it.
@@ -303,6 +384,7 @@ DECLARE
   shared_workspace uuid;
   owned_documents uuid[];
   owned_files uuid[];
+  unreferenced uuid[];
   previous_workspace text := current_setting('opengeni.workspace_id', true);
   previous_subject text := current_setting('opengeni.subject_id', true);
 BEGIN
@@ -333,7 +415,7 @@ BEGIN
     ORDER BY file.workspace_id
   LOOP
     PERFORM set_config('opengeni.workspace_id', shared_workspace::text, true);
-    RETURN QUERY SELECT file.id, file.bucket, file.object_key FROM files file
+    SELECT array_agg(file.id) INTO unreferenced FROM files file
     WHERE file.account_id = p_account_id AND file.workspace_id = shared_workspace
       AND file.id = ANY(owned_files)
       AND (file.owner_subject_id IS NULL OR file.owner_subject_id = member_subject)
@@ -367,7 +449,13 @@ BEGIN
       AND NOT EXISTS (SELECT 1 FROM knowledge_entries reference
         WHERE file.id IN (reference.prepared_file_id, reference.access_file_id)
           AND reference.account_id = p_account_id
-          AND NOT (reference.scope = 'personal' AND reference.scope_subject_id = member_subject))
+          AND NOT (reference.scope = 'personal' AND reference.scope_subject_id = member_subject));
+    CONTINUE WHEN unreferenced IS NULL;
+    RETURN QUERY SELECT file.id, file.bucket, file.object_key FROM files file
+    WHERE file.account_id = p_account_id AND file.workspace_id = shared_workspace
+      AND file.id = ANY(unreferenced)
+      AND file.id <> ALL(opengeni_private.retention_files_named_v1(
+        p_account_id, shared_workspace, member_subject, unreferenced))
     ORDER BY file.id;
   END LOOP;
   PERFORM set_config('opengeni.workspace_id', coalesce(previous_workspace, ''), true);
@@ -1280,8 +1368,8 @@ BEGIN
   FOR routine IN SELECT oid FROM pg_proc
     WHERE pronamespace = 'opengeni_private'::regnamespace AND proname IN (
       'retention_access_open_v1', 'retention_access_close_v1', 'retention_personal_workspace_v1',
-      'retention_owned_resources_v1', 'workspace_stored_objects_v1', 'retention_remaining_v1',
-      'retention_counts_v1')
+      'retention_owned_resources_v1', 'workspace_stored_objects_v1', 'retention_files_named_v1',
+      'retention_remaining_v1', 'retention_counts_v1')
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', routine);
   END LOOP;
@@ -1308,7 +1396,7 @@ $new$),
     PERFORM set_config('opengeni.account_deletion_file_inventory', workspace_value::text, true);
     PERFORM 1 FROM site_data_files$old$, $new$
     PERFORM set_config('opengeni.account_deletion_file_inventory', workspace_value::text, true);
-    -- 2124: private chats and app chats hold objects too.
+    -- 2125: private chats and app chats hold objects too.
     previous_access := opengeni_private.retention_access_open_v1(organization_value, NULL);
     PERFORM 1 FROM site_data_files$new$),
       (3, $old$
@@ -1342,7 +1430,7 @@ $new$),
       (5, $old$
     RETURN coalesce((SELECT jsonb_agg(value) FROM (SELECT value FROM jsonb_array_elements(row_value.workspace_cleanup->workspace_value::text->'items') LIMIT 10) batch), '[]'::jsonb);
 $old$, $new$
-    -- 2124: an object named by content alone may have been stored again since
+    -- 2125: an object named by content alone may have been stored again since
     -- by another workspace. It is theirs now.
     SELECT coalesce(jsonb_agg(item.value ORDER BY item.ordinality), '[]'::jsonb) INTO result_value
     FROM jsonb_array_elements(row_value.workspace_cleanup->workspace_value::text->'items') WITH ORDINALITY AS item
@@ -1359,7 +1447,7 @@ $new$)
     IF (length(definition) - length(replace(definition, edit.old_text, '')))
       <> length(edit.old_text)
     THEN
-      RAISE EXCEPTION '2124: % is not the routine this migration expects (edit %)',
+      RAISE EXCEPTION '2125: % is not the routine this migration expects (edit %)',
         routine, edit.ordinal USING ERRCODE = '55000';
     END IF;
     definition := replace(definition, edit.old_text, edit.new_text);

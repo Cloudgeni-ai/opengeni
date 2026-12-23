@@ -137,13 +137,13 @@ No rows means there is nothing to do. Otherwise, by `status`:
 - `revoked`: no command reaches these chats. Don't give the owner `BYPASSRLS`;
   report the result to the maintainers.
 
-## Deletion after the retention period (2123, 2124)
+## Deletion after the retention period (2124, 2125)
 
-Both migrations are rolling and need no configuration. `2123` builds an index
-concurrently; `2124` replaces the retention routines. The previous release can
+Both migrations are rolling and need no configuration. `2124` builds an index
+concurrently; `2125` replaces the retention routines. The previous release can
 run the sweep on the new schema.
 
-Before 2124, `bun run db:sweep-organization-retention` could report a deletion
+Before 2125, `bun run db:sweep-organization-retention` could report a deletion
 as completed and leave rows and stored files behind, mainly when the database
 owner does not have `BYPASSRLS`. If you have run it without `--dry-run`, check
 once after upgrading, as a superuser or a role with `BYPASSRLS`. Without that
