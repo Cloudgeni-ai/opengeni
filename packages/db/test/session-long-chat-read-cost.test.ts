@@ -130,7 +130,7 @@ async function longChat(input: { started: boolean; otherRows: number }) {
 /** Rows fetched from a table and index probes on `sessions` (the row policy). */
 async function work(table: string): Promise<{ rows: number; policyProbes: number }> {
   await client.db.execute(sql`select pg_stat_force_next_flush()`);
-  // The admin connection reads whole chats between measurements; its counts must not land in the next one.
+  // The admin connection seeds and deletes rows between measurements; its counts must not land in the next one.
   await shared.admin`select pg_stat_force_next_flush()`;
   await Bun.sleep(50);
   const stats = await shared.admin<{ relname: string; rows: string; probes: string }[]>`
