@@ -89,6 +89,6 @@ export async function assertScheduledModelServesRuns(input: {
     throw new HTTPException(422, {
       message: shared
         ? "Only a personal account serves this model here, and this automation's runs can't use it. Choose another model."
-        : "This automation's runs can only use accounts you had connected when you created it, so they can't use yours for this model. Create the automation again, or choose another model.",
+        : "This automation's runs can only use accounts that were connected when it was created, and none of them serves this model. Create the automation again, or choose another model.",
     });
 }
