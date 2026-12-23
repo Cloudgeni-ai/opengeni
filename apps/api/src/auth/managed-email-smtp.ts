@@ -3,8 +3,7 @@ import type { ManagedEmailDeliveryResult, ManagedEmailMessage } from "@opengeni/
 import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { domainToASCII } from "node:url";
-import MailComposer from "nodemailer/lib/mail-composer";
-import SMTPConnection from "nodemailer/lib/smtp-connection";
+import type SMTPConnection from "nodemailer/lib/smtp-connection";
 
 /**
  * Plain SMTP has no idempotency key: the relay cannot tell a retry from a new
@@ -109,6 +108,13 @@ export async function deliverSmtpEmail(
   const recipient = envelopeRecipient(message.to);
   if (!recipient) return refused("smtp_recipient_invalid");
 
+  // Loaded on the first SMTP send: installs with another or no email provider
+  // never need the library.
+  const [{ default: MailComposer }, { default: SmtpConnection }] = await Promise.all([
+    import("nodemailer/lib/mail-composer"),
+    import("nodemailer/lib/smtp-connection"),
+  ]);
+
   let raw: Buffer;
   try {
     raw = await new MailComposer({
@@ -129,7 +135,7 @@ export async function deliverSmtpEmail(
   }
 
   const source = new MessageSource(raw);
-  const connection = new SMTPConnection({
+  const connection = new SmtpConnection({
     host: relay.host,
     port: relay.port,
     secure: relay.tlsMode === "implicit",

@@ -51,7 +51,7 @@ import {
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import Stripe from "stripe";
+import type Stripe from "stripe";
 import {
   holdsOrganizationAdministration,
   organizationPermissionRefusal,
@@ -80,6 +80,7 @@ import {
   stripeClient,
   stripeCustomerProvider,
 } from "./billing-stripe";
+import { stripeSdk } from "../stripe-sdk-loader";
 
 export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
   registerBillingAutoTopUpRoutes(app, deps);
@@ -319,7 +320,7 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
     } catch (error) {
       // Stripe refuses a code whose restrictions this purchase doesn't meet
       // (first purchase only, a minimum amount, another customer's code).
-      if (promotion && error instanceof Stripe.errors.StripeInvalidRequestError) {
+      if (promotion && error instanceof stripeSdk().errors.StripeInvalidRequestError) {
         throw new HTTPException(422, { message: "This code can't be used for this purchase." });
       }
       throw error;
@@ -356,7 +357,7 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
     try {
       session = await stripe.checkout.sessions.retrieve(checkoutSessionId);
     } catch (error) {
-      if (error instanceof Stripe.errors.StripeInvalidRequestError) {
+      if (error instanceof stripeSdk().errors.StripeInvalidRequestError) {
         throw new HTTPException(404, { message: "checkout not found" });
       }
       throw error;
@@ -417,7 +418,7 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
     } catch (error) {
       // A cursor from another customer, or one Stripe no longer knows.
-      if (query.cursor && error instanceof Stripe.errors.StripeInvalidRequestError) {
+      if (query.cursor && error instanceof stripeSdk().errors.StripeInvalidRequestError) {
         throw new HTTPException(400, { message: "invalid receipts cursor" });
       }
       throw error;

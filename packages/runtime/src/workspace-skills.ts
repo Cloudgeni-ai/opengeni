@@ -18,14 +18,7 @@ import {
   SandboxWorkspaceReadNotFoundError,
   type SandboxSessionLike,
 } from "@openai/agents/sandbox";
-import {
-  NotFoundError as ModalNotFoundError,
-  SandboxFilesystemFileTooLargeError,
-  SandboxFilesystemIsADirectoryError,
-  SandboxFilesystemNotADirectoryError,
-  SandboxFilesystemNotFoundError,
-  SandboxFilesystemPermissionError,
-} from "modal";
+import { isModalSdkError } from "./modal-sdk-loader";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
 import {
   ChannelASymlinkPathError,
@@ -92,7 +85,7 @@ function isMissingSkillPath(error: unknown): boolean {
   return (
     isDefinitePathNotFoundError(error) ||
     error instanceof SandboxWorkspaceReadNotFoundError ||
-    error instanceof SandboxFilesystemNotFoundError
+    isModalSdkError(error, "SandboxFilesystemNotFoundError")
   );
 }
 
@@ -281,17 +274,21 @@ export function classifyRepositorySkillDiscoveryFailure(
     if (isProviderSandboxGoneDuringRoutedOperation("modal", error))
       return propagated("sandbox_gone");
     // Modal's filesystem API reports a vanished sandbox as a bare NotFoundError.
-    if (error instanceof ModalNotFoundError) return propagated("sandbox_gone");
+    if (isModalSdkError(error, "NotFoundError")) return propagated("sandbox_gone");
     // Channel A replaces exec failures during a listing with this class.
     if (error instanceof ChannelAUnavailableError) return propagated("workspace_unavailable");
     if (classifyProviderSandboxFailure("modal", error).kind === "transient_transport")
       return propagated("transport");
     if (error instanceof ChannelASymlinkPathError) return degraded("symlink");
-    if (error instanceof SandboxFilesystemPermissionError) return degraded("permission_denied");
+    if (isModalSdkError(error, "SandboxFilesystemPermissionError"))
+      return degraded("permission_denied");
     if (
-      error instanceof SandboxFilesystemNotADirectoryError ||
-      error instanceof SandboxFilesystemIsADirectoryError ||
-      error instanceof SandboxFilesystemFileTooLargeError ||
+      isModalSdkError(
+        error,
+        "SandboxFilesystemNotADirectoryError",
+        "SandboxFilesystemIsADirectoryError",
+        "SandboxFilesystemFileTooLargeError",
+      ) ||
       error instanceof ChannelAValidationError
     )
       return degraded("filesystem");

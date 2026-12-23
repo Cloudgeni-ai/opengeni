@@ -1,4 +1,4 @@
-import Stripe from "stripe";
+import type Stripe from "stripe";
 import type { AccessContext, Permission } from "@opengeni/contracts";
 import {
   getBillingCustomer,
@@ -14,6 +14,7 @@ import type { Settings } from "@opengeni/config";
 import { managedAuthPublicBaseUrls } from "../auth/managed-auth";
 import { serializedStripeCustomer, stripeProviderForSecretKey } from "../billing-stripe-customer";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
+import { stripeSdk } from "../stripe-sdk-loader";
 
 /**
  * Opengeni's other public hosts a Stripe page may return to: the allowed
@@ -134,7 +135,7 @@ export function stripeClient(deps: ApiRouteDeps): Stripe {
   if (!deps.settings.stripeSecretKey) {
     throw new HTTPException(500, { message: "Stripe secret key is not configured" });
   }
-  return new Stripe(deps.settings.stripeSecretKey);
+  return new (stripeSdk())(deps.settings.stripeSecretKey);
 }
 
 export function looksLikeEmail(value: string | undefined): value is string {
