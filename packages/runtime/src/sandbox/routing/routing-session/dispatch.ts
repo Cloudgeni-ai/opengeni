@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { ChannelAPartialMutationError } from "../../channel-a/errors";
-import { isCallerPathRejection, isReadOnlyPathProbeMiss } from "../../operation-purpose";
+import { isCallerRequestRejection, isReadOnlyPathProbeMiss } from "../../operation-purpose";
 import {
   ProviderCommandStartOutcomeUnknownError,
   ProviderCommandStartRejectedError,
@@ -132,7 +132,7 @@ export class RoutingDispatch extends RoutingRetainedProcesses {
       outcome = "completed";
       return result;
     } catch (error) {
-      if (isReadOnlyPathProbeMiss(op, error) || isCallerPathRejection(op, error)) {
+      if (isReadOnlyPathProbeMiss(op, error) || isCallerRequestRejection(op, error)) {
         outcome = "completed";
       }
       throw error;
@@ -358,7 +358,7 @@ export class RoutingDispatch extends RoutingRetainedProcesses {
           );
           providerOutcome = "completed";
         } catch (error) {
-          if (isReadOnlyPathProbeMiss(op, error) || isCallerPathRejection(op, error)) {
+          if (isReadOnlyPathProbeMiss(op, error) || isCallerRequestRejection(op, error)) {
             providerOutcome = "completed";
           }
           throw error;

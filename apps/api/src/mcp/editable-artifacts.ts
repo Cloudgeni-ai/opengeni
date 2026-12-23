@@ -90,6 +90,77 @@ type RegisterEditableArtifactToolsInput = Readonly<{
   authorize(): Promise<void>;
 }>;
 
+const editableArtifactListInput = { limit: z.number().int().min(1).max(64).optional() };
+
+const editableArtifactCreateInput = {
+  modality: Modality,
+  title: z.string().trim().min(1).max(512),
+};
+
+const editableArtifactImportInput = {
+  fileId: z.string().uuid(),
+  modality: Modality,
+  title: z.string().trim().min(1).max(512),
+};
+
+const editableArtifactGetInput = { artifactId: ArtifactId };
+
+const editableArtifactInspectInput = {
+  artifactId: ArtifactId,
+  modality: Modality,
+  request: EditableArtifactQueryRequestSchema,
+};
+
+const editableArtifactApplyInput = {
+  artifactId: ArtifactId,
+  modality: Modality,
+  expectedHeadSequence: z.number().int().nonnegative(),
+  expectedStateHash: StateHash,
+  commands: z.array(ArtifactCommand).min(1).max(4_096),
+};
+
+const editableArtifactExportInput = {
+  artifactId: ArtifactId,
+  format: Format.describe(
+    "Target file format. Only the formats listed in this tool's description are served; any other combination is refused with unsupported_format.",
+  ),
+  options: JsonRecord.optional(),
+};
+
+const editableArtifactExportStatusInput = {
+  artifactId: ArtifactId,
+  versionId: ArtifactId,
+  jobId: ArtifactId,
+};
+
+const editableArtifactListOutput = { artifacts: z.array(ArtifactMetadata) };
+
+const editableArtifactInspectOutput = {
+  artifact: ArtifactMetadata,
+  projection: z.unknown(),
+  inspectionReceiptId: z.string().uuid().optional(),
+};
+
+const editableArtifactExportOutput = {
+  artifact: ArtifactMetadata,
+  versionId: ArtifactId,
+  jobId: ArtifactId,
+  sourceHeadSequence: z.number().int().nonnegative(),
+  sourceStateHash: StateHash,
+  state: z.enum(["pending", "running", "succeeded", "failed"]),
+};
+
+const editableArtifactExportStatusOutput = {
+  artifact: ArtifactMetadata,
+  versionId: ArtifactId,
+  jobId: ArtifactId,
+  sourceHeadSequence: z.number().int().nonnegative(),
+  sourceStateHash: StateHash,
+  state: z.enum(["pending", "running", "succeeded", "failed"]),
+  errorCode: z.string().nullable(),
+  file: ExportFile.nullable(),
+};
+
 /** Register the one canonical agent artifact surface used directly and by CodeMode. */
 export function registerEditableArtifactAgentTools(
   input: RegisterEditableArtifactToolsInput,
@@ -116,8 +187,8 @@ export function registerEditableArtifactAgentTools(
       title: "List session artifacts",
       description:
         "List the durable editable workbooks, documents, and presentations used in this session. These are the same live artifacts visible to the user.",
-      inputSchema: { limit: z.number().int().min(1).max(64).optional() },
-      outputSchema: { artifacts: z.array(ArtifactMetadata) },
+      inputSchema: editableArtifactListInput,
+      outputSchema: editableArtifactListOutput,
       annotations: readOnlyAnnotations("List session artifacts"),
     },
     async ({ limit }, extra) =>
@@ -135,10 +206,7 @@ export function registerEditableArtifactAgentTools(
       title: "Create editable artifact",
       description:
         "Create an empty durable workbook, document, or presentation and associate it with this session. Continue editing it with opengeni__editable_artifact_apply; do not create a shadow Office file.",
-      inputSchema: {
-        modality: Modality,
-        title: z.string().trim().min(1).max(512),
-      },
+      inputSchema: editableArtifactCreateInput,
       outputSchema: ArtifactMetadata,
       annotations: mutationAnnotations("Create editable artifact", { idempotent: true }),
     },
@@ -164,11 +232,7 @@ export function registerEditableArtifactAgentTools(
       title: "Import Office file",
       description:
         "Import one ready workspace DOCX, XLSX, or PPTX file into a new durable editable artifact. The imported artifact becomes the shared working state; the source file remains immutable provenance.",
-      inputSchema: {
-        fileId: z.string().uuid(),
-        modality: Modality,
-        title: z.string().trim().min(1).max(512),
-      },
+      inputSchema: editableArtifactImportInput,
       outputSchema: ArtifactMetadata,
       annotations: mutationAnnotations("Import Office file", { idempotent: true }),
     },
@@ -195,7 +259,7 @@ export function registerEditableArtifactAgentTools(
       title: "Get editable artifact",
       description:
         "Read current durable metadata for one editable artifact and associate it with this session.",
-      inputSchema: { artifactId: ArtifactId },
+      inputSchema: editableArtifactGetInput,
       outputSchema: ArtifactMetadata,
       annotations: readOnlyAnnotations("Get editable artifact"),
     },
@@ -215,16 +279,8 @@ export function registerEditableArtifactAgentTools(
       title: "Inspect editable artifact",
       description:
         "Query the artifact's current canonical head through the same native kernel used by the browser. Use bounded modality queries; results are current, not a sandbox-file snapshot. Native document queries return a server-issued inspectionReceiptId; use a post-edit body inspection receipt for declared report completion. If the document changes during inspection, retry against its current head.",
-      inputSchema: {
-        artifactId: ArtifactId,
-        modality: Modality,
-        request: EditableArtifactQueryRequestSchema,
-      },
-      outputSchema: {
-        artifact: ArtifactMetadata,
-        projection: z.unknown(),
-        inspectionReceiptId: z.string().uuid().optional(),
-      },
+      inputSchema: editableArtifactInspectInput,
+      outputSchema: editableArtifactInspectOutput,
       annotations: readOnlyAnnotations("Inspect editable artifact"),
     },
     async ({ artifactId, modality, request }, extra) =>
@@ -244,13 +300,7 @@ export function registerEditableArtifactAgentTools(
       title: "Edit editable artifact",
       description:
         "Atomically apply a bounded modality command batch to the current durable artifact head. Inspect first, use stable object IDs from that projection, and verify the result afterward.",
-      inputSchema: {
-        artifactId: ArtifactId,
-        modality: Modality,
-        expectedHeadSequence: z.number().int().nonnegative(),
-        expectedStateHash: StateHash,
-        commands: z.array(ArtifactCommand).min(1).max(4_096),
-      },
+      inputSchema: editableArtifactApplyInput,
       outputSchema: MutationReceipt,
       annotations: mutationAnnotations("Edit editable artifact", {
         destructive: true,
@@ -278,21 +328,8 @@ export function registerEditableArtifactAgentTools(
     {
       title: "Export editable artifact",
       description: `Pin the current artifact head and start an immutable file export. ${input.deps.editableArtifactAgent?.describeExportFormats?.() ?? "No exporter capability description is available; query this deployment before promising a format."} This does not write into the sandbox. Poll opengeni__editable_artifact_export_status for the resulting workspace file ID.`,
-      inputSchema: {
-        artifactId: ArtifactId,
-        format: Format.describe(
-          "Target file format. Only the formats listed in this tool's description are served; any other combination is refused with unsupported_format.",
-        ),
-        options: JsonRecord.optional(),
-      },
-      outputSchema: {
-        artifact: ArtifactMetadata,
-        versionId: ArtifactId,
-        jobId: ArtifactId,
-        sourceHeadSequence: z.number().int().nonnegative(),
-        sourceStateHash: StateHash,
-        state: z.enum(["pending", "running", "succeeded", "failed"]),
-      },
+      inputSchema: editableArtifactExportInput,
+      outputSchema: editableArtifactExportOutput,
       annotations: mutationAnnotations("Export editable artifact", { idempotent: true }),
     },
     async ({ artifactId, format, options }, extra) => {
@@ -318,21 +355,8 @@ export function registerEditableArtifactAgentTools(
       title: "Get artifact export",
       description:
         "Read export status. When complete, atomically promote the immutable result into the workspace file domain and return its file ID; download it only when sandbox-local bytes are actually needed.",
-      inputSchema: {
-        artifactId: ArtifactId,
-        versionId: ArtifactId,
-        jobId: ArtifactId,
-      },
-      outputSchema: {
-        artifact: ArtifactMetadata,
-        versionId: ArtifactId,
-        jobId: ArtifactId,
-        sourceHeadSequence: z.number().int().nonnegative(),
-        sourceStateHash: StateHash,
-        state: z.enum(["pending", "running", "succeeded", "failed"]),
-        errorCode: z.string().nullable(),
-        file: ExportFile.nullable(),
-      },
+      inputSchema: editableArtifactExportStatusInput,
+      outputSchema: editableArtifactExportStatusOutput,
       annotations: mutationAnnotations("Get artifact export", { idempotent: true }),
     },
     async ({ artifactId, versionId, jobId }, extra) =>
