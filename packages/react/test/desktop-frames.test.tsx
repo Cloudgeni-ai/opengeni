@@ -13,7 +13,7 @@ import {
   StreamOpenAck,
   StreamRole,
 } from "@opengeni/agent-proto";
-import { act } from "react";
+import { act, useState } from "react";
 import { registerDom, renderComponent, flush } from "./render-hook";
 import { fakeCapabilities } from "./sandbox-fixtures";
 import { DesktopViewer } from "../src/components/desktop-viewer";
@@ -271,6 +271,54 @@ describe("DesktopViewer — relay-frames (self-hosted PNG stream)", () => {
     await dispatch(sockets[1]!, "message", { data: frame(9) });
     await flush(5);
     expect(surface.getAttribute("data-state")).toBe("connected");
+    await r.unmount();
+  });
+
+  test("Reconnect asks for a new attach and shows the stream it opens", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const factory: DesktopWebSocketFactory = (url) => {
+      const socket = new FakeWebSocket(url);
+      sockets.push(socket);
+      return socket;
+    };
+    const next = relayCapability();
+    next.url = next.url!.replace("C1", "C2");
+    function Host() {
+      const [capability, setCapability] = useState(relayCapability());
+      return (
+        <DesktopViewer
+          capability={capability}
+          webSocketFactory={factory}
+          onWarm={() => setCapability(next)}
+        />
+      );
+    }
+    const r = await renderComponent(<Host />);
+    await flush(5);
+    await dispatch(sockets[0]!, "open");
+    await dispatch(sockets[0]!, "close");
+    const reconnect = [...r.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Reconnect"),
+    );
+    await act(async () => reconnect!.click());
+    await flush(5);
+
+    const live = sockets.at(-1)!;
+    expect(live.url).toBe(next.url!);
+    await dispatch(live, "open");
+    const ack = StreamOpenAck.encode({ accepted: true, error: undefined, resumeFromSeq: "0" });
+    await dispatch(live, "message", { data: datagram(TAG_OPENACK, ack.finish()).buffer });
+    const frame = StreamFrame.encode({
+      channelId: "C2",
+      seq: "1",
+      data: PNG_1x1,
+      producedAtMs: "0",
+    });
+    await dispatch(live, "message", { data: datagram(TAG_FRAME, frame.finish()).buffer });
+    await flush(5);
+    expect(r.container.querySelector("[data-opengeni-desktop]")?.getAttribute("data-state")).toBe(
+      "connected",
+    );
     await r.unmount();
   });
 });

@@ -1908,6 +1908,58 @@ async fn a_desktop_nobody_watches_ends_also_when_the_relay_was_away() {
     assert_eq!(screen.captures_in(Duration::from_secs(2)).await, 0);
 }
 
+const WAITING_INPUTS: usize = 128;
+
+/// The machine learns that its desktop was closed even when it was still sending: the
+/// relay reads on until the machine hangs up, so the connection isn't reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_is_still_sending_receives_the_close() {
+    let (base, _shutdown, metrics) = start_relay(|c| {
+        unmetered(c);
+        c.pair_timeout_secs = 1;
+    })
+    .await;
+    let mut config = producer_config(&base, DESKTOP_PORT);
+    config.channel.kind = v1::StreamKind::Desktop as i32;
+    let mut producer = RelayChannel::register(config).await.unwrap();
+    // More input than the machine's receive window holds, so the close has to wait
+    // on the relay's side of the connection until the machine reads.
+    let (mut viewer, _) = Viewer::connect(&base, DESKTOP_PORT, 0, 0).await.unwrap();
+    for _ in 0..WAITING_INPUTS {
+        viewer
+            .send(&RelayMessage::DesktopInput(v1::DesktopInput {
+                channel_id: format!("ch-{DESKTOP_PORT}"),
+                event: Some(v1::desktop_input::Event::Key(v1::KeyEvent {
+                    key: "x".repeat(8_192),
+                    ..Default::default()
+                })),
+            }))
+            .await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    drop(viewer);
+    let mut closed_at = None;
+    // Send for one more second after the relay closed the stream, without reading.
+    while closed_at.is_none_or(|at: tokio::time::Instant| at.elapsed() < Duration::from_secs(1)) {
+        let _ = producer.send_frame(vec![b'x'; 8_192].into()).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        if closed_at.is_none() && metrics.live_channels() == 0 {
+            closed_at = Some(tokio::time::Instant::now());
+        }
+    }
+    let mut inputs = 0;
+    loop {
+        match producer_next(&mut producer, Duration::from_secs(5)).await {
+            Some(RelayMessage::DesktopInput(_)) => inputs += 1,
+            Some(RelayMessage::Close(_)) => break,
+            other => panic!("expected the close after {inputs} inputs, got {other:?}"),
+        }
+    }
+    assert_eq!(inputs, WAITING_INPUTS);
+}
+
+// The command is a Unix shell script; the relay side is the same on every platform.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_terminal_nobody_watches_keeps_running() {
     use opengeni_agent_platform::StreamRegistry as _;

@@ -1885,9 +1885,10 @@ so one that is refused does not end the other.
 A desktop nobody watches is not captured for long. When its last viewer has been gone for
 `OPENGENI_RELAY_PAIR_TIMEOUT_SECS` (two minutes by default, as long as a viewer's token),
 the relay tells the machine to close the stream, and the capture stops within a few
-seconds. A viewer that returns before that finds the same stream; later it opens a new
-one. This works with every machine agent version, but needs a relay that has it, so update
-the relay before the machines. A terminal keeps running without a viewer.
+seconds. A viewer that returns before that finds the same stream; later it needs a new
+attach. In the React package, Reconnect asks the host for one through `onWarm`. This
+works with every machine agent version, but needs a relay that has it, so update the
+relay before the machines. A terminal keeps running without a viewer.
 
 The signed `/v1/enrollments/renew` and `/v1/enrollments/remove` machine protocol
 is outside the browser API contract-revision fence, like device polling and token
