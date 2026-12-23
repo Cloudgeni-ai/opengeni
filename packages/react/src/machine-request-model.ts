@@ -124,19 +124,16 @@ export function personalMachineUseIntent(
 }
 
 /**
- * The consent an ordinary message carries, for the machine the chat runs on and
- * any personal Rig. It must never undo turning that machine off in this
- * workspace, so it is marked as a renewal and the server then ignores it: only
- * the server knows at that moment, this list can be older. The message waits,
- * and the owner can allow this one chat. A server that does not say whether the
- * machine is off does not know the mark either.
+ * The consent behind an explicit Allow for this chat. An ordinary message
+ * carries the same consent without this mark and only renews what the chat
+ * had, so it never undoes turning the machine off in this workspace. A server
+ * that doesn't say whether the machine is off refuses the mark.
  */
-export function renewedMachineConsent(
-  consent: PersonalResourceAttachmentIntent | undefined,
+export function explicitMachineConsent(
+  consent: PersonalResourceAttachmentIntent,
   access: { turnedOffHere?: boolean | undefined } | null | undefined,
-): PersonalResourceAttachmentIntent | undefined {
-  if (!consent || access?.turnedOffHere === undefined) return consent;
-  return { ...consent, renewal: true };
+): PersonalResourceAttachmentIntent {
+  return access?.turnedOffHere === undefined ? consent : { ...consent, explicitAllow: true };
 }
 
 export type MoveChatToMachineResult =

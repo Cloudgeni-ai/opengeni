@@ -59,13 +59,14 @@ export type PersonalResourceAttachmentIntent = {
   workspaceSharedAcknowledged?: boolean | undefined;
   sharedOutputWarningVersion: 1;
   /**
-   * An ordinary message only renews what the chat already had; nobody chose to
-   * allow anything. Ignored when the chat's Connected Machine is turned off in
-   * this workspace: the message is accepted without it, and waits. Older
-   * servers refuse the field, so send it only to one that answers
-   * `sessionMachineAccess.turnedOffHere`.
+   * An explicit "Allow": the person chose just now to let this chat use its
+   * Connected Machine, also where that machine is turned off in this
+   * workspace. Without it a `session` consent only renews what the chat already
+   * had, like an ordinary message: a machine that is turned off is then left
+   * out, and the message waits. Older servers refuse the field, so send it
+   * only to one that answers `sessionMachineAccess.turnedOffHere`.
    */
-  renewal?: true | undefined;
+  explicitAllow?: true | undefined;
 };
 
 export type PersonalResourceAttachmentSummary = {

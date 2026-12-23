@@ -65,7 +65,7 @@ describe("a turn whose personal machine isn't allowed", () => {
     expect(failure.message).toBe(machineTurnedOffMessage("Studio Mac"));
     expect(agentRunFailurePayload(failure)).toEqual({
       error:
-        "Machine turned off here: “Studio Mac” is turned off in this workspace, so this chat can’t use it. Only its owner can turn it on again or allow it for this chat.",
+        "Machine turned off here: “Studio Mac” is turned off in this workspace, so this chat can’t use it. Only its owner can turn it on again or allow it for this chat. If allowing it changes nothing, they can update the app or turn the machine on.",
       code: MACHINE_ACCESS_REQUIRED_CODE,
       retryable: false,
     });

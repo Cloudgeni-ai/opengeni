@@ -95,7 +95,7 @@ describe("an agent's move onto a personal machine its turn may no longer use", (
     expect(running?.code).toBe("machine_access_required");
     expect(running?.reason).toStartWith(machineTurnedOffMessage("Studio Mac"));
     expect(running?.reason).toContain(
-      "Only its owner can turn it on again or allow it for this chat.",
+      "Only its owner can turn it on again or allow it for this chat. If allowing it changes nothing, they can update the app or turn the machine on.",
     );
 
     const moving = databaseRefusal(

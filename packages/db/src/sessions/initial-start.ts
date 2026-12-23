@@ -786,11 +786,13 @@ export async function initializeSessionStartAtomically(
                   intent: {
                     ...initialPersonalResourceIntent,
                     expectedAuthorityEpoch: session.authorityEpoch,
+                    // Choosing the machine for a new chat is allowing it there.
+                    explicitAllow: true,
                   },
                 });
-          // Creating a session refuses a renewal, the only case without one.
+          // Only a renewal can come back empty.
           if (!acceptedPersonalResources) {
-            throw new Error("a new session has no personal-resource attachment to renew");
+            throw new Error("a new session's personal resources were not attached");
           }
           turn = {
             ...turn,

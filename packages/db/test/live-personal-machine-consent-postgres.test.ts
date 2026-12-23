@@ -201,7 +201,7 @@ async function chatOnOwnersMachine(f: Fixture) {
 
 /**
  * A person's message, as the composer sends it. The owner's own messages carry
- * the machine the chat runs on, like the composer attaches it.
+ * the machine the chat runs on, by default with an explicit Allow.
  */
 async function submitAs(
   f: Fixture,
@@ -210,7 +210,7 @@ async function submitAs(
   text: string,
   delivery: "send" | "steer" = "send",
   mode: "once" | "session" | "always" = "session",
-  renewal = false,
+  explicitAllow = true,
 ) {
   const [authority] =
     await shared.admin`select authority_epoch from sessions where id = ${sessionId}`;
@@ -235,7 +235,7 @@ async function submitAs(
                 expectedAuthorityEpoch: Number(authority!.authority_epoch),
                 workspaceSharedAcknowledged: true,
                 sharedOutputWarningVersion: 1 as const,
-                ...(renewal ? { renewal: true as const } : {}),
+                ...(explicitAllow ? { explicitAllow: true as const } : {}),
               },
             }
           : {}),
@@ -244,9 +244,9 @@ async function submitAs(
   );
 }
 
-/** The owner's ordinary message in the app: it renews what the chat had. */
+/** The owner's ordinary message, from any app: it only renews what the chat had. */
 const submitRenewal = (f: Fixture, sessionId: string, text: string) =>
-  submitAs(f, sessionId, f.owner, text, "send", "session", true);
+  submitAs(f, sessionId, f.owner, text, "send", "session", false);
 
 /**
  * The owner's message without a turn-bound approval for any machine, like an
@@ -2106,20 +2106,25 @@ describe("turning a personal machine off in a workspace", () => {
     expect((await chatGrants(f)).map((grant) => grant.status)).toEqual(["revoked", "active"]);
   }, 120_000);
 
-  test("after Allow, an ordinary message attaches the machine and the owner's own Rig again", async () => {
-    const f = await fixture();
-    const session = await chatOnOwnersMachine(f);
+  /** The chat also uses the owner's own Rig. */
+  async function useOwnRig(f: Fixture, sessionId: string) {
     const rig = await createRig(client.db, {
       accountId: f.accountId,
       workspaceId: f.workspaceId,
       scope: "user",
       subjectId: f.owner,
-      name: "My rig",
+      name: `My rig ${sessionId}`,
       createdBy: f.owner,
     });
     await shared.admin`update sessions set rig_id = ${rig.id},
       rig_version_id = (select id from rig_versions where rig_id = ${rig.id} and active)
-      where id = ${session.id}`;
+      where id = ${sessionId}`;
+  }
+
+  test("after Allow, an ordinary message attaches the machine and the owner's own Rig again", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    await useOwnRig(f, session.id);
     expect((await submitRenewal(f, session.id, "One")).turn.personalResources).toMatchObject({
       resourceKinds: ["connected_machine", "rig"],
     });
@@ -2134,6 +2139,130 @@ describe("turning a personal machine off in a workspace", () => {
     expect(await use(f, session.id, attemptOf(second))).toMatchObject({ id: f.enrollmentId });
     // The same permission, renewed; no second one.
     expect((await chatGrants(f)).map((grant) => grant.status)).toEqual(["revoked", "active"]);
+  }, 120_000);
+
+  for (const rig of [true, false]) {
+    for (const by of ["allowing the chat", "turning it on again"] as const) {
+      test(`messages waiting since before ${by} run, in order${rig ? ", with the owner's own Rig" : ""}`, async () => {
+        const f = await fixture();
+        const session = await chatOnOwnersMachine(f);
+        if (rig) await useOwnRig(f, session.id);
+        await submitRenewal(f, session.id, "One");
+        const running = await claimTurn(f.workspaceId, session.id);
+        // Saved while the machine was on, with its approval attached.
+        const before = await submitRenewal(f, session.id, "Two");
+        await turnOffHere(f, f.enrollmentId);
+        const after = await submitRenewal(f, session.id, "Three");
+        expect(after.turn.personalResources ?? null).toEqual(
+          rig ? expect.objectContaining({ resourceKinds: ["rig"], resourceCount: 1 }) : null,
+        );
+        await completeTurn(f.workspaceId, session.id, running);
+
+        // It waits for the machine, and the notice can say so.
+        expect(await rejectedClaimCause(f.workspaceId, session.id)).toMatchObject({
+          sqlState: "OG002",
+          message: "matching personal-resource grant required",
+        });
+        expect(await access(f, session.id)).toMatchObject({
+          turnedOffHere: true,
+          queuedTurnBlocked: false,
+          queuedTurnNotApprovedHere: false,
+        });
+
+        if (by === "allowing the chat") await allowChat(f, session.id);
+        else await turnOnHere(f, f.enrollmentId, "workspace_shared");
+        await release(f, session.id);
+        for (const saved of [before, after]) {
+          const started = await claimTurn(f.workspaceId, session.id);
+          expect(started.turn.id).toBe(saved.turnId);
+          expect(await use(f, session.id, attemptOf(started))).toMatchObject({
+            id: f.enrollmentId,
+          });
+          await completeTurn(f.workspaceId, session.id, started);
+        }
+      }, 120_000);
+    }
+  }
+
+  test("a waiting message with the owner's own Rig is refused for the machine, not the person", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    await useOwnRig(f, session.id);
+    await turnOffHere(f, f.enrollmentId);
+    await submitRenewal(f, session.id, "One");
+    expect(await rejectedClaimCause(f.workspaceId, session.id)).toMatchObject({
+      sqlState: "OG002",
+    });
+    expect(await access(f, session.id)).toMatchObject({
+      turnedOffHere: true,
+      queuedTurnNotApprovedHere: false,
+    });
+  }, 120_000);
+
+  test("what another chat is allowed never counts for this one", async () => {
+    const f = await fixture();
+    const [mine, other] = [await chatOnOwnersMachine(f), await chatOnOwnersMachine(f)];
+    for (const chat of [mine, other]) await useOwnRig(f, chat.id);
+    await turnOffHere(f, f.enrollmentId);
+    await allowChat(f, other.id);
+
+    expect(await access(f, mine.id)).toMatchObject({ turnedOffHere: true });
+    expect((await submitRenewal(f, mine.id, "One")).turn.personalResources).toMatchObject({
+      resourceKinds: ["rig"],
+    });
+    expect(await rejectedClaimCause(f.workspaceId, mine.id)).toMatchObject({ sqlState: "OG002" });
+    const grants = await shared.admin`select session_id from organization_user_resource_grants
+      where authority_id = ${await machineAuthorityId(f.enrollmentId)} and status = 'active'`;
+    expect(grants.map((grant) => grant.session_id)).toEqual([other.id]);
+  }, 120_000);
+
+  test("what was allowed before the chat's access changed no longer counts", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    await useOwnRig(f, session.id);
+    await turnOffHere(f, f.enrollmentId);
+    await allowChat(f, session.id);
+    expect(await access(f, session.id)).toMatchObject({ turnedOffHere: false });
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set authority_epoch = authority_epoch + 1,
+        execution_authority_epoch = authority_epoch + 1 where id = ${session.id}`;
+    });
+    expect(await access(f, session.id)).toMatchObject({ turnedOffHere: true });
+    expect((await submitRenewal(f, session.id, "One")).turn.personalResources).toMatchObject({
+      resourceKinds: ["rig"],
+    });
+    expect(await rejectedClaimCause(f.workspaceId, session.id)).toMatchObject({
+      sqlState: "OG002",
+    });
+    // Allowing it again is enough.
+    await allowChat(f, session.id);
+    await claimTurn(f.workspaceId, session.id);
+  }, 120_000);
+
+  test("allowing the chat never runs a message sent for another machine", async () => {
+    const { f, other, session, grant, runtime, first } = await agentMovedTurn();
+    await revokeSelfUserResourceGrant(client.db, { ...runtime, grantId: grant.grantId });
+    await shared.admin`update sessions set active_sandbox_id = ${other.sandboxId},
+      active_epoch = active_epoch + 1 where id = ${session.id}`;
+    const [chat] = await shared.admin`select authority_epoch, visibility from sessions
+      where id = ${session.id}`;
+    await issueSelfUserResourceGrant(client.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      subjectId: f.owner,
+      authorityId: await machineAuthorityId(other.enrollmentId),
+      resourceKind: "connected_machine",
+      mode: "session",
+      context: chat!.visibility,
+      sessionId: session.id,
+      expectedAuthorityEpoch: Number(chat!.authority_epoch),
+      workspaceSharedAcknowledged: true,
+    });
+    await recover(f.workspaceId, session.id, first.attemptId);
+    expect(await rejectedClaimCause(f.workspaceId, session.id)).toMatchObject({
+      sqlState: "OG002",
+    });
   }, 120_000);
 
   test("racing an ordinary message: it never leaves a permission behind", async () => {

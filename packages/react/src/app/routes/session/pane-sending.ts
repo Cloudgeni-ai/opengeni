@@ -15,7 +15,6 @@ import { isTerminalSessionStatus } from "../../lib/events";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { type CreditRefusalRecord, creditRefusalRecord } from "../../lib/model-access";
 import { hasAccountPermission, hasWorkspacePermission } from "../../lib/permissions";
-import { renewedMachineConsent } from "../../../machine-request-model";
 import { personalMachineUseIntent } from "../../lib/personal-resource-attachments";
 import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
 import { type SessionSendState, useSessionSendGate } from "../../lib/session-composer-readiness";
@@ -107,10 +106,6 @@ export function usePaneSending({
     personalWorkspaceTarget: isPersonalWorkspace(workspace, context.managedSelfContext),
     onReloadSession: props.onReloadSession,
   });
-  const renewedConsent = renewedMachineConsent(
-    personalAttachment.intent ?? runsOnActiveMachineConsent,
-    machineAccess,
-  );
   const sendState: SessionSendState = {
     uploadPending: attachments.hasUnresolved,
     repositoryError: repositories.error,
@@ -158,7 +153,11 @@ export function usePaneSending({
           ? [context.personalGitHubAuthority]
           : []),
       ],
-      ...(renewedConsent ? { personalResourceAttachment: renewedConsent } : {}),
+      ...(personalAttachment.intent
+        ? { personalResourceAttachment: personalAttachment.intent }
+        : runsOnActiveMachineConsent
+          ? { personalResourceAttachment: runsOnActiveMachineConsent }
+          : {}),
     }),
     sendBlocked: () => composerSendBlocker() !== null,
     effectiveControl: props.queue.effectiveControl ?? props.session.effectiveControl,

@@ -24,13 +24,15 @@ const MACHINE_TURNED_OFF_PREFIX = "Machine turned off here:";
  * The same refusal when its cause is known: the machine is turned off in this
  * workspace, which also ended what single chats there were allowed. It doesn't
  * say who did it: usually its owner, but losing access to the workspace does
- * the same.
+ * the same. An app from before a message could say `explicitAllow` can't allow
+ * it with one, so the last sentence says what does work.
  */
 export function machineTurnedOffMessage(machineName?: string | null): string {
   const name = machineName?.trim();
   return (
     `${MACHINE_TURNED_OFF_PREFIX} ${name ? `“${name}”` : "this chat’s machine"} is turned off in this workspace, so this chat can’t use it. ` +
-    "Only its owner can turn it on again or allow it for this chat."
+    "Only its owner can turn it on again or allow it for this chat. " +
+    "If allowing it changes nothing, they can update the app or turn the machine on."
   );
 }
 
