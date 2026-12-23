@@ -10,6 +10,7 @@ type Container = {
   name: string;
   image: string;
   command?: string[];
+  resources?: { requests?: { cpu?: string } };
   env?: EnvVar[];
   lifecycle?: { preStop?: { exec?: { command: string[] } } };
   volumeMounts?: Array<{ name: string; mountPath: string }>;
@@ -120,6 +121,8 @@ describe("connection pooler", () => {
     expect(agent!.env?.some((item) => item.name === "OPENGENI_DATABASE_URL")).toBe(true);
     expect(agent!.command).toEqual(["bun", "packages/db/src/pooler-agent.ts"]);
     expect(environment(agent!).OPENGENI_POOLER_POOL_SIZE).toBe("96");
+    // Every transaction waits for this container on a node without spare CPU.
+    expect(bouncer!.resources?.requests?.cpu).toBe("500m");
   });
 
   test.skipIf(!helm)("holds the pooler's stop back while its clients move", async () => {

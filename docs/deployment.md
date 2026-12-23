@@ -1842,7 +1842,10 @@ over all pods. A transaction that finds none free waits, which
 and the new pooler both hold connections, so `max_connections` needs room for
 twice `poolSize` plus the direct connections. Keep `maxClientConnections` above
 the sum of all application pools. PgBouncer has one thread: watch its container
-CPU, and don't enable the pooler where it would come near one core.
+CPU, and don't enable the pooler where it would come near one core (a
+statement costs it roughly 50 to 100 us). Keep its CPU
+request (`pgbouncer.resources`, 500m by default): it uses less on average, but
+every transaction waits for it when the node has no CPU to spare.
 
 **Access rules.** Row security depends on settings that every transaction sets
 for itself (`SET LOCAL`), so nothing carries over to the next transaction on

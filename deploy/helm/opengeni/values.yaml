@@ -355,10 +355,13 @@ pgbouncer:
     allowPrivilegeEscalation: false
     capabilities:
       drop: ["ALL"]
-  # The pooler uses one CPU core at most (it has a single thread).
+  # Every transaction passes through this pod's single thread, so a node with
+  # all its CPU in use must still schedule it at once. With a request of 100m
+  # transactions took 2 to 15 times as long there, with 500m the 95th
+  # percentile stayed near a direct connection's. It uses one core at most.
   resources:
     requests:
-      cpu: 100m
+      cpu: 500m
       memory: 64Mi
   agentResources:
     requests:
