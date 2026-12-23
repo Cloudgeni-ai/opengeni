@@ -15,6 +15,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { sql } from "drizzle-orm";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL: a personal API key acts as
    the person who made it, with their live access capped by the key. A changed
@@ -86,6 +87,7 @@ describe("personal API keys end to end", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, email, password }),
       });
+      await settleDeferredManagedAuthEmails();
       await shared.admin`update auth_users set email_verified = true where email = ${email}`;
       const cookie = sessionCookie(
         await app.request("/v1/auth/sign-in/email", {

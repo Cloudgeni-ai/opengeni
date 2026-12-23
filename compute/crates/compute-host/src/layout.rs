@@ -544,9 +544,16 @@ pub(crate) fn copy_sparse(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Copies the open file `source` to a new file `to` like [`copy_sparse`].
 pub(crate) fn copy_file(source: &File, to: &Path) -> io::Result<()> {
+    copy_counted(source, to).map(drop)
+}
+
+/// Copies like [`copy_file`] and returns how many bytes that wrote: none
+/// where the copy shares the source's extents.
+pub(crate) fn copy_counted(source: &File, to: &Path) -> io::Result<u64> {
     let target = File::create(to)?;
-    copy_contents(source, &target)?;
-    target.sync_all()
+    let written = copy_contents(source, &target)?;
+    target.sync_all()?;
+    Ok(written)
 }
 
 /// A file being written beside `target` under a name of its own, so work
@@ -755,13 +762,16 @@ pub(crate) fn allocation_unit(dir: &Path) -> io::Result<u64> {
     result
 }
 
+/// Makes the empty `target` hold what `source` does, and returns how many
+/// bytes that wrote: none where the two share their extents from now on.
 #[cfg(target_os = "linux")]
-fn copy_contents(source: &File, target: &File) -> io::Result<()> {
+fn copy_contents(source: &File, target: &File) -> io::Result<u64> {
     use rustix::fs::SeekFrom;
 
     if rustix::fs::ioctl_ficlone(target, source).is_ok() {
-        return Ok(());
+        return Ok(0);
     }
+    let mut written = 0;
     let length = source.metadata()?.len();
     target.set_len(length)?;
     let mut offset = 0_u64;
@@ -773,9 +783,10 @@ fn copy_contents(source: &File, target: &File) -> io::Result<()> {
         };
         let end = rustix::fs::seek(source, SeekFrom::Hole(start)).map_err(io::Error::from)?;
         copy_range(source, target, start, end)?;
+        written += end - start;
         offset = end;
     }
-    Ok(())
+    Ok(written)
 }
 
 /// Whether files under `dir` can share extents: then a save's merge clones
@@ -849,8 +860,8 @@ fn copy_range(source: &File, target: &File, start: u64, end: u64) -> io::Result<
 }
 
 #[cfg(not(target_os = "linux"))]
-fn copy_contents(mut source: &File, mut target: &File) -> io::Result<()> {
-    io::copy(&mut source, &mut target).map(drop)
+fn copy_contents(mut source: &File, mut target: &File) -> io::Result<u64> {
+    io::copy(&mut source, &mut target)
 }
 
 #[cfg(test)]

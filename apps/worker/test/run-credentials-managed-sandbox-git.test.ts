@@ -172,6 +172,7 @@ async function prepare(
     session: { id: SESSION, rootSessionId: SESSION, mcpServers: [], metadata: {} },
     turnExecutionPolicy: policy,
     fileAuthoritySubjectId: null,
+    personWhoLeft: async () => null,
     runSettings: settings,
     workspaceVariableSet: null,
     turnResources: attached,

@@ -13,7 +13,6 @@ export {
   codexCapacityRefreshBackoffMs,
   subscriptionCoreCodexCapacityWaitRef,
   subscriptionCoreCapacityWaitRef,
-  getSubscriptionCoreCodexCapacityWaitForSession,
   getSubscriptionCoreCodexCapacityWaitById,
   getSubscriptionCoreCapacityWaitForSession,
   getSubscriptionCoreCapacityWaitById,

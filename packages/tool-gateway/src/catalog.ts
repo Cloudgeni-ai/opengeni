@@ -1,20 +1,35 @@
-import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
 import {
   ATTEMPT_TOOL_CATALOG_MAX_BYTES,
   ToolGatewayCatalog,
+  toolGatewayCatalogOfValidated,
   type ToolGatewayCatalog as ToolGatewayCatalogValue,
   type ToolGatewayCatalogEntry,
 } from "@opengeni/contracts";
+import {
+  catalogJsonBytes,
+  digestCatalogRecord,
+  hasKnownCatalogEntries,
+  isKnownCatalogEntry,
+} from "./known-entries";
 import { ToolGatewayCatalogIntegrityError, ToolGatewayCatalogTooLargeError } from "./errors";
+
+export { compareCanonicalStrings, digestCanonicalJson } from "./canonical-json";
 
 export function digestToolGatewayCatalog(catalog: Omit<ToolGatewayCatalogValue, "digest">): string {
   const { createdAt: _createdAt, ...authoritative } = catalog;
-  return digestCanonicalJson(authoritative);
+  return digestCatalogRecord(authoritative);
+}
+
+/** The catalog contract, for a catalog whose entries were already validated one by one. */
+const CatalogOfKnownEntries = toolGatewayCatalogOfValidated(isKnownCatalogEntry);
+
+/** `ToolGatewayCatalog.parse`, without validating known entries again. */
+export function parseToolGatewayCatalog(input: unknown): ToolGatewayCatalogValue {
+  return (hasKnownCatalogEntries(input) ? CatalogOfKnownEntries : ToolGatewayCatalog).parse(input);
 }
 
 export function parseVerifiedToolGatewayCatalog(input: unknown): ToolGatewayCatalogValue {
-  const catalog = ToolGatewayCatalog.parse(input);
+  const catalog = parseToolGatewayCatalog(input);
   assertCatalogSize(catalog);
   const { digest, ...unsigned } = catalog;
   if (digestToolGatewayCatalog(unsigned) !== digest) {
@@ -23,18 +38,12 @@ export function parseVerifiedToolGatewayCatalog(input: unknown): ToolGatewayCata
   return catalog;
 }
 
-export function digestCanonicalJson(value: unknown): string {
-  return createHash("sha256")
-    .update(JSON.stringify(canonicalJsonValue(value)), "utf8")
-    .digest("hex");
-}
-
 /** Public definition precondition, not an authorization receipt or remote revision lock. */
 export function digestToolGatewayDefinition(
   scope: { accountId: string; workspaceId: string },
   entry: ToolGatewayCatalogEntry,
 ): string {
-  return digestCanonicalJson({
+  return digestCatalogRecord({
     domain: "opengeni.tool-definition",
     version: 1,
     accountId: scope.accountId,
@@ -43,31 +52,12 @@ export function digestToolGatewayDefinition(
   });
 }
 
-/** Compare canonical JSON keys by JavaScript UTF-16 code units, independent of host locale. */
-export function compareCanonicalStrings(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
 export function assertToolGatewayCatalogSize(catalog: ToolGatewayCatalogValue): void {
   assertCatalogSize(catalog);
 }
 
 function assertCatalogSize(catalog: ToolGatewayCatalogValue): void {
-  if (Buffer.byteLength(JSON.stringify(catalog), "utf8") > ATTEMPT_TOOL_CATALOG_MAX_BYTES) {
+  if (catalogJsonBytes(catalog) > ATTEMPT_TOOL_CATALOG_MAX_BYTES) {
     throw new ToolGatewayCatalogTooLargeError();
   }
-}
-
-function canonicalJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalJsonValue);
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
-      compareCanonicalStrings(left, right),
-    );
-    // These pairs are private copies. Reuse them rather than allocating a
-    // second pair array for every object in a potentially large tool schema.
-    for (const entry of entries) entry[1] = canonicalJsonValue(entry[1]);
-    return Object.fromEntries(entries);
-  }
-  return value;
 }

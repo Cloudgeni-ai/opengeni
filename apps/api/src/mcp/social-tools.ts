@@ -19,6 +19,85 @@ import type { PolicyMcpServer } from "./policy-server";
 import type { McpServerOptions } from "./server-options";
 import { ToolArgumentError } from "./tool-refusal";
 
+const socialConnectionsListInput = { limit: z4.number().int().positive().optional() };
+
+const socialPostsRecentInput = {
+  connectionIds: z4.array(z4.string().uuid()).optional(),
+  since: z4.string().optional(),
+  windowHours: z4.number().int().positive().optional(),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialDailyAnalysisContextInput = {
+  connectionIds: z4.array(z4.string().uuid()).optional(),
+  documentBaseIds: z4.array(z4.string().uuid()).optional(),
+  since: z4.string().optional(),
+  windowHours: z4.number().int().positive().optional(),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialSearchLiveInput = {
+  connectionId: z4.string().uuid(),
+  query: z4.string().min(1).max(512),
+  subreddit: z4.string().min(1).max(100).optional(),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialMentionsLiveInput = {
+  connectionId: z4.string().uuid(),
+  sinceId: z4.string().optional(),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialThreadFetchInput = {
+  connectionId: z4.string().uuid(),
+  id: z4.string().min(1).max(100),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialAccountsListInput = { limit: z4.number().int().positive().optional() };
+
+const socialSearchLiveInputSchema = {
+  connectionId: z4.string().uuid(),
+  query: z4.string().min(1).max(512),
+  subreddit: z4.string().min(1).max(100).optional(),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialMentionsLiveInputSchema = {
+  connectionId: z4.string().uuid(),
+  sinceId: z4.string().optional(),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialThreadFetchInputSchema = {
+  connectionId: z4.string().uuid(),
+  id: z4.string().min(1).max(100),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialPostsSyncInput = {
+  connectionId: z4.string().uuid(),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialPostReplyInput = {
+  connectionId: z4.string().uuid(),
+  inReplyToId: z4.string().min(1).max(100),
+  text: z4.string().min(1).max(10000),
+};
+
+const socialPostsSyncInputSchema = {
+  connectionId: z4.string().uuid(),
+  limit: z4.number().int().positive().optional(),
+};
+
+const socialPostReplyInputSchema = {
+  connectionId: z4.string().uuid(),
+  inReplyToId: z4.string().min(1).max(100),
+  text: z4.string().min(1).max(10000),
+};
+
 export function registerSocialConnectionTools(
   deps: ApiRouteDeps,
   grant: AccessGrant,
@@ -70,7 +149,7 @@ export function registerSocialConnectionTools(
       "social_connections_list",
       {
         description: "List connected social media accounts available for analysis.",
-        inputSchema: { limit: z4.number().int().positive().optional() },
+        inputSchema: socialConnectionsListInput,
       },
       async ({ limit }) =>
         json({
@@ -84,12 +163,7 @@ export function registerSocialConnectionTools(
       "social_posts_recent",
       {
         description: "List recent social media posts imported or synced into the workspace.",
-        inputSchema: {
-          connectionIds: z4.array(z4.string().uuid()).optional(),
-          since: z4.string().optional(),
-          windowHours: z4.number().int().positive().optional(),
-          limit: z4.number().int().positive().optional(),
-        },
+        inputSchema: socialPostsRecentInput,
       },
       async ({ connectionIds, since, windowHours, limit }) => {
         const authorized = await authorizedSocialConnections();
@@ -123,13 +197,7 @@ export function registerSocialConnectionTools(
       {
         description:
           "Collect social account and recent post context for a daily marketing analysis run.",
-        inputSchema: {
-          connectionIds: z4.array(z4.string().uuid()).optional(),
-          documentBaseIds: z4.array(z4.string().uuid()).optional(),
-          since: z4.string().optional(),
-          windowHours: z4.number().int().positive().optional(),
-          limit: z4.number().int().positive().optional(),
-        },
+        inputSchema: socialDailyAnalysisContextInput,
       },
       async ({ connectionIds, documentBaseIds, since, windowHours, limit }) => {
         const authorized = await authorizedSocialConnections();
@@ -188,12 +256,7 @@ export function registerSocialConnectionTools(
       {
         description:
           "Search live conversations on a connected social account (X recent search or Reddit search). Use social_connections_list first to find the connectionId. For Reddit, pass subreddit to scope the search.",
-        inputSchema: {
-          connectionId: z4.string().uuid(),
-          query: z4.string().min(1).max(512),
-          subreddit: z4.string().min(1).max(100).optional(),
-          limit: z4.number().int().positive().optional(),
-        },
+        inputSchema: socialSearchLiveInput,
       },
       async ({ connectionId, query, subreddit, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
@@ -218,11 +281,7 @@ export function registerSocialConnectionTools(
       {
         description:
           "Fetch live mentions of the connected account (X mentions timeline, or the Reddit inbox with username mentions and comment replies).",
-        inputSchema: {
-          connectionId: z4.string().uuid(),
-          sinceId: z4.string().optional(),
-          limit: z4.number().int().positive().optional(),
-        },
+        inputSchema: socialMentionsLiveInput,
       },
       async ({ connectionId, sinceId, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
@@ -247,11 +306,7 @@ export function registerSocialConnectionTools(
       {
         description:
           "Fetch a live conversation thread: for X pass a tweet id (returns the conversation), for Reddit pass a post id or t3_ fullname (returns the post plus top comments).",
-        inputSchema: {
-          connectionId: z4.string().uuid(),
-          id: z4.string().min(1).max(100),
-          limit: z4.number().int().positive().optional(),
-        },
+        inputSchema: socialThreadFetchInput,
       },
       async ({ connectionId, id, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
@@ -281,7 +336,7 @@ export function registerSocialConnectionTools(
         `${provider}_accounts_list`,
         {
           description: `List the exact visible ${providerName} accounts available to this work.`,
-          inputSchema: { limit: z4.number().int().positive().optional() },
+          inputSchema: socialAccountsListInput,
         },
         async ({ limit }) =>
           json({
@@ -301,12 +356,7 @@ export function registerSocialConnectionTools(
             provider === "x"
               ? "Search recent X conversations through one exact connected X account."
               : "Search Reddit through one exact connected Reddit account; optionally scope to a subreddit.",
-          inputSchema: {
-            connectionId: z4.string().uuid(),
-            query: z4.string().min(1).max(512),
-            subreddit: z4.string().min(1).max(100).optional(),
-            limit: z4.number().int().positive().optional(),
-          },
+          inputSchema: socialSearchLiveInputSchema,
         },
         async ({ connectionId, query, subreddit, limit }) => {
           const authority = await requireAuthorizedSocialConnectionForProvider(
@@ -332,11 +382,7 @@ export function registerSocialConnectionTools(
         `${provider}_mentions_live`,
         {
           description: `Fetch live ${providerName} mentions and replies through one exact connected account.`,
-          inputSchema: {
-            connectionId: z4.string().uuid(),
-            sinceId: z4.string().optional(),
-            limit: z4.number().int().positive().optional(),
-          },
+          inputSchema: socialMentionsLiveInputSchema,
         },
         async ({ connectionId, sinceId, limit }) => {
           const authority = await requireAuthorizedSocialConnectionForProvider(
@@ -362,11 +408,7 @@ export function registerSocialConnectionTools(
         `${provider}_thread_fetch`,
         {
           description: `Fetch one live ${providerName} conversation thread through an exact connected account.`,
-          inputSchema: {
-            connectionId: z4.string().uuid(),
-            id: z4.string().min(1).max(100),
-            limit: z4.number().int().positive().optional(),
-          },
+          inputSchema: socialThreadFetchInputSchema,
         },
         async ({ connectionId, id, limit }) => {
           const authority = await requireAuthorizedSocialConnectionForProvider(
@@ -400,10 +442,7 @@ export function registerSocialConnectionTools(
       {
         description:
           "Sync the connected account's own recent posts from the provider into the workspace's social_posts store (idempotent), so social_posts_recent and daily analysis see fresh data.",
-        inputSchema: {
-          connectionId: z4.string().uuid(),
-          limit: z4.number().int().positive().optional(),
-        },
+        inputSchema: socialPostsSyncInput,
       },
       async ({ connectionId, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
@@ -449,11 +488,7 @@ export function registerSocialConnectionTools(
       {
         description:
           "Publish a reply from the connected social account. X: inReplyToId is the tweet id to reply to. Reddit: inReplyToId is a fullname (t3_<post> or t1_<comment>). Draft and get approval before calling this — it posts publicly and immediately.",
-        inputSchema: {
-          connectionId: z4.string().uuid(),
-          inReplyToId: z4.string().min(1).max(100),
-          text: z4.string().min(1).max(10000),
-        },
+        inputSchema: socialPostReplyInput,
       },
       async ({ connectionId, inReplyToId, text }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
@@ -497,10 +532,7 @@ export function registerSocialConnectionTools(
         `${provider}_posts_sync`,
         {
           description: `Sync one exact connected ${providerName} account's recent posts into the workspace (idempotent).`,
-          inputSchema: {
-            connectionId: z4.string().uuid(),
-            limit: z4.number().int().positive().optional(),
-          },
+          inputSchema: socialPostsSyncInputSchema,
         },
         async ({ connectionId, limit }) => {
           const authority = await requireAuthorizedSocialConnectionForProvider(
@@ -544,11 +576,7 @@ export function registerSocialConnectionTools(
         `${provider}_post_reply`,
         {
           description: `Publish a reply from one exact connected ${providerName} account. This is a public write and should require approval.`,
-          inputSchema: {
-            connectionId: z4.string().uuid(),
-            inReplyToId: z4.string().min(1).max(100),
-            text: z4.string().min(1).max(10000),
-          },
+          inputSchema: socialPostReplyInputSchema,
         },
         async ({ connectionId, inReplyToId, text }) => {
           const authority = await requireAuthorizedSocialConnectionForProvider(

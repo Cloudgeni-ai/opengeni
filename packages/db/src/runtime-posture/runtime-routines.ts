@@ -82,14 +82,16 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * shared values no session names any more (1991), and the sandbox reaper's
  * workspace archive retirement: recording a listing page's unreferenced
  * archives in the quarantine ledger, the workspaces with rows due, claiming
- * and settling a deletion, pruning tombstones and the ledger summary (2036).
- * Each is
+ * and settling a deletion, pruning tombstones and the ledger summary (2036),
+ * and the control worker's check of allowance balances against the credit
+ * ledger, which returns totals and the workspaces that are wrong (2148). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
  */
 export const RUNTIME_DEFINER_ROUTINES = [
   "list_due_event_trigger_tasks_v1(integer)",
+  "list_due_event_trigger_tasks_v2(integer)",
   "prune_event_intake_v1(integer, integer, integer)",
   "list_stalled_recording_work_v1(integer)",
   "list_due_mcp_event_subscriptions_v1(integer)",
@@ -153,6 +155,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
+  "check_usage_allowance_balances_v1(integer, integer)",
 ] as const;
 
 /**
@@ -224,6 +227,10 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * them (retirement itself stays off by default).
  * 2111 withholds the check of which subscription pools may run out and the
  * notice about one; until both are granted, nobody is told.
+ * 2127 withholds the due list that also names automations with a held event;
+ * until it is granted, the dispatcher uses the first version.
+ * 2148 withholds the allowance balance check; until it is granted, balances
+ * are not compared with the ledger and the worker exports none of its gauges.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -241,6 +248,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  "list_due_event_trigger_tasks_v2(integer)",
+  "check_usage_allowance_balances_v1(integer, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -254,6 +263,10 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "account_deletion_user_v1(text, jsonb)": ["account_deletion_requests"],
   "account_deletion_work_v1(text, jsonb)": ["account_deletion_requests"],
   "list_due_event_trigger_tasks_v1(integer)": ["scheduled_task_event_settings"],
+  "list_due_event_trigger_tasks_v2(integer)": [
+    "scheduled_task_event_inbox",
+    "scheduled_task_event_settings",
+  ],
   "prune_event_intake_v1(integer, integer, integer)": ["event_deliveries", "inbound_events"],
   "list_stalled_recording_work_v1(integer)": ["recording_transcript_versions", "recordings"],
   "list_due_mcp_event_subscriptions_v1(integer)": ["mcp_event_subscriptions"],
@@ -418,6 +431,14 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_day_rollup_scopes",
     "opengeni_private.insights_usage_dims",
     "opengeni_private.insights_usage_chat_dims",
+  ],
+  // It also reads the credit ledger, the allowance counters and grants, and
+  // workspaces.
+  "check_usage_allowance_balances_v1(integer, integer)": [
+    "opengeni_private.usage_allowance_balance_checks",
+    "opengeni_private.usage_allowance_balance_rounds",
+    "opengeni_private.usage_allowance_fold_state",
+    "opengeni_private.usage_allowance_pending",
   ],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",

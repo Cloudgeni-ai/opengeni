@@ -91,6 +91,12 @@ it does not require another **Authorize connection** click. The original dialog
 polls the durable attempt and refreshes repository state only after completion.
 Blocked popups leave the selection uncommitted so the user can retry.
 
+Each owner sign-in in this dialog must finish in the browser that started it, or
+in a browser signed in to Opengeni as the same person when it was started from
+the desktop app or a native client (see "OAuth states are bound to the browser
+that started them" in `docs/integrations-design.md`). Starts by API keys and
+host products are not bound.
+
 The selected installation then receives a second, exact fresh GitHub user
 authorization immediately before binding. The second pass is deliberate: no
 GitHub user token is persisted between discovery and selection, and authority is

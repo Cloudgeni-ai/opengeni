@@ -12,6 +12,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 const ORIGIN = "http://opengeni.test";
 const OLD = "managed-auth-rotation-old-secret-000000000032";
@@ -86,6 +87,7 @@ describe("rotating the Better Auth secret", () => {
       headers: { origin: ORIGIN, "content-type": "application/json" },
       body: JSON.stringify({ name: "Rotation Check", email, password: PASSWORD }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signUp.status).toBe(200);
     const oldCookie = cookiesFrom(signUp);
     expect(oldCookie).toContain("session_token=");

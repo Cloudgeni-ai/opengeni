@@ -8,6 +8,7 @@ import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
 import { createManagedAuth } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 // A deployment restricted to allowedUserEmails used to answer an unlisted
 // address's correct password with Better Auth's generic 401
@@ -140,6 +141,7 @@ describe("sign-in restricted to allowed emails", () => {
         headers: requestHeaders(),
         body: JSON.stringify({ name: "Test Human", email, password: PASSWORD }),
       });
+      await settleDeferredManagedAuthEmails();
       expect(created.status).toBeLessThan(300);
     }
     await shared.admin`

@@ -6,9 +6,6 @@ export const WORKSPACE_LEARNING_POLICY_MAX_SOURCE_OVERRIDES = 256;
 export const WORKSPACE_LEARNING_POLICY_SOURCE_KIND_MAX_CHARS = 96;
 export const WORKSPACE_LEARNING_POLICY_SOURCE_ID_MAX_CHARS = 1_024;
 export const WORKSPACE_LEARNING_POLICY_REASON_MAX_CHARS = 4_096;
-export const WORKSPACE_LEARNING_POLICY_DEFAULT_SUGGEST_REVISION_ID =
-  "workspace-learning-policy:default-suggest:v1";
-
 export const WorkspaceLearningMode = /* @__PURE__ */ defineSchema(() =>
   z.enum(["off", "suggest", "automatic"]),
 );
@@ -185,77 +182,3 @@ export const WorkspaceLearningPolicyActivationEvent = /* @__PURE__ */ defineSche
 export type WorkspaceLearningPolicyActivationEvent = z.infer<
   typeof WorkspaceLearningPolicyActivationEvent
 >;
-
-export const WorkspaceLearningPolicySnapshot = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    id: primitives.uuid,
-    accountId: primitives.uuid,
-    workspaceId: primitives.uuid,
-    sessionId: primitives.uuid,
-    turnId: primitives.uuid,
-    attemptId: primitives.uuid,
-    executionGeneration: primitives.positiveInteger,
-    revision: WorkspaceLearningPolicyRevisionIdentity.nullable(),
-    activationVersion: primitives.nonnegativeInteger,
-    activatedAt: z.string().datetime().nullable(),
-    workspaceMode: WorkspaceLearningMode,
-    sourceOverrides: WorkspaceLearningSourceOverrides,
-    snapshotHash: primitives.string.regex(/^[0-9a-f]{64}$/),
-    createdAt: primitives.dateTime,
-  }),
-);
-export type WorkspaceLearningPolicySnapshot = z.infer<typeof WorkspaceLearningPolicySnapshot>;
-
-export const WorkspaceLearningPolicyRouterContext = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    mode: WorkspaceLearningMode,
-    snapshotId: primitives.uuid,
-    revisionId: z.string().min(1).max(512),
-  }),
-);
-export type WorkspaceLearningPolicyRouterContext = z.infer<
-  typeof WorkspaceLearningPolicyRouterContext
->;
-
-export const WorkspaceLearningPolicyEffectiveMode = /* @__PURE__ */ defineSchema(() =>
-  WorkspaceLearningPolicyRouterContext.extend({
-    inherited: primitives.boolean,
-    source: WorkspaceLearningSourceRef,
-    policyRevision: WorkspaceLearningPolicyRevisionIdentity.nullable(),
-    activationVersion: primitives.nonnegativeInteger,
-    snapshotHash: primitives.string.regex(/^[0-9a-f]{64}$/),
-  }),
-);
-export type WorkspaceLearningPolicyEffectiveMode = z.infer<
-  typeof WorkspaceLearningPolicyEffectiveMode
->;
-
-/** Stable router seam: resolve only from an immutable accepted-attempt snapshot. */
-export function resolveWorkspaceLearningPolicyEffectiveMode(
-  snapshot: WorkspaceLearningPolicySnapshot,
-  source: WorkspaceLearningSourceRef,
-): WorkspaceLearningPolicyEffectiveMode {
-  const parsedSnapshot = WorkspaceLearningPolicySnapshot.parse(snapshot);
-  const parsedSource = WorkspaceLearningSourceRef.parse(source);
-  const override = parsedSnapshot.sourceOverrides.find(
-    (candidate) => candidate.kind === parsedSource.kind && candidate.id === parsedSource.id,
-  );
-  return WorkspaceLearningPolicyEffectiveMode.parse({
-    mode: override?.mode ?? parsedSnapshot.workspaceMode,
-    inherited: override === undefined,
-    source: parsedSource,
-    policyRevision: parsedSnapshot.revision,
-    activationVersion: parsedSnapshot.activationVersion,
-    snapshotId: parsedSnapshot.id,
-    revisionId:
-      parsedSnapshot.revision?.id ?? WORKSPACE_LEARNING_POLICY_DEFAULT_SUGGEST_REVISION_ID,
-    snapshotHash: parsedSnapshot.snapshotHash,
-  });
-}
-
-/** Exact provider-neutral context consumed by the canonical durable-learning router. */
-export function workspaceLearningPolicyRouterContext(
-  effectiveMode: WorkspaceLearningPolicyEffectiveMode,
-): WorkspaceLearningPolicyRouterContext {
-  return WorkspaceLearningPolicyRouterContext.parse(effectiveMode);
-}
