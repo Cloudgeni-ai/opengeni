@@ -97,8 +97,8 @@ mode = "advisory"
 # userfaultfd and mmap handling and its Landlock system calls
 # (linux/confine.rs), the engine's pidfd registration, the
 # host's mappings of sealed memory images (image.rs) and of memory files
-# filling from object storage (lazy.rs), its map of which blocks a guest
-# disk shares with others (disk_growth.rs, one `FS_IOC_FIEMAP` call), the
+# filling from object storage (lazy.rs), its map of where a file's blocks
+# are and which are shared (extent_map.rs, one `FS_IOC_FIEMAP` call), the
 # host guard's taking of the watchdog descriptor systemd kept for it
 # (fleet/kept.rs, one `from_raw_fd`), the engine's setting of the
 # watchdog's timeout (watchdog.rs, one `WDIOC_SETTIMEOUT` call), and the
@@ -111,7 +111,7 @@ allow = [
   "crates/compute-engine/src/watchdog.rs",
   "crates/compute-guest/src/linux/sys.rs",
   "crates/compute-guest/src/linux/vsock.rs",
-  "crates/compute-host/src/disk_growth.rs",
+  "crates/compute-host/src/extent_map.rs",
   "crates/compute-host/src/fleet/kept.rs",
   "crates/compute-host/src/image.rs",
   "crates/compute-host/src/lazy.rs",

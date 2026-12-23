@@ -197,8 +197,8 @@ fn copies_every_write(_: &std::fs::File) -> io::Result<bool> {
 /// extent takes fewer blocks than it holds, so neither bounds what writing
 /// over it takes.
 fn held_alone(extents: impl Iterator<Item = (u64, u64, u32)>, unit: u64) -> u64 {
-    const ENCODED: u32 = 0x8;
-    const SHARED: u32 = 0x2000;
+    use crate::extent_map::{ENCODED, SHARED};
+
     let unit = unit.max(1);
     extents
         .filter(|(_, _, flags)| flags & (SHARED | ENCODED) == 0)
@@ -208,76 +208,19 @@ fn held_alone(extents: impl Iterator<Item = (u64, u64, u32)>, unit: u64) -> u64 
         })
 }
 
-/// The bytes `file` holds alone, as the kernel maps its extents
-/// (`FS_IOC_FIEMAP`); see [`held_alone`]. Extents still waiting to be
-/// written out count, since the filesystem already set space aside for
-/// them.
+/// The bytes `file` holds alone, as the kernel maps its extents; see
+/// [`held_alone`]. Extents still waiting to be written out count, since
+/// the filesystem already set space aside for them.
 #[cfg(target_os = "linux")]
 fn unshared_bytes(file: &std::fs::File, unit: u64) -> io::Result<u64> {
-    use rustix::ioctl::{Updater, ioctl, opcode};
-
-    const EXTENTS: u32 = 256;
-    const LAST: u32 = 0x1;
-    const FIEMAP: rustix::ioctl::Opcode = opcode::read_write::<Header>(b'f', 11);
-
-    /// `struct fiemap` of `linux/fiemap.h`, without its extents.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Header {
-        start: u64,
-        length: u64,
-        flags: u32,
-        mapped: u32,
-        count: u32,
-        reserved: u32,
-    }
-    /// `struct fiemap_extent`.
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Extent {
-        logical: u64,
-        physical: u64,
-        length: u64,
-        reserved64: [u64; 2],
-        flags: u32,
-        reserved: [u32; 3],
-    }
-    #[repr(C)]
-    struct Map {
-        header: Header,
-        extents: [Extent; EXTENTS as usize],
-    }
-
-    let mut map = Box::new(Map {
-        header: Header::default(),
-        extents: [Extent::default(); EXTENTS as usize],
-    });
     let mut held = 0_u64;
-    let mut start = 0_u64;
-    loop {
-        map.header = Header {
-            start,
-            length: u64::MAX - start,
-            count: EXTENTS,
-            ..Header::default()
-        };
-        // SAFETY: `FIEMAP` is `FS_IOC_FIEMAP`, whose argument is a `struct
-        // fiemap` followed by `count` extents, which `Map` lays out in C
-        // order; the kernel writes at most `count` of them.
-        unsafe { ioctl(file, Updater::<FIEMAP, Map>::new(&mut map)) }?;
-        let mapped = map.header.mapped.min(EXTENTS) as usize;
-        let Some(last) = map.extents[..mapped].last().copied() else {
-            return Ok(held);
-        };
-        let extents = map.extents[..mapped]
+    crate::extent_map::walk(file, crate::extent_map::Cached::AsIs, |extents| {
+        let extents = extents
             .iter()
             .map(|extent| (extent.logical, extent.length, extent.flags));
         held = held.saturating_add(held_alone(extents, unit));
-        if last.flags & LAST != 0 {
-            return Ok(held);
-        }
-        start = last.logical.saturating_add(last.length);
-    }
+    })?;
+    Ok(held)
 }
 
 /// [`unshared_bytes`] where extents cannot be mapped: every allocated
