@@ -1,7 +1,7 @@
 -- deployment-mode: rolling
--- Removing, suspending or offboarding a member, and changing who can use a
--- Connected Machine, no longer deadlock with a stream-delta append to one of
--- the running chats they stop.
+-- Removing, suspending or offboarding a member, changing who can use a
+-- Connected Machine, and an agent recording or releasing a work claim no longer
+-- deadlock with a stream-delta append to a running chat they change.
 --
 -- Every session event writer locks session -> event cursor -> turn -> attempt.
 -- These routines reached the turn or the attempt first and the cursor only
@@ -18,7 +18,9 @@
 --   * the two routines that prepare a membership teardown, so the command that
 --     follows in the same transaction holds every cursor it writes;
 --   * change_connected_machine_audience, which took neither lock and held the
---     attempt through the foreign key of the interruption it inserts.
+--     attempt through the foreign key of the interruption it inserts;
+--   * the authority check that both work-claim writers start with. They update
+--     the session after it.
 --
 -- The append path is unchanged.
 --
@@ -119,6 +121,21 @@ $old$, $new$
     FOR UPDATE;
 
     -- Stop the turns that may no longer use the machine, for good. The worker
+$new$),
+      ('resolve_session_work_claim_attempt_authority(uuid,uuid,uuid,uuid,uuid,integer)', $old$
+  SELECT turn.* INTO turn_row FROM session_turns turn
+  WHERE turn.account_id = p_account_id
+$old$, $new$
+  -- 2120: the session's event cursor before its turn, in the order every event
+  -- writer takes them.
+  PERFORM 1 FROM session_event_cursors event_cursor
+  WHERE event_cursor.account_id = p_account_id
+    AND event_cursor.workspace_id = p_workspace_id
+    AND event_cursor.session_id = p_session_id
+  FOR UPDATE;
+
+  SELECT turn.* INTO turn_row FROM session_turns turn
+  WHERE turn.account_id = p_account_id
 $new$)
     ) AS edits(signature, old_text, new_text)
   LOOP
