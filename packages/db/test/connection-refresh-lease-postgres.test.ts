@@ -708,6 +708,43 @@ describe("connection refresh lease", () => {
     expect(await previousRelease(async (visible) => visible)).toBe(1);
   });
 
+  test("the lifecycle backfill's read capability is no way around the lease", async () => {
+    if (!shared) return;
+    const row = await fixture();
+    await abandon(await row.load());
+    await shared.admin`update connections
+      set refresh_lease_owner = gen_random_uuid(), refresh_lease_expires_at = now() + interval '1 minute'
+      where id = ${row.id}`;
+    /** What a refresh by the previous release reads, after `before` in its transaction. */
+    const visible = async (before = sql`select 1`) =>
+      await two.db.transaction(async (tx) => {
+        await tx.execute(sql`select set_config('opengeni.account_id', ${row.accountId}, true),
+          set_config('opengeni.workspace_id', ${row.workspaceId}, true)`);
+        await tx.execute(sql`select pg_advisory_xact_lock(
+          hashtextextended(${`connection-refresh:${row.id}`}, 0))`);
+        await tx.execute(before);
+        const seen = await tx.execute(sql`select id from connections where id = ${row.id}`);
+        return [...(seen as unknown as Iterable<unknown>)].length;
+      });
+    expect(await visible()).toBe(0);
+    // The runtime role can neither open the capability nor use one that a
+    // backfill opened in its own transaction.
+    const open = sql`insert into opengeni_private.lifecycle_backfill_read_capabilities
+      (backend_pid, transaction_id) values (pg_backend_pid(), pg_current_xact_id())`;
+    const refused = await visible(open).then(
+      () => null,
+      (error: { cause?: { code?: string } }) => error.cause?.code,
+    );
+    expect(refused).toBe("42501");
+    await shared.admin.begin(async (tx) => {
+      await tx`insert into opengeni_private.lifecycle_backfill_read_capabilities
+        (backend_pid, transaction_id) values (pg_backend_pid(), pg_current_xact_id())`;
+      expect(await visible()).toBe(0);
+      await tx`delete from opengeni_private.lifecycle_backfill_read_capabilities
+        where backend_pid = pg_backend_pid()`;
+    });
+  });
+
   test("refuses to run inside a transaction", async () => {
     if (!shared) return;
     const cred = await (await fixture()).load();

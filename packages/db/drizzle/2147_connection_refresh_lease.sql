@@ -30,6 +30,9 @@
 --
 -- pg_locks is read only for a row under a live lease. The schema owner passes:
 -- definer routines, backfills and account deletion never refresh a token.
+-- lifecycle_backfill_read_active() is what the lifecycle backfill requires in
+-- every restrictive policy of a table it reads. It opens nothing here: only the
+-- schema owner's own routines can make it true, and the owner already passes.
 -- After a rollback, a lease nobody settled ends within 60 seconds.
 --
 -- documents.indexing_run_id: the newest indexing run of a document. Parsing
@@ -78,6 +81,7 @@ BEGIN
       OR refresh_lease_expires_at <= pg_catalog.clock_timestamp()
       OR pg_catalog.current_setting('opengeni.connection_refresh_lease_v1', true) = '1'
       OR CURRENT_USER = %L::name
+      OR (SELECT opengeni_private.lifecycle_backfill_read_active())
       OR NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_locks held
         WHERE held.locktype = 'advisory'
