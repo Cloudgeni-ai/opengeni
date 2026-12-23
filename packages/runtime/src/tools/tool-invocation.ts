@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { McpInputExchange } from "../mcp-input-requests";
 import type { ApprovalCapableAgent } from "./approval-hooks";
 import type { ConnectorActionPolicyPreparation } from "./connector-action-hooks";
+import { installMcpToolWrapper } from "./mcp-tool-wrappers";
 
 export type ModelToolInvocation = {
   modelName: string;
@@ -20,35 +21,21 @@ const modelMcpCallIdentity = new AsyncLocalStorage<{
   callId: string;
 } | null>();
 
-/** Preserve SDK correlation through MCP projection without granting approval.
- * SandboxAgent clones rebuild instance methods, so reinstall on every clone. */
+/** Preserve SDK correlation through MCP projection without granting approval. */
 export function installModelMcpCallIdentity(agent: ApprovalCapableAgent): void {
-  const listMcpTools = agent.getMcpTools.bind(agent);
-  agent.getMcpTools = async (resolutionContext: unknown) =>
-    (await listMcpTools(resolutionContext)).map((tool) => {
-      if (tool.type !== "function") return tool;
-      const invoke = tool.invoke.bind(tool);
-      return {
-        ...tool,
-        invoke: async (runContext, input, details) => {
-          const callId = details?.toolCall?.callId;
-          return await modelMcpCallIdentity.run(
-            typeof callId === "string" && callId.length > 0
-              ? { modelName: tool.name, callId }
-              : null,
-            async () => await invoke(runContext, input, details),
-          );
-        },
-      };
-    });
-  const clone = agent.clone?.bind(agent);
-  if (clone) {
-    agent.clone = (config: unknown) => {
-      const cloned = clone(config);
-      installModelMcpCallIdentity(cloned);
-      return cloned;
+  installMcpToolWrapper(agent, () => () => (tool) => {
+    const invoke = tool.invoke.bind(tool);
+    return {
+      ...tool,
+      invoke: async (runContext, input, details) => {
+        const callId = details?.toolCall?.callId;
+        return await modelMcpCallIdentity.run(
+          typeof callId === "string" && callId.length > 0 ? { modelName: tool.name, callId } : null,
+          async () => await invoke(runContext, input, details),
+        );
+      },
     };
-  }
+  });
 }
 
 export function modelMcpSourceCallId(modelName: string): string | undefined {

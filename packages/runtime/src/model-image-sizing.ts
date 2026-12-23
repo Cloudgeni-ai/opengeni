@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import sharp from "sharp";
+import { withImageMemory } from "./image-memory";
 
 export type SizedImage = {
   data: string;
@@ -187,7 +188,7 @@ export function createModelImageSizer(
     }
     const pending = sizingImages.get(key);
     if (pending) return await pending;
-    const sizing = size(data)
+    const sizing = withImageMemory(() => size(data))
       .then((image) => {
         rememberSizedImage(key, image);
         return image;

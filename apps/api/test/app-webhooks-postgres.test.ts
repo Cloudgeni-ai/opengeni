@@ -510,6 +510,22 @@ async function notifyCases() {
   expect(mine[0]!).toMatchObject({ title: "Saved again", subtitle: "Orders", session_id: null });
   expect(mine[0]!.link.url).toBe(`/workspaces/${f.workspace.id}/sites/${f.siteId}`);
 
+  // Once dismissed, an unchanged repeat stays dismissed; new content opens it.
+  const dismissed = async () =>
+    await shared.admin`update opengeni_private.inbox_items set status = 'dismissed'
+      where workspace_id = ${f.workspace.id} and recipient_subject_id = ${f.alice.subjectId}`;
+  const statuses = async () =>
+    (
+      await shared.admin<{ status: string }[]>`
+        select status from opengeni_private.inbox_items
+        where workspace_id = ${f.workspace.id} and recipient_subject_id = ${f.alice.subjectId}`
+    ).map((item) => item.status);
+  await dismissed();
+  expect((await notify(f.alice, { title: "Saved again", key: "k1" })).status).toBe(200);
+  expect(await statuses()).toEqual(["dismissed"]);
+  expect((await notify(f.alice, { title: "Not saved", key: "k1" })).status).toBe(200);
+  expect(await statuses()).toEqual(["open"]);
+
   // An earlier send is never delivered again by calling delivery directly.
   const [earlier] = await shared.admin<{ id: string }[]>`
     select id from app_notifications where site_id = ${f.siteId} limit 1`;

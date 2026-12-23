@@ -268,6 +268,7 @@ export { resolveTurnAppActionGrant, turnAppActionGrant } from "./app-action-turn
 
 export {
   agentPrivateFileOwnerSubjectId,
+  agentPrivateFileScope,
   fileOwnerContextForAccess,
   fileOwnerContextForAgent,
   inProcessFileOwnerContext,

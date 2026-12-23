@@ -87,6 +87,11 @@ export type ModelCallLifecycle = {
    * render.
    */
   promptEpoch?: PromptEpochResolver;
+  /**
+   * Set per request: the tools it sends only to keep the prefix, which this
+   * run does not have. A call to one is refused (`unavailableToolResult`).
+   */
+  keptTools?: ReadonlySet<string>;
   /** Shared prefix of this agent's own render, before SDK preparation. */
   stableSystemPrefix?: string | undefined;
   /**
@@ -161,7 +166,15 @@ export async function applyPromptEpoch(request: ModelRequest, model: Model): Pro
       model.provider.anthropic?.cacheTtl === "off" ? undefined : lifecycle?.stableSystemPrefix,
     );
   }
-  return await resolvePromptEpoch(request, lifecycle?.promptEpoch);
+  return await resolvePromptEpoch(request, lifecycle?.promptEpoch, (names) => {
+    if (lifecycle) lifecycle.keptTools = names;
+  });
+}
+
+/** Whether the current run's last request sent `name` without having the tool; bound now. */
+export function keptToolLookup(): (name: string) => boolean {
+  const lifecycle = modelCallLifecycle.getStore();
+  return (name) => lifecycle?.keptTools?.has(name) ?? false;
 }
 
 /** Stream one model request so that a Steer can preempt it (see streamWithPreemption). */
