@@ -11,6 +11,7 @@ use crate::sandbox::{InFlight, QueueKey, Sandbox, Wake};
 use crate::time::At;
 
 mod admission;
+pub(crate) mod commands;
 mod disk;
 pub(crate) mod outgrowth;
 mod process;
@@ -22,6 +23,7 @@ mod view;
 use admission::FirstWake;
 pub(crate) use admission::WakeRoom;
 pub use admission::{Capacity, CpuCapacity, CreateRoom, Size};
+pub use commands::KnownCommands;
 pub use disk::{DiskCapacity, DiskSpace, Resource};
 pub use outgrowth::{MemoryLevels, ShrinkCause};
 pub use spare::Claims;
@@ -203,6 +205,19 @@ pub enum Input {
     Busy {
         /// The sandbox.
         sandbox: SandboxId,
+    },
+    /// What the sandbox's guest said of the commands it runs that keep it
+    /// awake, asked ahead of time while it runs quiet (ADR 3, ADR 4). While
+    /// it runs one it is in use, as if it were busy: it does not sleep for
+    /// being idle, and memory pressure does not pick it. Counts as
+    /// activity while one runs, and as the last one ends. Taken in only
+    /// while it runs with no step in progress but a checkpoint, as
+    /// [`Input::Busy`] is, and forgotten once it runs again after a sleep.
+    Commands {
+        /// The sandbox.
+        sandbox: SandboxId,
+        /// What it said.
+        known: KnownCommands,
     },
     /// A started step finished.
     Finished {
@@ -978,6 +993,7 @@ impl Host {
             Input::Release { sandbox, hold } => self.release(now, sandbox, Some(hold)),
             Input::LetGo { sandbox } => self.release(now, sandbox, None),
             Input::Busy { sandbox } => self.busy(now, sandbox),
+            Input::Commands { sandbox, known } => self.commands(now, sandbox, known),
             Input::Finished {
                 sandbox,
                 op,

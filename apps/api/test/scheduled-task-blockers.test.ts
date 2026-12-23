@@ -188,6 +188,23 @@ describe("decideScheduledTaskBlocker", () => {
     expect(decision.message).toContain("The last 3 scheduled runs were skipped");
   });
 
+  test("runs a newer one replaced neither make nor break a failure streak", () => {
+    const replaced = () => run("skipped", { error: "scheduled_replaced_by_newer_run" });
+    const failed = () => run("failed", { error: "scheduled_turn_failed" });
+    const waiting = Array.from({ length: SCHEDULED_TASK_BLOCKER_STREAK * 2 }, replaced);
+    expect(decideScheduledTaskBlocker(facts(waiting))).toMatchObject({ kind: "none" });
+    const mixed = Array.from({ length: SCHEDULED_TASK_BLOCKER_STREAK }, () => [
+      replaced(),
+      failed(),
+    ]).flat();
+    expect(decideScheduledTaskBlocker(facts(mixed.slice(2)))).toMatchObject({ kind: "none" });
+    expect(decideScheduledTaskBlocker(facts(mixed))).toMatchObject({
+      kind: "block",
+      state: "notified",
+      reason: "scheduled_turn_failed",
+    });
+  });
+
   test("a previous run's paused chat tells the owner at once, in that chat, and only once", () => {
     const previousChat = "55555555-5555-4555-8555-555555555555";
     const newChatEachRun = {

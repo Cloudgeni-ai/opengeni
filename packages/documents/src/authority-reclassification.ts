@@ -213,9 +213,8 @@ function decodeDocumentAuthorityReclassificationCursor(
       throw new Error("cursor payload");
     }
     return { createdAt: parsed.t, operationId: parsed.i };
-  } catch (error) {
-    throw new Error("invalid document authority receipt cursor", {
-      cause: error,
-    });
+  } catch {
+    // No cause: the API answers by the innermost message, which must stay this one.
+    throw new Error("invalid document authority receipt cursor");
   }
 }

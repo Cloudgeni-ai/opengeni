@@ -502,6 +502,7 @@ export function privateCapabilityGrants({ role }: AppRoleTarget): string {
       'set_promotion_enforcement(boolean,text,text,boolean)',
       'evaluate_promotion_abuse(uuid)',
       'set_promotion_detector_mode(text,text)',
+      'clear_promotion_hold_with_card(uuid)',
       'set_free_credit_signup_cutoff(timestamptz,text,text,bigint)',
       'set_seat_exempt_email_domains(text[],text,text,bigint)',
       'seat_exempt_email_domains()',

@@ -41,6 +41,12 @@ spec:
             matchLabels:
               {{- include "opengeni.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: postgres-upgrade-preflight
+        {{- if .Values.pgbouncer.enabled }}
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: pgbouncer
+        {{- end }}
         {{- if .Values.computeControl.enabled }}
         - podSelector:
             matchLabels:

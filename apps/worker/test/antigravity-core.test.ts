@@ -28,7 +28,7 @@ import { shouldRecoverCompactionProviderFailure } from "../src/activities/agent-
 import { ownInterruptedCoreRequestRecovery } from "../src/activities/agent-turn/failure-settlement/interrupted-response";
 import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { finalizeTurnAttempt } from "../src/activities/agent-turn/finalization";
-import { revalidatePlacedSubscriptionCore } from "../src/activities/agent-turn/subscription-core-placed";
+import { settleAnsweredWithNextSubscriptionRequest } from "../src/activities/agent-turn/subscription-core-placed";
 import {
   claimServingAttempt,
   servingCatalog,
@@ -455,7 +455,7 @@ describe("Antigravity request custody", () => {
       })),
     );
     expect(finish).toHaveBeenCalledTimes(1);
-    await revalidatePlacedSubscriptionCore(deps.db, deps.providerTurn);
+    await subscriptionCoreTurnOf(deps.providerTurn)!.requests!.checkpoint();
     expect(finish).toHaveBeenCalledTimes(2);
     const order: string[] = [];
     const touch = mock(async (..._args: unknown[]) => {
@@ -503,6 +503,15 @@ describe("Antigravity request custody", () => {
     expect(resolver).toHaveBeenCalledWith(deps.db, settings, identity, ref, {
       modelId: productModelId,
     });
+    const operations = new Map<string, string>();
+    reserve.mockImplementation(async (...args: unknown[]) => {
+      const { requestId, transportAttempt } = args[3] as typeof request;
+      const operationId = crypto.randomUUID();
+      operations.set(`${requestId}:${transportAttempt}`, operationId);
+      return { operationId };
+    });
+    const operationOf = (sent: { requestId: string; transportAttempt: number }) =>
+      operations.get(`${sent.requestId}:${sent.transportAttempt}`);
     const request = { requestId: main.nextRequestId!(), transportAttempt: 1 };
     const auxiliary = { requestId: title.nextRequestId!(), transportAttempt: 1 };
     expect(auxiliary.requestId).not.toBe(request.requestId);
@@ -522,15 +531,19 @@ describe("Antigravity request custody", () => {
     expect(finish).toHaveBeenCalledTimes(1);
     const toolStep = { ...request, requestId: main.nextRequestId!() };
     await expect(main.beforeProviderDispatch(toolStep)).rejects.toThrow();
-    await revalidatePlacedSubscriptionCore(deps.db, deps.providerTurn);
-    expect(finish).toHaveBeenLastCalledWith(deps.db, identity, ref, {
-      operationId: expect.any(String),
-      outcome: "response_received",
+    settleAnsweredWithNextSubscriptionRequest(deps.providerTurn);
+    // Nothing is written until the next request, whose reservation settles it.
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(core.requests!.canRecover()).toBe(false);
+    await main.beforeProviderDispatch(toolStep);
+    expect(reserve).toHaveBeenLastCalledWith(deps.db, identity, ref, {
+      ...toolStep,
       ...execution,
+      answeredOperationIds: [operationOf(retry)],
     });
+    expect(finish).toHaveBeenCalledTimes(1);
     expect(core.titleRequests!.canRecover()).toBe(false);
     await core.titleRequests!.checkpoint();
-    await main.beforeProviderDispatch(toolStep);
     await main.onProviderRequestSettled({ ...toolStep, outcome: "unknown" });
     expect(core.requests!.canRecover()).toBe(false);
     const interrupted = Object.assign(new Error("premature EOF"), {

@@ -130,6 +130,8 @@ async function longChat(input: { started: boolean; otherRows: number }) {
 /** Rows fetched from a table and index probes on `sessions` (the row policy). */
 async function work(table: string): Promise<{ rows: number; policyProbes: number }> {
   await client.db.execute(sql`select pg_stat_force_next_flush()`);
+  // The admin connection seeds and deletes rows between measurements; its counts must not land in the next one.
+  await shared.admin`select pg_stat_force_next_flush()`;
   await Bun.sleep(50);
   const stats = await shared.admin<{ relname: string; rows: string; probes: string }[]>`
     select relname, (coalesce(idx_tup_fetch, 0) + seq_tup_read)::text as rows,
@@ -139,14 +141,24 @@ async function work(table: string): Promise<{ rows: number; policyProbes: number
   return { rows: Number(of(table).rows), policyProbes: Number(of("sessions").probes) };
 }
 
-/** Work per run of a read repeated on one connection. */
-async function costPerRun(table: string, read: () => Promise<void>) {
-  const before = await work(table);
-  for (let run = 0; run < RUNS; run += 1) await read();
-  const after = await work(table);
+/** Work per run of a read repeated on one connection; `prepare` runs before each read, uncounted. */
+async function costPerRun(
+  table: string,
+  read: () => Promise<void>,
+  prepare: () => Promise<void> = async () => {},
+) {
+  const total = { rows: 0, policyProbes: 0 };
+  for (let run = 0; run < RUNS; run += 1) {
+    await prepare();
+    const before = await work(table);
+    await read();
+    const after = await work(table);
+    total.rows += after.rows - before.rows;
+    total.policyProbes += after.policyProbes - before.policyProbes;
+  }
   return {
-    rows: (after.rows - before.rows) / RUNS,
-    policyProbes: (after.policyProbes - before.policyProbes) / RUNS,
+    rows: total.rows / RUNS,
+    policyProbes: total.policyProbes / RUNS,
   };
 }
 
@@ -282,11 +294,16 @@ test("recording a call after a model switch does not read the earlier model's ca
     return fact.promptCacheDiagnostics?.warmMiss;
   };
   // The model's first call has no predecessor to stop at.
-  const first = await costPerRun("model_call_facts", async () => {
-    await shared.admin`delete from model_call_facts
-      where session_id = ${chat.sessionId} and model = 'later-model'`;
-    expect(await record()).toBeUndefined();
-  });
+  const first = await costPerRun(
+    "model_call_facts",
+    async () => {
+      expect(await record()).toBeUndefined();
+    },
+    async () => {
+      await shared.admin`delete from model_call_facts
+        where session_id = ${chat.sessionId} and model = 'later-model'`;
+    },
+  );
   expect(first.rows).toBeLessThan(50);
   const next = await costPerRun("model_call_facts", async () => {
     expect(await record()).toBeUndefined();

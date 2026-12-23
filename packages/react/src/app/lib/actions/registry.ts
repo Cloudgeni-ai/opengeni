@@ -666,7 +666,10 @@ export function appActions(): readonly AppAction[] {
       group: "help",
       icon: KeyboardIcon,
       keywords: ["keys", "hotkeys", "cheat sheet", "help"],
-      chords: [{ code: "Slash", mod: true }],
+      chords: [
+        { code: "Slash", mod: true },
+        { code: "Slash", character: "?" },
+      ],
       desktopMenu: "help",
       available: ALWAYS,
       run: (env) => env.openShortcutSheet(),
@@ -685,9 +688,10 @@ export function findAction(id: string): AppAction | undefined {
 export function menuOwnedChord(action: AppAction, platform: ChordPlatform): Chord | undefined {
   if (!action.desktopMenu) return undefined;
   // ⌥ chords stay with the page: a menu would take ⌥↑ from the composer's caret.
-  // Formatting keys stay with the page too, so ⌘B can still bold rich text.
+  // Formatting keys stay with the page too, so ⌘B can still bold rich text, and
+  // so do typed characters: a menu would take "?" from every text field.
   return applicableChords(action.chords, "desktop", platform).find(
-    (chord) => (!chord.alt || chord.mod) && !chord.formatting,
+    (chord) => (!chord.alt || chord.mod) && !chord.formatting && !chord.character,
   );
 }
 

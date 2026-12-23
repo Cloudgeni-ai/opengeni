@@ -1,6 +1,7 @@
 import { proxyActivities } from "@temporalio/workflow";
 import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
+import { independentSteps } from "./independent-steps";
 
 // Both activities heartbeat on a timer while they run
 // (withActivityLivenessHeartbeat). The Schedule skips a run while a pass is
@@ -15,8 +16,13 @@ const archiveActivity = proxyActivities<Pick<typeof activities, "archiveIdleSess
   WORKFLOW_ACTIVITY_OPTIONS.archiveIdleSessions,
 );
 
-/** One bounded session storage maintenance pass; the Temporal Schedule owns the cadence. */
+/**
+ * One bounded session storage maintenance pass; the Temporal Schedule owns the
+ * cadence. Idle chats are archived even when the storage pass fails.
+ */
 export async function sessionStorageMaintenanceWorkflow(): Promise<void> {
-  await storageActivity.maintainSessionStorage();
-  await archiveActivity.archiveIdleSessions();
+  const steps = independentSteps();
+  await steps.run(() => storageActivity.maintainSessionStorage());
+  await steps.run(() => archiveActivity.archiveIdleSessions());
+  steps.finish();
 }

@@ -175,6 +175,8 @@ export const meetingsMessages = {
   "meetings.detailPage.confirm": "Confirm",
   "meetings.detailPage.connectProvidernameFirst": "Connect {providerName} first",
   "meetings.detailPage.connectAModel": "Connect a model",
+  /** Instead of "Connect a model" where the host hides transcription models. */
+  "meetings.detailPage.connectTranscription": "Connect transcription",
   "meetings.detailPage.couldnTChangeWhoCan": "Couldn't change who can see this",
   "meetings.detailPage.couldnTConfirmThisName": "Couldn't confirm this name",
   "meetings.detailPage.couldnTLoadTheTranscript": "Couldn't load the transcript",
@@ -185,6 +187,9 @@ export const meetingsMessages = {
   "meetings.detailPage.couldnTRenameThisMeeting": "Couldn't rename this meeting.",
   "meetings.detailPage.couldnTRenameThisMeeting2": "Couldn't rename this meeting",
   "meetings.detailPage.couldnTStartTranscribing": "Couldn't start transcribing.",
+  /** Under "Couldn't start transcribing" where the server's own reason isn't shown. */
+  "meetings.detailPage.tryAgainOrAskAnAdmin":
+    "Try again in a moment. If it keeps happening, ask an admin.",
   "meetings.detailPage.couldnTSwitchVersions": "Couldn't switch versions",
   "meetings.detailPage.couldnTTurnDownThis": "Couldn't turn down this name",
   "meetings.detailPage.countSpeakers_one": "{count} speaker",
@@ -312,6 +317,8 @@ export const meetingsMessages = {
   "meetings.detailPage.transcribingAgain2": "Transcribing again",
   "meetings.detailPage.transcribingAgainFailed": "Transcribing again failed",
   "meetings.detailPage.transcribingAgainWithModelnameThis": "Transcribing again with {modelName}.",
+  "meetings.detailPage.transcribingAgainNewVersion":
+    "Transcribing again. The new version replaces this one when it's ready.",
   "meetings.detailPage.transcribingLongAudio":
     "Transcribing {duration} of audio. A long meeting takes a while, so you can leave this page and come back.",
   "meetings.detailPage.transcribingThisUsuallyTakesA":
@@ -553,6 +560,8 @@ export const meetingsMessages = {
   "meetings.recorderPanel.recording2": "Recording",
   "meetings.recorderPanel.recordingNotUploading": "Recording · not uploading",
   "meetings.recorderPanel.recordingStopped": "Recording stopped",
+  "meetings.recorderPanel.startANewRecording":
+    "Something went wrong. Start a new recording to carry on.",
   "meetings.recorderPanel.recordingTheTabSAudio": "Recording the tab's audio.",
   "meetings.recorderPanel.recordingYourComputerSAudio": "Recording your computer's audio.",
   "meetings.recorderPanel.recordingYourMicrophoneAndComputerAudio":
@@ -688,6 +697,30 @@ export const meetingsMessages = {
     "None of this meeting's audio reached the server. The device recording it stopped before uploading any.",
   "meetings.recordings.errorUnknown":
     "Something went wrong while transcribing. Try again, or pick another model.",
+  /** The same failures where the host hides transcription models: no model to name or to try instead. */
+  "meetings.recordings.errorTranscriptionNotConnected":
+    "Transcription isn't connected. An admin can connect it in Organization settings, then you can transcribe again.",
+  "meetings.recordings.errorTranscriptionNotSetUp":
+    "Transcription isn't set up on this deployment. Ask whoever runs this deployment to set it up, then transcribe again.",
+  "meetings.recordings.errorSubscriptionNotUsable":
+    "The connected subscription can't transcribe meetings here. Ask an admin to set up transcription another way.",
+  "meetings.recordings.errorRecordingTooLong":
+    "This recording is too long to transcribe here. Ask an admin whether longer recordings can be allowed.",
+  "meetings.recordings.errorTranscriptionUnavailable":
+    "Transcription isn't available right now. Try again later, or ask an admin to check it.",
+  "meetings.recordings.errorOutOfCredits":
+    "This organization is out of credits for transcription. Add credits, then transcribe again.",
+  "meetings.recordings.errorNotEnoughCredits":
+    "There aren't enough credits to transcribe this meeting. Ask an admin about it.",
+  "meetings.recordings.errorAllowanceUsedUp":
+    "The credit allowance is used up for now. An admin can raise it, then you can transcribe again.",
+  "meetings.recordings.errorMonthlyLimitReached":
+    "This organization has reached its monthly spending limit. An admin can raise it, then you can transcribe again.",
+  "meetings.recordings.errorTranscriptionNotAllowed":
+    "This organization's policy doesn't allow transcribing this meeting. An admin can change it.",
+  "meetings.recordings.errorTookTooLong": "Transcribing took too long and was stopped. Try again.",
+  "meetings.recordings.errorTranscribing":
+    "Something went wrong while transcribing. Try again, or ask an admin if it keeps happening.",
   /** A speaker nobody has named yet. */
   "meetings.recordings.speakerNumber": "Speaker {number}",
   "meetings.recordings.microphone": "Microphone",
@@ -751,6 +784,8 @@ export const meetingsMessages = {
     "An organization admin needs to connect a transcription provider before meetings are transcribed.",
   "meetings.settings.anOrganizationAdminNeedsTo2":
     "An organization admin needs to connect {providerName} first.",
+  "meetings.settings.anAdminNeedsToConnectLive":
+    "An organization admin needs to connect live transcription first.",
   "meetings.settings.asLongAsTheMeeting": "As long as the meeting",
   "meetings.settings.audioIsDeletedAfterRetentionperiodname":
     "Audio is deleted after {retentionPeriodName}",
@@ -759,6 +794,8 @@ export const meetingsMessages = {
   "meetings.settings.connectATranscriptionProviderTo":
     "Connect a transcription provider to transcribe meetings",
   "meetings.settings.connectProvidernameFirst": "Connect {providerName} first",
+  "meetings.settings.connectLiveTranscription":
+    "Connect live transcription to show a live transcript",
   "meetings.settings.connectProvidernameToShowA":
     "Connect {providerName} to show a live transcript",
   "meetings.settings.connectYourProvidernameFirst": "Connect your {providerName} first",
@@ -828,6 +865,7 @@ export const meetingsMessages = {
   "meetings.settings.onlyWorkspaceAdminsCanChange": "Only workspace admins can change this.",
   "meetings.settings.peopleAreRecognizedByVoice": "People are recognized by voice",
   "meetings.settings.peopleWhoseVoicesSuggestNames": "Voices that suggest names in meetings.",
+  "meetings.settings.liveAddsAboutValuePer": " It adds about ${value} per hour of audio.",
   "meetings.settings.providernameChargesAboutValuePer":
     " {providerName} adds about ${value} per hour of audio.",
   "meetings.settings.providernameIsnTAvailableHere":
@@ -855,6 +893,7 @@ export const meetingsMessages = {
   "meetings.settings.thisDeploymentUsesOneModel":
     "This deployment uses one model for all transcription.",
   "meetings.settings.tooManyWords": "Keep the list to {max} names and words.",
+  "meetings.settings.transcription": "Transcription",
   "meetings.settings.transcriptionModel": "Transcription model",
   "meetings.settings.turnOffAndForgetVoices": "Turn off and forget voices",
   "meetings.settings.turnsAMeetingSAudio":

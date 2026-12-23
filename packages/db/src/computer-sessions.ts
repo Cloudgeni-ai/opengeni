@@ -45,6 +45,13 @@ export class ComputerSessionOperationConflictError extends Error {
 
 export class ComputerSessionStateError extends Error {
   readonly name = "ComputerSessionStateError";
+  /** Short code for logs and metrics; the caller only sees the message. */
+  readonly rejectionReason: string | undefined;
+
+  constructor(message: string, options: ErrorOptions & { rejectionReason?: string } = {}) {
+    super(message, options);
+    this.rejectionReason = options.rejectionReason;
+  }
 }
 
 export type PrepareComputerSessionCreateInput = {

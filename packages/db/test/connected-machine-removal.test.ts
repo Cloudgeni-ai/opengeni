@@ -336,13 +336,22 @@ describe("connected machine removal lifecycle", () => {
       update sessions set active_sandbox_id = ${machine.id}, active_epoch = active_epoch + 1
       where id = ${session.id}`;
 
-    const removed = await removeEnrollment(db, {
+    const removal = {
       accountId,
       workspaceId: originWorkspaceId,
       enrollmentId: enrollment.id,
       operationKey: "cross-workspace-detach",
+    };
+    // The caller asks from the machine's workspace, which can't open that chat.
+    expect(await removeEnrollment(db, removal)).toMatchObject({
+      outcome: "removed",
+      removed: true,
+      dependentSessions: [{ id: session.id, title: null }],
     });
-    expect(removed).toMatchObject({
+    // The same removal, asked from the chat's own workspace, names it.
+    expect(
+      await removeEnrollment(db, { ...removal, callerWorkspaceId: targetWorkspace!.id }),
+    ).toMatchObject({
       outcome: "removed",
       removed: true,
       dependentSessions: [{ id: session.id, title: AUTOMATIC_SESSION_TITLE_FALLBACK }],

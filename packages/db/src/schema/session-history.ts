@@ -224,6 +224,13 @@ export const sessionHistoryItems = pgTable(
     scopeTurnToolCallIdx: index("session_history_items_scope_turn_tool_call_idx")
       .on(table.workspaceId, table.sessionId, table.turnId, table.toolCallId)
       .where(sql`${table.toolCallId} IS NOT NULL`),
+    // Migration 2139: context channels are developer messages; a chat has few
+    // of them among many rows (sessions/context-channel-read.ts).
+    developerIdx: index("session_history_items_developer_idx")
+      .on(table.workspaceId, table.sessionId, table.position)
+      .where(
+        sql`${table.toolCallId} IS NULL AND ${table.item}->>'type' = 'message' AND ${table.item}->>'role' = 'developer'`,
+      ),
   }),
 );
 

@@ -157,6 +157,14 @@ config:
   # a particular host matters more than resident memory.
   MIMALLOC_PURGE_DELAY: "0"
   MIMALLOC_PURGE_DECOMMITS: "1"
+  # Native libraries (image decoding, the Temporal client) use the C library's
+  # allocator, which keeps one memory area per thread. By default it raises both
+  # limits below to tens of megabytes after the first large buffer is freed, so
+  # every thread keeps its peak for good. Setting them turns that off: buffers
+  # from 512 KiB go straight back to Linux when freed, and an area gives back its
+  # unused end once that reaches 1 MiB. Set both to null for the library default.
+  MALLOC_MMAP_THRESHOLD_: "524288"
+  MALLOC_TRIM_THRESHOLD_: "1048576"
   OPENGENI_SERVICE_NAME: opengeni
   OPENGENI_ENVIRONMENT: production
   # Comma-separated exact hosts, optionally host:port, allowed to resolve privately.
@@ -304,6 +312,77 @@ runtimeDatabasePasswordFiles:
   enabled: false
   # Defaults to the runtime Secret (secret.existingSecret or the chart's Secret).
   secretName: ""
+
+# Optional connection pooler (PgBouncer, transaction mode) between Opengeni and
+# PostgreSQL. Without it every api and worker process keeps its own spare
+# connections, and each PostgreSQL connection holds tens to hundreds of
+# megabytes of plans. With it all of them share poolSize connections, so the
+# number follows the transactions running at once, not the number of processes.
+# Migrations and other jobs, LISTEN and the dedicated services stay on direct
+# connections. See docs/deployment.md, "Connection pooler".
+pgbouncer:
+  enabled: false
+  # Whether the pods connect through it. To turn the pooler off, set this to
+  # false first and `enabled` once the pods from before have finished their
+  # turns: they still need it. The chart refuses the second step until then.
+  connect: true
+  image:
+    repository: ghcr.io/cloudnative-pg/pgbouncer
+    # At least 1.21 is required: the pooler carries named prepared statements.
+    tag: 1.26.2-trixie
+    digest: ""
+    pullPolicy: IfNotPresent
+  port: 6432
+  metricsPort: 9127
+  # PostgreSQL connections shared by every client. Transactions beyond it wait
+  # for one (opengeni_database_pooler_clients_waiting), and after 3 s get one of
+  # a reserve, an eighth on top. During a rollout two pods exist, so
+  # max_connections needs room for twice both beside the direct connections.
+  # The chart refuses less for its own PostgreSQL, whose default is 100.
+  poolSize: 96
+  # Client connections cost the pooler a few kilobytes each. Keep this above
+  # the sum of all application pools.
+  maxClientConnections: 4000
+  # Prepared statements the pooler keeps on each PostgreSQL connection.
+  maxPreparedStatements: 2000
+  # PostgreSQL connections are replaced at this age, which gives their memory
+  # back, and closed after this long unused.
+  serverLifetimeSeconds: 3600
+  serverIdleTimeoutSeconds: 60
+  # Secret and key with the CA for a database URL with sslmode=verify-ca or
+  # verify-full.
+  serverCaSecret: ""
+  serverCaKey: ca.crt
+  # Optional kubernetes.io/tls Secret: clients then must use TLS to the pooler.
+  clientTlsSecret: ""
+  # A stopping pod moves its clients to the next one within this time.
+  terminationGracePeriodSeconds: 90
+  priorityClassName: ""
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  # Every transaction passes through this pod's single thread, so a node with
+  # all its CPU in use must still schedule it at once. With a request of 100m
+  # transactions took 2 to 15 times as long there, with 500m the 95th
+  # percentile stayed near a direct connection's. It uses one core at most.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 64Mi
+  agentResources:
+    requests:
+      cpu: 20m
+      memory: 96Mi
+  nodeSelector: {}
+  affinity: {}
+  tolerations: []
 
 secret:
   create: false
@@ -599,6 +678,15 @@ worker:
       rollingUpdate:
         maxSurge: 1
         maxUnavailable: 0
+    # How long a new turn pod must stay ready before the rollout stops the next
+    # old one. maxSurge does not count pods that are shutting down, so with null
+    # (Kubernetes default 0) a rollout can start every new pod while every old
+    # one still drains, with both sets holding memory and database connections.
+    # At or above the drain time (forceSeconds + 10) at most two extra pods
+    # exist at once, or one with maxSurge: 0 and maxUnavailable: 1. The rollout
+    # then takes about replicas x this many seconds, so raise the Helm --timeout
+    # to match.
+    minReadySeconds: null
     # Kubernetes grace for turn pods; null uses worker.terminationGracePeriodSeconds.
     # A draining turn worker stops polling at once, lets in-flight turns finish
     # naturally for shutdown.graceSeconds, then cancels the rest with
