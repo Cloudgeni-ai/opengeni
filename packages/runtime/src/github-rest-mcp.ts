@@ -1057,10 +1057,16 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       authority = await resolve(true);
       response = await send(authority);
     }
+    // GitHub answers 4xx when it did not do what was asked, so a refused change
+    // is known not to have happened. A 408 can still have been carried out.
+    const refused = response.status >= 400 && response.status < 500 && response.status !== 408;
+    const retryAfter = response.headers.get("retry-after");
     let payload: unknown;
     try {
       payload = await readResponseJsonBounded(response, RESPONSE_MAX_BYTES, "GitHub REST response");
     } catch (error) {
+      if (refused)
+        throw new GitHubRestProviderError(providerError(response.status, null, retryAfter));
       if (!replaySafe) {
         throw new GitHubRestMutationOutcomeUnknownError(
           "GitHub mutation returned an unreadable response; outcome is uncertain",
@@ -1071,12 +1077,12 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       );
     }
     if (!response.ok) {
-      if (!replaySafe) {
+      if (!replaySafe && !refused) {
         throw new GitHubRestMutationOutcomeUnknownError(
           `GitHub mutation returned HTTP ${response.status}; outcome is uncertain`,
         );
       }
-      throw new GitHubRestProviderError(providerError(response.status, payload));
+      throw new GitHubRestProviderError(providerError(response.status, payload, retryAfter));
     }
     return {
       payload,

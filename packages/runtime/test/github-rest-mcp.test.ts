@@ -124,6 +124,56 @@ describe("GitHubRestMcpServer", () => {
     expect(calls).toBe(2);
   });
 
+  test("reports a change GitHub refused as not executed, with GitHub's reason", async () => {
+    const refusals: Array<[Response, string]> = [
+      [
+        response(
+          {
+            message: "Validation Failed",
+            errors: [
+              {
+                resource: "PullRequest",
+                code: "custom",
+                message: "A pull request already exists for Cloudgeni-ai:fix.",
+              },
+              { resource: "PullRequest", field: "head", code: "invalid" },
+            ],
+          },
+          422,
+        ),
+        "GitHub request failed (422): Validation Failed (A pull request already exists for Cloudgeni-ai:fix.; head invalid)",
+      ],
+      [
+        response({ message: "Pull Request is not mergeable" }, 405),
+        "GitHub request failed (405): Pull Request is not mergeable",
+      ],
+      [
+        response({ message: "You have exceeded a secondary rate limit" }, 403, {
+          "retry-after": "60",
+        }),
+        "GitHub request failed (403): You have exceeded a secondary rate limit; retry after 60s",
+      ],
+      [new Response("<html>Forbidden</html>", { status: 403 }), "GitHub request failed (403)"],
+    ];
+    for (const [refusal, text] of refusals) {
+      const result = await buildServer(async () => refusal).callToolResult("pull_request_create", {
+        repository: repository.fullName,
+        title: "Fix",
+        head: "fix",
+        base: "main",
+      });
+      expect(githubRestConnectorActionOutcome(result)).toBe("not_executed");
+      expect(result.content[0].text).toBe(text);
+    }
+    for (const unclear of [response({ message: "Server Error" }, 502), response({}, 408)]) {
+      const result = await buildServer(async () => unclear).callToolResult("issue_create", {
+        repository: repository.fullName,
+        title: "Test",
+      });
+      expect(githubRestConnectorActionOutcome(result)).toBe("uncertain");
+    }
+  });
+
   test("marks a mutation rejected before I/O as not executed", async () => {
     const server = buildServer(async () => response({}));
     const result = await server.callToolResult("issue_create", {
