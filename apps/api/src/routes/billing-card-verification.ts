@@ -20,12 +20,19 @@ import { agentActingAsPerson } from "../http/acting-person";
 import { parseRequestBody } from "../http/request-body";
 import { managedCookieHuman } from "./codex/authority";
 import {
+  admitCardAttempt,
+  CARD_ATTEMPT_NETWORK_METADATA,
+  CARD_VERIFICATION_METADATA,
+  cardAttemptNetwork,
+} from "./billing-card-attempts";
+import {
   billingReturnOrigins,
   checkoutReturnUrl,
   getOrCreateStripeCustomer,
   requireSelectedAccount,
   stripeClient,
   stripeCustomerProvider,
+  stripeId,
 } from "./billing-stripe";
 
 /**
@@ -35,7 +42,6 @@ import {
  * completed session, by the webhook or by the page the checkout returns to,
  * whichever comes first; both verify it with Stripe.
  */
-const CARD_VERIFICATION_METADATA = "opengeni_card_verification";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 /**
@@ -54,11 +60,6 @@ function enabled(deps: ApiRouteDeps): void {
       message: "Card verification is not enabled on this deployment.",
     });
   }
-}
-
-function stripeId(value: string | { id: string } | null | undefined): string | null {
-  if (!value) return null;
-  return typeof value === "string" ? value : value.id;
 }
 
 async function ownsOrganization(
@@ -181,6 +182,7 @@ export async function completeCardVerificationSession(
     fingerprint: method.card.fingerprint,
     brand: method.card.brand,
     last4: method.card.last4,
+    numberEntered: !method.card.wallet,
   });
   return true;
 }
@@ -225,7 +227,8 @@ async function cardVerificationStatus(
   return BillingCardVerificationStatus.parse({
     accountId,
     required: standing.cardRequired,
-    verified: card !== null,
+    // A wallet card doesn't answer a hold that asks for the card itself.
+    verified: card !== null && !standing.cardRequired,
     canVerify: owner,
     card: card ? { brand: card.brand, last4: card.last4 } : null,
   });
@@ -266,6 +269,8 @@ export function registerBillingCardVerificationRoutes(app: Hono, deps: ApiRouteD
       "cancelUrl",
       origins,
     );
+    const network = cardAttemptNetwork(c, deps);
+    await admitCardAttempt(deps, { accountId, subjectId, network });
     const stripe = stripeClient(deps);
     const customerId = await getOrCreateStripeCustomer(deps, stripe, context, accountId);
     const metadata = {
@@ -273,6 +278,7 @@ export function registerBillingCardVerificationRoutes(app: Hono, deps: ApiRouteD
       [CARD_VERIFICATION_METADATA]: "1",
       opengeni_setup_key: request.idempotencyKey,
       opengeni_setup_subject: subjectId,
+      ...(network ? { [CARD_ATTEMPT_NETWORK_METADATA]: network } : {}),
     };
     const session = await stripe.checkout.sessions.create(
       {

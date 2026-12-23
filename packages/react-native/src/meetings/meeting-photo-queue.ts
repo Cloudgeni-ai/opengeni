@@ -29,7 +29,8 @@ export type MeetingPhotoStorage = {
   list: () => PendingMeetingPhoto[];
   /** Keep the picture at `from` with its details; returns where it is now. */
   save: (photo: Omit<PendingMeetingPhoto, "uri">, from: string) => Promise<PendingMeetingPhoto>;
-  read: (photo: PendingMeetingPhoto) => Promise<Uint8Array>;
+  /** The picture, or null when it is gone from the phone; throws when it can't be read now. */
+  read: (photo: PendingMeetingPhoto) => Promise<Uint8Array | null>;
   remove: (photo: PendingMeetingPhoto) => void;
 };
 
@@ -48,13 +49,38 @@ export type MeetingPhotoQueue = {
 };
 
 /**
- * Whether a failed send can't succeed later: the meeting is gone, or this
- * account may not add to it. The photo is then let go; anything else (no
- * network, a server error, storage refusing for a while) is tried again.
+ * The photo's meeting exists only on the phone so far (it was recorded
+ * offline, say). The photo waits until the server has the meeting.
+ */
+export class MeetingNotCreatedError extends Error {
+  constructor() {
+    super("The server doesn't have this photo's meeting yet.");
+    this.name = "MeetingNotCreatedError";
+  }
+}
+
+/**
+ * Whether a failed send can't succeed later: the server answered that the
+ * meeting is gone, or that this account may not add to it. The photo is then
+ * let go; anything else (no network, a server error, storage refusing an
+ * upload link that ran out) is tried again.
  */
 export function meetingPhotoGivenUp(error: unknown): boolean {
+  // The SDK's error for an answer from file storage, not from the server.
+  if ((error as { name?: unknown } | null)?.name === "StorageUploadError") return false;
+  return [400, 403, 404, 410, 422].includes(statusOf(error) ?? 0);
+}
+
+/** Whether a failure is about this photo only, so the others can still be sent. */
+function onlyThisPhoto(error: unknown): boolean {
+  if (error instanceof MeetingNotCreatedError) return true;
+  const status = statusOf(error) ?? 0;
+  return status >= 400 && status < 500 && ![401, 408, 425, 429].includes(status);
+}
+
+function statusOf(error: unknown): number | null {
   const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" && [400, 403, 404, 410, 422].includes(status);
+  return typeof status === "number" ? status : null;
 }
 
 export function createMeetingPhotoQueue(storage: MeetingPhotoStorage): MeetingPhotoQueue {
@@ -68,17 +94,33 @@ export function createMeetingPhotoQueue(storage: MeetingPhotoStorage): MeetingPh
   // One pass sends each photo once, including any taken while it runs.
   const drain = async (send: MeetingPhotoSend): Promise<boolean> => {
     const tried = new Set<string>();
+    let waiting = false;
     for (;;) {
       const photo = photos.find((candidate) => !tried.has(candidate.imageId));
-      if (!photo) return true;
+      if (!photo) return !waiting;
       tried.add(photo.imageId);
-      // A picture that can't be read is gone from the phone; nothing to send.
-      const bytes = await storage.read(photo).catch(() => null);
+      let bytes: Uint8Array | null;
+      try {
+        bytes = await storage.read(photo);
+      } catch {
+        // It is still on the phone: keep it for a retry and go on with the rest.
+        waiting = true;
+        continue;
+      }
+      if (bytes?.byteLength === 0) {
+        waiting = true;
+        continue;
+      }
+      // Without a picture there is nothing to send.
       if (bytes) {
         try {
           await send(photo, bytes);
         } catch (error) {
-          if (!meetingPhotoGivenUp(error)) return false;
+          if (!meetingPhotoGivenUp(error)) {
+            if (!onlyThisPhoto(error)) return false;
+            waiting = true;
+            continue;
+          }
         }
       }
       storage.remove(photo);
