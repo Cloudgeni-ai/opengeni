@@ -31,6 +31,7 @@ import type { CustomApiAppRefreshClient } from "../custom-api-oauth-apps";
 import type { ConnectionKind, ConnectionStatus } from "@opengeni/contracts";
 import type { DnsLookup, FetchLike } from "@opengeni/network";
 import type { ConnectionOAuthClient } from "../connection-oauth-client";
+import { REFRESH_WINDOW_MS } from "./types";
 
 export class ConnectionRefreshHttpError extends Error {
   readonly httpStatus: number;
@@ -243,19 +244,16 @@ export async function refreshOAuthConnectionCredential(
   ) {
     returnedScopes.push("offline_access");
   }
-  const refreshTokenExpiresIn =
-    typeof payload.refresh_token_expires_in === "number"
-      ? payload.refresh_token_expires_in
-      : undefined;
+  const refreshTokenExpiresIn = positiveSeconds(payload.refresh_token_expires_in);
   const refreshTokenExpiresAt =
-    personalGitHub && refreshTokenExpiresIn && refreshTokenExpiresIn > 0
+    personalGitHub && refreshTokenExpiresIn
       ? new Date(Date.now() + refreshTokenExpiresIn * 1000).toISOString()
       : null;
   if (personalGitHub && scopeText && !personalGitHubTokenScopesAccepted(returnedScopes)) {
     throw new ConnectionRefreshHttpError(401, "scope_changed");
   }
   const nextCredential = {
-    ...cred.credential,
+    ...withoutExpiresAt(cred.credential),
     access_token: accessToken,
     refresh_token: stringValue(payload.refresh_token) ?? refreshToken,
     token_type:
@@ -379,13 +377,29 @@ function expiresAtFromTokenResponse(
   const expiresAt = stringValue(payload.expires_at);
   if (expiresAt) {
     const parsed = new Date(expiresAt);
-    return Number.isNaN(parsed.getTime()) ? fallback : parsed;
+    if (!Number.isNaN(parsed.getTime())) return parsed;
   }
-  const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : undefined;
-  if (expiresIn && Number.isFinite(expiresIn) && expiresIn > 0) {
-    return new Date(Date.now() + expiresIn * 1000);
-  }
-  return fallback;
+  const expiresIn = positiveSeconds(payload.expires_in);
+  if (expiresIn) return new Date(Date.now() + expiresIn * 1000);
+  // `expires_in` is optional (RFC 6749 section 5.1). The replaced token's
+  // expiry says nothing about the new one once it has passed: keeping it
+  // would refresh again before every use. Unknown is what a sign-in without
+  // `expires_in` records too; a rejected token then forces the refresh.
+  return fallback && fallback.getTime() > Date.now() + REFRESH_WINDOW_MS ? fallback : null;
+}
+
+/** Seconds as a number, or as the numeric string some providers send. */
+function positiveSeconds(value: unknown): number | undefined {
+  const seconds =
+    typeof value === "string" && /^\s*\d+(?:\.\d+)?\s*$/.test(value) ? Number(value) : value;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+    ? seconds
+    : undefined;
+}
+
+function withoutExpiresAt(credential: Record<string, unknown>): Record<string, unknown> {
+  const { expires_at: _replaced, ...rest } = credential;
+  return rest;
 }
 
 export function stringRecord(value: unknown): Record<string, string> | null {
