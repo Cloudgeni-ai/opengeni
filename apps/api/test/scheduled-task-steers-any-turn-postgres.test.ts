@@ -1,0 +1,184 @@
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  CreateScheduledTaskRequest,
+  UpdateScheduledTaskRequest,
+  type AccessGrant,
+  type Permission,
+  type ScheduledTask,
+} from "@opengeni/contracts";
+import {
+  createValidatedScheduledTask,
+  updateScheduledTaskForApi,
+  validatedScheduledTaskUpdate,
+} from "@opengeni/core";
+import { bootstrapWorkspace, createDb, createSession, getScheduledTask } from "@opengeni/db";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+
+// `steersAnyTurn` lets an automation's runs interrupt whoever works in its
+// chat, so saving it takes what session_steer takes: a chat its runs join,
+// permission to control chats, and access to this one, for the person who
+// saves and for the identity the runs act as.
+setDefaultTimeout(120_000);
+let shared: SharedTestDatabase;
+let client: ReturnType<typeof createDb>;
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("scheduled-task-steers-any-turn");
+  if (!acquired) throw new Error("PostgreSQL test database unavailable");
+  shared = acquired;
+  client = createDb(shared.appUrl);
+}, 600_000);
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+const settings = () => testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" });
+const WITHOUT_CONTROL: Permission[] = [
+  "workspace:read",
+  "sessions:read",
+  "sessions:create",
+  "scheduled_tasks:manage",
+  "scheduled_tasks:run",
+];
+
+async function fixture() {
+  const suffix = crypto.randomUUID();
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "steers-any-turn",
+    accountExternalId: suffix,
+    accountName: "Steers any turn",
+    workspaceExternalSource: "steers-any-turn",
+    workspaceExternalId: suffix,
+    workspaceName: "Steers any turn",
+    subjectId: `user:${suffix}`,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const [personal] = await shared.admin<Array<{ id: string }>>`
+    insert into workspaces (account_id, name) values (${grant.accountId}, 'Personal') returning id`;
+  await shared.admin`insert into organization_memberships
+    (account_id, subject_id, status, personal_workspace_id)
+    values (${grant.accountId}, ${grant.subjectId}, 'active', ${personal!.id})`;
+  return { grant, sessionId: await chat(grant) };
+}
+
+async function chat(grant: AccessGrant) {
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    createdBy: { kind: "subject", subjectId: grant.subjectId },
+    initialMessage: "Hello",
+    resources: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  return session.id;
+}
+
+async function create(
+  grant: AccessGrant,
+  input: { sessionId?: string; steersAnyTurn?: boolean; overlapPolicy?: string },
+) {
+  return await createValidatedScheduledTask({
+    settings: settings(),
+    db: client.db,
+    objectStorage: null,
+    grant,
+    payload: CreateScheduledTaskRequest.parse({
+      name: "Answer messages",
+      schedule: { type: "manual" },
+      ...(input.sessionId
+        ? { prompt: "Answer them", targetSessionId: input.sessionId }
+        : { runMode: "new_session_per_run", agentConfig: { prompt: "Answer them" } }),
+      overlapPolicy: input.overlapPolicy ?? "steer",
+      ...(input.steersAnyTurn === undefined ? {} : { steersAnyTurn: input.steersAnyTurn }),
+    }),
+  });
+}
+
+async function edit(grant: AccessGrant, existing: ScheduledTask, payload: object) {
+  const update = await validatedScheduledTaskUpdate({
+    settings: settings(),
+    db: client.db,
+    objectStorage: null,
+    grant,
+    existing,
+    payload: UpdateScheduledTaskRequest.parse(payload),
+  });
+  return await updateScheduledTaskForApi(client.db, grant, existing.id, update);
+}
+
+async function limitMember(grant: AccessGrant, permissions: Permission[]) {
+  await shared.admin`update workspace_memberships
+    set permissions = ${shared.admin.json(permissions)}
+    where workspace_id = ${grant.workspaceId!} and subject_id = ${grant.subjectId}`;
+  return { ...grant, permissions };
+}
+
+test("it is off unless asked for, and is stored and read back when asked", async () => {
+  const { grant, sessionId } = await fixture();
+  expect((await create(grant, { sessionId })).steersAnyTurn).toBeUndefined();
+  const task = await create(grant, { sessionId, steersAnyTurn: true });
+  expect(task).toMatchObject({ overlapPolicy: "steer", steersAnyTurn: true });
+  expect(await getScheduledTask(client.db, grant.workspaceId!, task.id)).toMatchObject({
+    steersAnyTurn: true,
+  });
+});
+
+test("it needs a chat the runs join and the steer choice", async () => {
+  const { grant, sessionId } = await fixture();
+  await expect(create(grant, { steersAnyTurn: true })).rejects.toMatchObject({ status: 422 });
+  await expect(
+    create(grant, { sessionId, steersAnyTurn: true, overlapPolicy: "skip" }),
+  ).rejects.toMatchObject({ status: 422 });
+  const plain = await create(grant, { sessionId, overlapPolicy: "buffer_one" });
+  await expect(edit(grant, plain, { steersAnyTurn: true })).rejects.toMatchObject({ status: 422 });
+  expect(await edit(grant, plain, { overlapPolicy: "steer", steersAnyTurn: true })).toMatchObject({
+    steersAnyTurn: true,
+  });
+});
+
+test("it needs permission to control the chat, on create, edit and a move to another chat", async () => {
+  const { grant, sessionId } = await fixture();
+  const plain = await create(grant, { sessionId });
+  const steering = await create(grant, { sessionId, steersAnyTurn: true });
+  const other = await chat(grant);
+  // Only the live membership is limited: the request still claims every
+  // permission, so the identity the runs act as is what refuses.
+  const limited = await limitMember(grant, WITHOUT_CONTROL);
+  for (const caller of [limited, grant]) {
+    await expect(create(caller, { sessionId, steersAnyTurn: true })).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(edit(caller, plain, { steersAnyTurn: true })).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(edit(caller, steering, { targetSessionId: other })).rejects.toMatchObject({
+      status: 403,
+    });
+  }
+  // Any other edit still saves, and turning it off is always possible.
+  expect(await edit(grant, steering, { name: "Renamed" })).toMatchObject({
+    name: "Renamed",
+    steersAnyTurn: true,
+  });
+  expect((await edit(grant, steering, { steersAnyTurn: false })).steersAnyTurn).toBeUndefined();
+});
+
+test("a chat the person can't see is not found", async () => {
+  const { grant } = await fixture();
+  await expect(
+    create(grant, { sessionId: crypto.randomUUID(), steersAnyTurn: true }),
+  ).rejects.toMatchObject({ status: 404 });
+});
+
+test("it ends by itself when the automation no longer steers a chat", async () => {
+  const { grant, sessionId } = await fixture();
+  const task = await create(grant, { sessionId, steersAnyTurn: true });
+  expect((await edit(grant, task, { overlapPolicy: "skip" })).steersAnyTurn).toBeUndefined();
+  const again = (await getScheduledTask(client.db, grant.workspaceId!, task.id))!;
+  expect((await edit(grant, again, { overlapPolicy: "steer" })).steersAnyTurn).toBeUndefined();
+});

@@ -1750,10 +1750,34 @@ predicate behind `hasPendingSteerForTurn` matches it, so the steer watch, the
 model-step admission and the `requirePendingSteer` re-check all treat it like a
 person's Steer, and the run is then claimed on the unchanged history. A turn
 anyone else started (a person, a goal continuation, another automation) never
-matches, so the run waits for it as a queued run does. The waiting-Steer path
-that replaces an approval, question or capacity wait reads only queued Steer
-messages and Agent Steer instructions, so an automation run never closes a wait
-for a person; it hands over at the first model step after the wait resumes.
+matches, so the run waits for it as a queued run does, and it never closes an
+approval, question or capacity wait: it hands over at the first model step
+after the wait resumes.
+
+An automation may also interrupt the chat whoever started its turn:
+`steersAnyTurn: true` beside `overlapPolicy: "steer"`, off by default. Its runs
+then behave like an agent's `session_steer`, through the same path. The
+dispatch decides once per run, in the transaction that delivers it, and records
+the answer as the run's `steerOutcome`. `interrupts` counts as a waiting Steer
+for any running turn: the shared predicate matches it, the step's tool calls
+finish, a response being generated is cut short with its finished items kept,
+and an approval, question or capacity wait is replaced at once
+(`resolveWaitingSteer`; a pending approval's call is not run). It is claimed
+before ordinary queued messages. The newest direction wins, as between a
+person's and an agent's Steer: a message a person steers after the run arrived
+is read first, and the run follows it. A run its claim would refuse, for
+example because the chat's tools changed since the dispatch, never ends a turn.
+The run waits like plain `steer`, and says why, when the identity it runs as may
+no longer control the chat (`waits_no_access`; also checked when the option is
+saved), when the chat works on somebody else's personal machine
+(`waits_personal_machine`), or when every event of the run happened in this
+chat itself (`waits_own_event`), so a chat can't keep interrupting itself. A
+paused chat stays paused: unlike `session_steer`, which resumes it, a run is
+refused there whatever its overlap choice. A run is one update in the chat
+however often its dispatch is retried, so it interrupts at most once, and event
+batching, the hourly limit and loop protection apply before a run exists.
+An older release reads the task as plain `steer` and ignores the flag.
+
 `steerQueueItem` with `interrupt: true` (an API option on the Steer's turn as
 `steerMessage` returned it; the web and React Native surfaces no longer offer
 it)

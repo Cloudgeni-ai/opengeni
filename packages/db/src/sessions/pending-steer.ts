@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gt, inArray, ne, or, sql, type SQL } from "drizzle-
 import type { Database } from "../database";
 import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { rawRows } from "../database";
+import { validateScheduledTargetExecutionAtClaim } from "../scheduled-tasks/runs";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import { steerClaimRefusedSql, steerGivenSequenceSql } from "../steer-order";
 
@@ -300,8 +301,13 @@ export async function pendingInterruptingRunUpdateId(
   const updates = schema.sessionSystemUpdates;
   const runs = schema.scheduledTaskRuns;
   const events = schema.sessionEvents;
-  const [newest] = await db
-    .select({ id: updates.id, given: events.sequence })
+  const waiting = await db
+    .select({
+      id: updates.id,
+      runId: runs.id,
+      given: events.sequence,
+      session: schema.sessions,
+    })
     .from(updates)
     .innerJoin(
       runs,
@@ -311,6 +317,13 @@ export async function pendingInterruptingRunUpdateId(
       events,
       and(eq(events.workspaceId, updates.workspaceId), eq(events.id, runs.triggerEventId)),
     )
+    .innerJoin(
+      schema.sessions,
+      and(
+        eq(schema.sessions.workspaceId, updates.workspaceId),
+        eq(schema.sessions.id, updates.sessionId),
+      ),
+    )
     .where(
       and(
         eq(updates.workspaceId, workspaceId),
@@ -319,11 +332,22 @@ export async function pendingInterruptingRunUpdateId(
         interruptingRunUpdateSql(),
       ),
     )
-    .orderBy(desc(events.sequence))
-    .limit(1);
-  if (!newest) return null;
+    .orderBy(desc(events.sequence));
+  if (waiting.length === 0) return null;
   const given = await currentTurnGivenSequence(db, workspaceId, sessionId, turnId);
-  return given === null || Number(newest.given) > given ? newest.id : null;
+  for (const run of waiting) {
+    if (given !== null && Number(run.given) <= given) return null;
+    // The claim's own check: a run it would refuse, for example because the
+    // chat's tools changed since the dispatch, must not end this turn.
+    const denial = await validateScheduledTargetExecutionAtClaim(db, {
+      accountId: run.session.accountId,
+      workspaceId,
+      session: run.session,
+      runId: run.runId,
+    });
+    if (denial === null) return run.id;
+  }
+  return null;
 }
 
 /** The single predicate for a Steer waiting for a running turn's next model step. */

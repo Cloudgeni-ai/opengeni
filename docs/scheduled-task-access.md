@@ -69,6 +69,16 @@ accepted snapshot. `memoryScope` and `agentAccess` only narrow: the chat gets
 the narrower of the setting and the creator's own policy. An existing-chat
 schedule rejects them. The agent schedule tools do not offer these fields.
 
+With `steersAnyTurn: true` and `overlapPolicy: "steer"`, a run into an existing
+or reusable chat interrupts it whoever started the running turn (see
+[architecture](architecture.md)). Saving it needs `sessions:control` and access
+to the chat, both for the person saving and for the identity the runs act as
+(422 where runs don't steer a chat, 403 without the permission, 404 for a chat
+they can't see). Each run checks its identity again when it is dispatched; if it
+no longer may, the run waits for the turn and its `steerOutcome` says
+`waits_no_access`. The option ends by itself when the automation stops steering
+a chat, for example when it moves to a new chat per run.
+
 With `overlapPolicy: "skip"`, a `new_session_per_run` occurrence is skipped
 (`scheduled_session_not_idle`) while the chat of the task's previous run is
 still working, so a slow run is never doubled up. When that chat is paused

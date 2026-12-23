@@ -20,6 +20,25 @@ const message = {
 } as const;
 
 describe("conversational scheduling input", () => {
+  test("interrupting a busy chat is its own choice, off unless asked for", () => {
+    const { steersAnyTurn, overlapPolicy } = scheduledTaskCreateToolInput().shape;
+    expect(steersAnyTurn.description).toContain("whoever started the running turn");
+    // The existing choice keeps its description.
+    expect(overlapPolicy.description).not.toContain("steersAnyTurn");
+    expect(resolveScheduledTaskCreateInput({ ...message }, sessionId)).not.toHaveProperty(
+      "steersAnyTurn",
+    );
+    expect(
+      resolveScheduledTaskCreateInput(
+        { ...message, overlapPolicy: "steer", steersAnyTurn: true },
+        sessionId,
+      ),
+    ).toMatchObject({ runMode: "existing_session", overlapPolicy: "steer", steersAnyTurn: true });
+    expect(UpdateScheduledTaskRequest.parse({ steersAnyTurn: false })).toEqual({
+      steersAnyTurn: false,
+    });
+  });
+
   test("an update can change the agent by name; the tool sends agentConfigPatch.agentId", async () => {
     const agentId = "00000000-0000-4000-8000-0000000000aa";
     const validation = scheduledTaskUpdateToolValidation();

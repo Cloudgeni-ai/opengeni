@@ -403,7 +403,7 @@ test("an automation that continues a chat can steer its own running run", async 
   const choices = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
   const steer = choices.find((choice) => choice.textContent === "Steer")!;
   expect(choices.map((choice) => choice.textContent)).toEqual(
-    expect.arrayContaining(["Queue", "Steer", "Skip"]),
+    expect.arrayContaining(["Steer", "Interrupt", "Queue", "Skip"]),
   );
   await act(async () => {
     steer.click();
@@ -412,8 +412,27 @@ test("an automation that continues a chat can steer its own running run", async 
   expect(steer.getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).toContain("The new run reaches the agent at its next step");
   expect(container.textContent).toContain("Steer if still running");
-  const request = (await save(container)) as { overlapPolicy?: string };
+  const request = (await save(container)) as { overlapPolicy?: string; steersAnyTurn?: boolean };
   expect(request.overlapPolicy).toBe("steer");
+  expect(request.steersAnyTurn).toBeUndefined();
+  await act(async () => root.unmount());
+});
+
+test("an automation that continues a chat can interrupt whoever works there", async () => {
+  task = { ...task, runMode: "existing_session", targetSessionId: "source-chat" };
+  task.agentConfig.tools = [];
+  const { container, root } = await render();
+  const interrupt = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+    (choice) => choice.textContent === "Interrupt",
+  )!;
+  await act(async () => {
+    interrupt.click();
+    await flush();
+  });
+  expect(interrupt.getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).toContain("even when you or someone else started");
+  expect(container.textContent).toContain("Interrupt if still running");
+  expect(await save(container)).toMatchObject({ overlapPolicy: "steer", steersAnyTurn: true });
   await act(async () => root.unmount());
 });
 

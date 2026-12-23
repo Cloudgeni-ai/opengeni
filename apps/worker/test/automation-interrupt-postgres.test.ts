@@ -1,0 +1,779 @@
+import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  tool,
+  type Model,
+  type ModelRequest,
+  type ModelResponse,
+  type StreamEvent,
+} from "@openai/agents";
+import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";
+import { createValidatedScheduledTask, eventMatchesTrigger } from "@opengeni/core";
+import {
+  bootstrapWorkspace,
+  claimEventTriggerDispatch,
+  claimSessionWorkForAttempt,
+  createDb,
+  createEventSource,
+  createSession,
+  eventOccurrenceProducerKey,
+  getActiveSessionHistoryItemsPaged,
+  getSession,
+  initializeSessionStartAtomically,
+  listScheduledTaskRuns,
+  listSessionEvents,
+  markEventOccurrenceStarted,
+  mutateSessionControlInTransaction,
+  recordEventDelivery,
+  sendAgentMessageInTransaction,
+  setScheduledTaskEvents,
+  submitHumanPromptInTransaction,
+  withWorkspaceSessionActivityRls,
+  withWorkspaceSubjectSessionActivityRls,
+  type Database,
+  type SessionCommandActor,
+} from "@opengeni/db";
+import {
+  acquireRestrictedRuntimeTestDatabase,
+  type RestrictedRuntimeTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { testSettings } from "@opengeni/testing/settings";
+import { ScriptedModel, functionCall, assistantMessage } from "@opengeni/testing/scripted-model";
+import {
+  createProductionAgentRuntime,
+  isModelPreempted,
+  preemptedResponseDone,
+  type OpenGeniRuntime,
+} from "@opengeni/runtime";
+import { createActivityTestHarness } from "../src/activities";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
+import type { ActivityServices } from "../src/activities/types";
+
+// An automation that interrupts the chat it continues (`steersAnyTurn`)
+// reaches it at the next model step whoever started the running turn, the way
+// an agent's session_steer does. Real scheduled dispatch and worker turn
+// paths, real PostgreSQL in the production RLS posture, an offline model.
+setDefaultTimeout(180_000);
+let shared: RestrictedRuntimeTestDatabase;
+let app: ReturnType<typeof createDb>;
+let bus = new MemoryEventBus();
+beforeAll(async () => {
+  const acquired = await acquireRestrictedRuntimeTestDatabase("automation-interrupt");
+  if (!acquired) throw new Error("Native PostgreSQL required for automation interrupt tests");
+  shared = acquired;
+  app = createDb(shared.appUrl, { searchPath: shared.schema });
+}, 600_000);
+beforeEach(() => {
+  bus = new MemoryEventBus();
+  wakes.length = 0;
+});
+afterAll(async () => {
+  await app?.close();
+  await shared?.release();
+}, 60_000);
+
+const PROMPT = "Read the new messages and answer them";
+/** A failed check inside the tool would only become a tool error; runTurn rethrows it. */
+const callbackFailures: unknown[] = [];
+/** The chats whose workflow a dispatch woke. */
+const wakes: string[] = [];
+
+const settings = () =>
+  testSettings({
+    databaseUrl: shared.appUrl,
+    openaiModel: "scripted-model",
+    sandboxBackend: "none",
+    eventTriggersEnabled: true,
+  });
+
+async function startChat(
+  scope: { accountId: string; workspaceId: string; subjectId: string },
+  message: string,
+  options: { opened: boolean } = { opened: true },
+) {
+  const session = await createSession(app.db, {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    createdBy: { kind: "subject", subjectId: scope.subjectId },
+    initialMessage: message,
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  if (!options.opened) return session.id;
+  await initializeSessionStartAtomically(app.db, {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    sessionId: session.id,
+    reasoningEffortFallback: "medium",
+    createdEventPayload: {},
+    goal: null,
+  });
+  return session.id;
+}
+
+async function fixture(options: { opened: boolean } = { opened: true }) {
+  const subjectId = `user:automation-interrupt:${crypto.randomUUID()}`;
+  const access = await bootstrapWorkspace(app.db, {
+    accountExternalSource: "automation-interrupt",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "Automation interrupt",
+    workspaceExternalSource: "automation-interrupt",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "Automation interrupt",
+    subjectId,
+  });
+  const grant: AccessGrant = access.workspaceGrants[0]!;
+  const [personal] = await shared.admin<Array<{ id: string }>>`
+    insert into workspaces (account_id, name) values (${grant.accountId}, 'Personal') returning id`;
+  await shared.admin`insert into organization_memberships
+    (account_id, subject_id, status, personal_workspace_id)
+    values (${grant.accountId}, ${subjectId}, 'active', ${personal!.id})`;
+  const scope = { accountId: grant.accountId, workspaceId: grant.workspaceId!, subjectId };
+  return {
+    ...scope,
+    grant,
+    sessionId: await startChat(scope, "Work through the long task", options),
+  };
+}
+type Ctx = Awaited<ReturnType<typeof fixture>>;
+
+async function automation(ctx: Ctx, options: { interrupts?: boolean; name?: string } = {}) {
+  return await createValidatedScheduledTask({
+    settings: settings(),
+    db: app.db,
+    objectStorage: null,
+    grant: ctx.grant,
+    payload: CreateScheduledTaskRequest.parse({
+      name: options.name ?? "Answer new messages",
+      schedule: { type: "manual" },
+      prompt: PROMPT,
+      targetSessionId: ctx.sessionId,
+      overlapPolicy: "steer",
+      ...((options.interrupts ?? true) ? { steersAnyTurn: true } : {}),
+    }),
+  });
+}
+
+async function fire(
+  ctx: Ctx,
+  taskId: string,
+  input: { producerKey?: string; triggerType?: "scheduled" | "event" } = {},
+) {
+  return await createScheduledTaskActivities(
+    async () =>
+      ({
+        settings: settings(),
+        db: app.db,
+        bus,
+        wakeSessionWorkflow: async (wake: { sessionId: string }) => {
+          wakes.push(wake.sessionId);
+        },
+      }) as unknown as ActivityServices,
+  ).dispatchScheduledTaskRun({
+    workspaceId: ctx.workspaceId,
+    taskId,
+    triggerType: input.triggerType ?? "scheduled",
+    producerKey: input.producerKey ?? `automation-interrupt:${crypto.randomUUID()}`,
+  });
+}
+
+/** Offline runtime: the production SDK call flow over a scripted model plus two local tools. */
+function scriptedRuntime(model: Model, onTool: () => Promise<void> = async () => {}) {
+  const production = createProductionAgentRuntime({ model });
+  const parameters = {
+    type: "object" as const,
+    properties: {},
+    required: [],
+    additionalProperties: false as const,
+  };
+  return {
+    ...production,
+    configure: () => {},
+    resolveTurnModel: () => ({
+      provider: { id: "test-chat", label: "Offline", kind: "api-key", api: "chat", builtin: false },
+      client: {} as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"],
+      model,
+      configured: {
+        id: "scripted-model",
+        label: "Offline",
+        providerId: "test-chat",
+        providerLabel: "Offline",
+        api: "chat",
+        contextWindowTokens: 250_000,
+        effectiveContextWindowTokens: 250_000,
+        autoCompactTokenLimit: 225_000,
+        reasoningEffort: false,
+        hostedWebSearch: false,
+      },
+    }),
+    buildAgent: (...args) => {
+      const agent = production.buildAgent(...args);
+      agent.tools.push(
+        tool({
+          name: "local_fixture",
+          description: "Offline step of the work",
+          parameters,
+          strict: false,
+          execute: async () => {
+            await onTool().catch((error) => callbackFailures.push(error));
+            // A handover never cuts off a call in progress.
+            await Bun.sleep(50);
+            return "step done";
+          },
+        }),
+        tool({
+          name: "needs_approval",
+          description: "Offline step a person approves",
+          parameters,
+          strict: false,
+          needsApproval: true,
+          execute: async () => "approved step done",
+        }),
+      );
+      return agent;
+    },
+  } satisfies OpenGeniRuntime as OpenGeniRuntime;
+}
+
+/** A provider stream that keeps generating until it is cut short. */
+class GeneratingModel implements Model {
+  requests: Array<{ at: number; input: ModelRequest["input"] }> = [];
+  constructor(private readonly whileGenerating: () => Promise<void>) {}
+  async getResponse(): Promise<ModelResponse> {
+    throw new Error("streamed only");
+  }
+  async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
+    this.requests.push({ at: performance.now(), input: request.input });
+    const usage = { requests: 1, inputTokens: 40, outputTokens: 5, totalTokens: 45 };
+    yield { type: "response_started" };
+    if (this.requests.length > 1) {
+      const output = [assistantMessage("Messages answered.", "msg-answer")];
+      yield { type: "response_done", response: { id: "done", output, usage } } as StreamEvent;
+      return;
+    }
+    yield {
+      type: "output_text_delta",
+      itemId: "msg-cut",
+      delta: "Next I wi",
+    } as StreamEvent;
+    await this.whileGenerating();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("the run never cut the stream")), 30_000);
+      const stop = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      if (request.signal?.aborted) stop();
+      else request.signal?.addEventListener("abort", stop, { once: true });
+    });
+    if (!isModelPreempted(request.signal)) throw request.signal?.reason;
+    yield preemptedResponseDone({ id: "cut", output: [], usage } as never);
+  }
+}
+
+async function runTurn(ctx: Ctx, runtime: OpenGeniRuntime) {
+  const result = await createActivityTestHarness({
+    settings: settings(),
+    db: app.db,
+    bus,
+    runtime,
+  }).runAgentTurn({
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: ctx.sessionId,
+    workflowId: `session-${ctx.sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  const failure = callbackFailures.shift();
+  if (failure) throw failure;
+  return result;
+}
+
+async function send(ctx: Ctx, text: string, delivery: "send" | "steer" = "send") {
+  await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, (db) =>
+    db.transaction((tx) =>
+      submitHumanPromptInTransaction(tx as unknown as Database, {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId: ctx.sessionId,
+        subjectId: ctx.subjectId,
+        actor: { type: "human", subjectId: ctx.subjectId },
+        operationKey: crypto.randomUUID(),
+        delivery,
+        text,
+        resources: [],
+        source: "user",
+        reasoningEffortFallback: "medium",
+      }),
+    ),
+  );
+}
+
+/** Another agent, working in its own chat, messages this one. */
+async function messageFromAnotherAgent(ctx: Ctx) {
+  const sessionId = await startChat(ctx, "Help the other agent");
+  const attemptId = crypto.randomUUID();
+  const claim = await claimSessionWorkForAttempt(app.db, ctx.workspaceId, {
+    sessionId,
+    workflowId: `session-${sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  if (claim.action !== "claimed") throw new Error("the other agent did not start");
+  const actor: SessionCommandActor = {
+    type: "agent_attempt",
+    sessionId,
+    turnId: claim.turn.id,
+    attemptId,
+    executionGeneration: claim.turn.executionGeneration,
+  };
+  await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, (db) =>
+    db.transaction((tx) =>
+      sendAgentMessageInTransaction(tx as unknown as Database, {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        targetSessionId: ctx.sessionId,
+        actor,
+        operationKey: crypto.randomUUID(),
+        text: "Please check the report",
+      }),
+    ),
+  );
+}
+
+async function turns(ctx: Ctx) {
+  return await shared.admin<
+    Array<{ id: string; status: string; scheduled_task_run_id: string | null }>
+  >`select id, status, scheduled_task_run_id from session_turns
+     where session_id = ${ctx.sessionId} order by created_at`;
+}
+
+async function runs(ctx: Ctx, taskId: string) {
+  return (await listScheduledTaskRuns(app.db, ctx.workspaceId, taskId)).reverse();
+}
+
+async function occurrenceStates(ctx: Ctx) {
+  const rows = await shared.admin<Array<{ state: string }>>`
+    select state from session_system_updates
+     where session_id = ${ctx.sessionId} and kind = 'scheduled_occurrence' order by created_at`;
+  return rows.map((row) => row.state);
+}
+
+async function handovers(ctx: Ctx) {
+  return (
+    await listSessionEvents(app.db, ctx.workspaceId, ctx.sessionId, { after: 0, limit: 500 })
+  ).filter((event) => event.type === "turn.superseded");
+}
+
+async function historyShape(ctx: Ctx) {
+  const rows = await getActiveSessionHistoryItemsPaged(app.db, ctx.workspaceId, ctx.sessionId);
+  return rows.flatMap((row) => {
+    const item = row.item as { type?: string; role?: string; content?: unknown; name?: string };
+    if (item.role === "system" || item.role === "developer") return [];
+    const text = JSON.stringify(item.content ?? "");
+    if (item.role === "user")
+      return [
+        text.includes(PROMPT)
+          ? "user:automation"
+          : text.includes("Work through the long task")
+            ? "user:task"
+            : "user:other",
+      ];
+    if (item.type === "function_call") return [`call:${item.name}`];
+    if (item.type === "function_call_result") return ["result"];
+    if (item.role === "assistant") return ["assistant"];
+    return [`${item.type ?? "item"}:${item.role ?? "none"}`];
+  });
+}
+
+const say = (text: string) => ({ id: crypto.randomUUID(), output: [assistantMessage(text)] });
+const step = (id: string, name = "local_fixture") => ({
+  id: crypto.randomUUID(),
+  output: [functionCall(name, {}, id)],
+});
+
+for (const startedBy of ["a person", "another automation", "an agent"] as const)
+  test(`a run takes over at the next model step from a turn started by ${startedBy}, and the tool finishes`, async () => {
+    // The agent's message starts the chat's first turn; the others follow one.
+    const byAgent = startedBy === "an agent";
+    const ctx = await fixture({ opened: !byAgent });
+    const opened = startedBy === "another automation";
+    const task = await automation(ctx);
+    let fired = 0;
+    const model = new ScriptedModel([
+      ...(opened ? [say("Ready.")] : []),
+      step("call-1"),
+      say("Messages answered."),
+    ]);
+    const runtime = scriptedRuntime(model, async () => {
+      fired += 1;
+      expect((await fire(ctx, task.id)).action).toBe("signal");
+    });
+    if (byAgent) await messageFromAnotherAgent(ctx);
+    if (opened) {
+      expect((await runTurn(ctx, runtime)).status).toBe("idle");
+      const other = await automation(ctx, { interrupts: false, name: "Post the daily brief" });
+      await fire(ctx, other.id);
+    }
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+    expect(fired).toBe(1);
+    expect(model.calls).toBe(opened ? 2 : 1);
+    expect((await handovers(ctx)).map((event) => event.payload)).toEqual([
+      expect.objectContaining({ reason: "steer", atModelStep: true }),
+    ]);
+    expect((await turns(ctx)).at(-1)?.status).toBe("superseded");
+    const [run] = await runs(ctx, task.id);
+    expect(run).toMatchObject({ status: "dispatched", steerOutcome: "interrupts" });
+
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+    expect((await turns(ctx)).at(-1)).toMatchObject({
+      status: "completed",
+      scheduled_task_run_id: run!.id,
+    });
+    // The finished call and its result stay, and the run follows them.
+    expect((await historyShape(ctx)).slice(-4)).toEqual([
+      "call:local_fixture",
+      "result",
+      "user:automation",
+      "assistant",
+    ]);
+  });
+
+test("a run cuts a model response short, and its own turn starts within seconds", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  let firedAt = 0;
+  const model = new GeneratingModel(async () => {
+    firedAt = performance.now();
+    // Only the dispatch itself tells the running turn, as in production.
+    await fire(ctx, task.id).catch((error) => callbackFailures.push(error));
+  });
+  const runtime = scriptedRuntime(model);
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(model.requests).toHaveLength(1);
+  expect((await handovers(ctx)).map((event) => event.payload)).toEqual([
+    expect.objectContaining({ reason: "steer", atModelStep: true, cutOffText: "Next I wi" }),
+  ]);
+
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(model.requests).toHaveLength(2);
+  const waited = Math.round(model.requests[1]!.at - firedAt);
+  console.info(`[automation-interrupt] event to the run's first model request: ${waited} ms`);
+  expect(waited).toBeLessThan(30_000);
+  // Nothing already sent changed: the first request is a prefix of the next.
+  const [first, second] = model.requests.map((request) => JSON.stringify(request.input));
+  expect(second!.startsWith(first!.slice(0, -1))).toBe(true);
+  expect(await historyShape(ctx)).toEqual(["user:task", "user:automation", "assistant"]);
+});
+
+test("a run replaces a pending approval at once, and the approval can no longer run its call", async () => {
+  for (const when of ["while the step before it runs", "after the chat waits"] as const) {
+    const ctx = await fixture();
+    const task = await automation(ctx);
+    const model = new ScriptedModel([
+      {
+        id: crypto.randomUUID(),
+        output: [
+          functionCall("local_fixture", {}, "call-1"),
+          functionCall("needs_approval", {}, "call-2"),
+        ],
+      },
+      say("Messages answered."),
+    ]);
+    const during = when === "while the step before it runs";
+    const runtime = scriptedRuntime(model, async () => {
+      if (during) await fire(ctx, task.id);
+    });
+    const parked = await runTurn(ctx, runtime);
+    expect(parked.status).toBe(during ? "idle" : "requires_action");
+    if (!during) {
+      expect((await turns(ctx)).at(-1)?.status).toBe("requires_action");
+      expect((await fire(ctx, task.id)).action).toBe("signal");
+      expect(wakes).toContain(ctx.sessionId);
+    }
+    expect((await turns(ctx)).at(-1)?.status).toBe("superseded");
+    expect((await getSession(app.db, ctx.workspaceId, ctx.sessionId))?.status).not.toBe(
+      "requires_action",
+    );
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+    // Every call of the interrupted step has a result; the refused one never ran.
+    const shape = await historyShape(ctx);
+    expect(shape.filter((item) => item.startsWith("call:"))).toHaveLength(2);
+    expect(shape.filter((item) => item === "result")).toHaveLength(2);
+    expect(JSON.stringify(model.requests)).not.toContain("approved step done");
+    expect(shape.slice(-2)).toEqual(["user:automation", "assistant"]);
+  }
+});
+
+test("two runs close together each interrupt once, and both stay in the chat", async () => {
+  const ctx = await fixture();
+  const messages = await automation(ctx);
+  const alerts = await automation(ctx, { name: "Look at new alerts" });
+  const model = new ScriptedModel([step("call-1"), say("Both answered.")]);
+  const runtime = scriptedRuntime(model, async () => {
+    await Promise.all([fire(ctx, messages.id), fire(ctx, alerts.id)]);
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  for (let turn = 0; turn < 4 && (await occurrenceStates(ctx)).includes("pending"); turn += 1)
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(await occurrenceStates(ctx)).toEqual(["delivered", "delivered"]);
+  expect(model.calls).toBe(2);
+  // The person's turn is interrupted once, whatever arrived with it.
+  const [person, ...own] = await turns(ctx);
+  expect(person).toMatchObject({ status: "superseded", scheduled_task_run_id: null });
+  expect(own.at(-1)?.status).toBe("completed");
+  expect((await handovers(ctx)).filter((event) => event.turnId === person!.id)).toHaveLength(1);
+  expect((await historyShape(ctx)).filter((item) => item === "user:automation")).toHaveLength(2);
+});
+
+test("a repeated dispatch of one run never interrupts twice", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const producerKey = `automation-interrupt:${crypto.randomUUID()}`;
+  let steps = 0;
+  const model = new ScriptedModel([
+    step("call-1"),
+    // The run's own turn works through a step too, and the dispatch repeats.
+    step("call-2"),
+    say("Messages answered."),
+    step("call-3"),
+    say("Follow-up done."),
+  ]);
+  const runtime = scriptedRuntime(model, async () => {
+    steps += 1;
+    await fire(ctx, task.id, { producerKey });
+    await fire(ctx, task.id, { producerKey });
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  await send(ctx, "And the follow-up?");
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(steps).toBe(3);
+  expect(model.calls).toBe(5);
+  expect(await handovers(ctx)).toHaveLength(1);
+  expect(await runs(ctx, task.id)).toHaveLength(1);
+  expect(await occurrenceStates(ctx)).toEqual(["delivered"]);
+});
+
+test("a run whose identity may no longer control the chat waits for the turn, and says so", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  await shared.admin`update workspace_memberships
+    set permissions = ${shared.admin.json(["workspace:read", "sessions:read", "sessions:create", "scheduled_tasks:manage", "scheduled_tasks:run"])}
+    where workspace_id = ${ctx.workspaceId} and subject_id = ${ctx.subjectId}`;
+  const model = new ScriptedModel([step("call-1"), say("Task done."), say("Messages answered.")]);
+  const runtime = scriptedRuntime(model, async () => {
+    expect((await fire(ctx, task.id)).action).toBe("signal");
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(model.calls).toBe(2);
+  expect(await handovers(ctx)).toEqual([]);
+  expect((await runs(ctx, task.id))[0]).toMatchObject({ steerOutcome: "waits_no_access" });
+  expect(await occurrenceStates(ctx)).toEqual(["pending"]);
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(await occurrenceStates(ctx)).toEqual(["delivered"]);
+});
+
+test("turning the option off stops a run that already waits from interrupting", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([step("call-1"), say("Task done.")]);
+  const runtime = scriptedRuntime(model, async () => {
+    await fire(ctx, task.id);
+    await shared.admin`update scheduled_tasks set steers_any_turn = false where id = ${task.id}`;
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(model.calls).toBe(2);
+  expect(await handovers(ctx)).toEqual([]);
+  expect(await occurrenceStates(ctx)).toEqual(["pending"]);
+});
+
+test("a paused chat stays paused: the run is refused as without the option", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  await withWorkspaceSubjectSessionActivityRls(app.db, ctx.workspaceId, ctx.subjectId, (db) =>
+    mutateSessionControlInTransaction(db, {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: ctx.sessionId,
+      action: "pause",
+      actor: { type: "human", subjectId: ctx.subjectId },
+      operationKey: crypto.randomUUID(),
+    }),
+  );
+  expect((await fire(ctx, task.id)).action).toBe("blocked");
+  expect(await runs(ctx, task.id)).toEqual([
+    expect.objectContaining({ status: "skipped", error: "scheduled_session_paused" }),
+  ]);
+  expect(await occurrenceStates(ctx)).toEqual([]);
+});
+
+test("ordinary messages queued in the chat follow the run", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([step("call-1"), say("Messages answered."), say("Noted.")]);
+  const runtime = scriptedRuntime(model, async () => {
+    await send(ctx, "Also keep notes");
+    await fire(ctx, task.id);
+  });
+  for (let turn = 0; turn < 3; turn += 1) expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect((await historyShape(ctx)).slice(2)).toEqual([
+    "result",
+    "user:automation",
+    "assistant",
+    "user:other",
+    "assistant",
+  ]);
+});
+
+/** Any change of the chat's tools after the dispatch makes the claim refuse the run. */
+const changeChatTools = async (ctx: Ctx) =>
+  await shared.admin`update sessions set tool_policy_version = tool_policy_version + 1
+    where id = ${ctx.sessionId}`;
+
+test("a run its claim would refuse never ends the turn for nothing", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([step("call-1"), say("Task done.")]);
+  const runtime = scriptedRuntime(model, async () => {
+    await fire(ctx, task.id);
+    await changeChatTools(ctx);
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(model.calls).toBe(2);
+  expect(await handovers(ctx)).toEqual([]);
+});
+
+test("a run refused after the handover lets the queued messages run", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([step("call-1"), say("Noted.")]);
+  const runtime = scriptedRuntime(model, async () => {
+    await send(ctx, "Also keep notes");
+    await fire(ctx, task.id);
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(await handovers(ctx)).toHaveLength(1);
+  await changeChatTools(ctx);
+  // The session loop looks for work again after an unclaimed attempt.
+  expect((await runTurn(ctx, runtime)).status).toBe("unclaimed");
+  expect(await occurrenceStates(ctx)).toEqual(["failed"]);
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect((await historyShape(ctx)).slice(2)).toEqual(["result", "user:other", "assistant"]);
+});
+
+test("a person's Steer given after the run is read first", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([step("call-1"), say("Answered you."), say("Answered them.")]);
+  const runtime = scriptedRuntime(model, async () => {
+    await fire(ctx, task.id);
+    await send(ctx, "What is the status?", "steer");
+  });
+  for (let turn = 0; turn < 3; turn += 1) expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(model.calls).toBe(3);
+  expect((await historyShape(ctx)).slice(-4)).toEqual([
+    "user:other",
+    "assistant",
+    "user:automation",
+    "assistant",
+  ]);
+});
+
+test("an event interrupts the chat once, and an event the chat caused itself waits", async () => {
+  for (const own of [false, true]) {
+    const ctx = await fixture();
+    const task = await automation(ctx);
+    const { source } = await createEventSource(app.db, {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      createdBySubjectId: ctx.subjectId,
+      kind: own ? "workspace" : "webhook",
+      ...(own ? {} : { adapter: "standard" as const, secretEncrypted: "encrypted-secret" }),
+      name: "Messages",
+      ownerSubjectId: ctx.subjectId,
+      visibility: own ? "private" : "workspace",
+    } as Parameters<typeof createEventSource>[1]);
+    await setScheduledTaskEvents(app.db, {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      taskId: task.id,
+      triggers: [
+        { sourceId: source.id, eventTypes: ["message.*"], conditions: [], includeOwnEvents: true },
+      ],
+    });
+    const body = new TextEncoder().encode("{}");
+    const deliver = async (id: string, sessionId: string) =>
+      await recordEventDelivery(app.db, {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sourceId: source.id,
+        status: "accepted",
+        reason: null,
+        dedupeKey: id,
+        body,
+        bodyBytes: body.byteLength,
+        bodySha256: createHash("sha256").update(body).digest("hex"),
+        headers: {},
+        events: [
+          {
+            externalId: id,
+            streamKey: "",
+            type: "message.received",
+            occurredAt: new Date(),
+            subject: id,
+            summary: "A new message arrived",
+            url: null,
+            actor: { kind: "person", name: "Ada" },
+            data: { sessionId, visibility: "workspace" },
+            dataTruncated: false,
+            gapBefore: false,
+          },
+        ],
+        match: eventMatchesTrigger,
+        settleMs: 0,
+      });
+    let deliveredAt = 0;
+    const model = new ScriptedModel([
+      step("call-1"),
+      ...(own ? [say("Task done.")] : []),
+      say("Messages answered."),
+    ]);
+    const runtime = scriptedRuntime(model, async () => {
+      deliveredAt = performance.now();
+      // Two events close together arrive in one run, whichever chat a
+      // webhook happens to name.
+      await deliver(crypto.randomUUID(), ctx.sessionId);
+      await deliver(crypto.randomUUID(), ctx.sessionId);
+      const { start } = await claimEventTriggerDispatch(app.db, ctx.workspaceId, task.id);
+      expect(start).toHaveLength(1);
+      await markEventOccurrenceStarted(app.db, ctx.workspaceId, start[0]!.id);
+      const producerKey = eventOccurrenceProducerKey(start[0]!.id);
+      await fire(ctx, task.id, { triggerType: "event", producerKey });
+      expect((await claimEventTriggerDispatch(app.db, ctx.workspaceId, task.id)).start).toEqual([]);
+    });
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+    expect(model.calls).toBe(own ? 2 : 1);
+    expect(await handovers(ctx)).toHaveLength(own ? 0 : 1);
+    expect(await runs(ctx, task.id)).toEqual([
+      expect.objectContaining({ steerOutcome: own ? "waits_own_event" : "interrupts" }),
+    ]);
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+    if (!own)
+      console.info(
+        `[automation-interrupt] two events in a tool step to the finished run: ${Math.round(performance.now() - deliveredAt)} ms`,
+      );
+    expect(await occurrenceStates(ctx)).toEqual(["delivered"]);
+    expect(await handovers(ctx)).toHaveLength(own ? 0 : 1);
+  }
+});

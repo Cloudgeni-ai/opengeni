@@ -45,7 +45,8 @@ export type ScheduledTaskRunAs = z.infer<typeof ScheduledTaskRunAs>;
  * `steer`, the default for new automations, hands this automation's
  * own running turn over at its next model step, like a person's Steer, so the
  * agent sees the new run with the work so far; a turn anyone else started
- * still finishes first, and the run follows it. In a chat, `allow_concurrent`
+ * still finishes first, and the run follows it, unless `steersAnyTurn` is set
+ * beside it. In a chat, `allow_concurrent`
  * and `buffer_one` both deliver the run when the current turn finishes,
  * together with anything else that waited. `skip` drops a run that finds the
  * chat busy.
