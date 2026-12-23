@@ -16,8 +16,8 @@
 --   still in the future is then the pause after a failed attempt.
 -- refresh_lease_failures: attempts that failed since the last stored
 --   credential. The pause grows with it.
--- The refresh-generation trigger clears a lease whenever the credential or the
--- connection's status changes, whoever writes it.
+-- The refresh-generation trigger clears a lease whenever the credential
+-- changes, whoever writes it, and when its holder ends the sign-in.
 --
 -- A caller opts in per transaction, so no signature changes:
 --   opengeni.subscription_refresh_claim = '<owner>:<refresh generation it read>:<failures it saw or empty>'
@@ -733,7 +733,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.fail_subscription_core_connection_re
   EXECUTE pg_catalog.format($create$
 CREATE OR REPLACE FUNCTION %1$I.enforce_subscription_refresh_generation() RETURNS trigger
     LANGUAGE plpgsql
-    SET search_path TO 'pg_catalog'
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $body$
     BEGIN
       IF NEW.refresh_generation < OLD.refresh_generation THEN
@@ -751,10 +751,13 @@ CREATE OR REPLACE FUNCTION %1$I.enforce_subscription_refresh_generation() RETURN
       THEN
         NEW.refresh_generation := OLD.refresh_generation + 1;
       END IF;
-      -- A new credential, or a sign-in marked as ended, settles any refresh
-      -- lease on the row: its holder can store nothing any more.
+      -- A new credential settles any refresh lease on the row, whoever writes
+      -- it, and so does the lease holder ending the sign-in. Any other status
+      -- change leaves the lease alone, so the holder can still store the new
+      -- token it is about to receive.
       IF NEW.credential_encrypted IS DISTINCT FROM OLD.credential_encrypted
-        OR NEW.status IS DISTINCT FROM OLD.status
+        OR (NEW.status IS DISTINCT FROM OLD.status
+          AND nullif(current_setting('opengeni.subscription_refresh_settle', true), '') IS NOT NULL)
       THEN
         NEW.refresh_lease_owner := NULL;
         NEW.refresh_lease_expires_at := NULL;

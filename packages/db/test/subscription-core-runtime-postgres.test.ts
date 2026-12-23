@@ -194,6 +194,11 @@ const REFRESH_SEAM_ROUTINES = [
   "opengeni_private.subscription_core_refresh_write_allowed(text,uuid,uuid,uuid)",
   "opengeni_private.begin_subscription_core_refresh(text,uuid,uuid,uuid,uuid,text,text,uuid,text,bigint)",
   "opengeni_private.persist_subscription_core_refresh(text,uuid,uuid,uuid,uuid,uuid,bigint,text,timestamptz,timestamptz)",
+  "opengeni_subscription_internal.set_subscription_refresh_row_access(text,uuid,uuid,uuid,boolean)",
+  "opengeni_subscription_internal.await_subscription_refresh_lease(text,uuid,uuid,uuid)",
+  "opengeni_subscription_internal.claim_subscription_refresh_lease(text,text,uuid,uuid,uuid)",
+  "opengeni_subscription_internal.resume_subscription_refresh_lease(text,uuid,uuid,uuid)",
+  "opengeni_subscription_internal.release_subscription_refresh_lease(text,uuid,uuid,uuid)",
 ] as const;
 
 async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise<T> {
@@ -239,7 +244,8 @@ async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise
   try {
     await shared!.admin.unsafe(`
       create role ${probeRole} nosuperuser nobypassrls nologin;
-      grant create, usage on schema public, opengeni_private to ${probeRole};
+      grant create, usage on schema public, opengeni_private, opengeni_subscription_internal
+        to ${probeRole};
       grant all privileges on all tables in schema public, opengeni_private to ${probeRole};
       grant all privileges on all sequences in schema public, opengeni_private to ${probeRole};
       grant execute on all functions in schema public, opengeni_private to ${probeRole};

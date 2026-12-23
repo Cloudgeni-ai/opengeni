@@ -75,6 +75,13 @@ export const SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES = [
   // auto-assignment trigger functions (triggers fire without the caller
   // holding EXECUTE).
   "apply_subscription_core_auto_assignments(text, uuid, uuid, boolean)",
+  // Migration 2162: the refresh lease, run only inside the begin, persist and
+  // fail refresh writers.
+  "set_subscription_refresh_row_access(text, uuid, uuid, uuid, boolean)",
+  "await_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "claim_subscription_refresh_lease(text, text, uuid, uuid, uuid)",
+  "resume_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "release_subscription_refresh_lease(text, uuid, uuid, uuid)",
 ] as const;
 
 /**
