@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   type AccessGrant,
@@ -13,12 +15,14 @@ import {
   createDb,
   createScheduledTask,
   createSession,
+  listScheduledTasks,
   ensureManagedAccessForUser,
   withSessionRlsActorContext,
   type AntigravityFetch,
 } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
 import {
+  type ApiRouteDeps,
   checkLimit,
   coreRoutedSubscriptionFunding,
   createValidatedScheduledTask,
@@ -31,6 +35,7 @@ import {
 } from "@opengeni/core";
 import { projectWorkspaceModelCatalog } from "../src/model-catalog";
 import { createApp } from "../src/app";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { Hono } from "hono";
 import { registerAntigravityRoutes } from "../src/routes/antigravity";
 
@@ -515,6 +520,80 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     await expect(save(sharedWorkspaceId, model)).rejects.toMatchObject(refused);
     // The same for an agent, whose tool answers with this message.
     await expect(save(sharedWorkspaceId, model, "first_party_mcp")).rejects.toMatchObject(refused);
+    const agentChat = await createSession(client!.db, {
+      accountId,
+      workspaceId: sharedWorkspaceId,
+      subjectId,
+      initialMessage: "Work",
+      resources: [],
+      metadata: {},
+      model: settings.openaiModel,
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const server = buildOpenGeniMcpServer(
+      {
+        settings,
+        db: client!.db,
+        bus: new MemoryEventBus(),
+        workflowClient: { syncScheduledTask: async () => undefined },
+        objectStorage: null,
+      } as unknown as ApiRouteDeps,
+      {
+        ...grantFor(sharedWorkspaceId),
+        permissions: ["scheduled_tasks:manage", "sessions:control"],
+        metadata: { sessionId: agentChat.id, firstPartyMcpTools: ["scheduled_tasks_create"] },
+      },
+    );
+    const agent = new Client({ name: "antigravity-routes-test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await agent.connect(clientTransport);
+    const agentSaves = (name: string, taskModel?: string) =>
+      agent.callTool({
+        name: "scheduled_tasks_create",
+        arguments: {
+          name,
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          agentConfig: { prompt: "Check in", ...(taskModel ? { model: taskModel } : {}) },
+        },
+      });
+    try {
+      // The successful answer is the ordinary receipt, unchanged.
+      const saved = await agentSaves("Saved by an agent");
+      const [receipt] = (saved.content as Array<{ text: string }>).map(({ text }) =>
+        JSON.parse(text),
+      );
+      expect(saved.isError).toBeUndefined();
+      expect(receipt).toEqual({
+        receiptVersion: "mcp-mutation-receipt.v1",
+        operation: "scheduled_tasks_create",
+        committed: true,
+        outcome: "created",
+        changed: true,
+        resource: {
+          type: "scheduled_task",
+          id: expect.any(String),
+          version: expect.any(String),
+          state: "active",
+        },
+        timestamp: expect.any(String),
+        idempotency: { status: "not_supported" },
+        warnings: [],
+        nextAction: { tool: "scheduled_tasks_get", arguments: { id: receipt.resource.id } },
+      });
+      expect(await agentSaves("Refused for an agent", model)).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: refused.message }],
+      });
+      expect(
+        (await listScheduledTasks(client!.db, sharedWorkspaceId)).map((task) => task.name),
+      ).not.toContain("Refused for an agent");
+    } finally {
+      await Promise.all([agent.close(), server.close()]);
+    }
     // Saved before this check existed.
     const unusable = await scheduledTask(sharedWorkspaceId, model);
     const usable = await save(sharedWorkspaceId);
