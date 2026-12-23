@@ -293,6 +293,7 @@ export function nativePushData(payload: NativePushPayload) {
       : {}),
     ...(payload.eventType ? { eventType: payload.eventType } : {}),
     ...(payload.sequence ? { sequence: payload.sequence } : {}),
+    ...(payload.cardId ? { cardId: payload.cardId } : {}),
     ...(payload.callId ? { callId: payload.callId } : {}),
     ...(payload.ringUntil ? { ringUntil: payload.ringUntil } : {}),
   };

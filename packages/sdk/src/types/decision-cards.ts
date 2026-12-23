@@ -1,0 +1,114 @@
+// A person's decision cards: what agents need them for, as one ordered stack
+// across their workspaces. Answering a card sends its chat an ordinary message.
+
+export type DecisionCardKind = "decision" | "fyi";
+/**
+ * `waiting` needs the person, `away` returns at `awayUntil`, `with_agent` is
+ * answered and being worked on, `done` is answered and the agent's turn on it
+ * has ended, `withdrawn` was taken back by the agent.
+ */
+export type DecisionCardState = "waiting" | "away" | "with_agent" | "done" | "withdrawn";
+export type DecisionCardAnswerKind = "yes" | "no" | "choice" | "words" | "seen";
+
+/** A picture on a card: a file of the workspace, and what it shows. */
+export type DecisionCardPicture = { fileId: string; shows: string };
+
+export type DecisionCardChoice = {
+  id: string;
+  label: string;
+  note?: string | undefined;
+  picture?: DecisionCardPicture | undefined;
+};
+
+export type DecisionCardAnswer = {
+  id: string;
+  /** The card revision it answered. */
+  revision: number;
+  by: { subjectId: string; label: string };
+  /** The chat whose agent answered for them; null when they answered themselves. */
+  agentSessionId: string | null;
+  answer: DecisionCardAnswerKind;
+  choiceId: string | null;
+  /** The words the agent got. */
+  said: string;
+  createdAt: string;
+};
+
+export type DecisionCard = {
+  id: string;
+  workspaceId: string;
+  sessionId: string;
+  sessionTitle: string | null;
+  kind: DecisionCardKind;
+  title: string;
+  /** What the person must know to decide (short Markdown). */
+  body: string;
+  /** What happens, and when, if nobody answers. Every decision has one. */
+  ifYouWait: string | null;
+  /** What the agent would pick, and what it costs. */
+  suggestion: { pick: string; downside?: string | undefined } | null;
+  facts: Array<{ label: string; value: string }>;
+  /** The exact text that goes out on a yes, such as an email. */
+  draft: { to?: string | undefined; subject?: string | undefined; text: string } | null;
+  pictures: DecisionCardPicture[];
+  choices: DecisionCardChoice[];
+  suggestedChoiceId: string | null;
+  link: { url: string; label: string } | null;
+  yesLabel: string;
+  noLabel: string | null;
+  /** What changed since the person's last answer, on a card that came back. */
+  changed: string | null;
+  /** After this, an answer comes too late. */
+  decideBy: string | null;
+  state: DecisionCardState;
+  /** Send it back with an answer: a card that changed since is not answered. */
+  revision: number;
+  awayUntil: string | null;
+  /** Whether the agent's turn on the latest answer failed. */
+  failed: boolean;
+  /** Every answer so far, oldest first. */
+  answers: DecisionCardAnswer[];
+  /** The chat event that posted or last updated it. */
+  eventSequence: number | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ListDecisionCardsResponse = {
+  /** Whether any workspace the person can read has decision cards turned on. */
+  enabled: boolean;
+  /** Waiting cards first, in the person's order, then the rest, newest first. */
+  cards: DecisionCard[];
+};
+
+export type AnswerDecisionCardRequest = {
+  /** Made once per answer; sending it again with the same id changes nothing. */
+  answerId: string;
+  /** The revision the person saw. */
+  revision: number;
+  answer: DecisionCardAnswerKind;
+  /** With `choice`, and only then. */
+  choiceId?: string | undefined;
+  /** What the person wrote or said: required for `words`, optional with any button. */
+  text?: string | undefined;
+  dictationRecordingIds?: string[] | undefined;
+  timeZone?: string | undefined;
+};
+
+export type UpdateDecisionCardRequest = {
+  /** Away until then; null brings it back now. */
+  awayUntil?: string | null | undefined;
+  /** Where it goes in the person's stack; the others are named by card id. */
+  place?: "top" | "bottom" | { before: string } | { after: string } | undefined;
+};
+
+/** The body of a 409: the card as it is now. */
+export type DecisionCardConflict = {
+  reason: "answered" | "changed" | "withdrawn";
+  card: DecisionCard;
+};
+
+export type DecisionCardSettings = {
+  /** The chat whose agent may see and order every card; null when nobody does. */
+  keeper: { workspaceId: string; sessionId: string } | null;
+};

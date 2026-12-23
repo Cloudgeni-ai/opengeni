@@ -160,6 +160,7 @@ import { registerFeedbackRoutes } from "./routes/feedback";
 import { registerFileRoutes } from "./routes/files";
 import { registerGitHubRoutes } from "./routes/github";
 import { registerImageProxyRoutes } from "./routes/image-proxy";
+import { registerDecisionCardRoutes } from "./routes/decision-cards";
 import { registerInboxRoutes } from "./routes/inbox";
 import { registerInsightsRoutes } from "./routes/insights";
 import { registerInsightsUsageRoutes } from "./routes/insights-usage";
@@ -1146,6 +1147,7 @@ export function createAppComposition(
   // they register before the session module's fail-closed middleware, which
   // only classifies the session module's own paths.
   registerInboxRoutes(app, routeDeps);
+  registerDecisionCardRoutes(app, routeDeps);
 
   registerSessionRoutes(app, routeDeps);
 

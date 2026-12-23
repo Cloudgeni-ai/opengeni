@@ -151,6 +151,8 @@ export type ClaimedNativePushDelivery = {
      * the web app.
      */
     link?: string;
+    /** The decision card it is about; a tap opens the person's stack on it. */
+    cardId?: string;
     /**
      * The thread a note belongs to, such as `schedule:<task id>` for a
      * schedule's notes (1957): its notifications replace one another on the

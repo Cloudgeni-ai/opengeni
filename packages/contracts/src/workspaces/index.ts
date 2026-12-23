@@ -44,6 +44,7 @@ export {
   resolveWorkspaceMemoryPromptMode,
   resolveWorkspaceCodexCompactionDefault,
   resolveWorkspaceAgentHumanInputEnabled,
+  resolveWorkspaceDecisionCardsEnabled,
   resolveWorkspaceVoiceInputEnabled,
   resolveWorkspaceSlackReactionSummonSettings,
   resolveWorkspaceSlackOrchestrationNoticeSettings,

@@ -61,6 +61,7 @@ const EXACT: Record<string, AgentToolMetricFamily> = {
   notification_withdraw: "session",
   inbox_tidy: "session",
   call_user: "session",
+  decision_card: "session",
   set_other_session_title: "session",
   bot_template_save: "session",
   agent_setup_plan_save: "session",

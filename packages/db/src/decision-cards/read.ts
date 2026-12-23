@@ -8,7 +8,7 @@ import {
   withWorkspaceRls,
   withWorkspaceSubjectRls,
 } from "../database";
-import { decisionCardPlaces, decisionCardSettings } from "../schema";
+import { decisionCardPlaces, decisionCardSettings, sessions, workspaces } from "../schema";
 import { anyOf } from "../sql-arrays";
 import { TURN_ADDITION_TARGET_METADATA_KEY } from "../turn-additions";
 import type { StackScope } from "./order";
@@ -157,15 +157,47 @@ async function readCards(
   return rows.map(mapCard);
 }
 
-/** One card as the current actor sees it; null when it, or its chat, is not visible. */
+/** One card as this person sees it; null when it, or its chat, is not visible to them. */
 export async function getDecisionCard(
   db: Database,
-  input: { workspaceId: string; cardId: string },
-): Promise<DecisionCardRow | null> {
-  const [card] = await withWorkspaceRls(db, input.workspaceId, (tx) =>
-    readCards(tx, input.workspaceId, { ids: [input.cardId] }),
-  );
-  return card ?? null;
+  input: { workspaceId: string; cardId: string; subjectId: string },
+): Promise<PlacedDecisionCardRow | null> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [card] = await readCards(tx, input.workspaceId, { ids: [input.cardId] });
+    if (!card) return null;
+    const [place] = await tx
+      .select({ awayUntil: decisionCardPlaces.awayUntil })
+      .from(decisionCardPlaces)
+      .where(
+        and(
+          eq(decisionCardPlaces.workspaceId, input.workspaceId),
+          eq(decisionCardPlaces.cardId, input.cardId),
+          eq(decisionCardPlaces.subjectId, input.subjectId),
+        ),
+      );
+    return { ...card, awayUntil: place?.awayUntil?.toISOString() ?? null };
+  });
+}
+
+/** Which of these people can see a chat, and whether only its owner can. */
+export async function decisionCardChatAudience(
+  db: Database,
+  input: { workspaceId: string; sessionId: string; subjectIds: readonly string[] },
+): Promise<{ private: boolean; canSee: Set<string> }> {
+  const canSee = new Set<string>();
+  let isPrivate = false;
+  for (const subjectId of new Set(input.subjectIds)) {
+    const [chat] = await withWorkspaceSubjectRls(db, input.workspaceId, subjectId, (tx) =>
+      tx
+        .select({ visibility: sessions.visibility })
+        .from(sessions)
+        .where(and(eq(sessions.workspaceId, input.workspaceId), eq(sessions.id, input.sessionId))),
+    );
+    if (!chat) continue;
+    canSee.add(subjectId);
+    isPrivate = chat.visibility === "user_private";
+  }
+  return { private: isPrivate, canSee };
 }
 
 /** Every card a chat posted, newest first. */
@@ -248,6 +280,25 @@ export async function readPlacedDecisionCards(
   return places.flatMap((place) => {
     const card = cards.get(place.cardId);
     return card ? [{ ...card, awayUntil: place.awayUntil }] : [];
+  });
+}
+
+/** The account's workspaces that have decision cards turned on. */
+export async function listWorkspacesWithDecisionCards(
+  db: Database,
+  accountId: string,
+): Promise<string[]> {
+  return await withRlsContext(db, { accountId, workspaceId: null }, async (tx) => {
+    const rows = await tx
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.accountId, accountId),
+          sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`,
+        ),
+      );
+    return rows.map((row) => row.id);
   });
 }
 

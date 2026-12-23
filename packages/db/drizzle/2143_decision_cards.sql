@@ -275,6 +275,31 @@ BEGIN
 END
 $pin$;
 
+-- Hints the person's open apps to read their stack again. It names only them,
+-- like the inbox's hint (1957), and shares its message.
+DO $hint$
+BEGIN
+  EXECUTE format($definition$
+    CREATE FUNCTION opengeni_private.decision_card_places_live_hint_v1() RETURNS trigger
+        LANGUAGE plpgsql
+        SET search_path = pg_catalog, %1$I, pg_temp
+        AS $body$DECLARE
+      changed record := CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+    BEGIN
+      PERFORM pg_notify('opengeni_session_lists', json_build_object(
+        'schema', %1$L::text, 'workspaceId', changed.workspace_id, 'sessionId', NULL,
+        'subjectId', changed.subject_id, 'all', false, 'inbox', true)::text);
+      RETURN NULL;
+    END
+    $body$
+  $definition$, current_schema());
+END
+$hint$;
+
+REVOKE ALL ON FUNCTION opengeni_private.decision_card_places_live_hint_v1() FROM PUBLIC;
+
+CREATE TRIGGER decision_card_places_live_hint AFTER INSERT OR UPDATE OR DELETE ON decision_card_places
+  FOR EACH ROW EXECUTE FUNCTION opengeni_private.decision_card_places_live_hint_v1();
 CREATE TRIGGER decision_card_alerts_enqueue_push AFTER INSERT ON decision_card_alerts
   FOR EACH ROW EXECUTE FUNCTION opengeni_private.enqueue_decision_card_push_v1();
 CREATE TRIGGER decision_card_alerts_drop_push AFTER DELETE ON decision_card_alerts

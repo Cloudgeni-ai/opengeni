@@ -1,5 +1,5 @@
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
-import type { AccessGrant } from "@opengeni/contracts";
+import { type AccessGrant, resolveWorkspaceDecisionCardsEnabled } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
   type AppDependencies,
@@ -305,6 +305,9 @@ export function registerWorkspaceMcpRoute(
           drain: serverDrainSignal(c),
           slackBotAvailable,
           setupChat,
+          decisionCards:
+            sessionFacts?.worker === false &&
+            resolveWorkspaceDecisionCardsEnabled(sessionFacts.workspaceSettings),
           organizationAuthority: authorization,
           nangoReplacedSocialProviders: nangoReplacedSocialProviders(
             await nangoBackendsFor(routeDeps.db, routeDeps.settings),

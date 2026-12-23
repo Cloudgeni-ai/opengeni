@@ -25,6 +25,7 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   resolveWorkspaceAgentHumanInputEnabled,
+  resolveWorkspaceDecisionCardsEnabled,
   resolveWorkspaceSessionToolDefaults,
   workspaceSettingsAllowCreditModels,
   type AgentFunctionToolName,
@@ -574,6 +575,12 @@ export function sessionEffectiveToolProjectionInput(
         })
           .firstPartyTools(selectedFirstPartyMcpTools)
           .filter((name) => name !== "set_session_title" || !needsTitle)
+          .filter(
+            (name) =>
+              name !== "decision_card" ||
+              (session.parentSessionId === null &&
+                resolveWorkspaceDecisionCardsEnabled(context.workspaceSettings)),
+          )
       : [];
   const interactionNames = new Set<string>(FIRST_PARTY_IN_PROCESS_TOOL_NAMES);
   const firstPartyModelNames = new Map<FirstPartyMcpToolName, string>();

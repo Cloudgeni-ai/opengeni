@@ -442,7 +442,13 @@ export async function sendAgentSessionMessage(
     sessionAuthorization?: SessionAuthorizationPort | null;
   } & SessionCommandPostCommitDeps,
   context: AgentSessionCommandContext,
-  input: { targetSessionId: string; text: string; idempotencyKey: string },
+  input: {
+    targetSessionId: string;
+    text: string;
+    idempotencyKey: string;
+    /** Trusted write that commits or rolls back with the message; not called for a replay. */
+    withMessage?: (tx: Database) => Promise<void>;
+  },
 ) {
   await authorizeAgentSessionCommand(deps, context, input.targetSessionId, "session.append");
   const result = await runSessionCommandPersistenceTransaction(
@@ -459,8 +465,10 @@ export async function sendAgentSessionMessage(
           actor: agentActor(context),
           operationKey: input.idempotencyKey,
           text: input.text,
-          assertFreshAdmission: (scoped) =>
-            assertFreshAgentCommandAllowance(scoped, deps, context, input.targetSessionId),
+          assertFreshAdmission: async (scoped) => {
+            await assertFreshAgentCommandAllowance(scoped, deps, context, input.targetSessionId);
+            await input.withMessage?.(scoped as unknown as Database);
+          },
           controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
         }),
     },

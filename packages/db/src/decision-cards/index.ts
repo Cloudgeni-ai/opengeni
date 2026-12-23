@@ -10,10 +10,12 @@ export {
   type DecisionCardPlaceRow,
   type DecisionCardRow,
   type PlacedDecisionCardRow,
+  decisionCardChatAudience,
   getDecisionCard,
   getDecisionCardKeeper,
   listDecisionCardPlaces,
   listSessionDecisionCards,
+  listWorkspacesWithDecisionCards,
   readPlacedDecisionCards,
   setDecisionCardKeeper,
 } from "./read";
@@ -24,6 +26,7 @@ export {
   reopenDecisionCardForRemovedTurn,
   setDecisionCardsArchivedInTransaction,
   settleDecisionCardInTransaction,
+  updateDecisionCardPlace,
   updateDecisionCardPlaceInTransaction,
   withdrawDecisionCardInTransaction,
 } from "./write";

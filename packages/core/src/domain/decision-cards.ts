@@ -1,0 +1,226 @@
+// Answering a decision card (docs/decision-cards.md). The answer is an
+// ordinary message from the person into the card's chat; the card settles in
+// that message's own transaction, so either both happen or neither does.
+import {
+  type AnswerDecisionCardRequest,
+  DecisionCard,
+  DecisionCardContent,
+  type DecisionCardConflict,
+} from "@opengeni/contracts";
+import {
+  type Database,
+  type DecisionCardAnswerRow,
+  DecisionCardConflictError,
+  DecisionCardNotFoundError,
+  type PlacedDecisionCardRow,
+  getDecisionCard,
+  readWorkspacePeople,
+  settleDecisionCardInTransaction,
+  withWorkspaceSubjectRls,
+} from "@opengeni/db";
+import { HTTPException } from "hono/http-exception";
+import type { AccessGrantAuthorization } from "../access";
+import type { AcceptSessionUserMessageDependencies } from "../dependencies";
+import { acceptSessionUserMessage } from "./sessions/accept-message";
+
+type Labels = ReadonlyMap<string, string>;
+
+/** The names of everyone who answered these cards, by subject. */
+export async function decisionCardLabels(
+  db: Database,
+  cards: readonly PlacedDecisionCardRow[],
+): Promise<Labels> {
+  const byWorkspace = new Map<string, Set<string>>();
+  for (const card of cards) {
+    const subjects = byWorkspace.get(card.workspaceId) ?? new Set<string>();
+    for (const answer of card.answers) subjects.add(answer.subjectId);
+    byWorkspace.set(card.workspaceId, subjects);
+  }
+  const labels = new Map<string, string>();
+  for (const [workspaceId, subjects] of byWorkspace) {
+    if (subjects.size === 0) continue;
+    const people = await readWorkspacePeople(db, workspaceId, [...subjects]);
+    for (const [subjectId, person] of people) {
+      if (person.name) labels.set(subjectId, person.name);
+    }
+  }
+  return labels;
+}
+
+/** A card as its person sees it in their stack. */
+export function presentDecisionCard(
+  card: PlacedDecisionCardRow,
+  labels: Labels,
+  now = Date.now(),
+): DecisionCard {
+  const away = card.awayUntil !== null && Date.parse(card.awayUntil) > now;
+  return DecisionCard.parse({
+    // Checked when it was posted; a field added since takes its default.
+    ...DecisionCardContent.parse(card.content),
+    id: card.id,
+    workspaceId: card.workspaceId,
+    sessionId: card.sessionId,
+    sessionTitle: card.sessionTitle,
+    kind: card.kind,
+    title: card.title,
+    decideBy: card.decideBy,
+    state: card.state === "waiting" && away ? "away" : card.state,
+    revision: card.revision,
+    awayUntil: away ? card.awayUntil : null,
+    failed: card.failed,
+    answers: card.answers.map((answer) => ({
+      id: answer.id,
+      revision: answer.revision,
+      by: {
+        subjectId: answer.subjectId,
+        label: labels.get(answer.subjectId) ?? "A teammate",
+      },
+      agentSessionId: answer.agentSessionId,
+      answer: answer.answer,
+      choiceId: answer.choiceId,
+      said: answer.said,
+      createdAt: answer.createdAt,
+    })),
+    eventSequence: card.eventSequence,
+    createdAt: card.createdAt,
+    updatedAt: card.updatedAt,
+  });
+}
+
+export type DecisionCardAnswerGiven = Pick<
+  AnswerDecisionCardRequest,
+  "answer" | "choiceId" | "text"
+>;
+
+/**
+ * The words the chat reads for an answer: the button the person pressed, in
+ * its own label, then anything they added. Throws when the card has no such
+ * button.
+ */
+export function decisionCardAnswerWords(
+  card: { kind: PlacedDecisionCardRow["kind"]; content: Record<string, unknown> },
+  given: DecisionCardAnswerGiven,
+): { said: string; how: string } {
+  const content = DecisionCardContent.parse(card.content);
+  const refuse = (message: string) => new HTTPException(422, { message });
+  const words = given.text?.trim() ?? "";
+  const pressed = (label: string, how: string) => ({
+    said: words ? `${label}\n\n${words}` : label,
+    how,
+  });
+  switch (given.answer) {
+    case "words":
+      return { said: words, how: "in their own words, without pressing a button" };
+    case "seen":
+      if (card.kind !== "fyi") throw refuse("A decision needs an answer");
+      return { said: words, how: "after reading it" };
+    case "choice": {
+      const choice = content.choices.find((each) => each.id === given.choiceId);
+      if (!choice) throw refuse("The card has no such choice");
+      return pressed(choice.label, `by picking the choice "${choice.id}"`);
+    }
+    case "yes":
+      if (card.kind === "fyi") throw refuse("An FYI asks nothing");
+      if (content.choices.length > 0) throw refuse("Pick one of the card's choices");
+      return pressed(content.yesLabel, `with the yes button, "${content.yesLabel}"`);
+    case "no": {
+      if (card.kind === "fyi") throw refuse("An FYI asks nothing");
+      const label = content.noLabel ?? "No";
+      return pressed(label, `with the no button, "${label}"`);
+    }
+  }
+}
+
+/** Which card a message answers, for the agent that reads it. */
+export function decisionCardAnswerContext(
+  card: { title: string; key: string },
+  how: string,
+): string {
+  return `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.`;
+}
+
+/** The refusal of an answer that came too late, for a 409. */
+export async function decisionCardConflict(
+  db: Database,
+  error: DecisionCardConflictError,
+  input: { workspaceId: string; subjectId: string },
+): Promise<DecisionCardConflict> {
+  const card = await getDecisionCard(db, { ...input, cardId: error.cardId });
+  if (!card) throw new DecisionCardNotFoundError();
+  return {
+    reason: error.reason,
+    card: presentDecisionCard(card, await decisionCardLabels(db, [card])),
+  };
+}
+
+const theAnswer = (
+  card: PlacedDecisionCardRow,
+  answerId: string,
+): DecisionCardAnswerRow | undefined => card.answers.find((answer) => answer.id === answerId);
+
+/**
+ * Answer a card as the signed-in person. Sending the same answer id again
+ * changes nothing; a card that someone answered, changed or withdrew
+ * meanwhile throws {@link DecisionCardConflictError}.
+ */
+export async function answerDecisionCard(
+  deps: AcceptSessionUserMessageDependencies,
+  authorization: AccessGrantAuthorization,
+  input: { workspaceId: string; cardId: string; request: AnswerDecisionCardRequest },
+): Promise<PlacedDecisionCardRow> {
+  const { grant } = authorization;
+  const { workspaceId, cardId, request } = input;
+  const { subjectId } = grant;
+  const read = async () => {
+    const card = await getDecisionCard(deps.db, { workspaceId, cardId, subjectId });
+    if (!card) throw new DecisionCardNotFoundError();
+    return card;
+  };
+  const card = await read();
+  if (!card.deciders.includes(subjectId)) {
+    throw new HTTPException(403, { message: "This card asks someone else" });
+  }
+  const given = theAnswer(card, request.answerId);
+  if (given) {
+    if (given.subjectId !== subjectId) throw new DecisionCardNotFoundError();
+    return card;
+  }
+  if (card.state !== "waiting") {
+    throw new DecisionCardConflictError(
+      card.state === "withdrawn" ? "withdrawn" : "answered",
+      cardId,
+    );
+  }
+  if (card.revision !== request.revision) throw new DecisionCardConflictError("changed", cardId);
+  const { said, how } = decisionCardAnswerWords(card, request);
+  const settle = (tx: Database, turnId: string | null) =>
+    settleDecisionCardInTransaction(tx, {
+      accountId: card.accountId,
+      workspaceId,
+      cardId,
+      revision: request.revision,
+      answerId: request.answerId,
+      subjectId,
+      answer: request.answer,
+      choiceId: request.choiceId ?? null,
+      said,
+      turnId,
+    });
+  if (said === "") {
+    // Read, with nothing to say: the agent isn't woken for it.
+    await withWorkspaceSubjectRls(deps.db, workspaceId, subjectId, (tx) => settle(tx, null));
+    return await read();
+  }
+  await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
+    text: said,
+    modelContext: decisionCardAnswerContext(card, how),
+    clientEventId: `card-answer:${request.answerId}`,
+    // A working agent reads it at its next step; an idle one wakes.
+    delivery: "add_or_send",
+    timeZone: request.timeZone ?? null,
+    dictationRecordingIds: request.dictationRecordingIds ?? null,
+    authorization,
+    withAcceptedTurn: settle,
+  });
+  return await read();
+}

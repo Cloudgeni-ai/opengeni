@@ -1,6 +1,6 @@
 import type { DecisionCardAnswerKind, DecisionCardDraft } from "@opengeni/contracts";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
-import type { Database } from "../database";
+import { type Database, withWorkspaceSubjectRls } from "../database";
 import {
   decisionCardAlerts,
   decisionCardAnswers,
@@ -63,8 +63,11 @@ export type PostDecisionCardInput = DecisionCardScope & {
   draft: DecisionCardDraft;
   /** Who may answer. Each of them can see the chat (checked by the caller). */
   deciders: readonly string[];
-  /** Omitted: a new card goes to the bottom, a card that returns to the top, any other stays. */
-  placement?: DecisionCardPlacement | undefined;
+  /**
+   * Where it goes in one decider's stack. In the others, and when omitted, a
+   * new card goes to the bottom, a card that returns to the top, any other stays.
+   */
+  placement?: { subjectId: string; place: DecisionCardPlacement } | undefined;
   /** The revision an update replaces; null posts a new card. */
   replaces: number | null;
   eventSequence: number;
@@ -128,16 +131,23 @@ export async function postDecisionCardInTransaction(
       .select()
       .from(decisionCardPlaces)
       .where(and(placesOf(input, input.cardId), eq(decisionCardPlaces.subjectId, subjectId)));
-    const stays =
-      standing?.open === true && standing.kind === kind && input.placement === undefined;
+    const asked = input.placement?.subjectId === subjectId ? input.placement.place : undefined;
+    const stays = standing?.open === true && standing.kind === kind && asked === undefined;
     const away = standing?.awayUntil && standing.awayUntil > now ? standing.awayUntil : null;
     // Only the person brings back what they put away; it alerts them then.
     if (away) await alertReturn(tx, input, { ...input, title, content }, subjectId, away);
-    if (stays) continue;
+    if (stays) {
+      // Its text changed: the person's open apps read it again.
+      await tx
+        .update(decisionCardPlaces)
+        .set({ updatedAt: now })
+        .where(and(placesOf(input, input.cardId), eq(decisionCardPlaces.subjectId, subjectId)));
+      continue;
+    }
     const chosen = await choosePlace(tx, stack, {
       cardId: input.cardId,
       kind,
-      placement: input.placement ?? (standing ? "top" : "bottom"),
+      placement: asked ?? (standing ? "top" : "bottom"),
       now,
     });
     const row = { kind, open: true, place: chosen.place, awayUntil: away, updatedAt: now };
@@ -375,6 +385,16 @@ export async function updateDecisionCardPlaceInTransaction(
   if (awayUntil && awayUntil > now) {
     await alertReturn(tx, input, { ...card, cardId: card.id }, input.subjectId, awayUntil);
   }
+}
+
+/** {@link updateDecisionCardPlaceInTransaction} as the person whose stack it is. */
+export async function updateDecisionCardPlace(
+  db: Database,
+  input: Parameters<typeof updateDecisionCardPlaceInTransaction>[1],
+): Promise<void> {
+  await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, (tx) =>
+    updateDecisionCardPlaceInTransaction(tx, input),
+  );
 }
 
 /** Archiving a chat takes its cards out of every stack; restoring it brings the waiting ones back. */
