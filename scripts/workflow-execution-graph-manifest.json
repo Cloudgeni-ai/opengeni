@@ -102,7 +102,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "e4f5a79148a13d98083948ae819961f5e41830d24df771f2ef0b28d5422ffcfd"
+      "sha256": "3fab315cbf0eb3fb58607e3eb7f0933c5066cf07da11d97b4cd74053457934cc"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1740,6 +1740,12 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "fast",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "35cadd7168d3251bbc6af70f4dafba6f8055ef1f4c481406f403be3173f6dcc4"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "fast",
       "step": "Fast lint gate",
       "sha256": "d5782d2936c1af91b374c32dba950ef4ccae16fa4fbcf9f1c2692e0d3d1b142a"
     },
@@ -1754,12 +1760,6 @@
       "job": "fast",
       "step": "Production web bundle",
       "sha256": "11b8c13b9215987440f470881e73ddb9dc715efacf6ea3ca843169472ca98b2a"
-    },
-    {
-      "workflow": ".github/workflows/pr-ci.yml",
-      "job": "fast",
-      "step": "Restore old file contents for a head that cannot fetch them",
-      "sha256": "38abfd12123f39729158a3770f3d0c4e534a6d86b22d5de1c79a5744085ece6e"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
@@ -1782,14 +1782,14 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
-      "step": "Plan all affected files",
-      "sha256": "e8660efb3e02d939e0ed980a16f9445058a77590fdbc41230865ceb332920ff9"
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "b248a4b4f482725874124cbb7d7f844ebc44f6de704b79a9d7672e91c589e304"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
-      "step": "Restore old file contents for a head that cannot fetch them",
-      "sha256": "b7c620a9e466cfdc41b67aad05241e480f5d24a2494d0924ad360e73f9843623"
+      "step": "Plan all affected files",
+      "sha256": "e8660efb3e02d939e0ed980a16f9445058a77590fdbc41230865ceb332920ff9"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
@@ -1812,14 +1812,14 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "shared",
-      "step": "Install dependencies",
-      "sha256": "13d190766d86b0afb5e41c8e03b9ff7e8c5ab49f435c610b3c245f47b4f45e52"
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "a2b451c1b1cc8cb29b85baa6162ed1eb45e4295c1170d94e1dcb0ee900da0c4c"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "shared",
-      "step": "Restore old file contents for a head that cannot fetch them",
-      "sha256": "756c46914e760b4ca783bde1acd840e56b8acedc04ae97809db2537c139769a4"
+      "step": "Install dependencies",
+      "sha256": "13d190766d86b0afb5e41c8e03b9ff7e8c5ab49f435c610b3c245f47b4f45e52"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",

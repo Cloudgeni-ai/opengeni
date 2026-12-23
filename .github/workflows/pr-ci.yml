@@ -58,22 +58,16 @@ jobs:
           filter: blob:none
           persist-credentials: false
       # A head without git-blobs.ts reads old contents one at a time and may
-      # select less when a read fails, so it gets all of them, or fails here.
-      - name: Restore old file contents for a head that cannot fetch them
+      # select less when a read fails, so it gets the ordinary full checkout.
+      - name: Discard filtered history for a head that cannot fetch old contents
         if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config --unset-all remote.origin.partialclonefilter || true
-          for attempt in 1 2 3; do
-            if timeout --kill-after=10s 120s git fetch --quiet --refetch --no-tags --no-auto-maintenance --no-recurse-submodules origin \
-              '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' "$(git rev-parse HEAD)"; then
-              exit 0
-            fi
-            echo "::warning::Old file contents fetch attempt $attempt failed or stalled"
-          done
-          echo "::error::Could not restore old file contents"
-          exit 1
+        run: rm -rf .git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
@@ -161,22 +155,16 @@ jobs:
           filter: blob:none
           persist-credentials: false
       # A head without git-blobs.ts reads old contents one at a time and may
-      # select less when a read fails, so it gets all of them, or fails here.
-      - name: Restore old file contents for a head that cannot fetch them
+      # select less when a read fails, so it gets the ordinary full checkout.
+      - name: Discard filtered history for a head that cannot fetch old contents
         if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config --unset-all remote.origin.partialclonefilter || true
-          for attempt in 1 2 3; do
-            if timeout --kill-after=10s 120s git fetch --quiet --refetch --no-tags --no-auto-maintenance --no-recurse-submodules origin \
-              '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' "$(git rev-parse HEAD)"; then
-              exit 0
-            fi
-            echo "::warning::Old file contents fetch attempt $attempt failed or stalled"
-          done
-          echo "::error::Could not restore old file contents"
-          exit 1
+        run: rm -rf .git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
@@ -262,22 +250,16 @@ jobs:
           filter: blob:none
           persist-credentials: false
       # A head without git-blobs.ts reads old contents one at a time and may
-      # select less when a read fails, so it gets all of them, or fails here.
-      - name: Restore old file contents for a head that cannot fetch them
+      # select less when a read fails, so it gets the ordinary full checkout.
+      - name: Discard filtered history for a head that cannot fetch old contents
         if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config --unset-all remote.origin.partialclonefilter || true
-          for attempt in 1 2 3; do
-            if timeout --kill-after=10s 120s git fetch --quiet --refetch --no-tags --no-auto-maintenance --no-recurse-submodules origin \
-              '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' "$(git rev-parse HEAD)"; then
-              exit 0
-            fi
-            echo "::warning::Old file contents fetch attempt $attempt failed or stalled"
-          done
-          echo "::error::Could not restore old file contents"
-          exit 1
+        run: rm -rf .git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
