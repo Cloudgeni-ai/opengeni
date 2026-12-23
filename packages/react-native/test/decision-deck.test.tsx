@@ -255,7 +255,10 @@ async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0][
   fixture = createDecisionCardsFixture({ scenario, pictures: { "usage-a": "a", "usage-b": "b" } });
   const environment = adapters(storage);
   mounted = await renderComponent(
-    createElement(OpenGeniReactNativeProvider, { adapters: environment }, createElement(Deck)),
+    createElement(OpenGeniReactNativeProvider, {
+      adapters: environment,
+      children: createElement(Deck),
+    }),
   );
   await flush(600);
 }

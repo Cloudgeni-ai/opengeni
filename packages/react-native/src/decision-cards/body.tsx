@@ -200,7 +200,7 @@ function Again({ card }: { card: DecisionCard }) {
 }
 
 /** "today at 14:30" on a line of its own. */
-const capital = (text: string, locale: string): string =>
+const capital = (text: string, locale: string | undefined): string =>
   text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
 
 /** Labels in one column, what they say beside them. */
