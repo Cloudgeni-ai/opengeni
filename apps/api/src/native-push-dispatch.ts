@@ -444,7 +444,10 @@ export function createApnsSender(input: {
   keyId: string;
   teamId: string;
   privateKey: string;
+  /** Opens the connection to an APNs origin; tests point it at their own server. */
+  connect?: (authority: string) => ClientHttp2Session;
 }): NativePushSender {
+  const open = input.connect ?? ((authority: string) => connect(authority));
   const key = pem(input.privateKey);
   let token: { value: string; issuedAt: number } | null = null;
   const sessions = new Map<string, ClientHttp2Session>();
@@ -465,12 +468,26 @@ export function createApnsSender(input: {
     }
     return token.value;
   };
+  // Only while it is still the current one: a later connection stays.
+  const forget = (host: string, stale: ClientHttp2Session) => {
+    if (sessions.get(host) === stale) sessions.delete(host);
+  };
+  /**
+   * Stop using a connection that didn't answer in time: it may be dead without
+   * either side having noticed, and it would then time out every later push.
+   * Sends already on it get their own time to finish before it is torn down.
+   */
+  const retire = (host: string, stale: ClientHttp2Session) => {
+    forget(host, stale);
+    stale.close();
+    setTimeout(() => stale.destroy(), PROVIDER_REQUEST_MS).unref();
+  };
   const session = (host: string) => {
     const existing = sessions.get(host);
     if (existing && !existing.closed && !existing.destroyed) return existing;
-    const created = connect(`https://${host}`);
-    created.on("error", () => sessions.delete(host));
-    created.on("close", () => sessions.delete(host));
+    const created = open(`https://${host}`);
+    created.on("error", () => forget(host, created));
+    created.on("close", () => forget(host, created));
     sessions.set(host, created);
     return created;
   };
@@ -531,11 +548,18 @@ export function createApnsSender(input: {
     const stepMs = nativePushStepMs(options?.deadline);
     if (stepMs <= 0) return LEASE_ENDED;
     return await new Promise<NativePushSendResult>((resolve) => {
-      const request = session(host).request(requestHeaders);
+      const connection = session(host);
+      const request = connection.request(requestHeaders);
       let status = 0;
       let text = "";
-      // A hard limit, not an idle one: the send ends within its lease.
-      const limit = setTimeout(() => request.close(), stepMs);
+      // A hard limit, not an idle one: the send ends within its lease. It
+      // settles here because a request on a connection that never opened
+      // reports neither an error nor its close.
+      const limit = setTimeout(() => {
+        resolve({ outcome: "retry", error: `APNs did not answer within ${stepMs} ms` });
+        request.close();
+        retire(host, connection);
+      }, stepMs);
       request.on("close", () => clearTimeout(limit));
       request.on("response", (headers) => {
         status = Number(headers[":status"] ?? 0);
