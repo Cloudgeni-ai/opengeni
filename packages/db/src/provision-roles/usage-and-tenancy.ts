@@ -71,14 +71,17 @@ export function usageAndTenancyGrants({ role, schema }: AppRoleTarget): string {
     -- The migration grants this to roles that already exist; converge it for
     -- roles provisioned after it.
     IF to_regclass('opengeni_private.signup_heedeo_mode_revisions') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON TABLE opengeni_private.signup_heedeo_mode_revisions FROM %I', ${literal(role)});
       EXECUTE format('GRANT SELECT ON TABLE opengeni_private.signup_heedeo_mode_revisions TO %I', ${literal(role)});
     END IF;
     IF to_regclass('opengeni_private.signup_heedeo_evaluations') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON TABLE opengeni_private.signup_heedeo_evaluations FROM %I', ${literal(role)});
       EXECUTE format('GRANT INSERT, DELETE ON TABLE opengeni_private.signup_heedeo_evaluations TO %I', ${literal(role)});
     END IF;
     -- Migration 1740's farm signals: a changed schedule or model connection
     -- clears its own organization's evaluation stamp (account-scoped RLS).
     IF to_regclass('opengeni_private.farm_signal_evaluations') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON TABLE opengeni_private.farm_signal_evaluations FROM %I', ${literal(role)});
       EXECUTE format('GRANT SELECT, DELETE ON TABLE opengeni_private.farm_signal_evaluations TO %I', ${literal(role)});
     END IF;
     -- Migration 0300's tenancy backfill ledger seam has the same shape: its
@@ -153,13 +156,17 @@ export function usageAndTenancyGrants({ role, schema }: AppRoleTarget): string {
       );
     END IF;
     -- Migration 0340's bounded connection convergence and repaired parity
-    -- seams also live in the data schema. Converge their exact grants for the
-    -- supported migrate-then-provision order.
+    -- seams, the inventory and the membership backfill's two readers also live
+    -- in the data schema. Converge their exact grants for the supported
+    -- migrate-then-provision order.
     FOREACH routine_signature IN ARRAY ARRAY[
       'classify_organization_connection_authority(uuid,text)',
       'backfill_organization_connection_authority(uuid,integer,boolean)',
       'inspect_organization_connection_authority_convergence(uuid,integer,uuid)',
-      'check_organization_tenancy_parity(uuid,integer,integer)'
+      'check_organization_tenancy_parity(uuid,integer,integer)',
+      'inventory_organization_tenancy(uuid)',
+      'list_organization_membership_backfill_anchors(uuid,text[])',
+      'list_organization_memberships_without_personal_workspace(uuid,integer,text)'
     ] LOOP
       IF to_regprocedure(format('%I.%s', ${literal(schema)}, routine_signature))
         IS NOT NULL
