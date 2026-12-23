@@ -6497,7 +6497,8 @@ stream volume advances neither. A batch containing only raw message, reasoning,
 sandbox-command-output, or PTY
 deltas advances `last_sequence` but does not advance `updated_at` or
 `activity_xid`. The same holds for infrastructure diagnostics
-(`SESSION_ACTIVITY_NEUTRAL_EVENT_TYPES`, migration 0904): sandbox box
+(the list in the trigger function
+`advance_session_event_cursors_for_inserted_events`, last changed in migration 1878): sandbox box
 created/terminated/snapshot, env drift, route reconciliation, workspace
 capture announcements, and machine recovery/restore/restart notices. The idle
 reaper's `sandbox.box.terminated` fan-out therefore no longer makes every chat
