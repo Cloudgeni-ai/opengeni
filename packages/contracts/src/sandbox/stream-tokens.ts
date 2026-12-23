@@ -8,6 +8,60 @@ import {
 } from "../access/signed-payload-encoding";
 import { defineSchema } from "../define-schema";
 
+// --- Token kind ---
+//
+// Every scoped token names its kind INSIDE the signed payload. The prefix sits
+// outside the signature, so it only selects a verifier; the signed `kind` is what
+// proves which token this is. The Rust relay enforces the same rule
+// (agent/crates/opengeni-relay/src/token.rs).
+//
+// `kind` belongs to the envelope, not to the claim schemas: the signer always
+// writes it and the verifiers check it before parsing the claims.
+const STREAM_TOKEN_KIND = "stream-viewer";
+const RELAY_TOKEN_KIND = "relay-producer";
+
+async function signScopedToken(
+  secret: string,
+  prefix: string,
+  kind: string,
+  claims: Record<string, unknown>,
+): Promise<string> {
+  const encodedPayload = base64UrlEncode(JSON.stringify({ ...claims, kind }));
+  const signature = await hmacSha256Base64Url(secret, encodedPayload);
+  return `${prefix}${encodedPayload}.${signature}`;
+}
+
+/** The authentic payload object of a scoped token, or null. Kind, claims and
+ *  expiry are the caller's to check. */
+async function openScopedToken(
+  secret: string,
+  token: string,
+  prefix: string,
+): Promise<Record<string, unknown> | null> {
+  if (!token.startsWith(prefix)) {
+    return null;
+  }
+  const withoutPrefix = token.slice(prefix.length);
+  const dot = withoutPrefix.lastIndexOf(".");
+  if (dot <= 0) {
+    return null;
+  }
+  const encodedPayload = withoutPrefix.slice(0, dot);
+  const signature = withoutPrefix.slice(dot + 1);
+  const expected = await hmacSha256Base64Url(secret, encodedPayload);
+  if (!constantTimeEqual(signature, expected)) {
+    return null;
+  }
+  try {
+    const decoded: unknown = JSON.parse(base64UrlDecode(encodedPayload));
+    return typeof decoded === "object" && decoded !== null && !Array.isArray(decoded)
+      ? (decoded as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 // --- Scoped data-plane stream token (sandbox contract §C.3 / crosscut PART 1.3) ---
 //
 // REUSES the existing HMAC envelope (sign/verifyDelegatedAccessToken's
@@ -67,15 +121,18 @@ export async function signStreamToken(
   secret: string,
   payload: StreamTokenPayload,
 ): Promise<string> {
-  const encodedPayload = base64UrlEncode(JSON.stringify(StreamTokenPayload.parse(payload)));
-  const signature = await hmacSha256Base64Url(secret, encodedPayload);
-  return `ogs_${encodedPayload}.${signature}`;
+  return await signScopedToken(
+    secret,
+    "ogs_",
+    STREAM_TOKEN_KIND,
+    StreamTokenPayload.parse(payload),
+  );
 }
 
 /**
  * Verify a stream token: rejects (returns null) on a bad prefix, malformed
- * envelope, bad HMAC signature (constant-time), schema-invalid claims, or an
- * expired token (`exp < now`). Mirrors verifyDelegatedAccessToken exactly.
+ * envelope, bad HMAC signature (constant-time), schema-invalid claims, a
+ * payload signed as another kind, or an expired token (`exp < now`).
  *
  * The epoch fence (claim.leaseEpoch vs the LIVE lease epoch) and the
  * workspace/session scope are checked by the CALLER at use against the live
@@ -87,24 +144,10 @@ export async function verifyStreamToken(
   token: string,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<StreamTokenPayload | null> {
-  if (!token.startsWith("ogs_")) {
-    return null;
-  }
-  const withoutPrefix = token.slice("ogs_".length);
-  const dot = withoutPrefix.lastIndexOf(".");
-  if (dot <= 0) {
-    return null;
-  }
-  const encodedPayload = withoutPrefix.slice(0, dot);
-  const signature = withoutPrefix.slice(dot + 1);
-  const expected = await hmacSha256Base64Url(secret, encodedPayload);
-  if (!constantTimeEqual(signature, expected)) {
-    return null;
-  }
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(base64UrlDecode(encodedPayload));
-  } catch {
+  const decoded = await openScopedToken(secret, token, "ogs_");
+  // A token signed before kinds were added has no `kind`; its viewer claims, all
+  // required by the schema below, identify it.
+  if (!decoded || (decoded.kind !== undefined && decoded.kind !== STREAM_TOKEN_KIND)) {
     return null;
   }
   const payload = StreamTokenPayload.safeParse(decoded);
@@ -124,7 +167,7 @@ export async function verifyStreamToken(
 //
 // REUSES the EXACT SAME HMAC envelope as the `ogs_`/`ogd_`/`oge_` tokens
 // (base64Url JSON payload + hmacSha256Base64Url) — NOT a second crypto — with a
-// distinct `ogr_` prefix so it can never be confused with the others. The claim
+// distinct `ogr_` prefix and its own signed `kind`. The claim
 // set binds (workspaceId, agentId): the relay reads the channel-key's ws+agent
 // from the StreamOpen and asserts the producer token claims the SAME pair, so a
 // producer token for workspace A can never register a channel for workspace B.
@@ -152,14 +195,30 @@ export const RelayTokenPayload = /* @__PURE__ */ defineSchema(() =>
 export type RelayTokenPayload = z.infer<typeof RelayTokenPayload>;
 
 export async function signRelayToken(secret: string, payload: RelayTokenPayload): Promise<string> {
-  const encodedPayload = base64UrlEncode(JSON.stringify(RelayTokenPayload.parse(payload)));
-  const signature = await hmacSha256Base64Url(secret, encodedPayload);
-  return `ogr_${encodedPayload}.${signature}`;
+  return await signScopedToken(secret, "ogr_", RELAY_TOKEN_KIND, RelayTokenPayload.parse(payload));
+}
+
+/** Producer tokens signed before kinds were added stay valid until they expire
+ *  (up to 30 days). They carried exactly these claims, and no other token does,
+ *  so an unlabelled payload is a producer token only when its claims are exactly
+ *  this set. */
+const UNLABELLED_RELAY_TOKEN_CLAIMS = ["agentId", "exp", "workspaceId"];
+
+function isRelayTokenKind(payload: Record<string, unknown>): boolean {
+  if (payload.kind !== undefined) {
+    return payload.kind === RELAY_TOKEN_KIND;
+  }
+  const names = Object.keys(payload).sort();
+  return (
+    names.length === UNLABELLED_RELAY_TOKEN_CLAIMS.length &&
+    names.every((name, index) => name === UNLABELLED_RELAY_TOKEN_CLAIMS[index])
+  );
 }
 
 /**
  * Verify a relay producer token: rejects (returns null) on a bad prefix, malformed
- * envelope, bad HMAC signature (constant-time), schema-invalid claims, or expiry.
+ * envelope, bad HMAC signature (constant-time), schema-invalid claims,
+ * a payload not signed as a producer token, or expiry.
  * Mirrors verifyStreamToken exactly. The relay (Rust) re-implements this verify;
  * the TS verify here proves the format for the cross-stack fixture + any TS caller.
  *
@@ -171,24 +230,8 @@ export async function verifyRelayToken(
   token: string,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<RelayTokenPayload | null> {
-  if (!token.startsWith("ogr_")) {
-    return null;
-  }
-  const withoutPrefix = token.slice("ogr_".length);
-  const dot = withoutPrefix.lastIndexOf(".");
-  if (dot <= 0) {
-    return null;
-  }
-  const encodedPayload = withoutPrefix.slice(0, dot);
-  const signature = withoutPrefix.slice(dot + 1);
-  const expected = await hmacSha256Base64Url(secret, encodedPayload);
-  if (!constantTimeEqual(signature, expected)) {
-    return null;
-  }
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(base64UrlDecode(encodedPayload));
-  } catch {
+  const decoded = await openScopedToken(secret, token, "ogr_");
+  if (!decoded || !isRelayTokenKind(decoded)) {
     return null;
   }
   const payload = RelayTokenPayload.safeParse(decoded);

@@ -38,6 +38,83 @@ export function claimVitePreloadRecovery(
 }
 
 /**
+ * How long after `beforeunload` a failed load still counts as the navigation's
+ * doing. The browser cuts loads off as the navigation starts, so this only
+ * covers a busy main thread; a navigation that ends up staying (a download)
+ * gets the usual recovery back soon.
+ */
+const LEAVING_MS = 2_000;
+
+/** Put in front of a cut-off load's message; see `markCutOff`. */
+const CUT_OFF_PREFIX = "Cut off while leaving the page: ";
+
+/**
+ * TanStack Router's lazy pages reload the document themselves when an error's
+ * message starts with a browser's failed-import text. Vite rethrows this same
+ * error to them, so give it another beginning. `isChunkLoadError` looks
+ * anywhere in the message and still recognises it.
+ */
+function markCutOff(error: unknown): void {
+  if (!(error instanceof Error) || error.message.startsWith(CUT_OFF_PREFIX)) return;
+  try {
+    error.message = CUT_OFF_PREFIX + error.message;
+  } catch {
+    // A read-only message: the router may still reload.
+  }
+}
+
+/**
+ * Firefox and Safari cut off lazy imports and stylesheets that are still
+ * loading the moment the page starts to leave, and Vite reports each one as a
+ * failed load. Reloading for it would replace the navigation itself, so a link,
+ * a sign-in or a checkout opened while part of the page was still loading would
+ * only reload the page. Keep those failures from the listeners installed after
+ * this one, and from the router's own reload: nothing is reported and the one
+ * recovery reload is not spent.
+ *
+ * Returns whether the document is leaving, for reports made further on.
+ */
+export function installLeavingPreloadErrorFilter({
+  target,
+  now = () => performance.now(),
+}: {
+  target: PreloadRecoveryTarget;
+  now?: () => number;
+}): { leaving: () => boolean; uninstall: () => void } {
+  let leftAt: number | null = null;
+  const leaving = () => leftAt !== null && now() - leftAt < LEAVING_MS;
+  const onLeave = () => {
+    // A "Leave site?" prompt can stay open for any time and holds timers back,
+    // so the wait starts once it is answered.
+    leftAt = Infinity;
+    setTimeout(() => {
+      if (leftAt === Infinity) leftAt = now();
+    }, 0);
+  };
+  // Back from the back/forward cache.
+  const onShow = () => {
+    leftAt = null;
+  };
+  const onPreloadError: EventListener = (event) => {
+    if (!leaving()) return;
+    event.stopImmediatePropagation();
+    // Vite puts the import error on the event as `payload`.
+    markCutOff((event as Event & { payload?: unknown }).payload);
+  };
+  target.addEventListener("beforeunload", onLeave);
+  target.addEventListener("pageshow", onShow);
+  target.addEventListener("vite:preloadError", onPreloadError);
+  return {
+    leaving,
+    uninstall: () => {
+      target.removeEventListener("beforeunload", onLeave);
+      target.removeEventListener("pageshow", onShow);
+      target.removeEventListener("vite:preloadError", onPreloadError);
+    },
+  };
+}
+
+/**
  * Keep a failed idle page warm-up (`warmAppPages`) away from the chunk-load
  * report and the reload below: the person did not ask for that page, whose
  * code loads, and recovers, on its first visit (the warm-up fetches a missed

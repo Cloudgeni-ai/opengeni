@@ -105,6 +105,11 @@ import {
   incidentTelemetryPreflightDeclaration,
 } from "../incident-telemetry-preflight";
 import { retryScheduledTaskAdmission } from "../scheduled-task-admission";
+import {
+  acceptInPlaceOfWaitingRun,
+  replaceSchedulesWaitingRuns,
+  schedulesWaitingRuns,
+} from "./waiting-runs";
 import type {
   ControlActivityServices,
   DispatchScheduledTaskRunInput,
@@ -680,6 +685,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           task.agentConfig.mcpServers.map((server) => ({ id: server.id, eager: server.eager })),
         );
       }
+      let olderRunsWaitElsewhere = false;
       const deferredEvents: Array<{
         sessionId: string;
         events: Awaited<ReturnType<typeof appendSessionEvents>>;
@@ -696,7 +702,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // A run that continues a chat of the agent opens the agent's
       // repositories it lacks, read now like the event's.
       const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
-      const executeDispatch = async (dispatchDb: Database, deferPublications: boolean) => {
+      const executeDispatch = async (
+        dispatchDb: Database,
+        deferPublications: boolean,
+        mayReplaceWaitingRun = false,
+      ) => {
         const admittedRunId = crypto.randomUUID();
         // A run that continues a chat of the agent attaches the agent's
         // repositories the chat lacks inside the locked transaction that
@@ -960,7 +970,8 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // `skip` on a new chat per run: an occurrence that finds the
             // previous run's chat still working is skipped, like a busy chat;
             // one paused with its run unfinished says so, since only a person
-            // ends that.
+            // ends that. A previous run that only waits for capacity gives way
+            // to this one instead: the caller dispatches again in its place.
             const overlap =
               !run.sessionId &&
               task.runMode === "new_session_per_run" &&
@@ -971,6 +982,14 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                     runId: run.id,
                   })
                 : null;
+            if (overlap === "busy" && mayReplaceWaitingRun) {
+              const [waitingRun] = await schedulesWaitingRuns(baseService, {
+                workspaceId: task.workspaceId,
+                taskId: task.id,
+                newerRunId: run.id,
+              });
+              if (waitingRun) return { kind: "replaces_waiting_run" as const, waitingRun };
+            }
             if (overlap) {
               const error = scheduledOverlapSkipError(overlap);
               await markScheduledTaskRunSkippedIfQueued(dispatchDb, {
@@ -1509,104 +1528,136 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // Slack routing remains bound to the reusable chat; execution
             // attachments come from its accepted target snapshot.
             assertReusableSessionBindingMatches(session, task);
-            const bundled = await addSessionSystemUpdateWithSourceMutation(
-              dispatchDb,
-              {
-                accountId: task.accountId,
-                workspaceId: task.workspaceId,
-                sessionId: session.id,
-                kind: "scheduled_occurrence",
-                classification: "info",
-                sourceId: run.id,
-                dedupeKey: `scheduled-task-run:${run.id}`,
-                summary: task.agentConfig.prompt,
-                payload: await scheduledOccurrencePayloadForRun(dispatchDb, {
-                  task,
-                  run,
-                  tools: taskTools,
-                  degradedAccounts,
-                }),
-                lineage: {
-                  scheduledTaskId: task.id,
+            const waitingRuns =
+              input.triggerType === "scheduled" && !deferPublications
+                ? await schedulesWaitingRuns(baseService, {
+                    workspaceId: task.workspaceId,
+                    taskId: task.id,
+                    newerRunId: run.id,
+                    intoSessionId: session.id,
+                  })
+                : [];
+            const occurrencePayload = await scheduledOccurrencePayloadForRun(dispatchDb, {
+              task,
+              run,
+              tools: taskTools,
+              degradedAccounts,
+            });
+            const deliver = async (deliverDb: Database, waitEnded: boolean) =>
+              await addSessionSystemUpdateWithSourceMutation(
+                deliverDb,
+                {
+                  accountId: task.accountId,
+                  workspaceId: task.workspaceId,
+                  sessionId: session.id,
+                  kind: "scheduled_occurrence",
+                  classification: "info",
+                  sourceId: run.id,
+                  dedupeKey: `scheduled-task-run:${run.id}`,
+                  summary: task.agentConfig.prompt,
+                  payload: occurrencePayload,
+                  lineage: {
+                    scheduledTaskId: task.id,
+                    scheduledTaskRunId: run.id,
+                    ...(causalHumanSubjectId ? { causalHumanSubjectId } : {}),
+                    ...(taskConnectionAuthoritySubjectId
+                      ? { connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId }
+                      : {}),
+                    ...(taskXaiProviderAccountAuthoritySnapshot.scope === "user" &&
+                    task.createdBy.kind === "subject"
+                      ? { xaiAuthoritySubjectId: task.createdBy.subjectId }
+                      : {}),
+                    ...(claudeAuthoritySubjectId ? { claudeAuthoritySubjectId } : {}),
+                  },
+                  personalConnectionDelegations: taskPersonalConnectionDelegations,
+                  mcpAccountBindings: taskMcpAccountBindings,
+                  xaiProviderAccountAuthoritySnapshot: taskXaiProviderAccountAuthoritySnapshot,
+                  claudeProviderAccountAuthoritySnapshot:
+                    taskClaudeProviderAccountAuthoritySnapshot,
+                  subscriptionAuthority: taskSubscriptionAuthority,
                   scheduledTaskRunId: run.id,
-                  ...(causalHumanSubjectId ? { causalHumanSubjectId } : {}),
-                  ...(taskConnectionAuthoritySubjectId
-                    ? { connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId }
-                    : {}),
-                  ...(taskXaiProviderAccountAuthoritySnapshot.scope === "user" &&
-                  task.createdBy.kind === "subject"
-                    ? { xaiAuthoritySubjectId: task.createdBy.subjectId }
-                    : {}),
-                  ...(claudeAuthoritySubjectId ? { claudeAuthoritySubjectId } : {}),
                 },
-                personalConnectionDelegations: taskPersonalConnectionDelegations,
-                mcpAccountBindings: taskMcpAccountBindings,
-                xaiProviderAccountAuthoritySnapshot: taskXaiProviderAccountAuthoritySnapshot,
-                claudeProviderAccountAuthoritySnapshot: taskClaudeProviderAccountAuthoritySnapshot,
-                subscriptionAuthority: taskSubscriptionAuthority,
-                scheduledTaskRunId: run.id,
-              },
-              async (tx, wakeEventId, _updateId, rejectionReason) => {
-                if (!wakeEventId) {
-                  const error = scheduledSessionRejectionError(rejectionReason);
+                async (tx, wakeEventId, _updateId, rejectionReason) => {
+                  if (!wakeEventId) {
+                    const error = scheduledSessionRejectionError(rejectionReason);
+                    await settleScheduledTaskRunInTransaction(tx, {
+                      workspaceId: task.workspaceId,
+                      runId: scheduledRun.id,
+                      sessionId: session.id,
+                      triggerEventId: null,
+                      status: "skipped",
+                      error,
+                    });
+                    return;
+                  }
                   await settleScheduledTaskRunInTransaction(tx, {
                     workspaceId: task.workspaceId,
                     runId: scheduledRun.id,
                     sessionId: session.id,
-                    triggerEventId: null,
-                    status: "skipped",
-                    error,
+                    triggerEventId: wakeEventId,
+                    status: "dispatched",
                   });
-                  return;
-                }
-                await settleScheduledTaskRunInTransaction(tx, {
-                  workspaceId: task.workspaceId,
-                  runId: scheduledRun.id,
-                  sessionId: session.id,
-                  triggerEventId: wakeEventId,
-                  status: "dispatched",
-                });
-              },
-              {
-                requireIdleSession: task.overlapPolicy === "skip",
-                refusePaused: true,
-                prepareSource: async (tx, sessionId) => {
-                  const goalEvents =
-                    task.runMode === "reusable_session" && goalSpec && run.status === "queued"
-                      ? await upsertScheduledSessionGoalForRun(tx, {
-                          accountId: task.accountId,
+                },
+                {
+                  requireIdleSession: task.overlapPolicy === "skip",
+                  refusePaused: true,
+                  replaceWaitingOccurrencesOf:
+                    input.triggerType === "scheduled"
+                      ? { taskId: task.id, runId: scheduledRun.id, waitEnded }
+                      : undefined,
+                  prepareSource: async (tx, sessionId) => {
+                    const goalEvents =
+                      task.runMode === "reusable_session" &&
+                      goalSpec &&
+                      scheduledRun.status === "queued"
+                        ? await upsertScheduledSessionGoalForRun(tx, {
+                            accountId: task.accountId,
+                            workspaceId: task.workspaceId,
+                            sessionId,
+                            runId: scheduledRun.id,
+                            text: goalSpec.text,
+                            successCriteria: goalSpec.successCriteria ?? null,
+                            maxAutoContinuations: goalSpec.maxAutoContinuations ?? null,
+                            ...(goalSpec.mutationPolicy
+                              ? { mutationPolicy: goalSpec.mutationPolicy }
+                              : {}),
+                          })
+                        : [];
+                    const incidentSource = incidentPreflightRequired
+                      ? await prepareIncidentTelemetrySource({
+                          tx,
+                          settings,
+                          taskId: task.id,
                           workspaceId: task.workspaceId,
                           sessionId,
-                          runId: run.id,
-                          text: goalSpec.text,
-                          successCriteria: goalSpec.successCriteria ?? null,
-                          maxAutoContinuations: goalSpec.maxAutoContinuations ?? null,
-                          ...(goalSpec.mutationPolicy
-                            ? { mutationPolicy: goalSpec.mutationPolicy }
-                            : {}),
+                          alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
+                          acceptedExecution,
                         })
-                      : [];
-                  const incidentSource = incidentPreflightRequired
-                    ? await prepareIncidentTelemetrySource({
-                        tx,
-                        settings,
-                        taskId: task.id,
-                        workspaceId: task.workspaceId,
-                        sessionId,
-                        alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
-                        acceptedExecution,
-                      })
-                    : undefined;
-                  return withPreparedEvents(
-                    {
-                      ...(incidentSource ?? {}),
-                      ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
-                    },
-                    await continuedChatRepositoryEvents(tx, session, run.id),
-                  );
+                      : undefined;
+                    return withPreparedEvents(
+                      {
+                        ...(incidentSource ?? {}),
+                        ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
+                      },
+                      await continuedChatRepositoryEvents(tx, session, scheduledRun.id),
+                    );
+                  },
                 },
-              },
+              );
+            // A run of this schedule still waiting for capacity here gives way
+            // to this one, which then never joins that older turn. When this one
+            // is refused the older run keeps waiting.
+            const waitingHere = waitingRuns.find((waiting) => waiting.sessionId === session.id);
+            olderRunsWaitElsewhere = waitingRuns.some(
+              (waiting) => waiting.sessionId !== session.id,
             );
+            const bundled =
+              (waitingHere
+                ? await acceptInPlaceOfWaitingRun(baseService, waitingHere, async (tx) => {
+                    const delivered = await deliver(tx, true);
+                    return delivered.added || delivered.reason === "duplicate" ? delivered : null;
+                  })
+                : null) ?? (await deliver(dispatchDb, false));
             if (
               bundled.reason === "session_cancelled" ||
               bundled.reason === "session_not_idle" ||
@@ -1696,7 +1747,33 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               { accountId: task.accountId, workspaceId: task.workspaceId },
               async (tx) => await executeDispatch(tx, true),
             )
-          : await executeDispatch(db, false);
+          : // A machine is asked whether it is online while the run is dispatched,
+            // which must not happen under the locks a replacement holds.
+            await executeDispatch(
+              db,
+              false,
+              input.triggerType === "scheduled" && !resolvedMachineTarget,
+            );
+        if (dispatchOutcome.kind === "replaces_waiting_run") {
+          // The older run gives way only when this one is dispatched as a whole.
+          // Otherwise it still holds this one back, unless it finished meanwhile.
+          const inItsPlace = await acceptInPlaceOfWaitingRun(
+            baseService,
+            dispatchOutcome.waitingRun,
+            async (tx) => {
+              deferredEvents.length = 0;
+              const outcome = await executeDispatch(tx, true);
+              if (outcome.kind === "complete") return outcome;
+              // Rolled back with everything else, so say why it failed.
+              if (outcome.kind === "blocked" && outcome.run?.status === "failed") {
+                throw new Error(outcome.run.error ?? "scheduled run failed");
+              }
+              return null;
+            },
+          );
+          if (!inItsPlace) deferredEvents.length = 0;
+          dispatchOutcome = inItsPlace ?? (await executeDispatch(db, false));
+        }
       } catch (error) {
         if (error instanceof IncidentTelemetryPreflightBlockedError) {
           return { action: "blocked", reason: error.reason };
@@ -1727,6 +1804,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         );
       }
       if (dispatchOutcome.kind === "blocked") return dispatchOutcome.result;
+      if (dispatchOutcome.kind === "replaces_waiting_run") {
+        throw new Error("scheduled run was neither dispatched nor skipped");
+      }
       const result = dispatchOutcome.result;
       if (wakeSessionWorkflow && result.workflowWakeRevision !== null) {
         await wakeSessionWorkflow({
@@ -1735,6 +1815,18 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           sessionId: result.sessionId,
           workflowId: result.workflowId,
           wakeRevision: result.workflowWakeRevision,
+        });
+      }
+      // This run has its chat now, so older ones still waiting for capacity in
+      // other chats give way to it.
+      if (
+        input.triggerType === "scheduled" &&
+        (task.runMode === "new_session_per_run" || olderRunsWaitElsewhere)
+      ) {
+        await replaceSchedulesWaitingRuns(baseService, {
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          newerRunId: dispatchOutcome.run.id,
         });
       }
       return result;

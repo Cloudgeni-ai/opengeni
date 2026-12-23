@@ -565,7 +565,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
         executionGeneration: 1,
         attemptId: input.attemptId,
         modelKey: "fixture-model",
-        skillSubjectId: null,
+        privateSubject: null,
       }),
       ...plainAgentBuildReads(),
     };

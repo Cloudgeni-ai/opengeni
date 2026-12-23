@@ -628,6 +628,7 @@ export function registerEnrollmentRoutes(app: Hono, deps: ApiRouteDeps): void {
       const result = await removeEnrollment(db, {
         accountId: grant.accountId,
         workspaceId: enrollment.workspaceId,
+        callerWorkspaceId: grant.workspaceId,
         enrollmentId,
         operationKey: idempotencyKey,
         ...(parsed.expectedUpdatedAt ? { expectedUpdatedAt: parsed.expectedUpdatedAt } : {}),

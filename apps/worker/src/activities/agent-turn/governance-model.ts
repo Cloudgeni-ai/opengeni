@@ -17,6 +17,7 @@ import {
   pinSessionPromptWorkspacePersona,
   pinHistoryPasteProjections,
   readPersonalInstructionsForPrompt,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import {
   restoreGenericDispatchHistoryItems,
@@ -112,6 +113,8 @@ export type GovernanceModelDeps = {
   session: ClaimTurnOk["session"];
   capabilitySettings: ClaimTurnOk["capabilitySettings"];
   fileAuthoritySubjectId: ClaimTurnOk["fileAuthoritySubjectId"];
+  /** Whose private things this turn's start may read; null once that person left. */
+  privateSubject: PrivateSubjectId | null;
   humanInputResume: ClaimTurnOk["humanInputResume"];
   turnExecutionPolicy: ClaimTurnOk["turnExecutionPolicy"];
   /** The claim's billing class: the accepted model is billed in Opengeni credits. */
@@ -282,15 +285,14 @@ export async function prepareGovernanceAndModel(
     listSessionSystemUpdatesForTurn(db, input.workspaceId, input.sessionId, turn.id),
   );
   // The person this turn works for (a worker's turn carries the person who
-  // started its chat) brings their own instructions; nobody else's apply. The
-  // agent's instruction tools resolve the same frozen person.
-  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
+  // started its chat) brings their own instructions while they have access to
+  // the workspace; nobody else's apply. The agent's instruction tools resolve
+  // the same person.
   const personalInstructionsRead = startedEarly(
-    personalSubjectId
+    deps.privateSubject
       ? readPersonalInstructionsForPrompt(db, {
-          accountId: input.accountId,
           workspaceId: input.workspaceId,
-          subjectId: personalSubjectId,
+          subjectId: deps.privateSubject,
         })
       : Promise.resolve(null),
   );

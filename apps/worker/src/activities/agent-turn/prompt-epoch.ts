@@ -1,5 +1,6 @@
 import {
   CURRENT_HISTORY_PROJECTION_REVISION,
+  historyProjectionRevisionAtLeast,
   skillContentVersionMap,
   skillContentVersionsText,
   type SkillContentVersion,
@@ -11,6 +12,7 @@ import {
   type Database,
   type SessionPromptEpoch,
 } from "@opengeni/db";
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import {
   extendPromptEpochTools,
   type PromptEpochPrefix,
@@ -81,6 +83,25 @@ export function promptEpochPrefixFromStored(epoch: SessionPromptEpoch): PromptEp
       : {}),
     tools: tools as PromptEpochTool[],
   };
+}
+
+/**
+ * The tool output limit replayed history keeps: the model's own.
+ *
+ * Epochs on history projection revision 1 cut every replayed output again at
+ * the default limit, also for a model with a larger one. They keep doing so
+ * until their next epoch, because the shorter copy is what they already sent.
+ * The epoch is read only for a limit where the two differ.
+ */
+export async function replayedToolOutputTruncationTokens(
+  modelLimit: number,
+  promptEpoch: Pick<PromptEpochBinding, "stored"> | undefined,
+): Promise<number> {
+  if (modelLimit <= DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS || !promptEpoch) return modelLimit;
+  const epoch = await promptEpoch.stored();
+  return epoch && !historyProjectionRevisionAtLeast(epoch.historyProjectionRevision, 2)
+    ? DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS
+    : modelLimit;
 }
 
 export function createPromptEpochBinding(input: {

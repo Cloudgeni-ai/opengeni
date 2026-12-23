@@ -28,10 +28,7 @@
  */
 
 import { SCREENSHOT_FAILURE_CARD_IMAGE_URL } from "./screenshot-error-card";
-import {
-  boundModelToolOutputItems,
-  DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-} from "@opengeni/codex";
+import { boundModelToolOutputItems } from "@opengeni/codex";
 import {
   MODEL_ATTACHMENT_CATALOG_MARKER,
   MODEL_ATTACHMENT_CATALOG_RENDERED_FIELD,
@@ -315,10 +312,15 @@ export function repairHistoryProtocolItems<T extends HistoryItem>(items: readonl
  * output bound. Keeping these operations separately callable prevents a later
  * modality projection from accidentally applying the default output limit a
  * second time.
+ *
+ * The bound is the model's own limit (`modelToolOutputTruncationTokens`) and
+ * has no default: an output is stored at the limit of the model that read it,
+ * so replaying it at any smaller limit cuts it a second time and changes what
+ * an earlier request already sent.
  */
 export function sanitizeHistoryItemsForModel<T extends HistoryItem>(
   items: readonly T[],
-  toolOutputTruncationTokens = DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+  toolOutputTruncationTokens: number,
 ): T[] {
   return boundModelToolOutputItems(repairHistoryProtocolItems(items), toolOutputTruncationTokens);
 }

@@ -29,6 +29,7 @@ import {
   withWorkspaceSubjectRls,
 } from "./database";
 import { nestedPostgresSqlState, safeDatabaseErrorFacts } from "./persistence-errors";
+import { type PrivateSubjectId, privateSubjectFromRow, privateSubjectSql } from "./private-subject";
 import * as schema from "./schema";
 
 type PreferenceRow = typeof schema.preferenceRegistryPreferences.$inferSelect;
@@ -84,6 +85,8 @@ export type PreferenceRegistryAttemptClaims = {
 
 type PreferenceRegistryAttemptAuthority = PreferenceRegistryAttemptClaims & {
   initiatingHumanSubjectId: string;
+  /** Whose personal preferences may be read; null once that person has left. */
+  privateSubject: PrivateSubjectId | null;
 };
 
 export type PreferenceRegistryScopeAuthorizer = (scope: PreferenceRegistryScope) => void;
@@ -711,12 +714,8 @@ export async function listPreferenceRegistryForAttempt(
   db: Database,
   input: PreferenceRegistryAttemptClaims & PreferenceRegistryListInput,
 ) {
-  return await withPreferenceRegistryAttemptAuthority(db, input, async (scopedDb) => {
-    return await listPreferenceRegistryScoped(
-      scopedDb,
-      input,
-      organizationSkillInAttemptReach(input.accountId, input.workspaceId),
-    );
+  return await withPreferenceRegistryAttemptAuthority(db, input, async (scopedDb, authority) => {
+    return await listPreferenceRegistryScoped(scopedDb, input, readableByAttempt(authority));
   });
 }
 
@@ -768,11 +767,11 @@ export async function getPreferenceRegistryDetailForAttempt(
   db: Database,
   input: PreferenceRegistryAttemptClaims & { preferenceId: string },
 ) {
-  return await withPreferenceRegistryAttemptAuthority(db, input, async (scopedDb) => {
+  return await withPreferenceRegistryAttemptAuthority(db, input, async (scopedDb, authority) => {
     return await getPreferenceRegistryDetailScoped(
       scopedDb,
       input.preferenceId,
-      organizationSkillInAttemptReach(input.accountId, input.workspaceId),
+      readableByAttempt(authority),
     );
   });
 }
@@ -1141,6 +1140,14 @@ export async function rejectPreferenceRegistryProposal(
   });
 }
 
+/** What an attempt may read: organization Skills that reach here, never the personal ones of someone who left. */
+function readableByAttempt(authority: PreferenceRegistryAttemptAuthority): SQL {
+  const reach = organizationSkillInAttemptReach(authority.accountId, authority.workspaceId);
+  return authority.privateSubject === null
+    ? sql`(${reach} and ${schema.preferenceRegistryPreferences.scope} <> 'user')`
+    : reach;
+}
+
 async function withPreferenceRegistryAttemptAuthority<T>(
   db: Database,
   input: PreferenceRegistryAttemptClaims,
@@ -1205,7 +1212,11 @@ async function withPreferenceRegistryAttemptAuthority<T>(
           )
         FOR SHARE OF attempt
       )
-      SELECT turn.initiating_human_subject_id
+      SELECT turn.initiating_human_subject_id, ${privateSubjectSql({
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        subjectId: sql`turn.initiating_human_subject_id`,
+      })} AS private_subject
       FROM locked_workspace workspace
       JOIN locked_session session ON true
       JOIN locked_turn turn ON true
@@ -1214,14 +1225,21 @@ async function withPreferenceRegistryAttemptAuthority<T>(
         AND workspace.id = attempt.workspace_id
         AND session.id = attempt.session_id
         AND turn.id = attempt.turn_id
-    `)) as unknown as Array<{ initiating_human_subject_id: string }>;
+    `)) as unknown as Array<{
+      initiating_human_subject_id: string;
+      private_subject: string | null;
+    }>;
     const initiatingHumanSubjectId = rows[0]?.initiating_human_subject_id;
     if (!initiatingHumanSubjectId) {
       throw new PreferenceRegistryInitiatorError(
         "Preference retrieval requires the exact current attempt, generation, and immutable human initiator",
       );
     }
-    const authority = { ...input, initiatingHumanSubjectId };
+    const authority = {
+      ...input,
+      initiatingHumanSubjectId,
+      privateSubject: privateSubjectFromRow(rows[0]?.private_subject),
+    };
     await setSubjectRlsContext(scopedDb, initiatingHumanSubjectId);
     return await fn(scopedDb, authority);
   });
@@ -1296,7 +1314,12 @@ export async function getOrCreatePreferenceRegistrySnapshot(
           snapshot.descriptor_hash AS "descriptorHash",
           snapshot.descriptors,
           snapshot.truncated,
-          snapshot.created_at AS "createdAt"
+          snapshot.created_at AS "createdAt",
+          ${privateSubjectSql({
+            accountId: claims.accountId,
+            workspaceId: claims.workspaceId,
+            subjectId: sql`snapshot.initiating_human_subject_id`,
+          })} AS "privateSubject"
         FROM preference_registry_get_or_create_snapshot(
           ${claims.accountId}::uuid,
           ${claims.workspaceId}::uuid,
@@ -1314,18 +1337,24 @@ export async function getOrCreatePreferenceRegistrySnapshot(
         executionGeneration: number;
         initiatingHumanSubjectId: string;
         descriptorHash: string;
-        descriptors: unknown;
+        descriptors: PreferenceRegistryDescriptor[];
         truncated: boolean;
         createdAt: Date | string;
+        privateSubject: string | null;
       }>;
-      const snapshot = rows[0];
-      if (!snapshot) {
+      const [row] = rows;
+      if (!row) {
         throw new PreferenceRegistryInitiatorError(
           "Preference snapshot authority conflicts with the accepted human attempt",
         );
       }
+      const { privateSubject, ...snapshot } = row;
       return PreferenceRegistrySnapshot.parse({
         ...snapshot,
+        // The stored snapshot stays as it was frozen; only what is shown changes.
+        descriptors: snapshot.descriptors.filter(
+          (descriptor) => privateSubject || descriptor.scope !== "user",
+        ),
         createdAt: iso(snapshot.createdAt),
       });
     });
@@ -1369,7 +1398,9 @@ export async function getPreferenceRegistryFullContent(
       );
     }
     const descriptor = snapshot.descriptors.find(
-      (candidate) => candidate.retrievalHandle === handle,
+      (candidate) =>
+        candidate.retrievalHandle === handle &&
+        (authority.privateSubject !== null || candidate.scope !== "user"),
     );
     if (!descriptor)
       throw new PreferenceRegistryNotFoundError(

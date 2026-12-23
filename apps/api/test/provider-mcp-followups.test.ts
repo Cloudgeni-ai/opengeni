@@ -226,6 +226,7 @@ test.each([
           { kind: "mcp", id: remote.id, optional: true, eager: true },
         ]);
         const resolver = await bindRunCredentialResolver({
+          personWhoLeft: async () => null,
           db: db.db,
           settings: runSettings,
           ...scope,
