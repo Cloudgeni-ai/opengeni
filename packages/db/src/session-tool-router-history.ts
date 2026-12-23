@@ -1,5 +1,11 @@
 import { and, eq, sql, type SQL } from "drizzle-orm";
-import { type Database, isTransactionHandle, rawRows, withRlsContext } from "./database";
+import {
+  type Database,
+  isTransactionHandle,
+  rawRows,
+  withRlsContext,
+  readInRlsContext,
+} from "./database";
 import * as schema from "./schema";
 
 /**
@@ -37,7 +43,7 @@ export async function sessionHasToolRouterHistory(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
 ): Promise<boolean> {
-  return withRlsContext(db, input, async (scopedDb) => {
+  return readInRlsContext(db, input, async (scopedDb) => {
     const rows = await toolRouterHistoryProbe(scopedDb, input);
     return rows.length > 0;
   });

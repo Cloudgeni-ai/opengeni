@@ -20,6 +20,7 @@ import {
   withRlsContext,
   withSessionRlsActorContext,
   withWorkspaceRls,
+  readInWorkspace,
 } from "./database";
 import * as schema from "./schema";
 import { checkWorkspaceAllowance } from "./usage-allowances";
@@ -80,7 +81,7 @@ export async function getWorkspaceVideoGenerationPolicy(
   db: Database,
   workspaceId: string,
 ): Promise<VideoGenerationPolicyValue> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select()
       .from(schema.workspaceVideoGenerationPolicies)

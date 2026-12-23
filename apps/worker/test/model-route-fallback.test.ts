@@ -30,6 +30,7 @@ import {
   type TurnModelRouteFallback,
 } from "../src/activities/agent-turn/model-route-fallback";
 import { runTurnStreamAttempt } from "../src/activities/agent-turn/stream-attempt";
+import { noStoredWork } from "./fixtures/early-answers";
 import { InitialModelWireDispatchClock } from "../src/activities/agent-turn/model-wire-dispatch";
 import * as independentTitle from "../src/activities/independent-session-title";
 
@@ -303,9 +304,6 @@ async function runFallbackAttempt(input: {
     spyOn(admission, "ensureRunAllowedBetweenModelCalls").mockResolvedValue(),
     spyOn(db, "nextSessionHistoryPosition").mockResolvedValue(2),
     spyOn(db, "getSandboxRecoveryDiscontinuity").mockResolvedValue(null),
-    spyOn(db, "listTurnCodemodeApprovals").mockResolvedValue([]),
-    spyOn(db, "listTurnGitHubGatewayApprovals").mockResolvedValue([]),
-    spyOn(db, "sessionTurnHasFinalReplyNudge").mockResolvedValue(false),
     spyOn(modelUsage, "processModelResponseTerminalEvent").mockImplementation(async (call) => {
       terminalCalls.push(call);
       if (input.title) {
@@ -325,6 +323,7 @@ async function runFallbackAttempt(input: {
   };
   try {
     await runTurnStreamAttempt({
+      storedWorkReads: noStoredWork(),
       input: {
         accountId: crypto.randomUUID(),
         workspaceId: crypto.randomUUID(),

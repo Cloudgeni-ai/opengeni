@@ -4,6 +4,7 @@ import type { Settings } from "@opengeni/config";
 import * as db from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../src/activities/agent-turn/agent-build";
+import { plainAgentBuildReads } from "./fixtures/early-answers";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import {
   buildOpenGeniAgent,
@@ -42,7 +43,6 @@ async function buildWorkerAgent(
       governance: input.governance,
       layout: input.layout,
     })),
-    spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
   ];
   const builtSettings: Settings[] = [];
   try {
@@ -59,6 +59,7 @@ async function buildWorkerAgent(
         trigger: { kind: "next" },
       },
       db: {} as BuildTurnAgentDeps["db"],
+      turnStartReads: plainAgentBuildReads(),
       runtime: {
         buildAgent: (settings: Settings, resources, options) => {
           builtSettings.push(settings);

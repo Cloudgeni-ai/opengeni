@@ -21,6 +21,7 @@ import {
   readActiveSessionHistory,
   readLatestSessionPromptEpoch,
   readSessionPromptEpoch,
+  readSessionPromptEpochs,
   settleSessionPromptEpoch,
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
@@ -174,20 +175,21 @@ async function fixture() {
         skillVersions: JSON.stringify(fresh.skillVersions ?? {}),
       },
     });
-  const read = (modelKey = MODEL) =>
-    readSessionPromptEpoch(client.db, {
+  // Both reads and the one that answers both at once always agree.
+  const readBoth = async (modelKey: string) => {
+    const scope = {
       accountId: grant.accountId,
       workspaceId,
       sessionId: session.id,
       modelKey,
-    });
-  const readLatest = (modelKey = MODEL) =>
-    readLatestSessionPromptEpoch(client.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      sessionId: session.id,
-      modelKey,
-    });
+    };
+    const current = await readSessionPromptEpoch(client.db, scope);
+    const latest = await readLatestSessionPromptEpoch(client.db, scope);
+    expect(await readSessionPromptEpochs(client.db, scope)).toEqual({ current, latest });
+    return { current, latest };
+  };
+  const read = async (modelKey = MODEL) => (await readBoth(modelKey)).current;
+  const readLatest = async (modelKey = MODEL) => (await readBoth(modelKey)).latest;
   const compact = (turn: Turn) =>
     applyContextCompaction(client.db, {
       ...identity(turn),

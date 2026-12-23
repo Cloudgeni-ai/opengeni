@@ -12,7 +12,7 @@ import {
 import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import { eq } from "drizzle-orm";
 
-import { type Database, setSubjectRlsContext, withRlsContext } from "./database";
+import { type Database, setSubjectRlsContext, withRlsContext, readInRlsContext } from "./database";
 import * as schema from "./schema";
 
 type Row = typeof schema.organizationModelDefaults.$inferSelect;
@@ -82,7 +82,7 @@ export async function getOrganizationModelDefaults(
   db: Database,
   accountId: string,
 ): Promise<OrganizationModelDefaults> {
-  return await withRlsContext(db, { accountId, workspaceId: null }, async (scopedDb) =>
+  return await readInRlsContext(db, { accountId, workspaceId: null }, async (scopedDb) =>
     mapRow(await readRow(scopedDb, accountId)),
   );
 }
