@@ -343,9 +343,18 @@ For `operation = 'list'` with non-empty `query` and `mode` `vector` or `hybrid`
    and never retries or falls back on its own. A page is short only at the end of the
    window, or when the exact path, or exact retrievers alone, produced it.
 
-The exact path is today's statement with two changes that do not alter results:
-the keyword predicate uses GIN (step 2b's shape), and the hybrid lateral that ranks
-keyword rows runs only for entries that matched.
+The exact path is today's statement, unchanged: every visible entry is a candidate,
+and the hybrid lateral that ranks keyword rows runs for each of them. It is not
+limited to entries the GIN index matched, because `ts_rank_cd` and `@@` disagree on
+exclusions. For the query `deploy -staging`, an entry whose text is `deploy staging`
+does not match (`@@` is false) but ranks 0.1, since `ts_rank_cd` ignores the negated
+word. Today's hybrid search returns that entry on its keyword score even at a vector
+similarity below the floor, so running the lateral only for matched entries would
+drop it, and would lower the score of such an entry above the floor. `@@` is used
+for candidate retrieval only (step 2b), on the path that `windowVersion` gates;
+there such an entry can still enter the window through the vector retriever and is
+then scored by the same lateral. Changing what the exact path scores would be a
+change to hybrid's results and would need its own gate and version.
 
 ### Vector retrieval
 
@@ -1166,6 +1175,10 @@ because the function's signature and result contract do not change.
    - **a new API with only previous-release control workers:** windows written by
      the 4c binary are deleted by a 4b control worker's sweep, and a 4a sweep on a
      database without the grant deletes nothing and reports unavailable;
+   - **the exact path scores as today for an exclusion:** an exact hybrid search for
+     `deploy -staging` over an entry whose text is `deploy staging`, with a vector
+     similarity below the floor, returns that entry with the same score as the
+     statement from before step 4;
    - a mixed vector cache during a model or dimension change (an entry with rows of
      two models, a query of one);
    - a walk that pgvector ends at `hnsw.max_scan_tuples`;
