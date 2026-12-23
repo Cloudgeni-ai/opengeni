@@ -5,12 +5,14 @@ import { ModelPreemption } from "@opengeni/runtime";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { startSteerWatch, type SteerWatch } from "../src/activities/agent-turn/steer-watch";
 import { shareSessionLiveEvents } from "../src/activities/session-live-events";
+import { RunningTurnChecks } from "../src/activities/running-turn-checks";
 
 const ids = {
   accountId: "account-steer-watch",
   workspaceId: "workspace-steer-watch",
   sessionId: "session-steer-watch",
   turnId: "turn-steer-watch",
+  attemptId: "attempt-steer-watch",
 };
 const steerRequested = [{ type: "session.control.steer_requested" }] as unknown as SessionEvent[];
 
@@ -40,6 +42,7 @@ test("a re-armed watch notices a Steer committed while it was tripped, without w
   watch = await startSteerWatch({
     db: {} as opengeniDb.Database,
     events: shareSessionLiveEvents(bus, ids.workspaceId, ids.sessionId),
+    checks: null,
     ...ids,
     onPending: (value) => yields.push(value),
   });
@@ -73,6 +76,7 @@ test("re-arming with no Steer waiting keeps the watch listening", async () => {
   watch = await startSteerWatch({
     db: {} as opengeniDb.Database,
     events: shareSessionLiveEvents(bus, ids.workspaceId, ids.sessionId),
+    checks: null,
     ...ids,
     onPending: () => {},
   });
@@ -97,6 +101,7 @@ test("a Steer whose live event was dropped is noticed when the bus recovers", as
   watch = await startSteerWatch({
     db: {} as opengeniDb.Database,
     events: shareSessionLiveEvents(bus, ids.workspaceId, ids.sessionId),
+    checks: null,
     ...ids,
     onPending: () => {},
   });
@@ -113,4 +118,96 @@ test("a Steer whose live event was dropped is noticed when the bus recovers", as
   bus.emitSessionEventRecovery();
   await Bun.sleep(10);
   expect(read.mock.calls.length).toBe(reads);
+});
+
+test("a possible Steer the shared check sees is read, and nothing else wakes the watch", async () => {
+  let pending = false;
+  const read = spyOn(opengeniDb, "hasPendingSteerForTurn").mockImplementation(async () => pending);
+  const signals = spyOn(opengeniDb, "readRunningTurnSignals").mockImplementation(async () => [
+    { attemptId: ids.attemptId, ended: false, mayHaveSteer: pending },
+  ]);
+  restore = () => {
+    read.mockRestore();
+    signals.mockRestore();
+  };
+  const db = {} as opengeniDb.Database;
+  const checks = new RunningTurnChecks(db);
+  watch = await startSteerWatch({
+    db,
+    events: shareSessionLiveEvents(new MemoryEventBus(), ids.workspaceId, ids.sessionId),
+    checks,
+    ...ids,
+    onPending: () => {},
+  });
+  await checks.check();
+  expect(read).not.toHaveBeenCalled();
+
+  // The Steer's live event was lost; the exact predicate still decides.
+  pending = true;
+  await checks.check();
+  await until(() => watch!.signal().aborted, 500);
+  expect(read).toHaveBeenCalledTimes(1);
+
+  // A closed watch is no longer checked.
+  watch.close();
+  signals.mockClear();
+  await checks.check();
+  expect(signals).not.toHaveBeenCalled();
+});
+
+test("something that waits but is no Steer is read once per safety interval", async () => {
+  const read = spyOn(opengeniDb, "hasPendingSteerForTurn").mockImplementation(async () => false);
+  const signals = spyOn(opengeniDb, "readRunningTurnSignals").mockImplementation(async () => [
+    { attemptId: ids.attemptId, ended: false, mayHaveSteer: true },
+  ]);
+  restore = () => {
+    read.mockRestore();
+    signals.mockRestore();
+  };
+  const db = {} as opengeniDb.Database;
+  const checks = new RunningTurnChecks(db);
+  watch = await startSteerWatch({
+    db,
+    events: shareSessionLiveEvents(new MemoryEventBus(), ids.workspaceId, ids.sessionId),
+    checks,
+    ...ids,
+    onPending: () => {},
+  });
+  for (let index = 0; index < 3; index += 1) await checks.check();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(watch.signal().aborted).toBe(false);
+});
+
+test("the safety recheck reads by itself only while the shared check is not up to date", async () => {
+  const read = spyOn(opengeniDb, "hasPendingSteerForTurn").mockImplementation(async () => false);
+  const realSetTimeout = globalThis.setTimeout;
+  let recheck: (() => void) | undefined;
+  const timeouts = spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: () => void,
+    ms?: number,
+  ) => {
+    if (ms !== 10_000) return realSetTimeout(callback, ms);
+    recheck = callback;
+    return { unref() {} };
+  }) as unknown as typeof setTimeout);
+  restore = () => {
+    read.mockRestore();
+    timeouts.mockRestore();
+  };
+  let current = true;
+  watch = await startSteerWatch({
+    db: {} as opengeniDb.Database,
+    events: shareSessionLiveEvents(new MemoryEventBus(), ids.workspaceId, ids.sessionId),
+    checks: {
+      watch: () => ({ current: () => current, close: () => undefined }),
+    } as unknown as RunningTurnChecks,
+    ...ids,
+    onPending: () => {},
+  });
+  recheck!();
+  recheck!();
+  expect(read).not.toHaveBeenCalled();
+  current = false;
+  recheck!();
+  expect(read).toHaveBeenCalledTimes(1);
 });

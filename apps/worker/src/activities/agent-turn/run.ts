@@ -51,6 +51,7 @@ import { createTurnEndGoalStep } from "../goals";
 import { shareSessionLiveEvents, type SessionLiveEvents } from "../session-live-events";
 import { currentActivityContext } from "../streaming";
 import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
+import { runningTurnChecks } from "../running-turn-checks";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import type {
   RunAgentTurnInput,
@@ -1903,6 +1904,10 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         ...safeErrorDiagnostic(error),
       });
     });
+    heartbeat.checkWith(
+      runningTurnChecks(resolvedServices.db, resolvedServices.observability),
+      input,
+    );
     const correlationId = turnExecutionTelemetryKey(
       input.workspaceId,
       input.sessionId,

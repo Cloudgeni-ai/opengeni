@@ -27,8 +27,15 @@ export const SESSION_WORKFLOW_WAKE_DISPATCHER_PERIOD_MS = 10_000;
  */
 export const TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS = 500;
 /**
- * How often a turn heartbeats while its session's live events would announce a
- * cancellation. An announcement lost unnoticed delays the physical stop by at
- * most this, inside the same contract.
+ * How often a turn worker reads, for all its running turns together, whether
+ * one was interrupted. The live event normally says so at once; an announcement
+ * lost unnoticed delays the physical stop by at most this, inside the same
+ * contract. A turn whose check is not up to date heartbeats this often itself.
  */
-export const TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS = 3_000;
+export const RUNNING_TURN_CHECK_INTERVAL_MS = 3_000;
+/**
+ * How often a turn heartbeats while both its live events and the shared check
+ * would find a cancellation. It then only shows the engine that the worker is
+ * alive, four times within the turn activity's heartbeat timeout.
+ */
+export const TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS = 30_000;
