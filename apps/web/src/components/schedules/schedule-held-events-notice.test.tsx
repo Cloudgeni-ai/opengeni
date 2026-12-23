@@ -51,7 +51,7 @@ test("events that are tried again say when", async () => {
     held: { retrying: 1, waiting: 0, nextRetryAt: "2026-10-16T06:40:00.000Z" },
   });
   expect(host.textContent).toContain("1 event waiting to be tried again");
-  expect(host.textContent).toContain("It's tried again for 24 hours after it arrived, next ");
+  expect(host.textContent).toContain("It's tried again for 24 hours after it arrived. Next try: ");
   // Without the right to, neither button is there.
   expect(button("Run now")).toBeUndefined();
   expect(button("Dismiss")).toBeUndefined();
@@ -77,6 +77,6 @@ test("both kinds together name how many are still tried", async () => {
     held: { retrying: 2, waiting: 1, nextRetryAt: "2026-10-16T06:40:00.000Z" },
   });
   expect(host.textContent).toContain("1 event wasn't handled");
-  expect(host.textContent).toContain("2 more are still tried again.");
+  expect(host.textContent).toContain("2 more are still being tried.");
   await unmount();
 });

@@ -13,13 +13,13 @@ export function eventCountLabel(count: number): string {
 
 function waitingText(held: HeldEvents, paused: boolean): string {
   const one = held.waiting === 1;
-  const waiting = `No run could start for ${one ? "it" : "them"}, so ${
-    one ? "it isn't" : "they aren't"
-  } tried again by ${one ? "itself" : "themselves"}.`;
+  const waiting = one
+    ? "It couldn't be handled within 24 hours, so it isn't tried again by itself."
+    : "They couldn't be handled within 24 hours, so they aren't tried again by themselves.";
   const act = paused
     ? ` Turn the automation on to run ${one ? "it" : "them"}.`
     : held.retrying > 0
-      ? ` ${held.retrying} more ${held.retrying === 1 ? "is" : "are"} still tried again.`
+      ? ` ${held.retrying} more ${held.retrying === 1 ? "is" : "are"} still being tried.`
       : "";
   return `${waiting}${act}`;
 }
@@ -90,12 +90,12 @@ export function ScheduleHeldEventsNotice({
     >
       {waits
         ? waitingText(held, paused)
-        : `No run could start for ${one ? "it" : "them"} yet. ${
+        : `No run could work on ${one ? "it" : "them"} yet. ${
             paused
               ? `Turn the automation on to try ${one ? "it" : "them"} again.`
-              : `${one ? "It's" : "They're"} tried again for 24 hours after ${one ? "it" : "they"} arrived${
-                  next && next > now ? `, next ${runTimeLabel(next, now)}` : ""
-                }.`
+              : `${one ? "It's" : "They're"} tried again for 24 hours after ${one ? "it" : "they"} arrived.${
+                  next && next > now ? ` Next try: ${runTimeLabel(next, now)}.` : ""
+                }`
           }`}
     </Notice>
   );

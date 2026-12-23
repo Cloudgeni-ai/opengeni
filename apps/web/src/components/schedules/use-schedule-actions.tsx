@@ -232,8 +232,10 @@ export function useScheduleActions({
         }}
         title={`Dismiss ${eventCountLabel(dismissCount)}?`}
         consequences={[
-          `${confirmDismiss?.name ?? "The automation"} won't run for ${dismissCount === 1 ? "it" : "them"}.`,
-          "New events still start it.",
+          `No run starts for ${dismissCount === 1 ? "it" : "them"}.`,
+          ...(confirmDismiss?.status === "active"
+            ? ["New events still start the automation."]
+            : []),
           "This can't be undone.",
         ]}
         confirmLabel="Dismiss"
