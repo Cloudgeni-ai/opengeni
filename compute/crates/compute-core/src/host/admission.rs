@@ -6,8 +6,7 @@
 //! [`crate::HostPolicy::cpu_budget`]) and the local disk its saves may need
 //! (see [`super::disk`]).
 
-use std::time::Duration;
-
+use super::commands::IdleRule;
 use super::disk::{DiskRoom, DiskSpace, Resource};
 use super::{Action, Host, Notice, Squeeze};
 use crate::ids::SandboxId;
@@ -555,12 +554,6 @@ impl Host {
             .map_or(COMPRESSED_PERCENT, |memory| memory.compressed_percent)
     }
 
-    pub(super) fn busy_grace(&self) -> Duration {
-        self.policy
-            .admission
-            .map_or(Duration::ZERO, |admission| admission.busy_grace)
-    }
-
     /// What wakes may take in one decision, or `None` when every wake is
     /// admitted.
     pub(super) fn left(&self) -> Option<Left> {
@@ -838,12 +831,12 @@ impl Host {
         }
         needed = self.end_spares(needed);
         let percent = self.compressed_percent();
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let mut candidates: Vec<(At, SandboxId)> = self
             .sandboxes
             .iter()
             .filter(|(id, slot)| {
-                **id != waiter && slot.floor < Level::Saved && droppable_now(slot, now, grace)
+                **id != waiter && slot.floor < Level::Saved && droppable_now(slot, now, rule)
             })
             .map(|(id, slot)| (slot.last_activity, *id))
             .collect();
@@ -874,7 +867,7 @@ impl Host {
     /// until its backoff ends, so it counts for neither.
     fn instant_room(&self, now: At, waiter: Option<SandboxId>) -> (u64, u64) {
         let percent = self.compressed_percent();
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let (mut dropping, mut droppable) = (self.spares.ending(), self.spares.endable());
         for (id, slot) in &self.sandboxes {
             if waiter == Some(*id) {
@@ -889,7 +882,7 @@ impl Host {
                     && !slot.backing_off(now));
             if ending {
                 dropping += slot.occupies(percent);
-            } else if droppable_now(slot, now, grace) {
+            } else if droppable_now(slot, now, rule) {
                 droppable += slot.occupies(percent);
             }
         }
@@ -976,7 +969,7 @@ impl Host {
     /// memory that is about to be freed anyway.
     fn push_idle(&mut self, now: At, mut needed: u64, measure: Measure) -> (bool, u64) {
         let percent = self.compressed_percent();
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let mut changed = false;
         let mut candidates: Vec<(At, SandboxId, Level, u64, u64)> = Vec::new();
         while needed > 0 {
@@ -984,7 +977,7 @@ impl Host {
             candidates.extend(
                 self.sandboxes
                     .iter()
-                    .filter(|(_, slot)| pushable(slot, now, grace))
+                    .filter(|(_, slot)| pushable(slot, now, rule))
                     .filter_map(|(id, slot)| {
                         let reached = slot.state.level.max(slot.floor);
                         // The first level deeper that frees anything: one
@@ -1065,30 +1058,31 @@ impl Left {
 /// Whether ending `slot`'s VM process now frees memory instantly, without
 /// losing anything, keeping anyone waiting or ending a busy sandbox, and
 /// without waiting for a backoff to end.
-fn droppable_now(slot: &Sandbox, now: At, grace: Duration) -> bool {
+fn droppable_now(slot: &Sandbox, now: At, rule: IdleRule) -> bool {
     slot.in_flight.is_none()
         && slot.reclaimable()
         && !slot.backing_off(now)
-        && pushable(slot, now, grace)
+        && pushable(slot, now, rule)
 }
 
 /// Whether `slot` may be pushed deeper to free memory at `now`: nothing
 /// needs it awake, nothing is waking it, it is not new with its first wake
-/// booked, it is not busy, and it is sound.
-pub(super) fn pushable(slot: &Sandbox, now: At, grace: Duration) -> bool {
+/// booked, it is not busy and runs no command (see [`IdleRule`]), and it
+/// is sound.
+pub(super) fn pushable(slot: &Sandbox, now: At, rule: IdleRule) -> bool {
     !slot.is_broken()
         && !slot.wants_awake()
         && !slot.in_flight.is_some_and(|flight| flight.step.wakes())
         && slot.fresh_until.is_none()
-        && now.saturating_since(slot.last_activity) >= grace
+        && rule.quiet(slot, now)
 }
 
 /// Whether `slot` is idle in the sense of memory pressure: it is
 /// [`pushable`] and has a level deeper that pressure may push it to. One
 /// that never sleeps, such as a CI runner, is in use however quiet it is:
 /// its work goes on with nobody calling it (ADR 24).
-pub(super) fn releasable(slot: &Sandbox, now: At, grace: Duration) -> bool {
-    pushable(slot, now, grace) && slot.policy().relief_target(slot.state.level).is_some()
+pub(super) fn releasable(slot: &Sandbox, now: At, rule: IdleRule) -> bool {
+    pushable(slot, now, rule) && slot.policy().relief_target(slot.state.level).is_some()
 }
 
 /// Bytes of the budget `slot` takes once it reached `reached`.
