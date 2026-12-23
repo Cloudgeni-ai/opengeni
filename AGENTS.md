@@ -62,7 +62,7 @@ These need no Temporal, NATS, Postgres, sandbox or model credentials. For one fi
 - **Never break the public API.** Routes, shapes, event types, documented behaviour and SDK or React exports that customers can reach only grow; a major release doesn't permit a break. See [`docs/rules/public-api.md`](docs/rules/public-api.md) and [`api-compatibility-policy.md`](docs/design/api-compatibility-policy.md).
 - Postgres is the durable event store and replay source.
 - Temporal is orchestration only. Token streams do not go through workflow history.
-- OpenAI Agents SDK execution happens inside non-retryable worker activities.
+- Agents run inside non-retryable worker activities, with our own loop (`packages/runtime/src/agent-loop`) on the OpenAI Agents SDK.
 - Agent activities are side-effectful. Do not add automatic Temporal retries around full agent turns unless each model/tool/sandbox boundary has been made idempotent.
 - **No default run-length limits, by design.** Agents legitimately work for days. Never add or lower a cap on model calls, continuations or activity time to be safe; fix the pathology instead. See [`docs/rules/run-lifecycle.md`](docs/rules/run-lifecycle.md#no-default-run-limits).
 - **Agent-visible content is never rewritten to hide secrets,** and nothing guesses whether text is secret. See [`docs/rules/content-and-secrets.md`](docs/rules/content-and-secrets.md).

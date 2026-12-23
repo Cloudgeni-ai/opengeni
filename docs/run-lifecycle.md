@@ -83,9 +83,10 @@ initiator remains the scheduler service and its frozen causal-human,
 personal-connection, provider-account, audit, and settlement facts remain
 unchanged. Codex capacity recovery preserves the current logical turn directly
 and is neither a queue row nor an internal update. One execution attempt runs as
-one non-retryable Temporal `runAgentTurn` activity. Inside the activity the
-OpenAI Agents SDK loop makes as many model calls and tool calls as the work
-needs.
+one non-retryable Temporal `runAgentTurn` activity. Inside the activity our agent
+loop (`packages/runtime/src/agent-loop`) makes as many model calls and tool calls
+as the work needs. It began as a copy of the OpenAI Agents SDK's loop; agents,
+tools, model clients and sandboxes still come from the SDK.
 
 An empty or whitespace-only final after tool execution or a completed goal,
 with no input/approval wait, receives one durable developer-message handoff in
@@ -6232,7 +6233,7 @@ recovery replays the stored bytes. The instructions never contain a clock.
    past it is withheld with a note naming its type and size.
    The one seam is the per-caller projection for attempt tools (MCP gateway
    and connector tools, in-process definitions) and a wrapper on every
-   function tool the Agents SDK invokes (shell, web fetch and the rest), so
+   function tool the agent loop invokes (shell, web fetch and the rest), so
    no tool implements paging itself. `tool_result_read` reads any stored
    result of the workspace by `resultId`, byte `offset` and optional
    `maxBytes` (at most the inline size, less 1 KiB) from durable storage, so it
@@ -6985,7 +6986,7 @@ transport failure, timeout, or caller abort remains failed/timed out. SuperGrok
 persists only `started`, `headers`, `first_event`, and terminal checkpoints—not
 every streamed event—and the terminal checkpoint carries bounded event-count,
 last-event-type, last-progress-duration, and silence facts. An HTTP 200 SSE
-error/failed/incomplete terminal is not forwarded into the Agents SDK; the
+error/failed/incomplete terminal is not forwarded into the agent loop; the
 transport throws the bounded exact provider message. Rate-limit/capacity
 refusals are marked 429 and enter the durable same-turn waiter; other
 terminals persist that diagnostic on `turn.failed`. Lifecycle audit stays

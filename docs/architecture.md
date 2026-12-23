@@ -1704,7 +1704,7 @@ signal fires with `ModelPreemption`, and the transport ends the stream with a
 `response_done` (`providerData.opengeniPreempted`) that keeps only the
 assistant messages the provider had already completed (Responses
 `output_item.done`, Claude `content_block_stop`); unfinished text, reasoning,
-hosted tool items and tool calls are dropped, and since the Agents SDK runs
+hosted tool items and tool calls are dropped, and since the agent loop runs
 tools only after a response completes, none of those calls had started. Long
 foreground waits return early with their live handle: an `exec_command` or
 `write_stdin` wait leaves the tool-cancellation fence's loop and takes the
@@ -2595,8 +2595,8 @@ Workers supply frozen authority and durable sinks. Runtime must not invent
 tenancy/persistence authority from in-memory agent context.
 
 Runtime code is grouped by what it does: `agent/` builds the agent and its
-instructions, `runs/` prepares and streams a run, `tools/` admits, approves and
-resolves tool calls, `mcp/` owns server connections and their errors,
+instructions, `runs/` prepares and streams a run, `agent-loop/` calls the model
+and runs the tools it asks for, `tools/` admits, approves and resolves tool calls, `mcp/` owns server connections and their errors,
 `compaction/`, `repositories/` and `git/` are what they say, and
 `sandbox-setup/` prepares a box for an agent. `packages/runtime/src/index.ts`
 only exports, and the agent-loop-free leaf `sandbox/` never imports these folders.

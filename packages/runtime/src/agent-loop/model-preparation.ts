@@ -10,7 +10,7 @@ export type AgentTools = {
 };
 
 /** The tools of the next model call: the agent's enabled ones, then what tool searches loaded. */
-export async function prepareAgentTools(
+export async function collectModelTools(
   state: RunState,
   executionAgent: Agent<any, any>,
 ): Promise<AgentTools> {

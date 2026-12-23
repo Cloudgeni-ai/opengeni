@@ -14,7 +14,7 @@ import {
 import { isAbortError } from "./cancellation";
 import { applyCallModelInputFilter } from "./conversation";
 import { assertValidCompactionItems } from "./items";
-import { prepareAgentTools } from "./model-preparation";
+import { collectModelTools } from "./model-preparation";
 import { resolveModel, resolveModelSettings } from "./model-settings";
 import type { StreamedRunResult } from "./result";
 import type { Runner } from "./run";
@@ -44,7 +44,7 @@ export async function prepareModelCall(args: {
   signal: AbortSignal;
 }): Promise<ModelCall> {
   const { state, executionAgent } = args;
-  const { tools, serializedTools, toolsExplicitlyProvided } = await prepareAgentTools(
+  const { tools, serializedTools, toolsExplicitlyProvided } = await collectModelTools(
     state,
     executionAgent,
   );
