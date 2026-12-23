@@ -4,11 +4,15 @@ import {
   decisionCardMoveWords,
   decisionCardNo,
   decisionCardNoticeWords,
+  decisionCardPictures,
+  decisionCardSwipeHint,
+  decisionCardWay,
   decisionCardYes,
   type DecisionCardMove,
+  type DecisionCardWay,
   type DecisionStackStore,
 } from "@opengeni/react/decision-cards-model";
-import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
+import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard, DecisionCardPicture } from "@opengeni/sdk";
 import {
   useCallback,
@@ -35,15 +39,8 @@ import { KeyboardLiftColumn, useNativeKeyboardFrame } from "../timeline/keyboard
 import { BottomSheet, BottomSheetScrollView } from "../timeline/sheet";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
-import { DecisionCardHostProvider, decisionCardPictures, type DecisionCardHost } from "./body";
-import {
-  DecisionCardView,
-  leaveDuration,
-  useCalm,
-  type CardMode,
-  type CardWay,
-  type SwipeSide,
-} from "./card";
+import { DecisionCardHostProvider, type DecisionCardHost } from "./body";
+import { DecisionCardView, leaveDuration, useCalm, type CardMode, type SwipeSide } from "./card";
 import { CardButton, DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionCardList } from "./list";
 import { NoticeBar, UndoBar } from "./notice";
@@ -74,35 +71,14 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
 
 type Leaving = {
   card: DecisionCard;
-  way: CardWay;
+  way: DecisionCardWay;
   panel: DecisionCardPanel;
   text: string;
 };
 
 const SWIPED = "opengeni:decision-cards:swiped";
 
-const wayOf = (move: DecisionCardMove): CardWay =>
-  move.kind === "away"
-    ? "down"
-    : move.answer === "words"
-      ? "up"
-      : move.answer === "no"
-        ? "left"
-        : "right";
-
 const nothing = () => undefined;
-
-/** What fits on the one line under the cards. */
-const HINT_FITS = 52;
-
-/** Told until the first swipe: what each way does on this card. */
-function swipeHint(card: DecisionCard, choiceId: string | null, t: OpenGeniText): string {
-  const yes = decisionCardYes(card, choiceId, t).label;
-  const no = decisionCardNo(card);
-  if (!no) return t("decisionCards.swipeHintYes", { yes });
-  const hint = t("decisionCards.swipeHint", { yes, no: no.label });
-  return hint.length > HINT_FITS ? t("decisionCards.swipeHintShort") : hint;
-}
 
 export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const { client, onFeedback, onOpenChat, markdownFor, store, subjectId } = props;
@@ -116,7 +92,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const { current, next, undoable, waiting } = stack;
 
   const [leaving, setLeaving] = useState<Leaving[]>([]);
-  const [entering, setEntering] = useState<{ id: string; way: CardWay } | null>(null);
+  const [entering, setEntering] = useState<{ id: string; way: DecisionCardWay } | null>(null);
   const [opened, setOpened] = useState<{ id: string; panel: DecisionCardPanel } | null>(null);
   const [written, setWritten] = useState<{ id: string; text: string } | null>(null);
   const [picks, setPicks] = useState<Record<string, string>>({});
@@ -149,7 +125,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
 
   const act = useRef(nothing as (card: DecisionCard, move: DecisionCardMove) => void);
   act.current = (card, move) => {
-    const way = wayOf(move);
+    const way = decisionCardWay(move);
     Keyboard.dismiss();
     setEntering(null);
     setOpened(null);
@@ -191,7 +167,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     const card = store.undo();
     if (!card || !undoable) return;
     setLeaving((now) => now.filter((each) => each.card.id !== card.id));
-    setEntering({ id: card.id, way: wayOf(undoable.move) });
+    setEntering({ id: card.id, way: decisionCardWay(undoable.move) });
     setOpened(null);
     setWritten(null);
     onFeedback?.("undone");
@@ -274,7 +250,12 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     act.current(card, move);
   };
 
-  const shown: { card: DecisionCard; mode: CardMode; way: CardWay | null; from?: Leaving }[] = [
+  const shown: {
+    card: DecisionCard;
+    mode: CardMode;
+    way: DecisionCardWay | null;
+    from?: Leaving;
+  }[] = [
     ...(next && !leaving.some((each) => each.card.id === next.id)
       ? [{ card: next, mode: "behind" as const, way: null }]
       : []),
@@ -284,7 +265,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       .map((each) => ({ card: each.card, mode: "leaving" as const, way: each.way, from: each })),
   ];
   const under = waiting.length - 1;
-  const hint = current && swipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t);
+  const hint =
+    current && decisionCardSwipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t);
 
   const undoCard =
     undoable &&

@@ -7,6 +7,7 @@ import {
   type AnswerDecisionCardRequest,
   type DecisionCard,
   type DecisionCardConflict,
+  type DecisionCardPicture,
   type OpenGeniClient,
 } from "@opengeni/sdk";
 import type { OpenGeniText } from "./messages/runtime";
@@ -710,6 +711,109 @@ export function decisionCardMoveWords(
   if (move.text) return move.text;
   if (move.answer === "no") return card.noLabel ?? t("decisionCards.no");
   return decisionCardYes(card, move.choiceId ?? null, t).label;
+}
+
+/** Which way a card leaves: yes right, no left, words up, and put away down. */
+export type DecisionCardWay = "right" | "left" | "up" | "down";
+
+export function decisionCardWay(move: DecisionCardMove): DecisionCardWay {
+  if (move.kind === "away") return "down";
+  if (move.answer === "words") return "up";
+  return move.answer === "no" ? "left" : "right";
+}
+
+/** How far a card is dragged before letting go answers it. */
+export const DECISION_CARD_SWIPE_ANSWERS = 96;
+/** A quick flick answers earlier: this far, and this fast (points per ms). */
+const FLICK_DISTANCE = 36;
+const FLICK_SPEED = 0.55;
+
+/** Whether letting go here answers the card, and which way. */
+export function decisionCardSwipeAnswer(dx: number, speed: number): "right" | "left" | null {
+  const far = Math.abs(dx) >= DECISION_CARD_SWIPE_ANSWERS;
+  const flicked =
+    Math.abs(dx) > FLICK_DISTANCE && Math.abs(speed) > FLICK_SPEED && speed > 0 === dx > 0;
+  if (!far && !flicked) return null;
+  return dx > 0 ? "right" : "left";
+}
+
+/** What fits on the one line under the cards. */
+const HINT_FITS = 52;
+
+/** Told until the first swipe: what each way does on this card. */
+export function decisionCardSwipeHint(
+  card: DecisionCard,
+  choiceId: string | null,
+  t: OpenGeniText,
+): string {
+  const yes = decisionCardYes(card, choiceId, t).label;
+  const no = decisionCardNo(card);
+  if (!no) return t("decisionCards.swipeHintYes", { yes });
+  const hint = t("decisionCards.swipeHint", { yes, no: no.label });
+  return hint.length > HINT_FITS ? t("decisionCards.swipeHintShort") : hint;
+}
+
+/** Every picture of a card, in the order it shows them. */
+export function decisionCardPictures(card: DecisionCard): DecisionCardPicture[] {
+  return [
+    ...card.pictures,
+    ...card.choices.flatMap((choice) => (choice.picture ? [choice.picture] : [])),
+  ];
+}
+
+/** Under the card's text: what the agent suggests, what it costs and what waiting does. */
+export function decisionCardAdvice(
+  card: DecisionCard,
+  t: OpenGeniText,
+): { label: string; value: string }[] {
+  const rows: { label: string; value: string }[] = [];
+  if (card.suggestion) {
+    rows.push({ label: t("decisionCards.iSuggest"), value: card.suggestion.pick });
+    if (card.suggestion.downside) {
+      rows.push({ label: t("decisionCards.downside"), value: card.suggestion.downside });
+    }
+  }
+  if (card.decideBy) {
+    const when = decisionCardWhen(new Date(card.decideBy), t);
+    // "today at 14:30" on a line of its own.
+    const value = when.charAt(0).toLocaleUpperCase(t.locale) + when.slice(1);
+    rows.push({ label: t("decisionCards.answerBy"), value });
+  }
+  if (card.ifYouWait) rows.push({ label: t("decisionCards.ifYouWait"), value: card.ifYouWait });
+  return rows;
+}
+
+/** Above a card that came back: what was answered last time, and by whom. */
+export function decisionCardEarlierWords(
+  card: DecisionCard,
+  subjectId: string,
+  t: OpenGeniText,
+): string | null {
+  const earlier = decisionCardEarlierAnswer(card);
+  if (!earlier) return null;
+  const { said } = earlier;
+  if (earlier.agentSessionId) return t("decisionCards.answeredForYou", { said });
+  return earlier.by.subjectId === subjectId
+    ? t("decisionCards.youSaid", { said })
+    : t("decisionCards.personSaid", { name: earlier.by.label, said });
+}
+
+/** How a card's last answer reads in the list: the person's own, or who gave it. */
+export function decisionCardLastWords(
+  card: DecisionCard,
+  stack: Pick<DecisionStackSnapshot, "unsent">,
+  subjectId: string,
+  t: OpenGeniText,
+): string {
+  if (card.state === "withdrawn") return t("decisionCards.takenAway");
+  const move = stack.unsent.get(card.id)?.move;
+  if (move) return t("decisionCards.youWhat", { what: decisionCardMoveWords(card, move, t) });
+  const last = card.answers.at(-1);
+  if (!last) return "";
+  if (last.agentSessionId) return t("decisionCards.answeredForYou", { said: last.said });
+  return last.by.subjectId === subjectId
+    ? t("decisionCards.youWhat", { what: last.said })
+    : t("decisionCards.personWhat", { name: last.by.label, what: last.said });
 }
 
 /** What to tell the person about a card that changed, left or refused their answer. */

@@ -10,9 +10,15 @@ import {
   DECISION_CARDS_UNSENT_PREFIX,
   DecisionStackStore,
   type DecisionCardStorage,
+  decisionCardAdvice,
   decisionCardAwayOptions,
+  decisionCardEarlierWords,
+  decisionCardLastWords,
   decisionCardMonth,
   decisionCardMoveWords,
+  decisionCardSwipeAnswer,
+  decisionCardSwipeHint,
+  decisionCardWay,
   decisionCardWhen,
   decisionCardYes,
   decisionCardsNeedingYou,
@@ -445,5 +451,76 @@ describe("in the person's own words and calendar", () => {
         american,
       ),
     ).toBe("Not yet");
+  });
+});
+
+test("when letting go answers, and which way the card leaves", () => {
+  expect(decisionCardSwipeAnswer(96, 0)).toBe("right");
+  expect(decisionCardSwipeAnswer(-96, 0)).toBe("left");
+  expect(decisionCardSwipeAnswer(95, 0)).toBeNull();
+  expect(decisionCardSwipeAnswer(40, 0.6)).toBe("right");
+  expect(decisionCardSwipeAnswer(-40, -0.6)).toBe("left");
+  // Flicked back towards where it came from.
+  expect(decisionCardSwipeAnswer(40, -0.6)).toBeNull();
+
+  expect(decisionCardWay({ kind: "answer", answer: "yes" })).toBe("right");
+  expect(decisionCardWay({ kind: "answer", answer: "choice", choiceId: "a" })).toBe("right");
+  expect(decisionCardWay({ kind: "answer", answer: "no" })).toBe("left");
+  expect(decisionCardWay({ kind: "answer", answer: "words", text: "Maybe" })).toBe("up");
+  expect(decisionCardWay({ kind: "away", until: "2026-01-06T08:00:00.000Z" })).toBe("down");
+});
+
+describe("what a card says about itself", () => {
+  const t = createOpenGeniText({});
+  const answer = (over: Partial<DecisionCard["answers"][number]> = {}) => ({
+    id: "a",
+    revision: 1,
+    by: { subjectId: "user:me", label: "Ada" },
+    agentSessionId: null,
+    answer: "words" as const,
+    choiceId: null,
+    said: "Not yet",
+    createdAt: "2026-01-05T09:00:00.000Z",
+    ...over,
+  });
+
+  test("the advice leaves out what the agent didn't say", () => {
+    expect(decisionCardAdvice(card("a", { ifYouWait: null }), t)).toEqual([]);
+    expect(
+      decisionCardAdvice(card("a", { suggestion: { pick: "Ship it", downside: "Later" } }), t),
+    ).toEqual([
+      { label: "I suggest", value: "Ship it" },
+      { label: "Downside", value: "Later" },
+      { label: "If you wait", value: "Nothing happens." },
+    ]);
+  });
+
+  test("an earlier answer says whose it was", () => {
+    const say = (by: Parameters<typeof answer>[0]) =>
+      decisionCardEarlierWords(card("a", { answers: [answer(by)] }), "user:me", t);
+    expect(say({})).toBe("You said “Not yet”");
+    expect(say({ by: { subjectId: "user:kai", label: "Kai" } })).toBe("Kai said “Not yet”");
+    expect(say({ agentSessionId: "s" })).toBe("Answered for you by an agent: Not yet");
+    expect(decisionCardEarlierWords(card("a"), "user:me", t)).toBeNull();
+  });
+
+  test("the list says what became of a card", () => {
+    const stack = { unsent: new Map() };
+    const done = card("a", { state: "done", answers: [answer()] });
+    expect(decisionCardLastWords(done, stack, "user:me", t)).toBe("You: Not yet");
+    expect(decisionCardLastWords(done, stack, "user:kai", t)).toBe("Ada: Not yet");
+    expect(decisionCardLastWords({ ...done, state: "withdrawn" }, stack, "user:me", t)).toBe(
+      "Taken away by the agent",
+    );
+  });
+
+  test("the swipe hint names the answers while they fit on a line", () => {
+    expect(decisionCardSwipeHint(card("a"), null, t)).toBe("Swipe right for “Yes”, left for “No”");
+    expect(
+      decisionCardSwipeHint(card("a", { yesLabel: "Refund all three customers now" }), null, t),
+    ).toBe("Swipe right for yes, left for no");
+    expect(decisionCardSwipeHint(card("a", { kind: "fyi", noLabel: null }), null, t)).toBe(
+      "Swipe right for “Got it”",
+    );
   });
 });

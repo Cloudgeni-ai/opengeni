@@ -1,6 +1,11 @@
 // One card of the deck: on top, waiting underneath, or on its way out. It
 // follows the finger sideways, says what letting go will do, and leaves the
 // way it was answered. Everything it moves is a transform on the UI thread.
+import {
+  DECISION_CARD_SWIPE_ANSWERS,
+  decisionCardSwipeAnswer,
+  type DecisionCardWay,
+} from "@opengeni/react/decision-cards-model";
 import type { DecisionCard } from "@opengeni/sdk";
 import {
   useEffect,
@@ -32,14 +37,7 @@ import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import { DecisionCardBody, DecisionCardWho, type OpenDecisionCardPicture } from "./body";
 
 export type CardMode = "current" | "behind" | "leaving";
-/** Yes leaves right, no left, words up, and putting away down. */
-export type CardWay = "right" | "left" | "up" | "down";
 
-/** How far a card is dragged before letting go answers it. */
-export const SWIPE_ANSWERS = 96;
-/** A quick flick answers earlier: this far, and this fast (points per ms). */
-const FLICK_DISTANCE = 36;
-const FLICK_SPEED = 0.55;
 /** Drags from the screen's edge belong to the app's own menu. */
 const SCREEN_EDGE = 24;
 /** How far a card gives when there is nothing to answer that way. */
@@ -49,17 +47,8 @@ const LEAVE = Easing.bezier(0.3, 0, 0.6, 1);
 const SETTLE = Easing.bezier(0.22, 1, 0.36, 1);
 
 /** How long a card takes to leave; the deck forgets it after this. */
-export const leaveDuration = (way: CardWay, calm: boolean): number =>
+export const leaveDuration = (way: DecisionCardWay, calm: boolean): number =>
   calm ? 120 : way === "left" || way === "right" ? 260 : 300;
-
-/** Whether letting go here answers the card, and which way. */
-export function swipeAnswer(dx: number, speed: number): "right" | "left" | null {
-  const far = Math.abs(dx) >= SWIPE_ANSWERS;
-  const flicked =
-    Math.abs(dx) > FLICK_DISTANCE && Math.abs(speed) > FLICK_SPEED && speed > 0 === dx > 0;
-  if (!far && !flicked) return null;
-  return dx > 0 ? "right" : "left";
-}
 
 /**
  * Whether a moving finger starts to swipe the card: sideways rather than
@@ -124,9 +113,9 @@ export type DecisionCardViewProps = {
   card: DecisionCard;
   mode: CardMode;
   /** Where it goes when it leaves. */
-  way: CardWay | null;
+  way: DecisionCardWay | null;
   /** Where it comes back from after an undo. */
-  enter: CardWay | null;
+  enter: DecisionCardWay | null;
   calm: boolean;
   /** Sideways drags answer only while the plain buttons are showing. */
   swipes: boolean;
@@ -147,7 +136,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const c = theme.colors;
   const window = useWindowDimensions();
   const size = useRef({ width: window.width - 24, height: window.height * 0.7 });
-  const away = (to: CardWay): { x: number; y: number; scale: number } => {
+  const away = (to: DecisionCardWay): { x: number; y: number; scale: number } => {
     const sideways = size.current.width * 0.6 + window.width * 0.5;
     if (to === "right") return { x: sideways, y: 0, scale: 1 };
     if (to === "left") return { x: -sideways, y: 0, scale: 1 };
@@ -198,16 +187,18 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   }));
   const dimmed = useAnimatedStyle(() => ({ opacity: lit.value }));
   const yesFlag = useAnimatedStyle(() => ({
-    opacity: Math.min(1, (Math.max(0, x.value) / SWIPE_ANSWERS) * 1.8),
+    opacity: Math.min(1, (Math.max(0, x.value) / DECISION_CARD_SWIPE_ANSWERS) * 1.8),
   }));
   const noFlag = useAnimatedStyle(() => ({
-    opacity: Math.min(1, (Math.max(0, -x.value) / SWIPE_ANSWERS) * 1.8),
+    opacity: Math.min(1, (Math.max(0, -x.value) / DECISION_CARD_SWIPE_ANSWERS) * 1.8),
   }));
   const { yes, no } = props;
   const who = useAnimatedStyle(() => {
     const flagged = x.value > 0 ? yes !== null : no !== null;
     return {
-      opacity: flagged ? Math.max(0, 1 - (Math.abs(x.value) / SWIPE_ANSWERS) * 1.8) : 1,
+      opacity: flagged
+        ? Math.max(0, 1 - (Math.abs(x.value) / DECISION_CARD_SWIPE_ANSWERS) * 1.8)
+        : 1,
     };
   }, [yes === null, no === null]);
 
@@ -220,7 +211,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     const follow = (dx: number) => {
       const side = dx > 0 ? latest.current.yes : latest.current.no;
       x.value = side ? dx : dx * RESISTANCE;
-      const now = side !== null && Math.abs(dx) >= SWIPE_ANSWERS;
+      const now = side !== null && Math.abs(dx) >= DECISION_CARD_SWIPE_ANSWERS;
       if (now === isReady) return;
       isReady = now;
       setReady(now);
@@ -239,7 +230,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       onPanResponderGrant: () => setDragging(true),
       onPanResponderMove: (_event, gesture) => follow(gesture.dx),
       onPanResponderRelease: (_event, gesture) => {
-        const to = swipeAnswer(gesture.dx, gesture.vx);
+        const to = decisionCardSwipeAnswer(gesture.dx, gesture.vx);
         const side = to === "right" ? latest.current.yes : to === "left" ? latest.current.no : null;
         if (!side) return back();
         isReady = false;

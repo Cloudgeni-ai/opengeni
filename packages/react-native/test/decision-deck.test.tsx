@@ -194,7 +194,7 @@ registerDom({ clock: "virtual" });
 const { OpenGeniReactNativeProvider } = await import("../src/environment");
 const { NativeDecisionDeck, useNativeDecisionStackStore } =
   await import("../src/decision-cards/index");
-const { startsSwipe, swipeAnswer } = await import("../src/decision-cards/card");
+const { startsSwipe } = await import("../src/decision-cards/card");
 
 function adapters(storage: Map<string, string>): OpenGeniReactNativeAdapters {
   return {
@@ -461,19 +461,11 @@ describe("the stack of decision cards on a phone", () => {
   });
 });
 
-test("where a swipe starts and when letting go answers", () => {
+test("where a swipe starts", () => {
   const finger = { dx: 12, dy: 2, moveX: 212, numberActiveTouches: 1 };
   expect(startsSwipe(finger)).toBe(true);
   expect(startsSwipe({ ...finger, dx: 8 })).toBe(false);
   expect(startsSwipe({ ...finger, dy: 11 })).toBe(false);
   expect(startsSwipe({ ...finger, moveX: 35 })).toBe(false);
   expect(startsSwipe({ ...finger, numberActiveTouches: 2 })).toBe(false);
-
-  expect(swipeAnswer(96, 0)).toBe("right");
-  expect(swipeAnswer(-96, 0)).toBe("left");
-  expect(swipeAnswer(95, 0)).toBeNull();
-  expect(swipeAnswer(40, 0.6)).toBe("right");
-  expect(swipeAnswer(-40, -0.6)).toBe("left");
-  // Flicked back towards where it came from.
-  expect(swipeAnswer(40, -0.6)).toBeNull();
 });

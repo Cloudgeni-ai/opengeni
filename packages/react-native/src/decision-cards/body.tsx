@@ -1,7 +1,7 @@
 // What a card says: who asks, what they said before, the question, its
 // pictures and choices, and what the agent suggests. It scrolls when it is
 // longer than the card; the buttons below stay in reach.
-import { decisionCardEarlierAnswer, decisionCardWhen } from "@opengeni/react/decision-cards-model";
+import { decisionCardAdvice, decisionCardEarlierWords } from "@opengeni/react/decision-cards-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
   sessionAvatarFallbackHue,
@@ -152,15 +152,8 @@ function Again({ card }: { card: DecisionCard }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const { subjectId } = useDecisionCardHost();
-  const earlier = decisionCardEarlierAnswer(card);
-  if (!earlier && !card.changed) return null;
-  const said = earlier
-    ? earlier.agentSessionId
-      ? t("decisionCards.answeredForYou", { said: earlier.said })
-      : earlier.by.subjectId === subjectId
-        ? t("decisionCards.youSaid", { said: earlier.said })
-        : t("decisionCards.personSaid", { name: earlier.by.label, said: earlier.said })
-    : null;
+  const said = decisionCardEarlierWords(card, subjectId, t);
+  if (!said && !card.changed) return null;
   return (
     <View
       style={{
@@ -199,12 +192,8 @@ function Again({ card }: { card: DecisionCard }) {
   );
 }
 
-/** "today at 14:30" on a line of its own. */
-const capital = (text: string, locale: string | undefined): string =>
-  text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
-
 /** Labels in one column, what they say beside them. */
-function Rows({ rows, border }: { rows: [label: string, value: string][]; border?: boolean }) {
+function Rows({ rows, border }: { rows: { label: string; value: string }[]; border?: boolean }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   if (rows.length === 0) return null;
@@ -215,7 +204,7 @@ function Rows({ rows, border }: { rows: [label: string, value: string][]; border
         ...(border ? { paddingTop: 14, borderTopWidth: 1, borderTopColor: c.border } : {}),
       }}
     >
-      {rows.map(([label, value]) => (
+      {rows.map(({ label, value }) => (
         <View key={label} accessible style={{ flexDirection: "row", gap: 12 }}>
           <Text
             style={{
@@ -456,14 +445,6 @@ const column = (count: number) =>
     ? ({ flexBasis: "44%", flexGrow: 1, flexShrink: 1 } as const)
     : { width: "100%" as const };
 
-/** Every picture of a card, in the order it shows them. */
-export function decisionCardPictures(card: DecisionCard): DecisionCardPicture[] {
-  return [
-    ...card.pictures,
-    ...card.choices.flatMap((choice) => (choice.picture ? [choice.picture] : [])),
-  ];
-}
-
 export function DecisionCardBody(props: {
   card: DecisionCard;
   /** The agent's line, which the deck fades while the card is dragged. */
@@ -487,27 +468,6 @@ export function DecisionCardBody(props: {
     lineHeight: 18,
     color: c["fg-muted"],
   };
-  const why: [string, string][] = [
-    ...(card.suggestion
-      ? ([
-          [t("decisionCards.iSuggest"), card.suggestion.pick],
-          ...(card.suggestion.downside
-            ? [[t("decisionCards.downside"), card.suggestion.downside]]
-            : []),
-        ] as [string, string][])
-      : []),
-    ...(card.decideBy
-      ? ([
-          [
-            t("decisionCards.answerBy"),
-            capital(decisionCardWhen(new Date(card.decideBy), t), t.locale),
-          ],
-        ] as [string, string][])
-      : []),
-    ...(card.ifYouWait
-      ? ([[t("decisionCards.ifYouWait"), card.ifYouWait]] as [string, string][])
-      : []),
-  ];
   return (
     <>
       {props.who}
@@ -593,7 +553,7 @@ export function DecisionCardBody(props: {
           )}
         </View>
       ) : null}
-      <Rows rows={card.facts.map((fact) => [fact.label, fact.value])} />
+      <Rows rows={card.facts} />
       {card.link ? (
         <Pressable
           accessibilityRole="link"
@@ -622,7 +582,7 @@ export function DecisionCardBody(props: {
           <Icon name="external-link" size={14} color={c.link} />
         </Pressable>
       ) : null}
-      <Rows border rows={why} />
+      <Rows border rows={decisionCardAdvice(card, t)} />
     </>
   );
 }

@@ -1,7 +1,7 @@
 // Every card at a glance: what waits, what the agents have, what comes back
 // later and what was answered lately.
 import {
-  decisionCardMoveWords,
+  decisionCardLastWords,
   decisionCardWhen,
   type DecisionStackSnapshot,
 } from "@opengeni/react/decision-cards-model";
@@ -112,17 +112,7 @@ export function DecisionCardList(props: {
   const { onOpenChat, subjectId } = useDecisionCardHost();
   const [bringing, setBringing] = useState<{ id: string; failed: boolean } | null>(null);
 
-  /** How the last answer reads: the person's own, someone else's, or an agent's for them. */
-  const said = (card: DecisionCard): string => {
-    const move = stack.unsent.get(card.id)?.move;
-    if (move) return t("decisionCards.youWhat", { what: decisionCardMoveWords(card, move, t) });
-    const last = card.answers.at(-1);
-    if (!last) return "";
-    if (last.agentSessionId) return t("decisionCards.answeredForYou", { said: last.said });
-    return last.by.subjectId === subjectId
-      ? t("decisionCards.youWhat", { what: last.said })
-      : t("decisionCards.personWhat", { name: last.by.label, what: last.said });
-  };
+  const said = (card: DecisionCard) => decisionCardLastWords(card, stack, subjectId, t);
   const onItsWay = (card: DecisionCard): string | null => {
     const unsent = stack.unsent.get(card.id);
     if (!unsent) return null;
@@ -238,7 +228,7 @@ export function DecisionCardList(props: {
             <Row
               key={card.id}
               card={card}
-              line={card.state === "withdrawn" ? t("decisionCards.takenAway") : said(card)}
+              line={said(card)}
               extra={card.failed ? t("decisionCards.agentStopped") : null}
               extraTone="danger"
               onPress={() => onOpenChat(card)}
