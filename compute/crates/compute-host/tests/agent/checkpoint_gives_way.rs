@@ -207,7 +207,8 @@ async fn a_late_checkpoint_stands_and_the_wake_it_refuses_is_counted() {
     let copying = read(&gauge, &lab, PLENTY).await;
     // Less than the wake books, and more once the checkpoint ended.
     read(&gauge, &lab, copying + DISK / 4).await;
-    let reply = lab.wake(id(2)).await;
+    let wake = tokio::time::timeout(Duration::from_secs(10), lab.wake(id(2)));
+    let reply = wake.await.expect("refused at once, not left to wait");
     assert!(
         matches!(&reply, Reply::Error { code: ErrorCode::HostFull, message } if message.contains("late checkpoint")),
         "{reply:?}"
