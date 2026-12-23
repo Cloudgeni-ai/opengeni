@@ -188,7 +188,8 @@ async function readCallBody(
   label: string,
   call: IntegrationCallRead,
 ): Promise<Uint8Array> {
-  if (!response.body) return await readResponseBodyBounded(response, maxBytes, label);
+  // Such as a HEAD reply, whose content-length describes the body it left out.
+  if (!response.body) return new Uint8Array();
   const idleTimeoutMs = call.idleTimeoutMs ?? DEFAULT_INTEGRATION_TIMEOUT_MS;
   const stalled = new AbortController();
   const stall = () => stalled.abort();

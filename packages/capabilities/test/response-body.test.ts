@@ -16,6 +16,7 @@ const revision = compileOpenApiRevision(
     paths: {
       "/orders": {
         get: { operationId: "orders.list", responses: { "200": { description: "Orders" } } },
+        head: { operationId: "orders.check", responses: { "200": { description: "Exists" } } },
         post: { operationId: "orders.create", responses: { "201": { description: "Created" } } },
       },
     },
@@ -87,6 +88,12 @@ describe("an API integration's response body", () => {
     setTimeout(() => stop.abort(), 10);
     await expect(invocation).rejects.toMatchObject({ code: "request_failed" });
   }, 2_000);
+
+  test("that a HEAD reply leaves out doesn't count toward the size limit", async () => {
+    const headers = { "content-type": "application/pdf", "content-length": "50000000" };
+    const result = await invoke("orders_check", new Response(null, { headers }));
+    expect(result).toMatchObject({ ok: true, data: null });
+  });
 
   test("that can't be read leaves a change unconfirmed unless it was refused", async () => {
     const outcome = (toolId: string, response: Response) =>
